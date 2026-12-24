@@ -25,6 +25,7 @@ import {
 } from '../lib/oauth-provider/registry.ts';
 import { resourcePath } from '../lib/oauth-provider/resource.ts';
 import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import { createWorkspaceDescriptor } from '../realm-procedures/procedures/create-workspace.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
 
 const MCP = buildRegistry('http://127.0.0.1:0').find(
@@ -150,6 +151,56 @@ module(basename(import.meta.filename), function () {
         ['mcp-rate', grant, 'definition-miss'],
       ],
       "each take is counted in its own bucket, keyed by the connection's grant, and none in the call's",
+    );
+  });
+
+  // Each create mounts a realm and indexes it, and the connection can't
+  // delete one, so creating workspaces has a bucket of its own, tighter than
+  // the call's.
+  test('creating a workspace takes its own bucket: five at once, then refused', async function (assert) {
+    let store = countingStore();
+    let limits: McpLimits = {
+      rate: DEFAULT_LIMITS.rate,
+      resultBytes: DEFAULT_LIMITS.resultBytes,
+      store,
+    };
+    let caller = callerOf('@mcp-creator:localhost');
+    let { step } = mcpCallLimits(caller, limits);
+    let clearance = mint<BaseClearance>({
+      requester: caller.requester,
+      effectiveUser: '@mcp-creator:localhost',
+      level: 'write',
+      transport: 'mcp',
+    });
+    let refused: Awaited<ReturnType<typeof step>>;
+    let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+      for (let i = 0; i < 5; i++) {
+        assert.strictEqual(
+          await step(clearance, createWorkspaceDescriptor),
+          undefined,
+          `create ${i + 1}`,
+        );
+      }
+      refused = await step(clearance, createWorkspaceDescriptor);
+    });
+    assert.strictEqual(
+      refused?.message,
+      'This connection has made more new workspaces than its limit allows for now.',
+    );
+    assert.deepEqual(
+      lines.map(({ message }) => JSON.parse(message).event),
+      ['rate-limited'],
+      'a create is not logged as a use of the prerender pool',
+    );
+    assert.deepEqual(
+      new Set(store.keys),
+      new Set([
+        JSON.stringify([
+          'mcp-rate',
+          caller.oauthCaller.grantId,
+          'create-workspace',
+        ]),
+      ]),
     );
   });
 });

@@ -56,7 +56,7 @@ module('Acceptance | automation view | switching on', function (hooks) {
               onceRuns: 1,
               webhookTriggers: ['push'],
               triggers: [],
-              uncountedChargeKinds: ['run_indexing', 'storage'],
+              uncountedChargeKinds: ['run_indexing', 'storage', 'file_traffic'],
             },
             ...attributes,
           },
@@ -150,7 +150,7 @@ module('Acceptance | automation view | switching on', function (hooks) {
       .includesText('The daily storage of the files the runs create.')
       .includesText('This automation has webhook triggers: push');
     assert
-      .dom('[data-test-automation-switch-on-cap] input')
+      .dom('[data-test-automation-switch-on-cap]')
       .hasValue('10', 'the monthly limit starts as the card’s own');
     assert
       .dom('[data-test-automation-switch-on-payer]')
@@ -200,7 +200,7 @@ module('Acceptance | automation view | switching on', function (hooks) {
 
   test('a missing monthly limit is refused before anything is sent', async function (assert) {
     await openScreen(OFF);
-    await fillIn('[data-test-automation-switch-on-cap] input', '');
+    await fillIn('[data-test-automation-switch-on-cap]', '');
     await click('[data-test-automation-switch-on-confirm]');
     assert
       .dom('[data-test-automation-switch-on-screen]')
@@ -212,7 +212,7 @@ module('Acceptance | automation view | switching on', function (hooks) {
 
   test('another monthly limit is written to the card before the automation is turned on at that limit', async function (assert) {
     await openScreen(OFF);
-    await fillIn('[data-test-automation-switch-on-cap] input', '40');
+    await fillIn('[data-test-automation-switch-on-cap]', '40');
     await click('[data-test-automation-switch-on-confirm]');
     await waitUntil(() => posted.length > 0, { timeout: 20000 });
     assert.strictEqual(await cardCap(), 40, 'the card holds the new limit');
@@ -257,7 +257,7 @@ module('Acceptance | automation view | switching on', function (hooks) {
       }),
     );
     await openScreen(OFF);
-    await fillIn('[data-test-automation-switch-on-cap] input', '40');
+    await fillIn('[data-test-automation-switch-on-cap]', '40');
     await click('[data-test-automation-switch-on-confirm]');
     await waitUntil(() => posted.length > 0, { timeout: 20000 });
     assert.strictEqual(patches.length, 1, 'the screen writes the card once');
@@ -291,7 +291,7 @@ module('Acceptance | automation view | switching on', function (hooks) {
 
   test('a monthly limit below the card’s daily limit is refused before anything is written or sent', async function (assert) {
     await openScreen(OFF);
-    await fillIn('[data-test-automation-switch-on-cap] input', '3');
+    await fillIn('[data-test-automation-switch-on-cap]', '3');
     await click('[data-test-automation-switch-on-confirm]');
     assert
       .dom('[data-test-automation-switch-on-screen]')
@@ -304,7 +304,7 @@ module('Acceptance | automation view | switching on', function (hooks) {
 
   test('a limit below the estimate says Boxel may stop starting runs before the month ends', async function (assert) {
     await openScreen(OFF);
-    await fillIn('[data-test-automation-switch-on-cap] input', '5');
+    await fillIn('[data-test-automation-switch-on-cap]', '5');
     assert
       .dom('[data-test-automation-switch-on-screen]')
       .includesText(

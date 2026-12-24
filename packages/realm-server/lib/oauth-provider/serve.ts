@@ -13,6 +13,7 @@ import {
 } from '../../handlers/handle-mcp.ts';
 import { inProcessRealmAccess, mcpCallTaker } from '../mcp-realm-access.ts';
 import { loadMcpDocs } from '../mcp-docs.ts';
+import { mcpDownloads } from '../mcp-downloads.ts';
 import type { RealmServerDeps } from '../../realm-procedures/server.ts';
 import {
   OAUTH_AUTHORIZATION_PATH,
@@ -182,7 +183,9 @@ export function registerOAuthProviderRoutes(
         realmFor,
         mcpLimits,
       }),
+      downloads: mcpDownloads,
       docs: loadMcpDocs(),
+      realmSecretSeed: consentDeps.realmSecretSeed,
     });
     router.post(
       MCP_RESOURCE_PATH,

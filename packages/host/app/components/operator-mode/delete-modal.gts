@@ -2,8 +2,10 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 
-import { BoxelButton, Modal } from '@cardstack/boxel-ui/components';
+import { BoxelButton } from '@cardstack/boxel-ui/components';
 import { cssVar } from '@cardstack/boxel-ui/helpers';
+
+import Modal from '@cardstack/host/components/modal';
 
 interface ItemToDelete {
   id: string;

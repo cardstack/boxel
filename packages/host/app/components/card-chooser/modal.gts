@@ -10,7 +10,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 
 import { eq, not } from '@cardstack/pretui/helpers';
-import { restartableTask, task } from 'ember-concurrency';
+import { restartableTask, task, timeout } from 'ember-concurrency';
 import focusTrap from 'ember-focus-trap/modifiers/focus-trap';
 import { modifier } from 'ember-modifier';
 
@@ -43,6 +43,7 @@ import {
 } from '../../utils/text-suggestion';
 
 import ModalContainer from '../modal-container';
+import { SEARCH_KEY_DEBOUNCE_MS } from '../search/constants';
 import SearchPanel from '../search/panel';
 
 import { Submodes } from '../submode-switcher';
@@ -126,6 +127,7 @@ export default class CardChooserModal extends Component<Signature> {
             @initialSelectedRealms={{this.initialSelectedRealmsForPanel}}
             @initialSelectedTypes={{this.initialSelectedTypesForPanel}}
             @lockSelectedRealms={{state.lockConsumingRealm}}
+            @currentRealm={{this.currentRealmForPanel}}
             @cardsOnly={{true}}
             as |Bar Content|
           >
@@ -147,7 +149,7 @@ export default class CardChooserModal extends Component<Signature> {
               <:header>
                 <Bar
                   class='card-chooser-search'
-                  @onInput={{this.setSearchKey}}
+                  @onInput={{fn this.debouncedSetSearchKey.perform state}}
                   @placeholder='Search for a card or enter card URL'
                   @pickerDestination={{this.pickerWormholeId}}
                 />
@@ -155,6 +157,7 @@ export default class CardChooserModal extends Component<Signature> {
               <:content>
                 <Content
                   @isCompact={{false}}
+                  @isSearchPending={{this.debouncedSetSearchKey.isRunning}}
                   @cardsOnly={{true}}
                   @handleSelect={{this.selectFromSearch}}
                   @onSubmit={{this.submitFromSearch}}
@@ -318,6 +321,13 @@ export default class CardChooserModal extends Component<Signature> {
     return this.state.request.opts?.offerToCreate;
   }
 
+  // The realm the results mark "Current workspace", so the realm picker
+  // marks the same one.
+  private get currentRealmForPanel(): string | undefined {
+    let offer = this.offerToCreateArg;
+    return offer?.realmURL?.href ?? offer?.relativeTo?.href;
+  }
+
   private get goButtonText(): string {
     if (!this.state?.multiSelect) {
       return 'Go';
@@ -458,6 +468,9 @@ export default class CardChooserModal extends Component<Signature> {
           preselectConsumingRealm: opts.preselectConsumingRealm,
           lockConsumingRealm: opts.lockConsumingRealm,
         });
+        // One task serves the whole stack, so a chooser opening on top must not
+        // read as searching for text typed in the one underneath.
+        this.debouncedSetSearchKey.cancelAll();
         this.stateStack.push(cardChooserState);
       } finally {
         openingWaiter.endAsync(opening);
@@ -466,17 +479,22 @@ export default class CardChooserModal extends Component<Signature> {
     },
   );
 
-  @action
-  private setSearchKey(searchKey: string) {
-    if (!this.state) {
-      return;
-    }
-    this.state.searchKey = searchKey;
-    if (!this.state.searchKey) {
-      this.state.selectedCards = [];
-      this.state.hasPreselectedCard = false;
-    }
-  }
+  // Typing waits for a pause before searching, so a burst of keystrokes runs
+  // one search instead of one per key. While it waits, `isRunning` tells the
+  // results to show they are searching.
+  private debouncedSetSearchKey = restartableTask(
+    async (state: State, searchKey: string) => {
+      // Clearing the field drops the selection at once; only text waits.
+      if (searchKey) {
+        await timeout(SEARCH_KEY_DEBOUNCE_MS);
+      }
+      state.searchKey = searchKey;
+      if (!searchKey) {
+        state.selectedCards = [];
+        state.hasPreselectedCard = false;
+      }
+    },
+  );
 
   @action private selectFromSearch(selection: string | NewCardArgs): void {
     if (!this.state || !selection) {
@@ -568,6 +586,11 @@ export default class CardChooserModal extends Component<Signature> {
       (s) => s.id === currentState!.id,
     );
     if (stateIndex >= 0) {
+      // A create can finish after another chooser opened on top; its pending
+      // search belongs to that chooser, so leave it running.
+      if (this.state?.id === currentState.id) {
+        this.debouncedSetSearchKey.cancelAll();
+      }
       this.stateStack.splice(stateIndex, 1);
     }
   });
@@ -586,6 +609,7 @@ export default class CardChooserModal extends Component<Signature> {
     if (request) {
       request.deferred.fulfill(undefined);
     }
+    this.debouncedSetSearchKey.cancelAll();
     this.stateStack.pop();
   }
 

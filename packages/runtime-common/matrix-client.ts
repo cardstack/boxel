@@ -687,6 +687,7 @@ export class MatrixClient {
     } catch (e) {
       throw new Error(
         `unable to parse response from ${url}, response was not JSON: ${text}`,
+        { cause: e },
       );
     }
     if (!json || !response.ok) {
@@ -751,6 +752,7 @@ export class MatrixClient {
       }
       throw new Error(
         `unable to parse response from ${path}, response was not JSON: ${text}`,
+        { cause: e },
       );
     }
     if (!json || !response.ok) {
@@ -798,6 +800,7 @@ export class MatrixClient {
     } catch (e) {
       throw new Error(
         `unable to parse response from ${this.matrixURL.href}_matrix/client/v3/account/whoami, response was not JSON: ${text}`,
+        { cause: e },
       );
     }
     if (!json || !response.ok) {

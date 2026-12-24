@@ -27,8 +27,9 @@ import {
 } from '../src/docs.ts';
 import { createMcpHandler } from '../src/handler.ts';
 import {
-  MCP_INSTRUCTIONS,
   MCP_INSTRUCTIONS_MAX_CHARACTERS,
+  MCP_READ_INSTRUCTIONS,
+  MCP_WRITE_INSTRUCTIONS,
 } from '../src/instructions.ts';
 import { DEFAULT_LIMITS, resultTextBytes } from '../src/limits.ts';
 import { realmAccessWith } from '../src/realm-access.ts';
@@ -37,6 +38,7 @@ import { MCP_TOOLS } from '../src/tools.ts';
 import type { Limits, McpCallReport, McpCaller } from '../src/types.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
+const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
 const OWN_SKILLS_DIR = resolve(import.meta.dirname, '../plugin/skills');
 
 // Writes `files` (path → text) under a new temporary folder and returns it.
@@ -376,7 +378,11 @@ test('a handler built without docs serves an empty index', async () => {
 
 // --- The server's instructions and its own skill ---
 
-async function initialize(): Promise<{ instructions?: string }> {
+// What a connection with `caller`'s scopes is told when it connects, and the
+// tools it is listed.
+async function connect(
+  caller: McpCaller,
+): Promise<{ instructions?: string; tools: string[] }> {
   let handler = createMcpHandler({
     realmAccess: realmAccessWith({}),
     outcomes: {},
@@ -384,60 +390,64 @@ async function initialize(): Promise<{ instructions?: string }> {
     telemetry: { toolCall() {}, toolThrew() {} },
     docs: NO_DOCS,
   });
-  let response = await handler(
-    new Request('https://boxel.example/mcp', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream',
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: {
-          protocolVersion: '2025-06-18',
-          capabilities: {},
-          clientInfo: { name: 'test', version: '0' },
+  let rpc = async (method: string, params: Record<string, unknown>) => {
+    let response = await handler(
+      new Request('https://boxel.example/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
         },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
       }),
-    }),
-    READER,
-  );
-  assert.ok(response instanceof Response);
-  return ((await response.json()) as { result: { instructions?: string } })
-    .result;
+      caller,
+    );
+    assert.ok(response instanceof Response);
+    return ((await response.json()) as { result: any }).result;
+  };
+  let { instructions } = await rpc('initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'test', version: '0' },
+  });
+  let { tools } = await rpc('tools/list', {});
+  return {
+    instructions,
+    tools: (tools as { name: string }[]).map(({ name }) => name),
+  };
 }
 
-test('initialize carries the instructions, within 512 characters', async () => {
-  let { instructions } = await initialize();
-  assert.equal(instructions, MCP_INSTRUCTIONS);
-  assert.ok(
-    MCP_INSTRUCTIONS.length <= MCP_INSTRUCTIONS_MAX_CHARACTERS,
-    `${MCP_INSTRUCTIONS.length} characters`,
-  );
-  assert.match(MCP_INSTRUCTIONS, /boxel_docs topic boxel-mcp/);
+test('initialize carries instructions within 512 characters, pointing to topic boxel-mcp', async () => {
+  for (let text of [MCP_READ_INSTRUCTIONS, MCP_WRITE_INSTRUCTIONS]) {
+    assert.ok(
+      text.length <= MCP_INSTRUCTIONS_MAX_CHARACTERS,
+      `${text.length} characters`,
+    );
+    assert.match(text, /boxel_docs topic boxel-mcp/);
+  }
+  assert.equal((await connect(READER)).instructions, MCP_READ_INSTRUCTIONS);
+  assert.equal((await connect(WRITER)).instructions, MCP_WRITE_INSTRUCTIONS);
 });
 
 // Clients put the instructions in the model's context as soon as it
-// connects, so they speak of writing exactly when a tool can write.
-test('the instructions speak of writing only when a tool can write', () => {
-  let canWrite = MCP_TOOLS.some(
-    (tool) => tool.definition.annotations?.readOnlyHint !== true,
-  );
-  assert.equal(
-    /\b(writes?|batch|saved?)\b/i.test(MCP_INSTRUCTIONS),
-    canWrite,
-    canWrite
-      ? 'a served tool can write, so the instructions say how to write'
-      : 'every served tool is read-only, so the instructions say nothing of writing',
-  );
-});
-
-test('the instructions name only tools the server serves', () => {
-  let served = new Set(MCP_TOOLS.map((tool) => tool.definition.name));
-  for (let name of MCP_INSTRUCTIONS.match(/\bboxel_[a-z_]+/g) ?? []) {
-    assert.ok(served.has(name), `${name} is served`);
+// connects, so a connection is told of writing exactly when it is listed a
+// tool that writes, and of no tool it isn't listed.
+test('each connection is told of writing only when it can write, and only of tools it is listed', async () => {
+  for (let caller of [READER, WRITER]) {
+    let { instructions = '', tools } = await connect(caller);
+    let canWrite = MCP_TOOLS.some(
+      (tool) =>
+        tools.includes(tool.definition.name) &&
+        tool.definition.annotations?.readOnlyHint !== true,
+    );
+    assert.equal(
+      /\b(writes?|batch|saved?)\b/i.test(instructions),
+      canWrite,
+      `${caller.scopes.join(' ')}: ${canWrite ? 'can write, so is told how' : 'may only read, so is told nothing of writing'}`,
+    );
+    for (let name of instructions.match(/\bboxel_[a-z_]+/g) ?? []) {
+      assert.ok(tools.includes(name), `${name} is listed for ${caller.scopes}`);
+    }
   }
 });
 

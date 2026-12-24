@@ -18,14 +18,14 @@ import {
   DefaultFormatsContextName,
   PermissionsContextName,
   getField,
-  identify,
+  identifyLineage,
   isCardInstance,
   type CodeRef,
   type Permissions,
   CardCrudFunctionsContextName,
 } from '@cardstack/runtime-common';
 import type { ComponentLike } from '@glint/template';
-import { CardContainer } from '@cardstack/boxel-ui/components';
+import CardContainer from '@cardstack/boxel-host/components/card-container';
 import { coalesce, themeScope } from '@cardstack/boxel-ui/helpers';
 import Modifier from 'ember-modifier';
 import { isEqual, flatMap } from 'lodash-es';
@@ -205,24 +205,13 @@ export function getBoxComponent(
     CardOrFieldFormatComponent: BaseDefComponent;
     fields: FieldsTypeFor<BaseDef>;
   } {
-    let currentCardOrFieldClass: typeof BaseDef | null = cardOrField;
-    let effectiveCardOrFieldComponent: typeof BaseDef | undefined;
-    while (
-      opts?.componentCodeRef &&
-      !effectiveCardOrFieldComponent &&
-      currentCardOrFieldClass
-    ) {
-      let ref = identify(currentCardOrFieldClass);
-      if (isEqual(ref, opts.componentCodeRef)) {
-        effectiveCardOrFieldComponent = currentCardOrFieldClass;
-        break;
-      }
-      currentCardOrFieldClass = Reflect.getPrototypeOf(
-        currentCardOrFieldClass,
-      ) as typeof BaseDef | null;
-    }
-    if (!effectiveCardOrFieldComponent) {
-      effectiveCardOrFieldComponent = cardOrField;
+    let effectiveCardOrFieldComponent: typeof BaseDef = cardOrField;
+    if (opts?.componentCodeRef) {
+      let { componentCodeRef } = opts;
+      effectiveCardOrFieldComponent =
+        identifyLineage(cardOrField).find(({ ref }) =>
+          isEqual(ref, componentCodeRef),
+        )?.card ?? cardOrField;
     }
 
     let fields: FieldsTypeFor<BaseDef>;
@@ -279,13 +268,6 @@ export function getBoxComponent(
     return isThemeCard(cardDef)
       ? cardDef.cssVariables
       : cardDef?.cardTheme?.cssVariables;
-  }
-
-  function hasTheme(cardDef?: CardDef) {
-    if (isThemeCard(cardDef)) {
-      return Boolean(cardDef?.cssVariables?.trim());
-    }
-    return cardDef?.cardTheme != null;
   }
 
   function themeId(cardDef?: CardDef) {
@@ -384,7 +366,6 @@ export function getBoxComponent(
                       >
                         <CardContainer
                           @displayBoundaries={{displayContainer}}
-                          @isThemed={{hasTheme card}}
                           @cssImports={{getCssImports card}}
                           @themeCss={{themeCss card}}
                           @themeScope={{this.themeScopeId}}

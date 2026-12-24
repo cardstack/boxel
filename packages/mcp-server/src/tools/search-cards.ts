@@ -161,7 +161,7 @@ function searchInputOf(
 // route answers it in `meta`: each realm's match count, whether a realm
 // could not be searched, and the realms whose policy scoped what the caller
 // sees. Each is passed on only when the search gives it.
-function searchMarksOf(meta: Record<string, unknown>): {
+export function searchMarksOf(meta: Record<string, unknown>): {
   realmTotals?: Record<string, number>;
   incomplete?: true;
   policyScopedRealms?: string[];

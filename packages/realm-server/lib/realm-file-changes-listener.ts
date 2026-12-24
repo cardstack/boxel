@@ -45,6 +45,9 @@ export class RealmFileChangesListener {
   #deps: RealmFileChangesListenerDeps;
   #subscription?: NotificationSubscription;
   #starting?: Promise<void>;
+  // The automation run behind a change that is about to be notified, by the
+  // change's own payload.
+  #runs = new Map<string, string>();
 
   constructor(deps: RealmFileChangesListenerDeps) {
     this.#deps = deps;
@@ -110,6 +113,7 @@ export class RealmFileChangesListener {
   // peer created or deleted during the gap can be hidden, and only until the
   // kernel's attribute cache expires (see DirectoryViewRefresher).
   #handleReconnect(): void {
+    this.#runs.clear();
     for (const realm of this.#deps.listMountedRealms()) {
       this.#clearAllCachedFiles(realm);
     }
@@ -133,6 +137,13 @@ export class RealmFileChangesListener {
     if (!payload) {
       return;
     }
+    const named = RUN_BEHIND_CHANGE.exec(payload);
+    if (named) {
+      this.#runs.set(named[2], named[1]);
+      return;
+    }
+    const runId = this.#runs.get(payload);
+    this.#runs.delete(payload);
     const parsed = parsePayload(payload);
     if (!parsed) {
       log.warn(`ignoring malformed realm_file_changes payload: ${payload}`);
@@ -151,7 +162,7 @@ export class RealmFileChangesListener {
       realm.invalidateCache(parsed.path);
       // Fire-and-forget: the NOTIFY handler stays synchronous, and a failed
       // directory listing only means the kernel cache expires on its own.
-      realm.refreshDirectoryView(parsed.path).catch((err: unknown) => {
+      realm.refreshDirectoryView(parsed.path, runId).catch((err: unknown) => {
         log.warn(
           `refreshDirectoryView failed for ${parsed.url} ${parsed.path}: ${String(err)}`,
         );
@@ -180,6 +191,11 @@ export class RealmFileChangesListener {
 // regex handles both shapes; the wildcard payload parses as
 // `path = '*'`.
 const PAYLOAD_SEPARATOR = /\/:/;
+
+// `<run id> <payload>`, sent just before the payload of a change an automation
+// run's commit made. A realm URL never starts this way.
+const RUN_BEHIND_CHANGE =
+  /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) (.+)$/s;
 
 export function parsePayload(
   payload: string,

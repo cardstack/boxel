@@ -139,6 +139,98 @@ test('mints a writeId, saves with it, and checks the write by it in the workspac
   );
 });
 
+test('reports for the record how many files it sent, that they saved, and how the check went within its budget', async () => {
+  let { report } = await write({
+    files: [
+      { path: 'Person/ada.json', bytes: 100 },
+      { path: 'Person/bob.json', bytes: 100 },
+    ],
+  });
+  assert.deepEqual(report.write, {
+    files: 2,
+    saved: 'saved',
+    checkBudgetMs: WRITE_CHECK_BUDGET_MS.card,
+    indexWaitMs: report.write?.indexWaitMs,
+    checks: 'ok',
+    budgetRanOut: false,
+  });
+  assert.ok(report.write!.indexWaitMs! >= 0);
+});
+
+test('reports that the budget ran out when the check is still pending at its end, with the time it waited', async () => {
+  // A budget of 300 ms: the call's 2.3 s, less the 2 s kept to answer. The
+  // realm answers after a second.
+  let { report, answer } = await write({
+    limits: { ...DEFAULT_LIMITS, callTimeoutMs: 2_300 },
+    check: ((input: IndexingErrorsInput) =>
+      new Promise((resolve) =>
+        setTimeout(() => resolve(reportOn(input.touchedBy!, 'clean')), 1_000),
+      )) as unknown as CheckAnswer,
+  });
+  assert.equal(answer.checks, 'pending');
+  let { checkBudgetMs, indexWaitMs, ...rest } = report.write!;
+  assert.deepEqual(rest, {
+    files: 1,
+    saved: 'saved',
+    checks: 'pending',
+    budgetRanOut: true,
+  });
+  assert.ok(checkBudgetMs! > 200 && checkBudgetMs! <= 300, `${checkBudgetMs}`);
+  assert.ok(
+    indexWaitMs! >= checkBudgetMs! - 5 && indexWaitMs! < 900,
+    `waited ${indexWaitMs} of ${checkBudgetMs}`,
+  );
+});
+
+test("a write whose indexing hasn't started is pending, but its budget didn't run out", async () => {
+  let { report } = await write({
+    check: (input) => reportOn(input.touchedBy!, 'no-index-pass'),
+  });
+  assert.equal(report.write?.checks, 'pending');
+  assert.equal(report.write?.cause, 'not-started');
+  assert.equal(report.write?.budgetRanOut, false);
+});
+
+test("reports a refused save as refused and unchecked, and a save whose outcome isn't known as unknown", async () => {
+  let conflict = await write({
+    save: async () => ({ refused: 'version-conflict', message: 'stale' }),
+  });
+  assert.deepEqual(conflict.report.write, { files: 1, saved: 'refused' });
+  assert.equal(conflict.report.refused, 'version-conflict');
+  let unavailable = await write({
+    save: async () => ({ refused: 'unavailable', message: 'dropped' }),
+  });
+  assert.deepEqual(unavailable.report.write, { files: 1, saved: 'unknown' });
+  let threw = await write({
+    save: async () => {
+      throw new Error('the connection dropped');
+    },
+  });
+  assert.deepEqual(threw.report.write, { files: 1, saved: 'unknown' });
+  let nothingWritten = await write({
+    save: async () =>
+      ({
+        nothingWritten: { refused: 'invalid-input', message: 'not a file' },
+      }) as never,
+  });
+  assert.deepEqual(nothingWritten.report.write, {
+    files: 1,
+    saved: 'refused',
+  });
+});
+
+test('a check that failed is recorded as such, not as pending on its budget', async () => {
+  let { report, answer } = await write({
+    check: () => {
+      throw new Error('the check broke');
+    },
+  });
+  assert.equal(answer.checks, 'pending');
+  assert.equal(report.write?.checks, 'pending');
+  assert.equal(report.write?.cause, 'check-failed');
+  assert.equal(report.write?.budgetRanOut, false);
+});
+
 test('each write gets a writeId of its own', async () => {
   let first = await write();
   let second = await write();
@@ -230,7 +322,10 @@ test('answers each check with what the model does next, the findings last', asyn
   }
 });
 
-test('waits for indexing within the budget for what it saved: card data 5 s, source files 20 s', async () => {
+test('waits for indexing within the budget for what it saved: card data 5 s, source files 20 s', async (t) => {
+  // The check asks the realm to wait for what is left of the budget by the
+  // clock, so the whole budget is left only while the clock stands still.
+  t.mock.timers.enable({ apis: ['Date'] });
   for (let kind of ['card', 'source'] as const) {
     let { asked } = await write({ kind });
     assert.equal(

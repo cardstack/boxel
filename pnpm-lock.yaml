@@ -603,6 +603,9 @@ catalogs:
     qunit-dom:
       specifier: ^3.5.0
       version: 3.5.1
+    re2js:
+      specifier: 2.12.0
+      version: 2.12.0
     reactiveweb:
       specifier: ^1.3.0
       version: 1.9.3
@@ -2032,6 +2035,9 @@ importers:
       jstat:
         specifier: 'catalog:'
         version: 1.9.6
+      re2js:
+        specifier: 'catalog:'
+        version: 2.12.0
       validator:
         specifier: 'catalog:'
         version: 13.15.35
@@ -15044,6 +15050,10 @@ packages:
   rc@1.2.8:
     resolution: {integrity: sha512-y3bGgqKj3QBdxLbLkomlohkvsA8gdAiUQlSBJnBhfn+BPxg4bc62d8TcBW15wavDfgexCgccckhcZvywyQYPOw==}
     hasBin: true
+
+  re2js@2.12.0:
+    resolution: {integrity: sha512-8S7gr9MkhrcdWTW90sQ/Qr9tpe2yljKXRyLznvrTAjxyz1oa3ZJ21el3Sjiyt9noQ7C9AZnvsKsvACW8WOyGEw==}
+    engines: {node: '>=20.0.0'}
 
   react-is@18.3.1:
     resolution: {integrity: sha512-/LLMVyas0ljjAtoYiPqYiL8VWXzUUdThrmU5+n20DZv+a+ClRoevUzw5JxU+Ieh5/c87ytoTBV9G1FiKfNJdmg==}
@@ -30348,6 +30358,8 @@ snapshots:
       ini: 1.3.8
       minimist: 1.2.8
       strip-json-comments: 2.0.1
+
+  re2js@2.12.0: {}
 
   react-is@18.3.1: {}
 

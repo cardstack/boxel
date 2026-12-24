@@ -9,7 +9,7 @@ An edge-docked modal panel. Same blocking semantics as **Dialog**, different geo
 <:title> <:default> <:footer>
 ```
 
-Identical control semantics to Dialog, and deliberately so: the same `modalBehavior` modifier drives `showModal()`/`close()`, the same `cancel`-preventDefault keeps `@open` authoritative, and the same `target === currentTarget` test detects a `::backdrop` click. Learning one teaches the other.
+Identical control semantics to Dialog, and deliberately so: the same `modalBehavior` modifier drives `showModal()`/`close()`, the same `cancel`-preventDefault keeps `@open` authoritative, and the same press and click test detects a `::backdrop` click. Learning one teaches the other.
 
 Two non-obvious points. **Sizing is a CSS custom property, not an arg.** `--pretui-drawer-size` sets width for `start`/`end` (default `360px`, clamped to `100vw - 48px`) and max-height for `bottom` (default `420px`, clamped to `80dvh`). This is the kit's component-owned-knob convention: consumers set the property on any ancestor rather than reaching in with `:deep()`. **The inner shell is a three-row grid** (`auto 1fr auto`) with `overflow-y: auto` on the body only, so a long list scrolls under a pinned title and footer — the behaviour you almost always want and the thing hand-rolled drawers get wrong. The body extends into the shell's inline-end padding and keeps it as its own padding, with `scrollbar-gutter: stable`, so the scrollbar sits at the drawer edge and never covers content, with overlay scrollbars or always-visible ones.
 
@@ -30,11 +30,12 @@ Pretui does _not_ attempt Vaul's drag-to-dismiss. That is the visible feature ga
 
 ## Accessibility
 
-Governing pattern: APG **Dialog (Modal)** — a drawer is a dialog with geometry, and there is no separate pattern for it. Focus trap, Escape, `::backdrop`, inert background and stacking all come from `showModal()`.
+Governing pattern: APG **Dialog (Modal)** — a drawer is a dialog with geometry, and there is no separate pattern for it. Focus trap, Escape, `::backdrop`, inert background and stacking all come from `showModal()`. The accessible name comes from `@label` or, without it, from the `<:title>` block through `aria-labelledby`.
 
 Gaps, the same ones Dialog has and worth repeating rather than cross-referencing:
 
-- **`@label` is the only labelling route.** A heading in `<:title>` is not wired via `aria-labelledby`; pass `@label` as well or the drawer is announced unlabelled.
+- **Name with `@label`, not an `aria-label` attribute**: with a `<:title>`, the title's `aria-labelledby` outranks the attribute.
+- **A drawer with neither `@label` nor `<:title>` is unnamed**, and nothing warns.
 - **No `aria-describedby`** for the body.
 - **No initial-focus control** — the browser takes the first focusable descendant, which in a filter drawer is often a close button rather than the first control.
 - **No `aria-modal` is set explicitly**; it is implied by `showModal()`, which is correct in current browsers but means the semantics disappear if a caller ever renders `<dialog open>` without `showModal()`.

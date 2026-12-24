@@ -123,6 +123,18 @@ module('Integration | federated search | expired session', function (hooks) {
     assert.true(reported?.sessionExpired, 'the render hears of the expiry');
   });
 
+  test('a search whose session was revoked reports it as over', async function (assert) {
+    let token = sessionToken(600);
+    let { reported, authorization } = await search({
+      token,
+      status: 401,
+      body: { errors: ['Session revoked'] },
+    });
+
+    assert.strictEqual(authorization, `Bearer ${token}`);
+    assert.true(reported?.sessionExpired, 'the render hears of the refusal');
+  });
+
   test('a search refused for any other reason leaves the render to carry on', async function (assert) {
     let { reported: unreadable } = await search({
       token: sessionToken(600),

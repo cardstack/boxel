@@ -51,8 +51,8 @@ expire once the longest a job may go without progress, plus five minutes, has
 passed since it was minted. A job runs for as long as it makes progress, so one
 that visits many files MUST renew its sessions as it runs, early enough that no
 visit outlasts the sessions it starts with. A render refused because its session
-expired says nothing about the card, so it MUST NOT replace the card's last good
-row.
+expired or was revoked says nothing about the card, so it MUST NOT replace the
+card's last good row.
 
 Only a render session and a diagnostic session MAY carry `realmAuthority`. A
 realm and every realm-server route MUST refuse any other session that carries

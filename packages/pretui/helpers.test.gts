@@ -3,12 +3,14 @@
 //
 // Run with `boxel test`; deployment leaves `*.test.gts` off the realm.
 import { module, test } from 'qunit';
-import { render } from '@ember/test-helpers';
+import { find, focus, render, settled } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import {
   add,
   and,
   bool,
+  cn,
   coalesce,
   divide,
   element,
@@ -22,6 +24,10 @@ import {
   or,
   subtract,
 } from './helpers';
+
+class Flag {
+  @tracked flag = true;
+}
 
 module('Pretui | helpers', function (hooks) {
   setupCardTest(hooks);
@@ -79,5 +85,57 @@ module('Pretui | helpers', function (hooks) {
     );
     assert.dom('section[data-test="chosen"]').hasText('in a section');
     assert.dom('div[data-test="default"]').hasText('in a div');
+  });
+
+  test('element keeps its element when the helper runs again for the same tag', async function (assert) {
+    let state = new Flag();
+    await render(
+      <template>
+        {{#let (element (if state.flag 'section' 'section')) as |Tag|}}
+          <Tag data-test='kept'><input
+              aria-label='Field'
+              data-test='field'
+            /></Tag>
+        {{/let}}
+      </template>,
+    );
+    let before = find('[data-test="kept"]');
+    await focus('[data-test="field"]');
+    state.flag = false;
+    await settled();
+    assert.strictEqual(find('[data-test="kept"]'), before);
+    assert.dom('[data-test="field"]').isFocused();
+  });
+
+  test('cn keeps truthy class names and the names of truthy named arguments', async function (assert) {
+    let missing: string | undefined = undefined;
+    let framed = true;
+    let compact = false;
+    await render(
+      <template>
+        <div
+          data-test='mixed'
+          class={{cn
+            'card'
+            missing
+            ''
+            'wide'
+            framed-card=framed
+            compact=compact
+            no-menu=missing
+            tone='quiet'
+          }}
+        ></div>
+        <div data-test='positional' class={{cn 'a' missing 'b'}}></div>
+        <div data-test='named-only' class={{cn on=framed off=compact}}></div>
+      </template>,
+    );
+    assert
+      .dom('[data-test="mixed"]')
+      .hasAttribute('class', 'card wide framed-card tone');
+    assert.dom('[data-test="positional"]').hasAttribute('class', 'a b');
+    assert.dom('[data-test="named-only"]').hasAttribute('class', 'on');
+    assert.strictEqual(cn('x', 0, 7, { y: 1, z: 0 }), 'x 7 y');
+    assert.strictEqual(cn('a', ['b'] as never), 'a');
   });
 });

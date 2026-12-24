@@ -7,8 +7,8 @@
 //
 // A definition records no field descriptions, so the answer names the module
 // and the description tells the model to read its source for what a field
-// means. The operations a definition declares are left out: no tool invokes
-// one, and a model told of an operation goes looking for a way to run it.
+// means. The operations the type declares are listed with their base and
+// params, for `boxel_invoke_operation` to run.
 
 import type { McpTool } from '../types.ts';
 import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
@@ -43,6 +43,7 @@ export const cardSchemaTool: McpTool = {
       "- A field's `type` is `contains` (one value), `containsMany` (a list of values), `linksTo` (a link to one card) or `linksToMany` (links to several cards).",
       "- `fieldOrCard` is the field's own type, or for a link the card type it links to, as `{ module, name }`: pass it here to see that type's fields. `isPrimitive` is true for a value with no fields of its own, such as a string or a number.",
       '- `isComputed: true` marks a field the card computes from its other fields: it is read, never written.',
+      '- `operations` lists the operations the type declares, each with its `base` (the built-in behavior it runs, such as `query` or `transform`) and its `params`. Run one with `boxel_invoke_operation`. Every card also has the built-in ones (`read`, `update`, `delete`, …), which are not listed.',
       "- Fields have no descriptions. For what a field means, read the module's source: a module at a URL is the file at that URL followed by `.gts`, in the same folder (`<workspace>/pet` is `pet.gts`).",
       "- Refused `forbidden`: you may not read the workspace's code. A workspace that shares only some of its cards with you keeps its definitions to itself.",
       "- Refused `unavailable`: the definition couldn't be read just now; `next` says when to call again. A definition the realm has to build first is rate-limited.",
@@ -107,6 +108,7 @@ export const cardSchemaTool: McpTool = {
           typeof attributes.name === 'string' ? attributes.name : name.trim(),
         kind: attributes.kind,
         displayName: attributes.displayName ?? null,
+        operations: operationsOf(attributes.operations),
         fields: fieldsOf(attributes.fields),
       },
       'fields',
@@ -140,6 +142,34 @@ function fieldsOf(fields: unknown): SchemaField[] {
         fieldOrCard,
         isPrimitive: isPrimitive === true,
         isComputed: isComputed === true,
+      },
+    ];
+  });
+}
+
+// One operation the type declares, as its definition records it.
+export interface SchemaOperation {
+  name: string;
+  base: string;
+  params?: Record<string, unknown>;
+}
+
+function operationsOf(operations: unknown): SchemaOperation[] {
+  if (!Array.isArray(operations)) {
+    return [];
+  }
+  return operations.flatMap((operation) => {
+    let { name, base, params } = (operation ?? {}) as Record<string, unknown>;
+    if (typeof name !== 'string' || typeof base !== 'string') {
+      return [];
+    }
+    return [
+      {
+        name,
+        base,
+        ...(typeof params === 'object' && params !== null
+          ? { params: params as Record<string, unknown> }
+          : {}),
       },
     ];
   });
