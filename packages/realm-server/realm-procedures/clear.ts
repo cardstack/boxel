@@ -626,7 +626,8 @@ async function judgeRealm(
         requester,
         administers ? 'final' : 'unauthenticated',
         { code: 'authentication-required' },
-        `Authorization required for realm ${target.realm}`,
+        posture.messages?.unauthenticated?.(target.realm) ??
+          `Authorization required for realm ${target.realm}`,
       );
     }
     return refusal(

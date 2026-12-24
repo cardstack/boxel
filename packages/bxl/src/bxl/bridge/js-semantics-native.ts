@@ -2,8 +2,9 @@
  * The JavaScript-semantics builtins: `js_truthy`, `js_string`, `js_add`,
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
  * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt`, `js_le` and `js_eq`,
- * `js_index` for a numeric index, `js_length` for `.length`, and `js_join`,
- * `js_slice`, `js_includes` and the string methods.
+ * `js_index` for a numeric index, `js_length` for `.length`, `js_spread`
+ * for a spread, the list methods `js_join`, `js_flat` and `js_sort`, and
+ * `js_slice`, `js_includes`, `js_index_of` and the string methods.
  *
  * They exist for computed fields translated from JavaScript `computeVia`
  * bodies. A translation has to give the value the JavaScript did, and BXL's
@@ -54,16 +55,29 @@
  *   element and the separator converted as `js_string` does and `null`
  *   elements as empty strings. A `v` that isn't an array has no `join` in
  *   JavaScript, so it throws.
+ * - `js_spread(v)`: `[...v]`. An array gives its elements and a string its
+ *   code points. Anything else, `null` included, can't be spread, so it throws.
+ * - `js_flat(v; depth)`: `v.flat(depth)` on an array.
+ * - `js_sort(v)`: `v.sort()` on a copy of an array, which compares elements as
+ *   `js_string` converts them, by UTF-16 code unit. A `null` element sorts as
+ *   the text "null".
+ * - `js_sort(v; keys; order)`: `v.sort(comparator)` on a copy of an array, for
+ *   a comparator that compares keys. `keys` holds a list of keys for each
+ *   element, and `order` says how to compare them, as the comparator would
+ *   with `a` and `b` for the keys: `"a - b"`, `"a < b"`, for the `-1`, `1` or
+ *   `0` that `<` and `>` give, or `"a.localeCompare(b)"`. Swapping `a` and `b`
+ *   reverses one, and `" || "` joins one for each key. `localeCompare` is
+ *   en-US's, wherever the formula runs, and throws unless `a` is a string.
  * - `js_length(v)`: `v.length`. A string gives its UTF-16 length and an array
  *   its number of elements. An object gives its own `length` field, and
  *   anything else has none, so it is `null`.
- * - `js_slice(v; start)`, `js_slice(v; start; end)`, `js_includes(v; search)`
- *   and `js_includes(v; search; from)`: the methods strings and arrays both
- *   have, by the kind of `v`. JavaScript looks for an object in an array by
- *   identity, which BXL doesn't keep, so `js_includes` refuses to look for
- *   one in an array that holds any. It also refuses to look for `null` in an
- *   array that holds one, since the `null` may stand for an omitted field,
- *   whose `undefined` JavaScript wouldn't find there.
+ * - `js_slice(v; start; end)`, `js_includes(v; search; from)` and
+ *   `js_index_of(v; search; from)`, whose last argument may be left out: the
+ *   methods strings and arrays both have, by the kind of `v`. JavaScript looks
+ *   for an object in an array by identity, which BXL doesn't keep, so the last
+ *   two refuse to look for one in an array that holds any. They also refuse to
+ *   look for `null` in an array that holds one, since the `null` may stand for
+ *   an omitted field, whose `undefined` JavaScript wouldn't find there.
  * - `js_trim(v)`, `js_upper(v)`, `js_lower(v)`, `js_substring(v; start; end)`,
  *   `js_split(v; separator; limit)`, `js_starts_with(v; search; position)`,
  *   `js_ends_with(v; search; end)`, `js_pad_start(v; length; fill)` and
@@ -112,7 +126,10 @@ import { JqEvaluateError } from '../../jqtools/errors.ts';
 import {
   chargeAllocation,
   chargeCaseMapping,
+  chargeSort,
+  chargeStringScan,
   chargeWork,
+  sizeOfArraySlots,
   sizeOfString,
   sizeOfStringArray,
 } from '../../jqtools/evaluate/runtimeState.ts';
@@ -131,9 +148,11 @@ function isObject(value: unknown): value is object {
  * Array.prototype.join: null and undefined elements print as "". The result
  * is charged against the allocation limit each time its length doubles, so a
  * long separator repeated over a long array stops at the limit instead of
- * growing past what a string can hold.
+ * growing past what a string can hold. Each element is charged as work, since
+ * one builtin can convert the same array many times.
  */
 function jsJoin(values: unknown[], separator: string): string {
+  chargeWork(values.length);
   let out = '';
   let nextCharge = 64 * 1024;
   for (let index = 0; index < values.length; index++) {
@@ -261,6 +280,12 @@ const METHODS: Record<
     required: 1,
     arrayArgs: [searchable, jsNumber],
   },
+  js_index_of: {
+    method: 'indexOf',
+    args: [jsString, jsNumber],
+    required: 1,
+    arrayArgs: [searchable, jsNumber],
+  },
   js_starts_with: {
     method: 'startsWith',
     args: [jsString, jsNumber],
@@ -372,6 +397,153 @@ function methodFilters(): Record<string, BareNativeFilter> {
   return filters;
 }
 
+/**
+ * `values.flat(depth)`, added to `out`. One list can sit in another any number
+ * of times, so what it builds can be far larger than what it is given: it is
+ * charged each time its length doubles, and the elements visited as work.
+ */
+function flatten(values: unknown[], depth: number, out: unknown[]): unknown[] {
+  chargeWork(values.length + 1);
+  for (const element of values) {
+    if (depth >= 1 && Array.isArray(element)) {
+      flatten(element, depth - 1, out);
+      continue;
+    }
+    if (out.length >= 1024 && (out.length & (out.length - 1)) === 0) {
+      chargeAllocation(sizeOfArraySlots(out.length * 2));
+    }
+    out.push(element);
+  }
+  return out;
+}
+
+/**
+ * `convert` for each of a sort's elements, before it compares any. The text a
+ * list converts to can be long, and one list can be many elements, so the text
+ * made so far is charged as it grows.
+ */
+function sortKeys<T>(values: unknown[], convert: (value: unknown) => T): T[] {
+  let made = 0;
+  return values.map((value) => {
+    chargeWork(1);
+    const key = convert(value);
+    if (typeof key === 'string' && typeof value !== 'string') {
+      made += sizeOfString(key.length);
+      chargeAllocation(made);
+    }
+    return key;
+  });
+}
+
+function byLess(a: any, b: any): number {
+  chargeStringScan(a);
+  return a < b ? -1 : b < a ? 1 : 0;
+}
+
+// The collation is pinned, so a sort doesn't depend on where it runs.
+let collator: Intl.Collator | undefined;
+
+function byLocale(a: unknown, b: unknown): number {
+  if (typeof a !== 'string') {
+    throw new JqEvaluateError('localeCompare is called on a string');
+  }
+  const other = jsString(b);
+  // A comparison takes about 200ns, then 2ns for each character up to where
+  // the strings differ, or as much as 80ns for a combining mark.
+  chargeWork(4 + (Math.min(a.length, other.length) >> 1));
+  collator ??= new Intl.Collator('en-US');
+  return collator.compare(a, other);
+}
+
+// How `js_sort` compares two keys, and what it converts each key to first.
+const KEY_ORDERS: Record<
+  string,
+  {
+    convert: (key: unknown) => unknown;
+    compare: (a: any, b: any) => number | bigint;
+  }
+> = {
+  'a - b': {
+    convert: (key) => {
+      const primitive = jsPrimitive(key, 'number');
+      if (typeof primitive === 'string') {
+        // `Number` reads a long numeral whole, at about 3ns a character.
+        chargeWork(primitive.length >> 4);
+      }
+      return typeof primitive === 'bigint' ? primitive : Number(primitive);
+    },
+    compare: (a, b) => a - b,
+  },
+  'a < b': { convert: (key) => jsPrimitive(key, 'number'), compare: byLess },
+  'a.localeCompare(b)': { convert: (key) => key, compare: byLocale },
+};
+for (const [order, { convert, compare }] of Object.entries(KEY_ORDERS)) {
+  const reversed = order.replace(/[ab]\b/g, (name) =>
+    name === 'a' ? 'b' : 'a',
+  );
+  KEY_ORDERS[reversed] = { convert, compare: (a, b) => compare(b, a) };
+}
+
+/** Sorts by keys as `Array.prototype.sort` does with a comparator of them. */
+function sortByKeys(values: unknown[], keys: unknown, order: unknown) {
+  const orders = String(order)
+    .split(' || ')
+    .map((name) => {
+      if (!Object.hasOwn(KEY_ORDERS, name)) {
+        throw new JqEvaluateError(
+          `js_sort has no order ${JSON.stringify(name)}`,
+        );
+      }
+      return KEY_ORDERS[name];
+    });
+  if (
+    !Array.isArray(keys) ||
+    keys.length !== values.length ||
+    !keys.every((row) => Array.isArray(row) && row.length === orders.length)
+  ) {
+    throw new JqEvaluateError('js_sort takes a list of keys for each element');
+  }
+  if (values.length < 2) {
+    return [...values];
+  }
+  const columns = orders.map(({ convert }, column) =>
+    sortKeys(
+      keys.map((row) => row[column]),
+      convert,
+    ),
+  );
+  chargeSort(values.length);
+  const positions = values.map((_, position) => position);
+  try {
+    positions.sort((a, b) => {
+      let result: number | bigint = 0;
+      for (let i = 0; i < orders.length && !result; i++) {
+        chargeWork(1);
+        result = orders[i].compare(columns[i][a], columns[i][b]);
+      }
+      // JavaScript converts what a comparator returns, and refuses a bigint.
+      return result as number;
+    });
+  } catch (error) {
+    // Bigints, which don't mix with numbers and can't be a sort's answer.
+    if (error instanceof TypeError) {
+      throw new JqEvaluateError(error.message);
+    }
+    throw error;
+  }
+  return positions.map((position) => values[position]);
+}
+
+/** The array a list method is called on, or `null` for `null`. */
+function listOf(value: unknown, name: string): unknown[] | null {
+  if (value == null) return null;
+  if (!Array.isArray(value)) {
+    throw new JqEvaluateError(`${name} takes an array`);
+  }
+  chargeWork(value.length);
+  return value;
+}
+
 const bareNativeFilters: Record<string, BareNativeFilter> = {
   ...methodFilters(),
   *'js_truthy/1'(_input, value) {
@@ -462,6 +634,36 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
       throw new JqEvaluateError('js_join takes an array');
     }
     yield jsJoin(value, jsString(separator));
+  },
+  *'js_spread/1'(_input, value) {
+    if (typeof value === 'string') {
+      chargeAllocation(sizeOfStringArray(value.length, value.length));
+    } else if (!Array.isArray(value)) {
+      throw new JqEvaluateError('js_spread takes a list or a string');
+    }
+    chargeWork(value.length);
+    yield [...value];
+  },
+  *'js_flat/2'(_input, value, depth) {
+    const list = listOf(value, 'js_flat');
+    yield list && flatten(list, jsNumber(depth), []);
+  },
+  *'js_sort/1'(_input, value) {
+    const list = listOf(value, 'js_sort');
+    if (!list || list.length < 2) {
+      yield list && [...list];
+      return;
+    }
+    const keys = sortKeys(list, jsString);
+    chargeSort(list.length);
+    yield list
+      .map((_, position) => position)
+      .sort((a, b) => byLess(keys[a], keys[b]))
+      .map((position) => list[position]);
+  },
+  *'js_sort/3'(_input, value, keys, order) {
+    const list = listOf(value, 'js_sort');
+    yield list && sortByKeys(list, keys, order);
   },
   *'js_lt/2'(_input, left, right) {
     yield jsOperator(left, right, (a, b) => a < b);
