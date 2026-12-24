@@ -259,6 +259,10 @@ matter:
   a list by identity, which BXL doesn't keep, so `js_includes` refuses a card,
   a date or another list when the list holds any. The translator can't tell
   what a value is, so it translates the body and the evaluation fails.
+- **`includes` with an empty field is an error when the list holds `null`.**
+  JavaScript finds a stored `null` there and not an omitted field's
+  `undefined`, and BXL holds both as `null`. `this.tags.includes(this.tag)`
+  translates, and `js_includes` refuses that one case.
 - **A string method on another kind of value is an error,** as it is in
   JavaScript: `this.count.trim()` with a number in `count`.
 - **A value of the wrong kind can convert differently.** Reading `.name` from
