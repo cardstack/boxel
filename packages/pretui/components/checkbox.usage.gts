@@ -65,7 +65,7 @@ export class CheckboxUsage extends Component {
           @name='invalid'
           @defaultValue={{false}}
           @value={{this.invalid}}
-          @description='Sets aria-invalid and draws the box edge in --destructive-ink, unless disabled.'
+          @description='Sets aria-invalid and draws a 2px error edge, unless disabled.'
           @onInput={{this.setInvalid}}
         />
         <Args.Bool

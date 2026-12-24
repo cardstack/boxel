@@ -105,7 +105,7 @@ export class Checkbox extends Component<CheckboxSignature> {
           display: flex;
           align-items: var(--pretui-checkbox-align, center);
           gap: var(--pretui-checkbox-gap, 0.5rem);
-          font-size: var(--text-ui-md, 0.78125rem);
+          font-size: var(--text-ui-md, var(--boxel-font-size-xs));
           cursor: pointer;
         }
         .pretui-checkbox {
@@ -113,7 +113,7 @@ export class Checkbox extends Component<CheckboxSignature> {
           width: 0.9375rem;
           height: 0.9375rem;
           margin: 0;
-          border-radius: 0.3125rem;
+          border-radius: 0.1875rem;
           background: var(--pretui-control-rest, var(--field));
           box-shadow: 0 0 0 1px var(--pretui-control-border, var(--input));
           cursor: pointer;
@@ -123,10 +123,12 @@ export class Checkbox extends Component<CheckboxSignature> {
           transition: background var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
         }
-        .pretui-checkbox:hover:not(:checked):not(:indeterminate):not(
-            :disabled
-          ) {
-          background: var(--pretui-control-hover, var(--hover));
+        @media (hover: hover) {
+          .pretui-checkbox:hover:not(:checked):not(:indeterminate):not(
+              :disabled
+            ) {
+            background: var(--pretui-control-hover, var(--hover));
+          }
         }
         .pretui-checkbox:checked,
         .pretui-checkbox:indeterminate {
@@ -137,7 +139,10 @@ export class Checkbox extends Component<CheckboxSignature> {
                 --pretui-control-checked-border,
                 color-mix(in oklch, var(--primary) 70%, var(--border))
               ),
-            var(--pretui-edge-highlight, inset 0 1px 0 rgb(255 255 255 / 0.14));
+            var(
+              --pretui-edge-highlight,
+              inset 0 1px 0 color-mix(in oklch, white 14%, transparent)
+            );
         }
         .pretui-checkbox:checked::before {
           content: '';
@@ -145,12 +150,12 @@ export class Checkbox extends Component<CheckboxSignature> {
           height: 0.5625rem;
           background: var(--primary-foreground);
           clip-path: polygon(
-            14% 47%,
-            38% 70%,
-            86% 18%,
-            96% 30%,
-            39% 89%,
-            4% 58%
+            15% 46%,
+            38% 68%,
+            83% 0%,
+            99% 11%,
+            41% 100%,
+            1% 60%
           );
         }
         /* a mixed box shows a bar, whatever its checked state underneath; the
@@ -166,10 +171,25 @@ export class Checkbox extends Component<CheckboxSignature> {
           clip-path: none;
         }
         /* the error edge, also for an aria-invalid passed as an attribute; a
-           disabled box can't be fixed, so it shows none */
+           disabled box can't be fixed, so it shows none. Its second pixel goes
+           inward, so the box keeps its size */
         .pretui-checkbox[aria-invalid='true']:not(:disabled) {
           --pretui-control-border: var(--destructive-ink);
-          --pretui-control-checked-border: var(--destructive-ink);
+
+          box-shadow:
+            0 0 0 1px var(--pretui-control-border),
+            inset 0 0 0 1px var(--pretui-control-border);
+        }
+        /* the dark scheme's --destructive-ink is pale, so --destructive
+           reddens it */
+        @container style(--boxel-color-scheme: dark) {
+          .pretui-checkbox[aria-invalid='true']:not(:disabled) {
+            --pretui-control-border: color-mix(
+              in oklch,
+              var(--destructive),
+              var(--destructive-ink)
+            );
+          }
         }
         .pretui-checkbox:disabled {
           opacity: var(--boxel-disabled-opacity);
