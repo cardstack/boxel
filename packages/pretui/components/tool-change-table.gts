@@ -78,7 +78,8 @@ export class ToolChangeTable extends Component<ToolChangeTableSignature> {
     return this.args.rows.every((r) => r.skipped || chosen.includes(r.card));
   }
   toggleRow = (row: ToolChangeRow, event: Event) => {
-    let on = (event.target as HTMLInputElement).checked;
+    let box = event.target as HTMLInputElement;
+    let on = box.checked;
     let chosen = new Set(this.args.selected ?? []);
     if (on) {
       chosen.add(row.card);
@@ -88,6 +89,9 @@ export class ToolChangeTable extends Component<ToolChangeTableSignature> {
     this.args.onSelectionChange?.(
       this.args.rows.map((r) => r.card).filter((c) => chosen.has(c)),
     );
+    // controlled: the browser already moved the box, so put it back unless
+    // the owner took the change
+    box.checked = this.isSelected(row);
   };
   toggleAll = (event: Event) => {
     let on = (event.target as HTMLInputElement).checked;
@@ -124,7 +128,7 @@ export class ToolChangeTable extends Component<ToolChangeTableSignature> {
           </tr>
         </thead>
         <tbody>
-          {{#each this.shown as |row index|}}
+          {{#each this.shown key='card' as |row index|}}
             <tr
               data-skipped={{if row.skipped 'true'}}
               {{this.focusIfFirstShown index}}

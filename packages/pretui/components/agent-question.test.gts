@@ -94,4 +94,31 @@ module('Pretui | components/agent-question', function (hooks) {
     assert.dom('[data-test-pretui-agent-choice-image]').hasAttribute('alt', '');
     assert.dom('[data-test-pretui-agent-choice-image]').hasAttribute('src', 'https://example.test/a.png") ; position: fixed');
   });
+
+  test('focus stays on its choice when @choices is replaced', async function (assert) {
+    const TEAS: AgentChoice[] = [
+      { label: 'Oolong', value: 'tea-1' },
+      { label: 'Oolong', value: 'tea-2' },
+      { label: 'Puer' },
+    ];
+    class State {
+      @tracked choices = TEAS;
+    }
+    let state = new State();
+    await render(<template><AgentQuestion @question='Which tea?' @choices={{state.choices}} /></template>);
+    let choices = () => Array.from(q().querySelectorAll('[data-test-pretui-agent-choice]')) as HTMLElement[];
+    let focused = choices()[1]!;
+    focused.focus();
+
+    state.choices = TEAS.map((choice) => ({ ...choice, sub: 'Roasted' }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the same choices in new objects');
+    assert.dom(focused).includesText('Roasted', 'which shows its new line');
+
+    state.choices = [{ ...TEAS[2]! }, { ...TEAS[1]! }, { ...TEAS[1]! }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the choices around it reordered, removed and repeated');
+    assert.strictEqual(choices()[1], focused, 'not the other choice with its label');
+    assert.strictEqual(choices().length, 3, 'each still draws a button');
+  });
 });
