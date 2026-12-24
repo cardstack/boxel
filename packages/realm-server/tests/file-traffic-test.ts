@@ -17,8 +17,11 @@ import {
   createAutomationRun,
   creditsHeldByUnchargedFileTraffic,
   dbAdapterQuerier,
+  forgetReleasedJob,
   insertPermissions,
+  JobReleasedError,
   logger,
+  releaseJob,
   ri,
   rri,
   VirtualNetwork,
@@ -436,6 +439,19 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual((await ledger())[1], ['2026-11-13', broke, AUTOMATION, 5]);
   });
 
+  async function chargeJob(day: string, adapter: PgAdapter = dbAdapter) {
+    let job = automationStorageCharge({
+      dbAdapter: adapter,
+      meteredCharges: meteredChargesFor(dbAdapter, testPricing),
+      log: logger('test'),
+      reportStatus: () => {},
+    } as unknown as Parameters<typeof automationStorageCharge>[0]);
+    await job({
+      day,
+      jobInfo: { jobId: 1, reservationId: 1 },
+    } as unknown as Parameters<typeof job>[0]);
+  }
+
   // Runs the daily charge job with every query that contains `sql` failing.
   async function chargeJobFailingOn(sql: string, day: string) {
     let failing = new Proxy(dbAdapter, {
@@ -452,16 +468,7 @@ module(basename(import.meta.filename), function (hooks) {
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
-    let job = automationStorageCharge({
-      dbAdapter: failing,
-      meteredCharges: meteredChargesFor(dbAdapter, testPricing),
-      log: logger('test'),
-      reportStatus: () => {},
-    } as unknown as Parameters<typeof automationStorageCharge>[0]);
-    await job({
-      day,
-      jobInfo: { jobId: 1, reservationId: 1 },
-    } as unknown as Parameters<typeof job>[0]);
+    await chargeJob(day, failing);
   }
 
   test('traffic is charged by a job that fails to measure storage', async function (assert) {
@@ -473,6 +480,25 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await ledger(), [
       ['2026-11-10', PAYER, AUTOMATION, Math.ceil(creditsPerGb())],
     ]);
+  });
+
+  test('a job the queue released stops measuring storage', async function (assert) {
+    await dbAdapter.execute(
+      `UPDATE automations SET switched_on_at = '2026-11-10T08:00:00Z'`,
+    );
+    releaseJob(1);
+    try {
+      await assert.rejects(
+        chargeJob('2026-11-10'),
+        (error: unknown) => error instanceof JobReleasedError,
+      );
+    } finally {
+      forgetReleasedJob(1);
+    }
+    assert.deepEqual(
+      await dbAdapter.execute(`SELECT day FROM automation_storage_days`),
+      [],
+    );
   });
 
   test('storage is measured by a job that fails to charge traffic', async function (assert) {

@@ -27,7 +27,7 @@
 
 import { getAutomationStorage } from './automation-files.ts';
 import type { DBAdapter } from './db.ts';
-import { param, query } from './index.ts';
+import { JobReleasedError, param, query } from './index.ts';
 import {
   BYTES_PER_GB,
   type MeteredChargeResult,
@@ -71,7 +71,9 @@ interface AutomationToCharge {
 // through `day`, a UTC YYYY-MM-DD date that has ended. One automation's
 // failure doesn't stop the others; it is reported in `failed`, and the next
 // day's charge covers its span, which still starts after its last charge.
-// `onProgress` is called as each automation's files are measured.
+// `onProgress` is called as each automation's files are measured. When it
+// throws a `JobReleasedError`, the charge stops there, since the next copy of
+// the job measures what is left.
 export async function chargeAutomationStorage(
   dbAdapter: DBAdapter,
   meteredCharges: MeteredCharges,
@@ -101,6 +103,9 @@ export async function chargeAutomationStorage(
         await chargeOne(dbAdapter, meteredCharges, automation, day, onProgress),
       );
     } catch (error: unknown) {
+      if (error instanceof JobReleasedError) {
+        throw error;
+      }
       failed.push({
         automationId: automation.automation_id as RealmResourceIdentifier,
         error,

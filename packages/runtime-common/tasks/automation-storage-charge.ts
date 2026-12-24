@@ -1,6 +1,6 @@
 import type * as JSONTypes from 'json-typescript';
 import type { Task } from './index.ts';
-import { heartbeatJob, jobIdentity } from '../index.ts';
+import { heartbeatJob, jobIdentity, throwIfJobReleased } from '../index.ts';
 import { chargeAutomationStorage } from '../automation-storage-charge.ts';
 import { chargeFileTraffic } from '../file-traffic-charge.ts';
 
@@ -70,7 +70,12 @@ const automationStorageCharge: Task<
         dbAdapter,
         meteredCharges,
         day,
-        { onProgress: () => heartbeatJob(jobInfo?.reservationId) },
+        {
+          onProgress: () => {
+            throwIfJobReleased(jobInfo?.reservationId);
+            heartbeatJob(jobInfo?.reservationId);
+          },
+        },
       );
       for (let { automationId, error } of failed) {
         log.error(
