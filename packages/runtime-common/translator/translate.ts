@@ -199,8 +199,11 @@ class TooLarge extends Error {}
 // be repeated rather than bound. `nonNull` is true for a value of another
 // kind that is never `null`, such as a list the body builds. `kind` is `date`
 // when it is always a date. `hidesUndefined` is true when a value that may be
-// `undefined` was converted to make it, which can give JavaScript `NaN` or an
-// invalid date where BXL, converting `null`, has a number or 1970.
+// `undefined` may have been converted to make it, which can give JavaScript
+// `NaN` or an invalid date where BXL, converting `null`, has a number or 1970.
+// It is also true of a list that may hold such a value. A helper is
+// translated apart from its calls, so what one is given and what it gives
+// always may be one.
 interface Out {
   code: string;
   kind: 'bool' | 'string' | 'date' | 'value';
@@ -485,6 +488,9 @@ class Translator {
   private topLevel = new Set<t.Statement>();
   // Inside a rejected loop, whose `break` and `continue` are its own.
   private loopDepth = 0;
+  // Whether a value the function body being translated returns hides an
+  // `undefined`.
+  private returnsHidden = false;
 
   constructor(offset: number, module: EnclosingModule) {
     this.offset = offset;
@@ -643,6 +649,7 @@ class Translator {
       this.parameter(
         param.type === 'AssignmentPattern' ? param.left : param,
         'value',
+        true,
       ),
     );
     let body = this.callback(node, values, this.moduleScope).code;
@@ -695,10 +702,14 @@ class Translator {
     let next = (nextScope: Scope = scope) =>
       this.statements(list, index + 1, nextScope, rest);
     switch (statement.type) {
-      case 'ReturnStatement':
-        return statement.argument
-          ? this.expression(statement.argument, scope).code
-          : 'null';
+      case 'ReturnStatement': {
+        if (!statement.argument) {
+          return 'null';
+        }
+        let returned = this.expression(statement.argument, scope);
+        this.returnsHidden ||= hidesUndefined(returned);
+        return returned.code;
+      }
       case 'EmptyStatement':
         return next();
       case 'ExpressionStatement':
@@ -1079,11 +1090,7 @@ class Translator {
           this.within(scope, ...node.elements);
           return this.reject(node, 'array-literal');
         }
-        return list(
-          `[${node.elements
-            .map((element) => this.expression(element!, scope).code)
-            .join(', ')}]`,
-        );
+        return list(node.elements.map((el) => this.expression(el!, scope)));
       case 'ObjectExpression':
         for (let property of node.properties) {
           if (property.type === 'ObjectProperty') {
@@ -1321,10 +1328,7 @@ class Translator {
         if (object.name === 'Date' && method === 'UTC' && args.length > 0) {
           let parts = leading(7);
           return {
-            ...call(
-              'js_date_utc',
-              list(`[${parts.map((part) => part.code).join(', ')}]`),
-            ),
+            ...call('js_date_utc', list(parts)),
             hidesUndefined: parts.some(convertsUndefined),
           };
         }
@@ -1425,9 +1429,12 @@ class Translator {
       }
       return arg.out;
     });
-    return values.length > 0
-      ? call(helper.name, ...values)
-      : { code: helper.name, kind: 'value', cheap: false };
+    return {
+      ...(values.length > 0
+        ? call(helper.name, ...values)
+        : { code: helper.name, kind: 'value', cheap: false }),
+      hidesUndefined: true,
+    };
   }
 
   // A template literal is a jq string with an interpolation for each value.
@@ -1519,6 +1526,7 @@ class Translator {
         chain = { prefix: '', test: receiver.code, value: receiver };
       } else {
         let variable = this.variable('list');
+        variable.hidesUndefined = receiver.hidesUndefined;
         chain = {
           prefix: `${term(receiver)} as ${variable.code} | `,
           test: variable.code,
@@ -1540,6 +1548,7 @@ class Translator {
       code: chain.prefix ? `(${chain.prefix}${code})` : code,
       kind: 'value',
       cheap: false,
+      hidesUndefined: hidesUndefined(value),
       chain: { ...chain, value },
     };
   }
@@ -1577,7 +1586,7 @@ class Translator {
         ? CALLBACK_BUILTINS.get(fn.name)
         : undefined;
     if (builtin) {
-      item = this.variable('item');
+      item = this.parameter(undefined, 'item', hidesUndefined(value));
       source = `${term(value)}[] as ${item.code}`;
       result = call(builtin, item);
       if (builtin === 'js_truthy') {
@@ -1589,7 +1598,7 @@ class Translator {
       if (listParam) {
         value = this.bindList(value, bindings);
       }
-      item = this.parameter(itemParam, 'item');
+      item = this.parameter(itemParam, 'item', hidesUndefined(value));
       let index = this.parameter(indexParam, 'index');
       index.nonNull = true;
       source = indexParam
@@ -1603,11 +1612,16 @@ class Translator {
       return NULL;
     }
     this.within(scope, ...rest);
-    return list(
-      method === 'map'
-        ? `[${source} | ${result.code}]`
-        : `[${source} | if ${condition(result)} then ${item.code} else empty end]`,
-    );
+    return {
+      code:
+        method === 'map'
+          ? `[${source} | ${result.code}]`
+          : `[${source} | if ${condition(result)} then ${item.code} else empty end]`,
+      kind: 'value',
+      cheap: false,
+      nonNull: true,
+      hidesUndefined: hidesUndefined(method === 'map' ? result : item),
+    };
   }
 
   // jq's `reduce` runs its body on the accumulator, so the body binds that
@@ -1632,20 +1646,21 @@ class Translator {
     if (listParam) {
       value = this.bindList(value, bindings);
     }
-    let accumulator = this.parameter(accumulatorParam, 'result');
-    let item = this.parameter(itemParam, 'item');
+    // What an earlier item gave isn't known until the body is translated.
+    let accumulator = this.parameter(accumulatorParam, 'result', true);
+    let item = this.parameter(itemParam, 'item', hidesUndefined(value));
     let index = this.parameter(indexParam, 'index');
     index.nonNull = true;
     let outerCard = this.card;
     let card = (this.card ??= {});
-    let body: string;
+    let body: Out;
     try {
       body = this.applyCallback(
         fn,
         helper,
         [accumulator, item, index, value],
         scope,
-      ).code;
+      );
     } finally {
       this.card = outerCard;
     }
@@ -1665,12 +1680,13 @@ class Translator {
     }
     let code = bound(
       bindings,
-      `reduce ${source} (${start.code}; ${bound(inner, body)})`,
+      `reduce ${source} (${start.code}; ${bound(inner, body.code)})`,
     );
     return {
       code: bindings.length > 0 ? `(${code})` : code,
       kind: 'value',
       cheap: false,
+      hidesUndefined: hidesUndefined(start) || hidesUndefined(body),
     };
   }
 
@@ -1679,14 +1695,19 @@ class Translator {
   private bindList(value: Out, bindings: string[]): Out {
     let variable = this.variable('list');
     variable.nonNull = true;
+    variable.hidesUndefined = value.hidesUndefined;
     bindings.push(`${term(value)} as ${variable.code}`);
     return variable;
   }
 
-  // The variable a list method passes for `param`, named for it when it is a
-  // plain name.
-  private parameter(param: t.Node | undefined, fallback: string): Out {
-    return this.variable(param?.type === 'Identifier' ? param.name : fallback);
+  // The variable passed for `param`, named for it when it is a plain name.
+  private parameter(
+    param: t.Node | undefined,
+    fallback: string,
+    hidesUndefined = false,
+  ): Out {
+    let name = param?.type === 'Identifier' ? param.name : fallback;
+    return { ...this.variable(name), hidesUndefined };
   }
 
   // What a list method's callback gives for `values`: a call to the helper it
@@ -1746,10 +1767,11 @@ class Translator {
         }
       }
     });
-    let { thisIsCard, loopDepth } = this;
+    let { thisIsCard, loopDepth, returnsHidden } = this;
     // A `function`'s `this` is not the card's; an arrow function keeps it.
     this.thisIsCard = thisIsCard && fn.type === 'ArrowFunctionExpression';
     this.loopDepth = 0;
+    this.returnsHidden = false;
     try {
       if (fn.body.type !== 'BlockStatement') {
         let body = this.expression(fn.body, inner);
@@ -1761,10 +1783,16 @@ class Translator {
         this.enterBlock(block, inner),
         () => 'null',
       );
-      return { code: bound(bindings, code), kind: 'value', cheap: false };
+      return {
+        code: bound(bindings, code),
+        kind: 'value',
+        cheap: false,
+        hidesUndefined: this.returnsHidden,
+      };
     } finally {
       this.thisIsCard = thisIsCard;
       this.loopDepth = loopDepth;
+      this.returnsHidden = returnsHidden;
     }
   }
 
@@ -2069,14 +2097,23 @@ function propertyKey(
 // a valid key after `.`, except the literals `null`, `true` and `false`, so
 // those and names that aren't identifiers are quoted. A numeric key goes
 // through `js_index`, since jq refuses to index a string, where JavaScript
-// gives one of its characters.
+// gives one of its characters. An item may be a number the body converted, as
+// the list's `hidesUndefined` says. A length never is, nor is a property,
+// since the only objects a body has are the card's.
 function memberOf(base: Out | undefined, key: string | number): Out {
   if (typeof key === 'number') {
-    return call('js_index', base ?? literal('.'), literal(String(key)));
+    return {
+      ...call('js_index', base ?? literal('.'), literal(String(key))),
+      hidesUndefined: base?.hidesUndefined,
+    };
   }
   if (base && key === 'length') {
-    // A value that isn't a string or a list may have no length.
-    return { ...call('js_length', base), nonNull: base.kind === 'string' };
+    return {
+      ...call('js_length', base),
+      // A value that isn't a string or a list may have no length.
+      nonNull: base.kind === 'string',
+      hidesUndefined: false,
+    };
   }
   let suffix =
     IDENTIFIER.test(key) && !JQ_LITERALS.has(key)
@@ -2251,8 +2288,14 @@ function text(code: string): Out {
   return { code, kind: 'string', cheap: true };
 }
 
-function list(code: string): Out {
-  return { code, kind: 'value', cheap: false, nonNull: true };
+function list(items: Out[]): Out {
+  return {
+    code: `[${items.map((item) => item.code).join(', ')}]`,
+    kind: 'value',
+    cheap: false,
+    nonNull: true,
+    hidesUndefined: items.some(hidesUndefined),
+  };
 }
 
 function isNonNull(out: Out): boolean {

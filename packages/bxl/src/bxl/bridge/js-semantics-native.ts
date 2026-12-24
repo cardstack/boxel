@@ -206,12 +206,30 @@ function jsNumber(value: unknown): number {
 // by rules of their own. Each part has a fixed or capped length, so a match
 // takes constant time however long the text is.
 const ZONED_DATE =
-  /^(?!-0{6})(?:\d{4}|[+-]\d{6})(?:-\d\d){0,2}(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:\d\d))?$/;
+  /^(?!-0{6})(\d{4}|[+-]\d{6})(?:-(\d\d)(?:-(\d\d))?)?(?:T\d\d:\d\d(?::(\d\d)(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:\d\d))?$/;
+
+/**
+ * Whether `text`, in `ZONED_DATE`'s form, names a day its month doesn't have,
+ * such as `2026-02-30`, or a second past 59. ECMAScript defines neither, so
+ * one engine gives an invalid date and another the day or minute after.
+ */
+function enginesDisagreeOn(text: string): boolean {
+  const [, year, month, day, second] = ZONED_DATE.exec(text) ?? [];
+  if (Number(second) > 59) {
+    return true;
+  }
+  // Day 0 of the next month is this month's last.
+  const lastDay = new Date(0);
+  lastDay.setUTCFullYear(Number(year), Number(month), 0);
+  // Every engine finds a day past 31 invalid.
+  return Number(day) <= 31 && Number(day) > lastDay.getUTCDate();
+}
 
 /**
  * `new Date(value)`. Text in any other form than `ZONED_DATE`'s is read in the
  * host's time zone, or by rules each JavaScript engine sets for itself, so it
  * throws unless JavaScript finds no date in it, which gives an invalid date.
+ * So does text that `enginesDisagreeOn`.
  */
 function jsDate(value: unknown): Date {
   const primitive = jsPrimitive(value, 'number');
@@ -219,6 +237,12 @@ function jsDate(value: unknown): Date {
     return new Date(jsNumber(primitive));
   }
   chargeWork(primitive.length);
+  if (enginesDisagreeOn(primitive)) {
+    throw new JqEvaluateError(
+      'JavaScript engines read a day its month does not have, or a second ' +
+        'past 59, differently, so the date has no reproducible value',
+    );
+  }
   const date = new Date(primitive);
   if (!Number.isNaN(date.getTime()) && !ZONED_DATE.test(primitive)) {
     throw new JqEvaluateError(

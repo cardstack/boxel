@@ -1688,6 +1688,18 @@ const rejectsHelpers: Record<
     source: 'function () { return this.xs.map(show); }',
     reasons: [['nullable-argument', 'show']],
   },
+  'a NaN test in a helper, and of what a helper gives': {
+    modules: {
+      card: "const safe = (x) => Number.isNaN(x) ? 'bad' : 'ok'; const twice = (n) => n * 2;",
+    },
+    source:
+      'function () { return [safe(this.n * 1), Number.isNaN(twice(this.n)), Number.isNaN(this.xs.map(twice)[0])]; }',
+    reasons: [
+      ['nullable-argument', 'x', 'card safe'],
+      ['nullable-argument', 'twice(this.n)'],
+      ['nullable-argument', 'this.xs.map(twice)[0]'],
+    ],
+  },
   'arguments that may be null, or are rejected already, for a default': {
     modules: { card: "const show = (s = '-') => s;" },
     source:
@@ -2160,6 +2172,36 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
         ['nullable-argument', 'Number(`${-this.v}`)'],
       ],
     },
+  'a NaN test of a sum over items that may leave a number out': {
+    source:
+      "function() { const total = this.items.reduce((s, i) => s + i.price * i.qty, 0); return Number.isNaN(total) ? 'check prices' : total.toFixed(2); }",
+    reasons: [['nullable-argument', 'total']],
+  },
+  'a NaN test of a list item, or of what a callback is given or returns': {
+    source: `function() {
+      const list = [this.n * 1];
+      return [
+        Number.isNaN(list[0]),
+        Number.isNaN(Number(list.join())),
+        list.filter((a) => !Number.isNaN(a)),
+        list.map((b, i, all) => Number.isNaN(all[0])),
+        this.items.map((c) => { if (c.ok) { return c.n * 1; } return 0; }).map((d) => Number.isNaN(d)),
+        (this.items ?? this.others)?.map(Number).map((e) => Number.isNaN(e)),
+        this.items.reduce((sum, f) => Number.isNaN(sum) ? 0 : sum + f.n * 1, 0),
+        Number.isNaN(this.items.length),
+        this.items.map((g) => Number.isNaN(g.n)),
+      ];
+    }`,
+    reasons: [
+      ['nullable-argument', 'list[0]'],
+      ['nullable-argument', 'Number(list.join())'],
+      ['nullable-argument', 'a'],
+      ['nullable-argument', 'all[0]'],
+      ['nullable-argument', 'd'],
+      ['nullable-argument', 'e'],
+      ['nullable-argument', 'sum'],
+    ],
+  },
   'a number test given nothing, and one passed by a name with a dot': {
     source:
       'function() { return [isNaN(), Date.UTC(), this.a.filter(Number.isFinite)]; }',

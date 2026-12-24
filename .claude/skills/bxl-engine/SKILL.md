@@ -1022,10 +1022,11 @@ to call them.
   realm server and a viewer's browser don't share one. `js_date` takes a
   number, a `Date`, or text whose instant the text itself fixes: a date alone,
   which JavaScript reads as UTC, or a date and time with `Z` or an offset. It
-  throws on any other text JavaScript finds a date in, and gives an invalid
-  date, as JavaScript does, when there is none. The local getters and
-  `toLocaleDateString` have no builtin, and `js_to_locale_string` formats for
-  `en-US` alone.
+  throws on any other text JavaScript finds a date in, and on a day or second
+  that doesn't exist, such as `2026-02-30`, which engines read differently. It
+  gives an invalid date, as JavaScript does, when the text holds none. The
+  local getters and `toLocaleDateString` have no builtin, and
+  `js_to_locale_string` formats for `en-US` alone.
 - **`js_is_nan` and `js_is_finite` convert their argument; `js_number_is_nan`
   and `js_number_is_finite` don't,** as the global functions and `Number`'s
   differ.
@@ -1066,9 +1067,10 @@ to call them.
   whose value such a read reached (`undefinedReads`), and row parity
   (`compareIndexResults` in `runtime-common/index-runner/`) codes a
   difference there `undefined-read` when it has the shape this divergence
-  gives: `null` where BXL has a number, `"undefined"` where BXL printed
-  `"null"`, `false` where BXL's comparison was true, or absent where BXL
-  returned `null`. Any other difference at that field is still a mismatch.
+  gives: `null` where BXL has a number, text that prints `"undefined"` for
+  BXL's `"null"` or `"NaN"` for its number, `false` where BXL's comparison was
+  true, or absent where BXL returned `null`. Any other difference at that
+  field is still a mismatch.
   That includes a comparison feeding a condition: with `stock` omitted,
   `stock <= 0 ? "Out" : "In"` is `"In"` in JavaScript and `"Out"` in BXL. So
   a shadow mismatch on a field that read an omitted field or an empty link
