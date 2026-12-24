@@ -149,4 +149,14 @@ module('Pretui | components/agent-question', function (hooks) {
     await click('[data-test-pretui-agent-confirm]');
     assert.deepEqual(seen, ['tea-2']);
   });
+
+
+  test('of two choices that report the same value, only the picked one reads as picked', async function (assert) {
+    const SAME: AgentChoice[] = [{ label: 'First', value: 'x' }, { label: 'Second', value: 'x' }];
+    await render(<template><AgentQuestion @question='Which?' @choices={{SAME}} @confirm={{true}} /></template>);
+    await click('[data-test-pretui-agent-choice="Second"]');
+    assert.dom('[data-test-pretui-agent-choice="First"]').hasAttribute('aria-pressed', 'false');
+    assert.dom('[data-test-pretui-agent-choice="Second"]').hasAttribute('aria-pressed', 'true');
+    assert.dom('[data-test-pretui-agent-confirm]').hasText('Choose Second');
+  });
 });

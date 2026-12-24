@@ -70,11 +70,20 @@ export class AgentQuestion extends Component<AgentQuestionSignature> {
   get picked(): string | undefined {
     return this.args.answered ?? this.localPicked;
   }
-  /** what the choice picked but not yet confirmed (with @confirm) reports:
-   * its value, so the pick outlives a replaced `@choices` */
-  @tracked private selectedValue?: string;
+  /** the choice picked but not yet confirmed (with @confirm) */
+  @tracked private lastPicked?: AgentChoice;
+  /** found by its value once `@choices` is replaced, so the pick outlives that;
+   * the choice itself comes first, since two may report the same value */
   get selected(): AgentChoice | undefined {
-    return this.args.choices?.find(this.isSelected);
+    let picked = this.lastPicked;
+    if (!picked) {
+      return undefined;
+    }
+    let choices = this.args.choices ?? [];
+    return (
+      choices.find((c) => c === picked) ??
+      choices.find((c) => choiceValue(c) === choiceValue(picked))
+    );
   }
   /** the settled answer as words: a choice's label, not its value */
   get pickedLabel(): string | undefined {
@@ -99,14 +108,13 @@ export class AgentQuestion extends Component<AgentQuestionSignature> {
       ? `Use ${choice.label}`
       : `Choose ${choice.label}`;
   }
-  isSelected = (choice: AgentChoice) =>
-    choiceValue(choice) === this.selectedValue;
+  isSelected = (choice: AgentChoice) => choice === this.selected;
   pick = (choice: AgentChoice) => {
     if (this.args.readonly || this.args.pending) {
       return;
     }
     if (this.args.confirm) {
-      this.selectedValue = choiceValue(choice);
+      this.lastPicked = choice;
       return;
     }
     this.settle(choiceValue(choice));

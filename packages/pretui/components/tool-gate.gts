@@ -31,6 +31,9 @@ export interface ToolGateAction {
   declines?: boolean;
 }
 
+/** which answer this is, whatever its label reads now */
+const answerKey = (answer: ToolGateAction): string => answer.id ?? answer.label;
+
 export interface ToolGateSignature {
   Args: {
     /** the question, in one sentence: "This waits for your click." */
@@ -90,7 +93,7 @@ export interface ToolGateSignature {
  * ```
  */
 export class ToolGate extends Component<ToolGateSignature> {
-  /** the label of the action in flight; every answer waits on it */
+  /** the key of the action in flight; every answer waits on it */
   @tracked busy: string | undefined;
   @tracked declining = false;
   @tracked reason = '';
@@ -115,7 +118,7 @@ export class ToolGate extends Component<ToolGateSignature> {
    * `@actions` is replaced */
   get rows(): { key: string; answer: ToolGateAction }[] {
     return this.actions.map((answer) => ({
-      key: answer.id ?? answer.label,
+      key: answerKey(answer),
       answer,
     }));
   }
@@ -132,11 +135,12 @@ export class ToolGate extends Component<ToolGateSignature> {
       : this.args.prompt;
   }
   labelOf = (action: ToolGateAction): string =>
-    this.busy === action.label
+    this.isBusy(action)
       ? (action.busyLabel ?? `${action.label}…`)
       : action.label;
   kindOf = (action: ToolGateAction): string => action.kind ?? 'secondary';
-  isBusy = (action: ToolGateAction): boolean => this.busy === action.label;
+  isBusy = (action: ToolGateAction): boolean =>
+    this.busy === answerKey(action);
 
   act = async (action: ToolGateAction) => {
     if (this.busy) {
@@ -147,7 +151,7 @@ export class ToolGate extends Component<ToolGateSignature> {
       this.declining = true;
       return;
     }
-    this.busy = action.label;
+    this.busy = answerKey(action);
     try {
       await action.onAct();
     } finally {
@@ -171,7 +175,11 @@ export class ToolGate extends Component<ToolGateSignature> {
   /** the declining answer takes focus back as it reappears after Back or
    * Escape */
   refocus = modifier((element: HTMLElement, [action]: [ToolGateAction]) => {
-    if (this.returnTo?.label === action.label && !this.declining) {
+    if (
+      this.returnTo &&
+      answerKey(this.returnTo) === answerKey(action) &&
+      !this.declining
+    ) {
       this.returnTo = undefined;
       element.focus();
     }
