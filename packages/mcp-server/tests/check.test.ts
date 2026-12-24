@@ -21,6 +21,7 @@ import {
   CHECK_NEXT_MANY,
   CHECK_NEXT_PARTIAL,
   DEEP_NEXT_ERRORS,
+  DEEP_NEXT_UNAVAILABLE,
   MAX_DEEP_MODULES,
   MAX_WRITE_WAIT_MS,
   WAIT_MARGIN_MS,
@@ -608,7 +609,10 @@ test('with deep, loads each module the writes indexed, once, and only modules', 
     'errors',
     'deep leaves the writes checks as they were',
   );
-  assert.equal(result.next, CHECK_NEXT_MANY.errors + DEEP_NEXT_ERRORS);
+  assert.equal(
+    result.next,
+    CHECK_NEXT_MANY.errors + DEEP_NEXT_ERRORS + DEEP_NEXT_UNAVAILABLE,
+  );
 });
 
 test('without deep, loads no module', async () => {
@@ -694,6 +698,111 @@ test('with deep, nothing is loaded while a write is still pending', async () => 
   assert.equal(result.checks, 'pending');
   assert.deepEqual(loaded, [], 'no render is taken for an answer not kept');
   assert.equal(result.deep, undefined);
+});
+
+test('with deep, a write whose indexing never started holds up no other write', async () => {
+  let person = `${NOTES}person.gts`;
+  let loaded: string[] = [];
+  let result = await checkWrites(
+    realmWithModules(
+      {
+        w1: reportOn('w1', 'clean', { indexedURLs: [person] }),
+        w2: reportOn('w2', 'no-index-pass'),
+      },
+      { [person]: moduleResult(person) },
+      loaded,
+    ),
+    READER,
+    { workspace: NOTES, writeIds: ['w1', 'w2'] },
+    { budgetMs: CHECK_BUDGET_MS, deep: true },
+  );
+  assert.ok(!('refused' in result));
+  assert.deepEqual(loaded, [person]);
+  assert.deepEqual(result.deep, {
+    modules: [{ module: person, status: 'ok' }],
+  });
+});
+
+test("with deep, a renderer that couldn't finish is unavailable, not an error to fix", async () => {
+  let crashed = `${NOTES}crashed.gts`;
+  let stale = `${NOTES}stale.gts`;
+  let gateway = `${NOTES}gateway.gts`;
+  let broken = `${NOTES}broken.gts`;
+  let failed = (url: string, error: Record<string, unknown>) =>
+    ({
+      data: {
+        type: 'prerender-module-result',
+        id: url,
+        attributes: {
+          id: url,
+          status: 'error',
+          error: { type: 'module-error', error },
+        },
+      },
+    }) as unknown as JsonApiDocument;
+  let result = await checkWrites(
+    realmWithModules(
+      {
+        w1: reportOn('w1', 'clean', {
+          indexedURLs: [crashed, stale, gateway, broken],
+        }),
+      },
+      {
+        [crashed]: failed(crashed, { message: 'gone', rendererCrashed: true }),
+        [stale]: failed(stale, {
+          message: 'x',
+          title: 'Stale module response',
+        }),
+        [gateway]: failed(gateway, { message: 'bad gateway', status: 502 }),
+        [broken]: failed(broken, {
+          message: 'Pet is not defined',
+          status: 500,
+        }),
+      },
+    ),
+    READER,
+    { workspace: NOTES, writeIds: ['w1'] },
+    { budgetMs: CHECK_BUDGET_MS, deep: true },
+  );
+  assert.ok(!('refused' in result));
+  let statuses = Object.fromEntries(
+    (result.deep?.modules ?? []).map(({ module, status }) => [module, status]),
+  );
+  assert.deepEqual(statuses, {
+    [crashed]: 'unavailable',
+    [stale]: 'unavailable',
+    [gateway]: 'unavailable',
+    [broken]: 'error',
+  });
+  assert.equal(
+    result.next,
+    CHECK_NEXT.ok + DEEP_NEXT_ERRORS + DEEP_NEXT_UNAVAILABLE,
+  );
+});
+
+test('with deep, no render starts once the time has run out', async () => {
+  let person = `${NOTES}person.gts`;
+  let loaded: string[] = [];
+  let access = realmWithModules(
+    { w1: reportOn('w1', 'clean', { indexedURLs: [person] }) },
+    { [person]: moduleResult(person) },
+    loaded,
+  );
+  let result = await checkWrites(
+    { ...access, readFile: () => NEVER() },
+    READER,
+    { workspace: NOTES, writeIds: ['w1'] },
+    { budgetMs: 50, deep: true },
+  );
+  assert.ok(!('refused' in result));
+  assert.deepEqual(loaded, [], 'no render is taken past the time');
+  assert.deepEqual(result.deep?.modules, [
+    {
+      module: person,
+      status: 'unavailable',
+      message: "It didn't load within the check's time.",
+    },
+  ]);
 });
 
 test("with deep, a module that doesn't load within the budget is unavailable", async () => {

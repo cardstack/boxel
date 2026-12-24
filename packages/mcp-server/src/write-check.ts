@@ -154,6 +154,11 @@ export const DEEP_NEXT_ERRORS =
   ' A module in `deep` failed to load: re-read it and fix it as you would ' +
   'an indexing error.';
 
+// Added to `next` when a deep check couldn't load a module this time.
+export const DEEP_NEXT_UNAVAILABLE =
+  ' A module in `deep` could not be loaded this time: call `boxel_check` ' +
+  'with `deep` again in a minute to load it.';
+
 // The most modules one deep check loads, each a render the connection's
 // module-render rate counts.
 export const MAX_DEEP_MODULES = 5;
@@ -190,8 +195,14 @@ export async function checkWrites<C extends McpCaller>(
     let checks = checked as CheckedWithRows[];
     let combined = combinedChecks(checks);
     // A write still indexing is checked again, deep included, so nothing is
-    // loaded until every write has finished.
-    if (!deep || combined.writes.some((write) => write.checks === 'pending')) {
+    // loaded until every write has finished. A write whose indexing never
+    // started has no modules to load and holds up no other write's.
+    if (
+      !deep ||
+      combined.writes.some(
+        (write) => write.checks === 'pending' && write.cause !== 'not-started',
+      )
+    ) {
       return combined;
     }
     let { held, more } = await heldModules(
@@ -215,6 +226,9 @@ export async function checkWrites<C extends McpCaller>(
         combined.next +
         (loaded.some((module) => module.status === 'error')
           ? DEEP_NEXT_ERRORS
+          : '') +
+        (loaded.some((module) => module.status === 'unavailable')
+          ? DEEP_NEXT_UNAVAILABLE
           : ''),
       deep: { modules: loaded, ...(more > 0 ? { skipped: more } : {}) },
     };
@@ -293,9 +307,10 @@ async function loadModules<C extends McpCaller>(
       if (attributes?.status === 'ready') {
         return { module, status: 'ok' };
       }
-      let error = attributes?.error as
-        | { error?: { message?: unknown } }
-        | undefined;
+      let error = attributes?.error as { error?: ModuleError } | undefined;
+      if (rendererFailed(error?.error)) {
+        return { module, status: 'unavailable', message: RENDERER_FAILED };
+      }
       return {
         module,
         status: 'error',
@@ -371,6 +386,36 @@ function combinedChecks(checks: readonly WriteCheck[]): WriteCheck {
 const STOPPED = Symbol('stopped');
 
 const OUT_OF_TIME = "It didn't load within the check's time.";
+
+const RENDERER_FAILED = "The renderer couldn't finish loading it this time.";
+
+// The fields of a module check's error that say whether the module failed or
+// the renderer did. The connector can't import the realm's types (ADR 057
+// §1.1), so it reads them as data.
+interface ModuleError {
+  message?: unknown;
+  title?: unknown;
+  status?: unknown;
+  renderTimeout?: unknown;
+  rendererCrashed?: unknown;
+}
+
+// Whether a module check's error is the renderer's rather than the module's:
+// a render that timed out, a renderer that exited, a 502, 503 or 504 on the
+// way to it, or a stale response from a tab that had moved on. A module that
+// fails on its own carries none of these.
+function rendererFailed(error: ModuleError | undefined): boolean {
+  let status = Number(error?.status);
+  return (
+    error?.renderTimeout === true ||
+    error?.rendererCrashed === true ||
+    error?.title === 'Render timeout' ||
+    error?.title === 'Stale module response' ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
 
 // The realm's report on one write (`meta.write`). The connector can't import
 // the realm's types (ADR 057 §1.1), so it reads the report as data.
