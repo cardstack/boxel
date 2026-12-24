@@ -166,7 +166,7 @@ export type {
   PreparedBoxelRuntime,
 } from './boxel-runtime.ts';
 
-export const VERSION = '0.7.0-unstable.33';
+export const VERSION = '0.7.0-unstable.34';
 
 /**
  * Runtime identity: the version plus the set of behaviors this build of the
