@@ -436,6 +436,7 @@ import {
   resolveGatedOperation,
   runOperation,
   scopeCallerFor,
+  UnknownOperationFailure,
   storedFileUpdateOptions,
 } from './card-operations/dispatch.ts';
 import type {
@@ -479,6 +480,7 @@ import {
   namesForeignRealm,
   type AdmissionSubject,
 } from './card-operations/executors.ts';
+import { CAPABILITY_CHECK_CAP } from './card-operations/capability-wire.ts';
 import {
   checkCapabilities,
   type CapabilityCaller,
@@ -10348,7 +10350,87 @@ export class Realm {
       if (error.status >= 500) {
         throw new OperationsFailure(error);
       }
+      if (
+        err instanceof UnknownOperationFailure &&
+        error.code === 'unknown-operation'
+      ) {
+        error = await this.#withAvailableOperations(
+          error,
+          err,
+          requestContext,
+          clearance,
+        );
+      }
       return operationsRefused(clearance, error);
+    }
+  }
+
+  // An unknown name's refusal with the operations the caller may run on its
+  // target (`meta.available`), so a caller who sent a wrong name learns the
+  // right ones in the same answer. The target's names are put to the
+  // capability check as this caller, so the list says what `_capabilities`
+  // would tell them and nothing more: a name a policy doesn't grant them is
+  // left out. A caller who isn't signed in is told no list, since each
+  // question would count against their address, and so is one whose check
+  // fails: the refusal stands as the realm gave it either way.
+  async #withAvailableOperations(
+    error: OperationError,
+    failure: UnknownOperationFailure,
+    requestContext: RequestContext,
+    clearance: Clearance,
+  ): Promise<OperationError> {
+    let { target, candidates } = failure;
+    let subject =
+      target.kind === 'instance'
+        ? target.url
+        : isResolvedCodeRef(target.codeRef)
+          ? target.codeRef
+          : undefined;
+    if (
+      requestContext.anonymousCaller ||
+      subject === undefined ||
+      candidates.length === 0
+    ) {
+      return error;
+    }
+    try {
+      // A call judged as a write was judged at both lanes, as the batch
+      // itself runs under them. One judged as a read was not judged for
+      // writes, so its write lane is settled as a capability check's is.
+      let lane: WriteLane =
+        clearance.level === 'write'
+          ? { coarseDeclined: this.#coarseDeclined(requestContext) }
+          : await this.#settleWriteLane(requestContext, undefined);
+      let { answers } = await checkCapabilities(
+        clearance.run
+          ? this.#runOperationCore(
+              this.#runReadKeyOf(clearance.run),
+              clearance.run,
+            )
+          : this.operationCore,
+        candidates
+          .slice(0, CAPABILITY_CHECK_CAP)
+          .map((operation) => ({ target: subject, operation })),
+        {
+          caller: scopeCallerFor(clearance.effectiveUser ?? ''),
+          searchPrincipal: searchPrincipal(
+            clearance.effectiveUser,
+            clearance.realmAuthority,
+          ),
+          ...lane,
+        },
+      );
+      let available = answers
+        .filter(({ allowed }) => allowed)
+        .map(({ operation }) => operation);
+      return available.length > 0
+        ? { ...error, meta: { ...error.meta, available } }
+        : error;
+    } catch (e: unknown) {
+      this.#log.warn(
+        `could not list the operations available on ${typeof subject === 'string' ? subject : `${subject.module}/${subject.name}`}: ${String(e)}`,
+      );
+      return error;
     }
   }
 
@@ -10768,7 +10850,12 @@ export class Realm {
                 ? this.#callApiAnonymous(requestContext)
                 : {}),
               ...(definition.base === 'revertHistory'
-                ? { writeContext: call.writeContext }
+                ? {
+                    writeContext: call.writeContext,
+                    ...(caller.policyAudit
+                      ? { policyAudit: caller.policyAudit }
+                      : {}),
+                  }
                 : {}),
             },
           );
