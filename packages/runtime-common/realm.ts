@@ -16313,8 +16313,9 @@ export class Realm {
         // No HTTP route reaching here validates on the read's `version` —
         // each builds its own validator from a fingerprint of the file,
         // hashed from the bytes it caches or read off the handle it resolved
-        // — and `/mcp`'s read, which holds the whole body, hashes that, so
-        // none should pay to have one read off disk for it.
+        // — and `/mcp`'s read hashes the body where it reads all of it, and
+        // otherwise takes the hash the file's metadata records, so none
+        // should pay to have one read off disk for it.
         { ...opts, skipContentFingerprint: true },
       );
     } catch (e) {

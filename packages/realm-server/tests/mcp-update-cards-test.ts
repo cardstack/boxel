@@ -390,7 +390,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a card larger than a tool’s answer may be is updated', async function (assert) {
-    // A read cut to fit an answer reports no version, so the version is the
+    // The card is too large for a tool's answer, so the version is the
     // realm's own read's.
     let read = await realmAccess.runOperations(
       {

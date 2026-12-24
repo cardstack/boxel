@@ -96,7 +96,7 @@ function memoryRealmAccess(
         etag: `W/"${version}"`,
       };
     },
-    async readFile({ url, maxBytes }, caller) {
+    async readFile({ url, maxBytes, offset = 0 }, caller) {
       if (
         maxBytes !== undefined &&
         !(Number.isSafeInteger(maxBytes) && maxBytes > 0)
@@ -104,6 +104,12 @@ function memoryRealmAccess(
         return {
           refused: 'invalid-input',
           message: `maxBytes must be a positive whole number, not ${maxBytes}`,
+        };
+      }
+      if (!(Number.isSafeInteger(offset) && offset >= 0)) {
+        return {
+          refused: 'invalid-input',
+          message: `offset must be a whole number of bytes, not ${offset}`,
         };
       }
       let found = workspaceOf(store, files, url, caller);
@@ -142,12 +148,15 @@ function memoryRealmAccess(
         };
       }
       // This workspace holds only ASCII text, so a cut is a whole character.
-      if (maxBytes !== undefined && bytes.byteLength > maxBytes) {
+      let end = maxBytes === undefined ? bytes.byteLength : offset + maxBytes;
+      if (offset > 0 || bytes.byteLength > end) {
         return {
           ...file,
-          content: bytes.subarray(0, maxBytes).toString('utf8'),
-          truncated: true,
-          size: bytes.byteLength,
+          content: bytes.subarray(offset, end).toString('utf8'),
+          version,
+          ...(bytes.byteLength > end
+            ? { truncated: true as const, size: bytes.byteLength }
+            : {}),
         };
       }
       return { ...file, content, version };
