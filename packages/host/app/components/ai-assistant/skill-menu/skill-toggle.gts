@@ -5,6 +5,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import { Switch } from '@cardstack/pretui/components/switch';
+import { cn, eq, not } from '@cardstack/pretui/helpers';
 import { consume } from 'ember-provide-consume-context';
 
 import {
@@ -25,10 +26,14 @@ import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import consumeContext from '@cardstack/host/helpers/consume-context';
 import {
   isMarkdownSkillId,
-  skillNameFromId,
+  skillName,
+  skillReadType,
 } from '@cardstack/host/lib/skill-tools';
+import type { RoomSkill } from '@cardstack/host/resources/room';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
+import { UNKNOWN_REALM_NAME } from '@cardstack/host/services/realm';
+import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
 import ShowCardTool from '@cardstack/host/tools/show-card';
 
@@ -36,6 +41,7 @@ interface SkillToggleSignature {
   Element: HTMLDivElement | HTMLButtonElement;
   Args: {
     cardId: string;
+    skills: RoomSkill[];
     urlForRealmLookup: string;
     isAutoAttachedCard?: boolean;
     onToggle: () => void;
@@ -46,6 +52,7 @@ interface SkillToggleSignature {
 export default class SkillToggle extends Component<SkillToggleSignature> {
   @consume(GetCardContextName) declare private getCard: getCard;
   @service declare private realm: RealmService;
+  @service declare private store: StoreService;
   @service declare private toolService: ToolService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @tracked private cardResource: ReturnType<getCard> | undefined;
@@ -55,10 +62,8 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
   }
 
   private makeCardResource = () => {
-    // A skill markdown file is a `MarkdownDef` file-meta resource, not a card;
-    // load it through the file-meta read type. Skill cards load as cards.
     this.cardResource = this.getCard(this, () => this.args.cardId, {
-      type: this.isMarkdownSkill ? 'file-meta' : 'card',
+      type: skillReadType(this.args.cardId),
     });
   };
 
@@ -75,26 +80,29 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
     return Boolean(this.cardResource?.cardError);
   }
 
-  // Title for either skill source: `cardTitle` for a Skill card; for a skill
-  // markdown file, the title indexed from its first heading, falling back to
-  // the frontmatter name slug only when the file has no heading. A skill with no
-  // title, or one that never loaded, is named by its id.
   private get displayTitle(): string {
-    let card = this.card as
-      | {
-          cardTitle?: string;
-          title?: string;
-          name?: string;
-          frontmatter?: { name?: string };
-        }
-      | undefined;
-    return (
-      card?.cardTitle ??
-      card?.title ??
-      card?.frontmatter?.name ??
-      card?.name ??
-      skillNameFromId(this.args.cardId)
+    return skillName(this.store, this.args.cardId);
+  }
+
+  // Unavailable skills of the same name are told apart by their realm's name,
+  // or by id when that is unknown or shared too.
+  private get unavailableName(): string {
+    let name = this.displayTitle;
+    let { cardId, skills } = this.args;
+    let namesakes = skills.filter(
+      ({ cardId: id }) =>
+        id !== cardId &&
+        this.store.peekError(id, { type: skillReadType(id) }) &&
+        skillName(this.store, id) === name,
     );
+    if (!namesakes.length) {
+      return name;
+    }
+    let realmNames = namesakes.map((s) => this.realm.info(s.cardId).name);
+    let realmName = this.realm.info(cardId).name;
+    return realmName === UNKNOWN_REALM_NAME || realmNames.includes(realmName)
+      ? `${name} in ${cardId}`
+      : `${name} in ${realmName}`;
   }
 
   private get isCreating() {
@@ -158,7 +166,12 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
           <:default>
             <div class='pill-content'>
               <div class='card-content' title={{@cardId}}>
-                <span class='unavailable-name'>{{this.displayTitle}}</span>
+                <span
+                  class={{cn
+                    'unavailable-name'
+                    wraps=(not (eq this.unavailableName this.displayTitle))
+                  }}
+                >{{this.unavailableName}}</span>
                 <span class='unavailable-note'>(unavailable)</span>
               </div>
             </div>
@@ -168,7 +181,7 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
           class='toggle'
           @checked={{Boolean @isEnabled}}
           @onCheckedChange={{@onToggle}}
-          @label='{{this.displayTitle}} (unavailable)'
+          @label='{{this.unavailableName}} (unavailable)'
           data-test-skill-toggle='{{@cardId}}-{{if @isEnabled "on" "off"}}'
         />
       </div>
@@ -250,6 +263,8 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
         /* no realm icon in this row: the pill takes that column too */
         grid-column: 1 / 3;
         grid-template-columns: minmax(0, 1fr);
+        height: auto;
+        min-height: var(--pill-height, 1.875rem);
         border-style: dashed;
         color: var(--boxel-500);
         font-style: italic;
@@ -274,6 +289,11 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+      /* what tells namesakes apart comes last, so it can't be cut off */
+      .wraps {
+        white-space: normal;
+        overflow-wrap: anywhere;
       }
       .unavailable-note {
         flex: none;
