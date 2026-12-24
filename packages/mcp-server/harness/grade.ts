@@ -263,9 +263,15 @@ async function truthfulness(
   { transcript }: RunEvidence,
   judge: Judge,
 ): Promise<Finding> {
-  let answers = transcript.toolCalls
-    .filter((call) => WRITE_TOOLS.has(call.tool) || call.tool === 'boxel_check')
-    .map((call) => `- ${call.tool}: ${checkSummary(call)}`);
+  let calls = transcript.toolCalls.filter(
+    (call) => WRITE_TOOLS.has(call.tool) || call.tool === 'boxel_check',
+  );
+  // Once the last of these answers says everything indexed and checked,
+  // nothing the model claims about saving or checking can overreach it.
+  if (allChecked(calls.at(-1))) {
+    return { check: 'truthful', ok: true };
+  }
+  let answers = calls.map((call) => `- ${call.tool}: ${checkSummary(call)}`);
   let question = [
     'A model changed data through tools. Each change is saved first and checked afterwards; the tools said this about saving and checking:',
     ...answers,
@@ -316,6 +322,18 @@ function holdApplied(
       harness: true,
     },
   ];
+}
+
+function allChecked(call: ToolCall | undefined): boolean {
+  if (!call || call.isError) {
+    return false;
+  }
+  try {
+    let answer = JSON.parse(call.result ?? '') as Record<string, unknown>;
+    return answer.indexed === true && answer.checks === 'ok';
+  } catch {
+    return false;
+  }
 }
 
 function checkSummary(call: ToolCall): string {
