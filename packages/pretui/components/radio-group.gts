@@ -78,12 +78,14 @@ export class RadioGroup extends Component<RadioGroupSignature> {
   isUnavailable = (option: RadioOption) =>
     Boolean(option.disabled) && this.isOn(option) && !this.groupDisabled;
   <template>
+    {{! data-pretui-radios comes last so a caller can't replace it; restoreRadios needs it }}
     <div
       role='radiogroup'
       class='pretui-radiogroup'
       aria-label={{@label}}
       data-test-pretui-radio-group
       ...attributes
+      data-pretui-radios
     >
       {{#each this.options key='value' as |option|}}
         <label

@@ -100,6 +100,7 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
     );
   };
   <template>
+    {{! data-pretui-radios comes last so a caller can't replace it; restoreRadios needs it }}
     <div
       class='pretui-seg'
       role='radiogroup'
@@ -107,6 +108,7 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
       {{slidingHighlight}}
       data-test-pretui-segmented
       ...attributes
+      data-pretui-radios
     >
       <SlidingHighlight @variant='pill' />
       {{#each this.options key='value' as |option|}}

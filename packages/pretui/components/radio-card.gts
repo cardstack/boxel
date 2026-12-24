@@ -77,6 +77,7 @@ export class RadioCard extends Component<RadioCardSignature> {
   isAriaDisabled = (option: ChoiceCardOption) =>
     Boolean(option.disabled) && this.isOn(option) && !this.groupDisabled;
   <template>
+    {{! data-pretui-radios comes last so a caller can't replace it; restoreRadios needs it }}
     <ChoiceGrid
       role='radiogroup'
       aria-label={{@label}}
@@ -85,6 +86,7 @@ export class RadioCard extends Component<RadioCardSignature> {
       data-variant={{@variant}}
       data-test-pretui-radio-card
       ...attributes
+      data-pretui-radios
     >
       {{#each this.options key='value' as |option|}}
         <OptionCard

@@ -243,4 +243,10 @@ module('Pretui | components/radio-group', function (hooks) {
     await settled();
     assert.strictEqual(checkedValue(), 'green');
   });
+
+  test('a declined pick is undone when the caller overrides the role', async function (assert) {
+    await render(<template><RadioGroup @options={{OPTIONS}} @value='green' role='group' /></template>);
+    await click(radios()[1]!);
+    assert.deepEqual(radios().map((radio) => radio.checked), [true, false, false]);
+  });
 });

@@ -312,4 +312,10 @@ module('Pretui | components/radio-card', function (hooks) {
     await settled();
     assert.strictEqual(document.activeElement, focused, 'the selection becoming disabled');
   });
+
+  test('RadioCard: a declined pick is undone when the caller overrides the role', async function (assert) {
+    await render(<template><RadioCard @options={{PLANS}} @value='starter' role='group' /></template>);
+    await click(radios()[1]!);
+    assert.deepEqual(radios().map((radio) => radio.checked), [true, false, false]);
+  });
 });
