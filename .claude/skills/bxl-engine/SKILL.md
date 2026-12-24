@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment. Also covers the codemod core (`convertModule`), with what it edits in a module, what it never touches, and its read-back check.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -1095,6 +1095,49 @@ the card. A list callback therefore binds its item with
 where jq replaces `.`, with the accumulator, so inside its body a card field
 reads through `$card`, bound before the `reduce`. A new form that changes `.`
 needs the same treatment, or its card reads silently read something else.
+
+## The codemod core
+
+`convertModule` in `packages/runtime-common/codemod/convert-module.ts` takes
+one module's IR and authored source and gives back the source with each
+JavaScript `computeVia` the translator can express written as
+``bxl(jq`…`)``. It calls the same `HelperTranslator` as everything else that
+translates, so what it writes is what the shadow measured. It reads and
+writes no files.
+
+- **It finds bodies from the module IR.** Each field whose `computeVia` is a
+  `js-compute` marker is one, and the marker's span is the text it replaces.
+  A method's span includes its key, so `computeVia() { … }` becomes
+  ``computeVia: bxl(jq`…`)``. A comment inside a body moves ahead of the
+  formula, except a directive such as `@ts-expect-error` or `eslint-disable`,
+  which is about the JavaScript.
+- **Otherwise it edits only imports.** It reuses the module's bindings of
+  `bxl` and `jq`, aliased or through a namespace, and otherwise adds them to
+  the module's `@cardstack/bxl` import or writes a new one, as `bxl2` or `jq2`
+  when the name is taken, or when a class expression that holds a converted
+  field has it as its own name. It removes an imported name, types included, when
+  only converted bodies used it. A name that appears anywhere in a template
+  counts as used, and one with a comment beside it in the import list stays, as
+  does a whole import with a comment in it or after it on its line.
+- **It never touches anything else:** other comments, formatting, templates,
+  methods, JavaScript helpers, or a `computeVia` it can't convert. It doesn't
+  run a formatter.
+- **It converts field by field.** `left` lists each field that is still
+  JavaScript, and `why`: `rejected`, with the translator's reasons;
+  `calls-helpers`, for a body that needs BXL helpers; `read-back-failed`; or
+  `module-unchanged`.
+- **It reads its output back.** The result is parsed again, and each converted
+  field must hold exactly the formula the translator gave. If one doesn't, it
+  returns the authored source: that field is `read-back-failed` and the others
+  it would have converted are `module-unchanged`. A `read-back-failed` is a bug
+  in the codemod or the parser, never in the card.
+- **A second run changes nothing,** since a converted field is no longer a
+  `js-compute` marker. A `HelperTranslator` keeps the modules it reads, so use
+  a new one after writing a module.
+
+Its tests (`realm-server/tests/convert-module-test.ts`) need no stack. One of
+them compiles and loads a module before and after conversion, as the browser
+does, and compares what its fields compute.
 
 ## Key files
 

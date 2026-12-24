@@ -889,6 +889,105 @@ module('Integration | enumField', function (hooks) {
       .exists('atom sets fallback marker for unmatched value');
   });
 
+  test('embedded shows the label and icon of the matching option', async function (assert) {
+    const RoastField = enumField(StringField, {
+      options: [
+        { value: 'medium', label: 'Medium roast' },
+        { value: 'dark', label: 'Dark roast', icon: ArrowUpIcon },
+      ],
+    });
+
+    class Coffee extends CardDef {
+      @field roast = contains(RoastField);
+      @field decafRoast = contains(RoastField);
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div data-test-roast><@fields.roast /></div>
+          <div data-test-decaf-roast><@fields.decafRoast /></div>
+        </template>
+      };
+    }
+
+    let coffee = new Coffee({ roast: 'medium', decafRoast: 'dark' });
+    await renderCard(loader, coffee, 'isolated');
+    assert.dom('[data-test-roast]').hasText('Medium roast');
+    assert.dom('[data-test-roast] svg').doesNotExist();
+    assert.dom('[data-test-decaf-roast]').hasText('Dark roast');
+    assert.dom('[data-test-decaf-roast] svg').exists({ count: 1 });
+  });
+
+  test('embedded reads the same as atom for an unmatched and an unset value', async function (assert) {
+    const RoastField = enumField(StringField, {
+      options: [{ value: 'medium', label: 'Medium roast' }],
+    });
+
+    class Coffee extends CardDef {
+      @field unmatched = contains(RoastField);
+      @field unset = contains(RoastField);
+      @field customUnset = contains(RoastField, {
+        configuration: enumConfig({
+          options: ['medium'],
+          unsetLabel: 'Not chosen',
+        }),
+      });
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div data-test-embedded='unmatched'><@fields.unmatched /></div>
+          <div data-test-atom='unmatched'><@fields.unmatched
+              @format='atom'
+            /></div>
+          <div data-test-embedded='unset'><@fields.unset /></div>
+          <div data-test-atom='unset'><@fields.unset @format='atom' /></div>
+          <div data-test-embedded='customUnset'><@fields.customUnset /></div>
+          <div data-test-atom='customUnset'><@fields.customUnset
+              @format='atom'
+            /></div>
+        </template>
+      };
+    }
+
+    let coffee = new Coffee({
+      unmatched: 'espresso',
+      unset: null,
+      customUnset: null,
+    });
+    await renderCard(loader, coffee, 'isolated');
+    for (let [name, text] of [
+      ['unmatched', 'espresso'],
+      ['unset', '—'],
+      ['customUnset', 'Not chosen'],
+    ]) {
+      assert.dom(`[data-test-embedded="${name}"]`).hasText(text);
+      assert.dom(`[data-test-atom="${name}"]`).hasText(text);
+    }
+  });
+
+  test('a subclass that overrides embedded keeps its own', async function (assert) {
+    const RoastField = enumField(StringField, {
+      options: [{ value: 'medium', label: 'Medium roast' }],
+    });
+    class CustomRoastField extends RoastField {
+      static embedded = class Embedded extends Component<typeof this> {
+        <template>custom {{@model}}</template>
+      };
+    }
+
+    class Coffee extends CardDef {
+      @field roast = contains(CustomRoastField);
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div data-test-embedded><@fields.roast /></div>
+          <div data-test-atom><@fields.roast @format='atom' /></div>
+        </template>
+      };
+    }
+
+    let coffee = new Coffee({ roast: 'medium' });
+    await renderCard(loader, coffee, 'isolated');
+    assert.dom('[data-test-embedded]').hasText('custom medium');
+    assert.dom('[data-test-atom]').hasText('Medium roast');
+  });
+
   test('throws error for duplicate primitive option values', async function (assert) {
     assert.expect(1);
 
