@@ -234,7 +234,9 @@ export class ModuleGraph {
     // It looks up the module of every function a body calls and constant it
     // reads, and of those the functions use, whether or not the body translates.
     // For a constant table, it also looks up what each module on the way to it
-    // imports, since code there that changes the table makes it no constant.
+    // imports, to find every name that code there has for the table. The
+    // translator rejects a table that code there or in the declaring module may
+    // change. It doesn't see a change made in any other module.
     let translator = new HelperTranslator(async (specifier, from) => {
       try {
         return await classes.importedModule(specifier, from);

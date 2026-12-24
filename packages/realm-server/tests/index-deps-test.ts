@@ -419,6 +419,20 @@ import { LABELS } from './labels';
 export const scale = (x) => x * RATE;
 export const first = LABELS.a;
 `,
+      'lookup.ts': `
+import { LABELS } from './labels';
+import { NAMES } from './alias';
+export const look = (k) => LABELS[k] ?? '';
+export const first = NAMES.a;
+`,
+      'helped.gts': `
+import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+import { look } from './lookup';
+export class Helped extends CardDef {
+  @field k = contains(StringField);
+  @field label = contains(StringField, { computeVia() { return look(this.k); } });
+}
+`,
       'table.gts': `
 import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
 import { LABELS } from './barrel';
@@ -442,7 +456,12 @@ export class Scalar extends CardDef {
       [
         ref('./table', 'Table'),
         ['./alias', './barrel', './labels', './table'],
-        'a table, what re-exports it, and another import that could change it',
+        'a table, what re-exports it, and what the card’s other imports name',
+      ],
+      [
+        ref('./helped', 'Helped'),
+        ['./alias', './helped', './labels', './lookup'],
+        'a table that a function reads, and what its module’s other imports name',
       ],
       [
         ref('./scalar', 'Scalar'),
