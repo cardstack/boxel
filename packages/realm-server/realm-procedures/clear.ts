@@ -29,7 +29,8 @@
 //    by the controller, and not here.
 // 5. The target: nothing to judge for the caller; for a realm, its ACL
 //    (the caller's own row, `*`, and `users` for a user with an account),
-//    the realm's administrators for `administer`, its direct writers for a
+//    the realm's administrators for `administer` or where the posture asks
+//    for them at another level (`asAdministrator`), its direct writers for a
 //    call made in a person's name; for several realms, which the caller
 //    reads, which it reaches only through their policy, and which serve it
 //    nothing (`clearRealms`). For a caller who presented no credential on a
@@ -573,8 +574,11 @@ async function judgeRealm(
       )
     : [...(rows['*'] ?? [])];
 
+  // A route that asks for the realm's administrators at `read` or `write`
+  // (`asAdministrator`) is judged as `administer` is.
+  let administers = level === 'administer' || posture.asAdministrator === true;
   let allowed: boolean;
-  if (level === 'administer') {
+  if (level === 'administer' || posture.asAdministrator) {
     allowed =
       !!user &&
       isRealmAdministrator(
@@ -598,14 +602,14 @@ async function judgeRealm(
     if (!user) {
       return refusal(
         requester,
-        level === 'administer' ? 'final' : 'unauthenticated',
+        administers ? 'final' : 'unauthenticated',
         { code: 'authentication-required' },
         `Authorization required for realm ${target.realm}`,
       );
     }
     return refusal(
       requester,
-      level === 'administer' ? 'final' : 'insufficient',
+      administers ? 'final' : 'insufficient',
       { code: 'forbidden' },
       posture.messages?.forbidden?.(user, target.realm) ??
         `${user} does not have enough permission to ${level} ${target.realm}`,
