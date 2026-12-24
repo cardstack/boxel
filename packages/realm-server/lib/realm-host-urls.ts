@@ -306,14 +306,23 @@ export class HostURLResolver {
 // stored HTML was rendered against. The predicate is the one of the partial
 // index `prerendered_html_rendered_against_url_index`, so the read touches
 // only those rows. A null `rendered_against_url` is the realm's URL.
+//
+// The read turns sequential scans off for its own transaction. The planner
+// can't estimate `rendered_against_url <> realm_url`, a comparison of two
+// columns: it expects most of the table to match, when a render records the
+// realm's own URL and the partial index holds few rows or none. Left to its
+// estimate it reads the whole table, every time this cache expires.
 async function loadRenderedAgainstURLs(
   dbAdapter: DBAdapter,
 ): Promise<RenderedAgainstURLs> {
-  let rows = (await query(dbAdapter, [
-    `SELECT DISTINCT realm_url, rendered_against_url FROM prerendered_html`,
-    `WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
-    `ORDER BY realm_url, rendered_against_url`,
-  ])) as { realm_url: string; rendered_against_url: string }[];
+  let rows = (await dbAdapter.withTransaction(async (txQuery) => {
+    await txQuery(['SET LOCAL enable_seqscan = off']);
+    return await txQuery([
+      `SELECT DISTINCT realm_url, rendered_against_url FROM prerendered_html`,
+      `WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
+      `ORDER BY realm_url, rendered_against_url`,
+    ]);
+  })) as { realm_url: string; rendered_against_url: string }[];
   let urls = new Map<string, string[]>();
   for (let row of rows) {
     let list = urls.get(row.realm_url);

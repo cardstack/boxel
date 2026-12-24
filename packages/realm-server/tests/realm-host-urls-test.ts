@@ -296,10 +296,12 @@ module(basename(import.meta.filename), function () {
       let held: Promise<void> | undefined;
       let adapter = {
         kind: 'pg',
+        // Only the read of the URLs stored HTML was rendered against runs in
+        // a transaction.
+        async withTransaction(fn: (txQuery: () => Promise<[]>) => unknown) {
+          return await fn(async () => []);
+        },
         async execute(sql: string, opts?: { bind?: unknown[] }) {
-          if (sql.includes('rendered_against_url')) {
-            return [];
-          }
           let host = String(opts?.bind?.[0]);
           queriedHosts.push(host);
           if (held) {
