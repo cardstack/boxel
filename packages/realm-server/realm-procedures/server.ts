@@ -7,6 +7,7 @@
 // both.
 
 import type { OAuthScope } from '@cardstack/runtime-common/oauth-route-admission';
+import type { CreateOAuthTabAuth } from '@cardstack/runtime-common/oauth-tab-token';
 import {
   executeProcedure,
   type Executed,
@@ -57,6 +58,9 @@ export type RealmServerDeps = CreateRoutesArgs & {
     userId: string,
     permissions: RealmPermissions,
   ) => string;
+  // Mints the tab tokens a prerender tab reads realms with for an OAuth
+  // caller (`lib/oauth-tab-token.ts`), bound to the caller's grant.
+  createOAuthTabAuth: CreateOAuthTabAuth;
 };
 
 // Runs a realm-server procedure for a call: cleared by the realm server's

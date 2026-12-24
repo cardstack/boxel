@@ -132,7 +132,7 @@ const TRANSLATOR_MESSAGES: Record<
   'missing-return':
     'This code uses the result of a function that can end without returning a value, and a formula has only null. Return a value on every path, or give the result a fallback, as in `bonus(this.years) ?? 0`.',
   'nullable-argument':
-    "This code passes a value that may be empty where JavaScript treats null and undefined differently, and a formula has only null. If the code can treat the two alike, give the value the parameter's own default as a fallback, as in `padStart(5, fill ?? ' ')`.",
+    "This code passes a value that may be empty, or was worked out from one, where JavaScript treats null and undefined differently, and a formula has only null. If the code can treat the two alike, give the empty value a fallback: the parameter's own default, as in `padStart(5, fill ?? ' ')`, or, for `isNaN`, one given before the value is converted, as in `isNaN(Number(price ?? 0))`. To test a total or a function's result, write the value as a BXL formula.",
   'parameter-default':
     "This function has a parameter whose default isn't a plain value or a constant that holds one. Apply the default inside the function with `??`.",
   'unsupported-builtin':
@@ -141,6 +141,8 @@ const TRANSLATOR_MESSAGES: Record<
     "This code reads a variable or an import the codemod can't follow, such as one from a package, a constant built by a call, or a table the module does more with than read. Write its value into the formula. To share it between formulas, put it in a BXL helper.",
   'reads-clock':
     'This code reads the current time, but a computed field is stored when its card is indexed and keeps that value as time passes. Store the date, and move the calculation into the template that shows it.',
+  'reads-zone-or-locale':
+    'This code uses the time zone or language of the computer it runs on, so the stored value depends on where the card was indexed. Format the date or number in the template that shows it. To store part of a date that has a time, read it in UTC, as with `getUTCFullYear()` or `toISOString()`. To store a number as text, use `formatNumber(.price; 2)` in a formula.',
   'reads-random':
     'This code reads a random value, so the field would change each time its card is indexed. Set a stored field when the card is created, and read that.',
   'array-literal':
@@ -160,7 +162,7 @@ const TRANSLATOR_MESSAGES: Record<
   'unsupported-operator':
     "This code uses a JavaScript operator the codemod can't translate. Write the value as a BXL formula.",
   'new-expression':
-    "This code creates an object with `new`. Build the value in a BXL formula from the card's fields. To show a stored date another way, format it in the template.",
+    "This code creates an object with `new`. Build the value in a BXL formula from the card's fields.",
   callback:
     "This code defines a function inside the computed field. Write the function's steps in the formula, or make it a BXL helper.",
   'callback-reference':
