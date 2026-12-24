@@ -54,7 +54,7 @@ Sign in the browser the work happens in. Sessions live in each browser's own sto
 
 In the Chrome row the URL goes from the CLI to Chrome through a shell variable, so it never reaches the output, and `&&` stops Chrome opening when `boxel browse` fails (its error is on stderr). Run exactly that shape: never print `$url`, and don't add `echo`. Don't read the tab's address back to check it either. Chrome opens the URL in its last-used profile; if the user has several Chrome profiles, have them bring the right one forward first.
 
-**A browser you drive that isn't the user's.** You would have to navigate it to the URL yourself, which puts the token in your hands, so don't. Open that browser on the host, run `boxel browse … --profile <id> --print-url | pbcopy` (or the platform's clipboard tool), and ask the user to paste into its address bar within 2 minutes. The app then asks to confirm the account: click Continue as (`[data-test-confirm-sign-in-accept]`) once it names the right one. Pass `--host-url` when that browser is on a local or custom origin.
+**A browser you drive that isn't the user's.** You would have to navigate it to the URL yourself, which puts the token in your hands, so don't. Open that browser on the host, run `boxel browse … --profile <id> --print-url | pbcopy` (or the platform's clipboard tool), and ask the user to paste into its address bar within 2 minutes. The app then asks to confirm the account: click the button that starts **Continue as** (or **Switch to**) once it names the right one. Pass `--host-url` when that browser is on a local or custom origin.
 
 ## Keep the token out of your context
 
@@ -76,7 +76,7 @@ _Generated from the boxel-cli Commander tree by_ `pnpm build:plugin`. _Edit pros
 
 ### `boxel browse [card-path]`
 
-Open the Boxel app in your browser already signed in as your active profile or the one --profile names (a published-realm card URL opens directly, no sign-in needed)
+Open the Boxel app in your browser, which asks once to sign in as your active profile or the one --profile names (a published-realm card URL opens directly, no sign-in needed)
 
 **Arguments:**
 

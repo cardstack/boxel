@@ -179,7 +179,9 @@ forget the nonce once a token arrives, matched or not. The Boxel app MAY
 redeem a login token that such a token's OAuth client hands it in the URL of
 a top-level navigation. That token is one the app never asked for, so before
 it signs a signed-out app in, or switches a signed-in app to another account,
-the app MUST name the account it signs in as and have the user agree.
+the app MUST name the account it signs in as and have the user agree. The
+session it redeemed to name the account MUST be ended on the server when the
+user declines, and SHOULD be when the page goes away before they choose.
 
 The page to come back to MUST travel to the secure origin in the URL's
 fragment, never its query string. The secure origin MUST hand a token only to

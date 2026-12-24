@@ -18,6 +18,8 @@ import { resetPasswordParamsFrom } from '@cardstack/host/lib/reset-password-link
 import {
   clearRedirectGuard,
   currentAppPage,
+  SIGN_IN_AS_PARAM,
+  signInAsAccount,
   framing,
   landsOnWorkspaceChooser,
   noteRedirect,
@@ -151,9 +153,17 @@ export default class SecureSignIn extends Component {
 
   // A frame's link opens this app page in a tab of its own, which starts the
   // sign-in itself, so the nonce it keeps is in the tab the sign-in comes
-  // back to.
+  // back to. The account the page asks for goes with it.
   private get buttonURL() {
-    return this.framed ? currentAppPage() : this.signInURL;
+    if (!this.framed) {
+      return this.signInURL;
+    }
+    let url = new URL(currentAppPage());
+    let user = signInAsAccount();
+    if (user) {
+      url.searchParams.set(SIGN_IN_AS_PARAM, user);
+    }
+    return url.href;
   }
 
   constructor(owner: Owner, args: object) {
@@ -265,14 +275,15 @@ export default class SecureSignIn extends Component {
   };
 
   // Turning the account down ends the session redeemed to name it, and goes
-  // on to sign in as usual.
+  // on to sign in as usual. The confirmation page stays up, busy, until the
+  // session is ended.
   private decline = async () => {
     let auth = this.pendingAuth;
-    this.pendingAuth = undefined;
     if (auth) {
       await this.matrixService.discardLogin(auth);
     }
     this.redirect();
+    this.pendingAuth = undefined;
   };
 
   private signIn = restartableTask(async (auth: LoginResponse) => {

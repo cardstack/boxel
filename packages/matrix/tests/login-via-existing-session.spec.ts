@@ -337,7 +337,15 @@ test.describe('login_via_existing_session', () => {
       await createSubscribedUser('decline-switch-b');
     let { login_token } = await mintLoginToken(credentialsB.accessToken);
 
+    // The app redeems the token to name its account; that session is the
+    // one declining has to end.
+    let redeemed = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/_matrix/client/v3/login') &&
+        response.request().method() === 'POST',
+    );
     await page.goto(`${appURL}?loginToken=${login_token}`);
+    let { access_token: redeemedToken } = await (await redeemed).json();
     await expect(
       page.locator('[data-test-confirm-sign-in-account]'),
     ).toHaveText(credentialsB.userId);
@@ -347,6 +355,17 @@ test.describe('login_via_existing_session', () => {
       displayName: userA.username,
       userId: userA.credentials.userId,
     });
+    await expect
+      .poll(
+        async () =>
+          (
+            await fetch(`${getSynapseURL()}/_matrix/client/v3/account/whoami`, {
+              headers: { Authorization: `Bearer ${redeemedToken}` },
+            })
+          ).status,
+        { message: 'the session redeemed to name the account is ended' },
+      )
+      .toBe(401);
   });
 
   test('turning down a ?loginToken when the stored session is revoked goes on to sign in', async ({

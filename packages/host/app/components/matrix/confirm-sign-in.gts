@@ -33,6 +33,7 @@ export default class ConfirmSignIn extends Component<Signature> {
             You're signed in as
             <strong>{{@currentAccount}}</strong>.
           {{/if}}
+          Continue only if you asked to sign in as this account.
         </p>
         <Button
           @variant='primary'
@@ -93,6 +94,8 @@ export default class ConfirmSignIn extends Component<Signature> {
       }
       .action {
         width: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
       }
     </style>
   </template>
