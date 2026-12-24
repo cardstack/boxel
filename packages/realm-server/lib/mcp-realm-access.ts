@@ -1718,6 +1718,7 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     case 'forbidden':
     case 'not-a-direct-writer':
     case 'run-write-not-staged':
+    case 'not-a-run':
     case 'route-not-mapped':
     case 'insufficient-scope':
     case 'assume-user':
@@ -1761,11 +1762,13 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     case 'invalid-query':
     case 'invalid-capability-check':
     case 'empty-lint-source':
+    case 'invalid-automation-query':
       return 'invalid-input';
     case 'operation-refused':
     case 'operations-refused':
     case 'card-write-refused':
     case 'file-write-refused':
+    case 'run-refused':
       return isAlreadyExists(reason.error)
         ? 'already-exists'
         : codeOfStatus(reason.error.status);
