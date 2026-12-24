@@ -87,7 +87,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     }
 
     // A permission grant must reach a signed-in user's running session without
-    // a reload. `patchRealmPermissions` pushes `realms-list-updated` into each
+    // a reload. A permissions PATCH pushes `realms-list-updated` into each
     // affected user's session DM room; the host re-runs `_realm-auth` on it.
     // Grant a user who has an established session room and assert the push
     // lands there.
