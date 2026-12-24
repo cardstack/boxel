@@ -52,6 +52,10 @@ export type RefusalReason =
   // An automation run asked to remove a file in a realm it may only read,
   // which has no overlay to stage the removal in. Nothing was staged.
   | { code: 'run-write-not-staged' }
+  // A call to a route only an automation run may call
+  // (`RouteOptions.admitsOnlyRuns`) that is no such run. `title` is the
+  // error's title where the route's answer carries one.
+  | { code: 'not-a-run'; title?: string }
   // An OAuth token sent in the query string or a form body (RFC 6750 §2).
   | { code: 'token-not-in-header' }
   // A form body too large to look through for a token.
@@ -157,6 +161,14 @@ export type RefusalReason =
   // A lint whose source is empty, or only whitespace: there is nothing to
   // lint. Answered 400, as the lint route words its own answers.
   | { code: 'empty-lint-source' }
+  // An automation view's query that names no automation, or names one
+  // badly. Answered 400 with the message, as the automation views word
+  // their own answers.
+  | { code: 'invalid-automation-query' }
+  // A run route's own refusal of what the run asked, once Clear admitted
+  // it: a commit the realm won't take, a log request too large or
+  // malformed. Answered as the JSON:API error it is, at its status.
+  | { code: 'run-refused'; error: RunRefusal }
   // A connect session (ADR 052) the realm no longer accepts. `connectStatus`
   // tells the site whether the visitor signs in again or is signed out.
   | {
@@ -181,6 +193,16 @@ export interface CardWriteError {
   id?: string;
   lid?: string;
   included?: Record<string, unknown>;
+}
+
+// A run route's refusal (`run-refused`): its status, the stable `code` a
+// run reads, and what it says, with a title where the route's answer carries
+// one.
+export interface RunRefusal {
+  status: number;
+  code: string;
+  title?: string;
+  detail: string;
 }
 
 // A file write's refusal (`file-write-refused`), in one of the three forms
@@ -241,6 +263,7 @@ export const REFUSAL_REASON_CODES = [
   'archived',
   'not-a-direct-writer',
   'run-write-not-staged',
+  'not-a-run',
   'token-not-in-header',
   'form-body-too-large',
   'token-refused',
@@ -267,6 +290,8 @@ export const REFUSAL_REASON_CODES = [
   'invalid-query',
   'invalid-capability-check',
   'empty-lint-source',
+  'invalid-automation-query',
+  'run-refused',
   'connect-session-dead',
   'render-credential-unavailable',
 ] as const satisfies readonly RefusalReasonCode[];

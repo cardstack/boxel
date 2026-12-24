@@ -119,15 +119,21 @@ async function call(
   });
 }
 
-// What the realm reports on one write, as `_indexing-errors?touchedBy=` does.
+// What the realm reports on writes asked about together, as
+// `indexingErrors` with `touchedBy` as a list does: one outcome for each.
 function reportOn(
-  touchedBy: string,
+  touchedBy: string | string[] | undefined,
   outcome: string,
   data: JsonApiResource[] = [],
 ): JsonApiDocument {
   return {
     data,
-    meta: { transientRenderRetriesExhausted: 0, write: { touchedBy, outcome } },
+    meta: {
+      transientRenderRetriesExhausted: 0,
+      writes: [touchedBy ?? []]
+        .flat()
+        .map((id) => ({ touchedBy: id, outcome })),
+    },
   };
 }
 
@@ -404,7 +410,7 @@ test('after a write, checks the write first within its budget, then answers the 
     CARD,
     'the write is asked about in the workspace that holds the card',
   );
-  assert.equal(asked.touchedBy, 'w1');
+  assert.deepEqual(asked.touchedBy, ['w1']);
   assert.ok(
     (asked.waitMs ?? 0) < AFTER_WRITE_BUDGET_MS,
     'the realm waits within the read budget',
