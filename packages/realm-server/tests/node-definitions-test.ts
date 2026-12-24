@@ -193,9 +193,21 @@ module(basename(import.meta.filename), function (hooks) {
     nodeDefinitions = makeNodeDefinitions();
   });
 
-  hooks.afterEach(function () {
+  hooks.afterEach(async function () {
     sinon.restore();
     enableShadowIndex(false);
+    // An index pass leaves its HTML rendering to a job of its own. The realms'
+    // servers close next, and a job still running then retries each module it
+    // can't fetch while the teardown waits for it.
+    await waitUntil(
+      async () =>
+        (
+          await dbAdapter.execute(
+            `SELECT 1 FROM jobs WHERE job_type = 'prerender_html' AND status = 'unfulfilled'`,
+          )
+        ).length === 0,
+      { timeout: 30000, timeoutMessage: 'the HTML rendering did not finish' },
+    );
   });
 
   // Reads public realms, noting what is read and as whom.
