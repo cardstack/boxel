@@ -3546,12 +3546,18 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.13.2
+      '@types/pg':
+        specifier: 'catalog:'
+        version: 8.20.0
       concurrently:
         specifier: 'catalog:'
         version: 8.2.2
       eslint:
         specifier: 'catalog:'
         version: 10.15.0(supports-color@8.1.1)
+      pg:
+        specifier: 'catalog:'
+        version: 8.21.0
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
