@@ -103,16 +103,25 @@ function packTarball(destDir: string): string {
   return join(destDir, tarball);
 }
 
+// npm accepts a publish minutes before the registry serves it: 14 releases were
+// listed 2m36s to 7m09s after pnpm reported them published, so the wait allows
+// well over twice the slowest of those.
+const PROPAGATION_TIMEOUT_MS = 20 * 60_000;
+
 /**
- * Poll `npm view` until `version` resolves, absorbing the registry's
+ * Poll the registry until `version` can be downloaded, absorbing its
  * post-publish propagation delay.
  *
- * Only a concrete version makes this meaningful: `npm view pkg@1.2.3` errors
+ * The poll downloads the tarball with `npm pack` because the registry can list
+ * a version while its tarball still answers 404, which would fail the install
+ * that follows.
+ *
+ * Only a concrete version makes this meaningful: `npm pack pkg@1.2.3` errors
  * until that exact version exists, so the poll waits for it. A dist-tag
  * already resolves to some earlier release, so the poll would return
  * immediately and the checks could run against the *previous* artifact.
  */
-function waitForPublishedVersion(version: string): void {
+function waitForPublishedVersion(version: string, downloadDir: string): void {
   if (!CONCRETE_VERSION.test(version)) {
     console.warn(
       `WARNING: "${version}" is a dist-tag, not a concrete version. This ` +
@@ -121,23 +130,30 @@ function waitForPublishedVersion(version: string): void {
         `trustworthy post-publish check.`,
     );
   }
-  const deadline = Date.now() + 180_000;
+  const deadline = Date.now() + PROPAGATION_TIMEOUT_MS;
   let attempt = 0;
   for (;;) {
     const result = spawnSync(
       'npm',
-      ['view', `${PACKAGE_NAME}@${version}`, 'version'],
+      [
+        'pack',
+        `${PACKAGE_NAME}@${version}`,
+        '--pack-destination',
+        downloadDir,
+        '--loglevel',
+        'error',
+      ],
       { encoding: 'utf8' },
     );
-    if (result.status === 0 && result.stdout.trim()) {
+    if (result.status === 0) {
       console.log(
-        `resolved ${PACKAGE_NAME}@${version} → ${result.stdout.trim()}`,
+        `downloaded ${PACKAGE_NAME}@${version} → ${result.stdout.trim()}`,
       );
       return;
     }
     if (Date.now() > deadline) {
       throw new Error(
-        `${PACKAGE_NAME}@${version} not resolvable after 180s. Last npm error:\n${result.stderr}`,
+        `${PACKAGE_NAME}@${version} not downloadable after ${PROPAGATION_TIMEOUT_MS / 60_000} minutes. Last npm error:\n${result.stderr}`,
       );
     }
     const delay = Math.min(15_000, 2_000 * ++attempt);
@@ -342,7 +358,7 @@ function main(): void {
     if (source === 'tarball') {
       spec = packTarball(workDir);
     } else {
-      waitForPublishedVersion(version);
+      waitForPublishedVersion(version, workDir);
       spec = `${PACKAGE_NAME}@${version}`;
     }
 
