@@ -2,7 +2,7 @@
  * The JavaScript-semantics builtins: `js_truthy`, `js_string`, `js_add`,
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
  * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt`, `js_le` and
- * `js_eq`, `js_index` for a numeric index, `js_length` for `.length`,
+ * `js_eq`, `js_index` for a computed key, `js_length` for `.length`,
  * `js_spread` for a spread, the list methods `js_join`, `js_flat` and
  * `js_sort`, `js_slice`, `js_includes`, `js_index_of` and the string methods,
  * the number tests and formats, and `js_date` with the date methods.
@@ -55,9 +55,11 @@
  *   false for anything that isn't a number.
  * - `js_neg(v)`, `js_sub(a; b)`, `js_mul(a; b)`, `js_div(a; b)`,
  *   `js_mod(a; b)`: `-v`, `a - b`, `a * b`, `a / b` and `a % b`.
- * - `js_index(v; n)`: `v[n]` for a non-negative integer `n`. A string gives
- *   its `n`th UTF-16 code unit, an array its `n`th element and an object its
- *   `"n"` key, and anything missing is `null`; jq refuses a string index.
+ * - `js_index(v; key)`: `v[key]`, with the key converted as `js_string` does.
+ *   A string gives its `n`th UTF-16 code unit, an array its `n`th element and
+ *   an object its `"n"` key; jq refuses a string index and a key of another
+ *   type. Only a property of the value's own is read, so a missing key, and
+ *   an inherited name such as `toString`, is `null`.
  * - `js_join(v; separator)`: `v.join(separator)` on an array, with each
  *   element and the separator converted as `js_string` does and `null`
  *   elements as empty strings. A `v` that isn't an array has no `join` in
@@ -764,22 +766,18 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   *'js_min/2'(_input, left, right) {
     yield Math.min(jsNumber(left), jsNumber(right));
   },
-  *'js_index/2'(_input, value, index) {
+  *'js_index/2'(_input, value, key) {
     // A string, an array and an object all index as JavaScript does, so
     // `name[0]` is the first UTF-16 code unit of a string. A missing
     // element, or an index into `null`, is `null`. Only an own property is
-    // read, as jq paths do, so no index reaches a prototype or a getter.
-    if (!Number.isInteger(index) || (index as number) < 0) {
-      throw new JqEvaluateError('js_index takes a non-negative integer index');
-    }
+    // read, as jq paths do, so no key reaches a prototype.
     if (value == null) {
       yield null;
       return;
     }
     const target = Object(value);
-    yield Object.hasOwn(target, index as number)
-      ? (target[index as number] ?? null)
-      : null;
+    const property = jsString(key);
+    yield Object.hasOwn(target, property) ? (target[property] ?? null) : null;
   },
   *'js_length/1'(_input, value) {
     // Only an own property is read, as in `js_index`, so a primitive that

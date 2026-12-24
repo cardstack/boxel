@@ -850,7 +850,7 @@ each `getUTC…` method. For numbers and dates it also holds `js_trunc/1`,
 `js_date_utc/1`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
-and `min`, `v[n]` on a string, array or object, an array's
+and `min`, `v[key]` on a string, array or object, an array's
 `join(separator)`, `.length`, `[...v]`, an array's `flat(depth)` and `sort`,
 the number tests, `toLocaleString('en-US')`, `new Date(v)`, `Date.UTC(…)`,
 and the methods they are named for,

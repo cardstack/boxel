@@ -13,7 +13,6 @@ import {
   trimExecutableExtension,
   visibilityOf,
   type CacheScope,
-  type DBAdapter,
   type DefinitionBuilder,
   type DefinitionBuildRequest,
   type DefinitionBuildResult,
@@ -40,7 +39,7 @@ const log = logger('node-definitions');
 // How long what the database says about realms (which exist, who owns them,
 // who may read them) is reused. A build asks about every module it reaches.
 const REALMS_TTL_MS = 30_000;
-// How many module IRs the process keeps.
+// How many module IRs a build's `RealmModules` keeps.
 const MAX_CACHED_IRS = 1_000;
 // How long entries another `indexer_version` built are kept. During a rolling
 // deploy two versions run at once, and neither should delete what the other
@@ -64,11 +63,12 @@ interface Realms {
   access: Map<string, Promise<boolean>>;
 }
 
-interface NodeDefinitionsArgs {
-  dbAdapter: DBAdapter;
-  virtualNetwork: VirtualNetwork;
-  matrixServerName: string;
-  getAuthedFetch: TaskArgs['getAuthedFetch'];
+type RealmModulesArgs = Pick<
+  TaskArgs,
+  'dbAdapter' | 'virtualNetwork' | 'matrixServerName' | 'getAuthedFetch'
+>;
+
+interface NodeDefinitionsArgs extends RealmModulesArgs {
   indexerVersion: string;
   // Reads the platform's icon modules, which are files of this repository.
   lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
@@ -79,16 +79,19 @@ interface NodeDefinitionsArgs {
 // A module's IR is cached by its content hash, for the life of the process,
 // which runs one `indexer_version`. So a module is parsed once however many
 // realms import it, and an IR is never stale: the source is read each time to
-// learn its hash. Nothing outside the Node builder reads an IR, so it is not
-// stored in the `modules` table.
-class RealmModules {
-  #args: NodeDefinitionsArgs;
+// learn its hash. Its readers, the Node builder and the lint of a module that
+// imports BXL helpers, each keep their own, so it is not stored in the
+// `modules` table.
+export class RealmModules {
+  #args: RealmModulesArgs;
   #realms: Promise<Realms> | undefined;
   #runStartedAt = 0;
   #irs = new Map<string, Promise<ModuleIR>>();
+  #maxCachedIRs: number;
 
-  constructor(args: NodeDefinitionsArgs) {
+  constructor(args: RealmModulesArgs, maxCachedIRs = MAX_CACHED_IRS) {
     this.#args = args;
+    this.#maxCachedIRs = maxCachedIRs;
   }
 
   // A module's URL without its extension, as the definition cache spells it:
@@ -107,7 +110,7 @@ class RealmModules {
     );
   }
 
-  // Called when a run of builds starts. A module that no listed realm holds
+  // Called when a run of builds, or a lint, starts. A module that no listed realm holds
   // makes the list be read again only when it is older than the run: a realm
   // that existed when the run's modules were written is in a newer one.
   startRun() {
@@ -160,8 +163,8 @@ class RealmModules {
     });
   }
 
-  // The IR of a module that a build running as `userId` reaches. It is read
-  // as the owner of the realm that holds it, but only when `userId` may read
+  // The IR of a module that a build or a lint running as `userId` reaches. It is
+  // read as the owner of the realm that holds it, but only when `userId` may read
   // that realm; otherwise it answers as if the module weren't there.
   async read(
     identifier: RealmResourceIdentifier,
@@ -228,7 +231,7 @@ class RealmModules {
     this.#irs.delete(key);
     let ir = cached ?? parseModuleIR(identifier, source);
     this.#irs.set(key, ir);
-    if (this.#irs.size > MAX_CACHED_IRS) {
+    if (this.#irs.size > this.#maxCachedIRs) {
       this.#irs.delete(this.#irs.keys().next().value!);
     }
     try {

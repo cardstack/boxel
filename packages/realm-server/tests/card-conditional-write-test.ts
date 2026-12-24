@@ -785,6 +785,36 @@ module(basename(import.meta.filename), function () {
           );
         });
 
+        test('the validator a write hands back is accepted by the next write, until another writer moves the file', async function (assert) {
+          let first = await writeText('/notes/chain.md', 'one\n');
+          let second = await writeText(
+            '/notes/chain.md',
+            'two\n',
+            first.get('etag') ?? '',
+          );
+          assert.strictEqual(
+            second.status,
+            204,
+            `a write naming the previous write's validator lands: ${second.text}`,
+          );
+          await writeText('/notes/chain.md', 'from elsewhere\n');
+          let third = await writeText(
+            '/notes/chain.md',
+            'three\n',
+            second.get('etag') ?? '',
+          );
+          assert.strictEqual(
+            third.status,
+            412,
+            `and is refused once the file has moved: ${third.text}`,
+          );
+          assert.strictEqual(
+            readFileSync(cardFile('notes/chain.md'), 'utf8'),
+            'from elsewhere\n',
+            "the other writer's bytes are kept",
+          );
+        });
+
         test('a DELETE naming a validator the file has moved past removes nothing', async function (assert) {
           await writeText('/notes/doomed.md', 'as read\n');
           let staleEtag = await sourceEtag('/notes/doomed.md');
