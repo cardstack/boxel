@@ -202,6 +202,13 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - run `pnpm lint` directly in this directory to lint changes made to this package
 - The package's conventions, including the CI change filters to update when it gains an import or a consumer, are in ADR 053.
 
+### packages/openrouter-realm
+
+- run `pnpm lint` directly in this directory to lint changes made to this package. It checks the realm's `.ts` and `.gts` files with ESLint, and its templates with ember-template-lint.
+- run `pnpm lint:js:fix` and `pnpm lint:hbs:fix` directly in this directory to apply the fixes that can be made automatically.
+- To see which card definitions Node indexing can't read (ADR 066), set the rollout stage: `INDEXING_STAGE=browser-fallback pnpm lint:js`. In the default stage lint doesn't report them.
+- `model-cost.test.gts` runs in CI's live test job (`live-test` in `ci-host.yaml`).
+
 ### packages/realm-historian
 
 - The package's tests need no stack, only a Postgres the `PG*` variables reach, with the right to create databases: each test module migrates a database of its own and drops it afterwards. Locally the development `boxel-pg` serves:
@@ -222,6 +229,13 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - Functionality is tested via host and/or realm-server tests
 - run `pnpm lint` directly in this directory to lint changes made to this package
 - run `pnpm lint:js:fix` directly in this directory to apply fixes for js lint failures made to this package that can be automatically fixed.
+
+### packages/software-factory
+
+- run `pnpm lint` directly in this directory to lint changes made to this package. It covers the package's own code and its realm, `realm/`, whose `.gts` files ESLint checks with `realm/eslint.config.mjs`. The type check needs boxel-icons and boxel-ui built (`pnpm build-common-deps` from the repo root).
+- run `pnpm lint:fix` directly in this directory to apply the fixes that can be made automatically.
+- To see which card definitions in the realm Node indexing can't read (ADR 066), set the rollout stage: `INDEXING_STAGE=browser-fallback pnpm lint:js`. In the default stage lint doesn't report them.
+- `packages/software-factory/AGENTS.md` lists the package's test commands. CI doesn't run the realm's own `realm/*.test.gts` files.
 
 ## PR Instructions
 
