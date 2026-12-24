@@ -6,14 +6,15 @@ import type {
 import type {
   RunRequester,
   UserRequester,
+  WorkerRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 
 // The refusals a realm-server procedure's work returns once Clear has
 // admitted its caller (ADR 055 §1.3): the call itself can't be served, as
 // the route words it. Each is final, and names the caller and the person it
-// acts for. What fails rather than refuses throws a `ProcedureFailure`.
+// acts for, if any. What fails rather than refuses throws a `ProcedureFailure`.
 
-type WorkRequester = UserRequester | RunRequester;
+type WorkRequester = UserRequester | RunRequester | WorkerRequester;
 
 function workRefusal(
   requester: WorkRequester,
@@ -25,7 +26,7 @@ function workRefusal(
     kind: 'final',
     reason,
     requester,
-    effectiveUser: requester.bearer,
+    ...(requester.kind === 'worker' ? {} : { effectiveUser: requester.bearer }),
     message,
   };
 }
