@@ -10,6 +10,7 @@ import { render, click, settled } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { RadioCard } from './radio-card';
+import { RadioGroup } from './radio-group';
 import type { ChoiceCardOption } from '../internal/choice-cards';
 
 const PLANS: ChoiceCardOption[] = [
@@ -17,6 +18,12 @@ const PLANS: ChoiceCardOption[] = [
   { value: 'team', title: 'Team', description: 'Shared workspaces', meta: '$24' },
   { value: 'legacy', title: 'Legacy', disabled: true },
 ];
+
+const SEATS = [
+  { value: 'five', label: 'Five seats' },
+  { value: 'ten', label: 'Ten seats' },
+];
+const isTeam = (plan: ChoiceCardOption) => plan.value === 'team';
 
 class Sink {
   @tracked last: string | undefined;
@@ -317,5 +324,23 @@ module('Pretui | components/radio-card', function (hooks) {
     await render(<template><RadioCard @options={{PLANS}} @value='starter' role='group' /></template>);
     await click(radios()[1]!);
     assert.deepEqual(radios().map((radio) => radio.checked), [true, false, false]);
+  });
+
+
+  test('RadioCard: a pick leaves a radio group inside a card alone', async function (assert) {
+    await render(
+      <template>
+        <RadioCard @options={{PLANS}} @value='starter' as |plan|>
+          {{#if (isTeam plan)}}
+            <RadioGroup @options={{SEATS}} @defaultValue='ten' />
+          {{/if}}
+        </RadioCard>
+      </template>,
+    );
+    let inner = document.querySelector('input[value="ten"]') as HTMLInputElement;
+    assert.true(inner.checked);
+    await click('input[value="team"]');
+    assert.dom('input[value="starter"]').isChecked('the declined pick is undone');
+    assert.true(inner.checked, 'the inner group keeps its pick');
   });
 });
