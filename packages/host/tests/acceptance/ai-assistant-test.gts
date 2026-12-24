@@ -680,7 +680,7 @@ module('Acceptance | AI Assistant tests', function (hooks) {
 
     await click(`[data-test-stack-card="${testCard}"] [data-test-edit-button]`);
     await fillIn(
-      '[data-test-field="firstName"] [data-test-boxel-input]',
+      '[data-test-field="firstName"] [data-test-string-input]',
       'Updated Name',
     );
     await click(`[data-test-stack-card="${testCard}"] [data-test-edit-button]`);

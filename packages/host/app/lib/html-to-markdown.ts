@@ -28,6 +28,8 @@ function getConverter(): TurndownService {
     });
     converter.use(gfm); // tables, strikethrough, task lists, autolinks
     converter.remove(['style', 'script']); // strip embedded CSS/JS from card HTML
+    // A tooltip's text is in the DOM even while the tooltip is hidden.
+    converter.remove((node) => node.getAttribute('role') === 'tooltip');
 
     // Embedded card containers should become card references rather than having
     // their full HTML content inlined into the markdown.  Atom-format cards

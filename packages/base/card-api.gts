@@ -2,15 +2,14 @@ import type Modifier from 'ember-modifier';
 import GlimmerComponent from '@glimmer/component';
 import { isEqual } from 'lodash-es';
 import { WatchedArray, rawArrayValues } from './watched-array';
-import { BoxelInput, CopyButton } from '@cardstack/boxel-ui/components';
-import BrokenLink, {
-  type BrokenLinkFormat,
-  type BrokenLinkItemType,
-} from '@cardstack/boxel-host/components/broken-link';
+import { CopyButton } from '@cardstack/pretui/components/copy-button';
+import { Input } from '@cardstack/pretui/components/input';
+import { Textarea } from '@cardstack/pretui/components/textarea';
+import { Tooltip } from '@cardstack/pretui/components/tooltip';
+import { not } from '@cardstack/pretui/helpers';
 import {
   markdownEscape,
   type MenuItemOptions,
-  not,
 } from '@cardstack/boxel-ui/helpers';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import {
@@ -22,6 +21,10 @@ import {
 import { getContainsManyComponent } from './contains-many-component';
 import { LinksToEditor } from './links-to-editor';
 import { getLinksToManyComponent } from './links-to-many-component';
+import BrokenLink, {
+  type BrokenLinkFormat,
+  type BrokenLinkItemType,
+} from '@cardstack/boxel-host/components/broken-link';
 import {
   assertIsSerializerName,
   baseRef,
@@ -3768,12 +3771,22 @@ export class StringField extends FieldDef {
   };
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        @value={{@model}}
-        @onInput={{@set}}
-        @disabled={{not @canEdit}}
-        {{ignoredByPasswordManagers}}
-      />
+      <div class='string-field-edit'>
+        <Input
+          @value={{if @model @model ''}}
+          @onInput={{@set}}
+          @disabled={{not @canEdit}}
+          {{ignoredByPasswordManagers}}
+          data-test-string-input
+        />
+      </div>
+      <style scoped>
+        .string-field-edit {
+          width: 100%;
+          --pretui-field-h: var(--boxel-form-control-height);
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+      </style>
     </template>
   };
   static atom = class Atom extends Component<typeof this> {
@@ -3830,13 +3843,29 @@ export class TextAreaField extends StringField {
   static icon = TextAreaIcon;
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        class='boxel-text-area'
-        @value={{@model}}
-        @onInput={{@set}}
-        @type='textarea'
-        @readonly={{not @canEdit}}
-      />
+      <div class='text-area-field-edit'>
+        <Textarea
+          class='text-area'
+          @value={{if @model @model ''}}
+          @onInput={{@set}}
+          @readonly={{not @canEdit}}
+          data-test-text-area-input
+        />
+      </div>
+      <style scoped>
+        .text-area-field-edit {
+          width: 100%;
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+        .text-area {
+          min-height: 10rem;
+        }
+        /* Textarea looks the same read-only as editable */
+        .text-area:read-only {
+          background-color: var(--muted);
+          color: var(--muted-foreground);
+        }
+      </style>
     </template>
   };
   // CS-10785: escape the content and convert single `\n` to a CommonMark
@@ -3865,7 +3894,14 @@ export class CSSField extends TextAreaField {
     <template>
       <div class='css-field-container'>
         {{#if @model.length}}
-          <CopyButton class='css-field-copy-button' @textToCopy={{@model}} />
+          <Tooltip
+            class='css-field-copy-button'
+            @content='Copy to clipboard'
+            @labels={{true}}
+          >
+            {{! an empty title turns off the button's native tooltip }}
+            <CopyButton @text={{@model}} @appearance='plain' title='' />
+          </Tooltip>
         {{/if}}
         <pre class='css-field' data-test-css-field>{{if
             @model
@@ -3994,14 +4030,28 @@ export class MarkdownField extends StringField {
 
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        class='boxel-text-area'
-        @type='textarea'
-        @value={{@model}}
-        @onInput={{@set}}
-        @disabled={{not @canEdit}}
-        @readonly={{not @canEdit}}
-      />
+      <div class='markdown-field-edit'>
+        <Textarea
+          class='markdown-source'
+          @value={{if @model @model ''}}
+          @onInput={{@set}}
+          @disabled={{not @canEdit}}
+          @readonly={{not @canEdit}}
+          data-test-markdown-input
+        />
+      </div>
+      <style scoped>
+        .markdown-field-edit {
+          width: 100%;
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+        .markdown-source {
+          min-height: 10rem;
+        }
+        .markdown-source:disabled {
+          opacity: 0.5;
+        }
+      </style>
     </template>
   };
   // CS-10785: raw markdown passthrough. Content is already authored as
@@ -4043,14 +4093,29 @@ export class NumberField extends FieldDef {
 
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        @value={{this.textInputValidator.asString}}
-        @onInput={{this.textInputValidator.onInput}}
-        @errorMessage={{this.textInputValidator.errorMessage}}
-        @state={{if this.textInputValidator.isInvalid 'invalid' 'none'}}
-        @disabled={{not @canEdit}}
-        {{ignoredByPasswordManagers}}
-      />
+      <div class='number-field-edit'>
+        <Input
+          @value={{this.textInputValidator.asString}}
+          @onInput={{this.textInputValidator.onInput}}
+          @invalid={{this.textInputValidator.isInvalid}}
+          @errorMessage={{this.textInputValidator.errorMessage}}
+          @announceErrors={{true}}
+          @disabled={{not @canEdit}}
+          {{ignoredByPasswordManagers}}
+          data-test-number-input
+        />
+      </div>
+      <style scoped>
+        .number-field-edit {
+          width: 100%;
+          --pretui-field-h: var(--boxel-form-control-height);
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+        /* an invalid entry stays red while focused */
+        .number-field-edit:has([aria-invalid='true']) {
+          --ring: var(--destructive-ink);
+        }
+      </style>
     </template>
 
     textInputValidator: TextInputValidator<number> = new TextInputValidator(

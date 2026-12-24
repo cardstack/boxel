@@ -309,7 +309,7 @@ module('Integration | operator-mode | basics', function (hooks) {
       assert.strictEqual(json.data.attributes?.firstName, 'EditedName');
     });
     fillIn(
-      '[data-test-field="firstName"] [data-test-boxel-input]',
+      '[data-test-field="firstName"] [data-test-string-input]',
       'EditedName',
     );
     await waitUntil(
@@ -666,7 +666,7 @@ module('Integration | operator-mode | basics', function (hooks) {
       .exists();
 
     await fillIn(
-      '[data-test-stack-card-index="2"] [data-test-field="cardTitle"] [data-test-boxel-input]',
+      '[data-test-stack-card-index="2"] [data-test-field="cardTitle"] [data-test-string-input]',
       'Mad As a Hatter',
     );
 
@@ -679,10 +679,10 @@ module('Integration | operator-mode | basics', function (hooks) {
     await waitFor(`[data-test-stack-card-index="3"]`);
 
     assert
-      .dom('[data-test-field="firstName"] [data-test-boxel-input]')
+      .dom('[data-test-field="firstName"] [data-test-string-input]')
       .exists();
     await fillIn(
-      '[data-test-field="firstName"] [data-test-boxel-input]',
+      '[data-test-field="firstName"] [data-test-string-input]',
       'Alice',
     );
     let authorId = [...savedCards].find((k) => k.includes('Author'))!;
@@ -690,7 +690,7 @@ module('Integration | operator-mode | basics', function (hooks) {
       `[data-test-stack-card-index="3"] [data-test-card="${authorId}"]`,
     );
     await fillIn(
-      '[data-test-field="lastName"] [data-test-boxel-input]',
+      '[data-test-field="lastName"] [data-test-string-input]',
       'Enwunder',
     );
 
@@ -712,7 +712,7 @@ module('Integration | operator-mode | basics', function (hooks) {
       `[data-test-stack-card-index="1"] [data-test-card="${packetId}"]`,
     );
     await fillIn(
-      '[data-test-stack-card-index="1"] [data-test-field="socialBlurb"] [data-test-boxel-input]',
+      '[data-test-stack-card-index="1"] [data-test-field="socialBlurb"] [data-test-text-area-input]',
       `Everyone knows that Alice ran the show in the Brady household. But when Alice’s past comes to light, things get rather topsy turvy…`,
     );
     assert
