@@ -21,8 +21,8 @@ export interface ModuleReason {
 
 // Starts every comment the codemod writes, and no other: a later run finds
 // its own comments by it.
-const MARKER = '@boxel-codemod';
-const IS_CODEMOD_COMMENT = new RegExp(`^\\s*${MARKER}(?!\\S)`);
+export const CODEMOD_MARKER = '@boxel-codemod';
+const IS_CODEMOD_COMMENT = new RegExp(`^\\s*${CODEMOD_MARKER}(?!\\S)`);
 
 const HEADING =
   "Boxel's BXL codemod couldn't convert the code below. From rollout stage 3 (Node only) on, cards that use it won't be indexed. What to change:";
@@ -191,7 +191,7 @@ function commentFor(
     ]),
   ];
   return [
-    `/* ${MARKER}`,
+    `/* ${CODEMOD_MARKER}`,
     ...lines.map((line) => `${indent} *${line && ` ${line}`}`),
     `${indent} */`,
   ].join(newline);

@@ -1070,8 +1070,8 @@ does, and compares what its fields compute.
 that are in its own source, and writes a comment above the class member, class,
 helper or other top-level statement that holds each one.
 
-- **The caller gathers the reasons,** from the resolver, the parser's markers
-  and `convertModules`' `left`, after converting. Their spans are offsets into
+- **The caller gathers the reasons,** as `convertRealm` does from the parser's
+  markers and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
   so a card rejected only for a helper elsewhere gets no comment. A field left
   with `import-cycle` gives a reason of that name at its own span, because only
@@ -1088,6 +1088,68 @@ helper or other top-level statement that holds each one.
   apply to the line after them.
 
 Its tests are in `realm-server/tests/comment-module-test.ts`, and need no stack.
+
+### Converting a whole realm, and its report
+
+`convertRealm` in `codemod/convert-realm.ts` runs the codemod over every module
+of one realm. It takes the realm's URL, the URLs of its modules and
+`lookupModule`, which gives the module an identifier names with the realm that
+serves it. It returns the `files` that change and a `report`. It reads nothing
+but through `lookupModule` and writes nothing, so a command line, a dry run and
+a platform job can all call it.
+
+- **It converts, then comments.** It removes the comments of an earlier run,
+  converts until a round converts nothing more (one round can remove the import
+  behind another field's `import-cycle`), and comments what is left. Converting
+  the result again changes nothing.
+- **It writes only its own realm** unless `canWriteRealm` says otherwise. A
+  field that needs a helper added elsewhere is `realm-not-writable`, and
+  `convertFirst` names that realm and the modules.
+- **Converting the other realm by itself may not add the helper,** since a realm
+  gets only the helpers its own fields call. To get it, convert this realm with
+  `canWriteRealm` true for the other. `files` then has the other realm's
+  modules too, each with its `realm`, and those are written first. Once the
+  helper is there, this realm converts with no such permission.
+- **It comments what module-local checks find:** the translator's reasons, the
+  parser's markers and the names `definitionProblems` rejects, as lint does. It
+  doesn't run the definition resolver, so a reason only the resolver gives, such
+  as `non-realm-definition` or a formula that breaks the `derive` profile, isn't
+  in the report. `converted` says the codemod has nothing left to do in a
+  definition, not that the definition routes to Node.
+
+The report is plain data. `realmReportMarkdown` in `codemod/realm-report.ts`
+renders it for the realm's owner. It holds names, module URLs, codes, counts and
+hashes, never source text or a card's values, and the same modules give the same
+report byte for byte.
+
+| Field                | What it holds                                                                                                                                                                                                                    |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `realm`              | The realm's URL, as the caller gave it                                                                                                                                                                                           |
+| `summary`            | Counts of `definitions` by outcome and of `fields` by outcome, and for each code in `reasons`, how many definitions have it                                                                                                      |
+| `definitions`        | Each definition with something to convert or change: `module`, `definition` (its class's name), `outcome`, its `fields`, and the `reasons` that are in no field. One that needs nothing isn't listed                             |
+| `outsideDefinitions` | Codes in a module's code that belong to no definition                                                                                                                                                                            |
+| `skipped`            | The realm's modules left alone: `parse-error`, with the line, or `missing`, for one the reader has no file for                                                                                                                   |
+| `convertFirst`       | The other realms, and their modules, that need helpers before this realm can be written                                                                                                                                          |
+| `missingImports`     | Imports the codemod followed that the reader had no module for. A field that calls something from one is left with `helper-call` or `free-variable`, as if it came from a package, so check this list before applying the result |
+| `files`              | Every module read, other realms' included: `module`, `realm`, `contentHash` of the text it was read with, and whether it `changed`                                                                                               |
+
+A definition's `outcome` is one of:
+
+- `converted`: at least one field was converted, and nothing is left.
+- `partly-converted`: at least one field was converted, and something is left.
+- `commented`: nothing was converted, and a comment in the realm says what to
+  change.
+- `not-converted`: nothing was converted, and there is no comment, because each
+  reason is in another realm's code or is one of the codemod's own
+  (`realm-not-writable`, `read-back-failed`, `module-unchanged`,
+  `helpers-unwritten`).
+
+A field's `outcome` is `converted` or `left`, with its `reasons`. A converted
+field can have reasons too, for another of its options. A reason is a `code`,
+and a `module` when it isn't in the definition's own: the module of a shared
+function that can't be translated, or the one that needs the helper.
+
+Its tests are in `realm-server/tests/convert-realm-test.ts`, and need no stack.
 
 ## Key files
 
