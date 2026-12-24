@@ -32,7 +32,7 @@ import {
   deleteWebhookCommand,
   listWebhookCommands,
 } from '../../realm-procedures/procedures/webhook-commands.ts';
-import { insertUser, setupDB } from '../helpers/index.ts';
+import { insertUser, setupDB, setupSecretsKeyring } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
 import type { RequestDocument } from '../../realm-procedures/procedures/bot-and-webhook-checks.ts';
 
@@ -98,6 +98,9 @@ const BODY_PROCEDURES: ServerProcedure<
 
 module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
   let db: PgAdapter;
+
+  // Creating a webhook seals its signing secret.
+  setupSecretsKeyring(hooks);
 
   setupDB(hooks, {
     beforeEach: async (dbAdapter) => {
