@@ -630,6 +630,36 @@ export class Card extends CardDef {
     );
   });
 
+  test('comments a field whose class the class expression around it hides', async function (assert) {
+    let { files, report } = await convert({
+      [`${REALM}card.gts`]: `${IMPORTS}class Money extends FieldDef {}
+export const Local = class Money extends CardDef {
+  @field cost = contains(Money, { computeVia() { return new Money(); } });
+};
+`,
+    });
+    assert.deepEqual(
+      report.definitions.map(({ outcome, fields }) => [outcome, fields]),
+      [
+        [
+          'commented',
+          [
+            {
+              field: 'cost',
+              outcome: 'left',
+              reasons: [{ code: 'class-name-hidden' }],
+              inlined: [],
+            },
+          ],
+        ],
+      ],
+    );
+    assert.true(files[0]?.source.includes('class-name-hidden: '));
+    assert.true(
+      realmReportMarkdown(report).includes('### class-name-hidden\n'),
+    );
+  });
+
   test('replaces the comments of an earlier run', async function (assert) {
     let first = await convert(GARDEN);
     let files = withChanges(GARDEN, first);

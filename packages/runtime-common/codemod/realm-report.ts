@@ -4,7 +4,10 @@ import { messageFor, type ReasonCode } from './reason-messages.ts';
 
 // Why `convertModules` left a field when nothing in the JavaScript is the
 // cause, so there is no comment to leave for its author.
-type WaitingCode = Exclude<LeftField['why'], 'rejected' | 'import-cycle'>;
+type WaitingCode = Exclude<
+  LeftField['why'],
+  'rejected' | 'import-cycle' | 'class-name-hidden'
+>;
 
 export type ReportedCode = ReasonCode | WaitingCode;
 

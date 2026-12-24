@@ -557,7 +557,8 @@ has the types. That is also why `elementReads` is separate. A list there reads
 nothing more; any other field is read whole. A path the formula tests or counts
 is only in `reads`, where `''` is the card itself. One it returns is in
 `returnedReads` too, because whatever takes the result can read everything
-inside it: with `{ as }`, `materializeShape` copies its fields one by one.
+inside it: with `{ as }`, `materializeShape` copies its fields one by one,
+unless it is already an instance of that class.
 
 A computed key that could be a list (`.items[.others]`) reads the value it
 indexes whole, because `access` then searches for the list by comparing
@@ -659,6 +660,13 @@ Two rules at that boundary:
   cross-realm symbol, with `globalThis.__cardstackGetFields` as the ambient
   fallback. Keep both bridges working — the symbol is what stays correct when
   several loader universes are alive at once.
+
+`{ as: Money }` copies each object a program outputs into a new `Money`,
+field by field. A value the program read from the card rather than built comes
+back as it is when it is already an instance of the class, so a subclass keeps
+its own fields, or when its field is primitive, such as a `Date`. A primitive
+class is known by `Symbol.for('cardstack-primitive')`, the key card-api marks
+it with.
 
 Excel error sentinels thrown out of a program (`#N/A`, `#DIV/0!`, …) are caught
 at this boundary and surfaced as `null`, so a bad formula leaves a blank field
@@ -1026,6 +1034,9 @@ it writes is what the shadow measured. It reads and writes no files.
   ``computeVia: bxl(jq`…`)``. A comment inside a body moves ahead of the
   formula, except a directive such as `@ts-expect-error` or `eslint-disable`,
   which is about the JavaScript.
+- **It writes a compound value's class as the module does.** A formula with an
+  `as` becomes ``bxl(jq`…`, { as: Money })``, by the class's local or
+  imported name, and that import stays.
 - **It exports a BXL helper for each JavaScript helper a formula needs,** as
   `helper_<name>` in the module that declares the function (naming is the
   translator's, see [Shared
@@ -1081,7 +1092,9 @@ it writes is what the shadow measured. It reads and writes no files.
 - **It converts field by field.** `left` lists each field that is still
   JavaScript, and `why`: `rejected`, with the translator's reasons;
   `module-not-writable`, for a field that needs a helper added to a module
-  `canWrite` is false for, with the functions that need one; `import-cycle`; `read-back-failed`;
+  `canWrite` is false for, with the functions that need one; `import-cycle`;
+  `class-name-hidden`, for a compound value whose class has the name of a class
+  expression around the field, so the formula can't name it; `read-back-failed`;
   `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
   failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
@@ -1090,7 +1103,8 @@ it writes is what the shadow measured. It reads and writes no files.
   class runs before the BXL helper exists and the module throws. Move the
   function to a module that doesn't import the card, and it converts.
 - **It reads its output back.** The result is parsed again, and each converted
-  field and added helper must be exactly what the translator gave. If one
+  field, with its `{ as }` class, and each added helper must be exactly what
+  the translator gave. If one
   isn't, it returns the authored source: that field is `read-back-failed` and
   the others it would have converted are `module-unchanged`. A
   `read-back-failed` is a bug in the codemod or the parser, never in the card.
@@ -1114,12 +1128,14 @@ helper or other top-level statement that holds each one.
   markers and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
   so a card rejected only for a helper elsewhere gets no comment. A field left
-  with `import-cycle` gives a reason of that name at its own span, because only
-  the card's author can move the function.
+  with `import-cycle` or `class-name-hidden` gives a reason of that name at its
+  own span, because only the card's author can move the function or rename the
+  class expression.
 - **`reason-messages.ts` holds one message for each code** the parser, the
-  resolver and the translator give, and for `import-cycle`, with the link to its
-  entry in `docs/card-definition-syntax.md`. `import-cycle` and a code only the
-  translator gives link to `js-compute`.
+  resolver and the translator give, and for `import-cycle` and
+  `class-name-hidden`, with the link to its entry in
+  `docs/card-definition-syntax.md`. Those two and a code only the translator
+  gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or
   repeated, and a run with no reasons leaves none. The author's comments are

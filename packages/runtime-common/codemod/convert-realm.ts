@@ -179,7 +179,7 @@ export async function convertRealm({
         continue;
       }
       let places = [moduleURL];
-      if (field.why === 'import-cycle') {
+      if (field.why === 'import-cycle' || field.why === 'class-name-hidden') {
         comment(moduleURL, field.why, field.span);
       } else if (field.why === 'module-not-writable') {
         field.functions.forEach(needsHelper);

@@ -42,7 +42,8 @@ export const TRANSLATOR_REASONS = {
     'The body reads a date in the time zone of the browser or process it runs in, or formats a value for its locale, such as `getFullYear`, `toLocaleDateString` or `new Date(year, month, day)`; the `getUTC…` methods and `toISOString` translate, and so does `toLocaleString("en-US")` on a number.',
   'reads-random': 'The body reads a random value (`Math.random()`).',
   'array-literal': 'An array literal has a hole.',
-  'object-literal': 'The body builds an object.',
+  'object-literal':
+    'The body builds an object other than the value of its field, or one that a formula cannot build, such as one with a spread or a computed key.',
   'regex-literal': 'The body uses a regular expression.',
   'unsupported-literal': 'The body uses a bigint literal.',
   'loose-equality':
@@ -53,7 +54,8 @@ export const TRANSLATOR_REASONS = {
     '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` or `indexOf` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
     'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
-  'new-expression': 'The body constructs an object with `new`.',
+  'new-expression':
+    'The body constructs an object with `new` other than the value of its field, or of a class other than the type its field declares.',
   callback:
     'The body defines a function other than an inline callback of a list method the translator maps, such as a nested helper.',
   'callback-reference':

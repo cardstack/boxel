@@ -519,6 +519,153 @@ module(basename(import.meta.filename), function () {
     assert.strictEqual(source, crlf(EVERY_FORM_CONVERTED));
   });
 
+  test('names the class of a value a body builds and keeps its import', async function (assert) {
+    let money = `import { FieldDef } from '@cardstack/base/card-api';
+export class Money extends FieldDef {}
+export const unused = 1;`;
+    let source = `import { CardDef, contains, containsMany, field } from '@cardstack/base/card-api';
+import { Money as Price, unused } from './money';
+import * as m from './money';
+
+export class Sample extends CardDef {
+  @field price = contains(Price, {
+    computeVia: function (this: Sample) {
+      return new Price({ amount: this.amount });
+    },
+  });
+  @field parts = containsMany(m.Money, {
+    computeVia: function (this: Sample) {
+      return this.parts.map((n: typeof unused) => new m.Money({ amount: n }));
+    },
+  });
+  @field total = contains(Price, {
+    computeVia: function (this: Sample) {
+      return { amount: this.amount };
+    },
+  });
+}
+`;
+    let result = await convert(source, { './money': money });
+    assert.deepEqual(result.left, []);
+    assert.strictEqual(
+      result.source,
+      `import { CardDef, contains, containsMany, field } from '@cardstack/base/card-api';
+import { Money as Price } from './money';
+import * as m from './money';
+import { bxl, jq } from '@cardstack/bxl';
+
+export class Sample extends CardDef {
+  @field price = contains(Price, {
+    computeVia: bxl(jq\`{ amount: .amount }\`, { as: Price }),
+  });
+  @field parts = containsMany(m.Money, {
+    computeVia: bxl(jq\`if .parts == null then null else [.parts[] as $n | { amount: $n }] end\`, { as: m.Money }),
+  });
+  @field total = contains(Price, {
+    computeVia: bxl(jq\`{ amount: .amount }\`, { as: Price }),
+  });
+}
+`,
+    );
+    let again = await convert(result.source, { './money': money });
+    assert.strictEqual(again.source, result.source);
+    assert.deepEqual(again.converted, []);
+  });
+
+  test('passes a helper to a formula that builds a value', async function (assert) {
+    let result = await convert(
+      `import { CardDef, contains, field } from '@cardstack/base/card-api';
+import { Money, half } from './money';
+export class Sample extends CardDef {
+  @field price = contains(Money, {
+    computeVia() { return new Money({ amount: half(this.n) }); },
+  });
+}
+`,
+      {
+        './money': `import { FieldDef } from '@cardstack/base/card-api';
+export class Money extends FieldDef {}
+export function half(n) { return (n ?? 0) / 2; }
+`,
+      },
+    );
+    assert.deepEqual(result.left, []);
+    assert.strictEqual(
+      result.source,
+      `import { CardDef, contains, field } from '@cardstack/base/card-api';
+import { Money, helper_half } from './money';
+import { bxl, jq } from '@cardstack/bxl';
+export class Sample extends CardDef {
+  @field price = contains(Money, {
+    computeVia: bxl.with({ helper_half })(jq\`{ amount: (helper_half(.n)) }\`, { as: Money }),
+  });
+}
+`,
+    );
+  });
+
+  test('leaves only the field whose class a class expression hides', async function (assert) {
+    let result = await convert(
+      `import { CardDef, FieldDef, contains, field } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+import { Fee } from './money';
+class Money extends FieldDef {}
+export const Local = class Money extends CardDef {
+  @field a = contains(Money, { computeVia() { return new Money(); } });
+  @field b = contains(StringField, { computeVia() { return this.n; } });
+};
+export const Imported = class Fee extends CardDef {
+  @field c = contains(Fee, { computeVia() { return new Fee(); } });
+};
+export class Sample extends CardDef {
+  @field d = contains(Money, { computeVia() { return new Money(); } });
+}
+`,
+      {
+        './money': `import { FieldDef } from '@cardstack/base/card-api';
+export class Fee extends FieldDef {}`,
+      },
+    );
+    assert.deepEqual(
+      result.left.map(({ field, why }) => [field, why]),
+      [
+        ['a', 'class-name-hidden'],
+        ['c', 'class-name-hidden'],
+      ],
+    );
+    assert.deepEqual(
+      result.converted.map(({ field }) => field),
+      ['b', 'd'],
+    );
+  });
+
+  test("leaves the module alone when a class doesn't read back", async function (assert) {
+    let source = cardWith('', JS);
+    let translator = await translatorOver({});
+    translator.translateComputeVia = async () => ({
+      status: 'translated',
+      // The module imports the name, so it reads back as the import.
+      formula: {
+        mode: 'jq',
+        source: '.n',
+        as: { kind: 'local', name: 'StringField' },
+      },
+      helpers: {},
+      constants: [],
+    });
+    let [result] = await convertModules(
+      [await moduleOf(source)],
+      translator,
+      realmOf,
+      canWrite,
+    );
+    assert.strictEqual(result.source, source);
+    assert.deepEqual(
+      result.left.map(({ field, why }) => [field, why]),
+      [['a', 'read-back-failed']],
+    );
+  });
+
   test("leaves the module alone when a field doesn't read back", async function (assert) {
     let source = cardWith(
       '',

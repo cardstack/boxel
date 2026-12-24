@@ -1969,6 +1969,7 @@ async function runInModule(
   modules: Modules,
   source: string,
   input: Record<string, unknown>,
+  type?: CardType,
 ) {
   let urlOf = (name: string, extra = ''): string => {
     let js = stripTypeScriptTypes(modules[name] + extra)
@@ -1986,7 +1987,7 @@ async function runInModule(
   let loaded = await import(
     urlOf('card', `\nexport const theComputeVia = ${source};`)
   );
-  return loaded.theComputeVia.call(structuredClone(input));
+  return loaded.theComputeVia.call(cardOf(input, type));
 }
 
 // As a card would run it once the codemod commits it. `bxl.with` refuses a
@@ -3579,6 +3580,502 @@ for (let [name, { caught, ...fixture }] of Object.entries(nullsFallback)) {
         `null for ${describeInput(input)}`,
       );
     }
+  };
+}
+
+// Bodies that build a compound value. `field` is the call the field is
+// declared with, and `as` the class the formula names, both as the card's
+// module writes them. The classes only keep what they are given: that a real
+// one serializes and indexes alike is for a test on real cards.
+interface Builds {
+  modules: Modules;
+  // The realm of the card's module.
+  realm?: string;
+  field: string;
+  source: string;
+}
+
+const API =
+  'export class FieldDef { constructor(data) { Object.assign(this, data); } }';
+const FIELDS = `import { FieldDef } from './api';
+  export class Money extends FieldDef {}
+  export class Fee extends Money {}
+  export const rate = 2;`;
+const BASE = "import { FieldDef } from './api';";
+const IMPORTS = `${BASE} import { Money, Fee } from './fields';`;
+const MODULES: Modules = { card: IMPORTS, fields: FIELDS, api: API };
+
+const buildsValues: Record<
+  string,
+  Builds & {
+    bxl: string;
+    as: string;
+    inputs: Record<string, unknown>[];
+    // The card type to run each input as, for a body that reads its type.
+    type?: CardType;
+  }
+> = {
+  "the field's own type, declared in the module": {
+    modules: {
+      card: `${BASE} class Tag extends FieldDef {}`,
+      api: API,
+    },
+    field: 'contains(Tag)',
+    source: `function (this: Lead) {
+      return new Tag({ label: 'Lead', 'dark-color': '#0090FF', if: true });
+    }`,
+    bxl: '{ "label": "Lead", "dark-color": "#0090FF", "if": true }',
+    as: 'Tag',
+    inputs: [{}],
+  },
+  'an imported class, from computed values': {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source: `function (this: Order) {
+      const code = this.code ?? 'USD';
+      return new Money({ amount: (this.price ?? 0) * this.count, code, tags: this.tags });
+    }`,
+    bxl: '(if .code == null then "USD" else .code end) as $code | { amount: (js_mul(if .price == null then 0 else .price end; .count)), code: $code, tags: .tags }',
+    as: 'Money',
+    inputs: [
+      { price: 2, count: 3, code: null, tags: ['a'] },
+      { price: null, count: 3, code: 'EUR', tags: [] },
+    ],
+  },
+  'a class with no values, through a namespace': {
+    modules: { ...MODULES, card: `${BASE} import * as f from './fields';` },
+    field: 'contains(f.Money)',
+    source: 'function () { return new f.Money(); }',
+    bxl: '{}',
+    as: 'f.Money',
+    inputs: [{}],
+  },
+  "the field's empty value where the body returns nothing": {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source: `function () {
+      if (this.amount == null) { return; }
+      if (this.amount === 0) { return null; }
+      if (this.amount > 9) { return this.amount > 99 ? undefined : new Money({ amount: 9 }); }
+      if (this.amount > 0) { return new Money({ amount: this.amount }); }
+    }`,
+    bxl: 'if (.amount == null) then {} else if (.amount == 0) then null else if js_lt(9; .amount) then if js_lt(99; .amount) then {} else { amount: 9 } end else if js_lt(0; .amount) then { amount: .amount } else {} end end end end',
+    as: 'Money',
+    inputs: [null, 0, 5, 50, 500, -1].map((amount) => ({ amount })),
+  },
+  'an empty list where the body returns nothing, whose items may be nothing': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: `function () {
+      if (this.off) { return undefined; }
+      return this.lines?.map((line) => {
+        if (line.n === 0) { return; }
+        return line.n > 1 ? new Money({ amount: line.n }) : undefined;
+      });
+    }`,
+    bxl: 'if js_truthy(.off) then [] else (if .lines == null then null else [.lines[] as $line | if ($line.n == 0) then null else if js_lt(1; $line.n) then { amount: $line.n } else null end end] end) // [] end',
+    as: 'Money',
+    inputs: [
+      { off: true, lines: [{ n: 2 }] },
+      { off: false, lines: [{ n: 0 }, { n: 1 }, { n: 2 }] },
+      { off: false },
+    ],
+  },
+  'a list from the first source that has one': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: `function () {
+      return this.a?.map((n) => new Money({ amount: n })) ?? this.b?.map((n) => new Money({ amount: n }));
+    }`,
+    bxl: '((if .a == null then null else [.a[] as $n | { amount: $n }] end) as $value | if $value == null then (if .b == null then null else [.b[] as $n_2 | { amount: $n_2 }] end) // [] else $value end)',
+    as: 'Money',
+    inputs: [{ a: [1], b: [2] }, { b: [2] }, {}],
+  },
+  'a list through map, with a block body and the index': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: `function () {
+      return (this.lines ?? []).map((line, index) => {
+        const amount = line.price * line.qty;
+        return new Money({ amount, index });
+      });
+    }`,
+    bxl: '[(if .lines == null then [] else .lines end | to_entries[]) as {key: $index, value: $line} | (js_mul($line.price; $line.qty)) as $amount | { amount: $amount, index: $index }]',
+    as: 'Money',
+    inputs: [
+      {
+        lines: [
+          { price: 2, qty: 3 },
+          { price: 5, qty: 1 },
+        ],
+      },
+      { lines: [] },
+      { lines: null },
+    ],
+  },
+  'a value in a try that cannot throw': {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source: `function () {
+      try {
+        if (this.vendor?.amount == null) { return; }
+        return new Money({ amount: this.vendor?.amount });
+      } catch (e) {
+        return new Money();
+      }
+    }`,
+    bxl: 'if (.vendor.amount == null) then {} else { amount: .vendor.amount } end',
+    as: 'Money',
+    inputs: [{ vendor: { amount: 2 } }, { vendor: {} }, { vendor: null }],
+  },
+  'a list written out': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source:
+      'function () { return [new Money({ amount: this.a }), new Money({ amount: this.b, amount: 7 })]; }',
+    bxl: '[{ amount: .a }, { amount: .b, amount: 7 }]',
+    as: 'Money',
+    inputs: [{ a: 1, b: 2 }],
+  },
+  'a list with another spread into it, or a list a method gives': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: `function () {
+      if (this.a) { return [new Money({ amount: this.a }), ...(this.b ?? [])]; }
+      return this.c?.filter((n) => n);
+    }`,
+    bxl: 'if js_truthy(.a) then [{ amount: .a }, js_spread(if .b == null then [] else .b end)[]] else (if .c == null then null else [.c[] as $n | if js_truthy($n) then $n else empty end] end) // [] end',
+    as: 'Money',
+    inputs: [{ a: 1, b: [] }, { a: 1 }, { c: [] }, { c: null }, {}],
+  },
+  'values from constants, with a table the body declares': {
+    modules: {
+      ...MODULES,
+      card: `${IMPORTS} const TAGS = ['a', 'b']; const FEE = { flat: 3 };`,
+    },
+    field: 'contains(Money)',
+    source: `function () {
+      const RATES = { usd: 1, eur: 2 };
+      return new Money({ amount: RATES[this.code] ?? 0, flat: FEE.flat, tags: TAGS });
+    }`,
+    bxl: '["a", "b"] as $TAGS | ({"usd": 1, "eur": 2}) as $RATES | { amount: (((js_index($RATES; .code)) as $value | if $value == null then 0 else $value end)), flat: 3, tags: $TAGS }',
+    as: 'Money',
+    inputs: [{ code: 'eur' }, { code: 'gbp' }, {}],
+  },
+  'the value a find gives, or an empty one when it finds nothing': {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source: `function () {
+      if (this.amount) { return new Money({ amount: this.amount }); }
+      return this.off ? this.lines.find((line) => line.n > 1)?.price : this.prices?.find((price) => price.main);
+    }`,
+    bxl: 'if js_truthy(.amount) then { amount: .amount } else if js_truthy(.off) then (if .lines == null then null else first((.lines[] as $line | if js_lt(1; $line.n) then $line else empty end), null) end).price else (if .prices == null then null else first((.prices[] as $price | if js_truthy($price.main) then $price else empty end), null) end) // {} end end',
+    as: 'Money',
+    inputs: [
+      { amount: 1 },
+      { prices: [] },
+      { prices: null },
+      {},
+      { off: true, lines: [{ n: 2, price: null }] },
+    ],
+  },
+  "the card's type name, which a reduce reads from the card": {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source: `function () {
+      return new Money({ kind: this.constructor.displayName, text: this.names.reduce((all, name) => all + name + this.constructor.displayName, '') });
+    }`,
+    bxl: '{ kind: cardDisplayName, text: (if .names == null then null else (. as $card | reduce .names[] as $name (""; . as $all | js_add(js_add($all; $name); ($card | cardDisplayName)))) end) }',
+    as: 'Money',
+    inputs: [{ names: ['a', 'b'] }, { names: [] }],
+    type: GroupBooking,
+  },
+  'dates and formatted numbers': {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source: `function () {
+      return new Money({ due: new Date(this.due), day: new Date(this.due).toISOString(), text: this.amount.toFixed(2) });
+    }`,
+    bxl: '{ due: (js_date(.due)), day: (js_to_iso_string(js_date(.due))), text: (js_to_fixed(.amount; 2)) }',
+    as: 'Money',
+    inputs: [
+      { due: '2026-12-21', amount: 1.5 },
+      { due: '2026-12-21T09:00:00+02:00', amount: 1234.567 },
+      { due: null, amount: 0 },
+    ],
+  },
+};
+// The module that holds the card, with the field and the classes it names.
+async function translateBuild(
+  { modules, field, source, realm = REALM }: Builds,
+  as?: string,
+) {
+  let card = `import { contains, containsMany, field, linksTo } from '@cardstack/base/card-api';
+    ${modules.card}
+    class Holder extends FieldDef {
+      @field value = ${field};
+      ${as ? `@field as = contains(${as});` : ''}
+    }`;
+  let sources = new Map<string, ModuleSource>();
+  for (let [name, source] of Object.entries({ ...modules, card })) {
+    let ir = await parseModuleIR(realm + name, source);
+    sources.set(ir.moduleURL, { ir, source });
+  }
+  let home = sources.get(`${realm}card`)!;
+  let [value, named] = home.ir.classes.find(
+    ({ local }) => local === 'Holder',
+  )!.fields;
+  let translator = new HelperTranslator(async (specifier, from) =>
+    specifier.startsWith('.')
+      ? sources.get(new URL(specifier, from).href)
+      : undefined,
+  );
+  return {
+    result: await translator.translateComputeVia(source, home, value),
+    asRef: named?.type,
+  };
+}
+
+for (let [name, fixture] of Object.entries(buildsValues)) {
+  tests[`builds ${name}`] = async (assert) => {
+    let { modules, source, as, inputs, type } = fixture;
+    let { result, asRef } = await translateBuild(fixture, as);
+    if (result.status !== 'translated') {
+      assert.deepEqual(result.reasons, [], 'the body translates');
+      return;
+    }
+    let { formula } = result;
+    assert.strictEqual(formula.source, fixture.bxl, 'the translation');
+    assert.deepEqual(formula.as, asRef, 'the class');
+    let literal = Object.assign([formula.source], { raw: [formula.source] });
+    for (let input of inputs) {
+      // In one module, so that both make instances of the same class.
+      let [classOf, returned] = (await runInModule(
+        modules,
+        `function () { return [${as}, (${source}).call(this)]; }`,
+        input,
+        type,
+      )) as [new () => object, unknown];
+      // As card-api does with what a `computeVia` returns.
+      let isList = fixture.field.startsWith('containsMany');
+      let expected =
+        returned === undefined ? (isList ? [] : new classOf()) : returned;
+      let computeVia = bxl(jq(literal), { as: classOf, memoize: false });
+      let actual = computeVia.call(cardOf(input, type));
+      let message = `the JavaScript's value for ${JSON.stringify(input)}`;
+      assert.deepEqual(normalize(actual), normalize(expected), message);
+      let classes = (value: unknown) =>
+        [value].flat().map((item) => (item as object | null)?.constructor);
+      assert.deepEqual(classes(actual), classes(expected), 'its class');
+    }
+  };
+}
+
+// JavaScript can't serialize a plain object as a compound field, so only what
+// it holds can be compared.
+tests["builds the field's type from an object literal"] = async (assert) => {
+  let modules = MODULES;
+  for (let [field, source, input] of [
+    [
+      'contains(Money)',
+      "function () { return { amount: this.a, code: 'USD' }; }",
+      { a: 1 },
+    ],
+    [
+      'containsMany(Money)',
+      'function () { return this.lines.map((line) => ({ amount: line.n })); }',
+      { lines: [{ n: 1 }, { n: 2 }] },
+    ],
+    [
+      'contains(Money)',
+      'function () { const none = { amount: 0 }; return this.a ? { amount: this.a } : none; }',
+      { a: null },
+    ],
+  ] as const) {
+    let { result, asRef } = await translateBuild(
+      { modules, field, source },
+      'Money',
+    );
+    if (result.status !== 'translated') {
+      assert.deepEqual(result.reasons, [], 'the body translates');
+      continue;
+    }
+    assert.deepEqual(result.formula.as, asRef, 'the class');
+    assert.deepEqual(
+      runTranslation(result.formula.source, input),
+      runJavaScript(source, input),
+    );
+  }
+};
+
+const buildsRejected: Record<string, Builds & { reasons: string[][] }> = {
+  "a class other than the field's declared type": {
+    modules: { ...MODULES, card: `${IMPORTS} class Other extends FieldDef {}` },
+    field: 'contains(Money)',
+    source:
+      'function () { return this.a ? new Other() : this.b ? new Fee() : this.c ? new Map() : new Money(); }',
+    reasons: [
+      ['new-expression', 'new Other()'],
+      ['new-expression', 'new Fee()'],
+      ['new-expression', 'new Map()'],
+    ],
+  },
+  "a local that hides the field's type": {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source: 'function () { const Money = this.a; return new Money(); }',
+    reasons: [['new-expression', 'new Money()']],
+  },
+  'a type declared through a thunk, which may not be initialized': {
+    modules: { card: `${BASE} class Tag extends FieldDef {}`, api: API },
+    field: 'contains(() => Tag)',
+    source: 'function () { return this.a ? new Tag() : {}; }',
+    reasons: [
+      ['new-expression', 'new Tag()'],
+      ['object-literal', '{}'],
+    ],
+  },
+  'a type the base realm declares through a thunk': {
+    modules: { card: `${BASE} class Tag extends FieldDef {}`, api: API },
+    realm: '@cardstack/base/',
+    field: 'contains(() => Tag)',
+    source: 'function () { return new Tag(); }',
+    reasons: [['new-expression', 'new Tag()']],
+  },
+  'a value after `&&`, whose left may be `undefined` or `null`': {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source: 'function () { return this.a && new Money(); }',
+    reasons: [['new-expression', 'new Money()']],
+  },
+  'a value beside a try that can throw, whose field may be `null` or empty': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: `function () {
+      if (this.off) { return [new Money()]; }
+      try { return this.vendor.lines; } catch { return; }
+    }`,
+    reasons: [
+      ['try-catch', 'try { return this.vendor.lines; } catch { return; }'],
+    ],
+  },
+  'a list mapped in a try that can throw': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: `function () {
+      try { return this.vendor.lines?.map((n) => new Money({ amount: n })); } catch { return null; }
+    }`,
+    reasons: [
+      [
+        'try-catch',
+        'try { return this.vendor.lines?.map((n) => new Money({ amount: n })); } catch { return null; }',
+      ],
+    ],
+  },
+  'a value beside a try that spreads a list that may be null': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: `function () {
+      if (this.off) { return [new Money()]; }
+      try { return [...this.lines]; } catch { return null; }
+    }`,
+    reasons: [
+      ['try-catch', 'try { return [...this.lines]; } catch { return null; }'],
+    ],
+  },
+  'a value from a lookup that may find nothing, or beside one': {
+    modules: {
+      ...MODULES,
+      card: `${IMPORTS} const RATES = { usd: 1 }; const DEFAULTS = { usd: { amount: 1 } };`,
+    },
+    field: 'contains(Money)',
+    source: `function () {
+      if (this.a) { return new Money({ amount: RATES[this.code] }); }
+      return this.b ? null : DEFAULTS[this.code];
+    }`,
+    reasons: [
+      ['computed-member', 'RATES[this.code]'],
+      ['computed-member', 'this.b ? null : DEFAULTS[this.code]'],
+    ],
+  },
+  'a helper that may return nothing, as the value or in one': {
+    modules: {
+      ...MODULES,
+      card: `${IMPORTS} function known(n) { if (n) { return n; } }`,
+    },
+    field: 'contains(Money)',
+    source: `function () {
+      if (this.a) { return new Money({ amount: known(this.a), flat: known(this.b) ?? 0 }); }
+      return known(this.c);
+    }`,
+    reasons: [
+      ['missing-return', 'known(this.a)'],
+      ['missing-return', 'known(this.c)'],
+    ],
+  },
+  'a value in a list the body goes on to spread, flatten or sort': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: `function () {
+      if (this.a) { return [...[new Money()]]; }
+      return this.b ? this.c.flatMap(() => [new Money()]) : [new Money()].sort();
+    }`,
+    reasons: [
+      ['new-expression', 'new Money()'],
+      ['new-expression', 'new Money()'],
+      ['new-expression', 'new Money()'],
+    ],
+  },
+  'a value inside another': {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source:
+      'function () { return new Money({ fee: new Fee(), meta: { a: 1 } }); }',
+    reasons: [
+      ['new-expression', 'new Fee()'],
+      ['object-literal', '{ a: 1 }'],
+    ],
+  },
+  'a value the body goes on to read': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source:
+      'function () { const one = new Money(); return this.a.map(() => new Money()).filter((m) => m.amount); }',
+    reasons: [
+      ['new-expression', 'new Money()'],
+      ['new-expression', 'new Money()'],
+    ],
+  },
+  'arguments a formula has no form for': {
+    modules: MODULES,
+    field: 'contains(Money)',
+    source:
+      'function () { return this.a ? new Money(this.b) : this.c ? new Money({ ...this.d }) : { [this.e]: 1 }; }',
+    reasons: [
+      ['new-expression', 'new Money(this.b)'],
+      ['new-expression', 'new Money({ ...this.d })'],
+      ['object-literal', '{ ...this.d }'],
+      ['object-literal', '{ [this.e]: 1 }'],
+    ],
+  },
+  'one value for a list': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: 'function () { return new Money(); }',
+    reasons: [['new-expression', 'new Money()']],
+  },
+  'a value a linksTo computes': {
+    modules: MODULES,
+    field: 'linksTo(Money)',
+    source: 'function () { return new Money(); }',
+    reasons: [['new-expression', 'new Money()']],
+  },
+};
+
+for (let [name, fixture] of Object.entries(buildsRejected)) {
+  tests[`rejects building ${name}`] = async (assert) => {
+    let { result } = await translateBuild(fixture);
+    assert.deepEqual(describeReasons(result, fixture.source), fixture.reasons);
   };
 }
 
