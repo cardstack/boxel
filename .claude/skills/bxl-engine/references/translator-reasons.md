@@ -246,8 +246,9 @@ matter:
   UTC everywhere, and text with `Z` or an offset names one instant.
 - **A date whose day or second doesn't exist is an error.** V8 reads
   `2026-02-30` as March 2 and Safari finds it invalid, and they differ the
-  other way on `2026-12-21T09:00:60Z`, so `js_date` refuses both. A month past
-  12 or a day past 31 is an invalid date everywhere.
+  other way on `2026-12-21T09:00:60Z` and `2026-12-21T24:00:00.001Z`, so
+  `js_date` refuses all three. A month past 12 or a day past 31 is an invalid
+  date everywhere, and `24:00:00` is the next midnight.
 - **`new Date` of an omitted field is 1970, not an invalid date.** BXL reads the
   field as `null`, and `new Date(null)` is the epoch, where
   `new Date(undefined)` is invalid. A guard such as `if (!this.due)` before it

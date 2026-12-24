@@ -667,6 +667,7 @@ export const jsSemanticsCases: CoverageCase[] = [
     '2026-04-31',
     '2026-04-31T09:00Z',
     '2026-12-21T09:00:60Z',
+    '2026-12-21T24:00:00.001Z',
   ].map(
     (value): CoverageCase => ({
       covers: 'js_date/1',

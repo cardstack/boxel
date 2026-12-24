@@ -210,12 +210,16 @@ const ZONED_DATE =
 
 /**
  * Whether `text`, in `ZONED_DATE`'s form, names a day its month doesn't have,
- * such as `2026-02-30`, or a second past 59. ECMAScript defines neither, so
- * one engine gives an invalid date and another the day or minute after.
+ * such as `2026-02-30`, a second past 59, or a fraction of a second past
+ * `24:00:00`. ECMAScript defines none of them, so one engine gives an invalid
+ * date and another the time that far on.
  */
 function enginesDisagreeOn(text: string): boolean {
-  const [, year, month, day, second] = ZONED_DATE.exec(text) ?? [];
-  if (Number(second) > 59) {
+  const [match, year, month, day, second] = ZONED_DATE.exec(text) ?? [];
+  if (match === undefined) {
+    return false;
+  }
+  if (Number(second) > 59 || /T24:00:00\.0*[1-9]/.test(match)) {
     return true;
   }
   // Day 0 of the next month is this month's last.
@@ -239,8 +243,9 @@ function jsDate(value: unknown): Date {
   chargeWork(primitive.length);
   if (enginesDisagreeOn(primitive)) {
     throw new JqEvaluateError(
-      'JavaScript engines read a day its month does not have, or a second ' +
-        'past 59, differently, so the date has no reproducible value',
+      'JavaScript engines read a day its month does not have, a second past ' +
+        '59, or a time past 24:00:00 differently, so the date has no ' +
+        'reproducible value',
     );
   }
   const date = new Date(primitive);
