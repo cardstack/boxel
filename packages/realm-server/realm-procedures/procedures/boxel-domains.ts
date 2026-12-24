@@ -9,10 +9,10 @@
 // Any signed-in user may call them, about nothing but themselves: a claim
 // only holds a site name for its user, and serves nothing until an
 // administrator of a realm mounts the realm there (`procedures/host-urls.ts`).
-// The work looks the caller's account up before it reads its input, so a
-// caller with no account is answered 404 whatever it sent. Each reads its
-// input as the request carried it and checks it itself, in the order the
-// routes always checked it.
+// Each reads its input as the request carried it and checks it itself.
+// `readClaimedBoxelDomain`, `claimBoxelDomain` and
+// `releaseClaimedBoxelDomain` look the caller's account up before they read
+// their input, so a caller with no account is answered 404 whatever it sent.
 
 import {
   asExpressions,

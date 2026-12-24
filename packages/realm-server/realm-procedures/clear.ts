@@ -581,7 +581,9 @@ async function judgeRealm(
     : [...(rows['*'] ?? [])];
 
   // A route that asks for the realm's administrators at `read` or `write`
-  // (`asAdministrator`) is judged as `administer` is.
+  // (`asAdministrator`) admits the callers `administer` does. The archived
+  // seal still applies at the route's own level: only `administer` passes it
+  // (ADR 056 §1.5).
   let administers = level === 'administer' || posture.asAdministrator === true;
   let allowed: boolean;
   if (level === 'administer' || posture.asAdministrator) {

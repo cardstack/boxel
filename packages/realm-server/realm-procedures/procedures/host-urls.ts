@@ -431,6 +431,8 @@ async function updateHostURLRun(
         let updated = await q([
           `UPDATE realm_host_urls SET is_canonical = true WHERE id =`,
           param(id),
+          `AND realm_id =`,
+          param(realm.id),
           `RETURNING id`,
         ]);
         if (updated.length === 0) {
