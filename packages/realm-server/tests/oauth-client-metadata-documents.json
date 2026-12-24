@@ -16,6 +16,24 @@
       "token_endpoint_auth_method": "none"
     }
   },
+  "claude-ai": {
+    "source": "https://claude.ai/oauth/mcp-oauth-client-metadata",
+    "copied": "2026-12-24",
+    "cacheControl": "public, max-age=300",
+    "document": {
+      "client_id": "https://claude.ai/oauth/mcp-oauth-client-metadata",
+      "client_name": "Claude",
+      "client_uri": "https://claude.ai",
+      "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer"
+      ],
+      "response_types": ["code"],
+      "token_endpoint_auth_method": "none"
+    }
+  },
   "codex": {
     "source": "https://chatgpt.com/oauth/codex/client.json",
     "copied": "2026-11-11",

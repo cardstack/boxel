@@ -1258,6 +1258,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.CardDependencies} /_card-dependencies`,
           `GET ${SupportedMimeType.JSONAPI} /_publishability`,
           `GET ${SupportedMimeType.JSONAPI} /_definition`,
+          `GET ${SupportedMimeType.JSONAPI} /_module-definitions`,
           `QUERY ${SupportedMimeType.JSON} /_sign-capture-urls`,
           `POST ${SupportedMimeType.JSONAPI} /_run-commit`,
           `POST ${SupportedMimeType.JSONAPI} /_run-commit-check`,
