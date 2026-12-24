@@ -86,7 +86,12 @@ interface PreparedHelper {
 export function parseWithHelpers(
   source: string,
   helpers: Record<string, HelperSource>,
-  options: { schema?: ReadableSchema; readableSyntax?: boolean },
+  options: {
+    schema?: ReadableSchema;
+    readableSyntax?: boolean;
+    /** The keys of helpers the program calls that aren't in `helpers`. */
+    unreadHelpers?: readonly string[];
+  },
 ): ParsedWithHelpers {
   const heads = Object.entries(helpers).map(([key, helper]) => {
     const head = HELPER_HEAD.exec(helper.source);
@@ -106,9 +111,11 @@ export function parseWithHelpers(
     }
     return { key, helper, zeroArity: !head[2] };
   });
-  const boundHelpers = heads
-    .filter((head) => head.zeroArity)
-    .map((head) => head.key);
+  const boundHelpers = [
+    ...heads.filter((head) => head.zeroArity).map((head) => head.key),
+    // Any of these may take no parameters.
+    ...(options.unreadHelpers ?? []),
+  ];
 
   // A readable call that names an Excel function in any case is dispatched
   // to it (`sum(a; b)` becomes `SUM([a, b])`), and an fx `def round(x; n)`

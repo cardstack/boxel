@@ -11,7 +11,18 @@ import {
   type BxlAstProgram,
   type BxlDeriveIssueCode,
 } from '../ast/index.ts';
-import type { ReadableSchema } from '../compiler/readable-syntax.ts';
+import {
+  compileReadableSyntax,
+  ReadableSyntaxError,
+  tokenizeReadableSyntax,
+  type ReadableSchema,
+  type ReadableSyntaxToken,
+} from '../compiler/readable-syntax.ts';
+import {
+  NativeJqDialectError,
+  parseNativeJqForRuntime,
+} from '../bridge/native.ts';
+import { JqParseError } from '../../jqtools/errors.ts';
 import {
   BxlHelperError,
   callsIn,
@@ -34,6 +45,12 @@ export interface BxlFormulaSource {
   source: string;
   /** Each helper the formula passes to `bxl.with`, by key. */
   with?: Record<string, HelperSource>;
+  /**
+   * The keys of helpers the formula passes whose source the caller doesn't
+   * have. A violation that such a helper could explain isn't reported, so
+   * those that are hold whatever the helpers turn out to be.
+   */
+  unreadHelpers?: readonly string[];
   /**
    * The field labels the formula is compiled with. Leave it out for a formula
    * that `bxl()` compiles without a schema, as it does every tag. Labels would
@@ -61,6 +78,17 @@ export interface BxlFormulaViolation {
   message: string;
   /** The key of the helper at fault; absent when the formula is. */
   helper?: string;
+  /**
+   * What the violation is about, as the source spells it: the function a call
+   * names, or a form such as `try`.
+   */
+  name?: string;
+  /**
+   * Where that is, as UTF-16 offsets into the source of the helper, or of the
+   * formula when no helper is at fault. Absent when it can't be told, as for
+   * a name inside a string's `\(…)`.
+   */
+  span?: { start: number; end: number };
 }
 
 export interface BxlFormulaAnalysis extends FormulaReads {
@@ -92,17 +120,23 @@ export function analyzeBxlFormula(
     parsed = parseWithHelpers(formula.source, formula.with ?? {}, {
       schema: formula.schema,
       readableSyntax: formula.mode !== 'jq',
+      unreadHelpers: formula.unreadHelpers,
     });
   } catch (error) {
+    const helper = error instanceof BxlHelperError ? error.helper : undefined;
+    const code = error instanceof BxlHelperError ? error.code : 'bxl-syntax';
+    const span =
+      code === 'bxl-syntax' ? syntaxErrorSpan(formula, helper) : undefined;
     return {
       ...nothingRead,
       calls: [],
       helperCalls: {},
       violations: [
         {
-          code: error instanceof BxlHelperError ? error.code : 'bxl-syntax',
+          code,
           message: (error as Error).message,
-          ...(error instanceof BxlHelperError ? { helper: error.helper } : {}),
+          ...(helper === undefined ? {} : { helper }),
+          ...(span ? { span } : {}),
         },
       ],
     };
@@ -111,6 +145,7 @@ export function analyzeBxlFormula(
   const units = programUnits(parsed);
   const { helperCalls, calls } = helperGraph(units);
   const recursion = recursionIn(parsed, units, helperCalls);
+  const unread = new Set(formula.unreadHelpers);
   return {
     ...(recursion.length > 0
       ? nothingRead
@@ -120,25 +155,131 @@ export function analyzeBxlFormula(
         )),
     calls,
     helperCalls,
-    violations: [
+    violations: withSpans(formula, [
       ...recursion,
       ...profileViolations(units).filter(
-        ({ code }) => code !== RECURSIVE_DEF_CODE,
+        ({ code, name }) =>
+          code !== RECURSIVE_DEF_CODE &&
+          !(code === 'derive-call-banned' && unread.has(name!)),
       ),
       // In a cycle, a call to a helper defined later is out of scope too,
-      // and the cycle already reports it.
+      // and the cycle already reports it. An unread helper can change the
+      // order the others are defined in.
       ...callsOutOfScope(units)
         .filter(
           ({ name }) =>
-            recursion.length === 0 || !parsed.helperDefs.includes(name),
+            !unread.has(keyOf(name)) &&
+            ((recursion.length === 0 && unread.size === 0) ||
+              !parsed.helperDefs.includes(name)),
         )
-        .map(({ helper, message }) => ({
+        .map(({ name, helper, message }) => ({
           code: 'unknown-helper' as const,
           message,
           ...(helper ? { helper: keyOf(helper) } : {}),
+          name: keyOf(name),
         })),
-    ],
+    ]),
   };
+}
+
+// The compiled program has no positions in the source, so a violation is found
+// there by its name. The source can also use that name for something else, such
+// as an object's key, so the places are given only when there are as many as
+// there are violations.
+function withSpans(
+  formula: BxlFormulaSource,
+  violations: BxlFormulaViolation[],
+): BxlFormulaViolation[] {
+  const groups = new Map<string, BxlFormulaViolation[]>();
+  for (const violation of violations) {
+    const key = JSON.stringify([
+      violation.code,
+      violation.helper,
+      violation.name,
+    ]);
+    groups.set(key, [...(groups.get(key) ?? []), violation]);
+  }
+  for (const group of groups.values()) {
+    const { helper, name } = group[0];
+    const spans =
+      name === undefined ? [] : spansOf(name, sourceOf(formula, helper).source);
+    if (spans.length === group.length) {
+      group.forEach((violation, i) => (violation.span = spans[i]));
+    }
+  }
+  return violations;
+}
+
+type Span = NonNullable<BxlFormulaViolation['span']>;
+
+function sourceOf(formula: BxlFormulaSource, helper: string | undefined) {
+  return helper === undefined ? formula : formula.with![helper];
+}
+
+function spansOf(name: string, source: string): Span[] {
+  const tokens = tokensOf(source);
+  return tokens
+    .filter(({ type, value }, i) => {
+      if (type !== 'ident') {
+        return type !== 'string' && value === name;
+      }
+      // A readable call to an Excel function may be in any case.
+      return (
+        value.toUpperCase() === name.toUpperCase() &&
+        !['.', '?.'].includes(tokens[i - 1]?.value)
+      );
+    })
+    .map(spanOfToken);
+}
+
+// Where a formula or helper that doesn't parse goes wrong, which is the token
+// the parser stopped at. A readable formula can also fail once it is compiled,
+// where the place isn't one in its source.
+function syntaxErrorSpan(
+  formula: BxlFormulaSource,
+  helper: string | undefined,
+): Span | undefined {
+  const { mode, source } = sourceOf(formula, helper);
+  let position: number | undefined;
+  try {
+    if (mode === 'jq') {
+      // A def alone is a program with nothing to run.
+      parseNativeJqForRuntime(helper === undefined ? source : `${source}\n.`, {
+        readableSyntax: false,
+      });
+    } else {
+      compileReadableSyntax(source, { schema: formula.schema });
+    }
+  } catch (error) {
+    if (error instanceof ReadableSyntaxError) {
+      position = error.position;
+    } else if (
+      error instanceof NativeJqDialectError &&
+      error.cause instanceof JqParseError
+    ) {
+      position = error.cause.position;
+    }
+  }
+  if (position === undefined || position >= source.length) {
+    return undefined;
+  }
+  const at = position;
+  const token = tokensOf(source).find(
+    ({ start, end }) => start! <= at && at < end!,
+  );
+  return token ? spanOfToken(token) : { start: at, end: at + 1 };
+}
+
+function spanOfToken({ start, end }: ReadableSyntaxToken): Span {
+  return { start: start!, end: end! };
+}
+
+function tokensOf(source: string): ReadableSyntaxToken[] {
+  try {
+    return tokenizeReadableSyntax(source);
+  } catch {
+    return [];
+  }
 }
 
 const RECURSIVE_DEF_CODE = 'derive-def-recursive';
@@ -252,8 +393,9 @@ function profileViolations({
 function deriveIssues(root: BxlAstProgram | BxlAstNode): BxlFormulaViolation[] {
   return validateBxlAst(root, { profile: 'derive' })
     .filter(({ severity }) => severity === 'error')
-    .map(({ code, message }) => ({
+    .map(({ code, message, name }) => ({
       code: code as BxlDeriveIssueCode,
       message,
+      ...(name === undefined ? {} : { name }),
     }));
 }
