@@ -114,8 +114,15 @@ const SERVER_PROBES: ServerProbe[] = [
     contentType: SupportedMimeType.JSON,
     body: 'not json',
   },
-  // The sample of the routes a user's own token reaches behind
-  // `jwtMiddleware` alone, with a write scope over OAuth.
+  // The samples of the routes a user's own token reaches behind
+  // `jwtMiddleware` alone, with a read and a write scope over OAuth.
+  {
+    label: 'GET /_user-display-name (read)',
+    lands: 'GET /_user-display-name',
+    method: 'GET',
+    path: '/_user-display-name',
+    accept: SupportedMimeType.JSONAPI,
+  },
   {
     label: 'PATCH /_user-realms (write)',
     lands: 'PATCH /_user-realms',
