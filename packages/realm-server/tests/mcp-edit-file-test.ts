@@ -1,9 +1,15 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { writeFileSync } from 'fs';
+import { basename, join } from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import type { PgAdapter } from '@cardstack/postgres';
-import { param, query, type Realm } from '@cardstack/runtime-common';
+import {
+  computeContentHash,
+  param,
+  query,
+  type Realm,
+} from '@cardstack/runtime-common';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
 import {
@@ -11,6 +17,7 @@ import {
   type RealmAccess,
 } from '@cardstack/mcp-server/src/realm-access';
 import { editFileTool } from '@cardstack/mcp-server/src/tools/edit-file';
+import { fetchTool } from '@cardstack/mcp-server/src/tools/fetch';
 import { CHECK_NEXT } from '@cardstack/mcp-server/src/write-check';
 import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
@@ -84,6 +91,7 @@ module(basename(import.meta.filename), function (hooks) {
   warmLintThread(hooks);
   let db: PgAdapter;
   let realm: Realm;
+  let realmPath: string;
 
   hooks.before(async function () {
     await ensureMatrixAdminUser();
@@ -99,9 +107,10 @@ module(basename(import.meta.filename), function (hooks) {
       'person.gts': PERSON,
       'person-1.json': person('Mango'),
     },
-    onRealmSetup: ({ dbAdapter, testRealm }) => {
+    onRealmSetup: ({ dbAdapter, testRealm, testRealmPath }) => {
       db = dbAdapter;
       realm = testRealm;
+      realmPath = testRealmPath;
     },
   });
 
@@ -214,6 +223,114 @@ module(basename(import.meta.filename), function (hooks) {
       JSON.stringify(answer.errors),
     );
     assert.strictEqual(await source('person.gts'), PERSON);
+  });
+
+  // The whole flow a model follows for a file longer than one answer: `fetch`
+  // pages through it by `nextOffset` to the text it changes, then edits it
+  // from the etag the first page gave.
+  test('a file longer than one fetch is read in pages and edited past the first page', async function (assert) {
+    let lines = Array.from(
+      { length: 4000 },
+      (_, n) => `Line ${n}: the quick brown fox — jumps over the lazy dog.`,
+    );
+    let long = `${lines.join('\n')}\n`;
+    assert.ok(
+      Buffer.byteLength(long) > DEFAULT_LIMITS.resultBytes * 3,
+      'longer than three answers',
+    );
+    await realm.write('long.md', long);
+    let context = {
+      realmAccess: await access(),
+      limits: DEFAULT_LIMITS,
+      docs: NO_DOCS,
+      deadline: Date.now() + DEFAULT_LIMITS.callTimeoutMs,
+    };
+    let pages: string[] = [];
+    let etags = new Set<string>();
+    let offset: number | undefined = 0;
+    while (offset !== undefined && pages.length < 10) {
+      let result = await fetchTool.call(
+        { id: `${REALM}long.md`, offset },
+        writerCaller(),
+        {},
+        context,
+      );
+      assert.notOk(result.isError, JSON.stringify(result.structuredContent));
+      let { text, metadata } = result.structuredContent as {
+        text: string;
+        metadata: { etag?: string; nextOffset?: number };
+      };
+      pages.push(text);
+      if (metadata.etag) {
+        etags.add(metadata.etag);
+      }
+      offset = metadata.nextOffset;
+    }
+    assert.ok(pages.length > 1, `read in ${pages.length} pages`);
+    assert.strictEqual(pages.join(''), long, 'the pages are the file, whole');
+    assert.deepEqual(
+      [...etags],
+      [await etagOf('long.md')],
+      "every page carries the whole file's version",
+    );
+
+    let answer = await edit({
+      path: 'long.md',
+      etag: [...etags][0],
+      edits: [
+        {
+          oldText: 'Line 3999: the quick',
+          newText: 'Line 3999: the slow',
+        },
+      ],
+    });
+    assert.strictEqual(answer.refused, undefined, JSON.stringify(answer));
+    let saved = await (
+      await access()
+    ).readFile(
+      { url: `${REALM}long.md`, maxBytes: DEFAULT_LIMITS.writeBytes.file },
+      writerCaller(),
+    );
+    assert.strictEqual(
+      isRealmRefusal(saved) ? saved.message : saved.content,
+      long.replace('Line 3999: the quick', 'Line 3999: the slow'),
+    );
+  });
+
+  // A file put in the workspace without saving it through the realm has no
+  // version the realm recorded, so each page takes the hash its metadata
+  // records.
+  test('every page of a long file written straight to disk carries its version', async function (assert) {
+    let long = 'The quick brown fox jumps over the lazy dog.\n'.repeat(3000);
+    writeFileSync(join(realmPath, 'on-disk.md'), long);
+    let context = {
+      realmAccess: await access(),
+      limits: DEFAULT_LIMITS,
+      docs: NO_DOCS,
+      deadline: Date.now() + DEFAULT_LIMITS.callTimeoutMs,
+    };
+    let etags: (string | undefined)[] = [];
+    let offset: number | undefined = 0;
+    while (offset !== undefined && etags.length < 10) {
+      let result = await fetchTool.call(
+        { id: `${REALM}on-disk.md`, offset },
+        writerCaller(),
+        {},
+        context,
+      );
+      assert.notOk(result.isError, JSON.stringify(result.structuredContent));
+      let { metadata } = result.structuredContent as {
+        metadata: { etag?: string; nextOffset?: number };
+      };
+      etags.push(metadata.etag);
+      offset = metadata.nextOffset;
+    }
+    assert.ok(etags.length > 1, `read in ${etags.length} pages`);
+    assert.deepEqual(
+      etags,
+      etags.map(() => computeContentHash(long)),
+      "every page carries the whole file's hash",
+    );
   });
 
   test('an edit from a version that has moved is refused version-conflict', async function (assert) {

@@ -166,7 +166,6 @@ import type { StoredHostRoutes } from './index-structure.ts';
 import type { LocalPath } from './paths.ts';
 import {
   AUTOMATION_RUN_CARD_PREFIX,
-  CAPTURE_SERVING_PREFIX,
   RealmPaths,
   sameResourceIn,
   ensureTrailingSlash,
@@ -182,8 +181,6 @@ import {
   CAPTURE_URL_TOKEN_PARAM,
   CAPTURE_URL_TOKEN_SCOPE,
   CAPTURE_URL_TOKEN_TTL,
-  CAPTURE_URL_TOKEN_TTL_MS,
-  MAX_CAPTURE_URLS_PER_SIGNING_REQUEST,
   captureURLTokenBinding,
   captureURLTokenSecret,
   type CaptureURLTokenClaims,
@@ -824,6 +821,17 @@ import {
 } from './realm-procedures/procedures/dependencies.ts';
 import { lint, type LintInput } from './realm-procedures/procedures/lint.ts';
 import {
+  createSession,
+  type CreateSessionInput,
+  type SessionCreated,
+  type SessionGrant,
+} from './realm-procedures/procedures/create-session.ts';
+import {
+  signCaptureURLs,
+  type CaptureURLsSigned,
+  type SignCaptureURLsInput,
+} from './realm-procedures/procedures/sign-capture-urls.ts';
+import {
   cancelIndexingJob,
   invalidateURLs,
   queueFullReindex,
@@ -1077,10 +1085,9 @@ import {
 } from './file-def-code-ref.ts';
 import { grantedPaths } from './card-operations/granted-paths.ts';
 
-import type { Utils } from './matrix-backend-authentication.ts';
 import {
-  MatrixBackendAuthentication,
   SessionUserNotFoundError,
+  parseSessionRequest,
 } from './matrix-backend-authentication.ts';
 
 import type {
@@ -1854,9 +1861,10 @@ async function landsWithin(work: Promise<unknown>, ms: number) {
 }
 // Marks the realm's public operational endpoints, which answer a caller
 // without credentials and keep working while the realm is archived (see
-// `RouteOptions.operationalEndpoint`): `_session` authentication, and the
-// `_readiness-check` health probe, both its `GET` and its `HEAD` in every
-// media type whose `HEAD` is the realm's discovery answer.
+// `RouteOptions.operationalEndpoint`): the `_readiness-check` health probe,
+// both its `GET` and its `HEAD` in every media type whose `HEAD` is the
+// realm's discovery answer. `_session` authentication is one too, marked by
+// its procedure's descriptor (`SESSION_CREATE`).
 const OPERATIONAL_ENDPOINT = { operationalEndpoint: true } as const;
 // The health probe's path as the router matches it, named here because the
 // probe's routes read it, and so does the probe that reaches no route because
@@ -1921,9 +1929,10 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //
 // No other route does, but for the byte routes and the hashed scoped-CSS
 // serve described below. Each of the rest is marked `ACL_ONLY` where it is
-// declared (or by its procedure's descriptor, as `_types` is), or serves code
-// and the file tree (`COARSE_READ_ONLY`), and each is one no grant can reach
-// rather than one left out:
+// declared (or by its procedure's descriptor, as `_types` and
+// `_sign-capture-urls` are), or serves code and the file tree
+// (`COARSE_READ_ONLY`), and each is one no grant can reach rather than one
+// left out:
 //
 // - The realm's administration routes (`_reindex`, `_invalidate`,
 //   `_permissions` and the rest) do not act on a card at all.
@@ -3574,7 +3583,9 @@ export interface WriteOptions {
 
 // One file of a platform rewrite (see `Realm.rewriteFiles`): the text to store
 // at `path`, and the hash of the content it was computed from, as
-// `computeContentHash` gives it.
+// `computeContentHash` gives it. A rewrite only changes files that exist: it
+// can't create, delete or move one, and a path that holds no file comes back
+// as a conflict.
 export interface RealmFileRewrite {
   path: LocalPath;
   content: string;
@@ -4328,6 +4339,65 @@ const connectExchangeCodec: RealmCodec<ConnectExchangeInput, ConnectExchange> =
       });
     },
   };
+
+// The session route's codec around `createSession`: the OpenID token and what
+// else the caller asks for are in the JSON body. The session is the 201's
+// `Authorization` header, and a user with no Boxel account is a 403 whose
+// body says so. A body the procedure refuses is answered by the refusal
+// mapper (`invalid-input`).
+const sessionCodec: RealmCodec<CreateSessionInput, SessionCreated> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => parseSessionRequest(await request.text()),
+  encode: (created, { requestContext }) =>
+    'noAccount' in created
+      ? createResponse({
+          body: JSON.stringify({ errors: [created.noAccount] }),
+          init: {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          },
+          requestContext,
+        })
+      : createResponse({
+          body: null,
+          init: {
+            status: 201,
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: created.issued,
+              'Access-Control-Expose-Headers': 'Authorization',
+            },
+          },
+          requestContext,
+        }),
+};
+
+// The signing route's codec around `signCaptureURLs`: the URLs are the JSON
+// body's `urls`. A body that isn't JSON with a `urls` member to read is
+// `unreadable`, and anything the procedure refuses is answered by the
+// refusal mapper (`invalid-input`).
+const signCaptureURLsCodec: RealmCodec<
+  SignCaptureURLsInput,
+  CaptureURLsSigned
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => {
+    try {
+      let body = JSON.parse(await request.text()) as { urls?: unknown };
+      return { urls: body.urls };
+    } catch {
+      return 'unreadable';
+    }
+  },
+  encode: (result, { requestContext }) =>
+    createResponse({
+      body: JSON.stringify({ signed: result.signed }),
+      init: {
+        headers: { 'content-type': SupportedMimeType.JSON },
+      },
+      requestContext,
+    }),
+};
 
 // The token a request's `Authorization` carries, as `Bearer <token>` or as
 // the bare token, which the host's realm auth sends.
@@ -6249,12 +6319,7 @@ export class Realm {
       .post(
         '/_session',
         SupportedMimeType.Session,
-        this.createSession.bind(this),
-        {
-          name: 'session.create',
-          level: 'write',
-          posture: OPERATIONAL_ENDPOINT,
-        },
+        this.serve(createSession, sessionCodec),
       )
       // Boxel Connect (ADR 052): a site exchanges its single-use connect
       // code for a connect session, and disconnects with that session. Both
@@ -6284,8 +6349,7 @@ export class Realm {
       .query(
         '/_sign-capture-urls',
         SupportedMimeType.JSON,
-        this.signCaptureURLs.bind(this),
-        { name: 'capture-urls.sign', level: 'read', posture: ACL_ONLY },
+        this.serve(signCaptureURLs, signCaptureURLsCodec),
       )
       // The administration routes, here and below, do not act on a card, and
       // are answered on the realm ACL alone (see `CONSUMES_COARSE_OUTCOME`).
@@ -8088,7 +8152,8 @@ export class Realm {
   // Each file is compared, under the write locks, with the content the caller
   // computed its rewrite from. A file that has changed since is left alone and
   // named in the result, and the rest are committed. The bytes are stored as
-  // given: no card is serialized again.
+  // given: no card is serialized again, so a card document has to arrive in
+  // the 2-space form a realm stores (ADR 035 §1.1).
   //
   // It returns once the files are durable and their index pass is queued. The
   // pass runs at the system tier in `boxel-system`'s own lanes, so it never
@@ -8097,7 +8162,10 @@ export class Realm {
   // does, for the whole fan-out when it changed a module. A rewritten module
   // must compute what it computed before: until the pass lands, writes read
   // the values its dependents were indexed with (see
-  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`).
+  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`). The base
+  // realm's pass runs at the user tier instead (see
+  // `systemInitiatedIndexPriority`), so it is claimed alongside people's
+  // passes, and writes that read indexed values wait for it.
   //
   // Neither the write nor the pass announces anything to subscribers, so a
   // browser with a rewritten file open keeps the copy it has. Code mode sends
@@ -12512,11 +12580,14 @@ export class Realm {
 
   // The call a clearance was granted to, for a host member that acts as that
   // call: the card and file writes, which write as its caller, under its
-  // run's overlay.
+  // run's overlay, and the capture-URL signer, which binds the reader the
+  // call vouches for.
   #clearedContextOf(clearance: Clearance): RequestContext {
     let requestContext = this.#clearedContexts.get(clearance);
     if (!requestContext) {
-      throw new Error(`a write runs only for a call this realm cleared`);
+      throw new Error(
+        `a host member that acts as its call runs only for a call this realm cleared`,
+      );
     }
     return requestContext;
   }
@@ -12527,16 +12598,16 @@ export class Realm {
   // identified. Another realm takes that user on this realm's word, so the
   // user has to be one this realm vouches for beyond itself: a token the
   // public path took unchecked counts only once `#sessionPrincipal` passes it,
-  // and a delegated session, bound to this realm, reads other realms as no
-  // one. A realm-internal dispatch is the realm's own read, which reads as its
-  // owner.
+  // and a delegated session or a connect session (ADR 052 §1.3), each bound to
+  // this realm, reads other realms as no one. A realm-internal dispatch is the
+  // realm's own read, which reads as its owner.
   async #crossRealmReaderOf(
     requestContext: RequestContext,
   ): Promise<CrossRealmReader | undefined> {
     if (requestContext.realmInternal) {
       return undefined;
     }
-    if (requestContext.delegatedSession) {
+    if (requestContext.delegatedSession || requestContext.connectSession) {
       return { anonymous: true };
     }
     let user = requestContext.unvouchedSession
@@ -13021,65 +13092,41 @@ export class Realm {
     return getMatrixUsername(userId);
   }
 
-  private async createSession(
-    request: Request,
-    requestContext: RequestContext,
-  ) {
-    let matrixBackendAuthentication = new MatrixBackendAuthentication(
-      this.#matrixClient,
+  // A session in this realm for a user (see `RealmProcedureHost.mintSession`).
+  async #mintSession({
+    user,
+    sessionRoom,
+    rows,
+  }: SessionGrant): Promise<string> {
+    let userPermissions = await new RealmPermissionChecker(
+      rows,
+      this.#dbAdapter,
+      this.#matrixClient.serverName,
+    ).for(user);
+    // A realm whose config can't be read still signs its users in: the
+    // session then carries no `policy` claim, which the host reads as no
+    // policy judging them.
+    let namesPolicy = false;
+    try {
+      namesPolicy = (await this.getRealmPolicy()) !== undefined;
+    } catch (e) {
+      this.#log.warn(
+        `could not read the policy pointer of ${this.url} while minting a session for ${user}; the session says no policy judges them`,
+        e,
+      );
+    }
+    return this.#adapter.createJWT(
       {
-        badRequest: function (message: string) {
-          return badRequest({ message, requestContext });
-        },
-        createResponse: function (
-          body: BodyInit | null,
-          init: ResponseInit | undefined,
-        ) {
-          return createResponse({
-            body,
-            init,
-            requestContext,
-          });
-        },
-        createJWT: async (user: string, sessionRoom: string) => {
-          let permissions = requestContext.permissions;
-
-          let userPermissions = await new RealmPermissionChecker(
-            permissions,
-            this.#dbAdapter,
-            this.#matrixClient.serverName,
-          ).for(user);
-          // A realm whose config can't be read still signs its users in: the
-          // session then carries no `policy` claim, which the host reads as
-          // no policy judging them.
-          let namesPolicy = false;
-          try {
-            namesPolicy = (await this.getRealmPolicy()) !== undefined;
-          } catch (e) {
-            this.#log.warn(
-              `could not read the policy pointer of ${this.url} while minting a session for ${user}; the session says no policy judges them`,
-              e,
-            );
-          }
-          return this.#adapter.createJWT(
-            {
-              user,
-              sessionRoom,
-              permissions: userPermissions,
-              realm: this.url,
-              realmServerURL: this.#realmServerURL,
-              ...(namesPolicy ? { policy: true as const } : {}),
-            },
-            SESSION_TOKEN_TTL,
-            this.#realmSecretSeed,
-          );
-        },
-        ensureSessionRoom: async (userId: string) =>
-          this.ensureSessionRoom(userId),
-      } as Utils,
+        user,
+        sessionRoom,
+        permissions: userPermissions,
+        realm: this.url,
+        realmServerURL: this.#realmServerURL,
+        ...(namesPolicy ? { policy: true as const } : {}),
+      },
+      SESSION_TOKEN_TTL,
+      this.#realmSecretSeed,
     );
-
-    return await matrixBackendAuthentication.createSession(request);
   }
 
   private async internalHandle(
@@ -15557,109 +15604,6 @@ export class Realm {
     return claims.user;
   }
 
-  // Mints capture-URL tokens: signed variants of this realm's `_capture/`
-  // URLs that authorize their own GET without a header, for the fetches the
-  // host's auth service worker cannot reach. Routed as QUERY (a pure
-  // computation with a body), so the realm-read gate the serving path
-  // enforces is exactly the gate on minting — the token grants nothing the
-  // caller doesn't already hold; it only makes that grant portable. A token
-  // binds the reader the request vouches for, the same reader a capture on
-  // the URL is drawn as and served to (`#captureReader`), since serving it
-  // trusts the user it names as that reader. A caller it vouches for as no
-  // one (a public realm's anonymous reader, or a session that realm can't
-  // vouch for) gets the URLs echoed back unsigned: there is no user to bind
-  // a token to, and none is needed where anonymous read already serves.
-  private async signCaptureURLs(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let urls: unknown;
-    try {
-      let body = JSON.parse(await request.text()) as { urls?: unknown };
-      urls = body.urls;
-    } catch {
-      return badRequest({
-        message: 'Request body must be JSON with a "urls" array',
-        requestContext,
-      });
-    }
-    if (
-      !Array.isArray(urls) ||
-      urls.length === 0 ||
-      urls.length > MAX_CAPTURE_URLS_PER_SIGNING_REQUEST ||
-      !urls.every((u): u is string => typeof u === 'string')
-    ) {
-      return badRequest({
-        message: `"urls" must be an array of 1-${MAX_CAPTURE_URLS_PER_SIGNING_REQUEST} strings`,
-        requestContext,
-      });
-    }
-    let reader = await this.#captureReader(requestContext);
-    let user = reader === ANONYMOUS_RENDER ? undefined : reader;
-    let signed: {
-      url: string;
-      signedUrl: string;
-      expiresAt: string | null;
-    }[] = [];
-    for (let urlString of urls) {
-      let url: URL;
-      try {
-        url = new URL(urlString);
-      } catch {
-        return badRequest({
-          message: `"${urlString}" is not a valid URL`,
-          requestContext,
-        });
-      }
-      if (!this.paths.inRealm(url)) {
-        return badRequest({
-          message: `"${urlString}" is not in realm ${this.url}`,
-          requestContext,
-        });
-      }
-      let localPath = this.paths.local(url);
-      if (!isCaptureServingPath(localPath)) {
-        return badRequest({
-          message: `"${urlString}" is not a ${CAPTURE_SERVING_PREFIX} URL`,
-          requestContext,
-        });
-      }
-      if (!user) {
-        signed.push({ url: urlString, signedUrl: urlString, expiresAt: null });
-        continue;
-      }
-      let claims: CaptureURLTokenClaims = {
-        user,
-        realm: this.url,
-        scope: CAPTURE_URL_TOKEN_SCOPE,
-        url: captureURLTokenBinding(localPath, url.searchParams),
-      };
-      // Signed under the capture family's own key, not the realm seed the
-      // session families share — see `captureURLTokenSecret`.
-      let token = this.#adapter.createJWT(
-        claims as unknown as TokenClaims,
-        CAPTURE_URL_TOKEN_TTL,
-        captureURLTokenSecret(this.#realmSecretSeed),
-      );
-      let signedUrl = new URL(url.href);
-      signedUrl.searchParams.set(CAPTURE_URL_TOKEN_PARAM, token);
-      signed.push({
-        url: urlString,
-        signedUrl: signedUrl.href,
-        expiresAt: new Date(
-          Date.now() + CAPTURE_URL_TOKEN_TTL_MS,
-        ).toISOString(),
-      });
-    }
-    return createResponse({
-      body: JSON.stringify({ signed }),
-      init: {
-        headers: { 'content-type': SupportedMimeType.JSON },
-      },
-      requestContext,
-    });
-  }
-
   // The realm's capture-serving surface: `_capture/{localPath}` resolves a
   // capture of one instance — or of one file, when the path names a file by
   // a registered extension — and streams it from the MediaCache
@@ -16307,8 +16251,9 @@ export class Realm {
         // No HTTP route reaching here validates on the read's `version` —
         // each builds its own validator from a fingerprint of the file,
         // hashed from the bytes it caches or read off the handle it resolved
-        // — and `/mcp`'s read, which holds the whole body, hashes that, so
-        // none should pay to have one read off disk for it.
+        // — and `/mcp`'s read hashes the body where it reads all of it, and
+        // otherwise takes the hash the file's metadata records, so none
+        // should pay to have one read off disk for it.
         { ...opts, skipContentFingerprint: true },
       );
     } catch (e) {
@@ -26554,6 +26499,44 @@ export class Realm {
           presentedJti: claims.jti,
           jti: crypto.randomUUID(),
         }),
+      ensureMatrixLogin: async () => {
+        if (!(await this.#matrixClient.isTokenValid())) {
+          await this.#matrixClient.login();
+        }
+      },
+      verifyOpenIdToken: (openIdToken, matrixServerName) =>
+        this.#matrixClient.verifyOpenIdToken(
+          openIdToken,
+          matrixServerName ?? this.#matrixClient.serverName,
+        ),
+      sessionRoomOf: async (user) => {
+        // The realm's own Matrix user has no room: a DM with oneself can't be
+        // made, and the rooms are for messaging the user directly.
+        if (this.#matrixClient.getUserId() === user) {
+          return { room: undefined };
+        }
+        try {
+          return { room: await this.ensureSessionRoom(user) };
+        } catch (e) {
+          if (e instanceof SessionUserNotFoundError) {
+            return { noAccount: e.message };
+          }
+          throw e;
+        }
+      },
+      mintSession: (grant) => this.#mintSession(grant),
+      captureSigner: async (clearance) => {
+        let reader = await this.#captureReader(
+          this.#clearedContextOf(clearance),
+        );
+        return reader === ANONYMOUS_RENDER ? undefined : reader;
+      },
+      signCaptureToken: (claims) =>
+        this.#adapter.createJWT(
+          claims as unknown as TokenClaims,
+          CAPTURE_URL_TOKEN_TTL,
+          captureURLTokenSecret(this.#realmSecretSeed),
+        ),
       endConnectSessionConnection: async (claims) => {
         await endConnection(this.#dbAdapter, {
           connection: claims.connection,
@@ -27501,7 +27484,11 @@ export class Realm {
   // Lints a module's source as the realm's lint job does. ESLint does not run
   // well in a browser, so a test adapter can stand in for the job
   // (`RealmAdapter.lintStub`).
-  async #lint({ source, filename }: Required<LintArgs>): Promise<LintResult> {
+  async #lint({
+    source,
+    filename,
+    readAs,
+  }: Parameters<RealmProcedureHost['lint']>[0]): Promise<LintResult> {
     if (this.#adapter.lintStub) {
       return await this.#adapter.lintStub({ source, filename });
     }
@@ -27510,7 +27497,13 @@ export class Realm {
       concurrencyGroup: `lint:${this.url}:${Math.random().toString().slice(-1)}`,
       timeout: 30,
       priority: userInitiatedPriority,
-      args: { source, filename } satisfies LintArgs,
+      args: {
+        source,
+        filename,
+        ...(readAs === undefined
+          ? {}
+          : { imports: { realmURL: this.url, readAs } }),
+      } satisfies LintArgs,
     });
     return await job.done;
   }

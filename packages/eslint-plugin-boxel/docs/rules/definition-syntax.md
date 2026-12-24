@@ -2,11 +2,17 @@
 
 📝 Disallow forms in card and field definitions that the realm server cannot read without running them.
 
+🔧 This rule is automatically fixable by the [`--fix` CLI option](https://eslint.org/docs/latest/user-guide/command-line-interface#--fix).
+
 <!-- end auto-generated rule header -->
 
 The realm server reads a card or field definition with a parser instead of running it, so a definition may only use the forms the parser can read. This rule runs that parser and reports each form it can't read, with its reason code and a link to the code's entry in the [card definition syntax reference](../../../../docs/card-definition-syntax.md). Each entry has an allowed example, a rejected example and the fix.
 
-It reports only what one module's own source shows. A problem that takes another module or an analysis of a BXL formula to find, such as `non-realm-definition` or `derive-call-banned`, isn't reported.
+It reports what one module's own source shows. A problem that takes another module or an analysis of a BXL formula to find, such as `non-realm-definition` or `derive-call-banned`, isn't reported. The one exception is the key of a helper passed to `bxl.with`. When the realm server's `_lint` endpoint runs the rule, it looks up the `def` names of the helpers the module imports, so the key can be checked against them. In an editor, only the keys of helpers written in the same module are checked.
+
+## Autofix
+
+The rule fixes `bxl-string-form`: `bxl('…')`, `expression('…')` and `expr('…')` become `` bxl`…` ``, with `bxl` and `fx` imported if they need to be. It offers no fix when the formula isn't a literal in the call, when its text can't be written unchanged in a template literal (such as one with a backtick or `${`), when the fix would drop a comment, or when the name `bxl` or `fx` is already taken. No other code has a fix.
 
 ## Severity
 

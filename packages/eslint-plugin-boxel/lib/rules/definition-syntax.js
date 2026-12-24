@@ -2,12 +2,17 @@
 
 const { createRequire } = require('node:module');
 
+const { fixBxlStringForm } = require('../utils/bxl-string-form');
+const { currentHelperNames } = require('../utils/helper-names');
+
 const REFERENCE_URL =
   'https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md';
 
-// What to say about each reason code the module IR parser gives
-// (`unreadReasons` in `packages/runtime-common/module-ir/types.ts`). The
-// tests fail when a code is missing here or has no entry in the reference.
+// What to say about each reason code this rule reports: those the module IR
+// parser gives (`unreadReasons` in
+// `packages/runtime-common/module-ir/types.ts`), then those
+// `definitionProblems` finds, which are the resolver's. The tests fail when a
+// code is missing here or has no entry in the reference.
 const REASONS = {
   'non-literal-extends':
     '`extends` must name a class: one you import, one in this module, or a member of a namespace import.',
@@ -44,6 +49,12 @@ const REASONS = {
     "Use this platform function directly where it does its work. Don't assign it to another name, pass it to a function, wrap it or reach it with a computed key.",
   'bxl-options':
     "The only option a BXL formula takes is `{ as: SomeField }`, where `SomeField` is a field definition this module exports, or the type of one of the card's own fields.",
+  'helper-name-mismatch':
+    'This helper is exported as `{{exported}}`, but its `def` is named `{{defName}}`. Give both the same name.',
+  'unknown-serializer':
+    "The platform has no serializer named '{{name}}'. Use one from the reference's list, or remove the line to store the value as it is.",
+  'with-key-mismatch':
+    "The key `{{key}}` differs from its helper's `def` name. Pass the helper as `{{defName}}`, and call it by that name in the formula.",
 };
 
 // The parser is TypeScript, so it is loaded when the rule first runs rather
@@ -51,10 +62,10 @@ const REASONS = {
 // load every other rule, and a stage that turns this rule off pays nothing.
 // When it can't be loaded, `loadError` says why, so the file's other rules
 // still report.
-let readMarkers;
+let readModule;
 let loadError;
-function markerReader() {
-  if (!readMarkers) {
+function moduleReader() {
+  if (!readModule) {
     const parserPath = '../../../runtime-common/module-ir/parse.ts';
     const {
       provideContentTag,
@@ -66,34 +77,77 @@ function markerReader() {
     const { parseModuleIRSync } = require(parserPath);
     const {
       definitionMarkers,
+      definitionProblems,
     } = require('../../../runtime-common/definition-resolver/definition-markers.ts');
-    readMarkers = (filename, source) => {
+    readModule = (filename, source) => {
       try {
         // A module this parser can't parse has no markers. ESLint's parser or
         // the compiler says what is wrong with it.
-        return definitionMarkers(parseModuleIRSync(filename, source));
+        const ir = parseModuleIRSync(filename, source);
+        return {
+          imports: ir.imports,
+          markers: definitionMarkers(ir),
+          problems: definitionProblems(ir, currentHelperNames()),
+        };
       } catch (error) {
         if (error instanceof RangeError) {
           // Nested too deeply for the parser's stack, though ESLint could read
           // it. The other rules still have something to say.
-          return [];
+          return { imports: [], markers: [], problems: [] };
         }
         throw error;
       }
     };
   }
-  return readMarkers;
+  return readModule;
 }
 
-function loadMarkerReader() {
+function loadModuleReader() {
   if (!loadError) {
     try {
-      return markerReader();
+      return moduleReader();
     } catch (error) {
       loadError = error;
     }
   }
   return undefined;
+}
+
+// The node that spans exactly `span`, or undefined when ESLint's parser gives
+// the form another range than the module IR parser does.
+function nodeAt(sourceCode, { start, end }) {
+  let node = sourceCode.getNodeByRangeIndex(start);
+  while (node && (node.range[0] !== start || node.range[1] < end)) {
+    node = node.parent;
+  }
+  return node?.range[1] === end ? node : undefined;
+}
+
+// The part of the form a problem is about, or undefined to report all of it.
+function culprit(node, { code, name, key }) {
+  if (code === 'unknown-serializer') {
+    return node?.body?.body.find(
+      (member) =>
+        member.type === 'PropertyDefinition' &&
+        member.static &&
+        member.computed &&
+        unwrapTypes(member.value)?.value === name,
+    );
+  }
+  if (code === 'with-key-mismatch') {
+    const withCall = node?.tag ?? node?.callee;
+    return unwrapTypes(withCall?.arguments?.[0])?.properties?.findLast(
+      (property) => (property.key?.name ?? property.key?.value) === key,
+    );
+  }
+  return undefined;
+}
+
+function unwrapTypes(node) {
+  while (/^TS(As|Satisfies|NonNull)Expression$/.test(node?.type)) {
+    node = node.expression;
+  }
+  return node;
 }
 
 /** @type {import('eslint').Rule.RuleModule} */
@@ -109,6 +163,7 @@ module.exports = {
       // `definitions` config.
       recommended: false,
     },
+    fixable: 'code',
     schema: [],
     // Keyed by reason code. The text carries the code and the link too,
     // because `_lint` passes on only a message's text.
@@ -124,7 +179,7 @@ module.exports = {
     return {
       Program() {
         let { sourceCode } = context;
-        let read = loadMarkerReader();
+        let read = loadModuleReader();
         if (!read) {
           // Not one of `messages`, which are the parser's reason codes.
           context.report({
@@ -135,14 +190,36 @@ module.exports = {
           });
           return;
         }
-        let markers = read(context.filename, sourceCode.text);
+        let { imports, markers, problems } = read(
+          context.filename,
+          sourceCode.text,
+        );
+        let locOf = ({ start, end }) => ({
+          start: sourceCode.getLocFromIndex(start),
+          end: sourceCode.getLocFromIndex(end),
+        });
         for (let { reason, span } of markers) {
           context.report({
-            loc: {
-              start: sourceCode.getLocFromIndex(span.start),
-              end: sourceCode.getLocFromIndex(span.end),
-            },
+            loc: locOf(span),
             messageId: reason,
+            fix:
+              reason === 'bxl-string-form'
+                ? (fixer) =>
+                    fixBxlStringForm(
+                      fixer,
+                      sourceCode,
+                      nodeAt(sourceCode, span),
+                      imports,
+                    )
+                : null,
+          });
+        }
+        for (let { code, span, ...data } of problems) {
+          let node = culprit(nodeAt(sourceCode, span), { code, ...data });
+          context.report({
+            loc: node?.loc ?? locOf(span),
+            messageId: code,
+            data,
           });
         }
       },

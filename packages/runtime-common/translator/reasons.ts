@@ -14,9 +14,9 @@ export const TRANSLATOR_REASONS = {
   'this-escape':
     'The body uses `this` other than to read a field: alone, passed along, through a builtin such as `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
-    'A property is read with a computed key other than a string or a non-negative integer literal.',
+    "A property is read with a computed key from a value that is not a constant or a lookup table of literals, the key may be `null` and the table has a 'null' or 'undefined' key, or a lookup that may find nothing is used where `undefined` and `null` convert differently; `TABLE[key] ?? fallback` translates.",
   'builtin-property':
-    'A JavaScript builtin property such as `constructor` is read from a value.',
+    'A JavaScript builtin property such as `constructor` is read from a value, or an inherited one such as `toString` from a constant.',
   'method-call':
     'A method the translator does not map is called on a value, such as `toFixed` or `findIndex`.',
   'helper-call':
@@ -26,11 +26,12 @@ export const TRANSLATOR_REASONS = {
     'The body reaches two helpers of the same name in different modules, and `bxl.with` takes one helper for each name.',
   'nullable-argument':
     'A parameter with a default, of a helper or of a method such as `slice`, is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
-  'parameter-default': 'The default of a helper parameter is not a literal.',
+  'parameter-default':
+    'The default of a helper parameter is neither a literal nor a constant that holds one.',
   'unsupported-builtin':
     'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
   'free-variable':
-    'An identifier is read that is not a local constant, such as a module-level constant or an import, or a constant is read before its declaration.',
+    'An identifier is read that is neither a local variable nor a module constant made of literals, such as a constant built by a call, a table used for more than reading it or an import from a package, or a variable is read before its declaration.',
   'unassigned-variable':
     'A variable that may not have been assigned yet, or another `undefined` the body gives, is converted to text or a number, put in a list, passed to a helper or as the initial value of `reduce`, or returned from a helper or a callback, where JavaScript has `undefined` and BXL has `null`.',
   'reads-clock':
