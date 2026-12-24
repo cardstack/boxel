@@ -270,6 +270,16 @@ check("a translated slice leads to its list's elements", () => {
   deepStrictEqual(wholeReads, ['from']);
 });
 
+check("a translated loop leads to its list's elements", () => {
+  // Each variable the loop changes is a key of its own, so an item one of
+  // them holds doesn't make the others' reads.
+  const { reads, wholeReads } = jqMode(
+    '(reduce js_spread(.items)[] as $item ({n: 0, last: null}; . as {n: $n, last: $last} | {n: js_add($n; $item.price), last: $item})) as {n: $n, last: $last} | $last.name',
+  );
+  deepStrictEqual(reads, ['items', 'items.name', 'items.price']);
+  deepStrictEqual(wholeReads, ['items.price']);
+});
+
 check("a translated spread, flat or sort leads to its list's elements", () => {
   for (const source of [
     '[js_spread(.items)[] as $item | $item.price]',
