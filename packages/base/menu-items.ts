@@ -78,8 +78,8 @@ export type GetMenuItemParams = {
   canReadHistory?: boolean;
   // Set by the host when code mode can open the file the item goes to (the
   // "Open Card Instance" item's JSON in the playground, the "Open Card
-  // Definition" item's module in the preview), which needs read access to that
-  // file's realm.
+  // Definition" item's module in the preview, the file itself for a file's
+  // "Open in Code Mode" item), which needs read access to that file's realm.
   canOpenInCodeMode?: boolean;
   // Set by the host when the playground's card is defined somewhere other than
   // the definition code mode has open, such as a subclass, and code mode can

@@ -45,7 +45,7 @@ export const TRANSLATOR_REASONS = {
   'loose-equality':
     '`==` or `!=` compares with something other than `null` or `undefined`.',
   'equality-without-literal':
-    '`===`, `!==` or a `switch` case compares two values neither of which is a literal.',
+    '`===`, `!==` or a `switch` case compares two non-literals, either of which may be an object, which JavaScript compares by identity.',
   'strict-nullish-equality':
     '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
@@ -62,7 +62,8 @@ export const TRANSLATOR_REASONS = {
   mutation:
     "The body assigns to a variable or property, increments or decrements, deletes, or declares a `var` inside a block, which assigns to the function's `var` of that name.",
   loop: 'The body loops, or uses `break` or `continue` anywhere but at the end of a `switch` case.',
-  'try-catch': 'The body uses `try`.',
+  'try-catch':
+    'A `try` has a `finally` or a `catch` that does more than return a value, or its block can throw and either would not give `null` there or the `catch` returns something other than text or `null`.',
   throw: 'The body throws.',
   destructuring:
     'A destructuring pattern uses defaults, rest, nesting or computed keys, or a parameter of a callback or helper is a list pattern or rest, or a callback parameter has a default.',

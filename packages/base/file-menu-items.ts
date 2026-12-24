@@ -59,16 +59,18 @@ export function getDefaultFileMenuItems(
       // Files are read-only in interact-mode (no edit format). The "Open in
       // Code Mode" entry is the canonical way for a user who opened a file
       // via CardsGrid's All Files group to jump to the editing surface.
-      menuItems.push({
-        label: 'Open in Code Mode',
-        action: async () => {
-          await new SwitchSubmodeTool(params.toolContext).execute({
-            submode: 'code',
-            codePath: fileDefInstanceId,
-          });
-        },
-        icon: CodeIcon,
-      });
+      if (params.canOpenInCodeMode) {
+        menuItems.push({
+          label: 'Open in Code Mode',
+          action: async () => {
+            await new SwitchSubmodeTool(params.toolContext).execute({
+              submode: 'code',
+              codePath: fileDefInstanceId,
+            });
+          },
+          icon: CodeIcon,
+        });
+      }
       if (params.canEdit) {
         // `deleteCard` ultimately routes through `store.delete(id)`, which
         // calls the realm's source-delete endpoint — the endpoint doesn't
