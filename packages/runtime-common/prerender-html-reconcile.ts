@@ -179,6 +179,33 @@ function transientRenderFailureStampedSQL(alias: string): string {
   return `jsonb_typeof(${alias}.diagnostics -> 'transientRenderFailure') = 'array'`;
 }
 
+// A rendering that carries a marker one of the stale-rows read's retry arms
+// tests: a transient render error in any form a writer has recorded, or one of
+// the diagnostics a published rendering keeps for a capture, stale-shell or
+// gateway failure. Each arm tests its own condition on top, so this only has to
+// admit every row an arm can match. It is frozen rather than built from
+// `transientRenderErrorSQL` because its text must stay the predicate of
+// `prerendered_html_retry_lanes_index` (migration
+// `add-prerender-reconcile-indexes`) for the planner to use that index. The
+// error flags are compared to `'true'`, which is how writers store them, rather
+// than tested for presence: the planner guesses `IS NOT NULL` on an expression
+// matches nearly every row, and would then scan the table instead.
+function retryLaneMarkerSQL(alias: string): string {
+  let doc = `${alias}.error_doc`;
+  let diagnostics = `${alias}.diagnostics`;
+  return `((${doc} ->> 'renderTimeout') = 'true'
+    OR (${doc} ->> 'rendererCrashed') = 'true'
+    OR (${doc} ->> 'visitRequestFailure') = 'true'
+    OR (${doc} ->> 'gatewayFailure') = 'true'
+    OR (${doc} ->> 'sessionExpired') = 'true'
+    OR (${doc} ->> 'title') = 'Render timeout'
+    OR (${doc} ->> 'message') LIKE 'Render timed-out after %'
+    OR (${doc} ->> 'status') = '401'
+    OR jsonb_typeof(${diagnostics} -> 'captureErrors') = 'array'
+    OR jsonb_typeof(${diagnostics} -> 'staleShellFailure') = 'array'
+    OR jsonb_typeof(${diagnostics} -> 'gatewayFailure') = 'array')`;
+}
+
 // The attempts the lane made at a row that died before writing it: finished
 // `jobType` jobs that took the row's URL after its last failed attempt was
 // written (their ids are above `transientRenderFailureJobId`, the job that
@@ -343,11 +370,18 @@ export const DECLARED_CAPTURE_RETRY_MIN_AGE_MS = 45 * 60 * 1000;
 export async function findStalePrerenderedHtmlRows(
   dbAdapter: DBAdapter,
 ): Promise<StalePrerenderedHtmlRow[]> {
+  // The predicate of `boxel_index_live_generation_index` (migration
+  // `add-prerender-reconcile-indexes`), so the reads below can use it.
   let live = `i.is_deleted IS NOT TRUE
        AND i.has_error IS NOT TRUE
        AND i.error_doc IS NULL`;
-  // Renderings missing or behind their index row. This read compares plain
-  // columns and never unpacks a document, so it stays cheap on a slow disk.
+  // Renderings missing or behind their index row. This read joins two narrow
+  // indexes that hold every key and generation it compares,
+  // `boxel_index_live_generation_index` and `prerendered_html_generation_index`,
+  // so it reads index pages rather than the two largest tables. That holds
+  // while vacuum keeps most of their pages marked all-visible; while a reindex
+  // rewrites a large share of rows faster than vacuum follows, the planner
+  // reads the tables instead, as an index-only scan would then fetch each row.
   let behind = (await sweepQuery(dbAdapter, 'stale renderings', [
     `SELECT i.realm_url, i.url, i.generation
      FROM boxel_index i
@@ -356,10 +390,11 @@ export async function findStalePrerenderedHtmlRows(
      WHERE ${live}
        AND (ph.url IS NULL OR ph.generation < i.generation)`,
   ] as Expression)) as StaleRow[];
-  // The retry lanes unpack each rendering's error and diagnostics. This read
-  // gets half the job's time, so when it is cancelled the sweep can still
-  // repair the renderings found above before its job times out, and leaves
-  // the retries to a later sweep.
+  // The retry lanes unpack each rendering's error and diagnostics, so they read
+  // only the renderings carrying one of their markers, through the partial
+  // index on `retryLaneMarkerSQL`. This read gets half the job's time, so when
+  // it is cancelled the sweep can still repair the renderings found above
+  // before its job times out, and leaves the retries to a later sweep.
   let retries: StaleRow[] = [];
   try {
     retries = (await sweepQuery(
@@ -371,6 +406,7 @@ export async function findStalePrerenderedHtmlRows(
      JOIN prerendered_html ph
        ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type
      WHERE ${live}
+       AND ${retryLaneMarkerSQL('ph')}
        AND (
        ((ph.error_doc->>'visitRequestFailure')::boolean IS TRUE
            AND ph.diagnostics->'transientRenderFailure' IS NULL

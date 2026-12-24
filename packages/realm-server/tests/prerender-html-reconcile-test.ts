@@ -19,6 +19,7 @@ import {
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
   STALE_SHELL_FAILURE_RETRY_CAP,
   findPrerenderHtmlRejectionStreaks,
+  findStalePrerenderedHtmlRows,
   getQueueJobCoalesceHandler,
   insert,
   insertPermissions,
@@ -295,6 +296,59 @@ module(basename(import.meta.filename), function (hooks) {
       result,
       { realmsRepaired: 1, urlsEnqueued: 1, realmsInBackoff: 0 },
       'the absent row was repaired',
+    );
+  });
+
+  // The two tables are the largest in the schema, so the stale-rows reads
+  // must read the indexes migration `add-prerender-reconcile-indexes` built
+  // for them, whose predicates are the reads' own text. Sequential scans are
+  // switched off because the tables here are small enough for one to win.
+  test('the stale-rows reads use their indexes', async function (assert) {
+    let plans: string[] = [];
+    let explaining = Object.create(dbAdapter, {
+      withTransaction: {
+        value: (
+          fn: (
+            querier: (expression: Expression) => Promise<unknown>,
+          ) => unknown,
+          options: unknown,
+        ) =>
+          dbAdapter.withTransaction(
+            async (txQuerier) =>
+              await fn(async (expression) => {
+                if (String(expression[0]).startsWith('SET LOCAL')) {
+                  return await txQuerier(expression);
+                }
+                await txQuerier(['SET LOCAL enable_seqscan = off']);
+                plans.push(
+                  JSON.stringify(
+                    await txQuerier([
+                      'EXPLAIN (FORMAT JSON)',
+                      ...expression,
+                    ] as Expression),
+                  ),
+                );
+                return [];
+              }),
+            options as Parameters<PgAdapter['withTransaction']>[1],
+          ),
+      },
+    }) as PgAdapter;
+
+    await findStalePrerenderedHtmlRows(explaining);
+
+    let [behind, retries] = plans;
+    assert.ok(
+      behind?.includes('"boxel_index_live_generation_index"'),
+      'the generation comparison reads the live index rows from their index',
+    );
+    assert.ok(
+      behind?.includes('"prerendered_html_generation_index"'),
+      'the generation comparison reads the renderings from their index',
+    );
+    assert.ok(
+      retries?.includes('"prerendered_html_retry_lanes_index"'),
+      'the retry lanes read the renderings that carry a marker',
     );
   });
 
