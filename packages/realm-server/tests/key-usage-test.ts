@@ -782,6 +782,25 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('identical refusals a minute apart are two rows, each keyed by its own minute', async function (assert) {
+    let { id: keyId } = await addKey();
+    await recordKeyUses(dbAdapter, refusalBy(keyId));
+    // Moves the first refusal a minute into the past.
+    await dbAdapter.execute(
+      `UPDATE key_uses SET created_at = created_at - interval '1 minute', refusal_window = refusal_window - interval '1 minute' WHERE key_id = $1`,
+      { bind: [keyId] },
+    );
+    await recordKeyUses(dbAdapter, refusalBy(keyId));
+    let rows = await dbAdapter.execute(
+      `SELECT count::int AS count, refusal_window = date_trunc('minute', created_at) AS keyed_by_its_minute FROM key_uses WHERE key_id = $1 ORDER BY id`,
+      { bind: [keyId] },
+    );
+    assert.deepEqual(rows, [
+      { count: 1, keyed_by_its_minute: true },
+      { count: 1, keyed_by_its_minute: true },
+    ]);
+  });
+
   test('a call refused before any binding names a key is recorded against nothing', async function (assert) {
     let key = await addKey();
     let refused = await call('check');
