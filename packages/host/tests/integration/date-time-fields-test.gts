@@ -828,6 +828,51 @@ module('Integration | date-time fields', function (hooks) {
       );
   });
 
+  test('date range edit changes the stored range only on Save', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Trip extends CardDef {
+      @field dates = contains(DateRangeField);
+    }
+    let start = new Date(2024, 0, 1);
+    let end = new Date(2024, 0, 5);
+    let card = new Trip({ dates: new DateRangeField({ start, end }) });
+    await renderCard(getLoader(), card, 'edit');
+    let trigger = '[data-test-date-range-trigger]';
+
+    await click(trigger);
+    await click('[data-test-date-range-reset]');
+    assert.dom(trigger).hasText('[Select a date]', 'Reset clears the pick');
+    await click(trigger);
+    assert.dom(trigger).hasText('Jan 1, 2024 - Jan 5, 2024');
+    assert.deepEqual(
+      [card.dates.start, card.dates.end],
+      [start, end],
+      'closing after Reset keeps the stored range',
+    );
+
+    await click(trigger);
+    await click(
+      '[data-test-date-range-calendar] button[aria-label="Wednesday, January 10, 2024"]:not([data-outside])',
+    );
+    await click('[data-test-date-range-save]');
+    assert.dom(trigger).hasText('Jan 10, 2024 - [Select end date]');
+    assert.deepEqual(
+      [card.dates.start, card.dates.end],
+      [new Date(2024, 0, 10), undefined],
+      'saving only a start clears the old end',
+    );
+
+    await click(trigger);
+    await click('[data-test-date-range-reset]');
+    await click('[data-test-date-range-save]');
+    assert.dom(trigger).hasText('[Select a date]');
+    assert.deepEqual(
+      [card.dates.start, card.dates.end],
+      [undefined, undefined],
+      'saving after Reset empties the field',
+    );
+  });
+
   test('edit mode for partial calendar fields renders correctly', async function (assert) {
     await renderField(
       YearField,
