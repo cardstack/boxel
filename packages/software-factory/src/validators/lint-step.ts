@@ -9,7 +9,10 @@
 
 import type { BoxelCLIClient, LintResult } from '@cardstack/boxel-cli/api';
 
-import type { ValidationStepResult } from '../factory-agent/index.ts';
+import type {
+  ValidationError,
+  ValidationStepResult,
+} from '../factory-agent/index.ts';
 import { deriveIssueSlug } from '../factory-agent/index.ts';
 
 import {
@@ -28,7 +31,10 @@ let log = logger('lint-validation-step');
 
 const DEFINITION_SYNTAX_RULE = '@cardstack/boxel/definition-syntax';
 
-/** The most definition warnings the agent's text lists; it gives the total. */
+/**
+ * The most definition warnings the agent's text lists. It gives the total, and
+ * names the files of the rest, up to this many files.
+ */
 export const MAX_DEFINITION_WARNINGS = 20;
 
 // ---------------------------------------------------------------------------
@@ -319,15 +325,29 @@ function definitionWarningLines({ warnings = [] }: ValidationStepResult) {
     return [];
   }
   let listed = warnings.slice(0, MAX_DEFINITION_WARNINGS);
-  let unlisted = warnings.length - listed.length;
+  let unlisted = warnings.slice(MAX_DEFINITION_WARNINGS);
   return [
     '',
-    `${warnings.length} card definition warning(s) from ${DEFINITION_SYNTAX_RULE}. They don't fail validation: the card works, but the realm server can't read its definition without running it. Fix the ones in modules you wrote and leave other modules alone:`,
+    `${warnings.length} card definition warning(s) from ${DEFINITION_SYNTAX_RULE}. They don't fail validation: the card works, but the realm server can't read its definition without running it. Fix the ones in code you added or changed and leave the rest alone:`,
     ...listed.map((w) => `  ${w.message}`),
-    ...(unlisted > 0
+    ...(unlisted.length > 0
       ? [
-          `  … and ${unlisted} more. run_lint({ path }) lists all of one file's warnings.`,
+          `  … and ${unlisted.length} more: ${countByFile(unlisted)}. run_lint({ path }) lists all of one file's warnings.`,
         ]
       : []),
   ];
+}
+
+function countByFile(warnings: ValidationError[]): string {
+  let counts = new Map<string, number>();
+  for (let { file = 'unknown file' } of warnings) {
+    counts.set(file, (counts.get(file) ?? 0) + 1);
+  }
+  let files = [...counts].map(([file, count]) => `${file} (${count})`);
+  let named = files.slice(0, MAX_DEFINITION_WARNINGS);
+  let unnamed = files.length - named.length;
+  return [
+    ...named,
+    ...(unnamed > 0 ? [`and ${unnamed} more file(s)`] : []),
+  ].join(', ');
 }

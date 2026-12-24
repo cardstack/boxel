@@ -129,14 +129,16 @@ export class ValidationPipeline implements Validator {
    * Format all validation results for LLM context.
    * Delegates to each step runner's `formatForContext()`.
    * Returns a combined markdown string suitable for inclusion in the agent prompt.
-   * When every step passed, only the steps with warnings add to the summary.
+   * When every step passed, it holds only the steps with warnings, if any.
    */
   formatForContext(results: ValidationResults): string {
     if (results.passed && results.steps.every((s) => s.passed)) {
-      return [
-        'All validation steps passed.',
-        ...this.formatSteps(results.steps.filter((s) => s.warnings?.length)),
-      ].join('\n\n');
+      let warned = this.formatSteps(
+        results.steps.filter((s) => s.warnings?.length),
+      );
+      return warned.length > 0
+        ? warned.join('\n\n')
+        : 'All validation steps passed.';
     }
 
     let sections: string[] = [];

@@ -1671,10 +1671,10 @@ export async function runIssueLoop(
         validationContext = validationSummary;
       }
       // Warnings go along with the next turn when there is one anyway: the
-      // agent hasn't signaled done, or the reviewer sent the issue back. They
-      // never cause a turn.
+      // agent hasn't signaled done, a sync failed, or the reviewer sent the
+      // issue back. They never cause a turn. A failed sync doesn't make them
+      // stale, because lint reads the workspace.
       validationWarnings =
-        !syncFailed &&
         validationResults.passed &&
         validationResults.steps.some((s) => s.warnings?.length)
           ? validator.formatForContext(validationResults)

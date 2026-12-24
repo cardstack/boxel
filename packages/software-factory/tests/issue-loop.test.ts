@@ -14,6 +14,7 @@ import type {
 } from '../src/factory-tool-builder.ts';
 import type { AgentRunResult, LoopAgent } from '../src/factory-agent/index.ts';
 import type { IssueStore } from '../src/issue-scheduler.ts';
+import { createTestWorkspace } from './helpers/workspace-fixture.ts';
 
 import {
   runIssueLoop,
@@ -1045,6 +1046,7 @@ module('issue-loop > validation warnings', function () {
   async function runTurns(
     turns: { signalDone: boolean }[],
     validations: ValidationResults[],
+    overrides: Pick<Partial<IssueLoopConfig>, 'syncWorkspace'> = {},
   ) {
     let store = new MockIssueStore([makeIssue({ id: 'iss-1' })]);
     let agent = new MockLoopAgent(
@@ -1063,6 +1065,7 @@ module('issue-loop > validation warnings', function () {
         issueStore: store,
         contextBuilder,
         createValidator: () => new MockValidator(validations),
+        ...overrides,
       }),
     );
     return { result, agent, contexts: contextBuilder.buildCalls };
@@ -1093,6 +1096,78 @@ module('issue-loop > validation warnings', function () {
       contexts[1].validationContext,
       undefined,
       'so the turn is not taken for one that fixes failures',
+    );
+  });
+
+  test('go along with the notice of a failed sync', async function (assert) {
+    let syncs = 0;
+    let { contexts } = await runTurns(
+      [{ signalDone: true }, { signalDone: true }],
+      [makeWarnedValidation(), makePassingValidation()],
+      {
+        // The first turn's syncs, before and after validation, both fail.
+        syncWorkspace: async () =>
+          ++syncs <= 2 ? { ok: false, error: 'realm said 500' } : { ok: true },
+      },
+    );
+
+    assert.strictEqual(contexts.length, 2);
+    assert.true(contexts[1].validationContext?.includes('realm said 500'));
+    assert.true(
+      contexts[1].validationWarnings?.includes('card.gts:4 use a BXL formula'),
+    );
+  });
+
+  test('go along when the reviewer sends the issue back', async function (assert) {
+    let workspace = createTestWorkspace();
+    let store = new MockIssueStore([makeIssue({ id: 'iss-1' })]);
+    let done = { toolCalls: [{ tool: 'signal_done', args: {} }] };
+    let agent = new MockLoopAgent(
+      [
+        done,
+        { toolCalls: [{ tool: 'request_rework', args: {} }] },
+        done,
+        { toolCalls: [] },
+      ],
+      store,
+    );
+    let contextBuilder = new StubIssueContextBuilder();
+
+    await runIssueLoop(
+      makeLoopConfig({
+        agent,
+        issueStore: store,
+        contextBuilder,
+        workspaceDir: workspace.dir,
+        tools: [
+          ...DEFAULT_TOOLS,
+          {
+            name: 'request_rework',
+            description: "Writes the reviewer's verdict file",
+            parameters: { type: 'object', properties: {} },
+            execute: async () =>
+              workspace.write(
+                '.factory-scratch/review-verdict.json',
+                JSON.stringify({
+                  verdict: 'rework',
+                  feedback: 'Make the title bigger',
+                }),
+              ),
+          },
+        ],
+        renderGate: {
+          captureCards: async () => [],
+        } as unknown as IssueLoopConfig['renderGate'],
+        createValidator: () =>
+          new MockValidator([makeWarnedValidation(), makePassingValidation()]),
+      }),
+    );
+
+    let reworkTurn = contextBuilder.buildCalls.find((call) =>
+      call.validationContext?.includes('Make the title bigger'),
+    );
+    assert.true(
+      reworkTurn?.validationWarnings?.includes('card.gts:4 use a BXL formula'),
     );
   });
 

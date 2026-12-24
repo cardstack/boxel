@@ -519,7 +519,25 @@ module('LintValidationStep > definition warnings', function () {
       MAX_DEFINITION_WARNINGS,
       'as many are listed as the cap allows',
     );
-    assert.true(overCap.text.includes('and 3 more.'));
+    assert.true(overCap.text.includes('and 3 more: invoice.gts (3).'));
+
+    let manyFiles = await lint({
+      'account.gts': warnings(MAX_DEFINITION_WARNINGS + 1),
+      ...Object.fromEntries(
+        Array.from({ length: MAX_DEFINITION_WARNINGS + 1 }, (_, i) => [
+          `card-${String(i).padStart(2, '0')}.gts`,
+          warnings(2),
+        ]),
+      ),
+    });
+    assert.true(
+      manyFiles.text.includes(': account.gts (1), card-00.gts (2), '),
+      'the files of the warnings left out are named, with a count for each',
+    );
+    assert.true(
+      manyFiles.text.includes(', and 2 more file(s).'),
+      'up to the cap',
+    );
   });
 
   test('a failure lists them apart from its errors', async function (assert) {

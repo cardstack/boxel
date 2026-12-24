@@ -258,7 +258,7 @@ module('ValidationPipeline', function () {
     assert.strictEqual(formatted, 'All validation steps passed.');
   });
 
-  test('formatForContext adds the steps with warnings when all pass', function (assert) {
+  test('formatForContext gives only the steps with warnings when all pass', function (assert) {
     let pipeline = new ValidationPipeline([
       new MockStepRunner('parse', {}),
       new MockStepRunner('lint', {}),
@@ -276,10 +276,7 @@ module('ValidationPipeline', function () {
         },
       ],
     });
-    assert.strictEqual(
-      formatted,
-      'All validation steps passed.\n\n## lint: PASSED',
-    );
+    assert.strictEqual(formatted, '## lint: PASSED');
   });
 
   test('formatForContext includes failure details from runners', function (assert) {

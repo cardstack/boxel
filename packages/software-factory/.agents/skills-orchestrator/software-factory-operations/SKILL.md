@@ -96,8 +96,9 @@ an import path; the `imports` validation step fails phantom ones.
    product-manager reviewer judges the rendered output. If it comes back
    with "Review feedback (rework requested)" in your context, those are
    the exact, complete required changes: make them with surgical
-   `Edit`s (nothing more — improvements beyond the list belong to
-   follow-up issues the reviewer files), then `signal_done` again.
+   `Edit`s, along with any card definition warnings listed with them
+   (nothing more — improvements beyond those belong to follow-up issues
+   the reviewer files), then `signal_done` again.
 
 ## Hard rules
 
@@ -160,7 +161,7 @@ an import path; the `imports` validation step fails phantom ones.
   but the server has to index it in a browser, which is slow, and a later
   rollout stage will reject the form. `run_lint` returns these with
   `severity: "warning"` and `status: "passed"`, and validation feedback lists
-  them. For each one in a module you wrote:
+  them. For each one in code you added or changed:
   - Make the change the message names. It ends with a reason code and a link,
     such as `js-compute` for a JavaScript `computeVia`, which becomes a BXL
     formula (`read_skill({ name: 'bxl-authoring' })`). If `list_skills` shows
@@ -170,7 +171,7 @@ an import path; the `imports` validation step fails phantom ones.
   - Run `run_lint({ path })` again before `signal_done`. A warning alone never
     brings you another turn, so one you leave stays in the card.
 
-  Leave warnings in modules you didn't write, and never disable the rule.
+  Leave the rest alone, and never disable the rule.
 
 - **Decorators fail inside class EXPRESSIONS.** `@tracked` (or any
   decorator) on a field of `static isolated = class ... {}` fails

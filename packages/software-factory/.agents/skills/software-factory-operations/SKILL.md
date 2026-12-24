@@ -275,13 +275,13 @@ realm server can't read that card or field definition without running it.
 The card works, but it is indexed in a browser, which is slow, and a later
 rollout stage will reject the form.
 
-- Fix each one in a module you wrote before you mark the Issue done. The
-  message says what to change and ends with a reason code and a link to the
+- Fix each one in code you added or changed before you mark the Issue done.
+  The message says what to change and ends with a reason code and a link to the
   code's entry, such as `js-compute` for a JavaScript `computeVia`, which
   becomes a BXL formula.
 - The line number is from the file as lint formats it, so in an unformatted
   file find the form the message describes.
-- Leave warnings in modules you didn't write, and never disable the rule.
+- Leave the rest alone, and never disable the rule.
 - A warning doesn't fail validation: the `LintResult` card's `status` is
   still `"passed"`.
 

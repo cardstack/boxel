@@ -206,16 +206,14 @@ They return in-memory result objects and **do not persist any durable
 validation cards** — the orchestrator still runs the full validation
 pipeline (which persists `TestRun` / `LintResult` / `ParseResult` /
 `EvalResult` / `InstantiateResult` cards) after `signal_done`, so calling
-any of these mid-turn is optional.
+them mid-turn is optional, except `run_lint`: run it on each module you
+added or changed, because its warnings don't bring you another turn.
 
-**Side effect to know about:** the realm-touching validators
-(`run_evaluate`, `run_instantiate`, `run_tests`) sync your workspace to
-the realm before invoking the prerenderer, so they push whatever you've
-just written. That's the same write the orchestrator's between-iteration
-sync would have done — it's not destructive, but it does mean calling
-these tools is the moment your local writes hit the realm. The lighter
-validators (`run_lint`, `run_parse`) run entirely in-process and don't
-touch the realm.
+**Side effect to know about:** every validator syncs your workspace to
+the realm before it runs, so it pushes whatever you've just written.
+That's the same write the orchestrator's between-iteration sync would
+have done — it's not destructive, but it does mean calling these tools
+is the moment your local writes hit the realm.
 
 - `run_lint({ path? })` — Run ESLint + Prettier (with `@cardstack/boxel`
   rules) and return an in-memory `RunLintResult` with `status`,
@@ -229,12 +227,12 @@ column, message, severity }`. Without `path`, lints every `.gts` /
   One from `@cardstack/boxel/definition-syntax` means the realm server can't
   read that card or field definition without running it: the card works, but
   it is indexed in a browser, which is slow, and a later rollout stage will
-  reject the form. Fix each one in a module you wrote before `signal_done`,
-  since a warning alone never brings you another turn. The message says what
-  to change and ends with a reason code and a link to its entry. Its line is
-  from the file as lint formats it, so in an unformatted file find the form
-  the message describes. Leave warnings in modules you didn't write, and
-  never disable the rule.
+  reject the form. Fix each one in code you added or changed before
+  `signal_done`, since a warning alone never brings you another turn. The
+  message says what to change and ends with a reason code and a link to its
+  entry. Its line is from the file as lint formats it, so in an unformatted
+  file find the form the message describes. Leave the rest alone, and never
+  disable the rule.
 - `run_tests()` — Run the realm's QUnit suite and receive an in-memory
   result object `{ status, passedCount, failedCount, skippedCount,
 durationMs, testFiles, failures, errorMessage? }`. Use it when you
