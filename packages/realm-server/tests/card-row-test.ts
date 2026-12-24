@@ -160,7 +160,7 @@ import { CardDef, FieldDef, StringField, field, contains, containsMany, linksTo,
 import BooleanField from '@cardstack/base/boolean';
 import NumberField from '@cardstack/base/number';
 import { bxl, fx } from '@cardstack/bxl';
-import { Line, Money } from './fields';
+import { Line, Money, TaxedMoney } from './fields';
 import { Person } from './person';
 
 export class Item extends FieldDef {
@@ -254,6 +254,48 @@ export class Nulls extends CardDef {
   });
   @field noPrice = contains(Money, {
     computeVia: function (this: Nulls) { if (this.on) { return this.price; } },
+  });
+}
+// Values made with { as }, and ones JavaScript builds.
+export class Built extends CardDef {
+  @field on = contains(BooleanField);
+  @field price = contains(Money);
+  @field prices = containsMany(Money);
+  @field kept = contains(Money, { computeVia: bxl(fx\`.price\`, { as: Money }) });
+  @field keptAll = containsMany(Money, { computeVia: bxl(fx\`.prices\`, { as: Money }) });
+  @field narrowed = contains(TaxedMoney, { computeVia: bxl(fx\`.price\`, { as: TaxedMoney }) });
+  @field within = contains(Line, {
+    computeVia: bxl(fx\`{ label: "in", price: .price }\`, { as: Line }),
+  });
+  @field copy = contains(Money, {
+    computeVia: function (this: Built) {
+      return new Money({ amount: this.price.amount, currency: 'EUR' });
+    },
+  });
+  @field copies = containsMany(Money, {
+    computeVia: function (this: Built) {
+      return this.prices.map((price) => new Money({ amount: price.amount }));
+    },
+  });
+  @field orPrice = contains(Money, {
+    computeVia: function (this: Built) {
+      return this.on ? new Money({ amount: 1 }) : this.price;
+    },
+  });
+  @field orNull = contains(Money, {
+    computeVia: function (this: Built) {
+      return this.on ? new Money({ amount: 1 }) : null;
+    },
+  });
+  @field orNothing = contains(Money, {
+    computeVia: function (this: Built) {
+      if (this.on) { return new Money({ amount: 1 }); }
+    },
+  });
+  @field orNulls = containsMany(Money, {
+    computeVia: function (this: Built) {
+      return this.on ? [new Money({ amount: 1 })] : null;
+    },
   });
 }
 function noneOf(on: boolean) { return on ? 'on' : null; }
@@ -515,6 +557,23 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
   'computeds/on.json': card('../computeds', 'Nulls', {
     on: true,
     price: { amount: 1 },
+  }),
+  'computeds/built.json': card(
+    '../computeds',
+    'Built',
+    {
+      price: { amount: 5, rate: 0.2 },
+      prices: [{ amount: 1, rate: 2 }, { amount: 3 }],
+    },
+    undefined,
+    {
+      price: typed('TaxedMoney'),
+      prices: [typed('TaxedMoney'), {}],
+    },
+  ),
+  'computeds/built-on.json': card('../computeds', 'Built', {
+    on: true,
+    price: { amount: 5 },
   }),
   'computeds/similar.json': card('../overrides', 'Similar'),
   'computeds/named-similar.json': card('../overrides', 'Similar', {
@@ -964,6 +1023,23 @@ export class List extends CardDef {
     assert.deepEqual(attributes.noTags, []);
     assert.deepEqual(attributes.noPrice, { amount: null, currency: null });
     assert.deepEqual(undefinedReads, ['noFlag', 'noPrice', 'noTags']);
+  });
+
+  test('keeps the type of a value `{ as }` is given, and makes the ones JavaScript builds', async function (assert) {
+    let { serialized } = await computeCardRow(inputFor('computeds/built.json'));
+    let { attributes, meta } = serialized.data as {
+      attributes: Record<string, any>;
+      meta: { fields: Record<string, any> };
+    };
+    assert.strictEqual(attributes.kept.rate, 0.2);
+    assert.strictEqual(meta.fields.kept.adoptsFrom.name, 'TaxedMoney');
+    assert.strictEqual(attributes.within.price.rate, 0.2);
+    assert.deepEqual(attributes.copy, { amount: 5, currency: 'EUR' });
+    assert.false('copy' in meta.fields);
+    assert.strictEqual(attributes.orPrice.rate, 0.2);
+    assert.false('orNull' in attributes);
+    assert.deepEqual(attributes.orNothing, { amount: null, currency: null });
+    assert.strictEqual(attributes.orNulls, null);
   });
 
   // The codemod's helper has `null` where the evaluator's has `js_null`.
