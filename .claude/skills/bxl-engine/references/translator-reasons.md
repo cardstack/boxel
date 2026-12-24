@@ -221,24 +221,29 @@ let translator = new HelperTranslator(lookupModule);
 await translator.translateComputeVia(source, { ir, source: moduleSource });
 ```
 
-| JavaScript                                                             | BXL                                                                                                          |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `export const netOf = (amount, pct) => amount - (amount * pct) / 100;` | ``export const netOf = jq`def netOf($amount; $pct): js_sub($amount; js_div(js_mul($amount; $pct); 100));` `` |
-| `return netOf(this.subtotal, 15);`                                     | ``bxl.with({ netOf })(jq`netOf(.subtotal; 15)`)``                                                            |
+| JavaScript                                                             | BXL                                                                                                                        |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `export const netOf = (amount, pct) => amount - (amount * pct) / 100;` | ``export const helper_netOf = jq`def helper_netOf($amount; $pct): js_sub($amount; js_div(js_mul($amount; $pct); 100));` `` |
+| `return netOf(this.subtotal, 15);`                                     | ``bxl.with({ helper_netOf })(jq`helper_netOf(.subtotal; 15)`)``                                                            |
 
 - **`helpers` holds every helper the formula reaches,** through other helpers
   too, because `bxl.with` puts nothing else in scope. `defined` is the module
   and the name, and `function` is the JavaScript binding it translates. A
   helper called only where JavaScript ignores the result, such as in an extra
   argument or a logging call, isn't in it, but still has to translate.
-- **The `def` name, the export name and the `with` key are one name:** the
-  function's own, whatever name the caller imports it by. It is `helper_` and
-  the function's name when `bxl.with` refuses that name (a jq keyword such as
-  `label`, a name `derive` bans such as `now`, or one such as `round` that a
-  readable formula turns into Excel's), when it is a builtin a translation
-  calls, or when the module exports something else as it. So is a function the
-  module doesn't export when the module has an `export *`, since exporting it
-  could hide a name the `export *` brings in.
+- **The `def` name, the export name and the `with` key are one name:**
+  `helper_` and the function's own name, whatever name the caller imports it
+  by. A default export with no name gives `helper_default`, and a character
+  that BXL doesn't take in a name becomes `_`. The function keeps its name,
+  because templates, other code and other realms may still call it. The prefix
+  also keeps the helper clear of every jq keyword and BXL builtin. When the
+  module already has something else by that name, a class expression's own name
+  included, the helper is `helper_<name>_2`, and so on.
+- **A BXL helper the module already exports under that name is used,** when it
+  is exactly what the function translates to. A realm converted earlier
+  therefore serves the realms that import it. One that differs, such as a
+  helper written before the function was last edited, is left alone, and the
+  function gets the next name.
 - **An `export *` that may hold the name ends the search.** The last one that
   holds a name wins, as in the realm's loader, so one that can't be read, such
   as a package's, makes the call a `helper-call` rather than falling back to an
@@ -246,10 +251,11 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 - **A module's own `Math`, `Number` or `NaN` hides JavaScript's.** Using one is
   a `helper-call`, `callback-reference` or `free-variable`, unless it is a
   helper.
-- **A helper can stay in the card's own module.** The `def` has to be exported
-  and declared above the card: the JavaScript function may be below it, but a
-  `const` there isn't initialized when the card's class runs, so the parser
-  rejects it as `with-not-literal` (ADR 066 §1.8).
+- **A helper stays in the module that declares its function,** exported and
+  beside the function. In the card's own module it has to be above the card
+  even when the function is below it: a `const` there isn't initialized when
+  the card's class runs, so the parser rejects it as `with-not-literal` (ADR
+  066 §1.8). The [codemod](../SKILL.md#the-codemod-core) places it.
 - **Parameters are `$` parameters,** which hold a value, so an argument is
   evaluated once, as in JavaScript. A helper can't read the card: a card field
   reaches it only as an argument.
@@ -330,6 +336,8 @@ again.
 | `recursive-helper`             | reaches a helper that calls itself, directly or through others                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | A list `map`, `filter` or `reduce`                                                                                                                                          |
 | `helper-name-conflict`         | reaches two helpers of one name in different modules, and `bxl.with` takes one for each name                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Rename one                                                                                                                                                                  |
 | `nullable-argument`            | gives a parameter that has a default, of a helper or of a method, a value that may be `null` or `undefined`: the end of `slice`, `substring` or `endsWith`, the separator or limit of `split`, the fill of `padStart`, the depth of `flat`. JavaScript uses the default only for `undefined`, and BXL holds both as `null`. So is `isNaN` of one, which is true for `undefined` and false for `null`, and `isNaN` or `Number.isNaN` of a number or date converted from one, such as `isNaN(new Date(this.due).getTime())`. A helper's parameter or result, a `reduce` accumulator, and an item of a list the body converted all count as one | Give it a fallback before it is converted: `Number(this.n ?? 0)`                                                                                                            |
+| `missing-argument`             | calls a helper with a parameter left `undefined`, by leaving the argument out or passing `undefined`, and the helper does more with it than `??`, `\|\|`, a condition or a comparison with a literal. JavaScript gives `NaN` or "undefined" there for every card                                                                                                                                                                                                                                                                                                                                                                             | Pass the argument, or give the parameter a literal default or a `??` in the helper                                                                                          |
+| `missing-return`               | uses the result of a helper that returns nothing, or `undefined`, on some path, for more than `??`, `\|\|`, a condition, a comparison with a literal or the field's own value                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Return a value on every path, or give the result a fallback: `bonus(this.n) ?? 0`                                                                                           |
 | `parameter-default`            | reaches a helper with a parameter default that is neither a literal nor a constant that holds one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Apply the default in the body with `??`                                                                                                                                     |
 | `unsupported-builtin`          | uses a JavaScript global the translator doesn't map: `Math.hypot`, `parseInt`, `JSON`, `Object.keys`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | A new mapping, when the backlog shows it is worth one                                                                                                                       |
 | `free-variable`                | reads an identifier that is neither a local constant nor a module constant made of literals, such as one built by a call, reassigned, changed or from a package, or reads a name of its own before its declaration                                                                                                                                                                                                                                                                                                                                                                                                                           | Inline the value, or write the constant out as literals                                                                                                                     |
@@ -368,15 +376,11 @@ matter:
   `undefined` to the JavaScript and `null` to BXL, so `price + tax` with `tax`
   omitted gives `price` where JavaScript gives `NaN`, and `String(x)` gives
   `"null"` where it gave `"undefined"`.
-- **So does an `undefined` the code itself makes.** The translator doesn't
-  reject either of these, since most uses, such as `b ?? a`, translate
-  correctly:
-  - An argument a helper call leaves out, for a parameter with no default.
-    With `const within = (n, max) => n >= max`, `within(this.n)` is `false` in
-    JavaScript and, for `n` of 5, `true` in BXL.
-  - The result of a helper that returns nothing on some path. If `score`
-    returns only for `'high'` and `'low'`, then for any other level
-    `score(this.level) <= 1` is `false` in JavaScript and `true` in BXL.
+- **So does an `undefined` written in the body,** such as
+  `(this.wide ? 2 : undefined) + 1`. One that a helper call makes, by leaving
+  out an argument or by returning nothing, is rejected instead, as
+  `missing-argument` or `missing-return`, unless the code treats `undefined`
+  and `null` alike (ADR 069 §1.2).
 - **A property of `null` reads as `null`.** Where `this.customer.name`
   throws in JavaScript because `customer` is empty, the translation reads
   `null` and goes on, since a formula can't raise an error.

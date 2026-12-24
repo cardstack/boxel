@@ -40,6 +40,11 @@ The translator MUST reject a comparison whose answer depends on telling
 `undefined` from `null`, such as `=== null`, `!== undefined` and `typeof`. It
 SHOULD translate `== null` and `!= null`, which treat the two alike.
 
+It MUST also reject a call to a shared function that leaves a parameter
+`undefined`, and one whose function returns nothing on some path, unless the
+code that takes the `undefined` treats it and `null` alike, or it becomes the
+field's own value.
+
 It MUST also reject a conversion of a value read from a module constant
 when the constant may not hold it, such as `RATES[this.kind] * 3`.
 It SHOULD translate such a read where `undefined` and `null` give the same
@@ -97,6 +102,12 @@ field and writes `null` for an unset one [4], after which the JavaScript gives
 what BXL gives. The other two reads, through an empty link or past the end of
 a list, stay `undefined` after a save. They are accepted for the sentinel's
 cost alone.
+
+An argument a call leaves out, and the result of a function that returns
+nothing, are different: they are `undefined` for every card and on every save,
+whatever its data. Accepting them would change what a field shows everywhere,
+and §1.3 wouldn't report it, since no read of the card made the value. The
+call is in the code, so the translator can see it and reject it.
 
 A lookup table is different. The translator holds the whole table, so it can
 tell where a key may be missing, and a key the table doesn't list is an
