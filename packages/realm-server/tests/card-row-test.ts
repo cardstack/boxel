@@ -160,7 +160,7 @@ import { CardDef, FieldDef, StringField, field, contains, containsMany, linksTo,
 import BooleanField from '@cardstack/base/boolean';
 import NumberField from '@cardstack/base/number';
 import { bxl, fx } from '@cardstack/bxl';
-import { Money } from './fields';
+import { Line, Money } from './fields';
 import { Person } from './person';
 
 export class Item extends FieldDef {
@@ -234,6 +234,9 @@ export class Nulls extends CardDef {
   });
   @field ownText = contains(StringField, {
     computeVia: function (this: Nulls) { return noneOf(this.on); },
+  });
+  @field ownWithin = contains(Line, {
+    computeVia: bxl(fx\`{ label: "a", price: null }\`, { as: Line }),
   });
   @field price = contains(Money);
   @field noFlag = contains(BooleanField, {
@@ -909,7 +912,10 @@ export class List extends CardDef {
     let { attributes, undefinedReads } = await cellsOf('computeds/nulls.json');
     assert.strictEqual(attributes.ownFlag, null);
     assert.strictEqual(attributes.ownTags, null);
-    assert.strictEqual(attributes.ownPrice, null);
+    // card-api leaves a null compound value out of the document.
+    assert.false('ownPrice' in attributes);
+    assert.strictEqual(attributes.ownWithin.label, 'a');
+    assert.false('price' in attributes.ownWithin);
     assert.strictEqual(attributes.ownText, null);
     assert.false(attributes.noFlag);
     assert.deepEqual(attributes.noTags, []);

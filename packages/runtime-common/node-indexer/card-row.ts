@@ -138,6 +138,11 @@ function serializeFields(
     }
     switch (value.kind) {
       case 'primitive': {
+        // A computed compound value can be `null`, and card-api leaves such a
+        // field out of the document.
+        if (!field.isPrimitive) {
+          break;
+        }
         // Only a card's own fields take on the subtype the file names.
         let subtype = stored.isCard ? stored.subtypes.get(name) : undefined;
         attributes[name] = serialize(
