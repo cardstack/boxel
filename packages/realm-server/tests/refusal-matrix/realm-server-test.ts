@@ -398,6 +398,37 @@ const SERVER_PROBES: ServerProbe[] = [
     path: `${OAUTH_INTERACTION_PATH}/nope/finish?ticket=nope`,
   },
   {
+    // Cleared at write for the realm's administrators alone, as unarchive,
+    // delete, publish and unpublish are; the body names no realm, so a caller
+    // past Identify is answered 400 before Clear.
+    label: 'POST /_archive-realm (write, administrators)',
+    lands: 'POST /_archive-realm',
+    method: 'POST',
+    path: '/_archive-realm',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: 'not json',
+  },
+  {
+    // No OAuth scope maps it; the body names no realm.
+    label: 'POST /_unlisted-realm-path (administer)',
+    lands: 'POST /_unlisted-realm-path',
+    method: 'POST',
+    path: '/_unlisted-realm-path',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    // A user's list, which no OAuth scope maps, as `POST
+    // /_realm-event-rooms` is cleared.
+    label: 'GET /_public-realms (read, no OAuth scope maps it)',
+    lands: 'GET /_public-realms',
+    method: 'GET',
+    path: '/_public-realms',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     label: 'GET /_catalog-realms',
     lands: 'GET /_catalog-realms',
     method: 'GET',

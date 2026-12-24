@@ -1,0 +1,202 @@
+// `readPublishProgress`: how far along a published realm's indexing and
+// prerendering are, as a procedure, so a publish client can show real
+// progress across the minutes those two passes take instead of an
+// indeterminate spinner. The work of `GET /_publish-progress`, whose codec
+// (`handlers/handle-publish-progress.ts`) reads the published realm from the
+// query.
+//
+// Served from the realm server rather than the published realm: a published
+// realm is world-readable, so a route there would expose a realm's file counts
+// to any visitor. The call is cleared against the published realm's source
+// instead: the administrators of the source realm publish it, so they are the
+// ones who may read its progress, and Clear refuses anyone else. An OAuth
+// caller reaches the route with a read scope, which the descriptor's level
+// holds it to.
+//
+// Every field is read from Postgres (`jobs` / `job_progress`, written through
+// by whichever worker holds the job; see IndexingEventSink), so any replica
+// answers identically, including one that had no part in the publish.
+
+import { type DBAdapter, query } from '@cardstack/runtime-common';
+import {
+  indexingConcurrencyGroup,
+  jobTypeFilter,
+  INDEX_WRITING_JOB_TYPES,
+} from '@cardstack/runtime-common/jobs/indexing';
+import {
+  prerenderHtmlConcurrencyGroup,
+  publishedHtmlHasCaughtUp,
+} from '@cardstack/runtime-common/jobs/prerender-html';
+import { laneFamilyPredicate } from '@cardstack/runtime-common/jobs/lane-family';
+import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
+import type { RealmServerDeps } from '../server.ts';
+
+// The stage of a publish a realm is currently in. `index` and `render` are the
+// two waits `_readiness-check?awaitPrerenderHtml=true` performs, in the same
+// order, so a publish's progress display and the moment it reports ready can't
+// disagree; `done` is both having settled.
+//
+// `queued` is the case the other three can't express: work is outstanding but
+// no worker holds it. Reporting that as `index` would render a stalled queue
+// identically to a slow one — the exact ambiguity this endpoint exists to
+// remove — so it is called out rather than folded in.
+export type PublishPhase = 'queued' | 'index' | 'render' | 'done';
+
+// `total_files` / `files_completed` come from the LEFT JOIN against
+// `job_progress`, so they are null for a job that hasn't reported yet.
+interface PublishProgressRow {
+  total_files?: number | null;
+  files_completed?: number | null;
+  has_worker?: boolean;
+}
+
+export interface PublishProgress {
+  phase: PublishPhase;
+  filesCompleted: number;
+  totalFiles: number;
+}
+
+// The published realm the progress is of; the call's target is its source.
+export interface PublishProgressInput {
+  publishedRealmURL: string;
+}
+
+// How the route words a caller who doesn't administer the source realm, which
+// is also how it answers a published realm it doesn't know, so it doesn't
+// confirm whether a given published URL exists.
+export function publishProgressForbidden(caller: string): string {
+  return `${caller} does not have enough permission to read publish progress for this realm`;
+}
+
+// The call names the published realm's source, whose administrators alone may
+// read the progress.
+export const readPublishProgressDescriptor = {
+  name: 'readPublishProgress',
+  level: 'read',
+  target: 'realm',
+  posture: {
+    callers: 'user',
+    administers: true,
+    messages: { forbidden: (caller) => publishProgressForbidden(caller) },
+  },
+} as const satisfies ServerDescriptor<'user'>;
+
+type Reads = Pick<RealmServerDeps, 'dbAdapter'>;
+
+export const readPublishProgress: ServerProcedure<
+  PublishProgressInput,
+  PublishProgress,
+  'user',
+  Reads
+> = defineProcedure(
+  readPublishProgressDescriptor,
+  async ({ publishedRealmURL }, _clearance, { dbAdapter }) =>
+    await phaseOf(dbAdapter, publishedRealmURL),
+);
+
+// Reports on whichever job holds the realm's index and prerender lanes. No
+// publish or job identity is threaded through, and that is deliberate rather
+// than an approximation: readiness gates on those same two lanes (see
+// `awaitRealmIndexSettled` and `publishedHtmlHasCaughtUp`), so whatever occupies
+// them is exactly the work a publish is waiting on, whether the publish
+// enqueued it or not. A reindex triggered from elsewhere mid-publish does hold
+// that publish up, and reporting its progress is the honest reading. Narrowing
+// this to the publish's own job would report `done` while readiness kept waiting
+// — the disagreement this endpoint exists to prevent.
+//
+// What lane scoping doesn't carry is intent. Polled with no publish in flight,
+// this answers "how far along is this realm's indexing", which is a weaker claim
+// than the endpoint's name makes; a caller outside a `waitForReady` window
+// should read it that way.
+async function phaseOf(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<PublishProgress> {
+  let indexJob = await currentJobProgress(
+    dbAdapter,
+    indexingConcurrencyGroup(realmURL),
+    // Only the index-writing members of the lane. Readiness narrows the same
+    // way, and this endpoint exists to agree with readiness — a queued
+    // `scoped-css-gc` reported as `queued` here would show a publish stalled
+    // that readiness had already passed.
+    INDEX_WRITING_JOB_TYPES,
+  );
+  if (indexJob) {
+    return indexJob.has_worker
+      ? { phase: 'index', ...counts(indexJob) }
+      : // Nothing is working the job, so it has no counts to report and none
+        // are coming until a worker picks it up.
+        { phase: 'queued', filesCompleted: 0, totalFiles: 0 };
+  }
+
+  // The index lane is clear, so anything outstanding is HTML. A job in the
+  // prerender lane carries the counts.
+  let htmlJob = await currentJobProgress(
+    dbAdapter,
+    prerenderHtmlConcurrencyGroup(realmURL),
+  );
+  if (htmlJob) {
+    return htmlJob.has_worker
+      ? { phase: 'render', ...counts(htmlJob) }
+      : { phase: 'queued', filesCompleted: 0, totalFiles: 0 };
+  }
+  // An empty lane does not mean the render is done: the index pass enqueues its
+  // prerender job fire-and-forget, so the work can be pending with nothing yet
+  // in the lane. Fall back to the same landed-HTML signal readiness itself gates
+  // on — shared with `awaitPublishedHtmlReady` rather than restated here, so the
+  // two can't drift into disagreeing about whether a publish has finished — or a
+  // publish would be told it had finished before its page existed.
+  if (!(await publishedHtmlHasCaughtUp(dbAdapter, realmURL))) {
+    return { phase: 'render', filesCompleted: 0, totalFiles: 0 };
+  }
+
+  return { phase: 'done', filesCompleted: 0, totalFiles: 0 };
+}
+
+// The job currently holding a realm's lane, and whether a worker is actually on
+// it. Each lane of the family runs one job at a time, and a family's exclusive
+// work runs alone, so outside writer lanes at most one is held at a time;
+// prefer a held one, the oldest when writer lanes hold several, and fall back
+// to the oldest queued, which is the one a worker will claim next.
+//
+// `has_worker` is a live reservation — uncompleted and not yet expired. An
+// expired one means the worker that held the job died without finishing it, so
+// the job is claimable again and, until something claims it, nobody is working
+// on it; that reads the same as never having been claimed.
+//
+// A job claimed but yet to report its first event has no `job_progress` row —
+// hence the LEFT JOIN and the null columns, which surface as 0/0 ("starting")
+// rather than dropping the phase.
+async function currentJobProgress(
+  dbAdapter: DBAdapter,
+  // Every lane of the family counts, so a pass in a writer lane reports the
+  // same phase an exclusive one does.
+  laneFamily: string,
+  jobTypes?: string[],
+): Promise<PublishProgressRow | undefined> {
+  let [row] = (await query(dbAdapter, [
+    `SELECT jp.total_files, jp.files_completed,`,
+    `EXISTS (SELECT 1 FROM job_reservations jr WHERE jr.job_id = j.id`,
+    `AND jr.completed_at IS NULL AND jr.locked_until > NOW()) AS has_worker`,
+    `FROM jobs j`,
+    `LEFT JOIN job_progress jp ON jp.job_id = j.id`,
+    `WHERE j.status = 'unfulfilled' AND`,
+    ...laneFamilyPredicate(laneFamily, 'j'),
+    ...jobTypeFilter(jobTypes, 'j.job_type'),
+    `ORDER BY has_worker DESC, j.id ASC LIMIT 1`,
+  ])) as PublishProgressRow[];
+  return row;
+}
+
+// Postgres returns these as strings through the adapter's row shape; coerce
+// once here so the wire contract is always numbers.
+function counts(row: PublishProgressRow): {
+  filesCompleted: number;
+  totalFiles: number;
+} {
+  return {
+    filesCompleted: Number(row.files_completed ?? 0),
+    totalFiles: Number(row.total_files ?? 0),
+  };
+}
