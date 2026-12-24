@@ -805,7 +805,7 @@
       ]
     },
     "shared.js": {
-      "bytes": 325135,
+      "bytes": 325306,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -918,8 +918,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "pretui-primitives.gts",
-          "sha256": "515ada8c7b13fbd4d8391b668fbb8207c750f58daae9114b05dc0cb7fc459767",
-          "size": 1148
+          "sha256": "ae7103070a5e0b69a225565a60fef879258a2a2c57adda48a1be58b8e88702cc",
+          "size": 1399
         },
         {
           "package": "@cardstack/secure-origin",
@@ -1924,7 +1924,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 692990,
+      "bytes": 692910,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2217,14 +2217,14 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/radio-card.gts",
-          "sha256": "7cbb453ee7fb45276d299493615595ec7099b9da9acc169c646c2059015244db",
-          "size": 2611
+          "sha256": "75bf1b0698ad1fe85de657a8e244c68452e6cde49e1b0756ce6806107e17279a",
+          "size": 2532
         },
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/radio-group.gts",
-          "sha256": "669d5a600b92b53c36df4d77cb3a98fd8ab56dd889a08e5759fc79fc368052d3",
-          "size": 3008
+          "sha256": "413c4dd60aaf2181d69f10aaa8efd9660cfb5e07a9dddb39ec7b601d996e2d0e",
+          "size": 3157
         },
         {
           "package": "@cardstack/pretui@0.0.0",
