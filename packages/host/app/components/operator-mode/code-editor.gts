@@ -18,8 +18,6 @@ import perform from 'ember-concurrency/helpers/perform';
 
 import { isEqual } from 'lodash-es';
 
-import { Position } from 'monaco-editor';
-
 import { LoadingIndicator } from '@cardstack/boxel-ui/components';
 import { Warning as WarningIcon } from '@cardstack/boxel-ui/icons';
 
@@ -60,6 +58,8 @@ import LintAndFixTool from '@cardstack/host/tools/lint-and-fix';
 import { applyBoxelFormatting } from '@cardstack/host/utils/editor/boxel-formatter';
 
 import BinaryFileInfo from './binary-file-info';
+
+import type { Position } from 'monaco-editor';
 
 interface Signature {
   Args: {
@@ -181,7 +181,7 @@ export default class CodeEditor extends Component<Signature> {
         this.codePath.toString(),
       );
       if (recentFile?.cursorPosition) {
-        return new Position(
+        return new this.monacoSDK.Position(
           recentFile.cursorPosition.line,
           recentFile.cursorPosition.column,
         );
@@ -208,7 +208,7 @@ export default class CodeEditor extends Component<Signature> {
         // Adjusts column to make cursor position right after the field name
         let fieldDecoratorTextLength = 8;
         column = column + fieldDecoratorTextLength + selectedFieldName.length;
-        return new Position(line, column);
+        return new this.monacoSDK.Position(line, column);
       }
     }
 
@@ -221,7 +221,7 @@ export default class CodeEditor extends Component<Signature> {
         : undefined;
     if (loc) {
       let { start } = loc;
-      return new Position(start.line, start.column);
+      return new this.monacoSDK.Position(start.line, start.column);
     }
     return undefined;
   }
@@ -254,7 +254,10 @@ export default class CodeEditor extends Component<Signature> {
         let fieldDecoratorTextLength = 8;
         let columnAdjustment = fieldDecoratorTextLength + fieldName.length;
         this.monacoService.updateCursorPosition(
-          new Position(loc.start.line, loc.start.column + columnAdjustment),
+          new this.monacoSDK.Position(
+            loc.start.line,
+            loc.start.column + columnAdjustment,
+          ),
         );
       }
     } else if (
@@ -271,7 +274,7 @@ export default class CodeEditor extends Component<Signature> {
           currentCursorPosition.lineNumber > end.line)
       ) {
         this.monacoService.updateCursorPosition(
-          new Position(start.line, start.column),
+          new this.monacoSDK.Position(start.line, start.column),
         );
       }
     } else if (
@@ -293,13 +296,13 @@ export default class CodeEditor extends Component<Signature> {
         ) {
           let { start, end } = specifier.exported.loc;
           this.monacoService.updateCursorPosition(
-            new Position(start.line, end.column + 1), //need to +1 for specifier positions
+            new this.monacoSDK.Position(start.line, end.column + 1), //need to +1 for specifier positions
           );
         }
       } else if (declaration.path.isExportDefaultDeclaration()) {
         let { start, end } = declaration.path.node.loc;
         this.monacoService.updateCursorPosition(
-          new Position(start.line, end.column),
+          new this.monacoSDK.Position(start.line, end.column),
         );
       }
     }

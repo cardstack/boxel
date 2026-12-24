@@ -3,6 +3,7 @@ import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
 import { renderSettled } from '@ember/renderer';
 import { service } from '@ember/service';
+import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
@@ -28,6 +29,7 @@ import {
 import type { Icon } from '@cardstack/boxel-ui/icons';
 
 import {
+  baseRRI,
   logger,
   nowDate,
   ri,
@@ -41,6 +43,7 @@ import {
   scrollNavItemIntoView,
   unreachableRealmServersMessage,
 } from '@cardstack/host/lib/workspace-list';
+import type LoaderService from '@cardstack/host/services/loader-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
@@ -100,6 +103,7 @@ function hostedEmptyMessage(what: string) {
 }
 
 export default class Dashboard extends Component<Signature> {
+  @service declare private loaderService: LoaderService;
   @service declare private matrixService: MatrixService;
   @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -119,6 +123,25 @@ export default class Dashboard extends Component<Signature> {
       return undefined;
     }
   }
+
+  // Warm @cardstack/base/workspace (and its transitive icons/commands) on idle
+  // so clicking a workspace from the dashboard skips the cold module waterfall.
+  private prewarmWorkspaceModule = modifier(() => {
+    if (isTesting()) {
+      return;
+    }
+    let run = () => {
+      void this.loaderService.loader.import(baseRRI('workspace')).catch(() => {
+        // Best-effort warmup; clicking a workspace will load normally.
+      });
+    };
+    if (typeof requestIdleCallback === 'function') {
+      let id = requestIdleCallback(run, { timeout: 3000 });
+      return () => cancelIdleCallback(id);
+    }
+    let timer = setTimeout(run, 1500);
+    return () => clearTimeout(timer);
+  });
 
   // Read through the clock seam: tests pin it, so a visual comparison of the
   // dashboard doesn't depend on the hour the suite ran at.
@@ -744,6 +767,7 @@ export default class Dashboard extends Component<Signature> {
                   <h1
                     class='greeting'
                     {{this.trackHour}}
+                    {{this.prewarmWorkspaceModule}}
                     data-test-dashboard-greeting
                   >{{this.greeting}}</h1>
                   {{#if getStarted.isReady}}
