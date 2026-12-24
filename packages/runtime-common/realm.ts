@@ -782,6 +782,12 @@ import {
   type DependenciesRead,
 } from './realm-procedures/procedures/dependencies.ts';
 import { lint, type LintInput } from './realm-procedures/procedures/lint.ts';
+import {
+  readPermissions,
+  updatePermissions,
+  type PermissionsRead,
+  type UpdatePermissionsInput,
+} from './realm-procedures/procedures/realm-permissions.ts';
 import type { StagedRendering } from './realm-procedures/procedures/staged-rendering.ts';
 import {
   createCard,
@@ -2155,7 +2161,7 @@ export const REALM_FILE_CHANGES_WILDCARD = '*';
 // fan-out — emitted after the worker's batch.done() committed
 // boxel_index — but the receiver also drops `#cachedRealmInfo`, which is
 // derived from `realm_permissions`. CS-11178 extends the publisher list
-// so a `realm_permissions` write (`patchRealmPermissions`) fires the
+// so a `realm_permissions` write (`#writePermissions`) fires the
 // same NOTIFY: peers drop their cached RealmInfo (whose `visibility`
 // field is permissions-derived) and an unrelated in-flight searchCards
 // pays at most one extra DB round-trip — admin-rare PATCHes make the
@@ -4690,6 +4696,49 @@ const lintCodec: RealmCodec<LintInput, LintResult> = {
     }),
 };
 
+// The permissions document both permissions routes answer with: the realm's
+// rows as a JSON:API resource of type `permissions`, identified by the realm.
+function permissionsResponse(
+  { realmURL, permissions }: PermissionsRead,
+  { requestContext }: { requestContext: RequestContext },
+): Response {
+  let doc = {
+    data: {
+      id: realmURL,
+      type: 'permissions',
+      attributes: { permissions },
+    },
+  };
+  return createResponse({
+    body: JSON.stringify(doc, null, 2),
+    init: {
+      headers: { 'content-type': SupportedMimeType.Permissions },
+    },
+    requestContext,
+  });
+}
+
+// The permissions read's codec around `readPermissions`.
+const readPermissionsCodec: RealmCodec<
+  Record<string, never>,
+  PermissionsRead
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async () => ({}),
+  encode: permissionsResponse,
+};
+
+// The permissions change's codec around `updatePermissions`: the body is the
+// change, which the work parses and checks.
+const updatePermissionsCodec: RealmCodec<
+  UpdatePermissionsInput,
+  PermissionsRead
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ body: await request.text() }),
+  encode: permissionsResponse,
+};
+
 // The rendering and sparse fieldset a card+html or file-meta+html read's query
 // string selects: `?format=` (default fitted) and an optional
 // `?renderType=<module>/<name>` select the rendering, and `?fields=` (html |
@@ -5956,19 +6005,16 @@ export class Realm {
       )
       // The administration routes, here and below, do not act on a card, and
       // are answered on the realm ACL alone (see `CONSUMES_COARSE_OUTCOME`).
-      // The permissions are the realm owner's alone to see and change, so
-      // both ask for administer.
+      // The permissions ask for administer (`realm-permissions.ts`).
       .get(
         '/_permissions',
         SupportedMimeType.Permissions,
-        this.getRealmPermissions.bind(this),
-        { name: 'permissions.read', level: 'administer', posture: ACL_ONLY },
+        this.serve(readPermissions, readPermissionsCodec),
       )
       .patch(
         '/_permissions',
         SupportedMimeType.Permissions,
-        this.patchRealmPermissions.bind(this),
-        { name: 'permissions.update', level: 'administer', posture: ACL_ONLY },
+        this.serve(updatePermissions, updatePermissionsCodec),
       )
       // An automation card's switched-on state, payer and each trigger's runs
       // left, for the card's view. A caller who isn't a direct writer,
@@ -26823,6 +26869,20 @@ export class Realm {
       cardDependencies: (url) =>
         this.#realmIndexQueryEngine.getCardDependencies(url),
       lint: (args) => this.#lint(args),
+      realmPermissions: () =>
+        fetchRealmPermissions(this.#dbAdapter, new URL(this.url)),
+      hasAdministrator: (permissions) =>
+        Object.keys(permissions).some((user) =>
+          isRealmAdministrator(
+            permissions,
+            user,
+            this.#matrixClient.serverName,
+            new URL(this.url),
+            new URL(this.#realmServerURL),
+          ),
+        ),
+      writePermissions: (patch, current) =>
+        this.#writePermissions(patch, current),
       unshareableFormatsOf: async (url) =>
         (
           await readPlan(
@@ -28037,31 +28097,6 @@ export class Realm {
     });
   }
 
-  private async getRealmPermissions(
-    _request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let permissions = await fetchRealmPermissions(
-      this.#dbAdapter,
-      new URL(this.url),
-    );
-
-    let doc = {
-      data: {
-        id: this.url,
-        type: 'permissions',
-        attributes: { permissions },
-      },
-    };
-    return createResponse({
-      body: JSON.stringify(doc, null, 2),
-      init: {
-        headers: { 'content-type': SupportedMimeType.Permissions },
-      },
-      requestContext,
-    });
-  }
-
   private async automationWebhooks(
     _request: Request,
     requestContext: RequestContext,
@@ -28290,99 +28325,12 @@ export class Realm {
     return await this.#sessionPrincipal(requestContext);
   }
 
-  private async patchRealmPermissions(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    // JSON `null` parses, but has no `data` to read the permissions from.
-    let json: {
-      data?: { attributes?: { permissions?: RealmPermissions } };
-    } | null;
-    try {
-      json = await request.json();
-    } catch (e: any) {
-      return badRequest({
-        message: `The request body was not json: ${e.message}`,
-        requestContext,
-      });
-    }
-    let patch = json?.data?.attributes?.permissions;
-    if (!patch) {
-      return badRequest({
-        message: `The request body was missing permissions`,
-        requestContext,
-      });
-    }
-    try {
-      assertRealmPermissions(patch);
-    } catch (e: any) {
-      return badRequest({
-        message: `The request body does not specify realm permissions correctly: ${e.message}`,
-        requestContext,
-      });
-    }
-
-    let currentPermissions = await fetchRealmPermissions(
-      this.#dbAdapter,
-      new URL(this.url),
-    );
-    for (let [user, permissions] of Object.entries(patch)) {
-      // The realm owner is the user the realm is indexed as (ADR 006 §1.2),
-      // so their row keeps `read` and the owner flag. Their `write`, like
-      // anyone's, is the administrators' to change.
-      if (currentPermissions[user]?.includes('realm-owner')) {
-        if (!permissions?.includes('read')) {
-          return badRequest({
-            message: `cannot remove read permission from the realm owner ${user}`,
-            requestContext,
-          });
-        }
-        if (!permissions.includes('realm-owner')) {
-          patch[user] = [...permissions, 'realm-owner'];
-        }
-      } else if (permissions?.includes('realm-owner')) {
-        return badRequest({
-          message: `cannot create new realm owner ${user}`,
-          requestContext,
-        });
-      }
-      if (permissions?.includes('write') && !permissions.includes('read')) {
-        return badRequest({
-          message: `write permission requires read permission for ${user}`,
-          requestContext,
-        });
-      }
-    }
-
-    // Only an administrator can change permissions here, so a change that
-    // leaves the realm with none would leave no one able to change them back.
-    let realmURL = new URL(this.url);
-    let realmServerURL = new URL(this.#realmServerURL);
-    let administers = (permissions: RealmPermissions) =>
-      Object.keys(permissions).some((user) =>
-        isRealmAdministrator(
-          permissions,
-          user,
-          this.#matrixClient.serverName,
-          realmURL,
-          realmServerURL,
-        ),
-      );
-    let patched: RealmPermissions = { ...currentPermissions };
-    for (let [user, permissions] of Object.entries(patch)) {
-      if (permissions && permissions.length > 0) {
-        patched[user] = permissions;
-      } else {
-        delete patched[user];
-      }
-    }
-    if (administers(currentPermissions) && !administers(patched)) {
-      return badRequest({
-        message: `the realm must keep at least one administrator: a person whose own permissions include write, or a service account with write on a realm it created under its own name`,
-        requestContext,
-      });
-    }
-
+  // Writes a change to the realm's permission rows, judged against
+  // `currentPermissions` by `updatePermissions`, and tells whom it concerns.
+  async #writePermissions(
+    patch: RealmPermissions,
+    currentPermissions: RealmPermissions,
+  ): Promise<void> {
     await insertPermissions(this.#dbAdapter, new URL(this.url), patch);
     // CS-11178: `RealmInfo.visibility` is derived from `realm_permissions`
     // and memoized into `#cachedRealmInfo` by `parseRealmInfo`. Without
@@ -28435,7 +28383,6 @@ export class Realm {
     }
     affected.delete('*');
     await this.notifyRealmsListUpdated([...affected]);
-    return await this.getRealmPermissions(request, requestContext);
   }
 
   // Notify each affected user that their set of accessible realms changed, so
@@ -30573,29 +30520,6 @@ export interface CardDefinitionResource {
 // A change set whose every URL names a file that is there to be visited.
 function asUpdates(urls: URL[]): IndexChange[] {
   return urls.map((url) => ({ url, operation: 'update' as const }));
-}
-
-function assertRealmPermissions(
-  realmPermissions: any,
-): asserts realmPermissions is RealmPermissions {
-  if (typeof realmPermissions !== 'object') {
-    throw new Error(`permissions must be an object`);
-  }
-  for (let [user, permissions] of Object.entries(realmPermissions)) {
-    if (typeof user !== 'string') {
-      throw new Error(`user ${user} must be a string`); // could be a symbol
-    }
-    if (!Array.isArray(permissions) && permissions !== null) {
-      throw new Error(`permissions must be an array or null`);
-    }
-    if (permissions && permissions.length > 0) {
-      for (let permission of permissions) {
-        if (!['read', 'write', 'realm-owner'].includes(permission)) {
-          throw new Error(`'${permission}' is not a valid permission`);
-        }
-      }
-    }
-  }
 }
 
 // Stage clocks the `_capture/` serving path accumulates ahead of the
