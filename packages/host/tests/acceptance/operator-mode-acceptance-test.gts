@@ -1839,6 +1839,11 @@ module('Acceptance | operator mode tests', function (hooks) {
         let fragment = new URLSearchParams(url.hash.slice(1));
         assert.strictEqual(fragment.get('switch'), 'add');
         assert.strictEqual(fragment.get('return'), page.href);
+        assert.strictEqual(
+          fragment.get('current'),
+          '@testuser:localhost',
+          'names the account the app is on',
+        );
       });
 
       test('a tab another tab switched to another account holds still, keeps its text, and offers to reload', async function (assert) {

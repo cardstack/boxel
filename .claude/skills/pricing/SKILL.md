@@ -1,6 +1,6 @@
 ---
 name: pricing
-description: The cost model metered usage is charged by (hosting unit cost times one margin, at 1,000 credits to the dollar, ADR 029), the `PRICING_*` environment variables that carry the unit rates, task shapes, margin and minimum-balance floor to the realm-server, worker and prerender processes, the startup check and pricing version each process logs on the `pricing` log channel, how to change a price (an SSM edit under `/${env}/boxel/` and a redeploy for the margin, the floor and our own task shapes; an infra apply and a redeploy for a unit rate or the worker's shape), and how to read the credits ledger by charge kind (run, run indexing, storage, AI, batched AI, grant, purchase, expiry) and reference (realm, run, batch, automation and day), including entries with no kind and the write-once rule for a charge, auditing the usage each charge priced (tab-seconds, worker-seconds, GB downloaded, GB-months, AI cost and tokens), the record of each pricing version's values and unit rates (`pricing_versions`), and the cost coverage report that compares, for a period, the credits each charge kind drew with the hosting cost of the usage it priced, by pricing version (`getCostCoverage` and the `credit_charge_costs` view). Use when asking whether the margin covers our cost, which charge kind under-charges, or what prices a pricing version stands for, when changing a price, the margin or the floor, when a process logs `pricing check failed`, when a pricing alert fires, when asking which prices a charge used or why two processes report different pricing versions, when adding a pricing value, when working on the monthly estimate the switch-on screen shows (the per-run ceiling under an automation's caps times the runs its triggers start in a month), when asking why that ceiling and the minimum balance leave out the indexing a run's writes cause or how much of a run's indexing went unpaid, when an automation run was refused for its balance or a credit cap (`insufficient-credits`, `daily-credit-cap-reached`, `monthly-credit-cap-reached`, `pricing-unavailable`), when asking how a run's minimum balance is computed, what runs in flight and unsettled batches hold against a balance, what a batch reserves on its run's AI spending cap (its batch price plus one normal-price fallback) and why the minimum balance holds an estimate of a run's AI from its automation's past runs instead of that cap, or which charges count toward an automation's daily and monthly caps, when asking how a run's AI requests (its `resolve` calls) are billed, to whom and against which cap, when asking how a batch of AI requests is recorded before it is billed (the `ai_batches` row, its estimate at the model's listed batch price, and the batch path that writes it), how and when the settle job bills a batch that has ended (its reported cost, or its estimate for an expired batch with no reported cost), why a batch's cost reads as pending, why a late batch's results are discarded, when an operator handles a batch the settle job reports (one whose charge drew nothing because the payer's balance was empty or the payer has no `users` row, or one a submit may have left with no `ai_batches` row, found from its `ai-batch-submit` Sentry event), meaning how to find each, check it against both environments (staging and production share one OpenRouter workspace, so the settle job never reads OpenRouter's batch list), and bill it later, write it off or record it with the `/_grafana-*-ai-batch` endpoints and the Automations dashboard's Batches panels, when asking how a run's own compute (its prerender tab time) and network (the bytes its `callApi` calls downloaded) are charged, to whom and when, including failed and canceled runs, when asking what a user, run, realm or automation was charged or how much it used or why a charge didn't write twice, or where an operator sees a user's or realm's charges and automations (the Grafana Users and Realms dashboards), when asking why an automation's storage was or wasn't charged, which files it counts or how big they are, or when changing `packages/realm-server/lib/pricing.ts`, `packages/realm-server/lib/automation-estimate.ts`, `packages/realm-server/lib/automation-spending.ts`, `packages/realm-server/lib/ai-batch-estimate.ts`, `packages/realm-server/lib/ai-batch-settle.ts`, `packages/realm-server/handlers/handle-ai-batch-operator.ts`, `packages/runtime-common/automation-spend.ts`, `packages/runtime-common/automation-files.ts`, `packages/runtime-common/automation-storage-charge.ts`, `packages/runtime-common/automation-run-charge.ts` or the ledger functions in `packages/billing/billing-queries.ts`.
+description: The cost model metered usage is charged by (hosting unit cost times one margin, at 1,000 credits to the dollar, ADR 029), the `PRICING_*` environment variables that carry the unit rates, task shapes, margin and minimum-balance floor to the realm-server, worker and prerender processes, the startup check and pricing version each process logs on the `pricing` log channel, how to change a price (an SSM edit under `/${env}/boxel/` and a redeploy for the margin, the floor and our own task shapes; an infra apply and a redeploy for a unit rate or the worker's shape), and how to read the credits ledger by charge kind (run, run indexing, storage, file traffic, AI, batched AI, grant, purchase, expiry) and reference (realm, run, batch, automation and day), including entries with no kind and the write-once rule for a charge, auditing the usage each charge priced (tab-seconds, worker-seconds, GB downloaded, GB-months, GB of file traffic, AI cost and tokens), the record of each pricing version's values and unit rates (`pricing_versions`), and the cost coverage report that compares, for a period, the credits each charge kind drew with the hosting cost of the usage it priced, by pricing version (`getCostCoverage` and the `credit_charge_costs` view). Use when asking whether the margin covers our cost, which charge kind under-charges, or what prices a pricing version stands for, when changing a price, the margin or the floor, when a process logs `pricing check failed`, when a pricing alert fires, when asking which prices a charge used or why two processes report different pricing versions, when adding a pricing value, when working on the monthly estimate the switch-on screen shows (the per-run ceiling under an automation's caps times the runs its triggers start in a month), when asking why that ceiling and the minimum balance leave out the indexing a run's writes cause or how much of a run's indexing went unpaid, when an automation run was refused for its balance or a credit cap (`insufficient-credits`, `daily-credit-cap-reached`, `monthly-credit-cap-reached`, `pricing-unavailable`), when asking how a run's minimum balance is computed, what runs in flight, unsettled batches and uncharged file traffic hold against a balance, what a batch reserves on its run's AI spending cap (its batch price plus one normal-price fallback) and why the minimum balance holds an estimate of a run's AI from its automation's past runs instead of that cap, or which charges count toward an automation's daily and monthly caps, when asking how a run's AI requests (its `resolve` calls) are billed, to whom and against which cap, when asking how a batch of AI requests is recorded before it is billed (the `ai_batches` row, its estimate at the model's listed batch price, and the batch path that writes it), how and when the settle job bills a batch that has ended (its reported cost, or its estimate for an expired batch with no reported cost), why a batch's cost reads as pending, why a late batch's results are discarded, when an operator handles a batch the settle job reports (one whose charge drew nothing because the payer's balance was empty or the payer has no `users` row, or one a submit may have left with no `ai_batches` row, found from its `ai-batch-submit` Sentry event), meaning how to find each, check it against both environments (staging and production share one OpenRouter workspace, so the settle job never reads OpenRouter's batch list), and bill it later, write it off or record it with the `/_grafana-*-ai-batch` endpoints and the Automations dashboard's Batches panels, when asking how a run's own compute (its prerender tab time) and network (the bytes its `callApi` calls downloaded) are charged, to whom and when, including failed and canceled runs, when asking what a user, run, realm or automation was charged or how much it used or why a charge didn't write twice, or where an operator sees a user's or realm's charges and automations (the Grafana Users and Realms dashboards), when asking why an automation's storage was or wasn't charged, which files it counts or how big they are, when asking what file traffic an automation's runs caused, how it is counted and priced, who pays for it and when, and which cap and day it counts toward (ADR 072), or when changing `packages/realm-server/lib/pricing.ts`, `packages/realm-server/lib/automation-estimate.ts`, `packages/realm-server/lib/automation-spending.ts`, `packages/realm-server/lib/file-traffic.ts`, `packages/realm-server/lib/ai-batch-estimate.ts`, `packages/realm-server/lib/ai-batch-settle.ts`, `packages/realm-server/handlers/handle-ai-batch-operator.ts`, `packages/runtime-common/automation-spend.ts`, `packages/runtime-common/automation-files.ts`, `packages/runtime-common/automation-storage-charge.ts`, `packages/runtime-common/file-traffic-charge.ts`, `packages/runtime-common/automation-run-charge.ts` or the ledger functions in `packages/billing/billing-queries.ts`.
 ---
 
 # Pricing (operators and boxel developers)
@@ -17,13 +17,20 @@ times one margin, at 1,000 credits to the dollar (`CREDITS_PER_USD`):
 credits = hosting cost in USD × PRICING_MARGIN × 1000
 ```
 
-| Usage                               | Hosting cost in USD                                                                            |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------- |
-| A run's compute, in a prerender tab | tab-seconds × `prerenderTabUsdPerSecond`                                                       |
-| The indexing a run's writes cause   | worker-process-seconds × `workerProcessUsdPerSecond`, plus the tab-seconds its prerenders take |
-| Network a run downloads             | GB downloaded × `PRICING_USD_PER_DOWNLOADED_GB`                                                |
-| Files an automation's runs created  | GB-months × `PRICING_USD_PER_FILE_STORAGE_GB_MONTH`                                            |
-| Index rows for those files' cards   | GB-months × `PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH`                                        |
+| Usage                                   | Hosting cost in USD                                                                            |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| A run's compute, in a prerender tab     | tab-seconds × `prerenderTabUsdPerSecond`                                                       |
+| The indexing a run's writes cause       | worker-process-seconds × `workerProcessUsdPerSecond`, plus the tab-seconds its prerenders take |
+| Network a run downloads                 | GB downloaded × `PRICING_USD_PER_DOWNLOADED_GB`                                                |
+| Files an automation's runs created      | GB-months × `PRICING_USD_PER_FILE_STORAGE_GB_MONTH`                                            |
+| Index rows for those files' cards       | GB-months × `PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH`                                        |
+| File traffic an automation's runs cause | GB read × `PRICING_USD_PER_FILE_READ_GB`, plus GB written × `PRICING_USD_PER_FILE_WRITTEN_GB`  |
+
+File traffic is priced at what the provider charges on a filesystem it bills
+by traffic, even in an environment whose filesystem it doesn't bill that way
+(ADR 072 §1.2). `cardstack/infra` puts staging's and production's EFS in
+elastic mode, so AWS bills each one for all its traffic, including what no
+automation is charged for.
 
 The two per-second rates spread a whole task's hourly cost over what shares
 it:
@@ -63,6 +70,8 @@ every prerender server. The code holds no prices and no fallbacks.
 | `PRICING_USD_PER_DOWNLOADED_GB`             | USD per GB downloaded                | above 0                 |
 | `PRICING_USD_PER_FILE_STORAGE_GB_MONTH`     | USD per GB-month of files            | above 0                 |
 | `PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH` | USD per GB-month of database storage | above 0                 |
+| `PRICING_USD_PER_FILE_READ_GB`              | USD per GB read from files           | above 0                 |
+| `PRICING_USD_PER_FILE_WRITTEN_GB`           | USD per GB written to files          | above 0                 |
 | `PRICING_MARGIN`                            | multiplier                           | at least 1              |
 | `PRICING_MINIMUM_BALANCE_FLOOR_CREDITS`     | credits                              | whole number, 0 or more |
 
@@ -358,10 +367,11 @@ A GB is 2^30 bytes (`BYTES_PER_GB` in `runtime-common/metered-charges.ts`), the 
 transfer and storage in. Every per-GB quantity in this skill, `downloaded_gb`
 and the GB-months included, is in that unit, and code that meters bytes into
 GB divides by `BYTES_PER_GB` rather than its own constant, or the estimate and
-the charge disagree by about 7%. Two charges the payer also pays are outside the
-estimate, and the result lists them in `uncountedChargeKinds`: run indexing,
-covered below, and storage, which depends on what the realm keeps rather than
-on any one run.
+the charge disagree by about 7%. Three charges the payer also pays are outside
+the estimate, and the result lists them in `uncountedChargeKinds`: run
+indexing, covered below; storage, which depends on what the realm keeps rather
+than on any one run; and file traffic, which depends on how large the folders
+the runs read are.
 
 **Indexing is outside the ceiling** (ADR 029 §1.5). The index and prerender
 time a run's writes cause includes re-indexing every card that links to what
@@ -429,8 +439,8 @@ their other runs' checks, and in order:
 
 1. **The minimum balance.** The person's balance (every bucket's grants and
    purchases less what was used and expired, `sumUpAvailableCredits`), less
-   what their other runs in flight and their unsettled batches hold, must be
-   at least the run's minimum balance:
+   what their other runs in flight, their unsettled batches and their
+   uncharged file traffic hold, must be at least the run's minimum balance:
 
    ```
    aiHold  = aiHoldEstimate(automation, caps.aiCredits)   // or null
@@ -454,7 +464,8 @@ their other runs' checks, and in order:
    (`admitAutomationRunAIRequest`) and each batch (`reserveBatch`) goes
    through `reserveRunAICreditsWithinBalance`, which, under the same cost
    lock, refuses a reservation the person's balance, less what their runs in
-   flight and unsettled batches hold, doesn't cover, with a 403, and ends
+   flight, unsettled batches and uncharged file traffic hold, doesn't cover,
+   with a 403, and ends
    the run (`endRunForCredits` in `realm-server/lib/automation-spending.ts`):
    reason `insufficient-credits`, which no failure streak counts, and, for a
    run of the automation's own (not a Preview or Run now), the automation
@@ -487,7 +498,10 @@ their other runs' checks, and in order:
    the platform's OpenRouter balance, a `410` comes 30 days after submit), so
    `batched_ai` rows are read through `ai_batches` by when the batch was
    settled, whatever its run's age, and are left out of the run join so none
-   is counted twice. A Run now's batch is left out, as its run is. A run
+   is counted twice. A Run now's batch is left out, as its run is. The file
+   traffic of the automation's own runs counts on the UTC day it happened,
+   from `automation_file_traffic_days`, charged so far or not, and its
+   `file_traffic` rows are never counted (ADR 072 §1.5). A run
    admitted under a cap can take the automation past it by at most what that
    run costs. The balance comes first, so a run refused for a cap had
    balance enough.
@@ -556,12 +570,12 @@ and the run's charge then draws what is left.
 A worker whose pricing check failed refuses every run. The refusal codes,
 each the run's `error_reason`:
 
-| Code                         | Why                                                                                     |
-| ---------------------------- | --------------------------------------------------------------------------------------- |
-| `insufficient-credits`       | the balance less the holds (runs in flight and unsettled batches) is below the minimum  |
-| `daily-credit-cap-reached`   | the automation's charges today (UTC) plus its other holds reached `dailyCredits`        |
-| `monthly-credit-cap-reached` | the automation's charges this month (UTC) plus its other holds reached `monthlyCredits` |
-| `pricing-unavailable`        | the worker has no prices (ADR 029 §1.3)                                                 |
+| Code                         | Why                                                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `insufficient-credits`       | the balance less the holds (runs in flight, unsettled batches, uncharged file traffic) is below the minimum |
+| `daily-credit-cap-reached`   | the automation's charges today (UTC) plus its other holds reached `dailyCredits`                            |
+| `monthly-credit-cap-reached` | the automation's charges this month (UTC) plus its other holds reached `monthlyCredits`                     |
+| `pricing-unavailable`        | the worker has no prices (ADR 029 §1.3)                                                                     |
 
 `SPENDING_REFUSAL_REASONS` in `automation-admission.ts` lists them. A payer's
 run refused with `insufficient-credits` moves the automation to _waiting for
@@ -597,7 +611,20 @@ WHERE b.acts_as = '<matrix user id>' AND b.settled_at IS NULL
   AND NOT (r.cost_ceiling_credits IS NOT NULL AND r.credit_hold_released_at IS NULL
            AND (r.finished_at IS NULL OR r.finished_at > now() - interval '1 hour'));
 
--- What an automation was charged this UTC month, by kind.
+-- What a person's uncharged file traffic holds against their balance, as
+-- admission counts it.
+SELECT t.automation_id, MIN(t.day) AS since, SUM(t.credits) AS held
+FROM automation_file_traffic_days t
+WHERE t.payer = '<matrix user id>'
+  AND t.day > COALESCE((SELECT MAX(l.charge_day) FROM credits_ledger l
+                        JOIN users u ON u.id = l.user_id
+                        WHERE l.charge_kind = 'file_traffic'
+                          AND l.automation_id = t.automation_id
+                          AND u.matrix_user_id = t.payer), '-infinity')
+GROUP BY 1;
+
+-- What an automation was charged this UTC month, by kind, leaving out file
+-- traffic, which the caps count from automation_file_traffic_days.
 SELECT l.charge_kind, -SUM(l.credit_amount) AS credits
 FROM credits_ledger l
 WHERE l.created_at >= extract(epoch FROM date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
@@ -1007,8 +1034,7 @@ platform pays for it either way, and nothing here can bill it.
 
 An automation's payer pays, every day the automation is switched on, whatever
 its state, for the files the automation's runs created and for the files'
-rows in the index.
-Boxel prices each day at what existed that day:
+rows in the index. Boxel prices each day at what existed that day:
 
 ```
 file GB-months     = Σ over the days charged of that day's file bytes  / BYTES_PER_GB / (1461/48)
@@ -1055,8 +1081,8 @@ the job measures and charges them every day as it does an active one. Pausing
 an automation until just before its next run would otherwise keep its files
 for free. Removing an automation deletes the automation's `automations` row,
 so the job no longer measures or charges the automation, and deletes its
-`automation_storage_days` rows measured since its last charge, which no
-charge will cover. Deleting a file stops that file counting.
+`automation_storage_days` rows since its last charge, which no charge will
+cover. Deleting a file stops that file counting.
 
 **A day is measured once.** For each automation, the job first records the
 day's measurement as an `automation_storage_days` row (automation, day, file
@@ -1097,21 +1123,78 @@ WHERE d.automation_id = '<automation identifier>'
 ORDER BY d.day DESC;
 ```
 
+## The file traffic charge
+
+The person a run acts as pays for the filesystem traffic the run causes (ADR
+072): the automation's payer for its own runs, and whoever clicked for a
+Preview or a Run now, as for every other charge of a run.
+
+```
+credits = (GB read × PRICING_USD_PER_FILE_READ_GB
+           + GB written × PRICING_USD_PER_FILE_WRITTEN_GB)
+          × PRICING_MARGIN × 1000, rounded up
+```
+
+**What counts.** `packages/realm-server/lib/file-traffic.ts` counts the
+filesystem operations each run causes, each at the least EFS meters it as:
+4 KiB for a lookup, listing, create, rename or removal, 32 KiB for a read or
+write of contents, in 1 KiB steps above that. A run's operations are those
+that answer its calls (the ones that carry its run token, its commit included)
+and the refresh of a folder's view that each file its commit writes causes on
+every realm server. The realm names the run in a notification of its own just
+before the file's `realm_file_changes` one, so a peer knows which run to count
+its refresh for. Index passes and people's requests aren't counted.
+
+**Where it is recorded.** Each realm server adds what it counted to
+`automation_file_traffic_days` every 10 seconds and when it shuts down. A
+server that dies loses at most those seconds. The table has one row per
+automation, UTC day, `payer` (the run's `acts_as`) and `by_hand` (a Preview or
+a Run now): `read_bytes`, `written_bytes` and `credits`, the price at the
+server's prices. A row outlives its automation and its realm, since the person
+still owes it. The count is what the realm server asked for. The kernel
+answers some lookups from its cache and makes requests of its own, so the
+count is close to EFS's `MeteredIOBytes` and not equal.
+
+**When it is charged.** The daily `automation-storage-charge` job also runs
+`chargeFileTraffic` (`packages/runtime-common/file-traffic-charge.ts`). It
+writes one `file_traffic` charge per automation and person, for every day
+since that person's last one for the automation, once those days cost at least
+a whole credit, named by the day the job charges through. The bytes are priced
+at the worker's prices, not read from the rows' `credits`. A charge the
+person's balance can't draw on at all isn't written, and a later day's covers
+its days. The job logs `file traffic charge through <day>: N charged, N not
+charged, N failed`, and each failure with its automation and person.
+
+**What it counts toward.** The caps and the cost by day count the rows'
+`credits` on the day the traffic happened, never the charge, and leave out
+`by_hand` rows (_The minimum balance and the credit caps_). Until it is
+charged, a person's traffic is held against their balance
+(`creditsHeldByUnchargedFileTraffic`).
+
+```sql
+-- The automations whose runs moved the most file data in the last week.
+SELECT automation_id, SUM(read_bytes) / 2^30 AS read_gb,
+  SUM(written_bytes) / 2^30 AS written_gb, SUM(credits) AS credits
+FROM automation_file_traffic_days
+WHERE day > (now() AT TIME ZONE 'UTC')::date - 7
+GROUP BY 1 ORDER BY credits DESC LIMIT 20;
+```
+
 ## Reading the ledger by kind and reference
 
 Every charge lands in `credits_ledger`, one row per credit bucket it draws
 on (`plan_allowance_used`, `daily_credit_used`, `extra_credit_used`), and
 each row says what it paid for (ADR 029 §1.6):
 
-| Column            | Holds                                                                                                |
-| ----------------- | ---------------------------------------------------------------------------------------------------- |
-| `charge_kind`     | `run`, `run_indexing`, `storage`, `ai`, `batched_ai`, `grant`, `purchase` or `expiry`                |
-| `realm`           | the realm's canonical identifier, on consumption rows (an `ai` row has one only when its caller did) |
-| `run_id`          | the `automation_runs` id, for `run`, `run_indexing`, `batched_ai`, and `ai` made by a run            |
-| `batch_id`        | the AI provider's batch id, for `batched_ai`                                                         |
-| `automation_id`   | the automation card's identifier, for `storage`                                                      |
-| `charge_day`      | the UTC day, for `storage`                                                                           |
-| `pricing_version` | the pricing version: what priced a `run`, `run_indexing` or `storage` row; the writer's for AI rows  |
+| Column            | Holds                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `charge_kind`     | `run`, `run_indexing`, `storage`, `file_traffic`, `ai`, `batched_ai`, `grant`, `purchase` or `expiry`               |
+| `realm`           | the realm's canonical identifier, on consumption rows (an `ai` row has one only when its caller did)                |
+| `run_id`          | the `automation_runs` id, for `run`, `run_indexing`, `batched_ai`, and `ai` made by a run                           |
+| `batch_id`        | the AI provider's batch id, for `batched_ai`                                                                        |
+| `automation_id`   | the automation card's identifier, for `storage` and `file_traffic`                                                  |
+| `charge_day`      | the UTC day, for `storage` and `file_traffic`                                                                       |
+| `pricing_version` | the pricing version: what priced a `run`, `run_indexing`, `storage` or `file_traffic` row; the writer's for AI rows |
 
 The `credits_ledger_charge_reference_check` constraint holds each kind to
 the reference it needs, so a `run` row without a run or a pricing version,
@@ -1179,10 +1262,11 @@ WHERE charge_kind = 'storage' AND automation_id = '<automation identifier>'
 GROUP BY charge_day ORDER BY charge_day DESC;
 ```
 
-**A charge writes once.** A `run`, `run_indexing`, `storage` or `batched_ai`
-charge is identified by its kind and reference: a run's compute is charged
-once per run, its indexing once, a batch once per batch, and storage once
-per automation per day. `spendCredits` writes a charge's rows in one
+**A charge writes once.** A `run`, `run_indexing`, `storage`, `file_traffic`
+or `batched_ai` charge is identified by its kind and reference: a run's
+compute is charged once per run, its indexing once, a batch once per batch,
+storage once per automation per day, and file traffic once per automation,
+person and day. `spendCredits` writes a charge's rows in one
 transaction, holding an advisory lock on that identity, and writes nothing
 when the identity is already in the ledger, so a retried job can call it
 again safely. It returns `charged`, `already-charged`, or
@@ -1190,14 +1274,15 @@ again safely. It returns `charged`, `already-charged`, or
 that last case no row carries the identity, so a later call can still charge
 it. The unique index
 `credits_ledger_charge_once_idx` (identity plus credit type) backs that up in
-the database. An `ai` charge is one per call and a run makes many, so AI
+the database, and `credits_ledger_file_traffic_once_idx` does for file traffic. An `ai` charge is one per call and a run makes many, so AI
 rows have no identity and every call writes.
 
 Two charges with the same reference but different amounts or pricing
 versions are the same charge: the first one written stands. So are two
 charges against different payers. A run, batch or storage day is charged once,
 to whoever pays when it is first charged, so a retry after an automation's
-payer changes bills no one again. Charge writers hold the payer's
+payer changes bills no one again. File traffic is the exception: each person
+owes their own part of a day's. Charge writers hold the payer's
 `withUserCostLock` around `spendCredits`, since the balance it draws on has no
 lock of its own.
 
@@ -1229,8 +1314,12 @@ read the ledger above for the dashboard's time range. An operator answers
   - _Credit ledger_: every charge, newest first, one row per charge however
     many credit buckets the charge drew on. Each row shows the credits the
     charge charged or added, the bucket split, the reference (realm,
-    automation and trigger, run, batch or storage day, pricing version),
+    automation and trigger, run, batch or charge day, pricing version),
     and the usage the charge priced, from `credit_charge_usage`.
+  - File traffic has its own kind, `file_traffic`, in _Credits by charge
+    kind_ and in the Automations dashboard's _Credits charged by kind_ and
+    _AWS cost by kind_. _Automations paid by_ also shows the data the
+    automation's runs that charge the user moved in the time range.
 - **Realms** (`/d/boxelrealms001`, pick the realm): the same three panels
   for the charges that name the realm, with the payer of each charge. Only
   consumption charges name a realm, so grants, purchases, expiries and AI
@@ -1262,6 +1351,8 @@ Every spend also records how much of each unit it priced, in
 | `downloaded_gb`              | GB (2^30 bytes) downloaded                 | `PRICING_USD_PER_DOWNLOADED_GB`             |
 | `file_storage_gb_months`     | GB-months of files                         | `PRICING_USD_PER_FILE_STORAGE_GB_MONTH`     |
 | `database_storage_gb_months` | GB-months of index rows                    | `PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH` |
+| `file_read_gb`               | GB of file traffic read                    | `PRICING_USD_PER_FILE_READ_GB`              |
+| `file_written_gb`            | GB of file traffic written                 | `PRICING_USD_PER_FILE_WRITTEN_GB`           |
 | `ai_provider_usd`            | the AI provider's reported cost, in USD    | itself, at `CREDITS_PER_USD`, no margin     |
 | `ai_estimated_usd`           | a batch's estimate, when billed at it      | itself, at `CREDITS_PER_USD`, no margin     |
 | `ai_input_tokens`            | input tokens, when the caller passes them  | not priced directly; recorded for audit     |
@@ -1309,8 +1400,8 @@ has no usage rows.
 ## The cost coverage report
 
 The report answers, for a period, whether what we charge covers what the
-usage costs us: for each charge kind (run, run indexing, storage, AI, batched
-AI) and pricing version, the credits the charges drew beside the hosting cost
+usage costs us: for each charge kind (run, run indexing, storage, file
+traffic, AI, batched AI) and pricing version, the credits the charges drew beside the hosting cost
 of the usage they priced. It checks our formulas, not the AWS bill: the cost
 is each charge's recorded usage at the unit rates of its own pricing version,
 the same rates that priced it, and an AI charge's cost is the provider's

@@ -1,5 +1,6 @@
 import type * as JSONTypes from 'json-typescript';
 import type { Task, WorkerArgs } from './index.ts';
+import { renewedRenderSessions } from '../render-session.ts';
 import {
   jobIdentity,
   userIdFromUsername,
@@ -24,6 +25,11 @@ import {
   type IncrementalChange,
 } from './indexer.ts';
 import type { Stats } from '../worker.ts';
+import {
+  advancesFullReindexSweep,
+  fullReindexSweepIdArgs,
+  fullReindexSweepIdOf,
+} from '../jobs/full-reindex-advance.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
 import {
   addRunIndexingUsage,
@@ -328,6 +334,11 @@ function choosePrerenderHtmlCoalesceDecision(
           // at its start regardless of how many publishes coalesced into it.
           preWarm: existingArgs.preWarm || incomingArgs.preWarm,
           announce: existingArgs.announce || incomingArgs.announce,
+          // Either publish's sweep: the merged job advances it as it ends.
+          ...fullReindexSweepIdArgs(
+            fullReindexSweepIdOf(sameTypeCandidate.args) ??
+              fullReindexSweepIdOf(incoming.args),
+          ),
         },
       },
     };
@@ -387,7 +398,7 @@ registerQueueJobDefinition({
   coalesce: choosePrerenderHtmlCoalesceDecision,
 });
 
-const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
+const runPrerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
   log,
   reportStatus,
   reportProgress,
@@ -472,9 +483,17 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       permissions,
       realmURL,
     );
-    let auth = createPrerenderAuth(userId, prerenderPermissions, {
-      realmAuthority: true,
-    });
+    let renderSessions = renewedRenderSessions(
+      () =>
+        createPrerenderAuth(userId, prerenderPermissions, {
+          realmAuthority: true,
+        }),
+      meter?.prerenderer ?? prerenderer,
+      () =>
+        log.warn(
+          `${jobIdentity(jobInfo)} render sessions for ${realmURL} were refused as expired or revoked; minting new ones for the next visit`,
+        ),
+    );
 
     let _fetch = await getAuthedFetch(args);
     let reader = getReader(_fetch, realmURL);
@@ -492,8 +511,8 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       reader,
       fetch: _fetch,
       realmOwnerUserId: userId,
-      prerenderer: meter?.prerenderer ?? prerenderer,
-      auth,
+      prerenderer: renderSessions.prerenderer,
+      auth: renderSessions.auth,
       // `-1` keeps the logging shape when the queue supplies no job (it always
       // does in production). It must not reach the render scope, though:
       // `<realm>@-1` would be one bucket shared by every such pass, which is
@@ -571,3 +590,7 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       chargedRunIndexing,
     };
   };
+
+// A render job a sweep's pass spawned enqueues the sweep's next step as it
+// ends.
+const prerenderHtml = advancesFullReindexSweep(runPrerenderHtml);

@@ -304,8 +304,20 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         { endpoint, name: 'Notes' },
         writer,
       );
+      // A workspace the connector makes gets an icon from its name and a
+      // random wallpaper, as one the app makes does.
+      let { data } = created as {
+        data: { attributes: Record<string, unknown> };
+      };
+      let { backgroundURL, ...attributes } = data.attributes;
+      assert.true(
+        String(backgroundURL).startsWith(
+          'https://boxel-images.boxel.ai/background-images/',
+        ),
+        `a wallpaper: ${backgroundURL}`,
+      );
       assert.deepEqual(
-        created,
+        { data: { ...data, attributes } },
         {
           data: {
             type: 'realm',
@@ -313,6 +325,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
             attributes: {
               endpoint,
               name: 'Notes',
+              iconURL: 'https://boxel-images.boxel.ai/icons/Letter-n.png',
               publishable: true,
               status: 'pending',
             },

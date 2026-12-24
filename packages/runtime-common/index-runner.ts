@@ -272,7 +272,9 @@ export class IndexRunner {
   // What visits each file: renders it, reads its card, and returns what its
   // rows hold (see `IndexVisitProducer`).
   #producer: IndexVisitProducer;
-  #auth: string;
+  // The render sessions to visit with, asked for at each visit (see
+  // `renewedRenderSessions`).
+  #auth: () => string;
   #realmURL: URL;
   #virtualNetwork: VirtualNetwork;
   #moduleCacheContext?: {
@@ -411,7 +413,7 @@ export class IndexRunner {
     // Makes the producer that visits each file. Defaults to the browser
     // visit; tests choose another with `indexVisitProducerNamed`.
     createIndexVisitProducer?: CreateIndexVisitProducer;
-    auth: string;
+    auth: () => string;
     fetch: typeof globalThis.fetch;
     realmOwnerUserId: string;
     // Consecutive idle render timeouts after which a from-scratch pass gives
@@ -570,7 +572,6 @@ export class IndexRunner {
       totalFiles: 0,
       files: [],
     });
-    let invalidations: URL[] = [];
     let mtimesStart = Date.now();
     let mtimes = await current.batch.getModifiedTimes();
     let mtimesMs = Date.now() - mtimesStart;
@@ -583,7 +584,7 @@ export class IndexRunner {
       mtimes,
     );
     let discoverMs = Date.now() - invalidateStart;
-    invalidations = discoverResult.urls.map((href) => new URL(href));
+    let invalidations = discoverResult.urls.map((href) => new URL(href));
     // The from-scratch URL list lives outside the batch's invalidation set
     // until each visit writes its row; feed the loader-epoch scan up front
     // so the epoch is fixed before the enqueue and the first visit. The
@@ -853,9 +854,9 @@ export class IndexRunner {
     // whole batch with nothing recorded — the silent drop. #recordSetupPhaseError
     // writes error docs for the job's URLs; the rethrow still rejects the job
     // so the failure stays visible to job accounting.
-    let discoverMs = 0;
-    let orderMs = 0;
-    let invalidations: URL[] = [];
+    let discoverMs: number;
+    let orderMs: number;
+    let invalidations: URL[];
     let totalFiles = 0;
     let filesCompleted = 0;
     let hrefs: string[] = [];
@@ -1545,7 +1546,7 @@ export class IndexRunner {
         affinityValue: this.#realmURL.href,
         realm: this.#realmURL.href,
         url: CANARY_MODULE_ID,
-        auth: this.#auth,
+        auth: this.#auth(),
         priority: this.#jobPriority,
         renderOptions: { loaderEpoch: this.batch.loaderEpoch },
       });
@@ -1909,7 +1910,6 @@ export class IndexRunner {
         fileURL,
         instanceURL,
         realmURL: this.#realmURL,
-        auth: this.#auth,
         jobInfo: this.#jobInfo,
         precomputedRenderResult: renderResult,
         diagnostics,
@@ -1960,7 +1960,6 @@ export class IndexRunner {
       hasModulePrerender,
       isCardInstance,
       realmURL: this.#realmURL,
-      auth: this.#auth,
       jobInfo: this.#jobInfo,
       precomputedExtractResult: extractResult,
       precomputedRenderResult: renderResult,

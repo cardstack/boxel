@@ -35,7 +35,7 @@ test.describe('The secure origin’s pages where registration is open', () => {
     await secure.locator('[data-test-secure-register]').click();
     await expect(secure).toHaveURL(/\/register(\?|#|$)/);
     await expect(secure.getByLabel('Your Name')).toBeFocused();
-    await expect(secure.locator('[data-test-register-btn]')).toBeDisabled();
+    await expect(secure.locator('[data-test-register-btn]')).toBeEnabled();
     await expect(
       secure.locator(
         '[data-test-secure-field="username"] [data-test-input-group-suffix]',

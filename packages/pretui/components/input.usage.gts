@@ -3,10 +3,11 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { FreestyleUsage } from './freestyle-usage';
 import { Input as PretuiInput } from './input';
+import type { InputType } from './input';
 import { Field } from './field';
 import { Select } from './select';
 
-const INPUT_TYPES = [
+const INPUT_TYPES: InputType[] = [
   'text',
   'email',
   'password',
@@ -21,9 +22,9 @@ const PAIR_OPTIONS = ['Draft', 'In review', 'Published'].map((label) => ({
 }));
 
 // ── Input ← input/usage.gts ──────────────────────────────────────────────
-// Input wraps BoxelInput: the message rows belong to the component itself
-// (@helperText / @errorMessage / @required / @optional are boxel machinery
-// surfaced as Pretui args); the wrapping Field still owns the label.
+// The message rows belong to the component itself (@helperText /
+// @errorMessage / @required / @optional); the wrapping Field still owns the
+// label.
 // Dropped knobs: @min / @max (native attrs — splat them), @bottomTreatment (single rounded shape), @size (single 28px
 // control height), @onKeyPress / @onFocus / @onBlur (use native event
 // splatting), textarea type (separate Textarea component), checkbox type
@@ -32,7 +33,7 @@ export class InputUsage extends Component {
   typeOptions = INPUT_TYPES;
   pairOptions = PAIR_OPTIONS;
   @tracked value = '';
-  @tracked type = 'text';
+  @tracked type: InputType = 'text';
   @tracked placeholder = 'Please enter';
   @tracked invalid = false;
   @tracked disabled = false;
@@ -40,10 +41,11 @@ export class InputUsage extends Component {
   @tracked label = 'Full name';
   @tracked helperText = '';
   @tracked errorMessage = 'This value is invalid.';
+  @tracked announceErrors = false;
   @tracked required = false;
   @tracked optionalArg = false;
   setValue = (v: string) => (this.value = v);
-  setType = (v: string) => (this.type = v);
+  setType = (v: InputType) => (this.type = v);
   setPlaceholder = (v: string) => (this.placeholder = v);
   setInvalid = (v: boolean) => (this.invalid = v);
   setDisabled = (v: boolean) => (this.disabled = v);
@@ -51,6 +53,7 @@ export class InputUsage extends Component {
   setLabel = (v: string) => (this.label = v);
   setHelperText = (v: string) => (this.helperText = v);
   setErrorMessage = (v: string) => (this.errorMessage = v);
+  setAnnounceErrors = (v: boolean) => (this.announceErrors = v);
   setRequired = (v: boolean) => (this.required = v);
   setOptionalArg = (v: boolean) => (this.optionalArg = v);
   get usage() {
@@ -66,7 +69,7 @@ export class InputUsage extends Component {
   <template>
     <FreestyleUsage
       @name='Input'
-      @description='Form text input field riding boxel-ui BoxelInput — validation states, error/helper message rows, optional indicator — in the Pretui control dress. Supports text, email, password, number, search, url, and date types.'
+      @description="Single-line text field — invalid state, error and helper rows, optional indicator — in the kit's field style. Supports text, email, password, number, search, url, and date types."
       @source={{this.usage}}
     >
       <:example>
@@ -81,6 +84,7 @@ export class InputUsage extends Component {
             @readonly={{this.readonly}}
             @helperText={{this.helperText}}
             @errorMessage={{this.errorMessage}}
+            @announceErrors={{this.announceErrors}}
             @required={{this.required}}
             @optional={{this.optionalArg}}
             @onInput={{this.setValue}}
@@ -149,6 +153,12 @@ export class InputUsage extends Component {
           @value={{this.errorMessage}}
           @description="Error row under the control — boxel-ui's @errorMessage; renders only while @invalid."
           @onInput={{this.setErrorMessage}}
+        />
+        <Args.Bool
+          @name='announceErrors'
+          @value={{this.announceErrors}}
+          @description='Announce the error row when it appears, through a polite live region. Only for errors set on blur or a submit, never ones that change while the user types.'
+          @onInput={{this.setAnnounceErrors}}
         />
         <Args.String
           @name='helperText'

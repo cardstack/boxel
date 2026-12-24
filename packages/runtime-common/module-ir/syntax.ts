@@ -9,12 +9,20 @@ export interface ReaderContext {
   // An identifier bound to an import or to a class in this module, or
   // `ns.Name` on a namespace import; undefined for any other expression.
   refOf(node: t.Node): Ref | undefined;
+  // An identifier bound to an exported BXL helper declared above the code
+  // being read; undefined for any other expression.
+  localHelper(node: t.Node): Ref | undefined;
   // Records an `unread` marker for `node` and returns it, to be placed in the
   // IR as well when the form has a slot for it.
   marker(reason: UnreadReason, node: t.Node): Unread;
   // Each module-level `const`'s initializer and where its declaration ends,
   // by name.
   consts: Map<string, { init: t.Expression; end: number }>;
+  // An `enumField(…)` call, alone or inside `markDefinition(…)`, written as a
+  // field's type: recorded as a class private to the module under `local`,
+  // and referenced by it. Undefined, and nothing recorded, for any other
+  // expression.
+  inlineDefinition(node: t.Node, local: string): Ref | undefined;
   // Whether the module is served by the base realm, where the serialization
   // hooks may be overridden (ADR 065).
   inBaseRealm: boolean;
@@ -31,6 +39,8 @@ export function unwrap(node: t.Node): t.Node {
     node.type === 'TSSatisfiesExpression' ||
     node.type === 'TSNonNullExpression' ||
     node.type === 'TSTypeAssertion' ||
+    // `Base<T>`, which a class's `extends` is when a line break follows it.
+    node.type === 'TSInstantiationExpression' ||
     node.type === 'ParenthesizedExpression'
   ) {
     node = node.expression;

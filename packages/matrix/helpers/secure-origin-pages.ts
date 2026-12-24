@@ -140,11 +140,10 @@ export async function fillRegistration(
   await secure.getByLabel('Your Name').fill(name);
   await secure.getByLabel('Email').fill(email);
   await secure.getByLabel('Username').fill(username);
-  await secure.getByLabel('Username').blur();
+  await secure.getByLabel('Password', { exact: true }).focus();
   await expect(secure.locator('[data-test-username-available]')).toBeVisible();
   await secure.getByLabel('Password', { exact: true }).fill(password);
   await secure.getByLabel('Confirm Password').fill(password);
-  await secure.getByLabel('Confirm Password').blur();
   await expect(secure.locator('[data-test-password-valid]')).toBeVisible();
   await expect(secure.locator('[data-test-passwords-match]')).toBeVisible();
 }

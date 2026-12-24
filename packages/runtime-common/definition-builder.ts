@@ -27,7 +27,13 @@ export interface DefinitionBuildRequest {
 export type DefinitionBuildResult = Pick<
   ModuleRenderResponse,
   'status' | 'definitions' | 'deps' | 'error' | 'meta'
->;
+> & {
+  // When the build started, stored as when its entry was created. A Node build
+  // gives it, so that an entry's `created_at` says which commits the source it
+  // read is no older than (see `DefinitionDropOptions`). Without it, an entry
+  // is created when it is stored.
+  startedAt?: number;
+};
 
 // Builds the definitions of one module. `CachingDefinitionLookup` owns
 // everything around a build (caching, cross-process coalescing, invalidation
@@ -53,11 +59,18 @@ export type DefinitionBuildResult = Pick<
 // shorter lifetime than other error rows, so a later lookup builds again
 // sooner.
 export interface DefinitionBuilder {
+  // What the cache stores with each entry this builder writes, and matches
+  // when it reads one: which builder it was, and the version of the code that
+  // built it. A tab entry has no version.
+  readonly name: 'tab' | 'node';
+  readonly version: string;
   build(request: DefinitionBuildRequest): Promise<DefinitionBuildResult>;
 }
 
 // Builds a module's definitions by rendering it in a prerender tab.
 export class TabDefinitionBuilder implements DefinitionBuilder {
+  readonly name = 'tab';
+  readonly version = '';
   #dbAdapter: DBAdapter;
   #prerenderer: Prerenderer;
   #createPrerenderAuth: CreatePrerenderAuth;

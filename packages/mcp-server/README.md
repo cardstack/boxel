@@ -79,6 +79,18 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   a file it links to, in pages when it is longer than the size limit; with
   `query`, the passages that best match. It makes no realm call: it reads the
   `docs` the handler is built with (`src/docs.ts`).
+- `boxel_read_card` (`boxel:read`): one card, by its URL, with its fields
+  (computed ones included), its `etag` and `contentVersion` (the two versions
+  a later write sends back), and `can`, what the connection may do to it
+  (`update`, `delete`), from a capability check. A card that failed to index
+  is answered with its error. With `afterWrite` (a writeId this connection's
+  write answered), it first waits up to 5 seconds for that write to index, and
+  answers its `check` as `boxel_check` does beside the card.
+- `fetch` (`boxel:read`): any file, by its URL, as it is saved, as ChatGPT's
+  search/fetch convention shapes an item: `{ id, title, text, url, metadata }`.
+  A card's URL reads its `.json` file. The text is cut to the size limit; a
+  binary file is answered with its metadata alone. It reads as a script's
+  `realm.fs.readText` does, and `boxel_read_card` as `realm.cards.get` does.
 - `boxel_check` (`boxel:read`): whether writes to one workspace indexed
   cleanly, by the workspace and the writeIds the writes answered with, within
   30 seconds: `ok`, `errors` (listed, the cards that use what was written
@@ -88,14 +100,92 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
   calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+- `boxel_create_workspace` (`boxel:write`): a new workspace owned by the
+  signed-in user, on their workspace list. Its endpoint is made from the given
+  `endpoint`, or from `name`, as the host app's New Workspace makes it, the
+  same way every time and never suffixed, so a retry whose first attempt
+  landed is refused `already-exists`. It answers `{ saved, workspace, name,
+next }`, or `saved: 'unknown'` when the call threw or ran out of time.
+- `boxel_create_files` (`boxel:write`): up to 20 new files in one workspace,
+  sent as one `atomicWrite` batch of `add`s through the write core. `.gts`,
+  `.ts`, `.js` and `.gjs` files go through `boxel_edit_file`'s lint step
+  (`src/lint-step.ts`) at once, within one deadline: errors autofix can't fix
+  in any file refuse the call as one `lint-errors` naming them all, with
+  nothing sent; a lint that doesn't answer is refused `lint-unavailable`, and
+  a caller the realm won't lint for `lint-unavailable-for-access`. Each file
+  is written as autofix left it. Files
+  autofix changed come back in `fixed`, with their content where it fits the
+  size limit, and otherwise as paths, cut to the limit with `fixedCount`
+  where even those don't fit. A path that holds other content is refused
+  `already-exists`, pointing to `boxel_edit_file`, so a retry is safe.
+- `boxel_upload_file` (`boxel:write`): stores one file at a path, from
+  base64 (up to 2 MiB), a public https URL (up to 10 MiB, or the realm's
+  limit for the file's kind where that is lower) or a file the user attached
+  in ChatGPT (`_meta['openai/fileParams']`), through the write core with
+  `writeBinary`. It replaces a file already at the path, so it is annotated
+  destructive, and the same bytes to the same path leave the same state, so a
+  retry is safe. A URL is downloaded through the `downloads` the handler is
+  built with (`Downloads`, `src/types.ts`), and only by the write itself, when
+  the realm reads the body (`WriteBinaryInput.open`), so a caller who may not
+  write the file causes no fetch; with none, a URL is refused
+  `not-implemented`. A web page is refused for a path that isn't `.html` or
+  `.htm`. The realm server's downloads go through its outbound client, with
+  no credential, on its `mcp-upload` size path, stream into the write, and
+  are held to 8 at once per process.
+- `boxel_edit_file` (`boxel:write`): exact-text edits to one file
+  (`workspace`, `path`, `etag`, `edits: [{ oldText, newText }]`), applied in
+  order, all or none, each `oldText` matching exactly once. It reads the file
+  whole (so a file longer than a read takes, `readBytesWithin`, is refused)
+  and refuses it as `version-conflict` when its version isn't `etag`. A module
+  (`.gts`, `.ts`, `.js`, `.gjs`) is linted with autofix first
+  (`src/lint-step.ts`), within 20 seconds: errors autofix can't fix refuse
+  the write as `lint-errors`, a lint that doesn't answer as
+  `lint-unavailable`, and a caller the realm won't lint for (one its policy
+  admits) as `lint-unavailable-for-access`; text autofix changed comes back as
+  `lintFixed`. An edit that leaves a `.json` file that parsed unparseable is
+  refused `invalid-input`. It saves through the write core with `writeSource`,
+  sending the version as `ifMatch`, which the realm refuses a stale write by.
+- `boxel_update_cards` (`boxel:write`): named fields and links on up to 200
+  cards of one workspace (`updates: [{ path, attributes?, relationships?,
+contentVersion }]`), in one `/_operations` batch made through
+  `runOperations`, all or none. Each patch names no type, and the realm merges
+  it into the card as stored, under the card's own type, so the tool reads
+  nothing first. The batch sets `boxel:enforceBaseVersions`: if any card has
+  moved from its entry's `contentVersion`, nothing is written, and the call is
+  refused `version-conflict` with every moved card and its current version in
+  `stale`. A link is set with `{ links: { self } }` and cleared with `null`.
+  A call that names one card twice is refused. It saves through the write core
+  and answers each card's new `contentVersion` in `saved`.
+
+## Writes
+
+Every tool that writes goes through the write core (`saveThenCheck`,
+`src/write-core.ts`, ADR 070). The tool names the workspace, the files and
+their sizes, and a `save(writeId, urls)` that makes its one `RealmAccess`
+call. The core mints the writeId the call sends as its client request id,
+refuses a path outside the workspace (or starting with `_`, or inside
+`.history/` or `.git/`) and a file over the realm's size limit
+(`Limits.writeBytes`) before anything is sent, then checks the write within
+5 seconds for card data and 20 for source files, and answers
+`{ saved, indexed, checks, errors?, writeId, next }`. A refused save is
+answered as its refusal, with a `next` to read before writing again where a
+retry may have caused it. A write still in flight at the time limit, or whose
+call threw, is answered `saved: 'unknown'`: each write tool sets
+`writeTimedOut` as its `timedOut`.
+
+`boxel_create_workspace` is the exception: making a workspace writes nothing
+in one that a writeId could name, so it mints none and checks nothing. It
+words its refusals through the core's `refusalWithNext`.
 
 ## Docs and instructions
 
 `initialize` answers with the server's instructions (`src/instructions.ts`):
 what Boxel holds, where to start, and the `boxel_docs` topic to read first,
-within 512 characters, the most OpenAI advises. They name only tools the
-server serves, and speak of writing only when a served tool can write, which
-a test checks: the first write tool adds the write, check and fix loop.
+within 512 characters, the most OpenAI advises. They are chosen for each
+connection from the tools it is listed: they name only tools it can call, and
+speak of writing only when one of them writes, so a `boxel:read` connection is
+never told of a write tool, which a test checks. A connection that may write
+is also told the write, check and fix loop.
 
 `boxel_docs` serves two folders, which whoever mounts the handler reads with
 `loadDocs` and passes in as `docs`:
@@ -172,6 +262,47 @@ argument is recorded only as a hash. The record holds no other argument and no
 part of the result, and a reported writeId or refusal code is kept only when it
 is shaped like an id: the record is logged as it is. ADR 054 has the rules.
 
+A write records what became of it as `write` (`McpWriteReport`), set by the
+write core (`write-core.ts`), so every write tool records it alike:
+
+- `files`: how many files it sent; for a batch of cards, how many entries.
+- `saved`: `saved`, `refused`, or `unknown` when the save threw or ran past
+  the call's time limit. A refusal's code is the record's `refusal`, so a
+  version conflict is `refusal: 'version-conflict'`.
+- `checkBudgetMs` and `indexWaitMs`: how long the check was given, and how
+  long it waited for the write's indexing.
+- `checks`, and its `cause` when it is `pending` for another reason than
+  the budget: `not-started` when no indexing started, `check-failed` when the
+  check itself failed or was refused.
+- `budgetRanOut`: a write checked is still `pending` because the budget ended
+  first.
+
+`boxel_check` records the same check fields, so its records show how a write
+left `pending` ended. A record holds only whole numbers, known codes and flags
+in `write`; the handler drops anything else.
+
+A call to a tool not marked read-only also records `inputHash`: the hash its
+arguments get from the `hashInput` the handler is mounted with, written as JSON
+with keys sorted. The realm server keys it with its secret seed, over the
+grant, the tool and the arguments (`mcpInputHasher`), so the same input on one
+connection has one hash whichever replica answered, and no reader of the logs
+can test a guess at the content against it.
+
+The handler is stateless, so no record says that a call repeated another. A
+reader works out the signals the connector's spec asks for from the records,
+taking a connection's session to be its grant's calls with no gap over 30
+minutes:
+
+- An input sent twice within an hour: two records with one `grant` and one
+  `inputHash`, an hour apart or less. This says whether models repeat writes
+  that the realm's refusals don't catch, and so whether request keys are
+  needed.
+- Runs of single-entry `boxel_update_cards` calls in a session: consecutive
+  records of that tool with `write.files: 1`, a sign the skills aren't
+  reaching the model.
+- The bytes `fetch` returned in a session: its records' `resultBytes`,
+  summed.
+
 The caller passed to the handler goes to `toolCall` unchanged, so whoever
 mounts the handler can name the caller there. The realm server writes each
 record as a `tool-call` line on its `boxel:mcp` log channel, naming the client
@@ -206,7 +337,10 @@ and the realm server takes them in each procedure's Limits step, besides the
 call's token (ADR 057 §1.5). A tool that renders or loads a definition names
 its bucket on its procedure's descriptor (`limits.bucket`), as the capture
 `boxel_view` runs names `capture`, or takes it from its work
-(`WorkLimits.take`).
+(`WorkLimits.take`). `create-workspace` holds the workspaces a connection
+makes to 5 at once, then 1 a minute, since each one mounts a realm and
+indexes it, and the connection can't delete it; the realm server's
+`createWorkspace` procedure names it.
 
 A `readFile` through the realm server takes at most
 `readBytesWithin(resultBytes)` bytes of the file (44,232 at the default

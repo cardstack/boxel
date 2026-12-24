@@ -7,8 +7,7 @@ import { Button } from '@cardstack/pretui/components/button';
 import { dropTask } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 
-import { RealmIcon } from '@cardstack/boxel-ui/components';
-
+import RealmIcon from '@cardstack/host/components/realm-icon';
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import type { ArchivedRealmInfo } from '@cardstack/host/services/realm-server';
 

@@ -328,6 +328,7 @@ export function runBoxel(
               `Expected JSON on stdout but parse failed (${
                 err instanceof Error ? err.message : String(err)
               }).\n--- stdout ---\n${stdout}\n--- stderr ---\n${reportedStderr}`,
+              { cause: err },
             );
           }
         },

@@ -36,9 +36,13 @@ import {
   type RateLimitAlertName,
 } from './events.ts';
 
-export interface CallerLimit {
+// The buckets that count a caller by where it calls from.
+export interface CallerPlaceLimit {
   perAddress: AnonymousRateLimit;
   perNetwork: AnonymousRateLimit;
+}
+
+export interface CallerLimit extends CallerPlaceLimit {
   overall: AnonymousRateLimit;
   // How many of the overall bucket's tokens may be taken before Boxel warns.
   // Below `overall.requests`.
@@ -113,14 +117,19 @@ export type CallerLimitOutcome =
 
 // Takes one from the caller's address, network and overall buckets, in that
 // order, each kept under `counter`. `address` is the `CLIENT_IP_HEADER`
-// value. With `overall: false` the overall bucket is left alone, for a request
-// that shares a caller's allowance but none of the ceiling over everyone.
+// value. With `overall: false`, or a limit that has no overall bucket, none is
+// taken from it, for a request that shares a caller's allowance but none of
+// the ceiling over everyone. A request that counts as `cost` takes that many
+// from each bucket, or the whole bucket where it holds fewer.
 export async function takeFromCallerLimit(
   store: RateLimitStore,
   counter: string,
   address: string | undefined,
-  limit: CallerLimit,
-  { overall: takeOverall = true }: { overall?: boolean } = {},
+  limit: CallerLimit | CallerPlaceLimit,
+  {
+    overall: takeOverall = true,
+    cost = 1,
+  }: { overall?: boolean; cost?: number } = {},
 ): Promise<CallerLimitOutcome> {
   let parsed = address ? parseIP(address) : undefined;
   if (!parsed) {
@@ -129,6 +138,7 @@ export async function takeFromCallerLimit(
   let byAddress = await store.take(
     counterKey(counter, 'address', rateLimitKey(parsed)),
     tokenBucket(limit.perAddress),
+    Math.min(cost, limit.perAddress.requests),
   );
   if (!byAddress.admitted) {
     return refusal(byAddress);
@@ -136,16 +146,18 @@ export async function takeFromCallerLimit(
   let byNetwork = await store.take(
     counterKey(counter, 'network', networkRateLimitKey(parsed)),
     tokenBucket(limit.perNetwork),
+    Math.min(cost, limit.perNetwork.requests),
   );
   if (!byNetwork.admitted) {
     return refusal(byNetwork);
   }
-  if (!takeOverall) {
+  if (!takeOverall || !('overall' in limit)) {
     return { admitted: true, busy: false };
   }
   let overall = await store.take(
     counterKey(counter, 'all'),
     tokenBucket(limit.overall),
+    Math.min(cost, limit.overall.requests),
   );
   if (!overall.admitted) {
     return refusal(overall);

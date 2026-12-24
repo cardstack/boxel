@@ -1579,7 +1579,6 @@ module('Acceptance | Tools tests', function (hooks) {
       ],
       aiAssistantOpen: true,
     });
-    let roomId = getRoomIds().pop()!;
     // ShowCard command is part of default CardEditing skill
     // Need to create a new room so this new room will include skills card
     await waitFor('[data-test-message-field]');
@@ -1591,7 +1590,7 @@ module('Acceptance | Tools tests', function (hooks) {
     await click('[data-test-create-room-btn]');
 
     // simulate message
-    roomId = getRoomIds().pop()!;
+    let roomId = getRoomIds().pop()!;
     // The room's skills load asynchronously through the room resource's
     // processRoomTask. If we dispatch the bot message before that finishes,
     // message-builder can't match the request to a known codeRef and the
@@ -1820,7 +1819,6 @@ module('Acceptance | Tools tests', function (hooks) {
       ],
       aiAssistantOpen: true,
     });
-    let roomId = getRoomIds().pop()!;
     // ShowCard command is part of default CardEditing skill
     // Need to create a new room so this new room will include skills card
     await waitFor('[data-test-message-field]');
@@ -1832,7 +1830,7 @@ module('Acceptance | Tools tests', function (hooks) {
     await click('[data-test-create-room-btn]');
 
     // simulate message
-    roomId = getRoomIds().pop()!;
+    let roomId = getRoomIds().pop()!;
     // Same skill-load race as the sister "agentId matches" test — wait for
     // the attached skill's tools so the request resolves to a known codeRef
     // before the simulated bot message arrives.

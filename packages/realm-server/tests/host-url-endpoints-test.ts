@@ -2,7 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type { SuperTest, Test } from 'supertest';
-import type { Realm } from '@cardstack/runtime-common';
+import type { Realm, RealmAdapter } from '@cardstack/runtime-common';
 import {
   DEFAULT_PERMISSIONS,
   IndexWriter,
@@ -60,6 +60,7 @@ const HOME_MODULE = `
 module(basename(import.meta.filename), function () {
   module('host URL endpoints', function (hooks) {
     let testRealm: Realm;
+    let testRealmAdapter: RealmAdapter;
     let request: SuperTest<Test>;
     let dbAdapter: PgAdapter;
     let realmId: string;
@@ -105,6 +106,7 @@ module(basename(import.meta.filename), function () {
       secureOriginURL: testOAuthSecureOriginURL,
       onRealmSetup(args) {
         testRealm = args.testRealm;
+        testRealmAdapter = args.testRealmAdapter;
         request = args.request;
         dbAdapter = args.dbAdapter;
       },
@@ -378,6 +380,70 @@ module(basename(import.meta.filename), function () {
         await reindexJobsAfter(before),
         1,
         'removing the last host URL starts an index pass',
+      );
+    });
+
+    // Records the `host_urls` events the realm sends while `fn` runs.
+    async function hostURLsEventsDuring(
+      fn: () => Promise<void>,
+    ): Promise<unknown[]> {
+      let events: unknown[] = [];
+      let original = testRealmAdapter.broadcastRealmEvent;
+      testRealmAdapter.broadcastRealmEvent = (async (event, ...rest) => {
+        if (event.eventName === 'host_urls') {
+          events.push(event);
+          return;
+        }
+        return await original.call(testRealmAdapter, event, ...rest);
+      }) as RealmAdapter['broadcastRealmEvent'];
+      try {
+        await fn();
+      } finally {
+        testRealmAdapter.broadcastRealmEvent = original;
+      }
+      return events;
+    }
+
+    test('a mount, an unmount and a new canonical host URL each send the realm’s host_urls event', async function (assert) {
+      let event = { eventName: 'host_urls', realmURL: REALM_URL };
+      let first: { id: string } | undefined;
+      assert.deepEqual(
+        await hostURLsEventsDuring(async () => {
+          first = (await mount(SPACE_URL)).body.data;
+        }),
+        [event],
+        'a mount sends it',
+      );
+
+      let second: { id: string } | undefined;
+      await hostURLsEventsDuring(async () => {
+        second = (await mount(`http://${CUSTOM_DOMAIN}/`)).body.data;
+      });
+      assert.deepEqual(
+        await hostURLsEventsDuring(async () => {
+          let marked = await setCanonical(second!.id);
+          assert.strictEqual(marked.status, 200, 'HTTP 200 status');
+        }),
+        [event],
+        'marking another host URL canonical sends it',
+      );
+
+      assert.deepEqual(
+        await hostURLsEventsDuring(async () => {
+          let removed = await unmount(first!.id);
+          assert.strictEqual(removed.status, 204, 'HTTP 204 status');
+        }),
+        [event],
+        'an unmount sends it',
+      );
+
+      assert.deepEqual(
+        await hostURLsEventsDuring(async () => {
+          let refused = await unmount(second!.id, READER);
+          assert.strictEqual(refused.status, 403, 'HTTP 403 status');
+        }),
+        [],
+        'a refused change sends nothing',
       );
     });
 

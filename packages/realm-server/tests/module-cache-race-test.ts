@@ -1512,8 +1512,8 @@ module(basename(import.meta.filename), function () {
           await setupTwoPeers();
         try {
           // Gate babel on both realms so whichever one wins the
-          // advisory lock parks inside transpileJS, holding the lock
-          // open. The loser's tryAcquireAndRun returns acquired:false
+          // lease parks inside transpileJS, holding the lease. The
+          // loser's tryLeaseAndRun returns acquired:false
           // BEFORE the runner fn is invoked, so the loser never reaches
           // the delay — only the winner waits on the gate.
           let releaseGate!: () => void;
@@ -1523,8 +1523,8 @@ module(basename(import.meta.filename), function () {
           realmA.__testOnlyDelayTranspile(() => gate);
           realmB.__testOnlyDelayTranspile(() => gate);
 
-          // Stagger A → B by 100ms so A reliably takes the pg advisory
-          // lock first; B then contends and observes acquired:false.
+          // Stagger A → B by 100ms so A reliably takes the lease
+          // first; B then contends and observes acquired:false.
           // Mirrors the staggered start in the CachingDefinitionLookup
           // two-instance test.
           let pA = realmA.handle(moduleRequest(realmA, cardPath));
@@ -1865,6 +1865,86 @@ module(basename(import.meta.filename), function () {
           checkoutB.__testOnlyGetTranspileCallCount(),
           1,
           'by compiling its file',
+        );
+      });
+
+      // What a from-scratch index, a publish and a bootstrap realm's boot each
+      // end with, on every replica.
+      test('a bulk clear keeps the shared cache when the validator names the transpiler packages', async function (assert) {
+        let realm = await mountRealm(realmDirHolding('Kept'), 'packages');
+        let first = await getModule(realm);
+        assert.strictEqual(first.status, 200, 'the realm served the module');
+
+        realm.clearLocalSourceCaches();
+        // A tombstone would be sent without being awaited; give one time to
+        // land before looking.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.true(
+          (await sharedCacheBody())?.includes('Kept'),
+          'the compile is still in the shared cache',
+        );
+
+        let served = await getModule(realm);
+        assert.strictEqual(
+          served.etag,
+          first.etag,
+          'the module is served under the same validator',
+        );
+        assert.strictEqual(
+          realm.__testOnlyGetTranspileCallCount(),
+          1,
+          'from the shared cache, with no second compile',
+        );
+      });
+
+      test('a module rewritten before a bulk clear is compiled again though the shared cache keeps its row', async function (assert) {
+        let dir = realmDirHolding('BeforeClear');
+        let realm = await mountRealm(dir, 'packages');
+        let first = await getModule(realm);
+        assert.true(
+          first.body.includes('BeforeClear'),
+          'the realm served the compile of the file',
+        );
+
+        // Written past the realm, as a publish swaps a realm's files.
+        writeFileSync(join(dir, modulePath), cardSource('AfterClear'));
+        realm.clearLocalSourceCaches();
+
+        let served = await getModule(realm);
+        assert.true(
+          served.body.includes('AfterClear'),
+          'the file as it now stands is served',
+        );
+        assert.false(
+          served.body.includes('BeforeClear'),
+          'not the row the shared cache kept',
+        );
+        assert.notStrictEqual(served.etag, first.etag, 'under a new validator');
+        assert.strictEqual(
+          realm.__testOnlyGetTranspileCallCount(),
+          2,
+          'by compiling the file again',
+        );
+      });
+
+      test('a bulk clear empties the shared cache when the validator does not name the transpiler packages', async function (assert) {
+        let realm = await mountRealm(realmDirHolding('Dropped'));
+        await getModule(realm);
+        assert.true(
+          (await sharedCacheBody())?.includes('Dropped'),
+          'precondition: the compile is in the shared cache',
+        );
+
+        realm.clearLocalSourceCaches();
+        let started = Date.now();
+        let body = await sharedCacheBody();
+        while (body && Date.now() - started <= 5000) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          body = await sharedCacheBody();
+        }
+        assert.notOk(
+          body,
+          'the row is tombstoned, since a compile by other packages would match',
         );
       });
     },

@@ -1,5 +1,5 @@
-// Pretui — Tabs: tablist + yielded panel. The underline is the same
-// SlidingHighlight SegmentedControl wears, in its underline cut.
+// Pretui — Tabs: tablist + yielded or caller-rendered panel. The underline
+// is the same SlidingHighlight SegmentedControl wears, in its underline cut.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
@@ -26,6 +26,10 @@ export interface TabsSignature {
     /** 'scroll' lets a list that doesn't fit scroll sideways, with an edge
      * fade and the selected tab kept in view; unset, tabs shrink to fit */
     overflow?: 'scroll';
+    /** the id of a panel the caller renders elsewhere; every tab's
+     * aria-controls points at it, and `tabIdFor` names the tab that labels it.
+     * With a block, it names the panel Tabs renders. */
+    panelId?: string;
   };
   Blocks: { default: [active: string] };
   Element: HTMLDivElement;
@@ -37,6 +41,18 @@ interface TabView {
   active: boolean;
   /** the list's one tab stop */
   stop: boolean;
+}
+
+/** The id Tabs gives the tab for `value`, so a caller-rendered panel can be
+ * `aria-labelledby={{tabIdFor panelId activeValue}}`. Whitespace is escaped
+ * so a value can't split the IDREF list, and `%` too, so two values never
+ * share an id. */
+export function tabIdFor(panelId: string, value: string): string {
+  let escaped = value.replace(
+    /[%\s]/g,
+    (c) => `%${c.charCodeAt(0).toString(16)};`,
+  );
+  return `${panelId}-tab-${escaped}`;
 }
 
 const STEP: Record<string, (index: number, count: number) => number> = {
@@ -148,7 +164,7 @@ export class Tabs extends Component<TabsSignature> {
   }
   private guid = guidFor(this);
   get panelId() {
-    return `${this.guid}-panel`;
+    return this.args.panelId || `${this.guid}-panel`;
   }
   // APG Tabs: one tab stop for the whole list, on the active tab, or on the
   // first tab when no option matches the value.
@@ -157,7 +173,7 @@ export class Tabs extends Component<TabsSignature> {
     let stop = activeIndex === -1 ? 0 : activeIndex;
     return this.options.map((option, index) => ({
       option,
-      id: `${this.guid}-tab-${index}`,
+      id: tabIdFor(this.panelId, option.value),
       active: index === activeIndex,
       stop: index === stop,
     }));
@@ -207,13 +223,17 @@ export class Tabs extends Component<TabsSignature> {
         data-test-pretui-tablist
       >
         <SlidingHighlight @variant='underline' @thickness={{2}} @radius={{0}} />
-        {{#each this.tabs key='id' as |tab|}}
+        {{#each this.tabs key='@index' as |tab|}}
           <button
             type='button'
             role='tab'
             id={{tab.id}}
             aria-selected={{if tab.active 'true' 'false'}}
-            aria-controls={{if (has-block) this.panelId}}
+            aria-controls={{if
+              (has-block)
+              this.panelId
+              (if @panelId this.panelId)
+            }}
             class='pretui-tab'
             data-state={{if tab.active 'active'}}
             data-test-pretui-tab={{tab.option.value}}

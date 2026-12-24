@@ -145,7 +145,9 @@ export default async function stripeWebhookHandler({
       log.warn(`refused a Stripe webhook: ${error.message.split('\n')[0]}`);
       return refuseDelivery('Invalid Stripe signature');
     }
-    throw new Error(`Error verifying webhook signature: ${error}`);
+    throw new Error(`Error verifying webhook signature: ${error}`, {
+      cause: error,
+    });
   }
 
   let type = event.type;
