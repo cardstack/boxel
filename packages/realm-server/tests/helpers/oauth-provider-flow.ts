@@ -180,8 +180,8 @@ export async function startOAuthProviderServer(
 
 // An access token as the provider stores one, without running a flow: its
 // hash, bound to one resource, on a grant of its own that holds `scope` at
-// that resource. A negative `expiresInSeconds` gives a token already
-// expired.
+// that resource, issued to `boxel-cli`, which may revoke it. A negative
+// `expiresInSeconds` gives a token already expired.
 export async function mintOAuthToken(
   dbAdapter: PgAdapter,
   {
@@ -208,12 +208,35 @@ export async function mintOAuthToken(
       bind: [grantId, userId, JSON.stringify({ [resource]: scope.split(' ') })],
     },
   );
+  // The payload the library stores with a token it issues, so the client
+  // that holds the token can revoke it.
+  let now = Math.floor(Date.now() / 1000);
+  let payload = {
+    kind: 'AccessToken',
+    iat: now,
+    exp: now + expiresInSeconds,
+    accountId: userId,
+    clientId: 'boxel-cli',
+    grantId,
+    aud: resource,
+    scope,
+    gty: 'authorization_code',
+  };
   await dbAdapter.execute(
     `INSERT INTO oauth_provider_tokens
        (id_hash, kind, grant_id, resource, scope, payload, expires_at)
-       VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, $4, '{}'::jsonb,
+       VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, $4, $6::jsonb,
                now() + make_interval(secs => $5))`,
-    { bind: [sha256Hex(token), grantId, resource, scope, expiresInSeconds] },
+    {
+      bind: [
+        sha256Hex(token),
+        grantId,
+        resource,
+        scope,
+        expiresInSeconds,
+        JSON.stringify(payload),
+      ],
+    },
   );
   return { token, grantId };
 }

@@ -385,9 +385,8 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('is answered 403 insufficient_scope for every write tool, which never runs', async function (assert) {
       let { token } = await tokenFor(APP_USER, 'boxel:read');
-      let before = Object.fromEntries(
-        KINDS.map((kind) => [kind, consulted(kind)]),
-      );
+      // The policy realm's is the only policy there is to ask.
+      let before = consulted('policy');
       for (let name of WRITE_TOOLS) {
         let response = await callTool(
           token,
@@ -417,13 +416,11 @@ module(basename(import.meta.filename), function (hooks) {
         'not-found',
         'the file the refused call named was never written',
       );
-      for (let kind of KINDS) {
-        assert.deepEqual(
-          consulted(kind),
-          before[kind],
-          `no policy was asked on the ${kind} realm`,
-        );
-      }
+      assert.deepEqual(
+        consulted('policy'),
+        before,
+        'the policy was never asked',
+      );
     });
 
     test('below the handler, a write with its requester is refused at Clear by the read ceiling, on every realm, without the policy', async function (assert) {
@@ -465,7 +462,7 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('asking whether a read ceiling may write is told no, and the policy is never asked', async function (assert) {
+    test('asking whether a read ceiling may write is told no, and no grant of the policy is evaluated', async function (assert) {
       let reader = seam(APP_USER, ['boxel:read']);
       let writer = seam(APP_USER, ['boxel:read', 'boxel:write']);
       for (let kind of KINDS) {
@@ -519,29 +516,36 @@ module(basename(import.meta.filename), function (hooks) {
         policy: ['update'],
       };
       for (let kind of KINDS) {
-        let before = consulted(kind);
         assert.deepEqual(
           readOf(await readCard(token, kind)),
           { isError: false, firstName: 'Mango', can: expected[kind] },
           `${kind}: read, and may do what its user may`,
         );
-        let after = consulted(kind);
-        if (kind === 'policy') {
-          assert.true(
-            after.predicateEvaluations > before.predicateEvaluations,
-            'the ACL lists the user nowhere, so the policy decided',
-          );
-        } else {
-          assert.deepEqual(
-            after,
-            before,
-            `${kind}: the ACL admitted the user, so the policy was never asked`,
-          );
-        }
       }
+
+      // On the realm that has a policy: its owner, whom the ACL admits, is
+      // answered without it, and the app's user, whom the ACL lists nowhere,
+      // only through it.
+      let owner = await tokenFor(OWNER, 'boxel:read boxel:write');
+      let before = consulted('policy');
+      assert.deepEqual(
+        readOf(await readCard(owner.token, 'policy')),
+        { isError: false, firstName: 'Mango', can: ['update', 'delete'] },
+        'the owner may do what the ACL gives them',
+      );
+      assert.deepEqual(
+        consulted('policy'),
+        before,
+        'the ACL admitted the owner, so the policy was never asked',
+      );
+      await readCard(token, 'policy');
+      assert.true(
+        consulted('policy').predicateEvaluations > before.predicateEvaluations,
+        'the ACL declined the app’s user, so the policy decided',
+      );
     });
 
-    test('a boxel:write connection of a user no realm admits reads nothing', async function (assert) {
+    test('a boxel:write connection of a user a realm doesn’t admit reads nothing there', async function (assert) {
       let { token } = await tokenFor(STRANGER, 'boxel:read boxel:write');
       let answers: Record<string, unknown> = {};
       for (let kind of ['owned', 'policy'] as const) {
