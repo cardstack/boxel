@@ -421,6 +421,24 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a failure after the queue has deleted the failing job starts a new run', async function (assert) {
+    await fixture.htmlPass(timesOut('n2'));
+    // The job-queue cleanup has deleted the pass that recorded the failure.
+    await fixture.adapter.execute(
+      `DELETE FROM jobs WHERE job_type = 'prerender_html'`,
+    );
+    // Ages the row past its backoff, where a later failure would otherwise
+    // continue its run.
+    await fixture.transientSweepFinds();
+
+    await fixture.htmlPass(timesOut('n2'));
+    assert.strictEqual(
+      (await fixture.htmlRow('n2')).diagnostics?.transientRenderFailureRenders,
+      1,
+      'a new run, with retries of its own',
+    );
+  });
+
   test('a retry that fails after retries that died carries them in its run', async function (assert) {
     await fixture.htmlPass(timesOut('n2'));
     await fixture.repairDied('n2', 0);
