@@ -111,6 +111,11 @@ interface Target {
 
 export const invokeOperationTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['operations.invoke'],
+  differs:
+    'Runs one operation on a card (`card`) or on a type (`type` with `workspace`), with its params in `payload`; `boxel_card_schema` lists them. ' +
+    'Operations that send a request to a service outside Boxel are refused `forbidden`. ' +
+    'Not safe to retry: read the target before running it again.',
   definition: {
     name: INVOKE_OPERATION_TOOL_NAME,
     title: TITLE,

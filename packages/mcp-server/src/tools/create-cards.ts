@@ -51,6 +51,11 @@ interface CardInput {
 
 export const createCardsTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['fs.writeText'],
+  differs:
+    `Creates up to ${MAX_CREATED_CARDS} cards of types that exist in one call, all or nothing, each from its \`path\`, \`type\`, \`attributes\` and \`relationships\` rather than the whole \`.json\` text. ` +
+    'Cards in the call link to each other by path, with `{ "lid": "<path>" }`. ' +
+    'Some workspaces choose the paths of new cards: each saved card then gives the path you asked for as `requested`.',
   definition: {
     name: CREATE_CARDS_TOOL_NAME,
     title: TITLE,
