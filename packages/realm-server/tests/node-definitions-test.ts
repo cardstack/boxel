@@ -371,9 +371,9 @@ module(basename(import.meta.filename), function (hooks) {
       fields: ['total'],
     });
     let { computed } = visit.fieldDefs[visit.fields.total];
-    assert.strictEqual(computed?.source, 'withFee(.price)');
+    assert.strictEqual(computed?.source, 'helper_withFee(.price)');
     assert.deepEqual(computed?.reads, ['price']);
-    assert.deepEqual(Object.keys(visit.helpers), ['withFee']);
+    assert.deepEqual(Object.keys(visit.helpers), ['helper_withFee']);
     assert.true(
       row!.deps.includes(`${clinic}fees`),
       'so an edit to the function rebuilds the entry',
