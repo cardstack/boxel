@@ -59,9 +59,9 @@ export type DefinitionBuildResult = Pick<
 // not exist answers a `module-error` with status 404 whose deps name nothing
 // but the module itself; the lookup then tries the next extension instead of
 // caching the error. A failure worth retrying soon carries `renderTimeout`,
-// `rendererCrashed` or a 502/503/504 status; the lookup gives its error row a
-// shorter lifetime than other error rows, so a later lookup builds again
-// sooner.
+// `rendererCrashed`, `gatewayFailure` or a 502/503/504 status; the lookup gives
+// its error row a shorter lifetime than other error rows, so a later lookup
+// builds again sooner.
 export interface DefinitionBuilder {
   // What the cache stores with each entry this builder writes, and matches
   // when it reads one: which builder it was, and the version of the code that

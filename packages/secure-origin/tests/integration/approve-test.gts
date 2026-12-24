@@ -1611,7 +1611,7 @@ module('Integration | approve pages', function (hooks) {
     await click('[data-test-approve-save]');
     await waitFor('[data-test-keys-error]');
     assert
-      .dom('[data-test-approve-tick="listReviews"] input')
+      .dom('[data-test-approve-tick="listReviews"]')
       .isNotChecked('an operation the user unticked stays unticked');
     assert
       .dom(
@@ -1937,7 +1937,7 @@ module('Integration | approve pages', function (hooks) {
         '[data-test-pretui-choice-card]:has([data-test-approve-key="GitHub API account"]) input',
       )
       .isChecked('the key the user chose stays chosen');
-    assert.dom('[data-test-approve-tick="upload"] input').isNotChecked();
+    assert.dom('[data-test-approve-tick="upload"]').isNotChecked();
   });
 
   test('an answer for operations ticked before the latest tick is ignored', async function (assert) {
@@ -3338,11 +3338,11 @@ module('Integration | approve pages', function (hooks) {
       )
       .isNotChecked();
     assert
-      .dom('[data-test-approve-tick="listTeamIssues"] input')
+      .dom('[data-test-approve-tick="listTeamIssues"]')
       .isChecked('the calls that send the workspace’s key start ticked');
-    assert.dom('[data-test-approve-tick="listTeamPRs"] input').isChecked();
+    assert.dom('[data-test-approve-tick="listTeamPRs"]').isChecked();
     assert
-      .dom('[data-test-approve-tick="listPRs"] input')
+      .dom('[data-test-approve-tick="listPRs"]')
       .isNotChecked('the call that sends the user’s own key does not');
   });
 
