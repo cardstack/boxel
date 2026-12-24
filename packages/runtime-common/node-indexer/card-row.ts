@@ -18,6 +18,7 @@ import { getSerializer, type SerializerName } from '../serializers/index.ts';
 import { maybeRelativeReference } from '../url.ts';
 import {
   evaluateComputedFields,
+  type ComputedFieldFacts,
   type ComputedFieldsInput,
 } from './computed-fields.ts';
 import {
@@ -34,15 +35,13 @@ export interface CardRowInput extends ComputedFieldsInput {
 }
 
 // The part of a card's index row that comes from its file and its types alone.
-export interface CardRow {
+export interface CardRow extends ComputedFieldFacts {
   // The card's document, without a computed field whose value depends on a
   // query's results.
   serialized: SingleCardDocument;
   // The card's own type, then each type it adopts from, through `BaseDef`.
   types: string[];
   displayNames: string[];
-  // See `NodeIndexResultFacts.undefinedReads`.
-  undefinedReads: string[];
 }
 
 const baseDefKey = '@cardstack/base/card-api/BaseDef';
@@ -57,7 +56,7 @@ const baseDefKey = '@cardstack/base/card-api/BaseDef';
 // when a formula runs out of time, which says nothing about its value.
 export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
   let stored = await readStoredFields(input.resource, input);
-  let { undefinedReads } = await evaluateComputedFields(stored, input);
+  let facts = await evaluateComputedFields(stored, input);
   let { codeRef, extends: ancestors, displayNames } = stored.definition;
   let types = [codeRef, ...ancestors].map((ref) => internalKeyOf(ref));
   if (types[types.length - 1] !== baseDefKey) {
@@ -79,7 +78,7 @@ export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
     } as SingleCardDocument,
     types,
     displayNames,
-    undefinedReads,
+    ...facts,
   };
 }
 

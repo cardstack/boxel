@@ -29,8 +29,8 @@ const IGNORES_ELEMENTS = new Set([
  * A `null` stands for `undefined` when it was read from a field or an element
  * that isn't there, when a `js_*` builtin gives it, and when it is written in
  * the formula, since the translator writes `null` for a missing `return`, an
- * unset variable and the end of an optional chain. A body that returns a
- * `null` of its own is therefore reported too.
+ * unset variable and the end of an optional chain. For a `null` that the
+ * JavaScript wrote it gives `js_null`, which isn't followed.
  */
 export class UndefinedReads {
   /** Whether an `undefined` reached the formula's value. */

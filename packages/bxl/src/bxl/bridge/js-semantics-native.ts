@@ -30,6 +30,8 @@
  * printed `"undefined"`. The distinction is gone before a program runs, so
  * neither these helpers nor the translator can restore it.
  *
+ * - `js_null`: `null`. Every other `null` in a formula an evaluator follows
+ *   `undefined` through (`UndefinedReads`) stands for `undefined`.
  * - `js_truthy(v)`: `Boolean(v)`. `false`, `0`, `-0`, `NaN`, `""` and `null`
  *   are false; everything else, empty arrays and objects included, is true.
  * - `js_string(v)`: `String(v)`. An array joins its elements with `,`, with
@@ -664,6 +666,9 @@ function listOf(value: unknown, name: string): unknown[] | null {
 
 const bareNativeFilters: Record<string, BareNativeFilter> = {
   ...methodFilters(),
+  *'js_null/0'() {
+    yield null;
+  },
   *'js_truthy/1'(_input, value) {
     yield Boolean(value);
   },

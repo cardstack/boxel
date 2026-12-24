@@ -114,7 +114,8 @@ export interface EnclosingModule {
 }
 
 // One function's own translation, before the helpers it calls are joined to
-// it. `code` means something only when no reason is found here or in them.
+// it. `code` means something only when no reason is found here or in them, and
+// is BXL once `asBxl` or `asTrackedBxl` has written its `null`s.
 export interface TranslatedFunction {
   code: string;
   reasons: TranslatorReason[];
@@ -164,7 +165,7 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
     ? { status: 'rejected', reasons: reasons.sort(inSourceOrder) }
     : {
         status: 'translated',
-        formula: { mode: 'jq', source: code },
+        formula: { mode: 'jq', source: asBxl(code) },
         helpers: {},
       };
 }
@@ -312,7 +313,24 @@ type InlineFunction = t.ArrowFunctionExpression | t.FunctionExpression;
 
 type Scope = ReadonlyMap<string, Out>;
 
+// The `null` that stands for JavaScript's `undefined`.
 const NULL: Out = { code: 'null', kind: 'value', cheap: true };
+
+// Goes before a `null` that the JavaScript wrote itself. A string's own NUL
+// is always escaped, so nothing else in the code has one.
+const WRITTEN = '\0';
+const WRITTEN_NULL: Out = { ...NULL, code: `${WRITTEN}null` };
+
+// A translation's code as BXL.
+export function asBxl(code: string): string {
+  return code.replaceAll(WRITTEN, '');
+}
+
+// The same, for an evaluator that follows `undefined`: a `null` the JavaScript
+// wrote is `js_null`, so any other stands for `undefined`.
+export function asTrackedBxl(code: string): string {
+  return code.replaceAll(WRITTEN_NULL.code, 'js_null');
+}
 
 // Properties every JavaScript value of some type has, so reading one isn't
 // always a field read. Only `length` translates, and not from the card itself.
@@ -1158,7 +1176,10 @@ class Translator {
       !fallback ||
       finalizer ||
       throwing.size > 0 ||
-      (canThrow && fallback !== NULL && fallback.kind !== 'string')
+      (canThrow &&
+        fallback !== NULL &&
+        fallback !== WRITTEN_NULL &&
+        fallback.kind !== 'string')
     ) {
       this.reject(statement, 'try-catch');
       return rest();
@@ -1477,7 +1498,7 @@ class Translator {
       case 'BooleanLiteral':
         return { code: String(node.value), kind: 'bool', cheap: true };
       case 'NullLiteral':
-        return NULL;
+        return WRITTEN_NULL;
       case 'BigIntLiteral':
         return this.reject(node, 'unsupported-literal');
       case 'RegExpLiteral':
@@ -2146,7 +2167,7 @@ class Translator {
       let fallback =
         isScalar(value) && value !== null ? primitive(value) : undefined;
       if (!arg) {
-        return fallback ?? NULL;
+        return fallback ?? (value === null ? WRITTEN_NULL : NULL);
       }
       if (fallback && !isNonNull(arg.out) && !arg.rejected) {
         // JavaScript uses the default for `undefined` and not for `null`,
@@ -3655,7 +3676,7 @@ function primitive(value: string | number | boolean | null): Out {
     case 'boolean':
       return { code: String(value), kind: 'bool', cheap: true };
     default:
-      return NULL;
+      return WRITTEN_NULL;
   }
 }
 

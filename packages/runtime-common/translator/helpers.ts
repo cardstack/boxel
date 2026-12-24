@@ -12,6 +12,7 @@ import {
   type ConstantValue,
 } from './constants.ts';
 import {
+  asBxl,
   inSourceOrder,
   translateBody,
   translateHelper,
@@ -50,6 +51,7 @@ export type LookupModule = (
 // instance serves every body of a realm, as long as no module changes.
 export class HelperTranslator {
   #lookupModule: LookupModule;
+  #write: (code: string) => string;
   #reading = new Map<string, Promise<HelperModule>>();
   // The modules read, by URL.
   #modules = new Map<string, HelperModule>();
@@ -57,8 +59,14 @@ export class HelperTranslator {
   #imports = new Map<string, Map<string, HelperModule | undefined>>();
   #translated = new Map<HelperFunction, TranslatedFunction>();
 
-  constructor(lookupModule: LookupModule) {
+  // `write` gives the sources of the formulas and helpers from a translation's
+  // code: `asBxl`, or `asTrackedBxl` when they are only to be evaluated.
+  constructor(
+    lookupModule: LookupModule,
+    write: (code: string) => string = asBxl,
+  ) {
     this.#lookupModule = lookupModule;
+    this.#write = write;
   }
 
   // `source` is the text of a `computeVia` value written in `module`.
@@ -220,7 +228,7 @@ export class HelperTranslator {
         // before the function was last edited, keeps its name.
         let isAnothers = () => {
           let written = home.written.get(helper.name);
-          return written !== undefined && written !== translated.code;
+          return written !== undefined && written !== asBxl(translated.code);
         };
         while (
           needs.size === 0 &&
@@ -305,7 +313,7 @@ export class HelperTranslator {
             defined: { module, name },
             function: local,
             mode: 'jq',
-            source: translated.code,
+            source: this.#write(translated.code),
             calls: [],
           };
           helpers[name].calls = include(translated);
@@ -316,7 +324,7 @@ export class HelperTranslator {
     include(body);
     return {
       status: 'translated',
-      formula: { mode: 'jq', source: body.code },
+      formula: { mode: 'jq', source: this.#write(body.code) },
       helpers,
     };
   }

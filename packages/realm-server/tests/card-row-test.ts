@@ -207,8 +207,75 @@ export class Basket extends CardDef {
   @field similarCount = contains(NumberField, { computeVia: bxl\`.similar | length\` });
   @field similarNext = contains(NumberField, { computeVia: bxl\`.similarCount + 1\` });
 }
+// Bodies that return a null of their own, and ones that return nothing.
+export class Nulls extends CardDef {
+  @field on = contains(BooleanField);
+  @field ownFlag = contains(BooleanField, {
+    computeVia: function (this: Nulls) { if (!this.on) { return null; } return true; },
+  });
+  @field ownTags = containsMany(StringField, {
+    computeVia: function (this: Nulls) { return this.on ? ['a'] : null; },
+  });
+  @field ownPrice = contains(Money, {
+    computeVia: function (this: Nulls) { if (!this.on) { return null; } return this.price; },
+  });
+  @field ownText = contains(StringField, {
+    computeVia: function (this: Nulls) { return noneOf(this.on); },
+  });
+  @field price = contains(Money);
+  @field noFlag = contains(BooleanField, {
+    computeVia: function (this: Nulls) { if (this.on) { return true; } },
+  });
+  @field noTags = containsMany(StringField, {
+    computeVia: function (this: Nulls) { if (this.on) { return ['a']; } },
+  });
+  @field noPrice = contains(Money, {
+    computeVia: function (this: Nulls) { if (this.on) { return this.price; } },
+  });
+}
+function noneOf(on: boolean) { return on ? 'on' : null; }
 // It goes by the name it inherits, 'Card'.
 export class Nameless extends CardDef {}
+`,
+  // Base cards with a field that depends on a query, or theme fields the base
+  // realm's own types don't have.
+  'overrides.gts': `
+import { CardDef, FieldDef, StringField, field, contains, linksToMany } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
+import StyleReference from '@cardstack/base/style-reference';
+import StructuredTheme from '@cardstack/base/structured-theme';
+import ThemeVarField, { ThemeTypographyField } from '@cardstack/base/structured-theme-variables';
+import { bxl } from '@cardstack/bxl';
+import { Person } from './person';
+
+export class Similar extends StyleReference {
+  @field similar = linksToMany(() => Person, { query: { filter: { eq: { nick: 'Ann' } } } });
+  @field styleName = contains(StringField, { computeVia: bxl\`"n: " + (.similar | length | tostring)\` });
+  @field shout = contains(StringField, { computeVia: bxl\`.cardTitle + "!"\` });
+}
+class Vars extends ThemeVarField {
+  @field brand = contains(StringField, { computeVia: bxl\`"#123"\` });
+  @field extra = contains(StringField);
+}
+class Type extends ThemeTypographyField {
+  @field note = contains(StringField);
+}
+export class Branded extends StructuredTheme {
+  @field rootVariables = contains(Vars);
+  @field typography = contains(Type);
+}
+// Fields that read a translated one an undefined changed.
+export class Readers extends StyleReference {
+  @field price = contains(NumberField);
+  @field tax = contains(NumberField);
+  @field total = contains(NumberField, {
+    computeVia: function (this: Readers) { return this.price * this.tax; },
+  });
+  @field next = contains(NumberField, { computeVia: bxl\`.total + 1\` });
+  @field styleName = contains(StringField, {
+    computeVia: function (this: Readers) { return 'Style ' + this.tax; },
+  });
+}
 `,
   'platform.gts': `
 import { CardDef, field, contains, containsMany } from '@cardstack/base/card-api';
@@ -411,6 +478,19 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     items: [{ label: 'Pen', price: 2 }],
     gift: { label: 'Cup', price: 1, tax: 1 },
   }),
+  'computeds/nulls.json': card('../computeds', 'Nulls', {
+    price: { amount: 1 },
+  }),
+  'computeds/on.json': card('../computeds', 'Nulls', {
+    on: true,
+    price: { amount: 1 },
+  }),
+  'computeds/similar.json': card('../overrides', 'Similar'),
+  'computeds/branded.json': card('../overrides', 'Branded', {
+    rootVariables: { background: '#fff', extra: '1px' },
+    typography: { note: 'hey', heading: { fontSize: '2rem' } },
+  }),
+  'computeds/readers.json': card('../overrides', 'Readers', { price: 2 }),
   'computeds/nameless.json': card('../computeds', 'Nameless'),
   'computeds/named.json': card('../computeds', 'Nameless', {
     cardInfo: { name: ' Mine ', cardThumbnailURL: 'https://a.test/a.png' },
@@ -543,6 +623,13 @@ const REALM_NAME = 'Unnamed Workspace';
 // Where JavaScript's `undefined` gives another value than BXL's `null`.
 const UNDEFINED_READS: Record<string, string[]> = {
   'computeds/undefined.json': ['cardTitle', 'first.total', 'items[0].total'],
+  'computeds/readers.json': [
+    'cardTitle',
+    'next',
+    'styleName',
+    'themeName',
+    'total',
+  ],
 };
 
 // The base realm's computed fields that read linked cards.
@@ -747,16 +834,109 @@ export class Tie extends FieldDef {
     assert.deepEqual(undefinedReads, []);
   });
 
-  test('gives null for a computed field that fails, and keeps the row', async function (assert) {
-    let { attributes } = await cellsOf('computeds/full.json');
+  test('gives null for a computed field that fails, and says which it is', async function (assert) {
+    let { attributes, failedFields, nulledFields } = await cellsOf(
+      'computeds/full.json',
+    );
     assert.strictEqual(attributes.broken, null);
     assert.strictEqual(attributes.count, 2);
+    assert.deepEqual(
+      failedFields.map(({ field }) => field),
+      ['broken'],
+    );
+    assert.deepEqual(nulledFields, []);
+  });
+
+  test('names a failed or cyclic field of a list item by its index', async function (assert) {
+    let { failedFields, nulledFields } = await computeCardRow(
+      inputFor('a.json', card('./list', 'List', { items: [{ n: 1 }, {}] }), {
+        'list.gts': `
+import { CardDef, FieldDef, field, contains, containsMany } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
+import { bxl } from '@cardstack/bxl';
+class Item extends FieldDef {
+  @field n = contains(NumberField);
+  @field checked = contains(NumberField, { computeVia: bxl\`if .n == null then (0 | keys) else .n end\` });
+}
+export class List extends CardDef {
+  @field items = containsMany(Item);
+  @field a = contains(NumberField, { computeVia: bxl\`.b\` });
+  @field b = contains(NumberField, { computeVia: bxl\`.a\` });
+}
+`,
+      }),
+    );
+    assert.deepEqual(
+      failedFields.map(({ field }) => field),
+      ['items[1].checked'],
+    );
+    assert.true(/keys/.test(failedFields[0].error), failedFields[0].error);
+    assert.deepEqual(nulledFields, [
+      { field: 'a', reason: 'computed-cycle' },
+      { field: 'b', reason: 'computed-cycle' },
+    ]);
   });
 
   test('leaves out a computed field that depends on a query, without running it', async function (assert) {
     let { attributes } = await cellsOf('computeds/full.json');
     assert.false('similarCount' in attributes);
     assert.false('similarNext' in attributes, 'through another field');
+  });
+
+  test("leaves out the base realm's computed fields that read one that depends on a query", async function (assert) {
+    let { attributes } = await cellsOf('computeds/similar.json');
+    for (let name of ['styleName', 'cardTitle', 'themeName', 'shout']) {
+      assert.false(name in attributes, name);
+    }
+    assert.true('cssVariables' in attributes, 'one that reads none');
+  });
+
+  test("keeps a null the JavaScript returns, and gives the type's empty value for nothing", async function (assert) {
+    let { attributes, undefinedReads } = await cellsOf('computeds/nulls.json');
+    assert.strictEqual(attributes.ownFlag, null);
+    assert.strictEqual(attributes.ownTags, null);
+    assert.strictEqual(attributes.ownPrice, null);
+    assert.strictEqual(attributes.ownText, null);
+    assert.false(attributes.noFlag);
+    assert.deepEqual(attributes.noTags, []);
+    assert.deepEqual(attributes.noPrice, { amount: null, currency: null });
+    assert.deepEqual(undefinedReads, ['noFlag', 'noPrice', 'noTags']);
+  });
+
+  // The codemod's helper has `null` where the evaluator's has `js_null`.
+  test('keeps a null returned by a function whose BXL helper the module has too', async function (assert) {
+    let { serialized } = await computeCardRow(
+      inputFor('a.json', card('./flags', 'Flags'), {
+        'flags.gts': `
+import { CardDef, field, contains } from '@cardstack/base/card-api';
+import BooleanField from '@cardstack/base/boolean';
+import { bxl, jq } from '@cardstack/bxl';
+function noneOf(on: boolean) { return on ? true : null; }
+export const helper_noneOf = jq\`def helper_noneOf($on): if js_truthy($on) then true else null end;\`;
+export class Flags extends CardDef {
+  @field on = contains(BooleanField);
+  @field authored = contains(BooleanField, {
+    computeVia: bxl.with({ helper_noneOf })(jq\`helper_noneOf(.on)\`),
+  });
+  @field translated = contains(BooleanField, {
+    computeVia: function (this: Flags) { return noneOf(this.on); },
+  });
+}
+`,
+      }),
+    );
+    let { authored, translated } = serialized.data.attributes!;
+    assert.strictEqual(authored, null);
+    assert.strictEqual(translated, null);
+  });
+
+  test("writes only a theme's stored fields as CSS variables", async function (assert) {
+    let { attributes } = await cellsOf('computeds/branded.json');
+    assert.true(/--extra: 1px/.test(attributes.cssVariables));
+    assert.true(
+      /--theme-heading-font-size: 2rem/.test(attributes.cssVariables),
+    );
+    assert.false(/brand|note/.test(attributes.cssVariables));
   });
 
   test("titles a card by its name, or by its type's", async function (assert) {
@@ -766,6 +946,17 @@ export class Tie extends FieldDef {
     assert.strictEqual(await title('computeds/blank.json'), 'Untitled Card');
     assert.strictEqual(await title('computeds/nameless.json'), 'Untitled Card');
     assert.strictEqual(await title('people/ann.json'), 'Untitled Person');
+  });
+
+  test('reports the fields that read a translated one an undefined changed', async function (assert) {
+    let { undefinedReads } = await cellsOf('computeds/readers.json');
+    assert.deepEqual(undefinedReads, [
+      'cardTitle',
+      'next',
+      'styleName',
+      'themeName',
+      'total',
+    ]);
   });
 
   test('reports the translated fields whose value an undefined reached', async function (assert) {

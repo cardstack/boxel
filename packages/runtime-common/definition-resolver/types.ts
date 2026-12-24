@@ -65,6 +65,8 @@ export interface ResolvedFieldDefinition extends FieldDefinition {
 
 export interface ComputedField {
   mode: FormulaIR['mode'];
+  // In a formula the translator gave, and in its helpers, a `null` the
+  // JavaScript wrote is `js_null`, and any other stands for `undefined`.
   source: string;
   // The helpers the formula reaches, by the name it calls each by, as keys
   // into the definition's `helpers`.
@@ -78,7 +80,9 @@ export interface ComputedField {
 }
 
 // Why the indexer skips a computed field without running it: its value depends
-// on a query's results, or on a path nothing is known about.
+// on a query's results, or on a path nothing is known about. A field that
+// depends on one only through the base realm's JavaScript has none, and the
+// indexer leaves it out after running it.
 export interface Taint {
   reason: 'reads-query-field' | 'unresolved-read';
   // The query field, or the shortest path that can't be resolved, from the

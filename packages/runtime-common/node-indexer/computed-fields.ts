@@ -38,33 +38,50 @@ export interface ComputedFieldsInput
   meta?: LinkedCardMeta;
 }
 
+// What a card's row doesn't show of how its computed fields came to be. A path
+// is the search doc's, such as `items[0].total`.
+export interface ComputedFieldFacts {
+  // See `NodeIndexResultFacts.undefinedReads`.
+  undefinedReads: string[];
+  // The fields that are `null` because they read themselves.
+  nulledFields: { field: string; reason: 'computed-cycle' }[];
+  // The fields that are `null` because their evaluation failed. The browser
+  // gives `null` only for a spreadsheet error, such as `#DIV/0!`, and for any
+  // other fails to index the card.
+  failedFields: { field: string; error: string }[];
+}
+
 // How many computed values can nest, one computed inside another. Only a type
 // that computes a value of its own type inside itself gets near it, and one
 // that does so without end fails the browser's render too.
 const MAX_COMPUTED_DEPTH = 16;
 
 // Evaluates the computed fields of a card, and of every compound value in it,
-// and adds their values to the stored ones. A tainted field isn't run, and has
-// no value, as the browser's row leaves it out. Nor has a computed link that
-// links to nothing. A field whose evaluation fails is `null`.
-//
-// Returns the search-doc paths, without array indices, of the fields
-// translated from JavaScript whose value an `undefined` reached
-// (`NodeIndexResultFacts.undefinedReads`).
+// and adds their values to the stored ones. A field whose value depends on a
+// query's results has none, as the browser's row leaves it out: one the
+// definition marks `tainted` isn't run, and any other shows it when it runs.
+// Nor has a computed link that links to nothing. A field whose evaluation fails
+// is `null`.
 //
 // Throws for a computed field of the base realm's that has no implementation
 // in `base-computeds.ts`, since a row without it would be wrong.
 export async function evaluateComputedFields(
   stored: StoredFields,
   input: ComputedFieldsInput,
-): Promise<{ undefinedReads: string[] }> {
+): Promise<ComputedFieldFacts> {
   let evaluation = new Evaluation(input);
   await evaluation.evaluateCard(stored);
-  return { undefinedReads: [...evaluation.undefinedReads].sort() };
+  return {
+    undefinedReads: [...evaluation.undefinedReads].sort(),
+    nulledFields: evaluation.nulledFields,
+    failedFields: evaluation.failedFields,
+  };
 }
 
 class Evaluation {
   undefinedReads = new Set<string>();
+  nulledFields: ComputedFieldFacts['nulledFields'] = [];
+  failedFields: ComputedFieldFacts['failedFields'] = [];
   #input: ComputedFieldsInput;
   #pass: LinkedEvaluationPass;
   // By the key of the definition. A type that reaches itself is the same
@@ -108,13 +125,18 @@ class Evaluation {
     for (let [name, id] of Object.entries(fields)) {
       let field: ResolvedFieldDefinition = fieldDefs[id];
       if (field.isComputed && !field.computed?.tainted) {
-        let { value, undefinedRead } = await this.#pass.evaluateField(
-          card,
-          name,
-          compound,
-        );
+        let { value, undefinedRead, tainted, reason, error } =
+          await this.#pass.evaluateField(card, name, compound);
+        if (tainted) {
+          continue;
+        }
         if (undefinedRead) {
-          this.undefinedReads.add(path + name);
+          this.undefinedReads.add((path + name).replace(/\[\d+\]/g, ''));
+        }
+        if (reason === 'computed-cycle') {
+          this.nulledFields.push({ field: path + name, reason });
+        } else if (reason) {
+          this.failedFields.push({ field: path + name, error: error ?? '' });
         }
         let result = await this.#storedValue(name, field, value);
         if (result) {
@@ -133,12 +155,12 @@ class Evaluation {
           : value.kind === 'compounds'
             ? (value.values ?? [])
             : [];
-      for (let item of inner) {
+      for (let [i, item] of inner.entries()) {
         await this.#evaluate(
           card,
           item,
           await this.#compoundOf(item),
-          `${path}${name}.`,
+          `${path}${name}${value.kind === 'compounds' ? `[${i}]` : ''}.`,
           isComputed ? depth + 1 : depth,
         );
       }
@@ -186,6 +208,7 @@ class Evaluation {
         ? await this.#typeNamed(field.fieldOrCard)
         : {}),
       ...(empty?.kind === 'primitive' ? { emptyValue: empty.value } : {}),
+      ...(field.query || field.computed?.tainted ? { tainted: true } : {}),
       ...(field.isComputed
         ? { computed: await this.#computedOf(name, field, definition) }
         : {}),
@@ -201,10 +224,6 @@ class Evaluation {
     { computed, computedBy }: ResolvedFieldDefinition,
     definition: ResolvedDefinition,
   ): Promise<LinkedComputed> {
-    if (computed?.tainted) {
-      // Only another field can read it, and it isn't run for one either.
-      return { native: () => null };
-    }
     if (computed) {
       return await this.#formulaOf(name, computed, definition);
     }

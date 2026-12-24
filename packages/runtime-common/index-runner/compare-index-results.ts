@@ -190,13 +190,13 @@ export interface NodeIndexResultFacts {
     reason: 'fallback-null' | 'computed-cycle';
     fallback?: string;
   }[];
-  // Computed fields translated from JavaScript whose value a read reached
-  // that JavaScript sees as `undefined` and BXL as `null` (see
-  // `undefined-read`), by field path as the search doc spells it, with no
-  // array indices: `items.total` for a computed in each `containsMany`
-  // element. Such a read reaches a value when a `js_*` conversion or
-  // operator took it, which treats `undefined` and `null` differently, or
-  // when the body returned it, directly or through another computed field; a
+  // Computed fields whose value an `undefined` reached: one a body translated
+  // from JavaScript read, which BXL reads as `null` (see `undefined-read`).
+  // The body is the field's own or that of a computed field it reads. Each is
+  // a field path as the search doc spells it, with no array indices:
+  // `items.total` for a computed in each `containsMany` element. An
+  // `undefined` reaches a value when a `js_*` conversion or operator took it,
+  // which treats it and `null` differently, or when the body returned it. One
   // read only through `??`, `||` or a truthiness test doesn't. A difference
   // at such a field, or inside its value, is `undefined-read` when its values
   // differ the way `undefined` and `null` make them differ

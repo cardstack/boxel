@@ -158,6 +158,10 @@ versions may change syntax behavior until `1.0.0`.
   `js_date` throws on text that JavaScript would read in the host's zone, such
   as `2026-12-21T15:30`.
 
+- **`js_null` for translated computed fields.** It is `null`, and tells an
+  evaluation of a `translated` formula that the JavaScript wrote it, where any
+  other `null` stands for `undefined`.
+
 - **List builtins for translated computed fields.** `js_spread(v)` gives
   `[...v]`, a string's characters included, `js_flat(v, depth)` gives
   `v.flat(depth)` and `js_index_of(v, x)` gives `v.indexOf(x)` on a string or

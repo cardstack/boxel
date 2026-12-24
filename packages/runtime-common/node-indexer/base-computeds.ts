@@ -310,10 +310,22 @@ function absoluteModule(module: string, base: string | undefined): string {
   }
 }
 
+// How a card or compound value gives its own `getFields`, without card-api.
+const GET_FIELDS = Symbol.for('cardstack.getFields');
+
+// The fields of a compound value that aren't computed, with their values, as
+// card-api's `getFields` names them. Empty for a value that isn't compound.
+function storedEntries(value: any): [string, any][] {
+  return Object.keys(value?.[GET_FIELDS]?.(value) ?? {}).map((name) => [
+    name,
+    value[name],
+  ]);
+}
+
 // `ThemeVarField.cssRuleMap` in `packages/base/structured-theme-variables.gts`.
 function themeRules(variables: object | undefined): CssRuleMap {
   return entriesToCssRuleMap(
-    Object.entries(variables ?? {})
+    storedEntries(variables)
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([name, value]) => ({ name: buildCssVariableName(name), value })),
   );
@@ -323,8 +335,8 @@ function themeRules(variables: object | undefined): CssRuleMap {
 function typographyVariables(
   typography: object | undefined,
 ): (CssVariableEntry & { name: string })[] {
-  return Object.entries(typography ?? {}).flatMap(([slot, style]) =>
-    Object.entries((style ?? {}) as Record<string, string>)
+  return storedEntries(typography).flatMap(([slot, style]) =>
+    storedEntries(style)
       .filter(([name, value]) => value && name !== 'sampleText')
       .map(([name, value]) => ({
         name: buildCssVariableName(

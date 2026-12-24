@@ -36,6 +36,9 @@
 // - A computed field whose evaluation reaches the same card and field again
 //   is a computed cycle: every field on the loop evaluates to `null` with
 //   the reason `computed-cycle`.
+// - A field the host marks `tainted` isn't read. A computed whose run reads
+//   one, itself or through another computed, is tainted too, whatever its
+//   value, as card-api marks a computed that reads a query's results.
 // - A computed field can be a function of the host's instead of a formula. It
 //   is handed the same stand-in, reads it as JavaScript reads a card, and is
 //   run again after a read it queued, as a formula is.
@@ -90,7 +93,8 @@ export interface LinkedFormula {
   as?: LinkedCardType;
   /**
    * Whether the formula is a translation of a JavaScript body. The evaluation
-   * then says whether a value JavaScript saw as `undefined` reached its value.
+   * then follows the `null` values JavaScript saw as `undefined`. A `null` the
+   * JavaScript wrote itself is `js_null` in `source` and `helpers`.
    */
   translated?: boolean;
 }
@@ -141,6 +145,12 @@ export interface LinkedFieldDefinition {
    * `undefined`, such as `false` for a boolean.
    */
   emptyValue?: unknown;
+  /**
+   * Whether the host has no value to give for the field, such as a query's
+   * results, or a computed field that depends on them. It isn't run or read,
+   * and a computed field that reads it is `tainted`.
+   */
+  tainted?: boolean;
 }
 
 export type LinkedFields = Record<string, LinkedFieldDefinition>;
@@ -235,11 +245,13 @@ export interface LinkedFieldEvaluation {
   /** The error message, when `reason` is `evaluation-error`. */
   error?: string;
   /**
-   * Set for a translated formula when a value JavaScript saw as `undefined`,
-   * and BXL reads as `null`, reached the field's value, through this formula
-   * or a computed field it read.
+   * Set when a value JavaScript saw as `undefined`, and BXL reads as `null`,
+   * reached the field's value, through its own formula, when that is a
+   * translated one, or through a computed field it read.
    */
   undefinedRead?: true;
+  /** Set when the evaluation read a `tainted` field. `value` isn't the field's. */
+  tainted?: true;
   /**
    * Every linked card the evaluation read, found, missing or broken,
    * through the root's formula and every computed field it reached.
@@ -314,6 +326,7 @@ interface Evaluated {
   reason?: LinkedNullReason;
   error?: string;
   undefinedRead?: boolean;
+  tainted?: boolean;
   cardsRead: Set<string>;
 }
 
@@ -367,6 +380,8 @@ interface Frame {
   // Whether this frame's run read a computed whose value an `undefined`
   // changed.
   undefinedRead: boolean;
+  // Whether this frame's run read a tainted field.
+  tainted: boolean;
 }
 
 // A runtime limit that says nothing about the formula, such as an aborted
@@ -387,10 +402,6 @@ function runtimeAbort(error: unknown): RuntimeLimitError | undefined {
         : undefined;
   }
   return undefined;
-}
-
-function isTranslated({ computed }: LinkedFieldDefinition): boolean {
-  return !!computed && !('native' in computed) && !!computed.translated;
 }
 
 class Pass implements LinkedEvaluationPass {
@@ -474,9 +485,10 @@ class Pass implements LinkedEvaluationPass {
               return {
                 value: this.#toJSON(evaluated.value ?? null),
                 ...(evaluated.reason ? { reason: evaluated.reason } : {}),
-                ...(evaluated.undefinedRead && isTranslated(definition)
+                ...(evaluated.undefinedRead
                   ? { undefinedRead: true as const }
                   : {}),
+                ...(evaluated.tainted ? { tainted: true as const } : {}),
                 ...(evaluated.error !== undefined
                   ? { error: evaluated.error }
                   : {}),
@@ -529,6 +541,7 @@ class Pass implements LinkedEvaluationPass {
         blocked: [],
         cardsRead: new Set(),
         undefinedRead: false,
+        tainted: false,
       });
     }
     this.#frames = ancestors;
@@ -659,14 +672,23 @@ class Pass implements LinkedEvaluationPass {
     name: string,
     definition: LinkedFieldDefinition,
   ): unknown {
+    let reader = this.#frames.at(-1);
+    if (definition.tainted) {
+      if (reader) {
+        reader.tainted = true;
+      }
+      return null;
+    }
     if (definition.computed) {
       let evaluated = this.#computeField(node, name, definition);
       // A reader sees a value that is itself `undefined` as one, and what it
       // does with it decides. Any other value an `undefined` reached is
       // already changed.
-      let reader = this.#frames[this.#frames.length - 1];
       if (reader && evaluated.undefinedRead && evaluated.value !== undefined) {
         reader.undefinedRead = true;
+      }
+      if (reader && evaluated.tainted) {
+        reader.tainted = true;
       }
       return evaluated.value;
     }
@@ -924,6 +946,7 @@ class Pass implements LinkedEvaluationPass {
       blocked: [],
       cardsRead: new Set(),
       undefinedRead: false,
+      tainted: false,
     };
     let index = this.#frames.length;
     let queuingsBefore = this.#queuings;
@@ -967,6 +990,7 @@ class Pass implements LinkedEvaluationPass {
         cardsRead: frame.cardsRead,
       };
     }
+    evaluated.tainted = frame.tainted;
     // A run that queued a read or a preparation saw a placeholder `null`,
     // so its result is not the field's value and must not be kept.
     if (this.#queuings !== queuingsBefore) {

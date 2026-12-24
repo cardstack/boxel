@@ -1031,6 +1031,20 @@ await check(
           type: 'contains',
           computed: { mode: 'jq', source: '.price + .tax' },
         },
+        // These read a translated field: one whose value an `undefined`
+        // changed, and one that is itself an `undefined`.
+        plusOne: {
+          type: 'contains',
+          computed: { mode: 'jq', source: '.total + 1' },
+        },
+        titled: {
+          type: 'contains',
+          computed: { native: ({ total }) => `Total: ${total}` },
+        },
+        plainOrNone: {
+          type: 'contains',
+          computed: { mode: 'jq', source: '.plain // "none"' },
+        },
       },
     };
     const reported = async (fields: LinkedStoredFields) => {
@@ -1047,7 +1061,13 @@ await check(
       }
       return names;
     };
-    deepStrictEqual(await reported({ price: 5 }), ['total', 'plain', 'label']);
+    deepStrictEqual(await reported({ price: 5 }), [
+      'total',
+      'plain',
+      'label',
+      'plusOne',
+      'titled',
+    ]);
     // JavaScript reads a stored `null` as `null`, as BXL does.
     deepStrictEqual(await reported({ price: 5, tax: null }), []);
     deepStrictEqual(await reported({ price: 5, tax: 1 }), []);
@@ -1064,6 +1084,13 @@ await check(
         list: { ...translated('.on'), type: 'containsMany' },
         text: translated('.on'),
         seen: translated('js_string(.flag)'),
+        own: { ...translated('js_null'), emptyValue: false },
+        ownList: { ...translated('js_null'), type: 'containsMany' },
+        readsOwn: { ...translated('.own'), emptyValue: false },
+        unreturned: {
+          ...translated('if js_truthy(.on) then js_null else null end'),
+          emptyValue: false,
+        },
         authored: {
           type: 'contains',
           computed: { mode: 'jq', source: '.on' },
@@ -1080,6 +1107,73 @@ await check(
     strictEqual(await valueOf('text'), null);
     strictEqual(await valueOf('seen'), 'false');
     strictEqual(await valueOf('authored'), null, 'BXL gives null itself');
+    strictEqual(await valueOf('own'), null, "the JavaScript's own null");
+    strictEqual(await valueOf('ownList'), null);
+    strictEqual(await valueOf('readsOwn'), null);
+    strictEqual(await valueOf('unreturned'), false);
+    strictEqual((await p.evaluateField(card, 'own')).undefinedRead, undefined);
+  },
+);
+
+// ------------------------------------------ Tainted fields
+
+await check(
+  'a computed field that reads a tainted one is tainted, through any other',
+  async () => {
+    let ran = false;
+    const { reader } = memoryReader({ 'c/alice': alice, 'c/usa': usa });
+    const type: LinkedCardType = {
+      fields: {
+        name: { type: 'contains' },
+        customer: { type: 'linksTo' },
+        similar: { type: 'linksToMany', tainted: true },
+        count: {
+          type: 'contains',
+          tainted: true,
+          computed: {
+            native: () => {
+              ran = true;
+            },
+          },
+        },
+        title: {
+          type: 'contains',
+          computed: { native: (card) => card.name ?? card.count ?? 'None' },
+        },
+        shout: {
+          type: 'contains',
+          computed: {
+            mode: 'fx',
+            // The link is read in a later round than the title.
+            source: 'UPPER(.title) & .customer.country.label',
+          },
+        },
+        fails: {
+          type: 'contains',
+          computed: { mode: 'jq', source: '.similar | length | keys' },
+        },
+        other: { type: 'contains', computed: { mode: 'jq', source: '.name' } },
+      },
+    };
+    const tainted = async (fields: LinkedStoredFields) => {
+      const p = createLinkedEvaluationPass(reader);
+      const names: string[] = [];
+      for (const name of ['title', 'shout', 'fails', 'other']) {
+        const card = {
+          id: 'o/1',
+          type,
+          fields: { ...fields, customer: 'c/alice' },
+        };
+        if ((await p.evaluateField(card, name)).tainted) {
+          names.push(name);
+        }
+      }
+      return names;
+    };
+    deepStrictEqual(await tainted({}), ['title', 'shout', 'fails']);
+    // The title doesn't get to the count.
+    deepStrictEqual(await tainted({ name: 'A' }), ['fails']);
+    strictEqual(ran, false);
   },
 );
 
