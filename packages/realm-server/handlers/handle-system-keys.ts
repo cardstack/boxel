@@ -12,6 +12,7 @@ import {
   type OperatorAnswer,
   type OperatorBody,
   type OperatorCall,
+  type OperatorRefusal,
   type SystemKeyId,
 } from '../realm-procedures/procedures/system-keys.ts';
 import type { OperatorTokenClaim } from '../utils/operator-token.ts';
@@ -85,10 +86,6 @@ function clientAddressOf(ctxt: Koa.Context): string | null {
   let address = ctxt.req.headers[CLIENT_IP_HEADER];
   return typeof address === 'string' && address ? address : null;
 }
-
-// A refusal an operator route answers with its own status and message: one
-// whose message names no value.
-type OperatorRefusal = new (...args: any[]) => Error & { status: number };
 
 // Wraps an operator route not served from a procedure: answers with what
 // `fn` returns, a refusal with its status, and an oversized body with 413

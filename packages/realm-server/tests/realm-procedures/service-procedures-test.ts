@@ -2,8 +2,22 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { randomBytes } from 'crypto';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import sinon from 'sinon';
 import { v4 as uuidv4 } from 'uuid';
-import type { RateLimitStore } from '@cardstack/runtime-common';
+import { Deferred, type RateLimitStore } from '@cardstack/runtime-common';
+import {
+  getStripeEventById,
+  sumUpCreditsLedger,
+} from '@cardstack/billing/billing-queries';
 import { noLimits } from '@cardstack/runtime-common/realm-procedures/contract';
 import {
   isRefusal,
@@ -32,6 +46,9 @@ import {
 } from '../../realm-procedures/procedures/data-keys.ts';
 import { runPostDeployment } from '../../realm-procedures/procedures/post-deployment.ts';
 import { runWorkerRequest } from '../../realm-procedures/procedures/worker-request.ts';
+import { applyStripeEvent } from '../../realm-procedures/procedures/stripe-webhook.ts';
+import { boxelUIChecker } from '../../lib/boxel-ui-change-checker.ts';
+import { reindexRequestPaths } from '../../lib/reindex-requests.ts';
 import { readSecureOriginInfo } from '../../realm-procedures/procedures/secure-origin-info.ts';
 import { readHostAppShell } from '../../realm-procedures/procedures/host-app-shell.ts';
 import {
@@ -43,7 +60,7 @@ import {
   installSecretsKeyring,
   resetSecretsAtRest,
 } from '../../lib/secrets-at-rest/index.ts';
-import { insertJob, setupDB } from '../helpers/index.ts';
+import { insertJob, insertUser, setupDB } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
 
@@ -61,6 +78,7 @@ const SERVER_TARGET: Target = { kind: 'server' };
 const monitor: ServiceRequester = { kind: 'service', service: 'monitoring' };
 const deploy: ServiceRequester = { kind: 'service', service: 'deploy' };
 const worker: ServiceRequester = { kind: 'service', service: 'worker' };
+const stripe: ServiceRequester = { kind: 'service', service: 'stripe' };
 function operator(scope: string): ServiceRequester {
   return { kind: 'service', service: 'operator', scope, issuedAt: ISSUED_AT };
 }
@@ -118,6 +136,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       ['validateSkills', validateSkills, monitor],
       ['runPostDeployment', runPostDeployment, deploy],
       ['runWorkerRequest', runWorkerRequest, worker],
+      ['applyStripeEvent', applyStripeEvent, stripe],
       ['listSystemKeys', listSystemKeys, operator('system-keys')],
       ['showSystemKey', showSystemKey, operator('system-keys')],
       ['addSystemKey', addSystemKey, operator('system-keys')],
@@ -135,6 +154,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       monitor,
       deploy,
       worker,
+      stripe,
       operator('system-keys'),
       operator('data-keys'),
       session(),
@@ -275,6 +295,104 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     );
     assert.strictEqual(other.status, 409);
     resetSecretsAtRest();
+  });
+
+  test('the deploy’s hook clears definitions and queues one full reindex for a new reindex request, then never again for it', async function (assert) {
+    let dir = mkdtempSync(join(tmpdir(), 'reindex-requests-'));
+    let originalPaths = { ...reindexRequestPaths };
+    reindexRequestPaths.requestsDir = join(dir, 'requests');
+    reindexRequestPaths.seenFile = join(dir, 'seen.json');
+    mkdirSync(reindexRequestPaths.requestsDir);
+    writeFileSync(join(reindexRequestPaths.requestsDir, 'README.md'), 'How.\n');
+    writeFileSync(
+      join(reindexRequestPaths.requestsDir, 'new-request.md'),
+      'Reindex.\n',
+    );
+    writeFileSync(reindexRequestPaths.seenFile, '[]');
+    let compare = sinon
+      .stub(boxelUIChecker, 'compareCurrentBoxelUIChecksum')
+      .resolves({ previousChecksum: 'same', currentChecksum: 'same' });
+    let write = sinon.stub(boxelUIChecker, 'writeCurrentBoxelUIChecksum');
+    let published: any[] = [];
+    let cleared = 0;
+    let reported = 0;
+    let host = {
+      dbAdapter: db,
+      definitionLookup: { clearAllDefinitions: async () => void cleared++ },
+      queue: { publish: async (job: unknown) => void published.push(job) },
+      reportHostShell: async () => void reported++,
+    };
+    try {
+      assert.deepEqual(await result(runPostDeployment, deploy, {}, { host }), {
+        previousChecksum: 'same',
+        currentChecksum: 'same',
+        newReindexRequests: ['new-request.md'],
+      });
+      assert.deepEqual(
+        published.map((job) => [job.jobType, job.args.realmEvents]),
+        [['full-reindex', false]],
+      );
+      assert.deepEqual(
+        JSON.parse(readFileSync(reindexRequestPaths.seenFile, 'utf8')),
+        ['new-request.md'],
+      );
+      assert.true(write.notCalled, 'an unchanged checksum is not rewritten');
+
+      assert.deepEqual(
+        (await result(runPostDeployment, deploy, {}, { host }))
+          .newReindexRequests,
+        [],
+      );
+      assert.strictEqual(published.length, 1, 'a seen request queues nothing');
+      assert.strictEqual(cleared, 2, 'every deploy clears the definitions');
+      assert.strictEqual(reported, 2, 'every deploy reports the host shell');
+    } finally {
+      compare.restore();
+      write.restore();
+      Object.assign(reindexRequestPaths, originalPaths);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a completed checkout grants the user the credits it bought, and tells them', async function (assert) {
+    let matrixUserId = `@buyer-${uuidv4()}:localhost`;
+    let user = await insertUser(db, matrixUserId, 'cus_procedure', null);
+    let notified = new Deferred<[string, string]>();
+    let event = {
+      id: `evt_${uuidv4()}`,
+      object: 'event',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_procedure',
+          object: 'checkout.session',
+          customer: 'cus_procedure',
+          metadata: { user_id: user.id, credit_reload_amount: '500' },
+        },
+      },
+    };
+    assert.strictEqual(
+      await result(applyStripeEvent, stripe, event, {
+        host: {
+          dbAdapter: db,
+          sendEvent: async (to: string, type: string) =>
+            notified.fulfill([to, type]),
+        },
+      }),
+      undefined,
+    );
+    assert.strictEqual(
+      await sumUpCreditsLedger(db, {
+        userId: user.id,
+        creditType: 'extra_credit',
+      }),
+      500,
+    );
+    assert.true((await getStripeEventById(db, event.id))?.is_processed);
+    assert.deepEqual(await notified.promise, [
+      matrixUserId,
+      'billing-notification',
+    ]);
   });
 
   test('a worker’s realm event is broadcast in its realm, and a realm this server doesn’t hold is not found', async function (assert) {

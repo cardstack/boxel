@@ -156,7 +156,8 @@ type Reads = Pick<
   | 'prerenderer'
   | 'reconciler'
   | 'serverURL'
-> & { skillValidations: SkillValidations };
+  | 'skillValidations'
+>;
 
 export interface ValidateSkillsInput {
   // The `realm` query param, as sent: a path relative to this server or an

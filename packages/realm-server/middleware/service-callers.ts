@@ -119,10 +119,7 @@ const telemetryLog = logger('realm-server');
 // Identify for a client telemetry beacon, which anyone may send: a beacon
 // with a realm-server session the server honours is its user's, and any
 // other beacon is from nobody, never refused for its credential. A session
-// that speaks for its user only in some realm (a diagnostic session scoped to
-// one, a command session) speaks for nobody where the call names no realm, as
-// the realm server's Clear holds it, so its beacon is from nobody too. A
-// session that can't be checked (the database can't be read) drops the
+// that can't be checked (the database can't be read) drops the
 // beacon, as every failure of the route does: telemetry is never answered
 // with an error the client would retry.
 export function identifiesTelemetrySender({
@@ -142,13 +139,7 @@ export function identifiesTelemetrySender({
           realmSecretSeed,
           dbAdapter,
         );
-        let requester = requesterFromSessionClaim(claim);
-        if (
-          requester.limits.boundRealm === undefined &&
-          !requester.limits.commandRealms
-        ) {
-          user = requester;
-        }
+        user = requesterFromSessionClaim(claim);
       } catch (e) {
         if (!(e instanceof AuthenticationError)) {
           telemetryLog.error(

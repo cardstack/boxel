@@ -41,7 +41,9 @@ export class BodyTooLarge extends Error {}
 
 // A refusal an operator route answers with its own status and message: one
 // whose message names no value.
-type OperatorRefusal = new (...args: any[]) => Error & { status: number };
+export type OperatorRefusal = new (
+  ...args: any[]
+) => Error & { status: number };
 
 // Runs an operator route's work: its answer, or a refusal it threw as one
 // with its status, or an oversized body as 413. Any other error is left to

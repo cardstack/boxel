@@ -521,6 +521,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     federatedRealms: federatedRealms(args),
     createPrerenderAuth,
     telemetryRateLimitStore: new DBRateLimitStore(args.dbAdapter),
+    skillValidations: skillValidations(args),
     reportRunChange: realmServerRunChangeReporter({
       ...args,
       background: true,
@@ -604,11 +605,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_skill-validation',
     monitoringAuthorization(args.realmServerSecretSeed),
-    serve(
-      validateSkills,
-      { ...server, skillValidations: skillValidations(args) },
-      skillValidationCodec,
-    ),
+    serve(validateSkills, server, skillValidationCodec),
   );
   router.post(
     '/_run-command',
