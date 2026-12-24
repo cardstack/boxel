@@ -828,6 +828,30 @@ module('Integration | date-time fields', function (hooks) {
       );
   });
 
+  test('date range edit opens on a range set after the form rendered', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Trip extends CardDef {
+      @field dates = contains(DateRangeField);
+    }
+    let start = new Date(2024, 1, 1);
+    let end = new Date(2024, 1, 5);
+    let card = new Trip({ dates: new DateRangeField({}) });
+    await renderCard(getLoader(), card, 'edit');
+    let trigger = '[data-test-date-range-trigger]';
+    assert.dom(trigger).hasText('[Select a date]');
+
+    card.dates.start = start;
+    card.dates.end = end;
+    await click(trigger);
+    assert.dom(trigger).hasText('Feb 1, 2024 - Feb 5, 2024');
+    await click('[data-test-date-range-save]');
+    assert.deepEqual(
+      [card.dates.start, card.dates.end],
+      [start, end],
+      'saving without a pick keeps the range',
+    );
+  });
+
   test('date range edit changes the stored range only on Save', async function (assert) {
     provideConsumeContext(PermissionsContextName, { canWrite: true });
     class Trip extends CardDef {

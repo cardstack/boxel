@@ -110,14 +110,13 @@ class Edit extends Component<typeof DateRangeField> {
     close();
   }
 
-  // Closing without saving drops the range being picked.
-  @action onOpenChange(open: boolean) {
-    if (!open) {
-      this.range = {
-        start: this.args.model.start,
-        end: this.args.model.end,
-      };
-    }
+  // Opening starts from the stored range, which may have changed since the form
+  // rendered; closing without saving drops the range being picked.
+  @action onOpenChange() {
+    this.range = {
+      start: this.args.model.start,
+      end: this.args.model.end,
+    };
   }
 
   // Clears the range being picked; saving it then empties the field.
