@@ -2012,9 +2012,12 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     },
   'a switch over null, or over a value that may be an object': {
     source:
-      'function() { switch (null) { case this.a: return 1; } switch (this.a) { case this.b + 1: return 2; } }',
+      'function() { switch (null) { case this.a: return 1; case 1: return 2; } switch (undefined) { case helper(): return 3; } switch (this.a) { case this.b + 1: return 4; } }',
     reasons: [
-      ['equality-without-literal', 'this.a'],
+      ['strict-nullish-equality', 'this.a'],
+      ['strict-nullish-equality', '1'],
+      ['helper-call', 'helper()'],
+      ['strict-nullish-equality', 'helper()'],
       ['equality-without-literal', 'this.b + 1'],
     ],
   },
