@@ -704,6 +704,13 @@ that fired:
   to about 1 MB/s at zero. One in elastic mode reports no credits, so this
   alert never fires for it.
 
+The WAF alert (`waf-group.json`, one copy for each environment) posts to the
+same channel. "WAF blocked an address for sending too many requests" fires when
+the web ACL in front of the realm server refuses any request under its
+`Requests_Per_Address` rule (`configs/aws-waf` in `cardstack/infra`). It matches
+the rule by its metric name, `waf-regional-acl-requests-per-address`, so a
+renamed metric leaves it watching nothing.
+
 ## Staging / production workflow
 
 Tokens come from SSM at `/<env>/grafana/grafanactl_token` (provisioned by `cardstack/infra:configs/grafana/`). AWS creds with `ssm:GetParameter` on that path are required.

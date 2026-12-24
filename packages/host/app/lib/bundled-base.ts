@@ -232,6 +232,7 @@ export const BUNDLED_BASE_MODULES: Record<
   'helpers/clock': () => import('@cardstack/base/helpers/clock'),
   'helpers/country': () => import('@cardstack/base/helpers/country'),
   'helpers/date-labels': () => import('@cardstack/base/helpers/date-labels'),
+  'helpers/field-label': () => import('@cardstack/base/helpers/field-label'),
   'helpers/currency-symbols': () =>
     import('@cardstack/base/helpers/currency-symbols'),
   'helpers/sanitized-html': () =>

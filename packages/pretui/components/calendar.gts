@@ -462,7 +462,7 @@ export class Calendar extends Component<CalendarSignature> {
           font-size: 10px;
           letter-spacing: var(--track-eyebrow, 0.08em);
           text-transform: uppercase;
-          color: var(--muted-foreground);
+          color: inherit;
         }
         .pretui-cal-day {
           height: 28px;
@@ -495,7 +495,7 @@ export class Calendar extends Component<CalendarSignature> {
         }
         .pretui-cal-day[data-in-range] {
           background: color-mix(in oklch, var(--primary) 14%, var(--card));
-          color: color-mix(in oklch, var(--foreground) 30%, var(--primary));
+          color: var(--primary-ink);
           border-radius: 0;
         }
         .pretui-cal-day[data-selected],

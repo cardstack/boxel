@@ -1,11 +1,7 @@
-import { parse as babelParse } from '@babel/parser';
 import type * as t from '@babel/types';
 import { bxl, jq } from '@cardstack/bxl';
 
-import { getBabelOptions } from '../babel-options.ts';
-import { loadContentTag } from '../content-tag-loader.ts';
-import { blankTemplates } from '../module-ir/parse.ts';
-import { programPath } from '../module-ir/static-names.ts';
+import { parseProgram } from '../module-ir/parse.ts';
 import { unwrap } from '../module-ir/syntax.ts';
 import type { ModuleIR } from '../module-ir/types.ts';
 import {
@@ -321,14 +317,7 @@ async function readHelperModule({
   if (ir.parseError) {
     return { ir, bindings: new Set(), functions: new Map() };
   }
-  let js = source;
-  if (source.includes('<template')) {
-    await loadContentTag();
-    js = blankTemplates(source, new Map());
-  }
-  let program = programPath(
-    babelParse(js, { ...getBabelOptions(), tokens: false }),
-  );
+  let { program } = await parseProgram(source);
   let { bindings } = program.scope;
   let found: [string, HelperNode][] = [];
   let add = (local: string, value: t.Node | null | undefined) => {
