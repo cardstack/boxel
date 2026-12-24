@@ -167,8 +167,19 @@ page's URL fragment, or to the CLI's loopback listener (§1.5); never by
 `postMessage` or to an opener. The realm server MUST mint it only for a live
 secure session, and only for a request whose `Origin` is the secure
 origin's, or for an OAuth token whose grant holds `boxel:sign-in-as-you`
-(ADR 021 §1.6). The Boxel app MAY redeem a login token that such a token's
-OAuth client hands it in the URL of a top-level navigation.
+(ADR 021 §1.6).
+
+Anyone can mint a login token for their own account, so a link carrying one
+could sign the app in as its sender (a login CSRF). The app MUST therefore
+put a fresh random nonce in every page to come back to that it sends to the
+secure origin, kept in that tab, and the secure origin hands it back
+unchanged. The app MUST redeem a token handed to it in the fragment only
+beside the nonce that tab kept, MUST drop any other unredeemed, and MUST
+forget the nonce once a token arrives, matched or not. The Boxel app MAY
+redeem a login token that such a token's OAuth client hands it in the URL of
+a top-level navigation. That token is one the app never asked for, so before
+it signs a signed-out app in, or switches a signed-in app to another account,
+the app MUST name the account it signs in as and have the user agree.
 
 The page to come back to MUST travel to the secure origin in the URL's
 fragment, never its query string. The secure origin MUST hand a token only to

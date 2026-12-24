@@ -45,6 +45,7 @@ import type StoreService from '@cardstack/host/services/store';
 import {
   consumeLoginTokenFromUrl,
   peekLoginToken,
+  stripLoginNonce,
 } from '@cardstack/host/utils/login-token';
 
 const { hostsOwnAssets } = ENV;
@@ -227,6 +228,14 @@ export default class Card extends Route {
     // out, so <SecureSignIn> consumes the token instead; we don't handle that
     // here.
     let loginToken = peekLoginToken();
+    let controller = this.operatorModeStateService.operatorModeController;
+    let confirmed = controller.confirmedSignIn;
+    controller.confirmedSignIn = null;
+    if (!loginToken) {
+      // A nonce handed back with no token, as when the user went back from
+      // the secure origin without signing in, is only noise in the address.
+      stripLoginNonce();
+    }
     if (loginToken) {
       // `persistedUserId` reads the storage handle that `loadState` assigns
       // (behind an awaited `requestStorageAccess()` on the iframe path). Await
@@ -237,19 +246,37 @@ export default class Card extends Route {
     // Single-use: stripped up front so a refresh can't retry. A hand-off
     // missing its account or device comes back null and switches nothing.
     let handoff =
-      loginToken && this.matrixService.persistedUserId
+      confirmed?.handoff ??
+      (loginToken && this.matrixService.persistedUserId
         ? consumeLoginTokenFromUrl()
-        : null;
+        : null);
+    let redeemed = confirmed?.auth;
+    // A token the app didn't ask for (`boxel browse`'s `?loginToken`) is
+    // redeemed first to name its account, and switches only once the user
+    // agrees: anyone can send a link carrying a token for their own account
+    // (ADR 005 §1.7). A token for the account already signed in asks nothing.
+    if (handoff?.unsolicited && !redeemed) {
+      try {
+        redeemed = await this.matrixService.redeemLoginToken(handoff);
+      } catch (e) {
+        controller.accountSwitchFailed = true;
+        console.error('Login token failed to redeem; showing failure page', e);
+        return;
+      }
+      if (redeemed.user_id !== this.matrixService.persistedUserId) {
+        controller.pendingSignIn = { handoff, auth: redeemed };
+        return;
+      }
+    }
     if (handoff) {
       let didStart = this.didMatrixServiceStart;
-      let controller = this.operatorModeStateService.operatorModeController;
       controller.accountSwitchFailed = false;
       try {
         // switchAccount boots the new account with refreshRoutes, which
         // re-enters this hook; set the one-shot flag first so that re-run skips
         // the boot below (the new session is already up).
         this.didMatrixServiceStart = true;
-        await this.matrixService.switchAccount(handoff);
+        await this.matrixService.switchAccount(handoff, redeemed);
         // Signed in: the next signed-out arrival is a new one, which
         // redirects, as after <SecureSignIn>'s own sign-in.
         clearRedirectGuard();
@@ -309,6 +336,7 @@ export default class Card extends Route {
     // failure page stays up through the boot (the loading template covers it)
     // rather than flashing the login form, and clears only once we're booted.
     this.operatorModeStateService.operatorModeController.accountSwitchFailed = false;
+    this.operatorModeStateService.operatorModeController.pendingSignIn = null;
 
     if (!this.matrixService.isLoggedIn) {
       if (isTesting()) {

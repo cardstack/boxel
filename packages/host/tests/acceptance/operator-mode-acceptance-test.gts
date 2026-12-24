@@ -1838,7 +1838,14 @@ module('Acceptance | operator mode tests', function (hooks) {
         );
         let fragment = new URLSearchParams(url.hash.slice(1));
         assert.strictEqual(fragment.get('switch'), 'add');
-        assert.strictEqual(fragment.get('return'), page.href);
+        let returnTo = new URL(fragment.get('return')!);
+        assert.strictEqual(
+          returnTo.searchParams.get('loginNonce'),
+          window.sessionStorage.getItem('boxel-login-nonce'),
+          'it carries the nonce the tab keeps for the sign-in',
+        );
+        returnTo.searchParams.delete('loginNonce');
+        assert.strictEqual(returnTo.href, page.href);
       });
 
       test('a tab another tab switched to another account holds still, keeps its text, and offers to reload', async function (assert) {

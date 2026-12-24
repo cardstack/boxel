@@ -1,3 +1,5 @@
+import type { Page } from '@playwright/test';
+
 import { expect, test } from './fixtures.ts';
 import { appURL } from '../support/isolated-realm-server.ts';
 import { getSynapseURL } from '../support/environment-config.ts';
@@ -16,6 +18,10 @@ import {
 // <SecureSignIn> component (packages/host/app/components/matrix/secure-sign-in.gts)
 // when logged out, and in the index route (packages/host/app/routes/index.gts)
 // to switch accounts when already logged in.
+//
+// A ?loginToken is one the app never asked for, so it names its account and
+// signs in only once the user agrees (ADR 005 §1.7), unless the browser is
+// already signed in as that account.
 //
 // NOTE: Synapse rate-limits get_token to one request per minute per user id
 // (hardcoded in the servlet — no rc_* setting relaxes it), so every test here
@@ -38,6 +44,14 @@ async function mintLoginToken(
   return response.json();
 }
 
+// Agrees to the account a ?loginToken names, once the app asks.
+async function confirmSignIn(page: Page, userId: string) {
+  await expect(page.locator('[data-test-confirm-sign-in-account]')).toHaveText(
+    userId,
+  );
+  await page.locator('[data-test-confirm-sign-in-accept]').click();
+}
+
 test.describe('login_via_existing_session', () => {
   test('a pre-authenticated client hands off a session to the browser via ?loginToken', async ({
     page,
@@ -52,6 +66,7 @@ test.describe('login_via_existing_session', () => {
     // The browser lands pre-authenticated with only the login token — no
     // username/password is ever entered.
     await page.goto(`${appURL}?loginToken=${login_token}`);
+    await confirmSignIn(page, credentials.userId);
 
     await assertLoggedIn(page, {
       displayName: username,
@@ -105,8 +120,13 @@ test.describe('login_via_existing_session', () => {
       w.__passwordFormObserverInstalled = true;
     });
 
-    // Landing with ?loginToken while logged in as A switches to B.
+    // Landing with ?loginToken while logged in as A switches to B, once the
+    // user agrees.
     await page.goto(`${appURL}?loginToken=${login_token}`);
+    await expect(
+      page.locator('[data-test-confirm-sign-in-message]'),
+    ).toContainText(`You're signed in as ${userA.credentials.userId}`);
+    await confirmSignIn(page, credentialsB.userId);
 
     await assertLoggedIn(page, {
       displayName: usernameB,
@@ -149,6 +169,7 @@ test.describe('login_via_existing_session', () => {
     await page.goto(
       `${appURL}?loginToken=${login_token}&cardPath=test/fadhlan`,
     );
+    await confirmSignIn(page, credentialsB.userId);
 
     // The deep link survives the account switch: the card opens for the new
     // session instead of the dashboard.
@@ -225,6 +246,7 @@ test.describe('login_via_existing_session', () => {
     let { login_token } = await mintLoginToken(credentialsB.accessToken);
 
     await page.goto(`${appURL}?loginToken=${login_token}`);
+    await confirmSignIn(page, credentialsB.userId);
 
     await assertLoggedIn(page, {
       displayName: usernameB,
@@ -264,6 +286,7 @@ test.describe('login_via_existing_session', () => {
     let { login_token } = await mintLoginToken(credentialsB.accessToken);
 
     await page.goto(`${appURL}?loginToken=${login_token}`);
+    await confirmSignIn(page, credentialsB.userId);
     await assertLoggedIn(page, {
       displayName: usernameB,
       userId: credentialsB.userId,
@@ -277,7 +300,7 @@ test.describe('login_via_existing_session', () => {
     ).toBe(401);
   });
 
-  test('a ?loginToken for the account already stored leaves its session signed in', async ({
+  test('a ?loginToken for the account already stored asks nothing and leaves its session signed in', async ({
     page,
   }) => {
     let user = await createSubscribedUserAndLogin(page, 'same-account-token');
@@ -290,15 +313,13 @@ test.describe('login_via_existing_session', () => {
     );
 
     let { login_token } = await mintLoginToken(user.credentials.accessToken);
-    // Away first: a navigation that changes only the fragment doesn't reload
-    // the app.
-    await page.goto('about:blank');
-    await page.goto(`${appURL}#loginToken=${login_token}`);
+    await page.goto(`${appURL}?loginToken=${login_token}`);
     await assertLoggedIn(page, {
       displayName: user.username,
       userId: user.credentials.userId,
     });
-    expect(new URL(page.url()).hash).not.toContain('loginToken');
+    await expect(page.locator('[data-test-confirm-sign-in]')).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.has('loginToken')).toBe(false);
 
     // Another tab may be running the stored session, so it isn't logged out.
     let whoami = await fetch(
@@ -306,6 +327,56 @@ test.describe('login_via_existing_session', () => {
       { headers: { Authorization: `Bearer ${storedAccessToken}` } },
     );
     expect(whoami.status, 'the stored session is still valid').toBe(200);
+  });
+
+  test('turning down a ?loginToken for another account stays signed in as the current one', async ({
+    page,
+  }) => {
+    let userA = await createSubscribedUserAndLogin(page, 'decline-switch-a');
+    let { credentials: credentialsB } =
+      await createSubscribedUser('decline-switch-b');
+    let { login_token } = await mintLoginToken(credentialsB.accessToken);
+
+    await page.goto(`${appURL}?loginToken=${login_token}`);
+    await expect(
+      page.locator('[data-test-confirm-sign-in-account]'),
+    ).toHaveText(credentialsB.userId);
+    await page.locator('[data-test-confirm-sign-in-decline]').click();
+
+    await assertLoggedIn(page, {
+      displayName: userA.username,
+      userId: userA.credentials.userId,
+    });
+  });
+
+  // ADR 005 §1.7: the login CSRF this guards against. Anyone can mint a token
+  // for their own account and send it in the fragment form the secure origin
+  // uses; a token the app never asked for signs nothing in.
+  test('a crafted #loginToken for another account leaves the browser signed in as its own', async ({
+    page,
+  }) => {
+    let victim = await createSubscribedUserAndLogin(page, 'crafted-link-a');
+    let { credentials: attacker } =
+      await createSubscribedUser('crafted-link-b');
+    let { login_token } = await mintLoginToken(attacker.accessToken);
+
+    // Away first: a navigation that changes only the fragment doesn't reload
+    // the app.
+    await page.goto('about:blank');
+    await page.goto(`${appURL}#loginToken=${login_token}`);
+
+    await assertLoggedIn(page, {
+      displayName: victim.username,
+      userId: victim.credentials.userId,
+    });
+    await expect(page.locator('[data-test-confirm-sign-in]')).toHaveCount(0);
+    expect(new URL(page.url()).hash).not.toContain('loginToken');
+
+    let unspent = await fetch(`${getSynapseURL()}/_matrix/client/v3/login`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'm.login.token', token: login_token }),
+    });
+    expect(unspent.status, 'the app never redeemed the token').toBe(200);
   });
 
   test('the minted token carries the configured 2-minute lifetime and exchanges for a new session', async () => {

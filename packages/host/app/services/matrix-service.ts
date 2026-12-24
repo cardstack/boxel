@@ -1063,8 +1063,12 @@ export default class MatrixService extends Service {
   // caller stays signed in as A. The snapshot is taken up front because
   // loginWithSsoToken() rewrites the live client's access token in place and
   // logout() clears persisted auth — this is the only point A's session is
-  // recoverable for a server-side logout.
-  async switchAccount(handoff: LoginHandoff): Promise<void> {
+  // recoverable for a server-side logout. A token the user confirmed was
+  // already redeemed to name its account, so it comes as `redeemed`.
+  async switchAccount(
+    handoff: LoginHandoff,
+    redeemed?: LoginResponse,
+  ): Promise<void> {
     await this.ready;
     let previousAuth = this.getAuth();
     if (!previousAuth) {
@@ -1074,7 +1078,7 @@ export default class MatrixService extends Service {
     }
     let auth: LoginResponse;
     try {
-      auth = await this.loginWithSsoToken(handoff);
+      auth = redeemed ?? (await this.loginWithSsoToken(handoff));
     } catch (e) {
       // Redemption failed before any teardown, so the current account is still
       // intact and recoverable. Tagged 'redeem' so the caller can show a
@@ -2859,6 +2863,37 @@ export default class MatrixService extends Service {
       return await this.client.loginWithToken(token);
     } finally {
       signInWaiter.endAsync(waiterToken);
+    }
+  }
+
+  // Redeems a login token the app didn't ask for, to name the account it signs
+  // in as before the user agrees to it. The session it makes is returned,
+  // not signed in with: the live client keeps whatever session it holds.
+  async redeemLoginToken({ token }: LoginHandoff): Promise<LoginResponse> {
+    let waiterToken = signInWaiter.beginAsync();
+    try {
+      await this.ready;
+      return await this.client.loginRequest({ type: 'm.login.token', token });
+    } finally {
+      signInWaiter.endAsync(waiterToken);
+    }
+  }
+
+  // Ends a session `redeemLoginToken` made that the user turned down, on the
+  // server, so it doesn't stay behind, with a throwaway client as `logout`
+  // does for the outgoing account of a switch.
+  async discardLogin(auth: LoginResponse) {
+    try {
+      await this.matrixSDK
+        .createClient({
+          baseUrl: matrixURL,
+          accessToken: auth.access_token,
+          userId: auth.user_id,
+          deviceId: auth.device_id,
+        })
+        .logout(true);
+    } catch (e) {
+      console.error('Error ending a declined sign-in', e);
     }
   }
 

@@ -7,6 +7,17 @@ import window from 'ember-window-mock';
 // `window.location`. It is single-use, so readers strip it from the URL
 // immediately: a refresh must not re-trigger a spent exchange, and any
 // `transitionTo` in the login flow would otherwise drop the unregistered param.
+//
+// Anyone can mint a login token for their own account, so a link carrying one
+// could sign the app in as someone else (a login CSRF). A token is redeemed
+// unasked only for a sign-in this tab started: every page that sends the user
+// to the secure origin to sign in keeps a random nonce in this tab's
+// `sessionStorage` and puts it in the page to come back to, as `loginNonce`,
+// which the secure origin hands back unchanged beside the token (ADR 005
+// §1.7). A token in the fragment without the nonce is dropped. One in the
+// query, the form `boxel browse` opens the app with, can't have been asked
+// for, so it comes back marked `unsolicited`, and the app asks the user to
+// confirm the account it signs in as.
 
 function fragmentParams(): URLSearchParams {
   return new URLSearchParams(window.location.hash.replace(/^#/, ''));
@@ -34,6 +45,48 @@ export interface LoginHandoff {
   token: string;
   deviceId?: string;
   handoff?: { userId: string; keepWindows: boolean };
+  unsolicited?: true;
+}
+
+export const LOGIN_NONCE_PARAM = 'loginNonce';
+const LOGIN_NONCE_KEY = 'boxel-login-nonce';
+
+function storage(): Storage | undefined {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+// `returnTo`, the page a sign-in this tab starts comes back to, with a fresh
+// nonce in its query, kept in this tab to match against the token handed
+// back. A sign-in started later in this tab replaces it.
+export function withLoginNonce(returnTo: string): string {
+  let bytes = crypto.getRandomValues(new Uint8Array(16));
+  let nonce = btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  storage()?.setItem(LOGIN_NONCE_KEY, nonce);
+  let url = new URL(returnTo);
+  url.searchParams.set(LOGIN_NONCE_PARAM, nonce);
+  return url.href;
+}
+
+// Takes a nonce handed back with no token out of the address, as when the
+// user went back from the secure origin without signing in.
+export function stripLoginNonce() {
+  let url = new URL(window.location.href);
+  if (!url.searchParams.has(LOGIN_NONCE_PARAM)) {
+    return;
+  }
+  url.searchParams.delete(LOGIN_NONCE_PARAM);
+  window.history.replaceState(
+    window.history.state,
+    '',
+    url.pathname + url.search + url.hash,
+  );
 }
 
 const FRAGMENT_KEYS = [
@@ -48,17 +101,26 @@ const FRAGMENT_KEYS = [
 // both from the URL via `history.replaceState`, returning them (or null if no
 // token is present). A hand-off token is stripped even when it lacks its
 // account or device, so it never stays in the address or the history, and is
-// then ignored: it is never sent as a login token (ADR 061 §1.5).
+// then ignored: it is never sent as a login token (ADR 061 §1.5). The nonce
+// is stripped and forgotten too, matched or not, so it is used once. A token
+// in the fragment that doesn't come back with this tab's nonce is dropped
+// the same way: this tab never asked for it.
 export function consumeLoginTokenFromUrl(): LoginHandoff | null {
   let params = new URLSearchParams(window.location.search);
   let fragment = fragmentParams();
   let handoffToken = fragment.get('handoffToken');
   let handoffUser = fragment.get('userId');
-  let token = params.get('loginToken') ?? fragment.get('loginToken');
+  let queryToken = params.get('loginToken');
+  let token = queryToken ?? fragment.get('loginToken');
   if (!token && !handoffToken) {
     return null;
   }
+  let expectedNonce = storage()?.getItem(LOGIN_NONCE_KEY);
+  storage()?.removeItem(LOGIN_NONCE_KEY);
+  let solicited =
+    !!expectedNonce && params.get(LOGIN_NONCE_PARAM) === expectedNonce;
   params.delete('loginToken');
+  params.delete(LOGIN_NONCE_PARAM);
   let search = params.toString();
   // A fragment that didn't carry the token is kept exactly as it was.
   let hash = window.location.hash;
@@ -74,6 +136,12 @@ export function consumeLoginTokenFromUrl(): LoginHandoff | null {
   }
   let newUrl = window.location.pathname + (search ? `?${search}` : '') + hash;
   window.history.replaceState({}, '', newUrl);
+  if (queryToken) {
+    return { token: queryToken, unsolicited: true };
+  }
+  if (!solicited) {
+    return null;
+  }
   if (token) {
     return deviceId ? { token, deviceId } : { token };
   }
