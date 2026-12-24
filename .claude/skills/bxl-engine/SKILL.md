@@ -846,7 +846,7 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_replace/3`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
-and `min`, `v[n]` on a string, array or object, an array's
+and `min`, `v[key]` on a string, array or object, an array's
 `join(separator)`, `.length`, `[...v]`, an array's `flat(depth)` and `sort`,
 and the string methods they are named for,
 coercions included, for the translator that turns
@@ -1004,6 +1004,10 @@ it writes is what the shadow measured. It reads and writes no files.
   converted don't follow a later edit to the function alone, and the next run
   leaves the old helper as it is and adds `helper_<name>_2` for the fields it
   converts then.
+- **A formula or helper holds its own copy of each constant it reads.** The
+  codemod removes the import of a constant that nothing else in the module
+  uses, and never a constant the module declares. Fields already converted
+  don't follow a later edit to the constant.
 - **Two modules can export the same helper name,** when each has a function of
   that name. The codemod imports a helper from the module that declares it, so
   nothing it writes breaks. A barrel that has `export *` from both does get a

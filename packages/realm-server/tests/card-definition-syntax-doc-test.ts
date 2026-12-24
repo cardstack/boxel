@@ -243,22 +243,26 @@ function testEntries({ entries, others }: ReturnType<typeof readDoc>) {
     }
   });
 
-  // Lint reports the parser's codes. An entry for any other code belongs to a
-  // code only the resolver or the BXL analysis gives.
-  test('lint has a message for each parser code, which links to its entry', function (assert) {
+  // Lint reports the parser's codes, and those of the resolver's that come from
+  // names a module declares. An entry for any other code belongs to a code only
+  // the resolver or the BXL analysis gives.
+  test('lint has a message for each code it reports, which links to its entry', function (assert) {
     let { rules } = createRequire(import.meta.url)(
       '@cardstack/eslint-plugin-boxel',
     );
     let messages: Record<string, string> =
       rules['definition-syntax'].meta.messages;
-    let notLinted = ALL_CODES.filter(
-      (code) => !(unreadReasons as readonly string[]).includes(code),
-    );
+    let linted: string[] = [
+      ...unreadReasons,
+      'helper-name-mismatch',
+      'unknown-serializer',
+      'with-key-mismatch',
+    ];
     assert.deepEqual(
       Object.keys(messages).sort(),
       entries
         .map(({ code }) => code)
-        .filter((code) => !notLinted.includes(code))
+        .filter((code) => linted.includes(code))
         .sort(),
     );
     for (let [code, message] of Object.entries(messages)) {

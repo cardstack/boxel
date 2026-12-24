@@ -14,9 +14,9 @@ export const TRANSLATOR_REASONS = {
   'this-escape':
     'The body uses `this` other than to read a field: alone, passed along, through a builtin such as `this.constructor`, or in a function whose `this` is not the card.',
   'computed-member':
-    'A property is read with a computed key other than a string or a non-negative integer literal.',
+    "A property is read with a computed key from a value that is not a constant or a lookup table of literals, the key may be `null` and the table has a 'null' or 'undefined' key, or a lookup that may find nothing is used where `undefined` and `null` convert differently; `TABLE[key] ?? fallback` translates.",
   'builtin-property':
-    'A JavaScript builtin property such as `constructor` is read from a value.',
+    'A JavaScript builtin property such as `constructor` is read from a value, or an inherited one such as `toString` from a constant.',
   'method-call':
     'A method the translator does not map is called on a value, such as `toFixed` or `findIndex`.',
   'helper-call':
@@ -30,11 +30,12 @@ export const TRANSLATOR_REASONS = {
     'A helper is called with a parameter left `undefined`, and does more with it than `??`, `||`, a condition or a comparison with a literal, where JavaScript tells `undefined` from `null` and BXL does not.',
   'missing-return':
     'The result of a helper that returns nothing, or `undefined`, on some path is used where JavaScript tells `undefined` from `null` and BXL does not; `?? fallback` translates.',
-  'parameter-default': 'The default of a helper parameter is not a literal.',
+  'parameter-default':
+    'The default of a helper parameter is neither a literal nor a constant that holds one.',
   'unsupported-builtin':
     'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
   'free-variable':
-    'An identifier is read that is not a local constant, such as a module-level constant or an import, or a constant is read before its declaration.',
+    'An identifier is read that is neither a local constant nor a module constant made of literals, such as a constant built by a call, a table used for more than reading it or an import from a package, or a constant is read before its declaration.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-random': 'The body reads a random value (`Math.random()`).',

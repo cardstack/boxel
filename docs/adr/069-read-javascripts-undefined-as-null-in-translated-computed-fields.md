@@ -42,6 +42,11 @@ It MUST also reject a call to a shared function that leaves a parameter
 code that takes the `undefined` treats it and `null` alike, or it becomes the
 field's own value.
 
+It MUST also reject a conversion of a value read from a module constant
+when the constant may not hold it, such as `RATES[this.kind] * 3`.
+It SHOULD translate such a read where `undefined` and `null` give the same
+result, such as `RATES[this.kind] ?? 0`.
+
 ### 1.3. The Node indexer reports the reads
 
 For each computed field translated from JavaScript, the Node indexer MUST
@@ -99,6 +104,12 @@ nothing, are different: they are `undefined` for every card and on every save,
 whatever its data. Accepting them would change what a field shows everywhere,
 and §1.3 wouldn't report it, since no read of the card made the value. The
 call is in the code, so the translator can see it and reject it.
+
+A lookup table is different. The translator holds the whole table, so it can
+tell where a key may be missing, and a key the table doesn't list is an
+ordinary input rather than an unset field. Saving the card doesn't settle it
+either. `PRIORITY[a] > PRIORITY[b]` would pick a plausible wrong branch, and
+a `??` fallback is all the body needs.
 
 Accepting the difference without classifying it would leave every such row a
 permanent parity mismatch, which would keep its definition on the browser

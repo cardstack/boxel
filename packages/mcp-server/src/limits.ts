@@ -52,8 +52,8 @@ export const DEFAULT_LIMITS: Limits = {
 // The most bytes of a file a read takes for a result held to
 // `resultBytes`: a binary file is answered as base64, a third longer than
 // its bytes, and 1 KiB is left for the rest of the result (its URL, its media
-// type). A read is cut there whatever `maxBytes` it asks for, so no read
-// takes more of a file than can be answered.
+// type). A read that names no `maxBytes` is cut there, so it takes no more
+// of a file than can be answered.
 export function readBytesWithin(resultBytes: number): number {
   return Math.floor(((resultBytes - 1024) * 3) / 4);
 }
@@ -118,36 +118,44 @@ export function boundedResult<K extends string, T>(
   return toolResult(bounded);
 }
 
-// A tool's result with its text (`value[text]`) cut to as long a start as
-// keeps the result within the size limit, and `truncated` set where it was
-// cut, on the result's `metadata` and on the call's report. `alreadyCut` says
-// the text is already only the start of its source (a read that stopped at
-// its `maxBytes`), so the result says so even where it fits. The text is cut
-// between characters, never inside one, and escaping is counted: a text of
-// quotes or newlines takes more of the limit than its length. A cut text
-// carries no `metadata.etag`: that is the version of the whole, and a write
-// that sent it back with the cut text would pass its version check and
-// shorten the source, so a cut answers as the realm's own cut read does,
-// with no version.
+// A tool's result with its text (`value[text]`), a page of its source read
+// from byte `offset`, cut to as long a start as keeps the result within the
+// size limit. Where it was cut, the result's `metadata` sets `truncated` and
+// `nextOffset`, the byte the next page starts at, and the call's report sets
+// `truncated`. `alreadyCut` says the text already stops short of its
+// source's end (a read that stopped at its `maxBytes`), so the result says
+// so even where it fits. The text is cut between characters, never inside
+// one, and escaping is counted: a text of quotes or newlines takes more of
+// the limit than its length. `metadata.etag` stays on a cut page: it is the
+// version of the whole source, which an edit by exact text names.
 export function boundedTextResult<K extends string>(
   value: Record<string, unknown> &
     Record<K, string> & { metadata: Record<string, unknown> },
   text: K,
   report: McpCallReport,
   { resultBytes }: Pick<Limits, 'resultBytes'>,
-  alreadyCut = false,
+  {
+    alreadyCut = false,
+    offset = 0,
+  }: { alreadyCut?: boolean; offset?: number } = {},
 ): CallToolResult {
   let characters = Array.from(value[text]);
   let withLength = (count: number) => {
     let truncated = alreadyCut || count < characters.length;
-    let { etag: _whole, ...cutMetadata } = value.metadata;
+    let kept =
+      count < characters.length
+        ? characters.slice(0, count).join('')
+        : value[text];
     return {
       ...value,
-      [text]:
-        count < characters.length
-          ? characters.slice(0, count).join('')
-          : value[text],
-      metadata: truncated ? { ...cutMetadata, truncated } : value.metadata,
+      [text]: kept,
+      metadata: truncated
+        ? {
+            ...value.metadata,
+            truncated,
+            nextOffset: offset + utf8Bytes(kept),
+          }
+        : value.metadata,
     };
   };
   let fits = (count: number) =>

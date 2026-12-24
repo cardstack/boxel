@@ -336,6 +336,18 @@ module(basename(import.meta.filename), function () {
     );
   });
 
+  test('writes the constants a body reads into the formula, and removes their import', async function (assert) {
+    let body = "computeVia() { return (LABELS[this.k] ?? '') + MARK; }";
+    let after = "const MARK = '`${a}\\\\';";
+    let { source, left } = await convert(
+      cardWith("import { LABELS } from './labels';", body, after),
+      { './labels': "export const LABELS = { a: 'A' };" },
+    );
+    assert.deepEqual(left, []);
+    assert.notOk(source.includes('./labels'), source);
+    assert.deepEqual(await valuesOf(source, { k: 'a' }), { a: 'A`${a}\\' });
+  });
+
   // The imports before and after, and the formula's bindings when they aren't
   // `bxl` and `jq`.
   let imports: Record<
@@ -1090,6 +1102,54 @@ export class Sample extends CardDef {
       });
       assert.deepEqual(left, [], line);
     }
+  });
+
+  test('gives each helper its own copy of the constants it reads', async function (assert) {
+    await convertsHelpers(assert, {
+      card: `${HEAD}import { LABELS, RATES } from './tables';
+import { priced } from './price';
+
+const MARK = '!';
+const label = (kind) => (LABELS[kind] ?? '-') + MARK;
+
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return label(this.kind) + priced(this.kind, this.n); } });
+  rates = RATES;
+}
+`,
+      others: {
+        './tables': `export const LABELS = { a: 'A' };
+export const RATES = { a: 2 };
+`,
+        './price': `import { RATES } from './tables';
+export const priced = (kind, n) => (RATES[kind] ?? 1) * n;
+`,
+      },
+      to: `${HEAD}import { RATES } from './tables';
+import { helper_priced } from './price';
+import { bxl, jq } from '@cardstack/bxl';
+
+const MARK = '!';
+export const helper_label = jq\`def helper_label($kind): {"a": "A"} as $LABELS | js_add(((js_index($LABELS; $kind)) as $value | if $value == null then "-" else $value end); "!");\`;
+
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia: bxl.with({ helper_label, helper_priced })(jq\`js_add(helper_label(.kind); helper_priced(.kind; .n))\`) });
+  rates = RATES;
+}
+`,
+      othersTo: {
+        './price': `import { RATES } from './tables';
+import { jq } from '@cardstack/bxl';
+export const priced = (kind, n) => (RATES[kind] ?? 1) * n;
+// The BXL form of priced, for computed fields. Change both together.
+export const helper_priced = jq\`def helper_priced($kind; $n): {"a": 2} as $RATES | js_mul(((js_index($RATES; $kind)) as $value | if $value == null then 1 else $value end); $n);\`;
+`,
+      },
+      inputs: [
+        { kind: 'a', n: 3 },
+        { kind: 'gone', n: 3 },
+      ],
+    });
   });
 
   test("leaves a field that needs a helper added to a realm it can't write", async function (assert) {

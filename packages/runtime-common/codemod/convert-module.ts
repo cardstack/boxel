@@ -1,14 +1,11 @@
-import type { NodePath } from '@babel/traverse';
+import type { NodePath, Scope } from '@babel/traverse';
 import type * as t from '@babel/types';
 import { isEqual } from 'lodash-es';
 
-import {
-  isInTemplates,
-  parseModuleIR,
-  parseProgram,
-} from '../module-ir/parse.ts';
+import { parseModuleIR, parseProgram } from '../module-ir/parse.ts';
 import { spanOf, unwrap } from '../module-ir/syntax.ts';
 import type { ModuleIR, Ref, Span } from '../module-ir/types.ts';
+import { isInTemplate, setTemplateNames } from '../translator/constants.ts';
 import type { HelperTranslator, ModuleSource } from '../translator/helpers.ts';
 import type {
   TranslatedHelper,
@@ -336,7 +333,8 @@ async function rewrite(
   let comments = (program.parent as t.File).comments ?? [];
   let newline = source.includes('\r\n') ? '\r\n' : '\n';
   let bodies = converted.map(({ at }) => at.span);
-  let uses = new NameUses(program, templates);
+  setTemplateNames(program.scope, templates);
+  let uses = new NameUses(program);
   let statements = program.node.body;
   let translated = new Set(helpers.map((helper) => helper.function));
   let replaced = replacedFunctions(
@@ -863,11 +861,10 @@ class NameUses {
   #offsets = new Map<string, number[]>();
   // The ones in types, whose references the scope doesn't track.
   #inTypes = new Map<string, number[]>();
-  #bindings: NodePath<t.Program>['scope']['bindings'];
-  #templates: string;
+  #scope: Scope;
 
-  constructor(program: NodePath<t.Program>, templates: string) {
-    this.#bindings = program.scope.bindings;
+  constructor(program: NodePath<t.Program>) {
+    this.#scope = program.scope;
     program.traverse({
       ImportDeclaration(path) {
         path.skip();
@@ -892,13 +889,12 @@ class NameUses {
         }
       },
     });
-    this.#templates = templates;
   }
 
   // Whether the span uses what the module declares or imports by the name. A
   // variable of its own by that name is something else.
   isUsedIn(name: string, { start, end }: Span): boolean {
-    let references = this.#bindings[name]?.referencePaths ?? [];
+    let references = this.#scope.bindings[name]?.referencePaths ?? [];
     return [
       ...references.map(({ node }) => node.start!),
       ...(this.#inTypes.get(name) ?? []),
@@ -912,7 +908,7 @@ class NameUses {
       (this.#offsets.get(name) ?? []).some(
         (offset) =>
           !outside.some(({ start, end }) => start <= offset && offset < end),
-      ) || isInTemplates(name, this.#templates)
+      ) || isInTemplate(this.#scope, name)
     );
   }
 
