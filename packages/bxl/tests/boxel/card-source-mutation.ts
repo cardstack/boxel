@@ -4677,6 +4677,80 @@ deepStrictEqual(
   [{ op: 'insert', collection: ['codes'], index: 3, value: 'four' }],
 );
 
+// A card's source can hold `null` for a compound Field, or for an item of a
+// list of them. Both read as an object with no values, links included. A
+// program that names neither leaves both as they were, and one that writes a
+// member under a `null` makes it an object, as it does where the source holds
+// nothing.
+const priceDefinition: BxlBoxelSourceDefinition = {
+  type: 'field-def',
+  codeRef: ref('Price'),
+  displayName: 'Price',
+  fields: { amount: 'f0', currency: 'f0', approver: 'f1' },
+  fieldDefs: {
+    f0: field('contains', 'String', { primitive: true }),
+    f1: field('linksTo', 'Friend'),
+  },
+};
+const orderDefinition: BxlBoxelSourceDefinition = {
+  type: 'card-def',
+  codeRef: ref('Order'),
+  displayName: 'Order',
+  fields: { status: 'f0', minimum: 'f1', prices: 'f2' },
+  fieldDefs: {
+    f0: field('contains', 'String', { primitive: true }),
+    f1: field('contains', 'Price'),
+    f2: field('containsMany', 'Price'),
+  },
+};
+const orderSchema = await mutationSchemaForCardSource(orderDefinition, {
+  async lookupDefinition(codeRef) {
+    return (codeRef as { name: string }).name === 'Price'
+      ? priceDefinition
+      : undefined;
+  },
+});
+function orderAfter(program: string) {
+  return mutateBxlCardSource(
+    {
+      data: {
+        type: 'card',
+        attributes: { minimum: null, prices: [null, { amount: '1' }] },
+        relationships: {
+          'prices.0.approver': { links: { self: '../Friend/ana' } },
+        },
+        meta: { adoptsFrom: ref('Order') },
+      },
+    },
+    program,
+    { schema: orderSchema, syntax: 'solidified', programId: 'null-compounds' },
+  ).document.data.attributes;
+}
+deepStrictEqual(orderAfter('.status = "closed";'), {
+  status: 'closed',
+  minimum: null,
+  prices: [null, { amount: '1' }],
+});
+deepStrictEqual(orderAfter('.status = (.prices | map(.amount) | tostring);'), {
+  status: '[null,"1"]',
+  minimum: null,
+  prices: [null, { amount: '1' }],
+});
+deepStrictEqual(
+  orderAfter(
+    '.status = ([.minimum == null, .prices[0] == null, .prices[0].approver.id] | tostring);',
+  )?.status,
+  '[false,false,"../Friend/ana"]',
+);
+deepStrictEqual(orderAfter('.minimum.amount = "5";'), {
+  minimum: { amount: '5' },
+  prices: [null, { amount: '1' }],
+});
+deepStrictEqual(orderAfter('.prices[0].amount = "5";'), {
+  minimum: null,
+  prices: [{ amount: '5' }, { amount: '1' }],
+});
+
 console.log(
   'BXL Boxel card-source adapter: Definition schema, computed skips, recursive metadata, structural collections, RRI/relative relationship matrix, preservation, request-context builtins, stale-plan safety, and read-only computed/linked overlays passed',
 );

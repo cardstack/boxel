@@ -11,6 +11,8 @@ import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isBundledModule } from '@cardstack/runtime-common/node-indexer/bundled-modules';
+
 import {
   loaderOnlyUses,
   runtimeImports,
@@ -231,6 +233,10 @@ function main() {
   let wronglyBundled = globbed
     .filter((path) => realmOnlyReason(path))
     .map((path) => `${path} — ${realmOnlyReason(path)}`);
+  // The Node indexer decides which modules are bundled by rules of its own.
+  let indexerDisagrees = modules.filter(
+    (path) => isBundledModule(PREFIX + nameOf(path)) !== globbedSet.has(path),
+  );
 
   let closureViolations = [];
   let prefixedViolations = [];
@@ -286,6 +292,7 @@ function main() {
   if (
     unaccounted.length === 0 &&
     wronglyBundled.length === 0 &&
+    indexerDisagrees.length === 0 &&
     closure.length === 0 &&
     prefixed.length === 0 &&
     loaderOnly.length === 0
@@ -319,6 +326,18 @@ function main() {
     );
     for (let line of wronglyBundled) {
       console.error(`  ${line}`);
+    }
+  }
+
+  if (indexerDisagrees.length > 0) {
+    console.error(
+      `\n${indexerDisagrees.length} Pret UI module(s) the Node indexer takes for ` +
+        `bundled when they aren't, or the reverse.\n` +
+        `It would record the wrong dependencies for cards that use them.\n` +
+        `Change the rules in runtime-common/node-indexer/bundled-modules.ts.\n`,
+    );
+    for (let path of indexerDisagrees) {
+      console.error(`  ${path}`);
     }
   }
 

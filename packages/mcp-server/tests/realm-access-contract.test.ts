@@ -171,7 +171,8 @@ function memoryRealmAccess(
     async deleteFile(input, caller) {
       return memoryDelete(store, files, input, caller, 'file');
     },
-    async listDirectory({ url }, caller) {
+    // Its entries carry no dates, so `omitDates` changes nothing here.
+    async listDirectory({ url, page, omitNames }, caller) {
       let found = workspaceOf(store, files, url, caller);
       if ('refused' in found) {
         return found;
@@ -195,7 +196,19 @@ function memoryRealmAccess(
           message: `there is no directory at ${url}`,
         };
       }
-      return { data: { id: url, type: 'directory', relationships } };
+      let entries = Object.entries(relationships).filter(
+        ([key]) => !omitNames?.includes(key.replace(/\/$/, '')),
+      );
+      let start = page ? page.number * page.size : 0;
+      let listed = page ? entries.slice(start, start + page.size) : entries;
+      return {
+        data: {
+          id: url,
+          type: 'directory',
+          relationships: Object.fromEntries(listed),
+        },
+        ...(page ? { meta: { total: entries.length } } : {}),
+      };
     },
     // A workspace at the caller's own prefix, as the realm server makes one;
     // an endpoint that holds one already is refused as existing.
