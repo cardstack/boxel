@@ -1,7 +1,7 @@
 // Pretui — CardPills: the cards a call found or touched, as pills or a grid, that open, select and fold.
 import Component from '@glimmer/component';
 import { StateGlyph } from './state-glyph';
-import { tracked } from '@glimmer/tracking';
+import { cached, tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { modifier } from 'ember-modifier';
@@ -105,7 +105,9 @@ export class CardPills extends Component<CardPillsSignature> {
     return this.shown.map((card) => ({ key: this.idOf(card), card }));
   }
   /** the set's one tab stop: the pill last focused, wherever a new `@cards`
-   * puts it, else the pill now in its place */
+   * puts it, else the pill now in its place. Every pill reads it, so it is
+   * worked out once per change. */
+  @cached
   private get stop(): number {
     let { rows, focusIndex, focusId } = this;
     if (rows[focusIndex]?.key === focusId) {
