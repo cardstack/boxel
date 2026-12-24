@@ -68,6 +68,22 @@ import type {
   RunOperationsInput,
 } from './procedures/run-operations.ts';
 import type { AtomicWrite, AtomicWritten } from './procedures/atomic-write.ts';
+import type {
+  AutomationRunListInput,
+  AutomationStatusInput,
+} from './procedures/automation-views.ts';
+import type {
+  RunCommitCheckOutcome,
+  RunCommitOutcome,
+} from './procedures/run-commit.ts';
+import type { FollowAutomationKeyApprovalsRequest } from './procedures/follow-automation-key-approvals.ts';
+import type { RunAdmissionAnswer } from '../automation-admission-route.ts';
+import type { AutomationListAnswer } from '../automation-list.ts';
+import type { AutomationReaderListDocument } from '../automation-reader-list.ts';
+import type { AutomationRunListAnswer } from '../automation-run-list.ts';
+import type { RunLogLine } from '../automation-run-log.ts';
+import type { AutomationStatusAnswer } from '../automation-status.ts';
+import type { AutomationWebhooksAnswer } from '../automation-webhooks.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -251,9 +267,50 @@ export interface RealmProcedureHost {
     runId: string,
     viewer: string,
   ): Promise<LooseSingleCardDocument | undefined>;
-  // Whether the user's sessions were revoked after a session issued at
-  // `issuedAt` (epoch seconds) was minted.
-  sessionRevoked(user: string, issuedAt: number): Promise<boolean>;
+  // The automation views' answers for `viewer`, who is looking (see
+  // `automationViewer`): an automation card's status (`answerAutomationStatus`),
+  // the realm's automations (`answerAutomationList`), the automations in
+  // other realms that read it (`answerAutomationReaderList`), an
+  // automation's runs (`answerAutomationRunList`), and the webhooks an
+  // automation may name (`answerAutomationWebhooks`). Each tells a viewer
+  // who isn't a direct writer of the realm only that.
+  automationStatus(
+    query: AutomationStatusInput & { viewer: string | undefined },
+  ): Promise<AutomationStatusAnswer>;
+  automationList(viewer: string | undefined): Promise<AutomationListAnswer>;
+  automationReaderList(
+    viewer: string | undefined,
+  ): Promise<{ status: 200; document: AutomationReaderListDocument }>;
+  automationRunList(
+    query: AutomationRunListInput & { viewer: string | undefined },
+  ): Promise<AutomationRunListAnswer>;
+  automationWebhooks(
+    viewer: string | undefined,
+  ): Promise<AutomationWebhooksAnswer>;
+  // Appends a run's script lines to its log, none of them carrying any of
+  // `secrets`, and reports the run's change where they record a milestone or
+  // a task. Answers how many it stored and dropped.
+  appendScriptRunLog(
+    run: AutomationRunCall,
+    lines: RunLogLine[],
+    secrets: string[],
+  ): Promise<{ stored: number; dropped: number }>;
+  // Checks each operation the run's automation declares as the run's
+  // identity (see `Realm.admitRunOperations`).
+  admitRunOperations(run: AutomationRunCall): Promise<RunAdmissionAnswer>;
+  // Commits the run's overlay in this realm, and logs on the run what the
+  // commit did (see `Realm.commitRunOverlay`). A commit that fails while
+  // writing is thrown.
+  commitRunOverlay(run: AutomationRunCall): Promise<RunCommitOutcome>;
+  // Whether this realm would commit the run's files now, writing and
+  // claiming nothing (see `Realm.checkRunCommit`).
+  checkRunCommit(run: AutomationRunCall): Promise<RunCommitCheckOutcome>;
+  // Starts the follow of the automations' key approvals a worker's index
+  // pass asks for: those it touched, or, after a from-scratch pass
+  // (`undefined`), every one. It settles on its own.
+  startKeyApprovalFollow(
+    touched: FollowAutomationKeyApprovalsRequest | undefined,
+  ): void;
   // A type's entry in the realm's definition cache, read without rendering
   // anything: found, or why not (`CachedDefinitionEntryResult`).
   cachedDefinitionEntry(
