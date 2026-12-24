@@ -934,6 +934,189 @@ const translates: Record<string, Translates> = {
     inputs: [{ seats: [1, 2] }, { seats: [] }],
     types: BOOKING_TYPES,
   },
+  'the type name in a try and beside ===, where it cannot throw and is text': {
+    source: `function(this: Booking) {
+      try {
+        const name = this.constructor.displayName;
+        return this.constructor.displayName.toLowerCase() === String(this.kind)
+          ? name
+          : name === \`\${this.label} Booking\`;
+      } catch {
+        return 0;
+      }
+    }`,
+    bxl: 'cardDisplayName as $name | if js_eq(js_lower(cardDisplayName); js_string(.kind)) then $name else js_eq($name; "\\(js_string(.label)) Booking") end',
+    inputs: [
+      { kind: 'booking', label: 'Group' },
+      { kind: 'group booking', label: null },
+    ],
+    types: BOOKING_TYPES,
+  },
+  'a try whose block cannot throw, whatever its catch returns': {
+    source: `function(this: Model) {
+      try {
+        const name = this.model?.name ?? this.name ?? 'Unnamed Model';
+        if (this.short) {
+          return name;
+        }
+      } catch (e) {
+        console.error('Model: no title', e);
+        return [e.message];
+      }
+      return (this.model?.tags ?? []).map((t) => t?.name).join(', ');
+    }`,
+    bxl: '(((if .model.name == null then .name else .model.name end) as $value | if $value == null then "Unnamed Model" else $value end)) as $name | if js_truthy(.short) then $name else js_join([(if .model.tags == null then [] else .model.tags end)[] as $t | $t.name]; ", ") end',
+    inputs: [
+      { model: { name: 'M', tags: [{ name: 'a' }, null] }, short: true },
+      { model: { name: 'M', tags: [{ name: 'a' }, null] }, short: false },
+      { model: null, name: null, short: 1 },
+      { model: null, name: null, short: 0 },
+    ],
+  },
+  // Joining text and comparing take a bigint beside anything.
+  'a try whose block works on a bigint without throwing': {
+    source: `function() {
+      try {
+        if (this.count > 1) return this.count + ' items';
+        return \`\${Number(this.count)} of \${-this.count}\`;
+      } catch {
+        return 'None';
+      }
+    }`,
+    bxl: 'if js_lt(1; .count) then js_add(.count; " items") else "\\(js_string(js_number(.count))) of \\(js_string(js_neg(.count)))" end',
+    inputs: [{ count: 3n }, { count: 1n }, { count: 2 }, { count: null }],
+  },
+  'a try whose string methods are called on text, at positions that are not bigints':
+    {
+      source: `function() {
+        try {
+          return (this.name ?? 'None').trim().slice(0, -1).padStart(4, this.fill ?? '-');
+        } catch {
+          return 0;
+        }
+      }`,
+      bxl: 'js_pad_start(js_slice(js_trim(if .name == null then "None" else .name end); 0; -1); 4; if .fill == null then "-" else .fill end)',
+      inputs: [
+        { name: ' abc ', fill: '*' },
+        { name: 'abcdefg', fill: 1n },
+        { name: null, fill: null },
+      ],
+    },
+  'a read after a try, which its catch does not cover': {
+    source:
+      "function() { try { if (this.a) return this.a; } catch { return 'x'; } return 'b' + this.b.c; }",
+    bxl: 'if js_truthy(.a) then .a else js_add("b"; .b.c) end',
+    inputs: [
+      { a: 1, b: null },
+      { a: 0, b: { c: 2 } },
+    ],
+  },
+  'a try in a switch case and in a callback': {
+    source:
+      "function() { switch (this.k) { case 'a': try { return this.xs?.map((x) => { try { return x?.n; } catch { return 0; } }); } catch { return []; } case 'b': return 'B'; } return 'C'; }",
+    bxl: 'if .k == "a" then if .xs == null then null else [.xs[] as $x | $x.n] end else if .k == "b" then "B" else "C" end end',
+    inputs: [
+      { k: 'a', xs: [{ n: 1 }, null] },
+      { k: 'a', xs: null },
+      { k: 'b' },
+      { k: 'c' },
+    ],
+  },
+  '=== between two values that are always primitives': {
+    source: `function() {
+      const name = String(this.name);
+      return [
+        this.a + this.b === this.c * 2,
+        Number(this.a) !== Math.round(this.c),
+        name === \`${'${this.first}'} x\`,
+        (this.a > 1) === !this.c,
+        (this.flag ? 'on' : 0) === this.a - 1,
+        this.xs?.join('-') === this.ys?.join('-'),
+        -this.a === -this.b,
+      ];
+    }`,
+    bxl: '(js_string(.name)) as $name | [js_eq(js_add(.a; .b); js_mul(.c; 2)), (js_eq(js_number(.a); js_round(.c)) | not), js_eq($name; "\\(js_string(.first)) x"), js_eq(js_lt(1; .a); (js_truthy(.c) | not)), js_eq(if js_truthy(.flag) then "on" else 0 end; js_sub(.a; 1)), js_eq(if .xs == null then null else js_join(.xs; "-") end; if .ys == null then null else js_join(.ys; "-") end), js_eq(js_neg(.a); js_neg(.b))]',
+    inputs: [
+      {
+        a: 1,
+        b: 3,
+        c: 2,
+        name: 'A x',
+        first: 'A',
+        flag: false,
+        xs: [1, 2],
+        ys: ['1', '2'],
+      },
+      { a: 0, b: -0, c: 0, name: 0, first: 0, flag: true, xs: null, ys: null },
+      {
+        a: 'x',
+        b: 'y',
+        c: 'z',
+        name: null,
+        first: null,
+        flag: 1,
+        xs: [],
+        ys: null,
+      },
+      {
+        a: '1',
+        b: 3,
+        c: 6.5,
+        name: '1 x',
+        first: 1,
+        flag: '',
+        xs: [null],
+        ys: [],
+      },
+    ],
+  },
+  '=== between the results of string methods': {
+    source: `function() {
+      return [
+        this.a?.trim().toLowerCase() === this.b?.trim().toLowerCase(),
+        this.a?.startsWith('x') !== this.b?.includes('x'),
+        this.a?.replace('x', this.b).toUpperCase() === this.b?.substring(1).padStart(3),
+      ];
+    }`,
+    bxl: '[js_eq(js_lower(js_trim(.a)); js_lower(js_trim(.b))), (js_eq(js_starts_with(.a; "x"); js_includes(.b; "x")) | not), js_eq(js_upper(js_replace(.a; "x"; .b)); js_pad_start(js_substring(.b; 1); 3))]',
+    inputs: [
+      { a: ' Xy', b: 'xY ' },
+      { a: 'x', b: 'ax' },
+      { a: 'x', b: '1  X' },
+      { a: null, b: null },
+      { a: 'x', b: null },
+    ],
+  },
+  "a callback's index compared with another": {
+    source:
+      'function() { return this.xs.map((x, i) => this.xs.filter((y, j) => i !== j && i === j + 1)); }',
+    bxl: 'if .xs == null then null else [(.xs | to_entries[]) as {key: $i, value: $x} | if .xs == null then null else [(.xs | to_entries[]) as {key: $j, value: $y} | if ((js_eq($i; $j) | not) and js_eq($i; js_add($j; 1))) then $y else empty end] end] end',
+    inputs: [{ xs: ['a', 'b', 'c'] }],
+  },
+  'a switch over true, and one over two values that are always primitives': {
+    source: `function() {
+      switch (true) {
+        case this.n > 10: return 'high';
+        case this.special: return 'special';
+      }
+      switch (this.n % 3) {
+        case this.m % 3: return 'same';
+        case 1:
+        case Number(this.k): return 'one or k';
+        default: return 'other';
+      }
+    }`,
+    bxl: 'if true == js_lt(10; .n) then "high" else if true == .special then "special" else (js_mod(.n; 3)) as $value | if js_eq($value; js_mod(.m; 3)) then "same" else if $value == 1 or js_eq($value; js_number(.k)) then "one or k" else "other" end end end end',
+    inputs: [
+      { n: 11, special: true, m: 0, k: 0 },
+      { n: 5, special: true, m: 0, k: 0 },
+      { n: 5, special: 1, m: 2, k: 0 },
+      { n: 4, special: null, m: 2, k: 0 },
+      { n: 3, special: false, m: 2, k: '0' },
+      { n: 5, special: false, m: 0, k: 0 },
+      { n: 'x', special: false, m: 'x', k: 'x' },
+    ],
+  },
 };
 
 // Each code is listed with a body that gives exactly that code, and the text
@@ -1051,8 +1234,8 @@ const rejects: Record<
   },
   'try-catch': {
     source:
-      "function() { try { return this.name; } catch (e) { return 'Untitled'; } }",
-    at: "try { return this.name; } catch (e) { return 'Untitled'; }",
+      "function() { try { return 'By ' + this.author.name; } catch (e) { return 'Unsigned'; } }",
+    at: "try { return 'By ' + this.author.name; } catch (e) { return 'Unsigned'; }",
   },
   throw: {
     source: "function() { throw 'unset'; }",
@@ -1106,6 +1289,97 @@ const rejects: Record<
   },
 };
 
+// Bodies whose `catch` returns something for an input that makes the
+// JavaScript throw. A translation has no `try`, so it gives `null` there: row
+// parity's `fallback-null`, which allows `null` for a fallback that is text.
+// `caught` holds those inputs with what the JavaScript gives, and `inputs` the
+// ones where nothing throws and the two agree.
+const nullsFallback: Record<
+  string,
+  Translates & { caught: [input: Record<string, unknown>, fallback: unknown][] }
+> = {
+  'a property of an empty link': {
+    source: `function(this: Invoice) {
+      try {
+        return this.customer.address.city;
+      } catch (e) {
+        return 'No city';
+      }
+    }`,
+    bxl: '.customer.address.city',
+    inputs: [{ customer: { address: { city: 'Example City' } } }],
+    caught: [
+      [{ customer: null }, 'No city'],
+      [{ customer: { address: null } }, 'No city'],
+    ],
+  },
+  'the branch, operand, item or list that decides the result': {
+    source: `function() {
+      try {
+        if (this.kind === 'link') return this.link?.target.name;
+        if (this.kind === 'and') return this.link.on && this.link.name;
+        if (this.kind === 'item') return this.items[0].name;
+        return this.items.map((i) => i?.name).join('/');
+      } catch (e) {
+        console.error('No label', e);
+        return 'Error: ' + (e ? 'failed' : 'none');
+      }
+    }`,
+    bxl: 'if (.kind == "link") then .link.target.name else if (.kind == "and") then if js_truthy(.link.on) then .link.name else .link.on end else if (.kind == "item") then (js_index(.items; 0)).name else if .items == null then null else js_join([.items[] as $i | $i.name]; "/") end end end end',
+    inputs: [
+      { kind: 'link', link: null },
+      { kind: 'link', link: { target: { name: 'T' } } },
+      { kind: 'and', link: { on: 0, name: 'L' } },
+      { kind: 'and', link: { on: true, name: 'L' } },
+      { kind: 'item', items: [{ name: 'I' }] },
+      { kind: 'list', items: [{ name: 'I' }, null, { name: 'J' }] },
+    ],
+    caught: [
+      [{ kind: 'link', link: { target: null } }, 'Error: failed'],
+      [{ kind: 'and', link: null }, 'Error: failed'],
+      [{ kind: 'item', items: null }, 'Error: failed'],
+      [{ kind: 'item', items: [] }, 'Error: failed'],
+      [{ kind: 'list', items: null }, 'Error: failed'],
+    ],
+  },
+  'a string method or a length whose result is returned': {
+    source: `function() {
+      try {
+        if (this.kind === 'length') return this.name.length;
+        if (this.kind === 'has') return this.name.includes('b');
+        return this.name.trim().split(',')[1].toUpperCase();
+      } catch {
+        return 'None';
+      }
+    }`,
+    bxl: 'if (.kind == "length") then js_length(.name) else if (.kind == "has") then js_includes(.name; "b") else js_upper(js_index(js_split(js_trim(.name); ","); 1)) end end',
+    inputs: [
+      { kind: 'length', name: 'ab' },
+      { kind: 'has', name: 'ab' },
+      { kind: 'part', name: ' a,b ' },
+    ],
+    caught: [
+      [{ kind: 'length', name: null }, 'None'],
+      [{ kind: 'has', name: null }, 'None'],
+      [{ kind: 'part', name: null }, 'None'],
+      [{ kind: 'part', name: 'a' }, 'None'],
+    ],
+  },
+  'a catch that returns null, which the translation gives exactly': {
+    source: 'function() { try { return this.a.b; } catch { return null; } }',
+    bxl: '.a.b',
+    inputs: [{ a: { b: 1 } }],
+    caught: [[{ a: null }, null]],
+  },
+};
+
+// An input as JSON, which has no bigint.
+function describeInput(input: Record<string, unknown>) {
+  return JSON.stringify(input, (_key, value) =>
+    typeof value === 'bigint' ? `${value}n` : value,
+  );
+}
+
 // Runs the authored TypeScript body as JavaScript with `this` bound to the
 // card's fields, and a `console` that prints nothing.
 function runJavaScript(
@@ -1119,7 +1393,7 @@ function runJavaScript(
   let fn = new Function(
     'console',
     `return ${stripTypeScriptTypes(expression)};`,
-  )({ log() {} });
+  )({ log() {}, error() {} });
   return fn.call(cardOf(input, type));
 }
 
@@ -1569,6 +1843,24 @@ const rejectsHelpers: Record<
       ['reads-clock', 'Date.now()'],
     ],
   },
+  'a helper called in a try, whose own reads can throw': {
+    modules: {
+      card: "const full = (p) => p.first + '!'; const safe = (p) => { try { return p.first; } catch { return 'x'; } };",
+    },
+    source:
+      "function () { try { return full(this.a); } catch { return safe(this.a) + '!'; } }",
+    reasons: [
+      [
+        'try-catch',
+        "try { return full(this.a); } catch { return safe(this.a) + '!'; }",
+      ],
+      [
+        'try-catch',
+        "try { return p.first; } catch { return 'x'; }",
+        'card safe',
+      ],
+    ],
+  },
   'helpers that call each other': {
     modules: {
       card: 'const isEven = (n) => n ? isOdd(n - 1) : true; const isOdd = (n) => n ? isEven(n - 1) : false; const start = (n) => isEven(n);',
@@ -1726,7 +2018,7 @@ for (let [name, fixture] of Object.entries(translatesHelpers)) {
       assert.deepEqual(
         normalize(runWithHelpers(result, input)),
         normalize(await runInModule(modules, source, input)),
-        `the JavaScript's value for ${JSON.stringify(input)}`,
+        `the JavaScript's value for ${describeInput(input)}`,
       );
     }
   };
@@ -1840,7 +2132,10 @@ tests['reads a helper below a template at its place in the authored source'] =
     );
   };
 
-for (let [name, fixture] of Object.entries(translates)) {
+for (let [name, fixture] of Object.entries({
+  ...translates,
+  ...nullsFallback,
+})) {
   tests[`translates ${name}`] = async (assert) => {
     let result = translateComputeVia(fixture.source);
     if (result.status !== 'translated') {
@@ -1854,7 +2149,7 @@ for (let [name, fixture] of Object.entries(translates)) {
         let actual = normalize(
           runTranslation(result.formula.source, input, type),
         );
-        let given = `${type?.name ?? ''}${JSON.stringify(input)}`;
+        let given = `${type?.name ?? ''}${describeInput(input)}`;
         if (typeof expected === 'number' && Number.isNaN(expected)) {
           assert.true(
             Number.isNaN(actual),
@@ -1868,6 +2163,23 @@ for (let [name, fixture] of Object.entries(translates)) {
           );
         }
       }
+    }
+  };
+}
+
+for (let [name, { caught, ...fixture }] of Object.entries(nullsFallback)) {
+  tests[`gives null for a catch's fallback: ${name}`] = async (assert) => {
+    for (let [input, fallback] of caught) {
+      assert.deepEqual(
+        normalize(runJavaScript(fixture.source, input)),
+        fallback,
+        `the catch's value for ${describeInput(input)}`,
+      );
+      assert.strictEqual(
+        runTranslation(fixture.bxl, input),
+        null,
+        `null for ${describeInput(input)}`,
+      );
     }
   };
 }
@@ -2065,6 +2377,193 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['mutation', 'seen[0] = x'],
     ],
   },
+  'a comparison where one side may be an object, or null rather than undefined':
+    {
+      source:
+        'function() { return [this.a + 1 === this.b, [this.a] === [this.a], (this.a ? this.a + 1 : null) === this.xs?.join(), this.xs[0] === String(this.a)]; }',
+      reasons: [
+        ['equality-without-literal', 'this.a + 1 === this.b'],
+        ['equality-without-literal', '[this.a] === [this.a]'],
+        [
+          'equality-without-literal',
+          '(this.a ? this.a + 1 : null) === this.xs?.join()',
+        ],
+        ['equality-without-literal', 'this.xs[0] === String(this.a)'],
+      ],
+    },
+  'a switch over null, or over a value that may be an object': {
+    source:
+      'function() { switch (null) { case this.a: return 1; case 1: return 2; } switch (undefined) { case helper(): return 3; } switch (this.a) { case this.b + 1: return 4; } }',
+    reasons: [
+      ['strict-nullish-equality', 'this.a'],
+      ['strict-nullish-equality', '1'],
+      ['helper-call', 'helper()'],
+      ['strict-nullish-equality', 'helper()'],
+      ['equality-without-literal', 'this.b + 1'],
+    ],
+  },
+  'a try with a read that is null in BXL and goes on to another value': {
+    source: `function() {
+      if (this.k === 1) { try { return 'Hi ' + this.a.b; } catch { return 'x'; } }
+      if (this.k === 2) { try { return this.a.b ?? 'y'; } catch { return 'x'; } }
+      if (this.k === 3) { try { const { b } = this.a; return b; } catch { return 'x'; } }
+      if (this.k === 4) { try { if (this.a.b) return 1; } catch { return 'x'; } }
+      if (this.k === 5) { try { return this.a?.b.c + 1; } catch { return 'x'; } }
+      if (this.k === 6) { try { return this.xs?.map((x) => x.n); } catch { return 'x'; } }
+      try { console.log(this.xs.join()); return 'z'; } catch { return 'x'; }
+    }`,
+    reasons: [
+      ['try-catch', "try { return 'Hi ' + this.a.b; } catch { return 'x'; }"],
+      ['try-catch', "try { return this.a.b ?? 'y'; } catch { return 'x'; }"],
+      [
+        'try-catch',
+        "try { const { b } = this.a; return b; } catch { return 'x'; }",
+      ],
+      ['try-catch', "try { if (this.a.b) return 1; } catch { return 'x'; }"],
+      ['try-catch', "try { return this.a?.b.c + 1; } catch { return 'x'; }"],
+      [
+        'try-catch',
+        "try { return this.xs?.map((x) => x.n); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { console.log(this.xs.join()); return 'z'; } catch { return 'x'; }",
+      ],
+    ],
+  },
+  // JavaScript throws at each of these for a bigint, and BXL only where the
+  // formula evaluates it, which a dropped statement or argument never is.
+  'a try with arithmetic, which throws for a bigint beside a number': {
+    source: `function() {
+      if (this.k === 1) { try { Math.round(this.n); return 'ok'; } catch { return 'x'; } }
+      if (this.k === 2) { try { console.log(this.n - 1); return 'ok'; } catch { return 'x'; } }
+      if (this.k === 3) { try { return Math.round(1, this.n * 2); } catch { return 'x'; } }
+      if (this.k === 4) { try { return this.xs?.join(',', this.n / 2); } catch { return 'x'; } }
+      if (this.k === 5) { try { return this.n + this.m; } catch { return 'x'; } }
+      if (this.k === 6) { try { return Math.max(this.n, 0); } catch { return 0; } }
+      try { return (this.xs ?? []).map((x) => x % 2); } catch { return []; }
+    }`,
+    reasons: [
+      [
+        'try-catch',
+        "try { Math.round(this.n); return 'ok'; } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { console.log(this.n - 1); return 'ok'; } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return Math.round(1, this.n * 2); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return this.xs?.join(',', this.n / 2); } catch { return 'x'; }",
+      ],
+      ['try-catch', "try { return this.n + this.m; } catch { return 'x'; }"],
+      ['try-catch', 'try { return Math.max(this.n, 0); } catch { return 0; }'],
+      [
+        'try-catch',
+        'try { return (this.xs ?? []).map((x) => x % 2); } catch { return []; }',
+      ],
+    ],
+  },
+  'a try with a string method on null whose result goes on to another value': {
+    source: `function() {
+      if (this.k === 1) { try { return 'Hi ' + this.a.trim(); } catch { return 'x'; } }
+      if (this.k === 2) { try { if (this.a.includes('b')) return 'y'; } catch { return 'x'; } }
+      try { return this.a.length === 0; } catch { return 'x'; }
+    }`,
+    reasons: [
+      [
+        'try-catch',
+        "try { return 'Hi ' + this.a.trim(); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { if (this.a.includes('b')) return 'y'; } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return this.a.length === 0; } catch { return 'x'; }",
+      ],
+    ],
+  },
+  "a try with a string method's position or length, which throws for a bigint":
+    {
+      source: `function() {
+      if (this.k === 1) { try { return this.a?.slice(this.n ?? 0); } catch { return 'x'; } }
+      if (this.k === 2) { try { return this.a?.substring(0, this.n ?? 0); } catch { return 'x'; } }
+      if (this.k === 3) { try { return this.a?.split(',', this.n ?? 0); } catch { return 'x'; } }
+      if (this.k === 4) { try { return this.a?.padStart(this.n); } catch { return 'x'; } }
+      if (this.k === 5) { try { return this.a?.includes('b', this.n); } catch { return 'x'; } }
+      if (this.k === 6) { try { return this.a?.startsWith('b', this.n); } catch { return 'x'; } }
+      try { return this.a?.endsWith('b', this.n ?? 0); } catch { return 'x'; }
+    }`,
+      reasons: [
+        [
+          'try-catch',
+          "try { return this.a?.slice(this.n ?? 0); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.substring(0, this.n ?? 0); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.split(',', this.n ?? 0); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.padStart(this.n); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.includes('b', this.n); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.startsWith('b', this.n); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.endsWith('b', this.n ?? 0); } catch { return 'x'; }",
+        ],
+      ],
+    },
+  '=== with a slice, a split or a length, which may be a list or an object': {
+    source:
+      'function() { return [this.a?.slice(1) === String(this.b), this.a?.split(1) === String(this.b), this.a?.length === Number(this.b)]; }',
+    reasons: [
+      ['equality-without-literal', 'this.a?.slice(1) === String(this.b)'],
+      ['equality-without-literal', 'this.a?.split(1) === String(this.b)'],
+      ['equality-without-literal', 'this.a?.length === Number(this.b)'],
+    ],
+  },
+  'a try that can throw, whose fallback is not text or whose result is not the field':
+    {
+      source:
+        "function() { if (this.k) { try { return this.a.b; } catch { return 0; } } return this.xs.map((x) => { try { return x.n; } catch { return 'x'; } }); }",
+      reasons: [
+        ['try-catch', 'try { return this.a.b; } catch { return 0; }'],
+        ['try-catch', "try { return x.n; } catch { return 'x'; }"],
+      ],
+    },
+  'a catch that does more than return a value, or a finally': {
+    source:
+      'function() { if (this.a) { try { return 1; } catch {} } if (this.b) { try { return 1; } catch { if (this.c) return 2; return 3; } } try { return 1; } catch { return 2; } finally { this.d; } }',
+    reasons: [
+      ['try-catch', 'try { return 1; } catch {}'],
+      [
+        'try-catch',
+        'try { return 1; } catch { if (this.c) return 2; return 3; }',
+      ],
+      [
+        'try-catch',
+        'try { return 1; } catch { return 2; } finally { this.d; }',
+      ],
+    ],
+  },
   'an async callback, a default and a list pattern': {
     source:
       'function() { return this.a.map(async (x) => x).map((x = 1) => x).map(([x]) => x); }',
@@ -2183,24 +2682,24 @@ const reportsEveryReason: Record<
   },
   'inside a try': {
     source:
-      'function() { try { return parse(this.a); } catch (e) { return e.message; } }',
+      'function() { try { return parse(this.a.b); } catch (e) { return e.message; } }',
     reasons: [
       [
         'try-catch',
-        'try { return parse(this.a); } catch (e) { return e.message; }',
+        'try { return parse(this.a.b); } catch (e) { return e.message; }',
       ],
-      ['helper-call', 'parse(this.a)'],
+      ['helper-call', 'parse(this.a.b)'],
     ],
   },
   "with a loop's and a catch's destructured names bound": {
     source:
-      'function() { let t = 0; for (const [k, v] of this.m) { t += v; } try { return t; } catch ({ message, ...rest }) { return rest; } }',
+      'function() { let t = 0; for (const [k, v] of this.m) { t += v; } try { return t + this.a.b; } catch ({ message, ...rest }) { return rest; } }',
     reasons: [
       ['loop', 'for (const [k, v] of this.m) { t += v; }'],
       ['mutation', 't += v'],
       [
         'try-catch',
-        'try { return t; } catch ({ message, ...rest }) { return rest; }',
+        'try { return t + this.a.b; } catch ({ message, ...rest }) { return rest; }',
       ],
     ],
   },

@@ -969,13 +969,13 @@ computed field resolves them. Seven rules hold them together:
 The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
 `js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
-`js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
+`js_le/2`, `js_eq/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
 `js_min/2`, `js_index/2`, `js_join/2`, `js_length/1`, and the methods in its
 `METHODS` table: `js_trim/1`, `js_upper/1`, `js_lower/1`, `js_slice/2,3`,
 `js_substring/2,3`, `js_split/2,3`, `js_includes/2,3`, `js_starts_with/2,3`,
 `js_ends_with/2,3`, `js_pad_start/2,3` and `js_replace/3`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
-arithmetic operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
+arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
 and `min`, `v[n]` on a string, array or object, an array's
 `join(separator)`, `.length`, and the string methods they are named for,
 coercions included, for the translator that turns
@@ -992,6 +992,11 @@ to call them.
   ToPrimitive (`jsPrimitive`) and then apply JavaScript's own operator, so
   ToNumeric, the bigint rules and string comparison by UTF-16 code unit hold
   by construction rather than by reimplementation. Keep new ones that way.
+- `js_eq` is `===`, which converts nothing, so it is the exception to the rule
+  above. jq's `==` agrees with it except on bigints, no two of which `==` finds
+  equal, and on two objects, which JavaScript compares by identity and `js_eq`
+  refuses. The translator uses it only where neither side can be an object,
+  and `==` where one side is a literal.
 - `js_number` is `Number()`, which converts a bigint, while the `Math`
   builtins use ECMAScript ToNumber (`jsNumber`), which refuses one as `Math`
   does. Unary `+` and `**` follow neither (`+1n` throws, `2n ** 3n` works),
