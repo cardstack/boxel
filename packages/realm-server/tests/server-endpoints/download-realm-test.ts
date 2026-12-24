@@ -61,6 +61,192 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     );
   });
 
+  test('limits how often each caller downloads a realm', async function (assert) {
+    let download = (token?: string) => {
+      let request = context.request
+        .get('/_download-realm')
+        .query({ realm: testRealmURL.href });
+      if (token) {
+        request.set('Authorization', `Bearer ${token}`);
+      }
+      return request.buffer(true).parse(binaryParser);
+    };
+    let tokenFor = (user: string) =>
+      createJWT({ user, sessionRoom: '!test:localhost' }, realmSecretSeed);
+
+    // A refused request reads no files, so it isn't counted.
+    let missing = new URL('/missing/', testRealmURL.origin).href;
+    for (let i = 0; i < 12; i++) {
+      await context.request.get('/_download-realm').query({ realm: missing });
+    }
+    for (let i = 1; i <= 10; i++) {
+      assert.strictEqual(
+        (await download()).status,
+        200,
+        `anonymous download ${i} is served`,
+      );
+    }
+    let refused = await download();
+    assert.strictEqual(refused.status, 429, 'the next one is refused');
+    assert.true(
+      refused.body.toString().includes('"code":"rate-limited"'),
+      'the refusal has a code',
+    );
+    let retryAfter = Number(refused.headers['retry-after']);
+    assert.true(retryAfter > 0, `it says when to try again (${retryAfter}s)`);
+    assert.true(retryAfter <= 360, 'which is when the next download refills');
+
+    let alice = tokenFor('@alice:localhost');
+    for (let i = 1; i <= 30; i++) {
+      assert.strictEqual(
+        (await download(alice)).status,
+        200,
+        `a signed-in caller at that address is served download ${i}`,
+      );
+    }
+    assert.strictEqual(
+      (await download(alice)).status,
+      429,
+      'a signed-in caller has a limit too',
+    );
+    assert.strictEqual(
+      (await download(tokenFor('@bob:localhost'))).status,
+      200,
+      'one account does not use up another',
+    );
+  });
+
+  test('counts a large realm as several downloads', async function (assert) {
+    // The recorded sizes add up to just over eight downloads' worth.
+    await context.dbAdapter.execute(
+      `DELETE FROM realm_file_meta WHERE realm_url = '${testRealmURL.href}'`,
+    );
+    await context.dbAdapter.execute(
+      `INSERT INTO realm_file_meta (realm_url, file_path, created_at, content_size)
+       VALUES ('${testRealmURL.href}', 'a.bin', 1, 400000000),
+              ('${testRealmURL.href}', 'b.bin', 1, 400000001),
+              ('${testRealmURL.href}', 'no-size.json', 1, NULL)`,
+    );
+    let download = () =>
+      context.request
+        .get('/_download-realm')
+        .query({ realm: testRealmURL.href })
+        .buffer(true)
+        .parse(binaryParser);
+
+    assert.strictEqual((await download()).status, 200, 'the first is served');
+    let refused = await download();
+    assert.strictEqual(refused.status, 429, 'the second is refused');
+    // Nine of ten are gone, and one refills every 360 seconds.
+    let retryAfter = Number(refused.headers['retry-after']);
+    assert.true(
+      retryAfter > 7 * 360,
+      `not before eight refill (${retryAfter}s)`,
+    );
+    assert.true(retryAfter <= 8 * 360, 'and as soon as they do');
+
+    await context.dbAdapter.execute(`DELETE FROM rate_limit_buckets`);
+    await context.dbAdapter.execute(
+      `UPDATE realm_file_meta SET content_size = 2000000000
+       WHERE realm_url = '${testRealmURL.href}' AND file_path = 'a.bin'`,
+    );
+    assert.strictEqual(
+      (await download()).status,
+      200,
+      'a realm that counts as more than the whole allowance is still served',
+    );
+    assert.strictEqual((await download()).status, 429, 'and uses all of it');
+  });
+
+  test('counts a published realm as its source does', async function (assert) {
+    // A published realm's own files have no recorded sizes.
+    let source = new URL('/large-source/', testRealmURL.origin).href;
+    await context.dbAdapter.execute(
+      `UPDATE realm_file_meta SET content_size = NULL
+       WHERE realm_url = '${testRealmURL.href}'`,
+    );
+    await context.dbAdapter.execute(
+      `INSERT INTO realm_file_meta (realm_url, file_path, created_at, content_size)
+       VALUES ('${source}', 'a.bin', 1, 850000000)`,
+    );
+    await context.dbAdapter.execute(
+      `DELETE FROM realm_registry WHERE url = '${testRealmURL.href}'`,
+    );
+    await context.dbAdapter.execute(
+      `INSERT INTO realm_registry (url, kind, disk_id, owner_username, source_url, pinned)
+       VALUES ('${testRealmURL.href}', 'published', '${uuidv4()}', 'owner', '${source}', false)`,
+    );
+    let download = () =>
+      context.request
+        .get('/_download-realm')
+        .query({ realm: testRealmURL.href })
+        .buffer(true)
+        .parse(binaryParser);
+
+    assert.strictEqual((await download()).status, 200, 'the first is served');
+    assert.strictEqual(
+      (await download()).status,
+      429,
+      'the second is refused, since each counts as nine of ten',
+    );
+  });
+
+  test('limits signed-in callers by where they call from, however many accounts they use', async function (assert) {
+    // Each download counts as 30, an account's whole allowance.
+    await context.dbAdapter.execute(
+      `INSERT INTO realm_file_meta (realm_url, file_path, created_at, content_size)
+       VALUES ('${testRealmURL.href}', 'big-1.bin', 1, 2000000000),
+              ('${testRealmURL.href}', 'big-2.bin', 1, 950000000)`,
+    );
+    let statuses: number[] = [];
+    for (let account of ['a', 'b', 'c', 'd']) {
+      let token = createJWT(
+        { user: `@${account}:localhost`, sessionRoom: '!test:localhost' },
+        realmSecretSeed,
+      );
+      let response = await context.request
+        .get('/_download-realm')
+        .query({ realm: testRealmURL.href })
+        .set('Authorization', `Bearer ${token}`)
+        .buffer(true)
+        .parse(binaryParser);
+      statuses.push(response.status);
+    }
+    assert.deepEqual(
+      statuses,
+      [200, 200, 200, 429],
+      'the fourth account is refused, though it has downloaded nothing',
+    );
+  });
+
+  test('refuses a download it cannot count', async function (assert) {
+    await context.dbAdapter.execute(
+      `ALTER TABLE rate_limit_buckets RENAME TO rate_limit_buckets_gone`,
+    );
+    let token = createJWT(
+      { user: '@alice:localhost', sessionRoom: '!test:localhost' },
+      realmSecretSeed,
+    );
+    for (let [caller, authorization] of [
+      ['a caller who is not signed in', undefined],
+      ['a signed-in caller', `Bearer ${token}`],
+    ] as const) {
+      let request = context.request
+        .get('/_download-realm')
+        .query({ realm: testRealmURL.href });
+      if (authorization) {
+        request.set('Authorization', authorization);
+      }
+      let response = await request;
+      assert.strictEqual(response.status, 503, `${caller} is refused`);
+      assert.strictEqual(
+        response.body.errors?.[0]?.code,
+        'rate-limit-unavailable',
+        `${caller} is told why`,
+      );
+    }
+  });
+
   test('requires auth when realm is not public', async function (assert) {
     await context.dbAdapter.execute(
       `DELETE FROM realm_user_permissions WHERE realm_url = '${testRealmURL.href}' AND username = '*'`,

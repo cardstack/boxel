@@ -31,8 +31,14 @@ import type { MeteredCharges } from './metered-charges.ts';
 import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
 import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
+import type { NodeDefinitions } from './node-definitions/node-definitions.ts';
 import * as Tasks from './tasks/index.ts';
-import type { WorkerArgs, TaskArgs, MintRunToken } from './tasks/index.ts';
+import type {
+  WorkerArgs,
+  TaskArgs,
+  MintRunToken,
+  RewriteRealmFiles,
+} from './tasks/index.ts';
 import type { CreateOAuthTabAuth } from './oauth-tab-token.ts';
 import type { AutomationAdmissionChecks } from './automation-admission.ts';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
@@ -262,6 +268,8 @@ export class Worker {
   #dbAdapter: DBAdapter;
   #prerenderer: Prerenderer;
   #createIndexVisitProducer: CreateIndexVisitProducer | undefined;
+  // See `TaskArgs.nodeDefinitions`.
+  readonly nodeDefinitions: NodeDefinitions | undefined;
   #queuePublisher: QueuePublisher;
   #virtualNetwork: VirtualNetwork;
   #matrixURL: URL;
@@ -272,6 +280,7 @@ export class Worker {
   #reportStatus: ((args: StatusArgs) => void) | undefined;
   #reportProgress: ((event: IndexingProgressEvent) => void) | undefined;
   #reportRealmEvent: ((event: RealmEventContent) => void) | undefined;
+  #rewriteRealmFiles: RewriteRealmFiles | undefined;
   #realmServerMatrixUsername;
   #indexJobsOnly: boolean;
   #shadowIndexOnly: boolean;
@@ -298,8 +307,10 @@ export class Worker {
     reportStatus,
     reportProgress,
     reportRealmEvent,
+    rewriteRealmFiles,
     prerenderer,
     createIndexVisitProducer,
+    createNodeDefinitions,
     createPrerenderAuth,
     createOAuthTabAuth,
     mintRunToken,
@@ -326,9 +337,16 @@ export class Worker {
     prerenderer: Prerenderer;
     // See `TaskArgs.createIndexVisitProducer`.
     createIndexVisitProducer?: CreateIndexVisitProducer;
+    // Makes the worker's `TaskArgs.nodeDefinitions`, which reads realms with
+    // the worker's own sessions.
+    createNodeDefinitions?: (
+      args: Pick<TaskArgs, 'getAuthedFetch'>,
+    ) => NodeDefinitions;
     reportStatus?: (args: StatusArgs) => void;
     reportProgress?: (event: IndexingProgressEvent) => void;
     reportRealmEvent?: (event: RealmEventContent) => void;
+    // See `TaskArgs.rewriteRealmFiles`.
+    rewriteRealmFiles?: RewriteRealmFiles;
     // When true, register handlers only for INDEX_JOB_TYPES so this worker
     // is a dedicated indexing lane — see INDEX_JOB_TYPES above.
     indexJobsOnly?: boolean;
@@ -362,6 +380,7 @@ export class Worker {
     this.#reportStatus = reportStatus;
     this.#reportProgress = reportProgress;
     this.#reportRealmEvent = reportRealmEvent;
+    this.#rewriteRealmFiles = rewriteRealmFiles;
     this.#realmServerMatrixUsername = realmServerMatrixUsername;
     this.#dbAdapter = dbAdapter;
     this.#queuePublisher = queuePublisher;
@@ -378,6 +397,9 @@ export class Worker {
     this.#meteredCharges = meteredCharges;
     this.#oauthProviderCleanup = oauthProviderCleanup;
     this.#aiBatchSettlement = aiBatchSettlement;
+    this.nodeDefinitions = createNodeDefinitions?.({
+      getAuthedFetch: this.makeAuthedFetch.bind(this),
+    });
   }
 
   async run() {
@@ -397,12 +419,14 @@ export class Worker {
       prerenderer: this.#prerenderer,
       createIndexVisitProducer: this.#createIndexVisitProducer,
       definitionLookup,
+      nodeDefinitions: this.nodeDefinitions,
       virtualNetwork: this.#virtualNetwork,
       queuePublisher: this.#queuePublisher,
       getAuthedFetch: this.makeAuthedFetch.bind(this),
       reportStatus: this.reportStatus.bind(this),
       reportProgress: this.reportProgress.bind(this),
       reportRealmEvent: this.reportRealmEvent.bind(this),
+      rewriteRealmFiles: this.#rewriteRealmFiles,
       createPrerenderAuth: this.#createPrerenderAuth,
       createOAuthTabAuth: this.#createOAuthTabAuth,
       mintRunToken: this.#mintRunToken,

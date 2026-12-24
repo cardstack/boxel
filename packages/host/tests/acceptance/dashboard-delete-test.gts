@@ -1,5 +1,6 @@
 import {
   click,
+  find,
   findAll,
   settled,
   waitFor,
@@ -247,9 +248,49 @@ export class Person extends CardDef {}
     );
   });
 
-  // The deleted workspace is gone by the time its modal returns focus. The
-  // focus trap returns focus after a timeout that settled() doesn't track,
-  // so this waits for it.
+  // An open modal dialog whose ancestor moves leaves the top layer without
+  // closing, so a tile that re-sorts must not carry its dialog with it.
+  test('the delete confirmation stays modal when another workspace moves ahead of it', async function (assert) {
+    setDashboardWidth('40rem');
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    let hour = 60 * 60 * 1000;
+    for (let [i, url] of [
+      ownedRealmURL,
+      sharedRealmURL,
+      readOnlyRealmURL,
+      delegatedOwnerRealmURL,
+    ].entries()) {
+      overrideRealmInfo(url, {
+        updatedAt: new Date(TEST_CLOCK_INSTANT - i * hour).toISOString(),
+      });
+    }
+    await settled();
+
+    let modal = `[data-test-delete-modal="${ownedRealmURL}"]`;
+    await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
+    await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+    await waitFor(modal);
+
+    // A write to another workspace makes it the most recently updated.
+    overrideRealmInfo(sharedRealmURL, {
+      updatedAt: new Date(TEST_CLOCK_INSTANT + hour).toISOString(),
+    });
+    await settled();
+
+    assert.deepEqual(
+      findAll(RECENT_TILES)
+        .slice(0, 2)
+        .map((el) => el.getAttribute('data-test-workspace')),
+      ['Shared Workspace', 'Owned Workspace'],
+      'the other workspace moves ahead of the open one',
+    );
+    assert.true(
+      find(modal)?.matches(':modal'),
+      'the confirmation is still modal',
+    );
+  });
+
+  // The deleted workspace is gone by the time its modal returns focus.
   test('deleting a workspace moves focus to the workspace that takes its place in its list', async function (assert) {
     // Two columns hold New Workspace and five tiles, so all four workspaces
     // are tiles however wide the test runner is.
@@ -285,10 +326,6 @@ export class Person extends CardDef {}
     await waitFor(`[data-test-delete-modal="${ownedRealmURL}"]`);
     await click('[data-test-confirm-delete-button]');
 
-    await waitUntil(
-      () => document.activeElement?.closest('[data-test-workspace-list]'),
-      { timeoutMessage: 'focus never returned to a workspace' },
-    );
     assert
       .dom('[data-test-workspace="Owned Workspace"]')
       .doesNotExist('the deleted workspace has left the list');

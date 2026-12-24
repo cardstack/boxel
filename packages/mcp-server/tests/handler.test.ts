@@ -34,6 +34,7 @@ import { CARD_SCHEMA_TOOL_NAME } from '../src/tools/card-schema.ts';
 import { CHECK_TOOL_NAME } from '../src/tools/check.ts';
 import { CREATE_CARDS_TOOL_NAME } from '../src/tools/create-cards.ts';
 import { EDIT_FILE_TOOL_NAME } from '../src/tools/edit-file.ts';
+import { INVOKE_OPERATION_TOOL_NAME } from '../src/tools/invoke-operation.ts';
 import { UPDATE_CARDS_TOOL_NAME } from '../src/tools/update-cards.ts';
 import { FETCH_TOOL_NAME } from '../src/tools/fetch.ts';
 import { READ_CARD_TOOL_NAME } from '../src/tools/read-card.ts';
@@ -210,6 +211,7 @@ test("tools/list lists the server's own tools", async () => {
     CREATE_CARDS_TOOL_NAME,
     UPLOAD_FILE_TOOL_NAME,
     EDIT_FILE_TOOL_NAME,
+    INVOKE_OPERATION_TOOL_NAME,
     UPDATE_CARDS_TOOL_NAME,
   ]);
 });
