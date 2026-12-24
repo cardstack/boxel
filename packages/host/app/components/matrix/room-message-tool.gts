@@ -2899,6 +2899,17 @@ export default class RoomMessageTool extends Component<Signature> {
     return Boolean(message && message.trim() !== this.failureHeadline);
   }
 
+  // A stopped row offers Details only when it lists what the run changed
+  // before the stop, which the one-line clamp can cut off.
+  private get offersFailureDetails() {
+    if (!this.failureHasDetails) {
+      return false;
+    }
+    return (
+      !this.isStopped || stoppedRunChanges(this.failureMessage ?? '').length > 0
+    );
+  }
+
   // A tool's own record shows unwrapped; a script's steps show even when its
   // result card has nothing else in it.
   private get showsUnwrappedResult() {
@@ -3560,7 +3571,7 @@ export default class RoomMessageTool extends Component<Signature> {
                 }}
               />
             {{/unless}}
-            {{#if (and this.failureHasDetails (not this.isStopped))}}
+            {{#if this.offersFailureDetails}}
               <ToolReceiptAction
                 @label={{if this.showFailureDetails 'Less' 'Details'}}
                 @onAct={{this.toggleFailureDetails}}

@@ -826,6 +826,11 @@ module('Integration | Component | RoomMessage', function (hooks) {
       .hasText(
         'Stopped by you · Files already saved by this run: http://test-realm/test/a.json, http://test-realm/test/b.json · Host URL changes this run already made: Mounted https://my-site.boxel.site/',
       );
+    assert
+      .dom(
+        '[data-test-tool-call-id="stopped-call"] [data-test-tool-failure-details]',
+      )
+      .exists('Details opens a line the clamp cuts off');
   });
 
   // A run-realm-code call that switches the automation at

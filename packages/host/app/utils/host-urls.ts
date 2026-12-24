@@ -6,9 +6,6 @@ import config from '@cardstack/host/config/environment';
 
 import type RealmServerService from '../services/realm-server';
 
-// A URL's host and path, which name an address whatever its scheme. The host
-// builds `https://` URLs, and the realm server gives a host URL the scheme it
-// is served with.
 // The Realm Runner calls that mount and unmount a host URL. Each takes
 // effect for visitors at once, and an unmount of a site name gives the name
 // up, so the user approves every run that names one: no "Always for this
@@ -22,6 +19,9 @@ export function isHostURLCall(call: string): boolean {
   return (HOST_URL_CALLS as readonly string[]).includes(call);
 }
 
+// A URL's host and path, which name an address whatever its scheme. The host
+// builds `https://` URLs, and the realm server gives a host URL the scheme it
+// is served with.
 export function hostAndPath(url: string): string {
   let parsed = new URL(url);
   return `${parsed.host}${ensureTrailingSlash(parsed.pathname)}`;
