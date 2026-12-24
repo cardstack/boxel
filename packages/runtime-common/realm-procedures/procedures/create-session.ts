@@ -65,8 +65,9 @@ async function create(
   clearance: Clearance,
   host: Reads,
 ): Promise<SessionCreated | Refusal> {
-  // The realm's own Matrix client signs in before the body is judged, as it
-  // must to ask a homeserver about the token.
+  // The realm's own Matrix client signs in before a malformed body is
+  // refused, so a sign-in that fails answers before the refusal does, and it
+  // must be signed in to ask a homeserver about the token.
   await host.ensureMatrixLogin();
   if ('malformed' in input) {
     return invalidInput(clearance, input.malformed);

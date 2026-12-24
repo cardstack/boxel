@@ -4,6 +4,8 @@ import { basename } from 'path';
 import type { RealmPermissions } from '@cardstack/runtime-common';
 import {
   CAPTURE_URL_TOKEN_SCOPE,
+  CAPTURE_URL_TOKEN_TTL_MS,
+  MAX_CAPTURE_URLS_PER_SIGNING_REQUEST,
   type CaptureURLTokenClaims,
 } from '@cardstack/runtime-common/capture-url-token';
 import { parseSessionRequest } from '@cardstack/runtime-common/matrix-backend-authentication';
@@ -313,14 +315,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       );
       for (let { expiresAt } of signed) {
         let expires = Date.parse(expiresAt!);
-        let fifteenMinutes = 15 * 60 * 1000;
         assert.ok(
-          expires >= before + fifteenMinutes,
-          'expires no sooner than fifteen minutes from the call',
+          expires >= before + CAPTURE_URL_TOKEN_TTL_MS,
+          "expires no sooner than the token's lifetime from the call",
         );
         assert.ok(
-          expires <= after + fifteenMinutes,
-          'expires no later than fifteen minutes from the call',
+          expires <= after + CAPTURE_URL_TOKEN_TTL_MS,
+          "expires no later than the token's lifetime from the call",
         );
       }
     });
@@ -336,12 +337,19 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       ]);
     });
 
-    test('a list that is not 1 to 100 strings is refused before the signer is asked', async function (assert) {
+    test('a list that is not 1 to the cap of strings is refused before the signer is asked', async function (assert) {
       let cases: [string, SignCaptureURLsInput][] = [
         ['unreadable', 'unreadable'],
         ['missing', { urls: undefined }],
         ['empty', { urls: [] }],
-        ['too many', { urls: new Array(101).fill(CAPTURE) }],
+        [
+          'too many',
+          {
+            urls: new Array(MAX_CAPTURE_URLS_PER_SIGNING_REQUEST + 1).fill(
+              CAPTURE,
+            ),
+          },
+        ],
         ['not strings', { urls: [CAPTURE, 7] }],
       ];
       for (let [label, input] of cases) {
@@ -353,7 +361,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           refusal.message,
           label === 'unreadable'
             ? 'Request body must be JSON with a "urls" array'
-            : '"urls" must be an array of 1-100 strings',
+            : `"urls" must be an array of 1-${MAX_CAPTURE_URLS_PER_SIGNING_REQUEST} strings`,
           label,
         );
       }
@@ -361,11 +369,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       resultOf(
         await execute(
           signCaptureURLs,
-          { urls: new Array(100).fill(CAPTURE) },
+          {
+            urls: new Array(MAX_CAPTURE_URLS_PER_SIGNING_REQUEST).fill(CAPTURE),
+          },
           host,
         ),
       );
-      assert.ok(true, 'a list of 100 is signed');
+      assert.ok(true, 'a list at the cap is signed');
     });
 
     test('one URL that is not a capture URL of this realm refuses the whole call', async function (assert) {
