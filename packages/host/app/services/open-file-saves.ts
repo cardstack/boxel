@@ -71,7 +71,21 @@ export default class OpenFileSavesService extends Service {
   constructor(owner: Owner) {
     super(owner);
     this.session.register(this);
+    window.addEventListener('beforeunload', this.confirmUnload);
   }
+
+  willDestroy() {
+    super.willDestroy();
+    window.removeEventListener('beforeunload', this.confirmUnload);
+  }
+
+  // Refused text is kept only in memory, so the browser asks before the page
+  // goes away with it.
+  private confirmUnload = (event: BeforeUnloadEvent) => {
+    if (this.refusedTexts.size > 0) {
+      event.preventDefault();
+    }
+  };
 
   resetState() {
     this.lastSaves.clear();

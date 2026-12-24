@@ -1253,6 +1253,26 @@ module('Acceptance | code submode | editor tests', function (hooks) {
       });
     }
 
+    test('the browser asks before the page goes away with refused edits', async function (assert) {
+      let asksBeforeUnload = () =>
+        !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+      await edit('saved edit');
+      assert.false(asksBeforeUnload(), 'saved edits need no prompt');
+
+      await writeSilently('from elsewhere');
+      await edit('my edit');
+      await waitFor('[data-test-refused-save]');
+      assert.true(asksBeforeUnload(), 'refused edits would be lost');
+
+      await openFile(OTHER_FILE);
+      assert.true(asksBeforeUnload(), 'so would those of a closed file');
+
+      await openFile(FILE);
+      await click('[data-test-save-over-newer-version]');
+      assert.dom('[data-test-refused-save]').doesNotExist();
+      assert.false(asksBeforeUnload(), 'no refused edits are left');
+    });
+
     test('the editor takes no typing while edits are saved over the newer version', async function (assert) {
       let isReadOnly = () =>
         monacoService.editor!.getOption(MonacoSDK.editor.EditorOption.readOnly);
