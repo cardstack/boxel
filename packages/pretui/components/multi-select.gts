@@ -35,6 +35,9 @@ export class MultiSelect extends Component<MultiSelectSignature> {
   get listboxId() {
     return `${guidFor(this)}-listbox`;
   }
+  get triggerId() {
+    return `${guidFor(this)}-trigger`;
+  }
   optionId = (index: number) => `${guidFor(this)}-opt-${index}`;
   get activeId(): string | undefined {
     return this.open && this.args.options.length ? this.optionId(this.hi) : undefined;
@@ -94,7 +97,8 @@ export class MultiSelect extends Component<MultiSelectSignature> {
     this.hi = index;
   };
   // The open list owns Escape: it closes before an overlay or the card around
-  // it can act on the key.
+  // it can act on the key. A clicked option takes focus off the trigger, so
+  // closing puts it back.
   closeOnEscape = (e: Event) => {
     if ((e as KeyboardEvent).key !== 'Escape') {
       return;
@@ -102,6 +106,7 @@ export class MultiSelect extends Component<MultiSelectSignature> {
     e.preventDefault();
     e.stopPropagation();
     this.close();
+    document.getElementById(this.triggerId)?.focus();
   };
   onKey = (e: Event) => {
     let ev = e as KeyboardEvent;
@@ -151,6 +156,7 @@ export class MultiSelect extends Component<MultiSelectSignature> {
       <Popup @open={{this.open}} @matchWidth={{true}} @distance={{4}}>
         <:anchor>
           <div
+            id={{this.triggerId}}
             role='combobox'
             tabindex='0'
             class='pretui-input pretui-mstrigger'

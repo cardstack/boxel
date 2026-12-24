@@ -285,10 +285,10 @@ module('Pretui | components/select', function (hooks) {
   // Presses Escape on `target` and says whether the key reached the document,
   // where the host listens, and whether its default, closing a modal dialog,
   // was prevented.
-  async function pressEscape(target: Element) {
+  async function pressEscape(target: Element, init: KeyboardEventInit = {}) {
     let reached = false;
     let note = () => (reached = true);
-    let press = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    let press = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init });
     document.addEventListener('keydown', note);
     target.dispatchEvent(press);
     document.removeEventListener('keydown', note);
@@ -340,5 +340,25 @@ module('Pretui | components/select', function (hooks) {
     assert.ok(wrapper(), 'the Popover stays open');
     await pressEscape(trigger());
     assert.notOk(wrapper(), 'the Popover closes');
+  });
+
+
+  test('an Escape that cancels an IME composition leaves the list and the Popover around it open', async function (assert) {
+    await render(
+      <template>
+        <Popover @defaultOpen={{true}} @label='Tea'>
+          <:trigger>Tea</:trigger>
+          <:default><Select @options={{OPTIONS}} @searchEnabled={{true}} /></:default>
+        </Popover>
+      </template>,
+    );
+    await click(trigger());
+    let input = document.querySelector('[data-test-pretui-select-search-input]') as HTMLInputElement;
+    await waitUntil(() => document.activeElement === input);
+    let { reached, prevented } = await pressEscape(input, { isComposing: true });
+    assert.ok(list(), 'the list stays open');
+    assert.ok(wrapper(), 'the Popover stays open');
+    assert.false(reached, 'nothing around the list hears the key');
+    assert.false(prevented, 'the IME keeps its key');
   });
 });

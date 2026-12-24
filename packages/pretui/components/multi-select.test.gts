@@ -228,4 +228,15 @@ module('Pretui | components/multi-select', function (hooks) {
     assert.strictEqual(trigger().getAttribute('aria-label'), 'Pick teas');
     assert.strictEqual(document.querySelector('.pretui-placeholder')?.textContent?.trim(), 'Pick teas');
   });
+
+
+  test('Escape after a click on an option returns focus to the trigger', async function (assert) {
+    await render(<template><MultiSelect @options={{TEAS}} /></template>);
+    await click(trigger());
+    await click(options()[0] as HTMLElement);
+    (document.activeElement as HTMLElement | null)?.blur();
+    await triggerKeyEvent(document.body, 'keydown', 'Escape');
+    assert.false(isOpen());
+    assert.strictEqual(document.activeElement, trigger());
+  });
 });

@@ -233,11 +233,16 @@ class SelectSearch extends Component<SelectSearchSignature> {
   // The open list owns Escape: it closes before an overlay or the card around
   // it can act on the key. Closing puts focus back on the trigger.
   closeOnEscape = (e: Event) => {
-    if ((e as KeyboardEvent).key !== 'Escape') {
+    let key = e as KeyboardEvent;
+    if (key.key !== 'Escape') {
+      return;
+    }
+    e.stopPropagation();
+    // the Escape that cancels an IME composition belongs to the IME
+    if (key.isComposing || key.keyCode === 229) {
       return;
     }
     e.preventDefault();
-    e.stopPropagation();
     this.args.select.actions.close(e);
   };
 
