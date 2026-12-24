@@ -6,6 +6,7 @@ import type {
   FieldIR,
   FormulaIR,
   ModuleIR,
+  Ref,
   Unread,
 } from '../module-ir/types.ts';
 import { HelperTranslator } from '../translator/helpers.ts';
@@ -125,7 +126,7 @@ export class FormulaResolver {
     if (!formula) {
       return [];
     }
-    let { reasons, as } = await this.#read(formula, ir);
+    let { reasons, as } = await this.#read(formula, field, ir);
     return as?.kind === 'class' && !canName(as, fields)
       ? [...reasons, { code: 'bxl-options', ir, span: formula.span }]
       : reasons;
@@ -145,7 +146,11 @@ export class FormulaResolver {
     if (!formula || (await this.reasons(lineage, name)).length > 0) {
       return undefined;
     }
-    let { literal, helpers, analysis, as } = await this.#read(formula, ir);
+    let { literal, helpers, analysis, as } = await this.#read(
+      formula,
+      resolved.field,
+      ir,
+    );
     let { calls, helperCalls, reads } = analysis!;
     let asRef = as && refOf(as);
     let tainted = await this.#taintOfField(lineage, name, resolved, '', []);
@@ -175,23 +180,32 @@ export class FormulaResolver {
       : undefined;
   }
 
-  async #read(formula: FormulaIR | Unread, ir: ModuleIR): Promise<ReadFormula> {
+  async #read(
+    formula: FormulaIR | Unread,
+    field: FieldIR,
+    ir: ModuleIR,
+  ): Promise<ReadFormula> {
     let read = this.#formulas.get(formula);
     if (!read) {
       read = isUnread(formula)
-        ? this.#translate(formula, ir)
+        ? this.#translate(formula, field, ir)
         : this.#readFormula(formula, ir);
       this.#formulas.set(formula, read);
     }
     return await read;
   }
 
-  // The formula a JavaScript body translates to.
-  async #translate({ span }: Unread, ir: ModuleIR): Promise<ReadFormula> {
+  // The formula the JavaScript body of a field translates to.
+  async #translate(
+    { span }: Unread,
+    field: FieldIR,
+    ir: ModuleIR,
+  ): Promise<ReadFormula> {
     let module = this.#graph.withSource(ir);
     let translation = await this.#translator.translateComputeVia(
       module.source.slice(span.start, span.end),
       module,
+      field,
     );
     if (translation.status === 'rejected') {
       let reasons = translation.reasons.map(
@@ -207,7 +221,7 @@ export class FormulaResolver {
       return { reasons, helpers: new Map() };
     }
     let at = { ir, span };
-    let literal = translation.formula;
+    let { as, ...literal } = translation.formula;
     let helpers = new Map(
       Object.entries(translation.helpers).map(
         ([key, { defined, mode, source }]): [string, HelperNode] => [
@@ -221,7 +235,23 @@ export class FormulaResolver {
         ],
       ),
     );
-    return { literal, helpers, ...analyzeFormula(literal, helpers, at) };
+    return {
+      literal,
+      helpers,
+      ...analyzeFormula(literal, helpers, at),
+      ...(await this.#shapeOf(as, ir)),
+    };
+  }
+
+  // What a formula's `as` names, and its lineage when that is a class.
+  async #shapeOf(
+    ref: Ref | undefined,
+    ir: ModuleIR,
+  ): Promise<Pick<ReadFormula, 'as' | 'shape'>> {
+    let as = ref && (await this.#graph.resolve(ref, ir));
+    let shape =
+      as?.kind === 'class' ? await this.#graph.lineage(as) : undefined;
+    return { as, shape };
   }
 
   async #readFormula(formula: FormulaIR, ir: ModuleIR): Promise<ReadFormula> {
@@ -230,9 +260,7 @@ export class FormulaResolver {
       passed.set(key, await this.#graph.resolve(ref, ir));
     }
     let read = readAuthoredFormula(formula, ir, passed);
-    let as = formula.as && (await this.#graph.resolve(formula.as, ir));
-    let shape =
-      as?.kind === 'class' ? await this.#graph.lineage(as) : undefined;
+    let { as, shape } = await this.#shapeOf(formula.as, ir);
     if (as && as.kind !== 'base-def' && !(shape && isDefinition(shape))) {
       read.reasons.push({ code: 'bxl-options', ir, span: formula.span });
     }
@@ -269,16 +297,16 @@ export class FormulaResolver {
     // A field with no formula to evaluate has no value to read, even though
     // the definition that reads it isn't the one rejected for it.
     let formula = formulaOf(field, ir);
-    let read = formula && (await orUnresolved(this.#read(formula, ir)));
+    let read = formula && (await orUnresolved(this.#read(formula, field, ir)));
     let reasons = read && (await orUnresolved(this.reasons(lineage, name)));
     if (!read?.analysis || !reasons || reasons.length > 0) {
       return unresolved(pathTo(base, name));
     }
     let { reads, wholeReads, elementReads, returnedReads } = read.analysis;
     // Returning a value reads nothing inside it unless `{ as }` copies its
-    // fields into a new instance. Without `{ as }` the field holds the value
-    // itself, and the row leaves out that value's own query fields, as it does
-    // for the field the value came from.
+    // fields into an instance of another class. Without `{ as }` the field holds
+    // the value itself, and the row leaves out that value's own query fields, as
+    // it does for the field the value came from.
     let extents: [Extent, string[]][] = [
       ['value', reads],
       ['whole', wholeReads],
@@ -372,14 +400,19 @@ export class FormulaResolver {
   }
 
   // The taint of a value made an instance of `shape`, which reads only the
-  // fields `shape` stores, and nothing inside a link.
+  // fields `shape` stores, and nothing inside a link. A value that is already
+  // one is kept as it is, which reads nothing.
   async #taintOfShape(
     value: Lineage,
     shape: Lineage,
     path: string,
     seen: Seen,
   ): Promise<Taint | undefined> {
-    if (!visit(seen, value, shape.classes[0].cls)) {
+    let { cls: target } = shape.classes[0];
+    if (
+      value.classes.some(({ cls }) => cls === target) ||
+      !visit(seen, value, target)
+    ) {
       return undefined;
     }
     let from = await orUnresolved(this.#graph.fields(value));
