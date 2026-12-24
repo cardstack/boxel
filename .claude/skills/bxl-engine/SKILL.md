@@ -555,7 +555,8 @@ has the types. That is also why `elementReads` is separate. A list there reads
 nothing more; any other field is read whole. A path the formula tests or counts
 is only in `reads`, where `''` is the card itself. One it returns is in
 `returnedReads` too, because whatever takes the result can read everything
-inside it: with `{ as }`, `materializeShape` copies its fields one by one.
+inside it: with `{ as }`, `materializeShape` copies its fields one by one,
+unless it is already an instance of that class.
 
 A computed key that could be a list (`.items[.others]`) reads the value it
 indexes whole, because `access` then searches for the list by comparing
@@ -1122,7 +1123,9 @@ writes no files.
   run a formatter.
 - **It converts field by field.** `left` lists each field that is still
   JavaScript, and `why`: `rejected`, with the translator's reasons;
-  `calls-helpers`, for a body that needs BXL helpers; `read-back-failed`; or
+  `calls-helpers`, for a body that needs BXL helpers; `class-name-hidden`, for a
+  compound value whose class has the name of a class expression around the
+  field, so the formula can't name it; `read-back-failed`; or
   `module-unchanged`.
 - **It reads its output back.** The result is parsed again, and each converted
   field must hold exactly the formula and the `{ as }` class the translator

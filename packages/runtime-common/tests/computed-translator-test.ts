@@ -1771,6 +1771,8 @@ for (let [name, fixture] of Object.entries(translates)) {
 // one serializes and indexes alike is for a test on real cards.
 interface Builds {
   modules: Modules;
+  // The realm of the card's module.
+  realm?: string;
   field: string;
   source: string;
 }
@@ -1824,25 +1826,46 @@ const buildsValues: Record<
     as: 'f.Money',
     inputs: [{}],
   },
-  'a value on some paths and nothing on others': {
+  "the field's empty value where the body returns nothing": {
     modules: MODULES,
     field: 'contains(Money)',
     source: `function () {
-      if (this.amount == null) { return undefined; }
-      return this.amount > 0 && new Money({ amount: this.amount });
+      if (this.amount == null) { return; }
+      if (this.amount === 0) { return null; }
+      if (this.amount > 9) { return this.amount > 99 ? undefined : new Money({ amount: 9 }); }
+      if (this.amount > 0) { return new Money({ amount: this.amount }); }
     }`,
-    bxl: 'if (.amount == null) then null else ((js_lt(0; .amount)) as $value | if $value then { amount: .amount } else $value end) end',
+    bxl: 'if (.amount == null) then {} else if (.amount == 0) then null else if js_lt(9; .amount) then if js_lt(99; .amount) then {} else { amount: 9 } end else if js_lt(0; .amount) then { amount: .amount } else {} end end end end',
     as: 'Money',
-    inputs: [{ amount: 5 }, { amount: 0 }, { amount: null }],
+    inputs: [null, 0, 5, 50, 500, -1].map((amount) => ({ amount })),
   },
-  "a subclass of the field's type": {
+  'an empty list where the body returns nothing, whose items may be nothing': {
     modules: MODULES,
-    field: 'contains(Money)',
-    source:
-      'function () { return this.due ? new Fee({ amount: 1 }) : new Fee({ amount: 2 }); }',
-    bxl: 'if js_truthy(.due) then { amount: 1 } else { amount: 2 } end',
-    as: 'Fee',
-    inputs: [{ due: true }, { due: false }],
+    field: 'containsMany(Money)',
+    source: `function () {
+      if (this.off) { return undefined; }
+      return this.lines?.map((line) => {
+        if (line.n === 0) { return; }
+        return line.n > 1 ? new Money({ amount: line.n }) : undefined;
+      });
+    }`,
+    bxl: 'if js_truthy(.off) then [] else (if .lines == null then null else [.lines[] as $line | if ($line.n == 0) then null else if js_lt(1; $line.n) then { amount: $line.n } else null end end] end) // [] end',
+    as: 'Money',
+    inputs: [
+      { off: true, lines: [{ n: 2 }] },
+      { off: false, lines: [{ n: 0 }, { n: 1 }, { n: 2 }] },
+      { off: false },
+    ],
+  },
+  'a list from the first source that has one': {
+    modules: MODULES,
+    field: 'containsMany(Money)',
+    source: `function () {
+      return this.a?.map((n) => new Money({ amount: n })) ?? this.b?.map((n) => new Money({ amount: n }));
+    }`,
+    bxl: '((if .a == null then null else [.a[] as $n | { amount: $n }] end) as $value | if $value == null then (if .b == null then null else [.b[] as $n_2 | { amount: $n_2 }] end) // [] else $value end)',
+    as: 'Money',
+    inputs: [{ a: [1], b: [2] }, { b: [2] }, {}],
   },
   'a list through map, with a block body and the index': {
     modules: MODULES,
@@ -1877,7 +1900,10 @@ const buildsValues: Record<
   },
 };
 // The module that holds the card, with the field and the classes it names.
-async function translateBuild({ modules, field, source }: Builds, as?: string) {
+async function translateBuild(
+  { modules, field, source, realm = REALM }: Builds,
+  as?: string,
+) {
   let card = `import { contains, containsMany, field, linksTo } from '@cardstack/base/card-api';
     ${modules.card}
     class Holder extends FieldDef {
@@ -1886,10 +1912,10 @@ async function translateBuild({ modules, field, source }: Builds, as?: string) {
     }`;
   let sources = new Map<string, ModuleSource>();
   for (let [name, source] of Object.entries({ ...modules, card })) {
-    let ir = await parseModuleIR(REALM + name, source);
+    let ir = await parseModuleIR(realm + name, source);
     sources.set(ir.moduleURL, { ir, source });
   }
-  let home = sources.get(`${REALM}card`)!;
+  let home = sources.get(`${realm}card`)!;
   let [value, named] = home.ir.classes.find(
     ({ local }) => local === 'Holder',
   )!.fields;
@@ -1918,11 +1944,15 @@ for (let [name, fixture] of Object.entries(buildsValues)) {
     let literal = Object.assign([formula.source], { raw: [formula.source] });
     for (let input of inputs) {
       // In one module, so that both make instances of the same class.
-      let [classOf, expected] = (await runInModule(
+      let [classOf, returned] = (await runInModule(
         modules,
         `function () { return [${as}, (${source}).call(this)]; }`,
         input,
       )) as [new () => object, unknown];
+      // As card-api does with what a `computeVia` returns.
+      let isList = fixture.field.startsWith('containsMany');
+      let expected =
+        returned === undefined ? (isList ? [] : new classOf()) : returned;
       let computeVia = bxl(jq(literal), { as: classOf, memoize: false });
       let actual = computeVia.call(structuredClone(input));
       let message = `the JavaScript's value for ${JSON.stringify(input)}`;
@@ -1967,26 +1997,15 @@ tests["builds the field's type from an object literal"] = async (assert) => {
 };
 
 const buildsRejected: Record<string, Builds & { reasons: string[][] }> = {
-  'a class the module neither imports nor declares the field with': {
+  "a class other than the field's declared type": {
     modules: { ...MODULES, card: `${IMPORTS} class Other extends FieldDef {}` },
     field: 'contains(Money)',
     source:
-      'function () { return this.a ? new Other() : this.b ? new Map() : null; }',
+      'function () { return this.a ? new Other() : this.b ? new Fee() : this.c ? new Map() : new Money(); }',
     reasons: [
       ['new-expression', 'new Other()'],
+      ['new-expression', 'new Fee()'],
       ['new-expression', 'new Map()'],
-    ],
-  },
-  'an import that is no class of a realm': {
-    modules: {
-      ...MODULES,
-      card: `${BASE} import { Money, rate } from './fields'; import { Chess } from 'chess';`,
-    },
-    field: 'contains(Money)',
-    source: 'function () { return this.a ? new rate() : new Chess(); }',
-    reasons: [
-      ['new-expression', 'new rate()'],
-      ['new-expression', 'new Chess()'],
     ],
   },
   "a local that hides the field's type": {
@@ -2004,21 +2023,18 @@ const buildsRejected: Record<string, Builds & { reasons: string[][] }> = {
       ['object-literal', '{}'],
     ],
   },
-  'two classes, where a formula names one': {
-    modules: MODULES,
-    field: 'contains(Money)',
-    source: 'function () { return this.a ? new Money() : new Fee(); }',
-    reasons: [['new-expression', 'new Fee()']],
+  'a type the base realm declares through a thunk': {
+    modules: { card: `${BASE} class Tag extends FieldDef {}`, api: API },
+    realm: '@cardstack/base/',
+    field: 'contains(() => Tag)',
+    source: 'function () { return new Tag(); }',
+    reasons: [['new-expression', 'new Tag()']],
   },
-  "another class beside a value of the card's, before or after it": {
+  'a value after `&&`, whose left may be `undefined` or `null`': {
     modules: MODULES,
     field: 'contains(Money)',
-    source:
-      'function () { if (this.a) { return new Fee(); } return this.price ?? new Fee(); }',
-    reasons: [
-      ['new-expression', 'new Fee()'],
-      ['new-expression', 'new Fee()'],
-    ],
+    source: 'function () { return this.a && new Money(); }',
+    reasons: [['new-expression', 'new Money()']],
   },
   'a value inside another': {
     modules: MODULES,

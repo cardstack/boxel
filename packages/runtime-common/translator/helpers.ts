@@ -1,6 +1,5 @@
 import type * as t from '@babel/types';
 import { bxl, jq } from '@cardstack/bxl';
-import { isEqual } from 'lodash-es';
 
 import { parseProgram } from '../module-ir/parse.ts';
 import { unwrap } from '../module-ir/syntax.ts';
@@ -104,17 +103,8 @@ export class HelperTranslator {
       module: HelperModule,
       missing: Map<string, MissingImport>,
     ): EnclosingModule => ({
-      findHelper: (callee) =>
-        functionOrNone(this.#find(callee, module, missing)),
-      findClass: (callee, declared) => {
-        let ref = refOf(callee, module.ir);
-        return ref &&
-          (isEqual(ref, declared) ||
-            (ref.kind !== 'local' &&
-              this.#find(callee, module, missing) === 'class'))
-          ? ref
-          : undefined;
-      },
+      findHelper: (callee) => this.#find(callee, module, missing),
+      refOf: (callee) => refOf(callee, module.ir),
       binds: (name) => module.bindings.has(name),
     });
     let translationOf = (helper: HelperFunction): TranslatedFunction => {
@@ -201,18 +191,18 @@ export class HelperTranslator {
     };
   }
 
-  // What an identifier or `ns.name` names in `module`.
+  // The helper an identifier or `ns.name` names in `module`.
   #find(
     callee: t.Node,
     module: HelperModule,
     missing: Map<string, MissingImport>,
-  ): Found {
+  ): HelperFunction | undefined {
     let importOf = (local: string) =>
       module.ir.imports.find((binding) => binding.local === local);
     if (callee.type === 'Identifier') {
       let binding = importOf(callee.name);
       return binding
-        ? this.#exportOf(binding, module, missing)
+        ? helperOrNone(this.#exportOf(binding, module, missing))
         : module.functions.get(callee.name);
     }
     if (
@@ -225,23 +215,24 @@ export class HelperTranslator {
       if (binding?.imported === '*') {
         let { specifier } = binding;
         let imported = callee.property.name;
-        return this.#exportOf({ specifier, imported }, module, missing);
+        return helperOrNone(
+          this.#exportOf({ specifier, imported }, module, missing),
+        );
       }
     }
     return undefined;
   }
 
   // The function a module exports under a name, followed through re-exports,
-  // `class` for a class the IR records, or `unreadable` for any other export,
-  // or for one that can't be told. Undefined when the module has no such
-  // export. When two `export *` hold the name the loader installs the last
-  // one's.
+  // or `unreadable` for an export that isn't one, or that may be. Undefined
+  // when the module has no such export. When two `export *` hold the name the
+  // loader installs the last one's.
   #exportOf(
     { specifier, imported }: { specifier: string; imported: string },
     importer: HelperModule,
     missing: Map<string, MissingImport>,
     visited = new Set<string>(),
-  ): Found {
+  ): HelperFunction | 'unreadable' | undefined {
     let from = importer.ir.moduleURL;
     let key = JSON.stringify([from, specifier]);
     if (!this.#imports.has(key)) {
@@ -264,16 +255,10 @@ export class HelperTranslator {
         'from' in entry
           ? entry.from
           : imports.find((binding) => binding.local === entry.local);
-      if (source) {
-        return this.#exportOf(source, module, missing, visited);
-      }
-      let { local } = entry as { local: string };
-      return (
-        module.functions.get(local) ??
-        (module.ir.classes.some((cls) => cls.local === local)
-          ? 'class'
-          : 'unreadable')
-      );
+      return source
+        ? this.#exportOf(source, module, missing, visited)
+        : (module.functions.get((entry as { local: string }).local) ??
+            'unreadable');
     }
     if (imported === 'default') {
       return undefined;
@@ -296,10 +281,10 @@ export class HelperTranslator {
   }
 }
 
-type Found = HelperFunction | 'class' | 'unreadable' | undefined;
-
-function functionOrNone(found: Found): HelperFunction | undefined {
-  return typeof found === 'object' ? found : undefined;
+function helperOrNone(
+  found: HelperFunction | 'unreadable' | undefined,
+): HelperFunction | undefined {
+  return found === 'unreadable' ? undefined : found;
 }
 
 // The import or the module's own class that an identifier or `ns.Name` names,

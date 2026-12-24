@@ -280,7 +280,7 @@ export class FormulaResolver {
     }
     let { reads, wholeReads, elementReads, returnedReads } = read.analysis;
     // Returning a value reads nothing inside it unless `{ as }` copies its
-    // fields into a new instance. Without `{ as }` the field holds the value
+    // fields into an instance of another class. Without `{ as }` the field holds the value
     // itself, and the row leaves out that value's own query fields, as it does
     // for the field the value came from.
     let extents: [Extent, string[]][] = [
@@ -376,14 +376,19 @@ export class FormulaResolver {
   }
 
   // The taint of a value made an instance of `shape`, which reads only the
-  // fields `shape` stores, and nothing inside a link.
+  // fields `shape` stores, and nothing inside a link. A value that is already
+  // one is kept as it is, which reads nothing.
   async #taintOfShape(
     value: Lineage,
     shape: Lineage,
     path: string,
     seen: Seen,
   ): Promise<Taint | undefined> {
-    if (!visit(seen, value, shape.classes[0].cls)) {
+    let { cls: target } = shape.classes[0];
+    if (
+      value.classes.some(({ cls }) => cls === target) ||
+      !visit(seen, value, target)
+    ) {
       return undefined;
     }
     let from = await orUnresolved(this.#graph.fields(value));

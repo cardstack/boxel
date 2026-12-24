@@ -736,6 +736,13 @@ export class Slim extends FieldDef {
 export class Holder extends FieldDef {
   @field inner = contains(Policy);
 }
+export class Snapshot extends FieldDef {
+  @field holders = linksToMany(() => Person);
+}
+export class SnapshotHolder extends FieldDef {
+  @field inner = contains(Snapshot);
+}
+export class SubPolicy extends Policy {}
 export class Card extends CardDef {
   @field title = contains(StringField);
   @field owner = linksTo(() => Person);
@@ -744,6 +751,7 @@ export class Card extends CardDef {
   @field policy = contains(Policy);
   @field policies = containsMany(Policy);
   @field plain = contains(Plain);
+  @field subPolicy = contains(SubPolicy);
 
   @field direct = contains(StringField, { computeVia: bxl(jq\`.people | length\`) });
   @field beyond = contains(StringField, { computeVia: bxl(jq\`.people[0].name\`) });
@@ -754,6 +762,10 @@ export class Card extends CardDef {
   @field whole = contains(StringField, { computeVia: bxl(jq\`.policy | tostring\`) });
   @field entries = contains(StringField, { computeVia: bxl(jq\`[.policy[]] | length\`) });
   @field asPolicy = contains(Policy, { computeVia: bxl(jq\`.policy\`, { as: Policy }) });
+  @field subAsPolicy = contains(Policy, { computeVia: bxl(jq\`.subPolicy\`, { as: Policy }) });
+  @field asSnapshot = contains(Snapshot, { computeVia: bxl(jq\`.policy\`, { as: Snapshot }) });
+  @field asSubPolicy = contains(Policy, { computeVia: bxl(jq\`.policy\`, { as: SubPolicy }) });
+  @field nestedSnapshot = contains(SnapshotHolder, { computeVia: bxl(jq\`{ inner: .policy }\`, { as: SnapshotHolder }) });
   @field wholeCopy = contains(StringField, { computeVia: bxl(jq\`.policyCopy | tostring\`) });
   @field nested = contains(Holder, { computeVia: bxl(jq\`{ inner: .policy }\`, { as: Holder }) });
   @field byJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsCount\`) });
@@ -786,9 +798,10 @@ export class Card extends CardDef {
         ['byOwnComputed', 'reads-query-field', 'people'],
         ['whole', 'reads-query-field', 'policy.holders'],
         ['entries', 'reads-query-field', 'policy.holders'],
-        ['asPolicy', 'reads-query-field', 'policy.holders'],
+        ['asSnapshot', 'reads-query-field', 'policy.holders'],
+        ['asSubPolicy', 'reads-query-field', 'policy.holders'],
         ['wholeCopy', 'reads-query-field', 'policyCopy.holders'],
-        ['nested', 'reads-query-field', 'policy.holders'],
+        ['nestedSnapshot', 'reads-query-field', 'policy.holders'],
         ['byJavaScript', 'unresolved-read', 'owner.jsCount'],
         ['byRejected', 'unresolved-read', 'owner.clock'],
         ['unknown', 'unresolved-read', 'owner.nickname'],
@@ -807,6 +820,9 @@ export class Card extends CardDef {
         'inside',
         'policyCopy',
         'policyCopies',
+        'asPolicy',
+        'subAsPolicy',
+        'nested',
         'elements',
         'wholePlain',
         'baseComputed',

@@ -96,9 +96,8 @@ export interface EnclosingModule {
   // The function an expression names, or undefined when it isn't one the
   // translator can read.
   findHelper(callee: t.Node): HelperFunction | undefined;
-  // The class an expression names, when `{ as }` can take it: `declared`, the
-  // type of the field, or one the module imports.
-  findClass(callee: t.Node, declared: Ref | undefined): Ref | undefined;
+  // The class or import an expression names, as the module IR records it.
+  refOf(callee: t.Node): Ref | undefined;
   // Whether the module declares or imports a name, which hides a JavaScript
   // global of that name.
   binds(name: string): boolean;
@@ -135,7 +134,7 @@ const MAX_SOURCE_LENGTH = 50_000;
 export function translateComputeVia(source: string): ComputeViaTranslation {
   let { code, reasons } = translateBody(source, {
     findHelper: () => undefined,
-    findClass: () => undefined,
+    refOf: () => undefined,
     binds: () => false,
   });
   return reasons.length > 0
@@ -163,8 +162,19 @@ export function translateBody(
     };
   }
   let { node, offset } = parsed;
-  let translator = new Translator(offset, module);
-  return translator.run(node, () => translator.translateFunction(node, field));
+  let translate = (empty?: Out) => {
+    let translator = new Translator(offset, module);
+    return translator.run(node, () =>
+      translator.translateFunction(node, field, empty),
+    );
+  };
+  let translated = translate();
+  // card-api gives a field its empty value where the JavaScript returns
+  // `undefined`, and keeps the `null` a formula gives. Only a body that builds
+  // a compound value shows that the empty value is an instance or a list.
+  return translated.as
+    ? translate(field!.call === 'containsMany' ? list('[]') : object([]))
+    : translated;
 }
 
 // The `def` of a helper. Its spans are offsets into its module's source.
@@ -421,17 +431,18 @@ class Translator {
   private card: { variable?: Out } | undefined;
   // The type the field declares, when a formula can name it.
   private declared: Ref | undefined;
-  // The class of the compound values the body builds.
+  // The same, once the body builds a compound value of it.
   private as: Ref | undefined;
   // What the function being translated returns: one compound value or a list of
   // them. Undefined when its result isn't the field's value or an item of it.
   private returns: Built | undefined;
-  // The expressions that give all or part of the field's value.
-  private results = new Map<t.Node, Built>();
-  // The ones that build a compound value.
-  private built = new Set<t.Node>();
-  // Whether the field's value may be one the body didn't build.
-  private returnsOther = false;
+  // What gives all or part of the field's value: expressions that build a
+  // compound value, and callbacks that return one.
+  private results = new Set<t.Node>();
+  // The field's value where the function being translated returns `undefined`,
+  // when that isn't `null`, and the expressions that return it.
+  private empty: Out | undefined;
+  private empties = new Set<t.Node>();
   // The function bodies' own statements, the only place a `var` is scoped
   // the way a translated binding is.
   private topLevel = new Set<t.Statement>();
@@ -539,23 +550,18 @@ class Translator {
     return memberOf(this.card.variable, key);
   }
 
-  translateFunction(node: t.Node, field?: ComputedFieldType): string {
-    let code = this.computed(node, field);
-    if (this.returnsOther && !isEqual(this.as, this.declared)) {
-      // `{ as }` would copy an instance of another class into this one.
-      for (let built of this.built) {
-        this.reject(built, 'new-expression');
-      }
-    }
-    return code;
-  }
-
-  private computed(node: t.Node, field?: ComputedFieldType): string {
+  translateFunction(
+    node: t.Node,
+    field?: ComputedFieldType,
+    empty?: Out,
+  ): string {
     if (field?.call === 'contains' || field?.call === 'containsMany') {
       this.returns = field.call === 'contains' ? 'value' : 'list';
-      // A thunk's class may not be initialized yet when the formula is built.
+      // A base realm module may declare a contained type through a thunk, whose
+      // class may not be initialized yet when the formula is made.
       this.declared =
         'reason' in field.type || field.thunk ? undefined : field.type;
+      this.empty = empty;
     }
     let fn = unwrap(node);
     if (
@@ -593,7 +599,7 @@ class Translator {
       fn.body.body,
       0,
       this.enterBlock(fn.body.body, scope),
-      () => 'null',
+      () => this.nothing(),
     );
   }
 
@@ -672,7 +678,7 @@ class Translator {
       case 'ReturnStatement':
         return statement.argument
           ? this.returned(statement.argument, scope).code
-          : 'null';
+          : this.nothing();
       case 'EmptyStatement':
         return next();
       case 'ExpressionStatement':
@@ -996,10 +1002,15 @@ class Translator {
     return checked(prefix + code);
   }
 
+  // What the function being translated gives when it returns no value.
+  private nothing(): string {
+    return this.empty?.code ?? 'null';
+  }
+
   // The value the function being translated returns.
   private returned(node: t.Node, scope: Scope): Out {
     if (this.returns) {
-      this.markResult(node, this.returns, scope);
+      this.markResult(node, this.returns, scope, this.empty !== undefined);
     }
     return this.expression(node, scope);
   }
@@ -1007,34 +1018,45 @@ class Translator {
   // Marks the parts of `node` whose value becomes all or part of the field's
   // as it is, which is where the body may build a compound value. Anywhere
   // else the JavaScript would go on to read an instance, and the translation
-  // an object with only the keys it was given.
-  private markResult(node: t.Node, built: Built, scope: Scope): void {
+  // an object with only the keys it was given. The right of `&&` isn't one:
+  // the left may be `undefined`, which gives the field its empty value, or
+  // `null`, which doesn't, and BXL holds both as `null`.
+  //
+  // `isWhole` is whether an `undefined` here would be the field's own value,
+  // not an item of its list or the left of an operator that goes on to its
+  // right.
+  private markResult(
+    node: t.Node,
+    built: Built,
+    scope: Scope,
+    isWhole: boolean,
+  ): void {
     node = unwrap(node);
     if (node.type === 'ConditionalExpression') {
-      this.markResult(node.consequent, built, scope);
-      this.markResult(node.alternate, built, scope);
-    } else if (node.type === 'LogicalExpression') {
-      // `&&` gives its left operand only when that is falsy, so never an
-      // object.
-      if (node.operator !== '&&') {
-        this.markResult(node.left, built, scope);
-      }
-      this.markResult(node.right, built, scope);
+      this.markResult(node.consequent, built, scope, isWhole);
+      this.markResult(node.alternate, built, scope, isWhole);
+    } else if (node.type === 'LogicalExpression' && node.operator !== '&&') {
+      this.markResult(node.left, built, scope, false);
+      this.markResult(node.right, built, scope, isWhole);
     } else if (built === 'list' && node.type === 'ArrayExpression') {
       for (let element of node.elements) {
         if (element) {
-          this.markResult(element, 'value', scope);
+          this.markResult(element, 'value', scope, false);
         }
       }
     } else if (built === 'list' && isInlineMap(node)) {
-      this.results.set(unwrap(node.arguments[0]), 'value');
+      this.results.add(unwrap(node.arguments[0]));
+      if (isWhole && node.type === 'OptionalCallExpression') {
+        // `list?.map(…)` is `undefined` when there is no list.
+        this.empties.add(node);
+      }
     } else if (
       built === 'value' &&
       (node.type === 'NewExpression' || node.type === 'ObjectExpression')
     ) {
-      this.results.set(node, 'value');
-    } else if (!isEqualityLiteral(node, scope)) {
-      this.returnsOther = true;
+      this.results.add(node);
+    } else if (isWhole && isUndefined(node, scope)) {
+      this.empties.add(node);
     }
   }
 
@@ -1047,26 +1069,21 @@ class Translator {
     if (!this.results.has(node)) {
       return undefined;
     }
-    let as = this.declared;
     let fields: t.Node | undefined = node;
     if (node.type === 'NewExpression') {
       let callee = unwrap(node.callee);
       let root = callee.type === 'MemberExpression' ? callee.object : callee;
-      as =
-        root.type === 'Identifier' && this.isModules(root.name, scope)
-          ? this.module.findClass(callee, this.declared)
-          : undefined;
-      if (node.arguments.length > 1) {
+      if (
+        root.type !== 'Identifier' ||
+        !this.isModules(root.name, scope) ||
+        !isEqual(this.module.refOf(callee), this.declared) ||
+        node.arguments.length > 1
+      ) {
         return undefined;
       }
       fields = node.arguments[0] && unwrap(node.arguments[0]);
     }
-    if (
-      !as ||
-      // `{ as }` names one class for every value the formula gives.
-      (this.as && !isEqual(as, this.as)) ||
-      (fields && fields.type !== 'ObjectExpression')
-    ) {
+    if (!this.declared || (fields && fields.type !== 'ObjectExpression')) {
       return undefined;
     }
     let entries: { key: string; value: t.Node }[] = [];
@@ -1084,8 +1101,7 @@ class Translator {
       }
       entries.push({ key, value: (property as t.ObjectProperty).value });
     }
-    this.as = as;
-    this.built.add(node);
+    this.as = this.declared;
     return object(
       entries.map(({ key, value }) => [key, this.expression(value, scope)]),
     );
@@ -1093,6 +1109,15 @@ class Translator {
 
   private expression(node: t.Node, scope: Scope): Out {
     node = unwrap(node);
+    if (this.empties.delete(node)) {
+      let empty = this.empty!;
+      let out = this.expression(node, scope);
+      return isNonNull(out)
+        ? out
+        : out === NULL
+          ? empty
+          : { ...empty, code: `(${out.code}) // ${empty.code}` };
+    }
     switch (node.type) {
       case 'NumericLiteral':
         return literal(numberLiteral(node.value));
@@ -1751,11 +1776,12 @@ class Translator {
         }
       }
     });
-    let { thisIsCard, loopDepth, returns } = this;
+    let { thisIsCard, loopDepth, returns, empty } = this;
     // A `function`'s `this` is not the card's; an arrow function keeps it.
     this.thisIsCard = thisIsCard && fn.type === 'ArrowFunctionExpression';
     this.loopDepth = 0;
-    this.returns = this.results.get(fn);
+    this.returns = this.results.has(fn) ? 'value' : undefined;
+    this.empty = undefined;
     try {
       if (fn.body.type !== 'BlockStatement') {
         let body = this.returned(fn.body, inner);
@@ -1772,6 +1798,7 @@ class Translator {
       this.thisIsCard = thisIsCard;
       this.loopDepth = loopDepth;
       this.returns = returns;
+      this.empty = empty;
     }
   }
 

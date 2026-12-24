@@ -492,21 +492,15 @@ export const slug = (s) => s.trim();`;
   test('names the class of a value a body builds and keeps its import', async function (assert) {
     let money = `import { FieldDef } from '@cardstack/base/card-api';
 export class Money extends FieldDef {}
-export class Fee extends Money {}
 export const unused = 1;`;
     let source = `import { CardDef, contains, containsMany, field } from '@cardstack/base/card-api';
-import { Money, Fee as Charge, unused } from './money';
+import { Money as Price, unused } from './money';
 import * as m from './money';
 
 export class Sample extends CardDef {
-  @field price = contains(Money, {
+  @field price = contains(Price, {
     computeVia: function (this: Sample) {
-      return new Money({ amount: this.amount });
-    },
-  });
-  @field fee = contains(Money, {
-    computeVia: function (this: Sample) {
-      return new Charge({ amount: 1 });
+      return new Price({ amount: this.amount });
     },
   });
   @field parts = containsMany(m.Money, {
@@ -514,7 +508,7 @@ export class Sample extends CardDef {
       return this.parts.map((n: typeof unused) => new m.Money({ amount: n }));
     },
   });
-  @field total = contains(Money, {
+  @field total = contains(Price, {
     computeVia: function (this: Sample) {
       return { amount: this.amount };
     },
@@ -526,22 +520,19 @@ export class Sample extends CardDef {
     assert.strictEqual(
       result.source,
       `import { CardDef, contains, containsMany, field } from '@cardstack/base/card-api';
-import { Money, Fee as Charge } from './money';
+import { Money as Price } from './money';
 import * as m from './money';
 import { bxl, jq } from '@cardstack/bxl';
 
 export class Sample extends CardDef {
-  @field price = contains(Money, {
-    computeVia: bxl(jq\`{ amount: .amount }\`, { as: Money }),
-  });
-  @field fee = contains(Money, {
-    computeVia: bxl(jq\`{ amount: 1 }\`, { as: Charge }),
+  @field price = contains(Price, {
+    computeVia: bxl(jq\`{ amount: .amount }\`, { as: Price }),
   });
   @field parts = containsMany(m.Money, {
     computeVia: bxl(jq\`if .parts == null then null else [.parts[] as $n | { amount: $n }] end\`, { as: m.Money }),
   });
-  @field total = contains(Money, {
-    computeVia: bxl(jq\`{ amount: .amount }\`, { as: Money }),
+  @field total = contains(Price, {
+    computeVia: bxl(jq\`{ amount: .amount }\`, { as: Price }),
   });
 }
 `,
@@ -549,6 +540,62 @@ export class Sample extends CardDef {
     let again = await convert(result.source, { './money': money });
     assert.strictEqual(again.source, result.source);
     assert.deepEqual(again.converted, []);
+  });
+
+  test('leaves only the field whose class a class expression hides', async function (assert) {
+    let result = await convert(
+      `import { CardDef, FieldDef, contains, field } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+import { Fee } from './money';
+class Money extends FieldDef {}
+export const Local = class Money extends CardDef {
+  @field a = contains(Money, { computeVia() { return new Money(); } });
+  @field b = contains(StringField, { computeVia() { return this.n; } });
+};
+export const Imported = class Fee extends CardDef {
+  @field c = contains(Fee, { computeVia() { return new Fee(); } });
+};
+export class Sample extends CardDef {
+  @field d = contains(Money, { computeVia() { return new Money(); } });
+}
+`,
+      {
+        './money': `import { FieldDef } from '@cardstack/base/card-api';
+export class Fee extends FieldDef {}`,
+      },
+    );
+    assert.deepEqual(
+      result.left.map(({ field, why }) => [field, why]),
+      [
+        ['a', 'class-name-hidden'],
+        ['c', 'class-name-hidden'],
+      ],
+    );
+    assert.deepEqual(
+      result.converted.map(({ field }) => field),
+      ['b', 'd'],
+    );
+  });
+
+  test("leaves the module alone when a class doesn't read back", async function (assert) {
+    let source = cardWith('', JS);
+    let result = await convertModule(await moduleOf(source), {
+      translateComputeVia: async () => ({
+        status: 'translated',
+        // The module imports the name, so it reads back as the import.
+        formula: {
+          mode: 'jq',
+          source: '.n',
+          as: { kind: 'local', name: 'StringField' },
+        },
+        helpers: {},
+      }),
+    });
+    assert.strictEqual(result.source, source);
+    assert.deepEqual(
+      result.left.map(({ field, why }) => [field, why]),
+      [['a', 'read-back-failed']],
+    );
   });
 
   test("leaves the module alone when a field doesn't read back", async function (assert) {

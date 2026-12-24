@@ -432,6 +432,22 @@ module('Integration | bxl expressions on real cards', function (hooks) {
           );
         },
       });
+      @field quote = contains(PriceField, {
+        computeVia: function (this: JsOrder) {
+          if (this.amount == null) {
+            return undefined;
+          }
+          return new PriceField({ amount: this.amount });
+        },
+      });
+      @field quotes = containsMany(PriceField, {
+        computeVia: function (this: JsOrder) {
+          if (this.amount == null) {
+            return undefined;
+          }
+          return [new PriceField({ amount: this.amount })];
+        },
+      });
     }
     class BxlOrder extends Order {
       @field price = contains(PriceField, {
@@ -443,6 +459,18 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       @field prices = containsMany(PriceField, {
         computeVia: bxl(
           jq`[(if .amounts == null then [] else .amounts end)[] as $amount | { amount: $amount }]`,
+          { as: PriceField },
+        ),
+      });
+      @field quote = contains(PriceField, {
+        computeVia: bxl(
+          jq`if (.amount == null) then {} else { amount: .amount } end`,
+          { as: PriceField },
+        ),
+      });
+      @field quotes = containsMany(PriceField, {
+        computeVia: bxl(
+          jq`if (.amount == null) then [] else [{ amount: .amount }] end`,
           { as: PriceField },
         ),
       });
@@ -471,13 +499,19 @@ module('Integration | bxl expressions on real cards', function (hooks) {
         let { attributes, meta } = serializeCard(card, {
           includeComputeds: true,
         }).data;
-        let { price, prices } = getQueryableValue(
+        let { price, prices, quote, quotes } = getQueryableValue(
           card.constructor as typeof CardDef,
           card,
         );
         return {
-          serialized: [attributes?.price, attributes?.prices, meta.fields],
-          searchDoc: [price, prices],
+          serialized: [
+            attributes?.price,
+            attributes?.prices,
+            attributes?.quote,
+            attributes?.quotes,
+            meta.fields,
+          ],
+          searchDoc: [price, prices, quote, quotes],
         };
       };
       assert.deepEqual(valuesOf(translated), valuesOf(js), name);

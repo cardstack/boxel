@@ -103,18 +103,23 @@ Only `HelperTranslator` translates one, and only when it is passed the field,
 what the field holds. `as` is a `Ref`, as in the module IR.
 
 - **The object has to be what the body returns,** alone, on a branch of a
-  ternary or an `if`, or beside `??`, `||` or `&&`. For a `containsMany` it is
+  ternary or an `if`, or beside `??` or `||`. One after `&&` is rejected: when
+  the left is `undefined`, card-api gives the field its empty value, and when it
+  is `null` it doesn't, and BXL holds both as `null`. Use a ternary. For a `containsMany` it is
   an element of a returned array literal, or what the inline callback of a
   returned `map` returns. One held in a constant, filtered, read from or
   nested in another is rejected, and so is one a helper returns.
-- **The class is the field's declared type or a class the module imports from
-  a realm.** Another class of the card's own module, a type declared through a
-  thunk (`contains(() => Money)`, whose class may not be initialized when the
-  formula is made), and a class from a package are rejected. An object literal
-  takes the declared type.
-- **A formula names one class.** A second class is rejected. So is a class
-  other than the declared type when the body may also return a value the card
-  already has, since `{ as }` would copy that value into the class.
+- **The class is the field's declared type,** which an object literal takes
+  too. Any other class is rejected, a subclass included: the formula reads its
+  class when the card's module loads, where `new` reads it when the field is
+  computed, so in modules that import each other it may not be initialized yet.
+  The declared type is read at load either way. A type declared through a thunk
+  (`contains(() => Money)`) isn't, so it is rejected.
+- **A path that returns nothing gives the field's empty value,** as card-api
+  does for `undefined`: `{}`, an instance with no values, or `[]` for a
+  `containsMany`. That covers `return;`, `return undefined`, the end of the
+  body, and a returned `list?.map(…)` with no list. A returned `null` stays
+  `null`.
 - **The argument is nothing or an object literal,** with plain keys. `{ as }`
   sets the class's fields and ignores any other key.
 
@@ -199,7 +204,7 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 | `equality-without-literal`     | compares two non-literals with `===`, `!==` or a `switch`, which JavaScript compares by identity when they are objects                                                                                                                                                                                | A rewrite                                                                                                                        |
 | `strict-nullish-equality`      | compares with `null` or `undefined` using `===`, `!==` or a `switch` case, or looks for one with `includes`                                                                                                                                                                                           | Use `== null`: JavaScript tells an omitted field from a stored `null`, and BXL holds both as `null`                              |
 | `unsupported-operator`         | uses `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator. Unary `+` throws on a bigint where `js_number` converts it, and `**` takes two bigints where `js_pow` refuses them                                                                              | A rewrite                                                                                                                        |
-| `new-expression`               | constructs an object with `new`, other than `new Date()`, that isn't the field's value or whose class `{ as }` can't take; see [Compound values](#compound-values)                                                                                                                                    | Return it from the body itself; Date and URL patterns                                                                            |
+| `new-expression`               | constructs an object with `new`, other than `new Date()`, that isn't the field's value or isn't of its declared type; see [Compound values](#compound-values)                                                                                                                                         | Return it from the body itself; Date and URL patterns                                                                            |
 | `callback`                     | defines a function other than an inline `map`, `filter` or `reduce` callback, such as a nested helper or the callback of a method the translator doesn't map                                                                                                                                          | Inline it, or make it a BXL helper                                                                                               |
 | `callback-reference`           | passes `map`, `filter` or `reduce` a function that is neither inline nor a helper: a local constant, a method, or a call's result                                                                                                                                                                     | Write the callback inline, or make it a helper                                                                                   |
 | `reduce-without-initial-value` | calls `reduce` without an initial value, which throws on an empty list                                                                                                                                                                                                                                | Pass the initial value                                                                                                           |
@@ -241,7 +246,9 @@ matter:
   JavaScript, since `undefined <= 0` is false, and `'Paid'` in BXL, since
   `null <= 0` is true. Arithmetic gives a number for JavaScript's `NaN`, and
   `String()` gives `"null"`. A guard such as `?? 0`, or an `if` that returns
-  first, as most surveyed bodies have, avoids it.
+  first, as most surveyed bodies have, avoids it. Returned as a compound value,
+  `this.vendor?.price` with `vendor` empty leaves the field `null` where
+  JavaScript gives it an empty value.
 - **A card already on the path reads as `{ id }`.** The card input clips a
   cycle where the card reappears, so `this.manager.reports[0].name` reads
   `null` when that report is the card itself, where JavaScript gives its
@@ -284,10 +291,10 @@ matter:
 - **A field class's own constructor isn't given the values.** `{ as }` makes
   the instance with no arguments and then sets its fields, so a constructor
   that changes what it is passed has nothing to change.
-- **A class `{ as }` names is read when the card's module loads,** where
-  `new` reads it when the field is computed. It matters only for an imported
-  class that isn't the field's declared type, in modules that import each
-  other.
+- **A card's value of the wrong class becomes one of the declared type.**
+  card-api doesn't check what a `computeVia` returns, so
+  `this.price ?? new Fee(…)` for a `contains(Fee)` may give a `Money`. `{ as }`
+  copies it into a `Fee`.
 - **The translator doesn't know the card's fields.** `this.anything` reads
   `.anything`; the resolver checks each read against the definition and marks
   a read it can't resolve as tainted.

@@ -34,6 +34,9 @@ export type LeftField = ComputedFieldAt &
     // The formula needs these BXL helpers, which the module that declares the
     // JavaScript ones doesn't export.
     | { why: 'calls-helpers'; helpers: string[] }
+    // A class expression around the field has the name of the class that the
+    // formula takes as `{ as }`, so the field can't name that class.
+    | { why: 'class-name-hidden' }
     // The rewritten module doesn't hold the formula the translator gave.
     | { why: 'read-back-failed' }
     // The field could be converted, but another one in the module failed its
@@ -104,7 +107,31 @@ export async function convertModule(
   if (converted.length === 0) {
     return { source, converted, left };
   }
-  let output = await rewrite(module, converted);
+  let parsed = await parseProgram(source);
+  let named = converted.map((field) => ({
+    field,
+    asName:
+      field.as &&
+      nameOf(field.as, ir, classNamesAround(parsed.program, [field])),
+  }));
+  for (let { field, asName } of named) {
+    if (field.as && !asName) {
+      let { definition, field: name, span } = field;
+      left.push({ definition, field: name, span, why: 'class-name-hidden' });
+    }
+  }
+  left.sort((a, b) => a.span.start - b.span.start);
+  named = named.filter(({ field, asName }) => !field.as || asName);
+  converted = named.map(({ field }) => field);
+  if (converted.length === 0) {
+    return { source, converted, left };
+  }
+  let output = rewrite(
+    module,
+    parsed,
+    converted,
+    named.map(({ asName }) => asName),
+  );
   let failed = notReadBack(
     await parseModuleIR(ir.moduleURL, output),
     converted,
@@ -156,11 +183,13 @@ interface Edit {
   text: string;
 }
 
-async function rewrite(
+// `asNames` is what each converted field's formula names as `{ as }`.
+function rewrite(
   { ir, source }: ModuleSource,
+  { program, js }: Awaited<ReturnType<typeof parseProgram>>,
   converted: ConvertedField[],
-): Promise<string> {
-  let { program, js } = await parseProgram(source);
+  asNames: (string | undefined)[],
+): string {
   let comments = (program.parent as t.File).comments ?? [];
   let newline = source.includes('\r\n') ? '\r\n' : '\n';
   let names = new NameUses(program, source, js, converted);
@@ -176,7 +205,6 @@ async function rewrite(
     })),
   );
   let shadowed = classNamesAround(program, converted);
-  let asNames = converted.map(({ as }) => as && nameOf(as, ir, shadowed));
   let kept = new Set(asNames.map((name) => name?.split('.')[0]));
   let unused = new Set(
     declarations.flatMap((declaration) =>
@@ -237,7 +265,7 @@ async function rewrite(
 }
 
 // How the module writes a class it declares or imports. Undefined when a class
-// expression hides the name, so the field fails its read-back.
+// expression hides the name.
 function nameOf(
   ref: Ref,
   { imports }: ModuleIR,
