@@ -338,7 +338,8 @@ function nestStrayAttributes(
 
 // Ajv's text for a top-level key the schema doesn't allow names no key, so
 // the model can't tell what to change. Name every such key, and say to move
-// it into `attributes` when that is where the tool declares it.
+// it into `attributes` or `relationships` when that is where the tool
+// declares it.
 function describeValidationErrors(ajv: Ajv, schema: any, args: unknown) {
   let errors = (ajv.errors ?? []).map((error) => {
     if (
@@ -349,19 +350,24 @@ function describeValidationErrors(ajv: Ajv, schema: any, args: unknown) {
     ) {
       return error;
     }
-    let declared = schema.properties?.attributes?.properties ?? {};
-    let attributes = (args as Record<string, unknown>).attributes;
-    let inAttributes = (key: string) =>
-      !!attributes && typeof attributes === 'object' && key in attributes;
+    let where = (key: string) =>
+      ['attributes', 'relationships'].find((group) =>
+        Object.hasOwn(schema.properties?.[group]?.properties ?? {}, key),
+      );
+    let givenIn = (group: string, key: string) => {
+      let value = (args as Record<string, unknown>)[group];
+      return !!value && typeof value === 'object' && key in value;
+    };
     let keys = Object.keys(args)
       .filter((key) => !Object.hasOwn(schema.properties, key))
-      .map((key) =>
-        !Object.hasOwn(declared, key)
+      .map((key) => {
+        let group = where(key);
+        return !group
           ? `'${key}'`
-          : inAttributes(key)
-            ? `'${key}': also given inside attributes, send it only there`
-            : `'${key}': move it into attributes`,
-      );
+          : givenIn(group, key)
+            ? `'${key}': also given inside ${group}, send it only there`
+            : `'${key}': move it into ${group}`;
+      });
     return { ...error, message: `${error.message} (${keys.join(', ')})` };
   });
   return ajv.errorsText(errors);

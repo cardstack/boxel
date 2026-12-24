@@ -5,6 +5,7 @@ import {
   triggerEvent,
   waitUntil,
   render,
+  settled,
 } from '@ember/test-helpers';
 
 import GlimmerComponent from '@glimmer/component';
@@ -672,6 +673,70 @@ module('Integration | Component | RoomMessage', function (hooks) {
       )
       .exists('a call that offers Try Anyway still says what the click allows');
   });
+
+  for (let mode of ['ask', 'act'] as const) {
+    test(`in ${mode} mode, a run-realm-code call repaired after it rendered names the risky call its repaired script makes`, async function (assert) {
+      let testScenario = await setupTestScenario({
+        isStreaming: false,
+        minutesAgoForCreated: 2,
+        minutesAgoForUpdated: 1,
+        messageContent: 'Running a script.',
+      });
+      let scenario = testScenario as any;
+      scenario.getActiveLLMModeForMessage = () => mode;
+      // Before the repair, act mode reads the call as one it runs itself.
+      scenario.wasEverStopped = () => false;
+      scenario.isDisplayingCode = () => false;
+      scenario.monacoSDK = { editor: { getEditors: () => [] } };
+      scenario.message.agentId = (
+        this.owner.lookup('service:matrix-service') as MatrixService
+      ).agentId;
+      let realm = 'http://test-realm/testuser/';
+      let code = `await realm.fs.delete('Pet/mango.json');`;
+      // `code` sits beside `attributes`, as a model sometimes sends it;
+      // validation moves it inside after the panel has rendered.
+      let call = new MessageTool(
+        scenario.message,
+        {
+          id: 'stray-code',
+          name: 'run-realm-code_abcd',
+          arguments: { description: 'Delete', attributes: { realm }, code },
+        },
+        undefined,
+        'event-1',
+        true,
+        'Run',
+        'ready',
+        undefined,
+        this.owner,
+        undefined,
+        {
+          neverAutoExecutesFor:
+            RunRealmCodeTool.neverAutoExecutesFor.bind(RunRealmCodeTool),
+          clickReasonsFor: RunRealmCodeTool.clickReasonsFor,
+        },
+      );
+      scenario.message.tools = [call];
+      await renderRoomMessageComponent(testScenario);
+
+      call.setCoercedArguments({
+        description: 'Delete',
+        attributes: { realm, code },
+      });
+      await settled();
+
+      assert
+        .dom(
+          `[data-test-tool-call-id="stray-code"] [data-test-tool-call-click-reason="realm.fs.delete"]`,
+        )
+        .exists('the panel names the call the repaired script makes');
+      assert
+        .dom(
+          '[data-test-tool-call-id="stray-code"] [data-test-tool-call-approval]',
+        )
+        .containsText('Allow once', 'the panel offers the click');
+    });
+  }
 
   // A run-realm-code call that switches the automation at
   // automations/sale-end on, with the card in a workspace the reader writes.
