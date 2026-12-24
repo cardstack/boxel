@@ -1,5 +1,5 @@
 import type { RenderingTestContext } from '@ember/test-helpers';
-import { settled } from '@ember/test-helpers';
+import { click, settled } from '@ember/test-helpers';
 
 import {
   createFromSerialized,
@@ -11,11 +11,17 @@ import {
   FieldDef,
   Component,
 } from '@cardstack/base/card-api';
+import enumField from '@cardstack/base/enum';
 import StringField from '@cardstack/base/string';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
-import { Deferred, VirtualNetwork } from '@cardstack/runtime-common';
+import {
+  Deferred,
+  PermissionsContextName,
+  type Permissions,
+  VirtualNetwork,
+} from '@cardstack/runtime-common';
 import type {
   SingleCardDocument,
   SingleFileMetaDocument,
@@ -23,6 +29,7 @@ import type {
 import type { Loader } from '@cardstack/runtime-common/loader';
 
 import {
+  provideConsumeContext,
   testRealmURL,
   testRRI,
   setupCardLogs,
@@ -473,6 +480,82 @@ module('Integration | field configuration', function (hooks) {
     assert
       .dom('[data-test-reactive-parent-self] [data-test-has-purple]')
       .hasText('no', 'configuration updates when parent field changes');
+  });
+
+  test('fields that share a name at different depths of a card each get their own configuration', async function (assert) {
+    let permissions: Permissions = { canWrite: true, canRead: true };
+    provideConsumeContext(PermissionsContextName, permissions);
+
+    let OuterStatus = enumField(StringField, {
+      options: [
+        { value: 'open', label: 'Outer open' },
+        { value: 'shut', label: 'Outer shut' },
+      ],
+    });
+    let InnerStatus = enumField(StringField, {
+      options: [
+        { value: 'open', label: 'Inner open' },
+        { value: 'held', label: 'Inner held' },
+      ],
+    });
+
+    class Part extends FieldDef {
+      @field status = contains(InnerStatus);
+      static embedded = class Embedded extends Component<typeof this> {
+        <template>
+          <div data-test-inner-status><@fields.status @format='edit' /></div>
+        </template>
+      };
+    }
+
+    class OuterFirst extends CardDef {
+      @field status = contains(OuterStatus);
+      @field part = contains(Part);
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div data-test-outer-status><@fields.status @format='edit' /></div>
+          <@fields.part @format='embedded' />
+        </template>
+      };
+    }
+
+    class InnerFirst extends CardDef {
+      @field status = contains(OuterStatus);
+      @field part = contains(Part);
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <@fields.part @format='embedded' />
+          <div data-test-outer-status><@fields.status @format='edit' /></div>
+        </template>
+      };
+    }
+
+    for (let CardClass of [OuterFirst, InnerFirst]) {
+      let card = new CardClass({
+        status: 'open',
+        part: new Part({ status: 'open' }),
+      });
+      await renderCard(loader, card, 'isolated');
+
+      assert
+        .dom('[data-test-outer-status]')
+        .hasText('Outer open', `${CardClass.name}: the card's own field`);
+      assert
+        .dom('[data-test-inner-status]')
+        .hasText(
+          'Inner open',
+          `${CardClass.name}: the contained field's field`,
+        );
+
+      await click('[data-test-inner-status] [role="combobox"]');
+      assert.deepEqual(
+        [...document.querySelectorAll('[data-test-option]')].map((option) =>
+          option.textContent?.trim(),
+        ),
+        ['Inner open', 'Inner held'],
+        `${CardClass.name}: the contained field's dropdown offers its own options`,
+      );
+    }
   });
 
   test('linksTo field passes configuration to embedded card formats', async function (assert) {
