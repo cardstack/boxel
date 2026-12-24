@@ -64,11 +64,11 @@ const PUBLIC_REALMS = ['public', 'archived-public'];
 // recording or to the inverse that moves these is a deliberate one,
 // re-counted here.
 const WORDED: Record<string, number> = {
-  'authentication-required': 1208,
-  archived: 157,
-  'token-refused': 182,
-  forbidden: 158,
-  'insufficient-scope': 144,
+  'authentication-required': 1229,
+  archived: 162,
+  'token-refused': 186,
+  forbidden: 159,
+  'insufficient-scope': 146,
   'shown as sign-in': 24,
 };
 
