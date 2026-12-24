@@ -374,12 +374,25 @@ test.describe('login_via_existing_session', () => {
     await page.locator('[data-test-confirm-sign-in-decline]').click();
 
     // The stored session can't boot, so the confirmation page gives way to
-    // signing in, which sends the user to the secure origin.
-    await page.waitForURL(
-      (url) =>
-        url.origin === new URL(secureOriginURL).origin &&
-        url.pathname.endsWith('/sign-in'),
-    );
+    // signing in: the secure origin's sign-in, or the app's own sign-in page
+    // when the user was sent to the secure origin moments ago.
+    await expect
+      .poll(async () => {
+        let url = new URL(page.url());
+        if (
+          url.origin === new URL(secureOriginURL).origin &&
+          url.pathname.endsWith('/sign-in')
+        ) {
+          return 'signing in';
+        }
+        return (await page
+          .locator('[data-test-secure-sign-in-button]')
+          .isVisible()) &&
+          (await page.locator('[data-test-confirm-sign-in]').count()) === 0
+          ? 'signing in'
+          : 'stuck';
+      })
+      .toBe('signing in');
   });
 
   // ADR 005 §1.7: the login CSRF this guards against. Anyone can mint a token
