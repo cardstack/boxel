@@ -1111,6 +1111,11 @@ it writes is what the shadow measured. It reads and writes no files.
   included, except a directive to a tool. One whose helper the module has
   already goes too, unless it has comments, which would be lost. An exported
   function always stays, because no module can tell which realms import it.
+- **A function that stays and its helper are two copies.** A comment above the
+  helper names the function and says to change both together. Fields already
+  converted don't follow a later edit to the function alone, and the next run
+  leaves the old helper as it is and adds `helper_<name>_2` for the fields it
+  converts then.
 - **Two modules can export the same helper name,** when each has a function of
   that name. The codemod imports a helper from the module that declares it, so
   nothing it writes breaks. A barrel that has `export *` from both does get a

@@ -167,7 +167,7 @@ export class HelperTranslator {
           reasons.push({ ...item, ...at });
           continue;
         }
-        let { helper, span } = item;
+        let { helper, span, discarded, omitted, nullishAlike } = item;
         if (within && reaches(helper, within, translationOf)) {
           reasons.push({ code: 'recursive-helper', span, ...at });
         }
@@ -177,9 +177,22 @@ export class HelperTranslator {
         } else {
           reached.set(helper.name, helper);
         }
+        let called = translationOf(helper);
+        if (!discarded && omitted.some((index) => called.needs.has(index))) {
+          reasons.push({ code: 'missing-argument', span, ...at });
+        }
+        // A rejected statement may be what returns.
+        if (
+          !discarded &&
+          !nullishAlike &&
+          called.mayGiveUndefined &&
+          called.reasons.length === 0
+        ) {
+          reasons.push({ code: 'missing-return', span, ...at });
+        }
         if (!visited.has(helper)) {
           visited.add(helper);
-          visit(translationOf(helper), helper);
+          visit(called, helper);
         }
       }
     };

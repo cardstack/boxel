@@ -592,6 +592,8 @@ function helperEdits({
       .map((helper) => [helper.defined.name, helper]),
   );
   let gone = new Set(replaced.keys());
+  let isStale = ({ value }: t.Comment) =>
+    [...replaced.keys()].some((name) => value === noteOn(name));
   let edits: Edit[] = [];
   let moves: { statement: t.Statement; text: string; above: t.Statement }[] =
     [];
@@ -608,21 +610,37 @@ function helperEdits({
       if (above) {
         let start = lineStartAbove(source, comments, from);
         let end = pastTrailingComment(source, from.end!);
-        moves.push({ statement: from, text: source.slice(start, end), above });
+        let text = withoutComments(source, comments, { start, end }, isStale);
+        moves.push({ statement: from, text, above });
+      } else {
+        let start = lineStartAbove(source, comments, from);
+        let span = { start, end: from.start! };
+        let text = withoutComments(source, comments, span, isStale);
+        if (text !== source.slice(span.start, span.end)) {
+          edits.push({ span, text });
+        }
       }
       continue;
     }
     let literal = `export const ${name} = ${jq}\`${helper.source}\`;`;
+    let noted = `//${noteOn(helper.function)}${newline}${literal}`;
     if (gone.delete(helper.function)) {
       let start = lineStartAbove(source, comments, from);
       let end = pastTrailingComment(source, from.end!);
       let text =
-        withoutDirectives(source, comments, { start, end: from.start! }) +
+        withoutComments(
+          source,
+          comments,
+          { start, end: from.start! },
+          isDirective,
+        ) +
         [...commentsIn(source, comments, spanOf(from)), literal].join(newline) +
-        withoutDirectives(source, comments, {
-          start: from.end!,
-          end,
-        }).trimEnd();
+        withoutComments(
+          source,
+          comments,
+          { start: from.end!, end },
+          isDirective,
+        ).trimEnd();
       if (above) {
         moves.push({ statement: from, text, above });
       } else {
@@ -632,14 +650,14 @@ function helperEdits({
       let at = lineStartAbove(source, comments, above);
       edits.push({
         span: { start: at, end: at },
-        text: literal + newline + newline,
+        text: noted + newline + newline,
       });
     } else {
       let at = pastTrailingComment(source, from.end!);
       let isLong = source.slice(from.start!, from.end!).includes('\n');
       edits.push({
         span: { start: at, end: at },
-        text: newline + (isLong ? newline : '') + literal,
+        text: newline + (isLong ? newline : '') + noted,
       });
     }
   }
@@ -765,25 +783,38 @@ function commentsIn(
 ): string[] {
   return comments
     .filter(
-      ({ start, end, value }) =>
-        span.start <= start! && end! <= span.end && !TOOL_DIRECTIVE.test(value),
+      (comment) =>
+        span.start <= comment.start! &&
+        comment.end! <= span.end &&
+        !isDirective(comment),
     )
     .map(({ start, end }) => source.slice(start!, end!));
 }
 
-// The text of a span, less the comments in it that are directives to a tool.
-function withoutDirectives(
+function isDirective({ value }: t.Comment): boolean {
+  return TOOL_DIRECTIVE.test(value);
+}
+
+// The comment above a helper whose function stays, for whoever edits either.
+function noteOn(name: string): string {
+  let of = name === 'default' ? 'the default export' : name;
+  return ` The BXL form of ${of}, for computed fields. Change both together.`;
+}
+
+// The text of a span, less the comments in it that `isDropped` holds for.
+function withoutComments(
   source: string,
   comments: t.Comment[],
   { start: from, end: to }: Span,
+  isDropped: (comment: t.Comment) => boolean,
 ): string {
-  let directives = comments.filter(
-    ({ start, end, value }) =>
-      from <= start! && end! <= to && TOOL_DIRECTIVE.test(value),
+  let dropped = comments.filter(
+    (comment) =>
+      from <= comment.start! && comment.end! <= to && isDropped(comment),
   );
   return applyEdits(
     source.slice(from, to),
-    directives.map((comment) => {
+    dropped.map((comment) => {
       let span = { start: comment.start!, end: comment.end! };
       let { start, end } = wholeLines(source, span);
       return { span: { start: start - from, end: end - from }, text: '' };

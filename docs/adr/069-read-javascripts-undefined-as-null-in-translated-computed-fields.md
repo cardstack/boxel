@@ -37,6 +37,11 @@ The translator MUST reject a comparison whose answer depends on telling
 `undefined` from `null`, such as `=== null`, `!== undefined` and `typeof`. It
 SHOULD translate `== null` and `!= null`, which treat the two alike.
 
+It MUST also reject a call to a shared function that leaves a parameter
+`undefined`, and one whose function returns nothing on some path, unless the
+code that takes the `undefined` treats it and `null` alike, or it becomes the
+field's own value.
+
 ### 1.3. The Node indexer reports the reads
 
 For each computed field translated from JavaScript, the Node indexer MUST
@@ -88,6 +93,12 @@ field and writes `null` for an unset one [4], after which the JavaScript gives
 what BXL gives. The other two reads, through an empty link or past the end of
 a list, stay `undefined` after a save. They are accepted for the sentinel's
 cost alone.
+
+An argument a call leaves out, and the result of a function that returns
+nothing, are different: they are `undefined` for every card and on every save,
+whatever its data. Accepting them would change what a field shows everywhere,
+and §1.3 wouldn't report it, since no read of the card made the value. The
+call is in the code, so the translator can see it and reject it.
 
 Accepting the difference without classifying it would leave every such row a
 permanent parity mismatch, which would keep its definition on the browser

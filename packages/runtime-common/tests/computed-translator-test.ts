@@ -1002,6 +1002,16 @@ const rejects: Record<
     source: 'function() { return show(this.n, this.unit); }',
     at: 'this.unit',
   },
+  'missing-argument': {
+    modules: { card: 'const add = (n, m) => n + m;' },
+    source: 'function() { return add(this.n); }',
+    at: 'add(this.n)',
+  },
+  'missing-return': {
+    modules: { card: 'const bonus = (n) => { if (n > 10) return 3; };' },
+    source: 'function() { return this.n + bonus(this.n); }',
+    at: 'bonus(this.n)',
+  },
   'parameter-default': {
     modules: { card: 'const show = (n, m = n) => n + m;' },
     source: 'function() { return show(this.n); }',
@@ -1269,6 +1279,39 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
       { s: 'x', l: null },
     ],
   },
+  "a left-out argument and a missing return, where undefined and null don't differ":
+    {
+      modules: {
+        card: `const show = (n, unit, wide) => { if (!wide && unit !== 'kg') return n + (unit ?? 'cm'); return n; };
+        const bonus = (n) => { if (n > 10) return 3; };
+        const size = (n) => { switch (n) { case 1: return 'one'; default: return 'many'; } };`,
+      },
+      source: `function () {
+        if (bonus(this.n) === 3 || this.xs.filter(bonus).length > 1) return show(this.n) + size(this.n) + (bonus(this.n) || 1);
+        return this.x ? bonus(this.n) : show(this.n, undefined, true);
+      }`,
+      bxl: 'if ((helper_bonus(.n) == 3) or js_lt(1; js_length(if .xs == null then null else [.xs[] as $n | if js_truthy(helper_bonus($n)) then $n else empty end] end))) then js_add(js_add(helper_show(.n; null; null); helper_size(.n)); ((helper_bonus(.n)) as $value | if js_truthy($value) then $value else 1 end)) else if js_truthy(.x) then helper_bonus(.n) else helper_show(.n; null; true) end end',
+      helpers: {
+        helper_show: {
+          from: 'card show',
+          bxl: 'def helper_show($n; $unit; $wide): if ((js_truthy($wide) | not) and ($unit != "kg")) then js_add($n; if $unit == null then "cm" else $unit end) else $n end;',
+        },
+        helper_bonus: {
+          from: 'card bonus',
+          bxl: 'def helper_bonus($n): if js_lt(10; $n) then 3 else null end;',
+        },
+        helper_size: {
+          from: 'card size',
+          bxl: 'def helper_size($n): if $n == 1 then "one" else "many" end;',
+        },
+      },
+      inputs: [
+        { n: 12, xs: [], x: true },
+        { n: 5, xs: [11, 12, 3], x: true },
+        { n: 5, xs: [11], x: true },
+        { n: 5, xs: [], x: false },
+      ],
+    },
   'a helper that destructures a compound field and one with no parameters': {
     modules: {
       card: `function place({ city, country: c }: Address) { return city + ', ' + c; }
@@ -1505,6 +1548,41 @@ const rejectsHelpers: Record<
       ['method-call', 's.normalize()', 'text slug'],
       ['free-variable', 'TAIL', 'text slug'],
       ['reads-clock', 'Date.now()'],
+    ],
+  },
+  'arguments left undefined for a parameter that is more than tested': {
+    modules: {
+      card: `const add = (a, b) => a + b; const last = (a, b) => b; const both = (a, b) => b && a; const plus = (a, b = undefined) => a + b;
+        const name = (a, { b }) => a; const pass = (a) => add(a);`,
+    },
+    source:
+      'function () { return [add(this.a), add(this.a, undefined), add(this.a, this.b ? 1 : undefined), add(this.a, this.b), last(this.a), both(this.a), plus(this.a), name(this.a), pass(this.a)]; }',
+    reasons: [
+      ['missing-argument', 'add(this.a)'],
+      ['missing-argument', 'add(this.a, undefined)'],
+      ['missing-argument', 'add(this.a, this.b ? 1 : undefined)'],
+      ['missing-argument', 'last(this.a)'],
+      ['missing-argument', 'both(this.a)'],
+      ['missing-argument', 'plus(this.a)'],
+      ['missing-argument', 'name(this.a)'],
+      ['missing-argument', 'add(a)', 'card pass'],
+    ],
+  },
+  'results of helpers that may return nothing': {
+    modules: {
+      card: `const bonus = (n) => { if (n > 10) return 3; }; const none = (n) => { return; }; const some = (n) => n > 1 ? n : undefined;
+        const kind = (n) => { switch (n) { case 1: return 'a'; } }; const pass = (n) => bonus(n);`,
+    },
+    source:
+      'function () { const b = bonus(this.a); return [this.a + bonus(this.a), none(this.a), some(this.a), kind(this.a), this.xs.map(bonus), pass(this.a)]; }',
+    reasons: [
+      ['missing-return', 'bonus(this.a)'],
+      ['missing-return', 'bonus(this.a)'],
+      ['missing-return', 'none(this.a)'],
+      ['missing-return', 'some(this.a)'],
+      ['missing-return', 'kind(this.a)'],
+      ['missing-return', 'bonus'],
+      ['missing-return', 'bonus(n)', 'card pass'],
     ],
   },
   'helpers that call each other': {

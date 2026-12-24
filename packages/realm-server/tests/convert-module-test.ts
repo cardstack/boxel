@@ -607,6 +607,8 @@ module(basename(import.meta.filename), function () {
 import StringField from '@cardstack/base/string';
 `;
   const BXL = "import { bxl, jq } from '@cardstack/bxl';\n";
+  const NOTE =
+    '// The BXL form of twice, for computed fields. Change both together.\n';
   const TWICE = 'jq`def helper_twice($n): js_mul($n; 2);`;';
 
   test('adds a helper beside a function above the card, and above the card for one below it', async function (assert) {
@@ -632,10 +634,13 @@ export function twice(n: number) {
   return n * 2;
 }
 
+// The BXL form of twice, for computed fields. Change both together.
 export const helper_twice = ${TWICE}
 export const next = (n: number) => n + 1; // one more
+// The BXL form of next, for computed fields. Change both together.
 export const helper_next = jq\`def helper_next($n): js_add($n; 1);\`;
 
+// The BXL form of third, for computed fields. Change both together.
 export const helper_third = jq\`def helper_third($n): js_div($n; 3);\`;
 
 // The card.
@@ -694,6 +699,7 @@ export class Sample extends CardDef {
 export class Other extends CardDef {}
 
 const shown = (n: number) => n;
+// The BXL form of shown, for computed fields. Change both together.
 export const helper_shown = jq\`def helper_shown($n): $n;\`;
 export const helper_last = jq\`def helper_last($line): helper_shown($line.count);\`;
 export const helper_tail = jq\`def helper_tail($n): $n;\`;
@@ -719,7 +725,10 @@ export class Sample extends CardDef {
       result.source,
       source
         .replace(HEAD, HEAD + BXL)
-        .replace('n * 2;\n', `n * 2;\nexport const helper_twice = ${TWICE}\n`)
+        .replace(
+          'n * 2;\n',
+          `n * 2;\n${NOTE}export const helper_twice = ${TWICE}\n`,
+        )
         .replace(
           'computeVia() { return twice(this.n); }',
           'computeVia: bxl.with({ helper_twice })(jq`helper_twice(.n)`)',
@@ -728,6 +737,18 @@ export class Sample extends CardDef {
     assert.deepEqual(whyLeft(result.left, source), [
       ['Sample.b', 'rejected', 'reads-clock: Date.now()'],
     ]);
+    // Once nothing calls the function, it goes, and so does the note about it.
+    let edited = result.source.replace('Date.now()', '3');
+    let again = await convert(edited);
+    assert.strictEqual(
+      again.source,
+      edited
+        .replace(`const twice = (n) => n * 2;\n${NOTE}`, '')
+        .replace(
+          'computeVia() { return twice(3); }',
+          'computeVia: bxl.with({ helper_twice })(jq`helper_twice(3)`)',
+        ),
+    );
   });
 
   test('exports a helper from the module that declares it, and imports it from there', async function (assert) {
@@ -781,6 +802,7 @@ import { type Rate } from './rate';
 export const twice = raw\`def twice(n): n * 2;\`;
 const TAX = 5;
 export function net(n: number, rate?: Rate) { return cents(n) - 5; }
+// The BXL form of net, for computed fields. Change both together.
 export const helper_net = raw\`def helper_net($n; $rate): js_sub(helper_cents($n); 5);\`;`,
         './lib/cents': `// @ts-nocheck
 
@@ -788,16 +810,19 @@ import { jq } from '@cardstack/bxl';
 
 /** To cents. */
 export const cents = (n) => n * 100;
+// The BXL form of cents, for computed fields. Change both together.
 export const helper_cents = jq\`def helper_cents($n): js_mul($n; 100);\`;
 `,
         './text': `import { jq } from '@cardstack/bxl';
 
 export const shout = (s) => s + '!';
+// The BXL form of shout, for computed fields. Change both together.
 export const helper_shout = jq\`def helper_shout($s): js_add($s; "!");\`;
 `,
         './half': `import { jq } from '@cardstack/bxl';
 
 export default (n) => n / 2;
+// The BXL form of the default export, for computed fields. Change both together.
 export const helper_default = jq\`def helper_default($n): js_div($n; 2);\`;
 `,
       },
@@ -909,11 +934,13 @@ export class Sample extends CardDef {
         './text': `import './setup';
 import { jq } from '@cardstack/bxl';
 export const fmt = (s) => s + 2;
+// The BXL form of fmt, for computed fields. Change both together.
 export const helper_fmt = jq\`def helper_fmt($s): js_add($s; 2);\`;
 `,
         './math': `import './setup';
 import { jq } from '@cardstack/bxl';
 export const twice = (n) => n * 2;
+// The BXL form of twice, for computed fields. Change both together.
 export const helper_twice = ${TWICE}
 `,
       },
@@ -1077,6 +1104,7 @@ export const Sample = class helper_twice extends CardDef {
 };
 `,
       to: `${HEAD}${BXL}export const twice = (n) => n * 2;
+// The BXL form of twice, for computed fields. Change both together.
 export const helper_twice_2 = jq\`def helper_twice_2($n): js_mul($n; 2);\`;
 export const Sample = class helper_twice extends CardDef {
   @field a = contains(StringField, { computeVia: bxl.with({ helper_twice_2 })(jq\`helper_twice_2(.n)\`) });
@@ -1144,6 +1172,22 @@ export class Sample extends CardDef {
         inputs: [{ n: 4 }],
       });
     }
+  });
+
+  test('leaves a field that would make undefined differ from null', async function (assert) {
+    let source = `${HEAD}export function add(a, b) { return a + b; }
+export function bonus(n) { if (n > 10) { return 3; } }
+export class Sample extends CardDef {
+  @field a = contains(StringField, { computeVia() { return add(this.n); } });
+  @field b = contains(StringField, { computeVia() { return this.n + bonus(this.n); } });
+}
+`;
+    let result = await convert(source);
+    assert.strictEqual(result.source, source);
+    assert.deepEqual(whyLeft(result.left, source), [
+      ['Sample.a', 'rejected', 'missing-argument: add(this.n)'],
+      ['Sample.b', 'rejected', 'missing-return: bonus(this.n)'],
+    ]);
   });
 
   test('imports a helper by the URL of a module that a re-export names by path', async function (assert) {
