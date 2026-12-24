@@ -301,7 +301,7 @@ module(basename(import.meta.filename), function () {
         async withTransaction(fn: (txQuery: () => Promise<[]>) => unknown) {
           return await fn(async () => []);
         },
-        async execute(sql: string, opts?: { bind?: unknown[] }) {
+        async execute(_sql: string, opts?: { bind?: unknown[] }) {
           let host = String(opts?.bind?.[0]);
           queriedHosts.push(host);
           if (held) {
