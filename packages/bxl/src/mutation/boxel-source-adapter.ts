@@ -660,11 +660,15 @@ function recordAt(
   };
 }
 
+// The stored list at a path. A program reads a list the source holds no value
+// or `null` for as empty, so a write that reaches one creates it, along with
+// any contained value around it that isn't stored either.
 function arrayAt(
   root: Record<string, unknown>,
   path: BxlMutationPath,
 ): unknown[] {
-  const value = valueAt(root, path);
+  const { parent, key } = recordAt(root, path);
+  const value = (parent[key] ??= []);
   if (!Array.isArray(value)) {
     throw sourceError(
       'commit',

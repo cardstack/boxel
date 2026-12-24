@@ -4736,6 +4736,81 @@ deepStrictEqual(orderAfter('.prices[0].amount = "5";'), {
   prices: [{ amount: '5' }, { amount: '1' }],
 });
 
+// A program reads a list the source holds no value or `null` for as empty, so
+// the first append to one creates it, with any contained value around it that
+// isn't stored either.
+const receiptDefinition: BxlBoxelSourceDefinition = {
+  type: 'field-def',
+  codeRef: ref('Receipt'),
+  displayName: 'Receipt',
+  fields: { prices: 'f0' },
+  fieldDefs: { f0: field('containsMany', 'Price') },
+};
+const basketDefinition: BxlBoxelSourceDefinition = {
+  type: 'card-def',
+  codeRef: ref('Basket'),
+  displayName: 'Basket',
+  fields: { prices: 'f0', codes: 'f1', receipt: 'f2', receipts: 'f3' },
+  fieldDefs: {
+    f0: field('containsMany', 'Price'),
+    f1: field('containsMany', 'String', { primitive: true }),
+    f2: field('contains', 'Receipt'),
+    f3: field('containsMany', 'Receipt'),
+  },
+};
+const basketSchema = await mutationSchemaForCardSource(basketDefinition, {
+  async lookupDefinition(codeRef) {
+    return (codeRef as { name: string }).name === 'Receipt'
+      ? receiptDefinition
+      : priceDefinition;
+  },
+});
+function basketAfter(attributes: Record<string, unknown>, program: string) {
+  return mutateBxlCardSource(
+    { data: { type: 'card', attributes, meta: { adoptsFrom: ref('Basket') } } },
+    program,
+    { schema: basketSchema, syntax: 'solidified', programId: 'unstored-lists' },
+  ).document.data.attributes;
+}
+for (const unstored of [{}, { prices: null }]) {
+  deepStrictEqual(
+    basketAfter(
+      unstored,
+      'append(.prices;{"amount":"5"});prepend(.prices;{"amount":"4"});',
+    ),
+    { prices: [{ amount: '4' }, { amount: '5' }] },
+  );
+}
+for (const unstored of [{}, { codes: null }]) {
+  deepStrictEqual(basketAfter(unstored, 'append(.codes;"one");'), {
+    codes: ['one'],
+  });
+}
+for (const unstored of [
+  {},
+  { receipt: null },
+  { receipt: {} },
+  { receipt: { prices: null } },
+]) {
+  deepStrictEqual(
+    basketAfter(unstored, 'append(.receipt.prices;{"amount":"5"});'),
+    { receipt: { prices: [{ amount: '5' }] } },
+  );
+}
+deepStrictEqual(
+  basketAfter(
+    { receipts: [{}, { prices: null }] },
+    'append(.receipts[1].prices;{"amount":"5"});',
+  ),
+  { receipts: [{}, { prices: [{ amount: '5' }] }] },
+);
+throws(
+  () => basketAfter({ prices: 'none' }, 'append(.prices;{"amount":"5"});'),
+  (error: unknown) =>
+    error instanceof BxlMutationError &&
+    error.code === 'card-source-contained-many-shape',
+);
+
 console.log(
   'BXL Boxel card-source adapter: Definition schema, computed skips, recursive metadata, structural collections, RRI/relative relationship matrix, preservation, request-context builtins, stale-plan safety, and read-only computed/linked overlays passed',
 );
