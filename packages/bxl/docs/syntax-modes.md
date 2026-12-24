@@ -172,8 +172,9 @@ Watch for:
 
 - **PascalCase identifiers**: bare `Severity` won't resolve to
   `.severity` here. Write `.severity` directly.
-- **Excel function names**: `SUM`, `ROUND`, `IF` aren't jq builtins.
-  If you need them, use `` bxl`…` `` or ``bxl(fx`…`)``.
+- **Excel function calls**: `ROUND` and `IF` work here, but their
+  arguments are separated with jq's `;`, as in `ROUND(.total; 2)`. For
+  Excel's commas, use `` bxl`…` `` or ``bxl(fx`…`)``.
 
 ### ``bxl(fx`…`)`` — readable BXL in a call
 
@@ -239,7 +240,7 @@ Both compile fine; the PascalCase fallback runs label-by-label.
 | --------------------------------------- | :----------------------------: | :--------------: |
 | `\(…)` interpolation                    |               ✓                |        ✓         |
 | PascalCase bare identifier (`Severity`) |               ✓                | ✗ (not resolved) |
-| Excel function (`ROUND`, `IFS`)         |               ✓                |        ✗         |
+| Excel comma call (`ROUND(.x, 2)`)       |               ✓                | ✗ (`;` instead)  |
 | Pure jq pipe (`.x \| length`)           |               ✓                |        ✓         |
 | Mixed PascalCase + jq                   |               ✓                |        ✗         |
 | Hot-path performance matters            |               OK               |  ✓ (no compile)  |

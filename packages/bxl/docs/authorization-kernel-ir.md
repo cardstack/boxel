@@ -511,7 +511,7 @@ export class AccessPreview extends CardDef {
 
   get mayView() {
     let request = {
-      user: this.party,
+      subject: this.party,
       relation: 'viewer',
       object: this.document,
     };
