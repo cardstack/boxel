@@ -4,7 +4,6 @@ import { basename } from 'path';
 
 import {
   CardError,
-  FINISHED_JOB_RETENTION_MS,
   PRERENDER_HTML_VISIT_FAILURE_RETRY_CAP,
   TRANSIENT_RENDER_FAILURE_RETRY_BASE_MS,
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
@@ -410,13 +409,13 @@ module(basename(import.meta.filename), function (hooks) {
       'the failure and the dead repairs spend the retries',
     );
 
-    // A month on, the job-queue cleanup has deleted the repairs, the only
-    // record that they ran.
+    // A month on, the job-queue cleanup has deleted the failing pass's job
+    // and the repairs, the only record that they ran.
     await fixture.adapter.execute(
       `DELETE FROM jobs WHERE job_type = 'prerender_html'`,
     );
     assert.deepEqual(
-      await fixture.transientSweepFinds(FINISHED_JOB_RETENTION_MS + 60_000),
+      await fixture.transientSweepFinds(),
       [],
       'the row is not retried again',
     );

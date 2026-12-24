@@ -48,8 +48,8 @@ registerQueueJobDefinition({
 // Keeps the newest `from-scratch-index` job of a realm that still exists
 // (it has a `realm_registry` row) and has never built an index:
 // `unbuiltIndexFailure` reads it to say why. A deleted realm's jobs go like
-// any other. The checks run in order, so the newest-job scan, which no index
-// serves, runs only for an unbuilt realm's jobs.
+// any other. No index serves finding those jobs, so it reads them once per
+// run, before the walk, rather than once per batch or per job.
 export async function deleteFinishedJobs(
   dbAdapter: DBAdapter,
   {
@@ -62,6 +62,19 @@ export async function deleteFinishedJobs(
     return { jobsDeleted: 0, reachedCutoff: true };
   }
   let deadline = Date.now() + timeBudgetMs;
+  let kept = (await query(dbAdapter, [
+    `SELECT max(j.id) AS id FROM jobs j
+      WHERE j.job_type = 'from-scratch-index'
+        AND EXISTS (
+          SELECT 1 FROM realm_registry r WHERE r.url = j.args->>'realmURL')
+        AND NOT EXISTS (
+          SELECT 1 FROM realm_generations g
+           WHERE g.realm_url = j.args->>'realmURL'
+             AND g.current_generation > 0)
+      GROUP BY j.args->>'realmURL'`,
+  ])) as { id: number | string }[];
+  // A Postgres array literal; job ids are integers, so they need no quoting.
+  let keptIds = `{${kept.map(({ id }) => Number(id)).join(',')}}`;
   let cursor = 0;
   let jobsDeleted = 0;
   for (;;) {
@@ -78,28 +91,15 @@ export async function deleteFinishedJobs(
       param(batchSize),
       `),
        finished AS (
-         SELECT j.id, j.job_type, j.args->>'realmURL' AS realm_url
+         SELECT j.id, j.args->>'realmURL' AS realm_url
            FROM jobs j JOIN batch b ON b.id = j.id, cutoff
           WHERE j.status <> 'unfulfilled'
             AND j.finished_at < cutoff.at
        ),
        doomed AS (
-         SELECT f.id FROM finished f
-          WHERE CASE
-            WHEN f.job_type <> 'from-scratch-index' THEN true
-            WHEN EXISTS (
-              SELECT 1 FROM realm_generations g
-               WHERE g.realm_url = f.realm_url AND g.current_generation > 0)
-              THEN true
-            WHEN NOT EXISTS (
-              SELECT 1 FROM realm_registry r WHERE r.url = f.realm_url)
-              THEN true
-            ELSE EXISTS (
-              SELECT 1 FROM jobs k
-               WHERE k.job_type = 'from-scratch-index'
-                 AND k.args->>'realmURL' = f.realm_url
-                 AND k.id > f.id)
-          END
+         SELECT f.id FROM finished f WHERE NOT (f.id = ANY(`,
+      param(keptIds),
+      `::integer[]))
        ),
        index_staging AS (
          DELETE FROM boxel_index_pending p USING finished f
