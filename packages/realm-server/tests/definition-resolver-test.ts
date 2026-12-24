@@ -906,6 +906,55 @@ export function withTax(amount: number) { return amount + rate(amount); }`,
       }
     });
 
+    test('names the class of a value a JavaScript body builds', async function (assert) {
+      let files = {
+        'a.gts': `
+${CARD_API}
+class Price extends FieldDef { @field label = contains(StringField); }
+export class Policy extends FieldDef {
+  @field label = contains(StringField);
+  @field holders = linksToMany(() => Order, { query: { filter: { eq: { cardTitle: 'x' } } } });
+}
+export class Order extends CardDef {
+  @field name = contains(StringField);
+  @field policy = contains(Policy);
+  @field price = contains(Price, {
+    computeVia: function (this: Order) { return new Price({ label: this.name }); },
+  });
+  @field prices = containsMany(Price, {
+    computeVia: function (this: Order) { return [{ label: this.name }]; },
+  });
+  @field fromPolicy = contains(Price, {
+    computeVia: function (this: Order) { return this.name ? new Price() : this.policy; },
+  });
+}
+`,
+        'b.gts': `import { Order } from './a'; export class Rush extends Order {}`,
+      };
+      for (let [file, name] of [
+        ['a.gts', 'Order'],
+        ['b.gts', 'Rush'],
+      ]) {
+        let order = await resolveOne(files, file, name);
+        assert.deepEqual(order.translation, {
+          status: 'translated',
+          fields: ['price', 'prices', 'fromPolicy'],
+        });
+        for (let [field, source] of [
+          ['price', '{ "label": .name }'],
+          ['prices', '[{ "label": .name }]'],
+          ['fromPolicy', 'if js_truthy(.name) then {} else .policy end'],
+        ]) {
+          let computed = computedOf(order, field)!;
+          assert.strictEqual(computed.source, source, `${name}.${field}`);
+          let as = computed.as as any;
+          assert.strictEqual(as?.type, 'fieldOf', `${name}.${field}`);
+          assert.strictEqual(as?.card.name, name);
+          assert.strictEqual(computed.tainted, undefined);
+        }
+      }
+    });
+
     test('rejects a definition with a JavaScript body that does not translate', async function (assert) {
       let source = `
 ${CARD_API}
@@ -991,6 +1040,13 @@ export class Slim extends FieldDef {
 export class Holder extends FieldDef {
   @field inner = contains(Policy);
 }
+export class Snapshot extends FieldDef {
+  @field holders = linksToMany(() => Person);
+}
+export class SnapshotHolder extends FieldDef {
+  @field inner = contains(Snapshot);
+}
+export class SubPolicy extends Policy {}
 export class Card extends CardDef {
   @field title = contains(StringField);
   @field owner = linksTo(() => Person);
@@ -999,6 +1055,7 @@ export class Card extends CardDef {
   @field policy = contains(Policy);
   @field policies = containsMany(Policy);
   @field plain = contains(Plain);
+  @field subPolicy = contains(SubPolicy);
 
   @field direct = contains(StringField, { computeVia: bxl(jq\`.people | length\`) });
   @field beyond = contains(StringField, { computeVia: bxl(jq\`.people[0].name\`) });
@@ -1009,6 +1066,10 @@ export class Card extends CardDef {
   @field whole = contains(StringField, { computeVia: bxl(jq\`.policy | tostring\`) });
   @field entries = contains(StringField, { computeVia: bxl(jq\`[.policy[]] | length\`) });
   @field asPolicy = contains(Policy, { computeVia: bxl(jq\`.policy\`, { as: Policy }) });
+  @field subAsPolicy = contains(Policy, { computeVia: bxl(jq\`.subPolicy\`, { as: Policy }) });
+  @field asSnapshot = contains(Snapshot, { computeVia: bxl(jq\`.policy\`, { as: Snapshot }) });
+  @field asSubPolicy = contains(Policy, { computeVia: bxl(jq\`.policy\`, { as: SubPolicy }) });
+  @field nestedSnapshot = contains(SnapshotHolder, { computeVia: bxl(jq\`{ inner: .policy }\`, { as: SnapshotHolder }) });
   @field wholeCopy = contains(StringField, { computeVia: bxl(jq\`.policyCopy | tostring\`) });
   @field nested = contains(Holder, { computeVia: bxl(jq\`{ inner: .policy }\`, { as: Holder }) });
   @field byJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsCount\`) });
@@ -1042,9 +1103,10 @@ export class Card extends CardDef {
         ['byOwnComputed', 'reads-query-field', 'people'],
         ['whole', 'reads-query-field', 'policy.holders'],
         ['entries', 'reads-query-field', 'policy.holders'],
-        ['asPolicy', 'reads-query-field', 'policy.holders'],
+        ['asSnapshot', 'reads-query-field', 'policy.holders'],
+        ['asSubPolicy', 'reads-query-field', 'policy.holders'],
         ['wholeCopy', 'reads-query-field', 'policyCopy.holders'],
-        ['nested', 'reads-query-field', 'policy.holders'],
+        ['nestedSnapshot', 'reads-query-field', 'policy.holders'],
         ['byJavaScript', 'reads-query-field', 'owner.pets'],
         ['byRejected', 'unresolved-read', 'owner.clock'],
         ['byRejectedJavaScript', 'unresolved-read', 'owner.jsClock'],
@@ -1064,6 +1126,9 @@ export class Card extends CardDef {
         'inside',
         'policyCopy',
         'policyCopies',
+        'asPolicy',
+        'subAsPolicy',
+        'nested',
         'elements',
         'wholePlain',
         'baseComputed',

@@ -53,6 +53,9 @@ When `bxl()` sees `{ as: FlightProfitField }`:
 3. Materializes the object as an instance of `FlightProfitField` via
    `getFields`, falling back to `Object.assign` when no card runtime is
    loaded.
+   A value read from the card, rather than built, is kept as it is when it
+   already is an instance of the field's class or of a subclass, or when the
+   field is primitive.
 4. Inside the FieldDef, every `computeVia` runs against the
    materialized `this` and resolves PascalCase identifiers against
    the copied input fields.
