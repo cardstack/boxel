@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
 import { expect, test } from './fixtures.ts';
-import { appURL, secureOriginURL } from '../support/isolated-realm-server.ts';
+import { appURL } from '../support/isolated-realm-server.ts';
 import { getSynapseURL } from '../support/environment-config.ts';
 import {
   createUser,
@@ -9,6 +9,7 @@ import {
   createSubscribedUserAndLogin,
   setupPermissions,
   assertLoggedIn,
+  isSecureSignInURL,
 } from '../helpers/index.ts';
 
 // Exercises Synapse's login_via_existing_session feature (MSC3882), which the
@@ -398,11 +399,7 @@ test.describe('login_via_existing_session', () => {
 
     // The stored session can't boot, so the confirmation page gives way to
     // signing in, which sends the user to the secure origin.
-    await page.waitForURL(
-      (url) =>
-        url.origin === new URL(secureOriginURL).origin &&
-        url.pathname.endsWith('/sign-in'),
-    );
+    await page.waitForURL(isSecureSignInURL, { timeout: 30_000 });
   });
 
   // ADR 005 §1.7: the login CSRF this guards against. Anyone can mint a token
