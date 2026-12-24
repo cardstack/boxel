@@ -413,7 +413,7 @@ class CardInfoEditor extends GlimmerComponent<EditSignature> {
       .thumbnail-picker-placeholder {
         position: absolute;
         top: 0;
-        left: var(--boxel-sp-sm);
+        left: 0.625rem;
         right: 2.5rem;
         height: 100%;
         display: flex;

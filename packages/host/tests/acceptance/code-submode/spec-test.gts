@@ -1107,7 +1107,7 @@ module('Acceptance | Spec preview', function (hooks) {
     let cardComponentId = find(
       `[data-test-card='${testRealmURL}person-entry']`,
     )?.id;
-    await fillIn('[data-test-readme] [data-test-boxel-input]', readMeInput);
+    await fillIn('[data-test-readme] [data-test-markdown-input]', readMeInput);
     let cardComponentIdAfter = find(
       `[data-test-card='${testRealmURL}person-entry']`,
     )?.id;
@@ -1203,7 +1203,7 @@ module('Acceptance | Spec preview', function (hooks) {
       );
     });
     await fillIn(
-      '[data-test-item="0"] [data-test-edit] [data-test-boxel-input]',
+      '[data-test-item="0"] [data-test-edit] [data-test-string-input]',
       firstNameToAdd,
     );
     assert.dom('[data-test-edit]').exists({ count: 1 });

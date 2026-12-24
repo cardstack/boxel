@@ -1,9 +1,14 @@
-import { fillIn, typeIn, focus, settled } from '@ember/test-helpers';
+import { fillIn, find, typeIn, focus, settled } from '@ember/test-helpers';
 
 import GlimmerComponent from '@glimmer/component';
 
 import BigIntegerField from '@cardstack/base/big-integer';
-import { field, contains, CardDef } from '@cardstack/base/card-api';
+import {
+  field,
+  contains,
+  CardDef,
+  NumberField as BaseNumberField,
+} from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import { getService } from '@universal-ember/test-support';
 
@@ -50,6 +55,7 @@ module('Integration | text-input-validator', function (hooks) {
       @field someBigInt = contains(BigIntegerField);
       @field anotherBigInt = contains(BigIntegerField);
       @field someNumber = contains(NumberField);
+      @field baseNumber = contains(BaseNumberField);
     }
 
     ({ realm } = await withCachedRealmSetup(async () =>
@@ -61,6 +67,7 @@ module('Integration | text-input-validator', function (hooks) {
             someBigInt: null,
             anotherBigInt: '123',
             someNumber: 0,
+            baseNumber: 8,
           }),
         },
       }),
@@ -252,5 +259,31 @@ module('Integration | text-input-validator', function (hooks) {
     assert
       .dom('[data-test-field="someNumber"] [data-test-pretui-field-message]')
       .hasNoText();
+  });
+
+  test<TestContextWithSave>("card-api's NumberField explains a wrong entry and saves only a corrected one", async function (assert) {
+    let input = '[data-test-field="baseNumber"] [data-test-number-input]';
+    let message =
+      '[data-test-field="baseNumber"] [data-test-pretui-field-message]';
+    let saved: unknown[] = [];
+    this.onSave((_url, json) => {
+      if (typeof json === 'string') {
+        throw new Error('expected JSON save data');
+      }
+      saved.push(json.data.attributes?.baseNumber);
+    });
+    assert.dom(input).hasValue('8');
+
+    await fillIn(input, 'eight');
+    assert.dom(message).hasText('Input must be a valid number.');
+    assert.dom(input).hasAttribute('aria-invalid', 'true');
+    assert
+      .dom(input)
+      .hasAttribute('aria-describedby', find(message)!.id, 'names its error');
+
+    await fillIn(input, '12');
+    assert.dom(message).doesNotExist();
+    assert.dom(input).doesNotHaveAttribute('aria-invalid');
+    assert.deepEqual(saved, [12]);
   });
 });
