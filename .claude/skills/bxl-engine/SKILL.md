@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment. Also covers the codemod core (`convertModule`), with what it edits in a module, what it never touches, and its read-back check, and the `@boxel-codemod` comments it leaves on what it can't convert (`commentModule`).
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment. Also covers the codemod core (`convertModules`), with what it edits in a module, how it names and places the BXL helpers it exports for shared JavaScript functions, what it never touches, and its read-back check, and the `@boxel-codemod` comments it leaves on what it can't convert (`commentModule`).
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -993,12 +993,12 @@ needs the same treatment, or its card reads silently read something else.
 
 ## The codemod core
 
-`convertModule` in `packages/runtime-common/codemod/convert-module.ts` takes
-one module's IR and authored source and gives back the source with each
-JavaScript `computeVia` the translator can express written as
-``bxl(jq`…`)``. It calls the same `HelperTranslator` as everything else that
-translates, so what it writes is what the shadow measured. It reads and
-writes no files.
+`convertModules` in `packages/runtime-common/codemod/convert-module.ts` takes
+the IR and authored source of some modules and gives back each one's source
+with every JavaScript `computeVia` the translator can express written as
+``bxl(jq`…`)``, or ``bxl.with({ … })(jq`…`)`` when it calls shared helpers. It
+calls the same `HelperTranslator` as everything else that translates, so what
+it writes is what the shadow measured. It reads and writes no files.
 
 - **It finds bodies from the module IR.** Each field whose `computeVia` is a
   `js-compute` marker is one, and the marker's span is the text it replaces.
@@ -1006,29 +1006,78 @@ writes no files.
   ``computeVia: bxl(jq`…`)``. A comment inside a body moves ahead of the
   formula, except a directive such as `@ts-expect-error` or `eslint-disable`,
   which is about the JavaScript.
-- **Otherwise it edits only imports.** It reuses the module's bindings of
-  `bxl` and `jq`, aliased or through a namespace, and otherwise adds them to
-  the module's `@cardstack/bxl` import or writes a new one, as `bxl2` or `jq2`
-  when the name is taken, or when a class expression that holds a converted
-  field has it as its own name. It removes an imported name, types included, when
-  only converted bodies used it. A name that appears anywhere in a template
-  counts as used, and one with a comment beside it in the import list stays, as
-  does a whole import with a comment in it or after it on its line.
+- **It exports a BXL helper for each JavaScript helper a formula needs,** as
+  `helper_<name>` in the module that declares the function (naming is the
+  translator's, see [Shared
+  helpers](references/translator-reasons.md#shared-helpers)). The helper goes
+  right after the function, or above the first card in the module that uses it
+  when the function is below that card. `bxl.with` reads a helper while the
+  class is being defined, so a helper below the card would fail to load.
+- **The JavaScript function stays** unless the module doesn't export it and
+  nothing but converted code uses it; then the helper takes its place, comments
+  included, except a directive to a tool. One whose helper the module has
+  already goes too, unless it has comments, which would be lost. An exported
+  function always stays, because no module can tell which realms import it.
+- **A `sort` comparator gets no helper,** because the formula holds the keys it
+  compares. Helpers that a key calls are exported as any other is, and the
+  comparator itself goes or stays by the rule above.
+- **A function that stays and its helper are two copies.** A comment above the
+  helper names the function and says to change both together. Fields already
+  converted don't follow a later edit to the function alone, and the next run
+  leaves the old helper as it is and adds `helper_<name>_2` for the fields it
+  converts then.
+- **A formula or helper holds its own copy of each constant it reads.** The
+  codemod removes the import of a constant that nothing else in the module
+  uses, and never a constant the module declares. Fields already converted
+  don't follow a later edit to the constant.
+- **Two modules can export the same helper name,** when each has a function of
+  that name. The codemod imports a helper from the module that declares it, so
+  nothing it writes breaks. A barrel that has `export *` from both does get a
+  type error, TS2308, though it still loads. Rename one of the functions before
+  converting, or name the barrel's exports.
+- **A helper's module can be another module, or in another realm.** The result
+  has a conversion for every module passed in and for every other module that
+  needs a helper added. `realm` is what the caller's `realmOf` gave, and
+  `needs` lists the modules to write before this one. A realm that the caller's
+  `canWrite` is false for gets no helpers, though those it has already are used.
+  The translator's lookup still has to give that realm's modules, as it does
+  every module it can read: an import cycle through a module it can't give goes
+  unseen, and the converted card may then fail to load.
+- **It imports a helper from the module that declares it,** never through a
+  re-export, since `export { fmt } from './text'` doesn't pass `helper_fmt` on.
+  The specifier joins the ones the author wrote along the way.
+- **It edits imports.** It reuses the module's bindings of what the formulas
+  use, aliased or through a namespace, and otherwise adds them to the module's
+  import from the same place or writes a new one, as `bxl2` or `jq2` when the
+  name is taken, or when a class expression that holds a converted field has it
+  as its own name. It removes an imported name, types included, when only what
+  it replaced used it. A name that appears anywhere in a template counts as
+  used, and one with a comment beside it in the import list stays, as does a
+  whole import with a comment in it or after it on its line.
 - **It never touches anything else:** other comments, formatting, templates,
-  methods, JavaScript helpers, or a `computeVia` it can't convert. It doesn't
-  run a formatter.
+  methods, functions that code it leaves still uses, or a `computeVia` it can't
+  convert. It doesn't run a formatter.
 - **It converts field by field.** `left` lists each field that is still
   JavaScript, and `why`: `rejected`, with the translator's reasons;
-  `calls-helpers`, for a body that needs BXL helpers; `read-back-failed`; or
-  `module-unchanged`.
+  `realm-not-writable`, for a field that needs a helper added to a realm
+  `canWrite` is false for; `import-cycle`; `read-back-failed`;
+  `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
+  failed its read-back.
+- **`import-cycle` is a field whose helper's module imports the card's module
+  back,** directly or through others. A JavaScript helper is only called later,
+  so the cycle did no harm, but when the helper's module loads first the card's
+  class runs before the BXL helper exists and the module throws. Move the
+  function to a module that doesn't import the card, and it converts.
 - **It reads its output back.** The result is parsed again, and each converted
-  field must hold exactly the formula the translator gave. If one doesn't, it
-  returns the authored source: that field is `read-back-failed` and the others
-  it would have converted are `module-unchanged`. A `read-back-failed` is a bug
-  in the codemod or the parser, never in the card.
-- **A second run changes nothing,** since a converted field is no longer a
-  `js-compute` marker. A `HelperTranslator` keeps the modules it reads, so use
-  a new one after writing a module.
+  field and added helper must be exactly what the translator gave. If one
+  isn't, it returns the authored source: that field is `read-back-failed` and
+  the others it would have converted are `module-unchanged`. A
+  `read-back-failed` is a bug in the codemod or the parser, never in the card.
+- **A second run converts nothing more,** since a converted field is no longer
+  a `js-compute` marker. The exception is an `import-cycle` field: a conversion
+  can remove the import that made the cycle, and the next run then converts it.
+  A `HelperTranslator` keeps the modules it reads, so use a new one after
+  writing a module.
 
 Its tests (`realm-server/tests/convert-module-test.ts`) need no stack. One of
 them compiles and loads a module before and after conversion, as the browser
@@ -1041,13 +1090,15 @@ that are in its own source, and writes a comment above the class member, class,
 helper or other top-level statement that holds each one.
 
 - **The caller gathers the reasons,** from the resolver, the parser's markers
-  and `convertModule`'s `left`, after converting. Their spans are offsets into
+  and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
-  so a card rejected only for a helper elsewhere gets no comment.
+  so a card rejected only for a helper elsewhere gets no comment. A field left
+  with `import-cycle` gives a reason of that name at its own span, because only
+  the card's author can move the function.
 - **`reason-messages.ts` holds one message for each code** the parser, the
-  resolver and the translator give, and the link to its entry in
-  `docs/card-definition-syntax.md`. A code only the translator gives links to
-  `js-compute`.
+  resolver and the translator give, and for `import-cycle`, with the link to its
+  entry in `docs/card-definition-syntax.md`. `import-cycle` and a code only the
+  translator gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or
   repeated, and a run with no reasons leaves none. The author's comments are
