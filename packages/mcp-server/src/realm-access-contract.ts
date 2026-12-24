@@ -1937,6 +1937,18 @@ export function realmAccessContract<C extends McpCaller>(
       assert.strictEqual(results['atomic:results'].length, 1);
       assert.strictEqual(firstNameIn(results, 0), READ_WORKSPACE.firstName);
       assert.strictEqual(typeof results.writeId, 'string');
+      assert.strictEqual(results.realm, url, 'names the workspace that ran it');
+    };
+    tests[
+      'runOperations: a batch sent on a card’s URL runs in the workspace holding it, and names that workspace'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let card = `${url}${READ_WORKSPACE.card}`;
+      let answer = await batch(reader, card, 'read', readEntry(card));
+      assert.ok(!isRealmRefusal(answer), JSON.stringify(answer));
+      let results = answer as OperationsResults;
+      assert.strictEqual(firstNameIn(results, 0), READ_WORKSPACE.firstName);
+      assert.strictEqual(results.realm, url);
     };
     tests['runOperations: a realm that is not a URL is invalid input'] = async (
       assert,

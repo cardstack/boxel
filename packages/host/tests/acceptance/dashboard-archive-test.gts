@@ -237,19 +237,81 @@ module('Acceptance | dashboard archive', function (hooks) {
       .doesNotExist('nothing was archived');
   });
 
+  test('the archive confirmation opens on Cancel and Escape hands focus back to the menu', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+
+    let trigger = `[data-test-workspace-menu-trigger="${ownedRealmURL}"]`;
+    let modal = `[data-test-archive-modal="${ownedRealmURL}"]`;
+    await click(trigger);
+    await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+    assert
+      .dom('[data-test-cancel-archive-button]')
+      .isFocused('focus opens on Cancel');
+
+    // Escape makes the browser fire `cancel` on the open dialog.
+    await triggerEvent(modal, 'cancel');
+
+    assert.dom(modal).doesNotExist('Escape closes the modal');
+    assert.dom(trigger).isFocused('focus goes back to the menu trigger');
+  });
+
+  // A page may refuse only one Escape per user activation. A later one fires a
+  // `cancel` that can't be refused, and the browser closes the dialog itself.
+  test('the archive confirmation stays open while archiving, even when the browser closes it', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+
+    let realmServer = this.owner.lookup(
+      'service:realm-server',
+    ) as RealmServerService;
+    let archive = realmServer.archiveRealm.bind(realmServer);
+    let release!: () => void;
+    let held = new Promise<void>((resolve) => (release = resolve));
+    realmServer.archiveRealm = async (url: string) => {
+      await held;
+      return archive(url);
+    };
+
+    let modal = `[data-test-archive-modal="${ownedRealmURL}"]`;
+    await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
+    await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+    await click('[data-test-confirm-archive-button]');
+
+    // The browser fires `close` in a task of its own, after `close()` returns.
+    let dialog = find(modal) as HTMLDialogElement;
+    let closeAndWait = async () => {
+      let closed = new Promise((resolve) =>
+        dialog.addEventListener('close', resolve, { once: true }),
+      );
+      dialog.close();
+      await closed;
+      await settled();
+    };
+    dialog.dispatchEvent(new Event('cancel', { cancelable: false }));
+    await closeAndWait();
+    assert.true(
+      dialog.matches(':modal'),
+      'a dialog the browser closes opens again while the archive runs',
+    );
+
+    // As the alert that another tab switched accounts does.
+    await closeAndWait();
+    assert.false(dialog.open, 'a dialog the app closes stays closed');
+
+    release();
+    await settled();
+    assert
+      .dom(modal)
+      .doesNotExist('the dialog is removed once the archive is done');
+  });
+
   // The archived workspace is gone by the time its modal returns focus, so
-  // focus goes to the workspace that took its place. The focus trap returns
-  // focus after a timeout that settled() doesn't track, so this waits for it.
+  // focus goes to the workspace that took its place.
   test('archiving a workspace moves focus to the workspace left in the list', async function (assert) {
     await visitOperatorMode({ workspaceChooserOpened: true });
     assert.dom('[data-test-dashboard]').exists();
 
     await archiveOwnedWorkspace();
 
-    await waitUntil(
-      () => document.activeElement?.closest('[data-test-workspace-list]'),
-      { timeoutMessage: 'focus never returned to a workspace' },
-    );
     assert
       .dom('[data-test-workspace-list] [data-test-workspace="Workspace A"]')
       .doesNotExist('the archived workspace has left the list');

@@ -1512,8 +1512,8 @@ module(basename(import.meta.filename), function () {
           await setupTwoPeers();
         try {
           // Gate babel on both realms so whichever one wins the
-          // advisory lock parks inside transpileJS, holding the lock
-          // open. The loser's tryAcquireAndRun returns acquired:false
+          // lease parks inside transpileJS, holding the lease. The
+          // loser's tryLeaseAndRun returns acquired:false
           // BEFORE the runner fn is invoked, so the loser never reaches
           // the delay — only the winner waits on the gate.
           let releaseGate!: () => void;
@@ -1523,8 +1523,8 @@ module(basename(import.meta.filename), function () {
           realmA.__testOnlyDelayTranspile(() => gate);
           realmB.__testOnlyDelayTranspile(() => gate);
 
-          // Stagger A → B by 100ms so A reliably takes the pg advisory
-          // lock first; B then contends and observes acquired:false.
+          // Stagger A → B by 100ms so A reliably takes the lease
+          // first; B then contends and observes acquired:false.
           // Mirrors the staggered start in the CachingDefinitionLookup
           // two-instance test.
           let pA = realmA.handle(moduleRequest(realmA, cardPath));

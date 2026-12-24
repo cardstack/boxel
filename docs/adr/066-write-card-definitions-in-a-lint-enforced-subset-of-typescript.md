@@ -6,7 +6,11 @@ scope:
   - packages/runtime-common/definition-resolver/**
   - packages/eslint-plugin-boxel/lib/rules/definition-*.js
   - packages/runtime-common/tasks/lint*.ts
+  - packages/runtime-common/etc/indexing-stage.cjs
   - packages/runtime-common/realm.ts
+  - packages/host/app/tools/run-realm-code.ts
+  - packages/host/app/utils/lint-formatting.ts
+  - packages/mcp-server/src/lint-step.ts
   - packages/bxl/src/index.ts
   - packages/bxl/src/bxl/analysis/**
   - packages/bxl/src/bxl/ast/index.ts
@@ -182,15 +186,16 @@ A `computeVia` formula MUST take one of two forms, both from the `bxl` export
 of `@cardstack/bxl`: the tag, `` bxl`…` ``, or the call, ``bxl(fx`…`)`` or
 ``bxl(jq`…`)``. Either form MAY follow `bxl.with({ … })`. These rules apply:
 
-- The call's second argument MAY be `{ as: Identifier }`. Any other second
-  argument is rejecting with `bxl-options`.
+- The call's second argument MAY be `{ as: Identifier }`, naming a definition
+  that its module exports or that is the type of one of the card's fields. Any
+  other second argument is rejecting with `bxl-options`.
 - `bxl('…')`, `expression`, `expr` and other plain-string forms are rejecting
   with `bxl-string-form`. Lint SHOULD fix them automatically.
 - A `${}` in a BXL literal, or BXL built by concatenation, is rejecting with
   `bxl-interpolation`. BXL's own `\(…)` interpolation is read.
 - A helper is a BXL `def` in an exported `fx` or `jq` literal, exported under
   its `def` name; any other export name is rejecting with
-  `helper-name-mismatch`. A literal passed as a helper that holds anything but
+  `helper-name-mismatch`. A value passed as a helper that isn't a literal holding
   one `def` is rejecting with `helper-not-one-def`, and a `def` that a
   readable call can't reach because a builtin has its name is rejecting with
   `helper-shadows-builtin`.
@@ -227,7 +232,8 @@ for it. The codes have these owners:
 - **Resolver:** `non-realm-definition`, `unknown-serializer`,
   `helper-name-mismatch`, `helper-not-one-def`, `helper-shadows-builtin`,
   `with-key-mismatch`, `unknown-helper`, `recursive-helper`, `bxl-syntax` and
-  the `derive` profile's codes. Lint MAY report them too.
+  the `derive` profile's codes, and `bxl-options` for an `as` that names no
+  definition it can refer to. Lint MAY report them too.
 
 A code MUST NOT change meaning once it ships, because lint messages, the
 authoring reference, the indexing backlog and the codemod's comments cite it.
@@ -242,7 +248,8 @@ One lint engine MUST check the subset wherever authors write code: the realm's
 `eslint-plugin-boxel`. It MUST report each rejecting form with its reason code
 and source span. Its severity MUST come from the same rollout-stage setting
 that routes definitions between the Node indexer and the browser, never from a
-severity written into the rule:
+severity written into the rule. That setting is `INDEXING_STAGE`, read through
+`packages/runtime-common/etc/indexing-stage.cjs`:
 
 | Stage                      | Lint                                                          |
 | -------------------------- | ------------------------------------------------------------- |
@@ -256,7 +263,9 @@ The realm server MUST accept a module write whatever forms it uses, and
 whether or not it parses. It MUST NOT run lint or the parser on the write
 path to refuse a write. A module the parser can't read takes the
 broken-module path, or routes its definitions to the browser, as §1.1 says.
-Tools such as the Boxel CLI MAY refuse to push a module locally when lint
+The `/mcp` write tools and the in-app assistant's `run-realm-code` refuse a
+module they lint when it has lint errors, and MUST NOT count this rule's among
+them. Tools such as the Boxel CLI MAY refuse to push a module locally when lint
 errors.
 
 ### 1.12. One authoring reference changes with the subset
