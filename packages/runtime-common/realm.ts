@@ -4287,7 +4287,8 @@ function automationRunCardCodec(
 // asks not to wait on indexing, or one from inside a render, answers from the
 // index as it stands. `?touchedBy=<client request id>&waitMs=<n>` asks for
 // the report on that one write, and `touchedBy` repeated asks for the report
-// on each of those writes; a `waitMs` that isn't a whole number reaches
+// on each of those writes (so over the route a list of one is the one-write
+// report); a `waitMs` that isn't a whole number reaches
 // the procedure as one it refuses. The stored error documents lose their stacks for a
 // caller the realm withholds them from (`Disclosure.withholdStacks`), as a
 // 200 that reports them.

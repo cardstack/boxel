@@ -1289,6 +1289,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         'clean',
         'the clean write is indexed before the lane is held',
       );
+      await seedLongChain('listed-long', `${realmURL.href}person-1.json`);
       let release = await holdIndexingLane(dbAdapter, realmURL.href, {
         priority: userInitiatedPriority,
       });
@@ -1298,7 +1299,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           200,
         );
         let response = await reportOnEach(
-          ['listed-held', 'listed-broken', 'listed-unknown', 'listed-clean'],
+          [
+            'listed-held',
+            'listed-broken',
+            'listed-unknown',
+            'listed-clean',
+            'listed-long',
+          ],
           300,
         );
         assert.strictEqual(response.status, 200, response.text);
@@ -1315,6 +1322,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             ['listed-broken', 'errors'],
             ['listed-unknown', 'no-index-pass'],
             ['listed-clean', 'clean'],
+            ['listed-long', 'incomplete'],
           ],
         );
         assert.deepEqual(

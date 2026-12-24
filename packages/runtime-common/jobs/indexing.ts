@@ -688,22 +688,22 @@ export async function awaitWritesIndexed(
   }
   let timeoutMs = Math.max(0, opts.timeoutMs);
   let deadline = Date.now() + timeoutMs;
-  let outcomes: WriteIndexOutcome[] = await Promise.all(
-    clientRequestIds.map((id) =>
-      readWriteIndexOutcome(dbAdapter, realmURL, id),
-    ),
+  let outcomes = await readWriteIndexOutcomes(
+    dbAdapter,
+    realmURL,
+    clientRequestIds,
   );
-  // Reads again the writes whose last answer is `kind`, keeping the others'.
+  // Reads again, together, the writes whose last answer is `kind`, keeping
+  // the others'.
   let reread = async (kind: WriteIndexOutcome['kind']) => {
-    let again = outcomes.map((outcome) => outcome.kind === kind);
-    let read = await Promise.all(
-      clientRequestIds.map((id, index) =>
-        again[index]
-          ? readWriteIndexOutcome(dbAdapter, realmURL, id)
-          : outcomes[index],
-      ),
+    let again = clientRequestIds.filter(
+      (_id, index) => outcomes[index].kind === kind,
     );
-    outcomes = read;
+    let read = await readWriteIndexOutcomes(dbAdapter, realmURL, again);
+    let next = read.values();
+    outcomes = outcomes.map((outcome) =>
+      outcome.kind === kind ? next.next().value! : outcome,
+    );
   };
 
   // A write whose wait for its indexing ran out may have answered before its
@@ -744,132 +744,191 @@ export async function awaitWritesIndexed(
   return outcomes;
 }
 
-// The realm's index jobs that carry a write's client request id among their
-// callers. The expression and the job type are spelled as the partial index
-// `jobs_incremental_index_client_request_id_idx` is, so the planner uses it.
+// The realm's index jobs that carry any of the writes' client request ids
+// among their callers. Each id is its own containment test, ORed, so the
+// planner serves each from the partial index
+// `jobs_incremental_index_client_request_id_idx` (spelled as it is, with its
+// job type) and combines them.
 export function writeIndexCarriersQuery(
   realmURL: string,
-  clientRequestId: string,
+  clientRequestIds: readonly string[],
 ): Expression {
   return [
     `SELECT id, status, result, args->'coalescedCallers' AS callers FROM jobs`,
-    `WHERE job_type = 'incremental-index'`,
-    `AND args->'coalescedCallers' @> jsonb_build_array(jsonb_build_object('clientRequestId',`,
-    param(clientRequestId),
-    `::text)) AND`,
+    `WHERE job_type = 'incremental-index' AND (`,
+    ...clientRequestIds.flatMap((id, index) => [
+      ...(index > 0 ? ['OR'] : []),
+      `args->'coalescedCallers' @> jsonb_build_array(jsonb_build_object('clientRequestId',`,
+      param(id),
+      `::text))`,
+    ]),
+    `) AND`,
     ...laneFamilyPredicate(indexingConcurrencyGroup(realmURL)),
     `ORDER BY id`,
   ];
 }
 
-async function readWriteIndexOutcome(
+// One write's walk over the jobs its indexing takes, from the jobs that carry
+// its id.
+interface WriteIndexWalk {
+  seen: Set<number>;
+  jobIds: number[];
+  pending: number[];
+  urls: Set<string>;
+  failed?: { jobId: number; message: string };
+  complete: boolean;
+  frontier: WriteIndexJobRow[];
+}
+
+// `WriteIndexOutcome` for each of the writes, in their order. The jobs that
+// carry their ids are read in one query, and the jobs those lead to one query
+// per step of the walk, for all the writes together.
+async function readWriteIndexOutcomes(
   dbAdapter: DBAdapter,
   realmURL: string,
-  clientRequestId: string,
-): Promise<WriteIndexOutcome> {
+  clientRequestIds: readonly string[],
+): Promise<WriteIndexOutcome[]> {
+  if (clientRequestIds.length === 0) {
+    return [];
+  }
   let family = indexingConcurrencyGroup(realmURL);
   let carriers = (await query(
     dbAdapter,
-    writeIndexCarriersQuery(realmURL, clientRequestId),
+    writeIndexCarriersQuery(realmURL, clientRequestIds),
   )) as unknown as WriteIndexJobRow[];
-  if (carriers.length === 0) {
-    return { kind: 'no-index-pass' };
-  }
-  let writers = new Set<string>();
-  for (let row of carriers) {
-    if (!Array.isArray(row.callers)) {
-      continue;
-    }
-    for (let caller of parseCoalescedCallers(row.callers)) {
-      if (caller.clientRequestId === clientRequestId && caller.initiatedBy) {
-        writers.add(caller.initiatedBy);
-      }
-    }
-  }
+  let callersOf = (row: WriteIndexJobRow) =>
+    Array.isArray(row.callers) ? parseCoalescedCallers(row.callers) : [];
+  let walks = clientRequestIds.map(
+    (clientRequestId): WriteIndexWalk => ({
+      seen: new Set(),
+      jobIds: [],
+      pending: [],
+      urls: new Set(),
+      complete: true,
+      frontier: carriers.filter((row) =>
+        callersOf(row).some(
+          (caller) => caller.clientRequestId === clientRequestId,
+        ),
+      ),
+    }),
+  );
 
-  let seen = new Set<number>();
-  let jobIds: number[] = [];
-  let pending: number[] = [];
-  let urls = new Set<string>();
-  let failed: { jobId: number; message: string } | undefined;
-  let complete = true;
-  let frontier: WriteIndexJobRow[] = carriers;
-  while (frontier.length > 0) {
-    let next: number[] = [];
-    for (let row of frontier) {
-      let id = Number(row.id);
-      if (seen.has(id)) {
+  for (;;) {
+    let wanted = new Map<WriteIndexWalk, number[]>();
+    for (let [index, walk] of walks.entries()) {
+      if (walk.frontier.length === 0) {
         continue;
       }
-      seen.add(id);
-      if (row.status === 'unfulfilled') {
-        pending.push(id);
-        continue;
+      let unseen = stepWriteIndexWalk(walk);
+      let room = WRITE_INDEX_JOBS_LIMIT - walk.seen.size;
+      if (unseen.length > Math.max(room, 0)) {
+        walk.complete = false;
+        log.warn(
+          `the indexing of write ${clientRequestIds[index]} in ${realmURL} leads to more than ${WRITE_INDEX_JOBS_LIMIT} index jobs; jobs ${unseen
+            .slice(Math.max(room, 0))
+            .join(', ')} are left out of its report`,
+        );
       }
-      if (row.status === 'rejected') {
-        failed ??= { jobId: id, message: rejectionMessage(id, row.result) };
-        continue;
-      }
-      let toJobId = handedOffTo(row.result);
-      if (toJobId !== undefined) {
-        next.push(toJobId);
-        continue;
-      }
-      jobIds.push(id);
-      let result = isObjectLike(row.result)
-        ? (row.result as Record<string, unknown>)
-        : {};
-      if (isStringArray(result.invalidations)) {
-        for (let url of result.invalidations) {
-          urls.add(url);
-        }
-      }
-      let { dependentsJobId, followUpJobId } = (
-        isObjectLike(result.phaseTimings) ? result.phaseTimings : {}
-      ) as Pick<IndexPhaseTimings, 'dependentsJobId' | 'followUpJobId'>;
-      for (let leftTo of [dependentsJobId, followUpJobId]) {
-        if (typeof leftTo === 'number') {
-          next.push(leftTo);
-        }
+      walk.frontier = [];
+      if (unseen.length > 0 && room > 0) {
+        wanted.set(walk, unseen.slice(0, room));
       }
     }
-    let unseen = [...new Set(next)].filter((id) => !seen.has(id));
-    let room = WRITE_INDEX_JOBS_LIMIT - seen.size;
-    if (unseen.length > Math.max(room, 0)) {
-      complete = false;
-      log.warn(
-        `the indexing of write ${clientRequestId} in ${realmURL} leads to more than ${WRITE_INDEX_JOBS_LIMIT} index jobs; jobs ${unseen
-          .slice(Math.max(room, 0))
-          .join(', ')} are left out of its report`,
-      );
-    }
-    if (unseen.length === 0 || room <= 0) {
+    let ids = [...new Set([...wanted.values()].flat())];
+    if (ids.length === 0) {
       break;
     }
-    frontier = (await query(dbAdapter, [
-      `SELECT id, status, result FROM jobs WHERE id IN (`,
-      ...unseen
-        .slice(0, room)
-        .flatMap((id, index) => [...(index > 0 ? [','] : []), param(id)]),
-      `) AND`,
-      ...laneFamilyPredicate(family),
-      `ORDER BY id`,
-    ])) as unknown as WriteIndexJobRow[];
+    let rows = new Map(
+      (
+        (await query(dbAdapter, [
+          `SELECT id, status, result FROM jobs WHERE id IN (`,
+          ...ids.flatMap((id, index) => [
+            ...(index > 0 ? [','] : []),
+            param(id),
+          ]),
+          `) AND`,
+          ...laneFamilyPredicate(family),
+          `ORDER BY id`,
+        ])) as unknown as WriteIndexJobRow[]
+      ).map((row) => [Number(row.id), row]),
+    );
+    for (let [walk, next] of wanted) {
+      walk.frontier = next.flatMap((id) => rows.get(id) ?? []);
+    }
   }
 
-  if (failed) {
-    return { kind: 'index-failed', ...failed };
+  return clientRequestIds.map((clientRequestId, index): WriteIndexOutcome => {
+    let walk = walks[index];
+    if (walk.seen.size === 0) {
+      return { kind: 'no-index-pass' };
+    }
+    if (walk.failed) {
+      return { kind: 'index-failed', ...walk.failed };
+    }
+    if (walk.pending.length > 0) {
+      return { kind: 'pending', jobIds: walk.pending };
+    }
+    let writers = new Set<string>();
+    for (let row of carriers) {
+      for (let caller of callersOf(row)) {
+        if (caller.clientRequestId === clientRequestId && caller.initiatedBy) {
+          writers.add(caller.initiatedBy);
+        }
+      }
+    }
+    return {
+      kind: 'indexed',
+      jobIds: walk.jobIds,
+      urls: [...walk.urls].sort(),
+      writers: [...writers].sort(),
+      complete: walk.complete,
+    };
+  });
+}
+
+// Takes in one write's frontier: records each job's state, and answers the
+// ids of the jobs not yet seen that its finished jobs lead to (the job a
+// hand-off went to, and dependents and follow-up jobs).
+function stepWriteIndexWalk(walk: WriteIndexWalk): number[] {
+  let next: number[] = [];
+  for (let row of walk.frontier) {
+    let id = Number(row.id);
+    if (walk.seen.has(id)) {
+      continue;
+    }
+    walk.seen.add(id);
+    if (row.status === 'unfulfilled') {
+      walk.pending.push(id);
+      continue;
+    }
+    if (row.status === 'rejected') {
+      walk.failed ??= { jobId: id, message: rejectionMessage(id, row.result) };
+      continue;
+    }
+    let toJobId = handedOffTo(row.result);
+    if (toJobId !== undefined) {
+      next.push(toJobId);
+      continue;
+    }
+    walk.jobIds.push(id);
+    let result = isObjectLike(row.result)
+      ? (row.result as Record<string, unknown>)
+      : {};
+    if (isStringArray(result.invalidations)) {
+      for (let url of result.invalidations) {
+        walk.urls.add(url);
+      }
+    }
+    let { dependentsJobId, followUpJobId } = (
+      isObjectLike(result.phaseTimings) ? result.phaseTimings : {}
+    ) as Pick<IndexPhaseTimings, 'dependentsJobId' | 'followUpJobId'>;
+    for (let leftTo of [dependentsJobId, followUpJobId]) {
+      if (typeof leftTo === 'number') {
+        next.push(leftTo);
+      }
+    }
   }
-  if (pending.length > 0) {
-    return { kind: 'pending', jobIds: pending };
-  }
-  return {
-    kind: 'indexed',
-    jobIds,
-    urls: [...urls].sort(),
-    writers: [...writers].sort(),
-    complete,
-  };
+  return [...new Set(next)].filter((id) => !walk.seen.has(id));
 }
 
 // The message a rejected job's result carries: a worker's thrown error

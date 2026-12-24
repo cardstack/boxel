@@ -465,7 +465,10 @@ module(basename(import.meta.filename), function (hooks) {
       await query(['SET LOCAL enable_seqscan = off']);
       let rows = await query([
         'EXPLAIN (FORMAT JSON)',
-        ...(writeIndexCarriersQuery(realmURL, 'this-write') as Expression),
+        ...(writeIndexCarriersQuery(realmURL, [
+          'this-write',
+          'that-write',
+        ]) as Expression),
       ]);
       await query(['COMMIT']);
       return JSON.stringify(rows);

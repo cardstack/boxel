@@ -147,7 +147,7 @@ the only change a new release needs. A skill whose front matter says
 `boxel.surface: app` MUST be neither listed, read nor searched. The
 `boxel-mcp` skill's Tools table MUST name exactly the tools the server serves.
 
-### 1.8. A write is checked by its workspace and writeId
+### 1.8. Writes are checked by their workspace and writeIds
 
 A tool that checks writes MUST take the workspace the writes went to with
 the writeIds the writes answered, and MUST ask that workspace's report on

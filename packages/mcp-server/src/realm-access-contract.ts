@@ -10,6 +10,7 @@
 // hands it callers ready-made.
 
 import type { McpCaller } from './types.ts';
+import { MAX_CHECKED_WRITES } from './tools/check.ts';
 import {
   REALM_ACCESS_CALLS,
   isRealmRefusal,
@@ -280,11 +281,17 @@ export function realmAccessContract<C extends McpCaller>(
       'indexingErrors: a filter to a list of writes is answered as a report on each, in order'
     ] = async (assert) => {
       let { url, reader } = await readWorkspace();
-      let ids = [`no-such-write-${unique()}`, `no-such-write-${unique()}`];
+      // As many writes as one `boxel_check` asks about, named in reverse and
+      // with one named twice.
+      let ids = Array.from(
+        { length: MAX_CHECKED_WRITES },
+        () => `no-such-write-${unique()}`,
+      );
+      let named = [...ids].reverse();
       let outcome = await harness
         .access()
         .indexingErrors(
-          { realm: url, touchedBy: [ids[1], ids[0], ids[1]], waitMs: 0 },
+          { realm: url, touchedBy: [...named, named[0]], waitMs: 0 },
           reader,
         );
       assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
@@ -302,10 +309,7 @@ export function realmAccessContract<C extends McpCaller>(
           touchedBy,
           outcome,
         })),
-        [
-          { touchedBy: ids[1], outcome: 'no-index-pass' },
-          { touchedBy: ids[0], outcome: 'no-index-pass' },
-        ],
+        named.map((touchedBy) => ({ touchedBy, outcome: 'no-index-pass' })),
         'one report per write, in the order first named',
       );
     };
@@ -322,7 +326,7 @@ export function realmAccessContract<C extends McpCaller>(
         { touchedBy: ['client-request-1', ''] },
         {
           touchedBy: Array.from(
-            { length: 21 },
+            { length: MAX_CHECKED_WRITES + 1 },
             (_, n) => `client-request-${n}`,
           ),
         },

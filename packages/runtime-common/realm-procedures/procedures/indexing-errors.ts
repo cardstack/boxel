@@ -217,27 +217,17 @@ async function report(
     return runStagedRefusal(clearance, url, 'indexing errors');
   }
   if (touchedBy !== undefined) {
-    let wait = skipIndexWait ? 0 : (waitMs ?? DEFAULT_WRITE_WAIT_MS);
-    if (typeof touchedBy === 'string') {
-      let { data, writes } = await writeReports([touchedBy], wait, host);
-      return {
-        data,
-        meta: {
-          transientRenderRetriesExhausted: retriesExhaustedCount(data),
-          write: writes[0],
-        },
-      };
-    }
+    let one = typeof touchedBy === 'string';
     let { data, writes } = await writeReports(
-      [...new Set(touchedBy)],
-      wait,
+      typeof touchedBy === 'string' ? [touchedBy] : [...new Set(touchedBy)],
+      skipIndexWait ? 0 : (waitMs ?? DEFAULT_WRITE_WAIT_MS),
       host,
     );
     return {
       data,
       meta: {
         transientRenderRetriesExhausted: retriesExhaustedCount(data),
-        writes,
+        ...(one ? { write: writes[0] } : { writes }),
       },
     };
   }

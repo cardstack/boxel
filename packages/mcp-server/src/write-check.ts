@@ -149,6 +149,9 @@ export async function checkWrites<C extends McpCaller>(
       ),
       stopped,
     ]);
+    // A realm that answers past the budget answers for every write at once,
+    // so every write reads `pending`, those it had settled included. The
+    // realm's wait ends `WAIT_MARGIN_MS` before the budget does.
     if (answer === STOPPED) {
       return combinedChecks(
         writeIds.map((writeId) => ({ writeId, checks: 'pending' })),
