@@ -13,6 +13,7 @@ import {
   type FieldDefinition,
   type ModuleDefinitionResult,
 } from '@cardstack/runtime-common';
+import { definitionProblems } from '@cardstack/runtime-common/definition-resolver/definition-markers';
 import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
 import type {
   PlatformIconSpecifier,
@@ -707,6 +708,100 @@ export class AsType extends CardDef { @field f = contains(Hidden, { computeVia: 
         field: 'f',
         card: { module: `${REALM}a`, name: 'AsType' },
       });
+    });
+
+    // Lint judges a formula with only the module it is in. What it reports has
+    // to hold whatever the helpers it can't see are.
+    test('rejects every formula lint reports', async function (assert) {
+      let helpers = `
+import { fx, jq } from '@cardstack/bxl';
+export const twice = fx\`def twice(n): n * 2;\`;
+export const pick = jq\`def pick(a; b): a // b;\`;
+export const rate = jq\`def rate: 0.2;\`;
+export const since = jq\`def since(d): now - d;\`;
+export const sum = jq\`def sum(a; b): a + b;\`;
+export const loop = jq\`def loop(n): loop(n);\`;
+`;
+      // Each formula with the code it is rejected with.
+      let formulas: [string, string][] = [
+        ['bxl`Price * 2`', 'accepted'],
+        ['bxl`(Price * 2`', 'bxl-syntax'],
+        ['bxl`price`', 'unknown-helper'],
+        ['bxl(jq`.. | numbers`)', 'derive-recursive-descent-banned'],
+        ['bxl.with({ twice })`twice(Price) + Twice`', 'accepted'],
+        ['bxl.with({ twice })`twice(Price; 2)`', 'unknown-helper'],
+        ['bxl.with({ twice })`TODAY() & twice(Price)`', 'derive-call-banned'],
+        ['bxl.with({ pick, rate })`pick(Price; rate) * rate`', 'accepted'],
+        ['bxl.with({ pick, rate })`pick(Price; rate) * tax`', 'unknown-helper'],
+        ['bxl.with({ rate })(jq`{ rate: .rate, r: rate }`)', 'accepted'],
+        ['bxl.with({ local, twice })`local(Price)`', 'accepted'],
+        ['bxl.with({ local })`local(Price)`', 'unknown-helper'],
+        ['bxl.with({ since })`since(Price)`', 'derive-call-banned'],
+        ['bxl.with({ sum })`sum(Price; 1)`', 'helper-shadows-builtin'],
+        ['bxl.with({ loop })`loop(Price)`', 'recursive-helper'],
+      ];
+      // What each formula is: the resolver's answer, and lint's when the
+      // helpers are in the formula's module and when they are in another.
+      let judge = async (imported: boolean) => {
+        let source = `
+${CARD_API}
+import NumberField from '@cardstack/base/number';
+import { bxl } from '@cardstack/bxl';
+${
+  imported
+    ? `import { fx, jq } from '@cardstack/bxl';
+import { twice, pick, rate, since, sum, loop } from './helpers';`
+    : helpers
+}
+export const local = fx\`def local(n): twice(n) + 1;\`;
+${formulas
+  .map(
+    ([formula], i) =>
+      `export class C${i} extends CardDef { @field f = contains(NumberField, { computeVia: ${formula} }); }`,
+  )
+  .join('\n')}
+`;
+        let files = { 'a.gts': source, 'helpers.ts': helpers };
+        let { ir } = await readModule(`${REALM}a.gts`, source);
+        return await Promise.all(
+          formulas.map(async (_, i) => {
+            let name = `C${i}`;
+            let resolved = reasonsOf(await resolveOne(files, 'a.gts', name));
+            // Lint is given the one card, since it reports a fault in a helper
+            // once for the whole module.
+            let linted = definitionProblems({
+              ...ir,
+              classes: ir.classes.filter(({ local }) => local === name),
+            });
+            return [
+              resolved.map(({ code }) => code),
+              linted.map(({ code }) => code),
+            ];
+          }),
+        );
+      };
+      let [here, elsewhere] = [await judge(false), await judge(true)];
+      for (let [i, [formula, expected]] of formulas.entries()) {
+        let codes = expected === 'accepted' ? [] : [expected];
+        assert.deepEqual(here[i], [codes, codes], formula);
+        assert.deepEqual(elsewhere[i][0], codes, `${formula}, imported`);
+      }
+      // An imported helper hides only the faults it could explain.
+      assert.deepEqual(
+        formulas.flatMap(([formula], i) =>
+          elsewhere[i][1].map((code) => [formula, code]),
+        ),
+        formulas.filter(([formula]) =>
+          [
+            'bxl`(Price * 2`',
+            'bxl`price`',
+            'bxl(jq`.. | numbers`)',
+            'bxl.with({ twice })`TODAY() & twice(Price)`',
+            'bxl.with({ pick, rate })`pick(Price; rate) * tax`',
+            'bxl.with({ local })`local(Price)`',
+          ].includes(formula),
+        ),
+      );
     });
 
     test('gives a JavaScript computed field the formula its body translates to', async function (assert) {
