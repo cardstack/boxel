@@ -15,9 +15,11 @@
 //   build has to unpack `error_doc` and `diagnostics` on every row of the
 //   table, twice, which is the cost this migration exists to stop paying.
 //
-// Both tables already index `generation` and the columns these predicates
-// read, so the new indexes cost no HOT updates; each write to a matching row
-// updates one more small index.
+// They cost no HOT updates: other `prerendered_html` indexes already read the
+// same columns, and every write that changes these `boxel_index` columns also
+// changes `generation`, which is indexed. Each rewritten row adds an entry to
+// its table's generation index (live rows only, for `boxel_index`), and a
+// rendering with a retry marker adds one to the retry-lanes index.
 //
 // CONCURRENTLY because an ordinary build blocks writes for its whole duration,
 // and the previous revision is still writing both tables while the additive
@@ -26,12 +28,20 @@
 // is expected.
 //
 // A CONCURRENTLY build waits for every transaction older than it, in any
-// table, to finish, and reads its table twice. A build the deploy's migration
-// gate stops leaves an INVALID index under its name, which the planner ignores
-// and `IF NOT EXISTS` would treat as done. So `up` builds only the indexes that
-// are missing or invalid, dropping an invalid one first: a retry resumes where
-// the last run stopped, and an operator can build any of these by hand ahead of
-// a deploy, with the statements below, for the migration to find in place.
+// table, to finish, and reads its table twice. An interrupted build leaves an
+// INVALID index under its name, which the planner ignores and `IF NOT EXISTS`
+// would treat as done. So `up` builds only the indexes that are missing or
+// invalid, dropping an invalid one first: a rerun resumes where the last run
+// stopped, and an operator can build any of these by hand ahead of a deploy,
+// with the statements below, for the migration to find in place.
+//
+// When the deploy's migration gate times out, it stops the migration task, not
+// the build: Postgres keeps building, and that session keeps node-pg-migrate's
+// lock, so a rerun fails with "Another migration is already running" until the
+// build ends. Wait for the build in `pg_stat_activity` (or cancel it) before
+// rerunning. `up` reads validity once, when it starts, so a hand build must
+// also have finished before the deploy runs; one still in progress is dropped
+// and built again.
 //
 // The pending tables get none: the reconcile reads only production rows.
 
