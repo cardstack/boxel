@@ -17,27 +17,32 @@ import type {
 import { getSerializer, type SerializerName } from '../serializers/index.ts';
 import { maybeRelativeReference } from '../url.ts';
 import {
+  evaluateComputedFields,
+  type ComputedFieldsInput,
+} from './computed-fields.ts';
+import {
   mapModule,
   readStoredFields,
-  type CardContext,
   type StoredFields,
   type StoredValue,
 } from './stored-fields.ts';
 
-export interface CardRowInput extends CardContext {
+export interface CardRowInput extends ComputedFieldsInput {
   realmURL: URL;
   // The card's own resource, as its file holds it.
   resource: LooseCardResource;
 }
 
-// The part of a card's index row that comes from its file and the names of
-// its types alone.
+// The part of a card's index row that comes from its file and its types alone.
 export interface CardRow {
-  // The card's document, without its computed fields.
+  // The card's document, without a computed field whose value depends on a
+  // query's results.
   serialized: SingleCardDocument;
   // The card's own type, then each type it adopts from, through `BaseDef`.
   types: string[];
   displayNames: string[];
+  // See `NodeIndexResultFacts.undefinedReads`.
+  undefinedReads: string[];
 }
 
 const baseDefKey = '@cardstack/base/card-api/BaseDef';
@@ -45,10 +50,14 @@ const baseDefKey = '@cardstack/base/card-api/BaseDef';
 // Computes a card's row without loading its code. It writes the document the
 // browser's index visit does (`packages/host/app/routes/render/meta.ts`,
 // through `serializeCard` in `packages/base/card-serialization.ts`), but for
-// the links whose targets the browser loaded (see `relativeTo`). Throws when
-// the file holds a value its field can't, as hydrating the card does.
+// the links whose targets the browser loaded (see `relativeTo`).
+//
+// Throws when the file holds a value its field can't, as hydrating the card
+// does; when the card has a computed field the Node indexer can't compute; and
+// when a formula runs out of time, which says nothing about its value.
 export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
   let stored = await readStoredFields(input.resource, input);
+  let { undefinedReads } = await evaluateComputedFields(stored, input);
   let { codeRef, extends: ancestors, displayNames } = stored.definition;
   let types = [codeRef, ...ancestors].map((ref) => internalKeyOf(ref));
   if (types[types.length - 1] !== baseDefKey) {
@@ -70,6 +79,7 @@ export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
     } as SingleCardDocument,
     types,
     displayNames,
+    undefinedReads,
   };
 }
 
@@ -117,12 +127,12 @@ function serializeFields(
     let field = stored.definition.fieldDefs[id];
     // `id` is the resource's, not an attribute. A query's results change
     // without the card changing, so the index leaves them out.
-    if (name === 'id' || field.isComputed || field.query) {
+    if (name === 'id' || field.query) {
       continue;
     }
     let value: StoredValue | undefined = stored.values.get(name);
     if (!value) {
-      if (field.type === 'contains') {
+      if (field.type === 'contains' && !field.isComputed) {
         attributes[name] = null;
       }
       continue;

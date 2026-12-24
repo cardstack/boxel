@@ -118,6 +118,18 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/paths.ts',
   'packages/runtime-common/relationship-utils.ts',
   'packages/runtime-common/url.ts',
+  // What its implementations of the base realm's computed fields run.
+  'packages/runtime-common/bfm-card-references.ts',
+  'packages/runtime-common/formats.ts',
+  'packages/runtime-common/helpers/html.ts',
+  'packages/runtime-common/markdown-headings.ts',
+  'packages/runtime-common/metadata-vocabularies.ts',
+  'packages/runtime-common/tool-function-name.ts',
+  'packages/runtime-common/utils.ts',
+  'packages/boxel-ui/src/helpers/generate-css-variables.ts',
+  'packages/boxel-ui/src/helpers/string.ts',
+  'packages/boxel-ui/src/helpers/theme-css.ts',
+  'packages/boxel-ui/src/helpers/theme-fonts.ts',
   ...INDEXER_VERSION_ICON_MODULES,
   // Operation lowering, which the resolver is handed, and its rules.
   ...INDEXER_VERSION_OPERATION_LOWERING,

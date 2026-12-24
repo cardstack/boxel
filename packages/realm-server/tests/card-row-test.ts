@@ -1,12 +1,16 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { globSync, readFileSync } from 'fs';
+import { basename, join } from 'path';
 import {
   rri,
   type LooseCardResource,
   type SingleCardDocument,
 } from '@cardstack/runtime-common';
-import { resolveDefinition } from '@cardstack/runtime-common/definition-resolver/resolve';
+import {
+  resolveDefinition,
+  resolveModuleDefinitions,
+} from '@cardstack/runtime-common/definition-resolver/resolve';
 import {
   compareIndexResults,
   type ComparedCardResult,
@@ -15,9 +19,12 @@ import {
   computeCardRow,
   type CardRowInput,
 } from '@cardstack/runtime-common/node-indexer/card-row';
+import { baseComputed } from '@cardstack/runtime-common/node-indexer/base-computeds';
+import { internalKeyOf } from '@cardstack/runtime-common/internal-key';
+import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 import { readStoredFields } from '@cardstack/runtime-common/node-indexer/stored-fields';
 import type { PgAdapter } from '@cardstack/postgres';
-import { contextFor } from './helpers/definition-resolver.ts';
+import { contextFor, REPO_REALMS } from './helpers/definition-resolver.ts';
 import { setupPermissionedRealmCached } from './helpers/index.ts';
 
 const REALM = 'http://127.0.0.1:4463/card-row/';
@@ -145,6 +152,84 @@ class Paper extends Sheet {}
 export class Memo extends Paper {}
 export class Report extends Paper {
   static displayName = 'Quarterly Report';
+}
+`,
+  // Computed fields, none of which reads a linked card.
+  'computeds.gts': `
+import { CardDef, FieldDef, StringField, field, contains, containsMany, linksTo, linksToMany } from '@cardstack/base/card-api';
+import BooleanField from '@cardstack/base/boolean';
+import NumberField from '@cardstack/base/number';
+import { bxl, fx } from '@cardstack/bxl';
+import { Money } from './fields';
+import { Person } from './person';
+
+export class Item extends FieldDef {
+  static displayName = 'Item';
+  @field label = contains(StringField);
+  @field price = contains(NumberField);
+  @field tax = contains(NumberField);
+  @field title = contains(StringField, {
+    computeVia: bxl\`.label // ("Untitled " + cardDisplayName())\`,
+  });
+  @field total = contains(NumberField, {
+    computeVia: function (this: Item) { return this.price * this.tax; },
+  });
+}
+export class GiftItem extends Item {
+  @field wrap = contains(StringField);
+  @field wrapped = contains(StringField, {
+    computeVia: function (this: GiftItem) { return this.title + ' in ' + this.wrap; },
+  });
+}
+export class Basket extends CardDef {
+  static displayName = 'Basket';
+  @field owner = contains(StringField);
+  @field discount = contains(NumberField);
+  @field items = containsMany(Item);
+  @field gift = contains(Item);
+  @field buyer = linksTo(() => Person);
+  @field similar = linksToMany(() => Person, { query: { filter: { eq: { nick: '$this.owner' } } } });
+
+  @field cardTitle = contains(StringField, {
+    computeVia: function (this: Basket) { return this.owner + "'s basket"; },
+  });
+  @field count = contains(NumberField, { computeVia: bxl\`.items | length\` });
+  @field labels = containsMany(StringField, { computeVia: bxl\`[.items[].title]\` });
+  @field isEmpty = contains(BooleanField, { computeVia: bxl\`(.items | length) == 0\` });
+  @field cost = contains(Money, {
+    computeVia: bxl(fx\`{ amount: (.items | length), currency: "EUR" }\`, { as: Money }),
+  });
+  @field first = contains(Item, { computeVia: bxl\`.items[0]\` });
+  @field broken = contains(NumberField, { computeVia: bxl\`1 / 0\` });
+  @field discounted = contains(BooleanField, {
+    computeVia: function (this: Basket) { return this.discount > 0; },
+  });
+  @field similarCount = contains(NumberField, { computeVia: bxl\`.similar | length\` });
+  @field similarNext = contains(NumberField, { computeVia: bxl\`.similarCount + 1\` });
+}
+// It goes by the name it inherits, 'Card'.
+export class Nameless extends CardDef {}
+`,
+  'platform.gts': `
+import { CardDef, field, contains, containsMany } from '@cardstack/base/card-api';
+import AddressField from '@cardstack/base/address';
+import { RichMarkdownField } from '@cardstack/base/rich-markdown';
+import { ToolField } from '@cardstack/base/tool-field';
+import DateRangeField from '@cardstack/base/date-range-field';
+import { ArchiveEntryField } from '@cardstack/base/zip-file-def';
+import { CameraCaptureField, CodedValueField, ColorProfileField, GeoLocationField, HtmlMetadataField, QuantityField } from '@cardstack/base/file-formats/metadata-fields';
+export class Platform extends CardDef {
+  @field address = contains(AddressField);
+  @field text = contains(RichMarkdownField);
+  @field tool = contains(ToolField);
+  @field quantities = containsMany(QuantityField);
+  @field code = contains(CodedValueField);
+  @field place = contains(GeoLocationField);
+  @field cameras = containsMany(CameraCaptureField);
+  @field colors = containsMany(ColorProfileField);
+  @field pages = containsMany(HtmlMetadataField);
+  @field files = containsMany(ArchiveEntryField);
+  @field dates = contains(DateRangeField);
 }
 `,
   'unnamed.gts': `
@@ -303,6 +388,116 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     price: 'five',
     lines: [7],
   }),
+  'computeds/full.json': card(
+    '../computeds',
+    'Basket',
+    {
+      owner: 'Ann',
+      discount: 5,
+      items: [
+        { label: 'Pen', price: 2, tax: 1.5 },
+        { price: 3, tax: 2, wrap: 'paper' },
+      ],
+      gift: { label: 'Cup', price: 1, tax: 1, wrap: 'foil' },
+      cardInfo: { name: 'Unused', summary: 'Weekly' },
+    },
+    { buyer: link(null) },
+    {
+      items: [{}, typed('GiftItem', '../computeds')],
+      gift: typed('GiftItem', '../computeds'),
+    },
+  ),
+  'computeds/undefined.json': card('../computeds', 'Basket', {
+    items: [{ label: 'Pen', price: 2 }],
+    gift: { label: 'Cup', price: 1, tax: 1 },
+  }),
+  'computeds/nameless.json': card('../computeds', 'Nameless'),
+  'computeds/named.json': card('../computeds', 'Nameless', {
+    cardInfo: { name: ' Mine ', cardThumbnailURL: 'https://a.test/a.png' },
+  }),
+  'computeds/blank.json': card('../computeds', 'Nameless', {
+    cardInfo: { name: '  ' },
+  }),
+  'computeds/platform.json': card('../platform', 'Platform', {
+    address: {
+      addressLine1: '1 Main',
+      city: 'Oslo',
+      postalCode: '0150',
+      country: { name: 'Norway', code: 'NO' },
+      poBoxNumber: '7',
+    },
+    text: 'See :card[../people/ann] and `:card[./code]` and :file[./a.md]',
+    tool: { codeRef: { module: '../tools/send-an_email', name: 'default' } },
+    quantities: [
+      { value: 48000, unit: 'Hz' },
+      { value: 0.12345 },
+      { displayText: '1/250 s', value: 0.004 },
+      {},
+    ],
+    code: { scheme: 'exif-flash', code: '25' },
+    place: { latitude: -1.5, longitude: 10, city: 'A', country: 'B' },
+    cameras: [
+      { make: 'Canon', cameraModel: 'canon EOS R5' },
+      { make: 'Fujifilm ', cameraModel: 'X-T4' },
+      { make: 'Leica' },
+    ],
+    // A boolean the file leaves out is false, and one it has null for is not.
+    colors: [{ hasAlpha: true }, {}, { hasAlpha: null }],
+    pages: [{ isInteractive: true }, {}, { isInteractive: null }],
+    files: [{ path: 'src/a.ts' }, { path: 'src/' }, { path: '/' }, {}],
+  }),
+  'computeds/spec.json': card('@cardstack/base/spec', 'Spec', {
+    ref: { module: '../computeds', name: 'Item' },
+    specType: 'field',
+    cardTitle: 'Item',
+  }),
+  'computeds/skill.json': card('@cardstack/base/skill-plus', 'SkillPlus', {
+    instructions:
+      '# One\n\n## 1. Two\n\n```\n## Not one\n```\n### Two\n\n## Two {#two}',
+    cardInfo: { summary: 'A skill' },
+  }),
+  'computeds/theme.json': card('@cardstack/base/structured-theme', 'default', {
+    rootVariables: {
+      background: '#fff',
+      fontSans: "'Inter', sans-serif",
+      chart1: 'red; ',
+      radius: '4px',
+      shadow2xl: '}',
+    },
+    darkModeVariables: { background: '#000' },
+    typography: {
+      heading: { fontFamily: 'Lora, serif', fontSize: '2rem', sampleText: 'x' },
+      body: { lineHeight: '1.5' },
+    },
+    customCssImports: ['https://fonts.test/a.css'],
+  }),
+  'computeds/style.json': card('@cardstack/base/style-reference', 'default', {
+    styleName: 'Brutalist',
+    visualDNA: 'Raw',
+    wallpaperImages: ['https://a.test/w.png'],
+  }),
+  'computeds/grid.json': card('@cardstack/base/cards-grid', 'CardsGrid'),
+  'computeds/workspace.json': card('@cardstack/base/workspace', 'Workspace'),
+  'computeds/config.json': card('@cardstack/base/realm-config', 'RealmConfig', {
+    cardInfo: { name: ' Mine ' },
+  }),
+  'computeds/unnamed-config.json': card(
+    '@cardstack/base/realm-config',
+    'RealmConfig',
+  ),
+  'computeds/tag.json': card('@cardstack/base/tag', 'default', { name: 'T' }),
+  'computeds/country.json': card('@cardstack/base/country', 'Country', {
+    name: 'Norway',
+  }),
+  'computeds/process.json': card('@cardstack/base/process-card', 'ProcessCard'),
+  'computeds/remix.json': card('@cardstack/base/remix-card', 'RemixCard'),
+  'computeds/remixed.json': card('@cardstack/base/remix-card', 'RemixCard', {
+    listingName: 'Chess',
+  }),
+  'computeds/results.json': card(
+    '@cardstack/base/commands/search-card-result',
+    'SearchCardsResult',
+  ),
   'reports/memo.json': card('../report', 'Memo'),
   'reports/report.json': card('../report', 'Report'),
   'named/outer.json': card('../unnamed', 'Outer', { word: 'w' }),
@@ -331,18 +526,46 @@ function inputFor(
       }
       return entry.definition;
     },
+    resolveURL: (reference, base) =>
+      base === undefined ? undefined : new URL(reference, base),
+    meta: { lastModified: 0, realmInfo: { name: REALM_NAME } },
   };
 }
 
-// The computed fields of `CardDef` and of `RichMarkdownField`, the type of
-// `body`, which the row doesn't have. The fixture reaches no others.
-const BODY_COMPUTEDS = ['cardReferenceUrls', 'fileReferenceUrls'];
-const CARD_DEF_COMPUTEDS = [
-  'cardTitle',
-  'cardDescription',
-  'cardThumbnailURL',
-  'cardTheme',
+const cellsOf = async (file: string) => {
+  let row = await computeCardRow(inputFor(file));
+  return { ...row, attributes: row.serialized.data.attributes! };
+};
+
+// What a realm that isn't given a name is called.
+const REALM_NAME = 'Unnamed Workspace';
+
+// Where JavaScript's `undefined` gives another value than BXL's `null`.
+const UNDEFINED_READS: Record<string, string[]> = {
+  'computeds/undefined.json': ['cardTitle', 'first.total', 'items[0].total'],
+};
+
+// The base realm's computed fields that read linked cards.
+const READ_LINKED_CARDS = [
+  '@cardstack/base/brand-guide/default cardThumbnailURL',
+  '@cardstack/base/brand-guide/default cssVariables',
+  '@cardstack/base/skill-plus/SkillPlusMarkdown cardTitle',
+  '@cardstack/base/skill-plus/SkillPlusMarkdown instructions',
+  '@cardstack/base/skill-reference/SkillReference essentials',
+  '@cardstack/base/skill-reference/SkillReference topicName',
+  '@cardstack/base/skill-set/SkillSet backMatterToc',
+  '@cardstack/base/skill-set/SkillSet contentToc',
+  '@cardstack/base/skill-set/SkillSet frontMatterToc',
+  '@cardstack/base/skill-set/SkillSet instructions',
+  '@cardstack/base/skill-set/SkillSet tableOfContents',
 ];
+
+function baseModulesWithComputeds(): string[] {
+  let dir = REPO_REALMS['@cardstack/base/'];
+  return globSync('**/*.gts', { cwd: dir, exclude: ['node_modules'] }).filter(
+    (file) => readFileSync(join(dir, file), 'utf8').includes('computeVia'),
+  );
+}
 
 module(basename(import.meta.filename), function () {
   test('keeps a field the file omits apart from one it holds null for', async function (assert) {
@@ -505,6 +728,85 @@ export class Tie extends FieldDef {
     );
   });
 
+  test('evaluates computed fields, those of compound values included', async function (assert) {
+    let { attributes, serialized, undefinedReads } = await cellsOf(
+      'computeds/full.json',
+    );
+    assert.strictEqual(attributes.cardTitle, "Ann's basket");
+    assert.strictEqual(attributes.count, 2);
+    assert.deepEqual(attributes.labels, ['Pen', 'Untitled Item']);
+    assert.deepEqual(attributes.cost, { amount: 2, currency: 'EUR' });
+    assert.strictEqual(attributes.first.total, 3);
+    assert.strictEqual(attributes.gift.wrapped, 'Cup in foil', 'a subtype');
+    assert.strictEqual(attributes.items[1].wrapped, 'Untitled Item in paper');
+    assert.strictEqual(
+      serialized.data.relationships?.cardTheme,
+      undefined,
+      'a computed link to nothing',
+    );
+    assert.deepEqual(undefinedReads, []);
+  });
+
+  test('gives null for a computed field that fails, and keeps the row', async function (assert) {
+    let { attributes } = await cellsOf('computeds/full.json');
+    assert.strictEqual(attributes.broken, null);
+    assert.strictEqual(attributes.count, 2);
+  });
+
+  test('leaves out a computed field that depends on a query, without running it', async function (assert) {
+    let { attributes } = await cellsOf('computeds/full.json');
+    assert.false('similarCount' in attributes);
+    assert.false('similarNext' in attributes, 'through another field');
+  });
+
+  test("titles a card by its name, or by its type's", async function (assert) {
+    let title = async (file: string) =>
+      (await cellsOf(file)).attributes.cardTitle;
+    assert.strictEqual(await title('computeds/named.json'), ' Mine ');
+    assert.strictEqual(await title('computeds/blank.json'), 'Untitled Card');
+    assert.strictEqual(await title('computeds/nameless.json'), 'Untitled Card');
+    assert.strictEqual(await title('people/ann.json'), 'Untitled Person');
+  });
+
+  test('reports the translated fields whose value an undefined reached', async function (assert) {
+    let { undefinedReads } = await cellsOf('computeds/undefined.json');
+    assert.deepEqual(undefinedReads, [
+      'cardTitle',
+      'discounted',
+      'first.total',
+      'items.total',
+    ]);
+  });
+
+  test('has every computed field of the base realm but those that read linked cards', async function (assert) {
+    let missing = new Set<string>();
+    let context = contextFor(REALM, {});
+    for (let file of baseModulesWithComputeds()) {
+      let source = await context.lookupModule(
+        rri(`@cardstack/base/${file.replace(/\.gts$/, '')}`),
+      );
+      let resolved = await resolveModuleDefinitions(
+        source as ModuleSource,
+        context,
+      );
+      for (let entry of Object.values(
+        'definitions' in resolved ? resolved.definitions : {},
+      )) {
+        if ('error' in entry) {
+          continue;
+        }
+        let { fields, fieldDefs } = entry.definition;
+        for (let [name, id] of Object.entries(fields)) {
+          let { computedBy } = fieldDefs[id];
+          if (computedBy && !baseComputed(computedBy, name)) {
+            missing.add(`${internalKeyOf(computedBy)} ${name}`);
+          }
+        }
+      }
+    }
+    assert.deepEqual([...missing].sort(), READ_LINKED_CARDS);
+  });
+
   module('parity with the row a tab builds', function (hooks) {
     let dbAdapter: PgAdapter;
 
@@ -545,20 +847,6 @@ export class Tie extends FieldDef {
           resourceCreatedAt: _resourceCreatedAt,
           ...producedMeta
         } = meta as unknown as Record<string, unknown>;
-        let without = (computeds: string[], entries: object = {}) =>
-          Object.fromEntries(
-            Object.entries(entries).filter(
-              ([name]) => !computeds.includes(name),
-            ),
-          );
-        let storedAttributes = without(CARD_DEF_COMPUTEDS, attributes);
-        if (storedAttributes.body) {
-          storedAttributes.body = without(
-            BODY_COMPUTEDS,
-            storedAttributes.body,
-          );
-        }
-        let links = without(CARD_DEF_COMPUTEDS, relationships);
         // Only what this row holds is compared.
         let result = (
           serialized: unknown,
@@ -578,23 +866,30 @@ export class Tie extends FieldDef {
         let browser = {
           data: {
             ...rest,
-            attributes: storedAttributes,
-            ...(Object.keys(links).length ? { relationships: links } : {}),
+            attributes,
+            ...(relationships ? { relationships } : {}),
             meta: producedMeta,
           },
         };
         let comparison = compareIndexResults(
           result(browser, row.types, row.display_names),
-          result(node.serialized, node.types, node.displayNames),
+          {
+            ...result(node.serialized, node.types, node.displayNames),
+            undefinedReads: node.undefinedReads,
+          },
           {
             staticImportGraph: new Set(),
             isSchemaModule: () => false,
             isModule: () => false,
           },
         );
+        assert.strictEqual(comparison.verdict, 'match', file);
         assert.deepEqual(
-          comparison,
-          { verdict: 'match', differences: [] },
+          comparison.differences.map(({ path, code }) => [path, code]).sort(),
+          (UNDEFINED_READS[file] ?? []).map((path) => [
+            `data.attributes.${path}`,
+            'undefined-read',
+          ]),
           file,
         );
         if (comparison.verdict !== 'match') {
