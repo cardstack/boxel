@@ -4,7 +4,8 @@ const { module, test } = QUnit;
 import { basename, join } from 'path';
 import type { Dirent } from 'fs';
 import fsExtra from 'fs-extra';
-const { existsSync, readdirSync, readFileSync, writeFileSync } = fsExtra;
+const { existsSync, readdirSync, readFileSync, removeSync, writeFileSync } =
+  fsExtra;
 import { v4 as uuidv4 } from 'uuid';
 import {
   DBRateLimitStore,
@@ -95,6 +96,7 @@ import {
   type OAuthResource,
 } from '../lib/oauth-provider/registry.ts';
 import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { sizeLimitsFromEnv } from '../lib/size-limits.ts';
 import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
 import {
   admitSearch,
@@ -1426,12 +1428,15 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  // A read takes no more of a file than a result can hold
-  // (`readBytesWithin`), whether it names no `maxBytes` or one past that.
-  test('a read takes at most what a result can hold, whatever maxBytes it asks for', async function (assert) {
+  // A read that names no `maxBytes` takes what a result can hold
+  // (`readBytesWithin`); one that names it takes up to the largest text file
+  // a write holds, as an edit reads its file, and no more. Each carries the
+  // whole file's version.
+  test('a read takes what a result holds by default, and up to the write limit when it asks', async function (assert) {
     let resultBytes = 2048;
     let ceiling = readBytesWithin(resultBytes);
-    writeFileSync(join(readRealmPath, 'long.txt'), 'a'.repeat(ceiling * 2));
+    let content = 'a'.repeat(ceiling * 4);
+    writeFileSync(join(readRealmPath, 'long.txt'), content);
     let access = inProcessRealmAccess(
       mcpHost(db, readRealm, {
         rate: DEFAULT_LIMITS.rate,
@@ -1440,22 +1445,61 @@ module(basename(import.meta.filename), function (hooks) {
       }),
     );
     let reader = callerOf(READ_REALM_READER, ['boxel:read']);
-    for (let maxBytes of [undefined, ceiling * 3]) {
-      let read = await access.readFile(
-        { url: `${READ_REALM}long.txt`, maxBytes },
-        reader,
-      );
-      if (isRealmRefusal(read)) {
-        assert.ok(false, `refused: ${read.message}`);
-        continue;
-      }
-      assert.strictEqual(
-        read.content.length,
-        ceiling,
-        `maxBytes ${maxBytes}: cut at the ceiling`,
-      );
-      assert.true(read.truncated, `maxBytes ${maxBytes}: says it was cut`);
+    let url = `${READ_REALM}long.txt`;
+    let cut = await access.readFile({ url }, reader);
+    let whole = await access.readFile({ url, maxBytes: ceiling * 5 }, reader);
+    if (isRealmRefusal(cut) || isRealmRefusal(whole)) {
+      throw new Error(`refused: ${JSON.stringify([cut, whole])}`);
     }
+    assert.strictEqual(
+      cut.content.length,
+      ceiling,
+      'cut at what a result holds',
+    );
+    assert.true(cut.truncated, 'says it was cut');
+    assert.strictEqual(whole.content, content, 'read whole when it asks');
+    assert.strictEqual(whole.truncated, undefined);
+    assert.strictEqual(
+      cut.version,
+      computeContentHash(content),
+      "the cut read carries the whole file's version",
+    );
+    assert.strictEqual(whole.version, cut.version);
+
+    let limit = sizeLimitsFromEnv().file;
+    writeFileSync(join(readRealmPath, 'huge.txt'), 'b'.repeat(limit + 10));
+    let huge = await access.readFile(
+      { url: `${READ_REALM}huge.txt`, maxBytes: limit * 2 },
+      reader,
+    );
+    removeSync(join(readRealmPath, 'huge.txt'));
+    if (isRealmRefusal(huge)) {
+      throw new Error(`refused: ${huge.message}`);
+    }
+    assert.strictEqual(huge.content.length, limit, 'cut at the write limit');
+    assert.true(huge.truncated);
+  });
+
+  test('a read from inside a character of a text file is refused, and from its start is read', async function (assert) {
+    // "é" is two bytes: 0xC3 0xA9.
+    writeFileSync(join(readRealmPath, 'accents.txt'), 'aé€b');
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    let url = `${READ_REALM}accents.txt`;
+    let inside = await access.readFile({ url, offset: 2 }, reader);
+    assert.true(isRealmRefusal(inside), JSON.stringify(inside));
+    assert.strictEqual(
+      isRealmRefusal(inside) ? inside.refused : undefined,
+      'invalid-input',
+    );
+    let page = await access.readFile({ url, offset: 1, maxBytes: 4 }, reader);
+    if (isRealmRefusal(page)) {
+      throw new Error(`refused: ${page.message}`);
+    }
+    // "€" is three bytes, so four bytes from "é" end inside it, which is
+    // left out.
+    assert.strictEqual(page.content, 'é');
+    assert.true(page.truncated);
   });
 
   // What an `/mcp` card read is told when the card's assembly ends short of

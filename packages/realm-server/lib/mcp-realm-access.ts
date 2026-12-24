@@ -58,6 +58,7 @@ import {
   type WriteResult,
 } from '@cardstack/mcp-server/src/realm-access';
 import { readBytesWithin } from '@cardstack/mcp-server/src/limits';
+import { sizeLimitsFromEnv } from './size-limits.ts';
 import {
   ProcedureFailure,
   type ProcedureHost,
@@ -466,7 +467,7 @@ export function inProcessRealmAccess(
     // reads it, and cleared again for the file it resolved to. No run, no
     // source cache and no validator reach an `/mcp` read.
     readFile: async (input, caller) => {
-      let { maxBytes } = input;
+      let { maxBytes, offset = 0 } = input;
       if (
         maxBytes !== undefined &&
         !(Number.isSafeInteger(maxBytes) && maxBytes > 0)
@@ -476,15 +477,33 @@ export function inProcessRealmAccess(
           message: `maxBytes must be a positive whole number, not ${maxBytes}`,
         };
       }
-      // No read takes more of a file than a result can hold, whatever it
-      // asks for.
-      let ceiling = readBytesWithin(host.mcpLimits.resultBytes);
-      let bound = Math.min(maxBytes ?? ceiling, ceiling);
+      if (!(Number.isSafeInteger(offset) && offset >= 0)) {
+        return {
+          refused: 'invalid-input',
+          message: `offset must be a whole number of bytes, not ${offset}`,
+        };
+      }
+      // A read that names no `maxBytes` takes what a result can hold. One
+      // that names it takes up to the largest text file a write holds, so an
+      // edit reads its file whole, and no more, whatever it asks for. A file
+      // whose version the realm didn't record is read that far to hash it.
+      let whole = Math.max(
+        readBytesWithin(host.mcpLimits.resultBytes),
+        sizeLimitsFromEnv().file,
+      );
+      let range = {
+        offset,
+        maxBytes: Math.min(
+          maxBytes ?? readBytesWithin(host.mcpLimits.resultBytes),
+          whole,
+        ),
+        hashWithin: whole,
+      };
       let read = (url: string) =>
         runInRealm(host, url, sourceReadOf, caller, {
           input: ({ url }) => ({ url, clientRequestId: '' }),
           answer: (result, url, realm) =>
-            sourceFileOf(result, url, realm, bound),
+            sourceFileOf(result, url, realm, range),
           failure: {
             answer: 'The file could not be read. Try again.',
             log: 'read a file',
@@ -1845,15 +1864,24 @@ function sourceReadOf(
   >;
 }
 
-// The contract's answer for what a source read found: the file, read whole or
-// up to `maxBytes`; another file to read instead, which a reader is
-// redirected to; nothing there, worded as the route's 404; or a policy that
-// did not compile, worded as the route's 500.
+// The part of a file a read takes: `maxBytes` from `offset`. A file whose
+// version the realm didn't record is read up to `hashWithin` bytes, so the
+// read can hash it whole.
+interface ReadRange {
+  offset: number;
+  maxBytes: number;
+  hashWithin: number;
+}
+
+// The contract's answer for what a source read found: the file, the part of
+// it `range` names, with the whole file's version; another file to read
+// instead, which a reader is redirected to; nothing there, worded as the
+// route's 404; or a policy that did not compile, worded as the route's 500.
 async function sourceFileOf(
   read: FileRead | ScopedCSSRead,
   url: string,
   realm: Realm,
-  maxBytes: number | undefined,
+  range: ReadRange,
 ): Promise<SourceFile | { follow: string } | RealmRefusal> {
   let notThere: RealmRefusal = {
     refused: 'not-found',
@@ -1865,14 +1893,16 @@ async function sourceFileOf(
   switch (read.kind) {
     case 'stylesheet':
       // A module built for the request, which no write names in `ifMatch`.
-      return sourceFileFrom(url, 'text/javascript', read.source, {
-        maxBytes,
+      return sourceFileFrom(url, 'text/javascript', read.source, range, {
         unversioned: true,
       });
     case 'staged':
-      return sourceFileFrom(url, inferContentType(read.path), read.content, {
-        maxBytes,
-      });
+      return sourceFileFrom(
+        url,
+        inferContentType(read.path),
+        read.content,
+        range,
+      );
     case 'missing':
     case 'run-missing':
       return notThere;
@@ -1904,13 +1934,15 @@ async function sourceFileOf(
       if (opened.body === undefined) {
         throw new Error(`bug: a source read of ${url} for /mcp read no bytes`);
       }
-      let { bytes, truncated } = await bytesOf(opened.body, maxBytes);
-      // The read reports a version only where the realm recorded one for
-      // these bytes, and the body, when the read took all of it, is here to
-      // hash otherwise.
-      return sourceFileFrom(url, source.contentType, bytes, {
-        maxBytes,
-        truncated,
+      // The read stops at the end of the range, where the realm recorded the
+      // file's version, and otherwise reads on to hash the file whole.
+      let end = range.offset + range.maxBytes;
+      let { bytes, truncated } = await bytesOf(
+        opened.body,
+        source.version ? end : Math.max(end, range.hashWithin),
+      );
+      return sourceFileFrom(url, source.contentType, bytes, range, {
+        more: truncated,
         version: source.version ?? undefined,
         size: opened.size ?? source.size ?? undefined,
       });
@@ -1918,60 +1950,81 @@ async function sourceFileOf(
   }
 }
 
-// A file's bytes as the contract carries them: as text where they decode as
-// UTF-8, and as base64 where they don't. Content longer than `maxBytes` is
-// cut to it, and `truncated` says the read stopped short of the file's end
-// (`bytesOf`). A read of the whole file carries its version, the one the
-// realm recorded or the hash of these bytes; a truncated read carries none.
+// A file's bytes as the contract carries them: the part `range` names, as
+// text where it decodes as UTF-8 and as base64 where it doesn't, `truncated`
+// where the file goes on past it. `content` is the file's start, all of it
+// unless `more` says the file goes on past it (`bytesOf`). The read carries
+// the whole file's version: the one the realm recorded, else the hash of the
+// whole file where `content` is all of it.
 function sourceFileFrom(
   url: string,
   contentType: string,
   content: string | Uint8Array,
+  { offset, maxBytes }: Pick<ReadRange, 'offset' | 'maxBytes'>,
   opts: {
-    maxBytes?: number;
-    truncated?: boolean;
+    more?: boolean;
     version?: string;
     size?: number;
     unversioned?: true;
-  },
-): SourceFile {
+  } = {},
+): SourceFile | RealmRefusal {
   let bytes = typeof content === 'string' ? Buffer.from(content) : content;
+  let more = opts.more ?? false;
   // Content handed over whole is as long as it is; a stream `bytesOf` cut
   // short is as long as the realm says, where it knows.
-  let size = opts.size ?? (opts.truncated ? undefined : bytes.byteLength);
-  let truncated = opts.truncated ?? false;
-  if (opts.maxBytes !== undefined && bytes.byteLength > opts.maxBytes) {
-    truncated = true;
-    bytes = bytes.subarray(0, opts.maxBytes);
-  }
+  let size = opts.size ?? (more ? undefined : bytes.byteLength);
+  let version = opts.unversioned
+    ? undefined
+    : (opts.version ?? (more ? undefined : computeContentHash(bytes)));
+  let end = offset + maxBytes;
+  let truncated = more || bytes.byteLength > end;
+  let part = bytes.subarray(Math.min(offset, bytes.byteLength), end);
   let file: Omit<SourceFile, 'content'> = {
     url,
     contentType,
+    ...(version !== undefined ? { version } : {}),
     ...(truncated
       ? { truncated: true as const, ...(size !== undefined ? { size } : {}) }
-      : opts.unversioned
-        ? {}
-        : { version: opts.version ?? computeContentHash(bytes) }),
+      : {}),
   };
-  if (typeof content === 'string' && !truncated) {
+  if (typeof content === 'string' && offset === 0 && !truncated) {
     return { ...file, content };
   }
-  try {
-    // A byte-order mark is kept, so the text is the file's bytes exactly. A
-    // truncated read may end inside a character, which is left out.
+  // A page that starts inside a character is decoded from the character
+  // after it, so it is still known as text, and refused below.
+  let inside = 0;
+  while (offset > 0 && inside < 3 && (part[inside] & 0xc0) === 0x80) {
+    inside++;
+  }
+  let text = textOf(
+    (truncated ? wholeCharacters(part) : part).subarray(inside),
+  );
+  if (text === undefined) {
     return {
       ...file,
-      content: new TextDecoder('utf-8', {
-        fatal: true,
-        ignoreBOM: true,
-      }).decode(truncated ? wholeCharacters(bytes) : bytes),
-    };
-  } catch {
-    return {
-      ...file,
-      content: Buffer.from(bytes).toString('base64'),
+      content: Buffer.from(part).toString('base64'),
       encoding: 'base64',
     };
+  }
+  if (inside > 0) {
+    return {
+      refused: 'invalid-input',
+      message: `offset ${offset} is inside a character of ${url}`,
+      next: "Start at 0 or at the `nextOffset` the file's last page gave.",
+    };
+  }
+  return { ...file, content: text };
+}
+
+// `bytes` as UTF-8 text, where they are, and undefined where they aren't. A
+// byte-order mark is kept, so the text is the file's bytes exactly.
+function textOf(bytes: Uint8Array): string | undefined {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      bytes,
+    );
+  } catch {
+    return undefined;
   }
 }
 

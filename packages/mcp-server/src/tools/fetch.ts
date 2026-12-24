@@ -35,8 +35,8 @@ export const fetchTool: McpTool = {
       'Rules:',
       "- A card's URL (`id`, as `search` gives it) reads its `.json` file.",
       "- `text` is the file's text. A binary file, such as an image, has no text, only `metadata`.",
-      '- `metadata.etag` is the version of what you read, which a write to the file sends back.',
-      "- `metadata.truncated` is true when the text was cut to fit the result's size limit.",
+      '- `metadata.etag` is the version of the whole file, which a write to the file sends back, also when the text is only part of it.',
+      "- `metadata.truncated` is true when the text was cut to fit the result's size limit. Read on from `metadata.nextOffset`: call again with it as `offset`.",
       '- `url` opens the file in the Boxel app.',
       '- For a card as the workspace indexed it, with its computed fields, its error and what you may do to it, use `boxel_read_card`.',
     ].join('\n'),
@@ -46,6 +46,12 @@ export const fetchTool: McpTool = {
         id: {
           type: 'string',
           description: "The file's URL, or a card's.",
+        },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description:
+            'Where in the file to start reading, in bytes: 0, or the `metadata.nextOffset` of the page before.',
         },
       },
       required: ['id'],
@@ -60,19 +66,29 @@ export const fetchTool: McpTool = {
     },
   },
   async call(args, caller, report, context) {
-    let { id } = args;
+    let { id, offset = 0 } = args;
     if (typeof id !== 'string' || id === '') {
       return refusedResult(
         { refused: 'invalid-input', message: 'id must be a file or card URL' },
         report,
       );
     }
-    return await fetchFile(id, caller, report, context);
+    if (!(Number.isSafeInteger(offset) && (offset as number) >= 0)) {
+      return refusedResult(
+        {
+          refused: 'invalid-input',
+          message: 'offset must be a whole number of bytes',
+        },
+        report,
+      );
+    }
+    return await fetchFile(id, offset as number, caller, report, context);
   },
 };
 
 async function fetchFile<C extends McpCaller>(
   id: string,
+  offset: number,
   caller: C,
   report: McpCallReport,
   { realmAccess, limits }: ToolContext<C>,
@@ -81,6 +97,7 @@ async function fetchFile<C extends McpCaller>(
     {
       url: id,
       maxBytes: Math.max(1, limits.resultBytes - RESULT_OVERHEAD_BYTES),
+      ...(offset > 0 ? { offset } : {}),
     },
     caller,
   );
@@ -90,10 +107,11 @@ async function fetchFile<C extends McpCaller>(
   // The URL the read resolved to: a card's URL resolves to its `.json`.
   let url = file.url;
   if (file.encoding === 'base64') {
-    // A result carries no bytes of a binary file. A read cut at the size
-    // limit carries no version, so the file's version is its content hash
-    // from its metadata (`computeContentHashFromRanges` and
-    // `computeContentHash` agree by design).
+    // A result carries no bytes of a binary file. A read that couldn't tell
+    // the whole file's version, as for one past what the realm hashes on a
+    // read, takes its content hash from its metadata
+    // (`computeContentHashFromRanges` and `computeContentHash` agree by
+    // design).
     let etag = file.version ?? (await contentHashOf(url, caller, realmAccess));
     return toolResult({
       ...entryOf(url, titleOf(undefined, url)),
@@ -121,7 +139,7 @@ async function fetchFile<C extends McpCaller>(
     'text',
     report,
     limits,
-    file.truncated === true,
+    { alreadyCut: file.truncated === true, offset },
   );
 }
 

@@ -525,7 +525,7 @@ test("errors that don't fit beside the card are left to boxel_check, and the car
   assert.equal(report.truncated, true, "the call's report says it was cut");
 });
 
-test('a card too large for a result is refused, and the model is pointed at its file, which fetch cuts to fit', async () => {
+test('a card too large for a result is refused with its versions, and the model is pointed at its file, which fetch reads in pages', async () => {
   let data = READ.document.data as JsonApiResource;
   let large: CardRead = {
     ...READ,
@@ -542,10 +542,21 @@ test('a card too large for a result is refused, and the model is pointed at its 
   let report: McpCallReport = {};
   let result = await call({ url: `${CARD}.json` }, answering(large), report);
   assert.equal(result.isError, true);
-  let value = result.structuredContent as { refused: string; next: string };
+  let value = result.structuredContent as {
+    refused: string;
+    next: string;
+    contentVersion?: string;
+    etag?: string;
+  };
   assert.equal(value.refused, 'result-too-large');
   assert.match(value.next, /`fetch`/);
   assert.ok(value.next.includes(`${CARD}.json`), value.next);
+  assert.equal(
+    value.contentVersion,
+    'content-hash-1',
+    'the version an update sends, though the card is not answered',
+  );
+  assert.equal(value.etag, 'W/"index-1"');
   assert.equal(report.refused, 'result-too-large');
 });
 
