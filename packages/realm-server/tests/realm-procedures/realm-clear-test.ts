@@ -223,6 +223,10 @@ function fakeRealm(
       steps.push('settleWriteLane');
       return { coarseDeclined: 'writes', writesRefused: 'actor-required' };
     },
+    vouchSession: async (ctx) => {
+      steps.push('vouchSession');
+      host.record(ctx, { principal: '@vouched:localhost' });
+    },
     indexUnavailable: () =>
       answers.indexUnavailable
         ? refusal('index-unavailable', 'final')
@@ -771,6 +775,137 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         isRefusal(read) ? 'refused' : read.writeLane,
         undefined,
         'its clearance carries no lane',
+      );
+    });
+
+    test('a route only a run may call refuses anyone else, after every other check', async function (assert) {
+      let ownRealmOnly = route({
+        admitsOnlyRuns: {
+          from: 'own-realm',
+          refusal: { title: 'Forbidden', detail: 'Only a run, in its realm' },
+        },
+      });
+      let user = fakeRealm({ route: ownRealmOnly });
+      let refused = await clearRealmCall(
+        READER,
+        READ,
+        target(),
+        'http',
+        user.host,
+      );
+      if (!isRefusal(refused)) {
+        throw new Error('expected a refusal');
+      }
+      assert.deepEqual(refused.reason, {
+        code: 'not-a-run',
+        title: 'Forbidden',
+      });
+      assert.strictEqual(refused.message, 'Only a run, in its realm');
+      assert.false(user.steps.includes('grant'), 'nothing is granted');
+
+      // A caller another step refuses hears that step's refusal.
+      let notReader = await clearRealmCall(
+        READER,
+        READ,
+        target(),
+        'http',
+        fakeRealm({ route: ownRealmOnly, indexUnavailable: true }).host,
+      );
+      assert.deepEqual(
+        isRefusal(notReader) ? notReader.reason : undefined,
+        { code: 'index-unavailable' },
+        'an earlier refusal wins',
+      );
+
+      let runCall: Requester = {
+        kind: 'run',
+        bearer: '@owner:localhost',
+        run: { id: 'run-1', attempt: 1 },
+      };
+      // A run reading another realm is not in its own realm, and writes
+      // nothing there.
+      for (let from of ['own-realm', 'written-realm'] as const) {
+        let elsewhere = await clearRealmCall(
+          runCall,
+          READ,
+          target(),
+          'http',
+          fakeRealm({
+            automation: true,
+            runReadOnly: true,
+            route: route({
+              admitsOnlyRuns: { from, refusal: { detail: 'Only a run' } },
+            }),
+          }).host,
+        );
+        assert.deepEqual(
+          isRefusal(elsewhere) ? elsewhere.reason : undefined,
+          { code: 'not-a-run' },
+          `${from}: a read-only run is refused, with no title`,
+        );
+        let own = await clearRealmCall(
+          runCall,
+          READ,
+          target(),
+          'http',
+          fakeRealm({
+            automation: true,
+            route: route({
+              admitsOnlyRuns: { from, refusal: { detail: 'Only a run' } },
+            }),
+          }).host,
+        );
+        assert.false(
+          isRefusal(own),
+          `${from}: the run in its realm is cleared`,
+        );
+      }
+    });
+
+    test('a route that reads who is looking has the session vouched for last, and the clearance carries its principal', async function (assert) {
+      let vouched = fakeRealm({
+        route: route({ consumesCoarseOutcome: true, vouchesSession: true }),
+      });
+      let outcome = await clearRealmCall(
+        READER,
+        READ,
+        target(),
+        'http',
+        vouched.host,
+      );
+      if (isRefusal(outcome)) {
+        throw new Error(`expected a clearance, got ${outcome.reason.code}`);
+      }
+      assert.strictEqual(outcome.principal, '@vouched:localhost');
+      assert.deepEqual(vouched.steps.slice(-3), [
+        'vouchSession',
+        'grant',
+        'close',
+      ]);
+
+      let refused = fakeRealm({
+        route: route({ vouchesSession: true }),
+        indexUnavailable: true,
+      });
+      await clearRealmCall(READER, READ, target(), 'http', refused.host);
+      assert.false(
+        refused.steps.includes('vouchSession'),
+        'a refused caller is not vouched for',
+      );
+
+      let plain = fakeRealm();
+      let read = await clearRealmCall(
+        READER,
+        READ,
+        target(),
+        'http',
+        plain.host,
+      );
+      assert.false(plain.steps.includes('vouchSession'), 'another route');
+      assert.strictEqual(
+        isRefusal(read) ? 'refused' : read.principal,
+        undefined,
+        'its clearance carries no principal',
       );
     });
 

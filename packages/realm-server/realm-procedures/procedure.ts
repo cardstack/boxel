@@ -98,6 +98,12 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // caller must be a direct writer there, a person with a `write` row of
   // their own, never a bot.
   asPerson?: true;
+  // The caller must administer the target realm, as at `administer`, while
+  // the OAuth ceiling is held to the route's own level: a route that writes
+  // no permission and mints nothing, and that the Boxel API's route map
+  // admits OAuth callers to, asks for its realm's administrators at `read`
+  // or `write` (ADR 021 §1.6), since no scope reaches `administer`.
+  asAdministrator?: true;
   // For a `realms` target: a realm the caller may not read is carried as
   // reached only through its policy rather than refusing the call, so each
   // realm answers for itself (`UnreadableRealms`). Off by default: the call
