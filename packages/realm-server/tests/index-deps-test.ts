@@ -415,7 +415,9 @@ export class A extends CardDef {
       'rates.ts': `export const RATE = 2;`,
       'scale.ts': `
 import { RATE } from './rates';
+import { LABELS } from './labels';
 export const scale = (x) => x * RATE;
+export const first = LABELS.a;
 `,
       'table.gts': `
 import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
@@ -430,11 +432,9 @@ export class Table extends CardDef {
       'scalar.gts': `
 import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
 import { scale } from './scale';
-import { LABELS } from './labels';
 export class Scalar extends CardDef {
   @field amount = contains(StringField);
   @field scaled = contains(StringField, { computeVia() { return scale(this.amount); } });
-  static first = LABELS.a;
 }
 `,
     };
