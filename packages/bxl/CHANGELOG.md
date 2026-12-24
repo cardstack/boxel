@@ -127,6 +127,14 @@ versions may change syntax behavior until `1.0.0`.
   `js_string` converts it and a `null` element prints as nothing. A `v` that
   isn't a list throws, as does a date inside one.
 
+- **`js_length` and the string methods for translated computed fields.**
+  `js_length`, `js_slice`, `js_includes`, `js_trim`, `js_upper`, `js_lower`,
+  `js_substring`, `js_split`, `js_starts_with`, `js_ends_with`,
+  `js_pad_start` and `js_replace` give what `.length` and the JavaScript
+  methods give, negative and missing arguments included. `js_slice` and
+  `js_includes` work on strings and lists. Each gives `null` for `null`, as
+  optional chaining does.
+
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
   so a program can read computed values (from `pristine_doc`) and linked

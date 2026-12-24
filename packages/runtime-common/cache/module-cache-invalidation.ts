@@ -2,8 +2,6 @@ import type { LocalPath, RealmPaths } from '../paths.ts';
 import { executableExtensions } from '../index.ts';
 import { isUrlLike } from '../realm-identifiers.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
-import { parse as babelParse } from '@babel/parser';
-import { getBabelOptions } from '../babel-options.ts';
 
 export interface CachedModuleDependencyEntry {
   canonicalPath: LocalPath;
@@ -59,15 +57,17 @@ export function collectDependentModuleCacheInvalidations(
   return invalidated;
 }
 
+// The dependency keys of a module: the in-realm modules its import and
+// export specifiers name, as `transpileModule` collects them.
 export function extractModuleDependencyKeys(
-  source: string,
+  importSpecifiers: Iterable<string>,
   canonicalPath: LocalPath,
   paths: RealmPaths,
   virtualNetwork: VirtualNetwork,
 ): Set<string> {
   let dependencies = new Set<string>();
   let moduleRRI = paths.fileRRI(canonicalPath);
-  for (let specifier of extractImportSpecifiers(source, moduleRRI)) {
+  for (let specifier of importSpecifiers) {
     // A bare specifier that is not a registered prefix (an npm package) names
     // nothing in any realm.
     if (
@@ -99,95 +99,4 @@ export function extractModuleDependencyKeys(
     }
   }
   return dependencies;
-}
-
-function extractImportSpecifiers(
-  source: string,
-  sourceFilename: string,
-): Set<string> {
-  let specifiers = new Set<string>();
-  let ast;
-  try {
-    ast = babelParse(source, getBabelOptions({ sourceFilename }));
-  } catch (_err) {
-    return specifiers;
-  }
-
-  visitNode(ast, (node) => {
-    switch (node.type) {
-      case 'ImportDeclaration':
-      case 'ExportAllDeclaration':
-      case 'ExportNamedDeclaration':
-        addStringLiteral(node.source, specifiers);
-        break;
-      case 'ImportExpression':
-        addStringLiteral(node.source, specifiers);
-        break;
-      case 'CallExpression': {
-        // Babel may represent dynamic import as CallExpression + Import callee.
-        let callee = asNode(node.callee);
-        if (callee?.type === 'Import') {
-          let args = Array.isArray(node.arguments) ? node.arguments : [];
-          addStringLiteral(args[0], specifiers);
-        }
-        break;
-      }
-    }
-  });
-
-  return specifiers;
-}
-
-function addStringLiteral(value: unknown, specifiers: Set<string>) {
-  let node = asNode(value);
-  if (node?.type === 'StringLiteral' && typeof node.value === 'string') {
-    specifiers.add(node.value);
-  }
-}
-
-function visitNode(
-  value: unknown,
-  visitor: (
-    node: { type: string; [key: string]: unknown } & Record<string, unknown>,
-  ) => void,
-) {
-  if (value == null) {
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (let item of value) {
-      visitNode(item, visitor);
-    }
-    return;
-  }
-
-  if (!isRecord(value)) {
-    return;
-  }
-
-  let node = asNode(value);
-  if (!node) {
-    for (let nested of Object.values(value)) {
-      visitNode(nested, visitor);
-    }
-    return;
-  }
-
-  visitor(node);
-  for (let nested of Object.values(value)) {
-    visitNode(nested, visitor);
-  }
-}
-
-function asNode(
-  value: unknown,
-): ({ type: string } & Record<string, unknown>) | undefined {
-  if (!isRecord(value) || typeof value.type !== 'string') {
-    return undefined;
-  }
-  return value as { type: string } & Record<string, unknown>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }

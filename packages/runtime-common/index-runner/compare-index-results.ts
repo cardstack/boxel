@@ -1,3 +1,4 @@
+import type { SerializedError } from '../error.ts';
 import type { BrokenLinkSummary } from '../index.ts';
 import {
   isPrefixForm,
@@ -110,6 +111,16 @@ export interface IndexResultDifference {
   // tells the two apart, but it is still a mismatch: it means a producer took
   // a stored field from somewhere other than the file.
   nullVersusAbsent?: true;
+}
+
+// A difference as text: where it is and its code, never a value.
+export function describeDifference(d: IndexResultDifference): string {
+  return (
+    `${d.row === 'file' ? 'file row ' : ''}${d.column} ${d.path || '(whole column)'}` +
+    (d.url ? ` ${d.url}` : '') +
+    (d.code ? ` [${d.code}]` : '') +
+    (d.nullVersusAbsent ? ' (null versus absent)' : '')
+  );
 }
 
 export interface IndexResultComparison {
@@ -446,6 +457,31 @@ function verdictFor(differences: IndexResultDifference[]): IndexResultVerdict {
     return 'superseded';
   }
   return differences.some((d) => !d.code) ? 'mismatch' : 'match';
+}
+
+// An error's kind is its type, its status and the typed marker, if any, that
+// says how it failed. Its message may differ between producers, apart from
+// the one a render gets when its stack overflows, which is how today's render
+// fails on a computed cycle.
+export function errorKind(
+  type: string,
+  error: SerializedError,
+): ComparedCardError['error'] {
+  let code =
+    (
+      [
+        'renderTimeout',
+        'rendererCrashed',
+        'gatewayFailure',
+        'visitRequestFailure',
+      ] as const
+    ).find((marker) => error[marker]) ??
+    (error.message?.includes('Maximum call stack size exceeded')
+      ? 'stack-overflow'
+      : undefined);
+  return code
+    ? { type, status: error.status, code }
+    : { type, status: error.status };
 }
 
 function compareErrors(

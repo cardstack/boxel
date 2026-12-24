@@ -113,8 +113,7 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
   };
 }
 
-// The contents of each template in expression position, by the offset its
-// `<template>` starts at.
+// The contents of each template, by the offset its `<template>` starts at.
 type Templates = Map<number, string>;
 
 // Replaces each `<template>` with JavaScript of exactly the same UTF-16
@@ -124,9 +123,8 @@ type Templates = Map<number, string>;
 // before it, so a template after a statement with no semicolon still starts a
 // statement of its own, as it does for content-tag. One in a class body
 // becomes an empty static block. Line breaks are kept, so line numbers in a
-// parse error stay right too. Each expression template is added to
-// `templates`.
-export function blankTemplates(source: string, templates: Templates): string {
+// parse error stay right too. Each template is added to `templates`.
+function blankTemplates(source: string, templates: Templates): string {
   // content-tag's offsets come out short when the source starts with a byte
   // order mark, so it parses the source without one and the offsets are
   // moved back.
@@ -139,9 +137,7 @@ export function blankTemplates(source: string, templates: Templates): string {
     let end = template.range.endUtf16Codepoint + bom;
     let [open, close] =
       template.type === 'class-member' ? ['static{', '}'] : ['void`', '`'];
-    if (template.type === 'expression') {
-      templates.set(start, template.contents);
-    }
+    templates.set(start, template.contents);
     let filler = source
       .slice(start + open.length, end - close.length)
       .replace(/[^\r\n]/g, ' ');
@@ -149,6 +145,26 @@ export function blankTemplates(source: string, templates: Templates): string {
     offset = end;
   }
   return output + source.slice(offset);
+}
+
+// The program of a module that parses, with its scope tracked. Every offset in
+// it is an offset into the authored source, and `js` is what Babel parsed: the
+// source with each template written over. `templates` holds what each held.
+export async function parseProgram(source: string): Promise<{
+  program: NodePath<t.Program>;
+  js: string;
+  templates: string[];
+}> {
+  let js = source;
+  let templates: Templates = new Map();
+  if (source.includes('<template')) {
+    await loadContentTag();
+    js = blankTemplates(source, templates);
+  }
+  let program = programPath(
+    babelParse(js, { ...getBabelOptions(), tokens: false }),
+  );
+  return { program, js, templates: [...templates.values()] };
 }
 
 // The parse error a syntax error from Babel or content-tag gives, or undefined

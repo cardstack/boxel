@@ -44,7 +44,12 @@ export class Drawer extends Component<DrawerSignature> {
       aria-label={{@label}}
       aria-labelledby={{unless @label (if (has-block 'title') this.titleId)}}
       data-test-pretui-drawer
-      {{modalBehavior this.modal.open this.modal.onCancel this.modal.onClick}}
+      {{modalBehavior
+        this.modal.open
+        this.modal.onCancel
+        this.modal.onPress
+        this.modal.onClick
+      }}
       ...attributes
     >
       <div class='pretui-drawer-inner'>
@@ -119,6 +124,8 @@ export class Drawer extends Component<DrawerSignature> {
           --_pretui-drawer-pad: var(--space-6, 19px);
 
           display: grid;
+          /* an auto track would grow to the title's longest word, past the drawer */
+          grid-template-columns: minmax(0, 1fr);
           grid-template-rows: auto 1fr auto;
           gap: var(--space-4, 11px);
           padding: var(--_pretui-drawer-pad);
@@ -127,6 +134,7 @@ export class Drawer extends Component<DrawerSignature> {
           align-content: start;
         }
         .pretui-drawer-title {
+          overflow-wrap: break-word;
           font-size: var(--text-heading, 19px);
           font-weight: var(--weight-heading, 700);
           letter-spacing: var(--track-heading, -0.02em);
@@ -146,6 +154,7 @@ export class Drawer extends Component<DrawerSignature> {
         }
         .pretui-drawer-footer {
           display: flex;
+          flex-wrap: wrap;
           justify-content: flex-end;
           gap: var(--space-3, 8px);
           border-top: 1px solid var(--border);

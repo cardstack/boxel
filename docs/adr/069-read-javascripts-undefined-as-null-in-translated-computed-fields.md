@@ -7,6 +7,7 @@ scope:
   - packages/runtime-common/translator/**
   - packages/runtime-common/index-runner/compare-index-results.ts
   - packages/runtime-common/helpers/row-parity.ts
+  - packages/realm-server/lib/index-rows-comparison.ts
 ---
 
 # 069. Read JavaScript's `undefined` as `null` in translated computed fields
@@ -60,6 +61,13 @@ differ in one of these ways:
 Any other difference MUST stay a mismatch, including a comparison that changed
 which branch of a condition ran.
 
+### 1.5. Without a report, a person confirms
+
+The browser indexer doesn't report the reads §1.3 describes. A comparison of
+two rows it built MUST list the differences that have a shape in §1.4 apart
+from the others, for a person to confirm. It MUST NOT count them as a match.
+The row built before the change takes the browser's part in §1.4.
+
 ## 2. Rationale
 
 A JavaScript body reads an omitted field through card-api's getter, which
@@ -85,7 +93,9 @@ Accepting the difference without classifying it would leave every such row a
 permanent parity mismatch, which would keep its definition on the browser
 indexer. Classifying it loosely would hide real translator bugs behind it, so
 the code is limited to fields the Node indexer reports and to the value shapes
-the divergence can produce.
+the divergence can produce. Without a report, one of those shapes is as
+consistent with a wrong translation as with an `undefined` read, so it can't
+count as a match on its own.
 
 ## 3. Considered options
 
@@ -100,6 +110,9 @@ the divergence can produce.
 - **Code every difference at a reported field, whatever its values.** It would
   let a translation that returns the wrong value pass as a match whenever the
   body also read an omitted field.
+- **Count the shapes as a match when both rows came from the browser.** It
+  would pass a wrong translation that happens to give one of them, and no
+  later check would catch it.
 
 ## 4. Consequences
 
