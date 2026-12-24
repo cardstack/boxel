@@ -2512,11 +2512,6 @@ export async function notifyRealmIndexUpdated(
   }
 }
 
-export {
-  FOLLOW_AUTOMATION_KEY_APPROVALS_PATH,
-  type FollowAutomationKeyApprovalsRequest,
-};
-
 // Emit a bulk `<realmURL>:*` NOTIFY on the `realm_file_changes` channel so
 // peer realm-server replicas drop every cached path for this realm. Use
 // directly when the caller has a DBAdapter + realm URL but isn't keeping
