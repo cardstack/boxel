@@ -31,12 +31,14 @@ import type { MeteredCharges } from './metered-charges.ts';
 import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
 import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
+import type { NodeDefinitions } from './node-definitions/node-definitions.ts';
 import * as Tasks from './tasks/index.ts';
 import type { WorkerArgs, TaskArgs, MintRunToken } from './tasks/index.ts';
 import type { CreateOAuthTabAuth } from './oauth-tab-token.ts';
 import type { AutomationAdmissionChecks } from './automation-admission.ts';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { heartbeatJob } from './queue.ts';
+import { describeErrorChain } from './describe-error.ts';
 
 export interface Stats extends JSONTypes.Object {
   instancesIndexed: number;
@@ -261,6 +263,8 @@ export class Worker {
   #dbAdapter: DBAdapter;
   #prerenderer: Prerenderer;
   #createIndexVisitProducer: CreateIndexVisitProducer | undefined;
+  // See `TaskArgs.nodeDefinitions`.
+  readonly nodeDefinitions: NodeDefinitions | undefined;
   #queuePublisher: QueuePublisher;
   #virtualNetwork: VirtualNetwork;
   #matrixURL: URL;
@@ -299,6 +303,7 @@ export class Worker {
     reportRealmEvent,
     prerenderer,
     createIndexVisitProducer,
+    createNodeDefinitions,
     createPrerenderAuth,
     createOAuthTabAuth,
     mintRunToken,
@@ -325,6 +330,11 @@ export class Worker {
     prerenderer: Prerenderer;
     // See `TaskArgs.createIndexVisitProducer`.
     createIndexVisitProducer?: CreateIndexVisitProducer;
+    // Makes the worker's `TaskArgs.nodeDefinitions`, which reads realms with
+    // the worker's own sessions.
+    createNodeDefinitions?: (
+      args: Pick<TaskArgs, 'getAuthedFetch'>,
+    ) => NodeDefinitions;
     reportStatus?: (args: StatusArgs) => void;
     reportProgress?: (event: IndexingProgressEvent) => void;
     reportRealmEvent?: (event: RealmEventContent) => void;
@@ -377,6 +387,9 @@ export class Worker {
     this.#meteredCharges = meteredCharges;
     this.#oauthProviderCleanup = oauthProviderCleanup;
     this.#aiBatchSettlement = aiBatchSettlement;
+    this.nodeDefinitions = createNodeDefinitions?.({
+      getAuthedFetch: this.makeAuthedFetch.bind(this),
+    });
   }
 
   async run() {
@@ -396,6 +409,7 @@ export class Worker {
       prerenderer: this.#prerenderer,
       createIndexVisitProducer: this.#createIndexVisitProducer,
       definitionLookup,
+      nodeDefinitions: this.nodeDefinitions,
       virtualNetwork: this.#virtualNetwork,
       queuePublisher: this.#queuePublisher,
       getAuthedFetch: this.makeAuthedFetch.bind(this),
@@ -452,6 +466,11 @@ export class Worker {
         this.#queue.register(`lint-source`, Tasks['lintSource'](taskArgs)),
       'full-reindex': () =>
         this.#queue.register(`full-reindex`, Tasks['fullReindex'](taskArgs)),
+      'full-reindex-advance': () =>
+        this.#queue.register(
+          `full-reindex-advance`,
+          Tasks['fullReindexAdvance'](taskArgs),
+        ),
       'daily-credit-grant': () =>
         this.#queue.register(
           `daily-credit-grant`,
@@ -651,22 +670,6 @@ function stallWatchdog(stallTimeoutMs: number): StallWatchdog {
       clearTimeout(timer);
     },
   };
-}
-
-// The error and every `cause` behind it, which is where the HTTP client puts
-// what actually happened (a body timeout, a reset socket) beneath a generic
-// "terminated" or "fetch failed".
-function describeErrorChain(error: unknown): string {
-  let parts: string[] = [];
-  let current: any = error;
-  for (let depth = 0; current != null && depth < 5; depth++) {
-    let code = current.code ? ` [${current.code}]` : '';
-    parts.push(
-      `${current.name ?? 'Error'}${code}: ${current.message ?? current}`,
-    );
-    current = current.cause;
-  }
-  return parts.join(' <- ');
 }
 
 async function readBodyBytes(
@@ -1070,7 +1073,7 @@ export function getReader(
         );
       }
       if (!response!.ok) {
-        let responseText = '';
+        let responseText: string;
         try {
           responseText = await response!.text();
         } catch {

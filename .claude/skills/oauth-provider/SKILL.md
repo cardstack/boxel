@@ -447,9 +447,12 @@ A `rate-limit-alert`'s `limit` names the limit that warned:
 sign-ins alike), `device-codes-entered` (`BOXEL_OAUTH_DEVICE_CODE_RATE_LIMIT`),
 `failed-token-requests` (`BOXEL_OAUTH_TOKEN_RATE_LIMIT`), `new-clients`
 (`BOXEL_OAUTH_CLIENT_RATE_LIMIT`), `unconnected-clients` (the cap on
-registered clients that never connected) or `account-setups`
-(`BOXEL_ACCOUNT_SETUP_LIMIT`, Boxel accounts set up for the first time). `alertMark` is where it warns and
-`refusedAt` where it refuses everyone.
+registered clients that never connected), `account-setups`
+(`BOXEL_ACCOUNT_SETUP_LIMIT`, Boxel accounts set up for the first time) or
+`realm-downloads` (`ANONYMOUS_DOWNLOADS` in `handlers/handle-download-realm.ts`,
+realms downloaded without signing in). `alertMark` is where it warns and
+`refusedAt` where it refuses everyone, or for `realm-downloads` everyone who
+isn't signed in.
 
 `networkMatch` is how a boxel-cli code exchange's network compares with the
 network of the browser that consented (`network-binding.ts`): `same`,

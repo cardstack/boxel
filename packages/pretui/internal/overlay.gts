@@ -9,11 +9,11 @@
 // @starting-style (Motion Rule: encodes open state; reduced-motion gets the
 // end state).
 //
-// Pretui — overlay plumbing shared by Popup, Dialog, Drawer and Popover:
-// placement aliases, the measuring anchor modifier, the open-arg aliases and
-// the native <dialog> modal behaviour. Not a component.
+// Pretui — overlay plumbing shared by Popup, Dialog, Drawer,
+// CommandPalette, and Popover: placement aliases, the measuring anchor modifier,
+// the open-arg aliases, and the native <dialog> modal behavior. Not a component.
 import { modifier } from 'ember-modifier';
-import { firstDefined } from '../pretui-primitives';
+import { emit, firstDefined } from '../pretui-primitives';
 
 export type PopupPlacement =
   | 'top'
@@ -371,7 +371,7 @@ function individualScale(value: string): [number, number] {
 export const POPUPS_IN_PLACE = 'pretui-popups-in-place';
 
 // Keeps the native <dialog>'s modal state in sync with the controlled @open
-// arg, and owns its 'cancel' (Escape) and 'click' (backdrop) listeners —
+// arg, and owns its 'cancel' (Escape) and backdrop press and click listeners —
 // attached here rather than with {{on}} because the lint rule
 // no-invalid-interactive rejects template listeners on <dialog>. showModal()
 // promotes to the top layer: focus trap, Escape, ::backdrop, and stacking
@@ -379,8 +379,9 @@ export const POPUPS_IN_PLACE = 'pretui-popups-in-place';
 export const modalBehavior = modifier(
   (
     el: HTMLDialogElement,
-    [open, onCancel, onClick]: [
+    [open, onCancel, onPress, onClick]: [
       boolean | undefined,
+      (e: Event) => void,
       (e: Event) => void,
       (e: Event) => void,
     ],
@@ -391,10 +392,67 @@ export const modalBehavior = modifier(
       el.close();
     }
     el.addEventListener('cancel', onCancel);
+    // Capture, so content that stops the event's propagation can't hide it, and
+    // pointerdown, because content that prevents it gets no mousedown.
+    el.addEventListener('pointerdown', onPress, true);
     el.addEventListener('click', onClick);
     return () => {
       el.removeEventListener('cancel', onCancel);
+      el.removeEventListener('pointerdown', onPress, true);
       el.removeEventListener('click', onClick);
     };
   },
 );
+
+/** The args a modal layer takes for opening and closing. */
+export type ModalArgs = OpenArgs & {
+  onClose?: () => void;
+  onOpenChange?: (open: boolean) => void;
+  dismissible?: boolean;
+};
+
+/**
+ * The open state and dismissal every modal layer shares, handed to
+ * `modalBehavior` as its listeners. Escape and a backdrop click both ask the
+ * caller to close through `@onClose` and `@onOpenChange(false)`, or do nothing
+ * when `@dismissible` is false; the platform never closes the element itself.
+ */
+export class ModalDismiss {
+  constructor(private args: () => ModalArgs) {}
+  get open() {
+    return resolveOpen(this.args());
+  }
+  get dismissible() {
+    return this.args().dismissible ?? true;
+  }
+  private requestClose() {
+    let args = this.args();
+    emit([args.onClose]);
+    emit([args.onOpenChange], false);
+  }
+  onCancel = (e: Event) => {
+    // Escape. Keep the element controlled: never let the platform close it
+    // out from under the @open arg.
+    e.preventDefault();
+    if (this.dismissible) {
+      this.requestClose();
+    }
+  };
+  private pressedInside = false;
+  onPress = (e: Event) => {
+    this.pressedInside = e.target !== e.currentTarget;
+  };
+  onClick = (e: Event) => {
+    // The inner wrapper covers the whole dialog, so a click that targets the
+    // <dialog> itself is a click on the ::backdrop or a drag across the
+    // dialog's edge. A drag that started inside, such as a text selection,
+    // doesn't dismiss.
+    if (
+      this.dismissible &&
+      e.target === e.currentTarget &&
+      !this.pressedInside
+    ) {
+      this.requestClose();
+    }
+  };
+}

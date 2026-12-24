@@ -6123,7 +6123,8 @@ module(basename(import.meta.filename), function (hooks) {
         ],
       });
       await realm.write(`${SHARED}.json`, edited[`${SHARED}.json`]);
-      await realm.indexing();
+      // The notice is sent after the automation's row has changed.
+      await realm.incrementalIndexing();
       await reachesState(SHARED, 'active');
 
       assert.deepEqual((await noticesOf(WRITER)).data, []);

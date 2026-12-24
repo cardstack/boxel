@@ -2,7 +2,7 @@
 // MCP request over Streamable HTTP, statelessly: plain JSON responses, no
 // session and no event stream, so any replica can answer any request.
 //
-// It answers `initialize`, with the server's instructions
+// It answers `initialize`, with the instructions for the caller's tools
 // (`instructions.ts`), `ping`, `tools/list` and `tools/call`, one message per
 // request: a JSON-RPC batch is refused. Each tool names the scope it needs
 // (ADR 021 §1.3): `tools/list` lists only the tools whose scope the caller
@@ -27,7 +27,8 @@
 // latency and the result's size, and what the tool reported of the call. No
 // argument and no part of the result is recorded (ADR 054 §1.2): the record is
 // logged as it is, and a tool's arguments and results carry card and file
-// content.
+// content. A tool that may write has its input recorded only as the hash
+// `hashInput` gives, keyed by whoever mounts the handler.
 //
 // The handler reads no credentials. Whoever mounts it verifies the caller
 // first, passes in only the caller's scopes (and whatever its own telemetry
@@ -46,7 +47,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 
-import { MCP_INSTRUCTIONS } from './instructions.ts';
+import { mcpInstructions } from './instructions.ts';
 import { MCP_TOOLS } from './tools.ts';
 import { resultImageBytes, resultTextBytes } from './limits.ts';
 import { failedResult, limitResult, refusedResult } from './tool-results.ts';
@@ -59,9 +60,11 @@ import type {
   McpScopeRefusal,
   McpTool,
   McpToolCallRecord,
+  McpWriteReport,
   Telemetry,
   ToolContext,
 } from './types.ts';
+import { CHECK_RESULTS } from './write-check.ts';
 
 export const MCP_SERVER_NAME = 'boxel';
 export const MCP_SERVER_VERSION = '0.0.0';
@@ -71,8 +74,9 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
 ): McpHandler<C> {
   let tools = servedTools<C>(options.tools ?? MCP_TOOLS);
   let { telemetry, limits } = options;
-  let context: ToolContext<C> = {
+  let context: Omit<ToolContext<C>, 'deadline'> = {
     realmAccess: options.realmAccess,
+    ...(options.downloads ? { downloads: options.downloads } : {}),
     limits,
     docs: options.docs,
   };
@@ -168,16 +172,25 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
           error,
         );
       });
+      // The record, and the input hash with it, is built after the response
+      // is handed back, so the caller isn't kept waiting for a log line.
       if (call) {
-        record(telemetry, caller, started, answered, {
-          ...(observed.tool !== undefined ? { tool: observed.tool } : {}),
-          ...observedOutcome(observed),
-          ...(observed.resultBytes !== undefined
-            ? { resultBytes: observed.resultBytes }
-            : {}),
-          ...reported(observed.report),
-          ...keyed,
-        });
+        let { args } = call;
+        setImmediate(() =>
+          record(telemetry, caller, started, answered, {
+            ...(observed.tool !== undefined ? { tool: observed.tool } : {}),
+            ...observedOutcome(observed),
+            ...(observed.resultBytes !== undefined
+              ? { resultBytes: observed.resultBytes }
+              : {}),
+            ...reported(observed.report),
+            ...keyed,
+            // A call refused before it reached the tool sent no input to it.
+            ...(observed.outcome === 'invalid-request'
+              ? {}
+              : inputHash(options.hashInput, caller, served, args)),
+          }),
+        );
       }
     }
   };
@@ -211,14 +224,51 @@ function observedOutcome(
 // it to a value of its type, and a string only when it is shaped like an id.
 function reported(
   report: McpCallReport,
-): Pick<McpToolCallRecord, 'writeId' | 'truncated' | 'replay'> {
+): Pick<McpToolCallRecord, 'writeId' | 'truncated' | 'replay' | 'write'> {
+  let write = reportedWrite(report.write);
   return {
     ...(isReportedId(report.writeId) ? { writeId: report.writeId } : {}),
     ...(typeof report.truncated === 'boolean'
       ? { truncated: report.truncated }
       : {}),
     ...(isReplay(report.replay) ? { replay: report.replay } : {}),
+    ...(write ? { write } : {}),
   };
+}
+
+// The write report's values that belong on the record: counts and times as
+// whole numbers, codes from their known lists, and flags.
+function reportedWrite(write: unknown): McpWriteReport | undefined {
+  if (typeof write !== 'object' || write === null) {
+    return undefined;
+  }
+  let {
+    files,
+    saved,
+    checkBudgetMs,
+    indexWaitMs,
+    checks,
+    cause,
+    budgetRanOut,
+  } = write as Record<string, unknown>;
+  let kept: McpWriteReport = {
+    ...(isCount(files) ? { files } : {}),
+    ...(saved === 'saved' || saved === 'refused' || saved === 'unknown'
+      ? { saved }
+      : {}),
+    ...(isCount(checkBudgetMs) ? { checkBudgetMs } : {}),
+    ...(isCount(indexWaitMs) ? { indexWaitMs } : {}),
+    ...((CHECK_RESULTS as readonly unknown[]).includes(checks)
+      ? { checks: checks as string }
+      : {}),
+    ...(cause === 'not-started' || cause === 'check-failed' ? { cause } : {}),
+    ...(typeof budgetRanOut === 'boolean' ? { budgetRanOut } : {}),
+  };
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+function isCount(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
 // An id or code as a tool reports one. Anything else a tool sets is left off
@@ -380,6 +430,7 @@ function scopeRefusal<C extends McpCaller>(
 interface ToolCall {
   name: string | undefined;
   requestKey: string | undefined;
+  args: unknown;
 }
 
 function readToolCall(message: unknown): ToolCall | undefined {
@@ -400,26 +451,79 @@ function readToolCall(message: unknown): ToolCall | undefined {
   return {
     name: typeof name === 'string' ? name : undefined,
     requestKey: typeof requestKey === 'string' ? requestKey : undefined,
+    args,
   };
+}
+
+// The hash of a call's input to a tool that may write, from whoever mounted
+// the handler, so a reader of the records finds an input sent twice without
+// the input (ADR 054 §1.2). A read is sent again as a matter of course, and
+// isn't hashed. Like `record`, a `hashInput` that throws changes nothing.
+function inputHash<C extends McpCaller>(
+  hashInput: McpHandlerOptions<C>['hashInput'],
+  caller: C,
+  tool: McpTool<C> | undefined,
+  args: unknown,
+): Pick<McpToolCallRecord, 'inputHash'> {
+  if (!hashInput || !tool || tool.definition.annotations?.readOnlyHint) {
+    return {};
+  }
+  // The whole input is written out and hashed, an upload's base64 content
+  // included. Its cost follows the body's shape more than its size: about
+  // 20 ms for a 4 MB upload, but up to about 300 ms for a 4 MB body made of
+  // hundreds of thousands of small keys. It runs after the response is
+  // handed back, though it still holds the event loop that long.
+  try {
+    let hash = hashInput(
+      caller,
+      tool.definition.name,
+      JSON.stringify(sortedKeys(args ?? {})),
+    );
+    return isReportedId(hash) ? { inputHash: hash } : {};
+  } catch {
+    return {};
+  }
+}
+
+// `value` with every object's keys in order, so the same input sent with its
+// keys in another order is written alike.
+function sortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortedKeys);
+  }
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [
+          key,
+          sortedKeys((value as Record<string, unknown>)[key]),
+        ]),
+    );
+  }
+  return value;
 }
 
 function buildServer<C extends McpCaller>(
   tools: Map<string, McpTool<C>>,
   caller: C,
   observed: Observed,
-  context: ToolContext<C>,
+  context: Omit<ToolContext<C>, 'deadline'>,
   holds: Holds<C>,
   telemetry: Telemetry<C>,
   takeCall: McpHandlerOptions<C>['takeCall'],
 ): Server {
+  // What `tools/list` lists for the caller, and the instructions chosen for
+  // it, so they name only tools it can call.
+  let listed = [...tools.values()]
+    .filter((tool) => holds(caller, tool))
+    .map((tool) => tool.definition);
   let server = new Server(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
-    { capabilities: { tools: {} }, instructions: MCP_INSTRUCTIONS },
+    { capabilities: { tools: {} }, instructions: mcpInstructions(listed) },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...tools.values()]
-      .filter((tool) => holds(caller, tool))
-      .map((tool) => tool.definition),
+    tools: listed,
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     let tool = tools.get(request.params.name);
@@ -451,15 +555,15 @@ function buildServer<C extends McpCaller>(
       observed.resultBytes = Buffer.byteLength(JSON.stringify(refused), 'utf8');
       return refused;
     }
+    // The time limit starts here, as `withinTimeLimit` starts its timer.
+    let deadline = Date.now() + limits.callTimeoutMs;
     let result = await withinTimeLimit(
       tool,
       async (working) =>
-        await tool.call(
-          request.params.arguments ?? {},
-          caller,
-          working,
-          context,
-        ),
+        await tool.call(request.params.arguments ?? {}, caller, working, {
+          ...context,
+          deadline,
+        }),
       report,
       limits.callTimeoutMs,
       (error) => threw(telemetry, tool.definition.name, error, caller),

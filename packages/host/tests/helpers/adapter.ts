@@ -231,6 +231,9 @@ export class TestRealmAdapter implements RealmAdapter {
     }
   }
 
+  // Nothing outside this process writes the files.
+  async revalidateDirectory(_path: LocalPath): Promise<void> {}
+
   async exists(path: LocalPath): Promise<boolean> {
     try {
       this.#traverseExisting(path.split('/'));
@@ -264,7 +267,7 @@ export class TestRealmAdapter implements RealmAdapter {
 
     let value = content.content;
 
-    let fileRefContent: string | Uint8Array = '';
+    let fileRefContent: string | Uint8Array;
 
     if (value instanceof Uint8Array) {
       fileRefContent = value;

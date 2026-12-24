@@ -43,7 +43,10 @@ import type {
 } from '@cardstack/runtime-common';
 import { isRedirectRoutingRule, logger } from '@cardstack/runtime-common';
 import { requestHostURL } from './realm-host-urls.ts';
-import { translatorFor } from './realm-host-urls-boundary.ts';
+import {
+  isUntranslatedResponse,
+  translatorFor,
+} from './realm-host-urls-boundary.ts';
 
 export const HOST_ROUTES_CHANNEL = 'boxel:host-routes';
 
@@ -312,7 +315,13 @@ export function withHostRouteTelemetry<T>(
       thrownStatus = statusOfThrown(error);
       throw error;
     } finally {
-      if (recorder.fixed || recorder.dynamic) {
+      // A redirect to the canonical host URL records nothing, though a route
+      // may have been resolved before it: the routes did not decide the
+      // response, and the line would read as a route's own redirect.
+      if (
+        (recorder.fixed || recorder.dynamic) &&
+        !isUntranslatedResponse(ctxt)
+      ) {
         try {
           let match = requestHostURL(ctxt);
           // The boundary translates `Location` to the host URL only after

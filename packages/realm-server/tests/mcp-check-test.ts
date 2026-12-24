@@ -129,7 +129,12 @@ module(basename(import.meta.filename), function (hooks) {
       { workspace: REALM, writeIds },
       caller,
       {},
-      { realmAccess, limits: DEFAULT_LIMITS, docs: NO_DOCS },
+      {
+        realmAccess,
+        limits: DEFAULT_LIMITS,
+        docs: NO_DOCS,
+        deadline: Infinity,
+      },
     );
     return result.structuredContent as Record<string, any>;
   }

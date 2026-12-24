@@ -1,8 +1,8 @@
 // Pretui — Drawer: a slide-over panel on the native <dialog> top layer.
 import Component from '@glimmer/component';
-import { emit } from '../pretui-primitives';
+import { guidFor } from '@ember/object/internals';
 import { provide } from 'ember-provide-consume-context';
-import { POPUPS_IN_PLACE, resolveDrawerPlacement, resolveOpen, modalBehavior } from '../internal/overlay';
+import { POPUPS_IN_PLACE, ModalDismiss, resolveDrawerPlacement, modalBehavior } from '../internal/overlay';
 import type { PlacementArgs, DrawerPlacement, OpenArgs } from '../internal/overlay';
 
 // An agent asking for a "Sheet" means THIS component (shadcn's Sheet is a
@@ -16,6 +16,8 @@ export interface DrawerSignature {
       onClose?: () => void;
       /** alias — the Radix/shadcn layer notify, called with `false` */
       onOpenChange?: (open: boolean) => void;
+      /** The accessible name. Without it, the drawer is named by its
+       * `<:title>` block. */
       label?: string;
       placement?: DrawerPlacement | string;
       dismissible?: boolean;
@@ -29,42 +31,32 @@ export class Drawer extends Component<DrawerSignature> {
   get popupsInPlace() {
     return true;
   }
-  get dismissible() {
-    return this.args.dismissible ?? true;
-  }
-  get open() {
-    return resolveOpen(this.args);
-  }
+  modal = new ModalDismiss(() => this.args);
+  titleId = `${guidFor(this)}-title`;
   get placement(): DrawerPlacement {
     return resolveDrawerPlacement(this.args);
   }
-  private requestClose() {
-    emit([this.args.onClose]);
-    emit([this.args.onOpenChange], false);
-  }
-  onCancel = (e: Event) => {
-    e.preventDefault();
-    if (this.dismissible) {
-      this.requestClose();
-    }
-  };
-  onClick = (e: Event) => {
-    if (this.dismissible && e.target === e.currentTarget) {
-      this.requestClose();
-    }
-  };
   <template>
+    {{! before ...attributes, so a caller's own aria-labelledby wins; it outranks an aria-label attribute, so name with @label }}
     <dialog
       class='pretui-drawer'
       data-placement={{this.placement}}
       aria-label={{@label}}
+      aria-labelledby={{unless @label (if (has-block 'title') this.titleId)}}
       data-test-pretui-drawer
-      {{modalBehavior this.open this.onCancel this.onClick}}
+      {{modalBehavior
+        this.modal.open
+        this.modal.onCancel
+        this.modal.onPress
+        this.modal.onClick
+      }}
       ...attributes
     >
       <div class='pretui-drawer-inner'>
         {{#if (has-block 'title')}}
-          <header class='pretui-drawer-title'>{{yield to='title'}}</header>
+          <header id={{this.titleId}} class='pretui-drawer-title'>{{yield
+              to='title'
+            }}</header>
         {{/if}}
         <div class='pretui-drawer-body' data-test-pretui-drawer-body>{{yield}}</div>
         {{#if (has-block 'footer')}}
@@ -132,6 +124,8 @@ export class Drawer extends Component<DrawerSignature> {
           --_pretui-drawer-pad: var(--space-6, 19px);
 
           display: grid;
+          /* an auto track would grow to the title's longest word, past the drawer */
+          grid-template-columns: minmax(0, 1fr);
           grid-template-rows: auto 1fr auto;
           gap: var(--space-4, 11px);
           padding: var(--_pretui-drawer-pad);
@@ -140,6 +134,7 @@ export class Drawer extends Component<DrawerSignature> {
           align-content: start;
         }
         .pretui-drawer-title {
+          overflow-wrap: break-word;
           font-size: var(--text-heading, 19px);
           font-weight: var(--weight-heading, 700);
           letter-spacing: var(--track-heading, -0.02em);
@@ -159,6 +154,7 @@ export class Drawer extends Component<DrawerSignature> {
         }
         .pretui-drawer-footer {
           display: flex;
+          flex-wrap: wrap;
           justify-content: flex-end;
           gap: var(--space-3, 8px);
           border-top: 1px solid var(--border);

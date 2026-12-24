@@ -70,6 +70,9 @@ import {
   fallbackShim,
 } from '@cardstack/runtime-common/package-shim-handler';
 
+import * as brokenLink from '../components/broken-link';
+import * as cardContainer from '../components/card-container';
+import * as realmIcon from '../components/realm-icon';
 import * as pdfjsLoader from '../lib/pdfjs-loader';
 import * as signedCapture from '../lib/signed-capture';
 import * as threeLoader from '../lib/three-loader';
@@ -95,10 +98,29 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
     '@cardstack/runtime-common/automation-cron-rule',
     automationCronRule,
   );
+  // Host owns the card runtime components card code renders: CardContainer,
+  // RealmIcon and BrokenLink. Card code imports them from
+  // `@cardstack/boxel-host/components/<name>`, and the deprecated boxel-ui path
+  // serves the same modules, since no user-realm card relies on an argument or
+  // knob the host versions dropped.
   virtualNetwork.shimModule(
-    '@cardstack/boxel-ui/components',
-    boxelUiComponents,
+    '@cardstack/boxel-host/components/card-container',
+    cardContainer,
   );
+  virtualNetwork.shimModule(
+    '@cardstack/boxel-host/components/realm-icon',
+    realmIcon,
+  );
+  virtualNetwork.shimModule(
+    '@cardstack/boxel-host/components/broken-link',
+    brokenLink,
+  );
+  virtualNetwork.shimModule('@cardstack/boxel-ui/components', {
+    ...boxelUiComponents,
+    CardContainer: cardContainer.default,
+    RealmIcon: realmIcon.default,
+    BrokenLinkTemplate: brokenLink.default,
+  });
   virtualNetwork.shimModule('@cardstack/boxel-ui/helpers', boxelUiHelpers);
   virtualNetwork.shimModule('@cardstack/boxel-ui/icons', boxelUiIcons);
   virtualNetwork.shimModule('@cardstack/boxel-ui/modifiers', boxelUiModifiers);

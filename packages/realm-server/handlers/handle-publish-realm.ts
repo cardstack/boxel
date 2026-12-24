@@ -35,21 +35,17 @@ import { effectiveRealmPermissions } from '@cardstack/runtime-common/realm-permi
 
 import { join } from 'path';
 import fsExtra from 'fs-extra';
+import {
+  copyDirectory,
+  listDirectory,
+  remove,
+  stat,
+  utimes,
+} from '../lib/limited-fs.ts';
 // Async fs ops only: the publish handler runs these inside the request, and a
 // synchronous copy/move of a whole realm directory would freeze the Node event
 // loop, stalling every other concurrent request until it finished.
-const {
-  copy,
-  readJson,
-  writeJson,
-  remove,
-  pathExists,
-  move,
-  readFile,
-  readdir,
-  stat,
-  utimes,
-} = fsExtra;
+const { readJson, writeJson, pathExists, move, readFile } = fsExtra;
 
 import {
   fetchRequestFromContext,
@@ -72,6 +68,7 @@ import {
 } from '@cardstack/runtime-common/matrix-client';
 import { enqueueReindexRealmJob } from '@cardstack/runtime-common/jobs/reindex-realm';
 import { upsertPublishedRealmInRegistry } from '../lib/realm-registry-writes.ts';
+import { removeTranspiledModulesOfMissingFiles } from './realm-destruction-utils.ts';
 
 const log = logger('handle-publish');
 
@@ -434,11 +431,11 @@ async function touchFilesModifiedSince(
   since: number,
   now = new Date(),
 ): Promise<void> {
-  for (let entry of await readdir(dir, { withFileTypes: true })) {
-    let path = join(dir, entry.name);
-    if (entry.isDirectory()) {
+  for (let { name, kind } of await listDirectory(dir)) {
+    let path = join(dir, name);
+    if (kind === 'directory') {
       await touchFilesModifiedSince(path, since, now);
-    } else if (entry.isFile() && (await stat(path)).mtimeMs >= since) {
+    } else if ((await stat(path)).mtimeMs >= since) {
       await utimes(path, now, now);
     }
   }
@@ -769,9 +766,7 @@ export default function handlePublishRealm({
           // second on a copied file's mtime is ambiguous (see
           // touchFilesModifiedSince).
           let publishStartedAt = Date.now();
-          await copy(sourceRealmPath, tempCopyPath, {
-            preserveTimestamps: true,
-          });
+          await copyDirectory(sourceRealmPath, tempCopyPath);
           if (!isNewRealm) {
             await touchFilesModifiedSince(
               tempCopyPath,
@@ -884,6 +879,11 @@ export default function handlePublishRealm({
           // would keep their cached rows + generation counters until
           // their own next invalidation arrived.
           await definitionLookup.clearRealmDefinitions(publishedRealmURL);
+          await removeTranspiledModulesOfMissingFiles({
+            dbAdapter,
+            realmURL: publishedRealmURL,
+            realmPath: publishedRealmPath,
+          });
 
           let lastPublishedAt = publishStartedAt.toString();
           try {

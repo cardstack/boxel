@@ -150,14 +150,14 @@ the only change a new release needs. A skill whose front matter says
 ### 1.8. Writes are checked by their workspace and writeIds
 
 A tool that checks writes MUST take the workspace the writes went to with
-the writeIds the writes answered, and MUST ask that workspace's report on
-those writes in one call (`indexingErrors` with the writeIds as `touchedBy`,
-`src/write-check.ts`), for at most 20 writeIds (`MAX_CHECKED_WRITES`), the
-most one report is on. The connector MUST NOT keep a writeId, or what it
-names, between calls: the realm's index jobs hold the write, so any replica
-answers, after a restart too. A tool MUST pass the report's refusal on as
-§1.2 says, `forbidden` included; whom the report admits is the realm's to
-decide.
+the writes' writeIds, which the connector mints (ADR 070 §1.1), and MUST ask
+that workspace's report on those writes in one call (`indexingErrors` with
+the writeIds as `touchedBy`, `src/write-check.ts`), for at most 20 writeIds
+(`MAX_CHECKED_WRITES`), the most one report is on. The connector MUST NOT
+keep a writeId, or what it names, between calls: the realm's index jobs hold
+the write, so any replica answers, after a restart too. A tool MUST pass the
+report's refusal on as §1.2 says, `forbidden` included; whom the report
+admits is the realm's to decide.
 
 ## 2. Rationale
 

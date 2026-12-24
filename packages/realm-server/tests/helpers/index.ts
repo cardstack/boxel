@@ -73,6 +73,7 @@ import {
   CachingDefinitionLookup,
   CardDocumentCache,
 } from '@cardstack/runtime-common';
+import type { ModuleCompiler } from '@cardstack/runtime-common/transpile';
 import { resetCatalogRealms } from '../../handlers/handle-fetch-catalog-realms.ts';
 import { dirSync, setGracefulCleanup, type DirResult } from 'tmp';
 import {
@@ -271,6 +272,32 @@ export function withRealmPath(
 export { testRealmHref, testRealmURL };
 
 const REALM_EVENT_TS_SKEW_BUFFER_MS = 2000;
+
+// Stores each card's own rendering of a realm everyone may read as its
+// publicly readable prerender too, current under the realm's epoch, which
+// is what that render stores for such a realm. For a module that adds a host
+// URL to an indexed realm and reads what the host URL serves, without making
+// each test render every card again.
+export async function storeRealmRenderingAsPubliclyReadable(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    `UPDATE prerendered_html AS ph SET
+       publicly_readable_prerender_isolated_html = ph.isolated_html,
+       publicly_readable_prerender_head_html = ph.head_html,
+       publicly_readable_prerender_atom_html = ph.atom_html,
+       publicly_readable_prerender_embedded_html = ph.embedded_html,
+       publicly_readable_prerender_fitted_html = ph.fitted_html,
+       publicly_readable_prerender_deps = ph.deps,
+       publicly_readable_prerender_status = 'rendered',
+       publicly_readable_prerender_epoch = COALESCE(
+         (SELECT epoch FROM realm_publicly_readable_prerender_epoch AS e
+           WHERE e.realm_url = ph.realm_url), 0)
+     WHERE ph.type = 'instance' AND ph.realm_url =`,
+    param(realmURL),
+  ]);
+}
 
 export async function waitUntil<T>(
   condition: () => Promise<T>,
@@ -809,6 +836,7 @@ async function cloneTestDBFromTemplate(
     if (e?.message?.includes('does not exist')) {
       throw new Error(
         `template database '${templateDatabaseName}' is missing. Run packages/realm-server/tests/scripts/prepare-test-pg.sh first.`,
+        { cause: e },
       );
     }
     throw e;
@@ -1777,6 +1805,7 @@ export async function createRealm({
   videoSizeLimitBytes,
   transpileCoordinator,
   transpilerIdentity,
+  moduleCompiler,
   fullIndexOnStartup,
   skipBootIndex,
   skipPrerenderHtml,
@@ -1817,6 +1846,9 @@ export async function createRealm({
   // Forwarded to the Realm constructor's `transpilerIdentity` option, so a
   // test can mount the same realm as two installations would.
   transpilerIdentity?: string;
+  // Forwarded to the Realm constructor's `moduleCompiler` option, such as a
+  // `ModuleCompilePool`'s. Absent, the realm compiles on the calling thread.
+  moduleCompiler?: ModuleCompiler;
   // Forwarded to the Realm constructor's `fullIndexOnStartup` option so
   // tests can exercise the bootstrap-realm code path in `Realm.#startup`
   // (the kind='bootstrap' branch that triggers the CS-11245 broadcast).
@@ -1961,6 +1993,7 @@ export async function createRealm({
         ),
       transpileCoordinator,
       transpilerIdentity,
+      ...(moduleCompiler ? { moduleCompiler } : {}),
       mediaCacheAdapter,
       cardDocumentCache,
       ...(history ? { history } : {}),
@@ -2060,6 +2093,7 @@ export async function runTestRealmServer({
   published,
   history,
   matrixAdmin,
+  moduleCompiler,
 }: {
   testRealmDir: string;
   realmsRootPath: string;
@@ -2090,6 +2124,8 @@ export async function runTestRealmServer({
   linkShapePolicy?: LinkShapePolicy;
   // The Synapse admin account the server uses; omit for the local default.
   matrixAdmin?: { username: string; password: string };
+  // Compiles the test realm's modules; absent, on the calling thread.
+  moduleCompiler?: ModuleCompiler;
   // Gives the server a secure origin (see `lib/secure-origin.ts`).
   secureOriginURL?: URL;
   googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
@@ -2203,6 +2239,7 @@ export async function runTestRealmServer({
     ...(cardDocumentCache ? { cardDocumentCache } : {}),
     ...(published ? { published: true as const } : {}),
     ...(history ? { history } : {}),
+    ...(moduleCompiler ? { moduleCompiler } : {}),
     // The realm is one of the Boxel API's controllers whenever the server
     // runs the OAuth provider, as in production.
     ...(oauthProvider
@@ -2761,6 +2798,8 @@ export function testPricingEnv(): Record<string, string> {
     PRICING_USD_PER_DOWNLOADED_GB: '0.045',
     PRICING_USD_PER_FILE_STORAGE_GB_MONTH: '0.30',
     PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH: '0.115',
+    PRICING_USD_PER_FILE_READ_GB: '0.03',
+    PRICING_USD_PER_FILE_WRITTEN_GB: '0.06',
     PRICING_MARGIN: '2',
     PRICING_MINIMUM_BALANCE_FLOOR_CREDITS: '1000',
   };
@@ -3125,6 +3164,7 @@ type InternalPermissionedRealmSetupOptions = {
   cardDocumentCache?: CardDocumentCache;
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
   connectEnabled?: boolean;
+  moduleCompiler?: ModuleCompiler;
 };
 
 async function startPermissionedRealmFixture(
@@ -3151,6 +3191,7 @@ async function startPermissionedRealmFixture(
     cardDocumentCache,
     oauthProvider,
     connectEnabled,
+    moduleCompiler,
   }: InternalPermissionedRealmSetupOptions,
 ): Promise<{
   testRealmServer: Awaited<ReturnType<typeof runTestRealmServer>>;
@@ -3229,6 +3270,7 @@ async function startPermissionedRealmFixture(
     ...(connectEnabled ? { connectEnabled } : {}),
     ...(published ? { published: true as const } : {}),
     ...(history ? { history } : {}),
+    ...(moduleCompiler ? { moduleCompiler } : {}),
   });
 
   let request = supertest(testRealmServer.testRealmHttpServer);
@@ -3305,6 +3347,7 @@ export function setupPermissionedRealm(
     cardDocumentCache,
     oauthProvider,
     connectEnabled,
+    moduleCompiler,
   }: {
     permissions: RealmPermissions;
     realmURL?: URL;
@@ -3355,6 +3398,9 @@ export function setupPermissionedRealm(
     // The change journal the realm's writes append to. Omit for a realm that
     // records no history.
     history?: RealmHistory;
+    // Compiles the realm's modules, such as a `ModuleCompilePool`'s. Omit to
+    // compile on the calling thread.
+    moduleCompiler?: ModuleCompiler;
   },
 ) {
   let testRealmServer: Awaited<ReturnType<typeof runTestRealmServer>>;
@@ -3392,6 +3438,7 @@ export function setupPermissionedRealm(
         oauthProvider,
         connectEnabled,
         history,
+        moduleCompiler,
       });
       testRealmServer = server;
 
@@ -3756,7 +3803,7 @@ export async function withIndexProgressHeartbeat<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let beat = async () => {
     let elapsedS = Math.round((Date.now() - startedAt) / 1000);
-    let detail = '';
+    let detail: string;
     try {
       let rows = await dbAdapter.execute(
         `SELECT realm_url, COUNT(*)::int AS rows FROM boxel_index GROUP BY realm_url ORDER BY realm_url`,

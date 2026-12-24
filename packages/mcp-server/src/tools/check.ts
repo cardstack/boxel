@@ -12,7 +12,7 @@ import type { JsonApiResource, RealmRefusal } from '../realm-access.ts';
 import { isRealmRefusal } from '../realm-access.ts';
 import { boundedResult } from '../limits.ts';
 import { refusedResult, toolResult } from '../tool-results.ts';
-import { checkWrites } from '../write-check.ts';
+import { checkReport, checkWrites } from '../write-check.ts';
 
 export const CHECK_TOOL_NAME = 'boxel_check';
 
@@ -78,6 +78,7 @@ export const checkTool: McpTool = {
       return refusedResult(input, report);
     }
     let { workspace, writeIds } = input;
+    let started = performance.now();
     let checked = await checkWrites(
       realmAccess,
       caller,
@@ -87,6 +88,13 @@ export const checkTool: McpTool = {
     if (isRealmRefusal(checked)) {
       return refusedResult(checked, report);
     }
+    // How the check went, so the record shows how a write the write core
+    // left `pending` ended.
+    report.write = checkReport(
+      checked,
+      CHECK_BUDGET_MS,
+      Math.round(performance.now() - started),
+    );
     // The findings go last, so a list cut to the size limit is cut at the
     // end of the answer.
     let { errors, ...rest } = checked;

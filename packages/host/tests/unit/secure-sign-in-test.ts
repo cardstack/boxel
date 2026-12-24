@@ -73,11 +73,16 @@ module('Unit | secure-sign-in', function () {
   });
 
   test('adding an account asks the sign-in page for another account, coming back to the page', function (assert) {
-    let url = new URL(secureAddAccountURL(LOCAL_APP));
+    let url = new URL(secureAddAccountURL('@alice:localhost', LOCAL_APP));
     let fragment = new URLSearchParams(url.hash.slice(1));
     assert.strictEqual(url.href.split('#')[0], secureOriginPage('sign-in'));
     assert.strictEqual(fragment.get('switch'), 'add');
-    assert.false(fragment.has('user'), 'no account is named');
+    assert.false(fragment.has('user'), 'no account is asked for');
+    assert.strictEqual(
+      fragment.get('current'),
+      '@alice:localhost',
+      'the account the app is on',
+    );
     assert.strictEqual(fragment.get('return'), LOCAL_APP);
   });
 

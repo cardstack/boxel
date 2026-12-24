@@ -3,12 +3,14 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 
 import {
+  CardError,
   PRERENDER_HTML_VISIT_FAILURE_RETRY_CAP,
   TRANSIENT_RENDER_FAILURE_RETRY_BASE_MS,
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
   findStalePrerenderedHtmlRows,
   isTransientRenderError,
 } from '@cardstack/runtime-common';
+import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
 
 import {
   allIds,
@@ -16,6 +18,8 @@ import {
   genuineError,
   idsWithout,
   legacyRenderTimeout,
+  legacySessionExpiry,
+  legacySessionRevocation,
   renderTimeout,
   setupTransientRenderFixture,
   type Outcome,
@@ -50,7 +54,7 @@ const requestRefused: Outcome = {
 module(basename(import.meta.filename), function (hooks) {
   let fixture = setupTransientRenderFixture(hooks);
 
-  test('the classifier reads markers, and the title or message only of a legacy timeout', function (assert) {
+  test('the classifier reads markers, and the wording only of a legacy failure', function (assert) {
     assert.true(isTransientRenderError(renderTimeout), 'a render timeout');
     assert.true(
       isTransientRenderError(legacyRenderTimeout),
@@ -63,6 +67,25 @@ module(basename(import.meta.filename), function (hooks) {
         additionalErrors: null,
       }),
       'a timeout stored before the marker, by its message',
+    );
+    assert.true(
+      isTransientRenderError(legacySessionExpiry),
+      'an expired session stored before the marker, by its status and message',
+    );
+    assert.true(
+      isTransientRenderError(legacySessionRevocation),
+      'a revoked session stored without the marker, likewise',
+    );
+    assert.false(
+      isTransientRenderError({ ...legacySessionExpiry, status: 500 }),
+      'a card that throws an error with that wording',
+    );
+    assert.false(
+      isTransientRenderError({
+        ...legacySessionExpiry,
+        message: 'unable to fetch http://x/: Missing Authorization header',
+      }),
+      'a 401 that says something else',
     );
     assert.true(
       isTransientRenderError({
@@ -93,6 +116,51 @@ module(basename(import.meta.filename), function (hooks) {
         additionalErrors: null,
       }),
       'a bare gateway status is not enough',
+    );
+  });
+
+  test('a fetch refused because its session expired or was revoked is transient; any other refusal is not', async function (assert) {
+    let refusal = (status: number, body: string) =>
+      CardError.fromFetchResponse(
+        cardURL('n1'),
+        new Response(body, { status }),
+      );
+    for (let wording of [
+      AuthenticationErrorMessages.TokenExpired,
+      AuthenticationErrorMessages.SessionRevoked,
+    ]) {
+      assert.true(
+        isTransientRenderError(await refusal(401, wording)),
+        `"${wording}", as a realm words it`,
+      );
+      let fromServer = await refusal(
+        401,
+        JSON.stringify({ errors: [wording] }),
+      );
+      assert.true(
+        isTransientRenderError(fromServer),
+        `"${wording}", as the realm server words it`,
+      );
+      assert.true(
+        fromServer.message.includes(wording),
+        'and the message says why',
+      );
+    }
+    assert.false(
+      isTransientRenderError(
+        await refusal(401, 'Missing Authorization header'),
+      ),
+      'a request that carried no session',
+    );
+    assert.false(
+      isTransientRenderError(
+        await refusal(401, AuthenticationErrorMessages.TokenInvalid),
+      ),
+      'a session a new one would be refused like',
+    );
+    assert.false(
+      isTransientRenderError(await refusal(403, 'Token expired')),
+      'a reader the realm forbids',
     );
   });
 
@@ -425,23 +493,39 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a legacy row’s stored timeout does not gate search, and is re-rendered once', async function (assert) {
-    await fixture.storeRenderError('n1', legacyRenderTimeout);
-    assert.deepEqual((await fixture.search()).ids, allIds);
-    assert.deepEqual(
-      await fixture.sweepFinds(),
-      [cardURL('n1')],
-      'the reconcile sweep re-renders it',
-    );
+  for (let [failure, error] of [
+    ['timeout', legacyRenderTimeout],
+    ['expired session', legacySessionExpiry],
+    ['revoked session', legacySessionRevocation],
+  ] as const) {
+    test(`a legacy row’s stored ${failure} does not gate search, and is re-rendered once`, async function (assert) {
+      await fixture.storeRenderError('n1', error);
+      assert.deepEqual((await fixture.search()).ids, allIds);
+      assert.deepEqual(
+        await fixture.sweepFinds(),
+        [cardURL('n1')],
+        'the reconcile sweep re-renders it',
+      );
 
-    await fixture.htmlPass(new Map());
-    assert.strictEqual(
-      (await fixture.htmlRow('n1')).error_doc,
-      null,
-      'the re-render replaced the stored timeout',
-    );
-    assert.deepEqual(await fixture.sweepFinds(), []);
-  });
+      await fixture.htmlPass(new Map());
+      assert.strictEqual(
+        (await fixture.htmlRow('n1')).error_doc,
+        null,
+        'the re-render replaced the stored error',
+      );
+      assert.deepEqual(await fixture.sweepFinds(), []);
+    });
+  }
+
+  for (let error of [legacySessionExpiry, legacySessionRevocation]) {
+    test(`a stored 500 worded “${error.message}” still gates search`, async function (assert) {
+      await fixture.storeRenderError('n1', { ...error, status: 500 });
+      assert.deepEqual((await fixture.search()).ids, idsWithout('n1'));
+      assert.deepEqual(await fixture.sweepFinds(), []);
+      // Heal it, so the store is in step again when the test closes.
+      await fixture.htmlPass(new Map());
+    });
+  }
 
   test('a request failure with no render to keep is retried by the transient lane alone', async function (assert) {
     await fixture.dropRenderings('n3');
