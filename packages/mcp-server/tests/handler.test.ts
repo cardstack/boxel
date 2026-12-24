@@ -35,6 +35,7 @@ import { CHECK_TOOL_NAME } from '../src/tools/check.ts';
 import { CREATE_CARDS_TOOL_NAME } from '../src/tools/create-cards.ts';
 import { EDIT_FILE_TOOL_NAME } from '../src/tools/edit-file.ts';
 import { UPDATE_CARDS_TOOL_NAME } from '../src/tools/update-cards.ts';
+import { DELETE_TOOL_NAME } from '../src/tools/delete.ts';
 import { FETCH_TOOL_NAME } from '../src/tools/fetch.ts';
 import { READ_CARD_TOOL_NAME } from '../src/tools/read-card.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
@@ -198,6 +199,7 @@ test("tools/list lists the server's own tools", async () => {
     UPLOAD_FILE_TOOL_NAME,
     EDIT_FILE_TOOL_NAME,
     UPDATE_CARDS_TOOL_NAME,
+    DELETE_TOOL_NAME,
   ]);
 });
 

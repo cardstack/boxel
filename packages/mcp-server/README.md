@@ -156,6 +156,14 @@ contentVersion }]`), in one `/_operations` batch made through
   `stale`. A link is set with `{ links: { self } }` and cleared with `null`.
   A call that names one card twice is refused. It saves through the write core
   and answers each card's new `contentVersion` in `saved`.
+- `boxel_delete` (`boxel:write`): removes one card or file (`workspace`,
+  `path`, `etag`) through the write core, sending the version as `ifMatch`,
+  which the realm refuses a stale removal by. It reads the card at the path
+  once: an `etag` that is the card's own (`boxel_read_card`'s) removes it with
+  `deleteCard`, and any other version (a card's `contentVersion`, `fetch`'s
+  `metadata.etag`) removes the file with `deleteFile`, both of which carry out
+  the `delete` a card's type declares. A retry whose first attempt landed is
+  refused `version-conflict` or `not-found`, so it is safe.
 
 ## Writes
 
