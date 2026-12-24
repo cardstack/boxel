@@ -470,6 +470,8 @@ type LoadDefinitionCacheEntryArgs = {
   priority?: number;
   skipErrorPersist?: SkipErrorPersist;
   notBefore?: number;
+  reloadModules?: boolean;
+  acceptExpiredErrors?: boolean;
 };
 
 type ResolvedLookupContext = {
@@ -522,6 +524,11 @@ export interface PopulateDefinitionCacheEntryArgs {
   persistErrors?: boolean | 'finished';
   // Builds the module again when its entry was created before this time.
   notBefore?: number;
+  // See `DefinitionBuildRequest`.
+  reloadModules?: boolean;
+  // Answers with an error entry past its lifetime instead of building the
+  // module again, unless the build that left it didn't finish.
+  acceptExpiredErrors?: boolean;
 }
 
 export interface DefinitionDropOptions {
@@ -1023,16 +1030,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   //     row); coordinator notifies regardless so peer waiters wake
   //     promptly. Same observable behavior as N=1 generation-mismatch.
   private async loadDefinitionCacheEntryCoordinated(
-    args: {
-      moduleURL: string;
-      realmURL: string;
-      resolvedRealmURL: string;
-      cacheScope: CacheScope;
-      cacheUserId: string;
-      prerenderUserId: string;
-      priority?: number;
-      skipErrorPersist?: SkipErrorPersist;
-    },
+    args: LoadDefinitionCacheEntryArgs,
     coordinator: PopulateCoordinator,
   ): Promise<DefinitionCacheEntry | undefined> {
     let coalesceKey = inFlightKey(args);
@@ -1049,7 +1047,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         args.cacheUserId,
         args.resolvedRealmURL,
       );
-      if (cached && !this.isExpiredErrorEntry(cached)) {
+      if (cached && this.isUsableEntry(cached, args)) {
         return cached;
       }
 
@@ -1093,11 +1091,11 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     priority,
     skipErrorPersist = 'none',
     notBefore = 0,
+    reloadModules,
+    acceptExpiredErrors,
   }: LoadDefinitionCacheEntryArgs): Promise<DefinitionCacheEntry | undefined> {
-    let isRecent = (entry: DefinitionCacheEntry) =>
-      (entry.createdAt ?? 0) >= notBefore;
     let isUsable = (entry: DefinitionCacheEntry) =>
-      isRecent(entry) && !this.isExpiredErrorEntry(entry);
+      this.isUsableEntry(entry, { notBefore, acceptExpiredErrors });
     // Real cache-effectiveness signal: a MISS is logged exactly once below,
     // only when the lookup exhausts the cache (primary + every alias/extension
     // candidate) and commits to a prerender. Per-probe DB reads are NOT logged
@@ -1151,6 +1149,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         realmURL,
         userId: prerenderUserId,
         priority,
+        reloadModules,
       });
       if (
         response.status === 'error' &&
@@ -1182,7 +1181,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           cacheUserId,
           resolvedRealmURL,
         );
-        return current && isRecent(current) ? current : undefined;
+        return current && (current.createdAt ?? 0) >= notBefore
+          ? current
+          : undefined;
       }
       return await this.persistDefinitionCacheEntry(
         candidateURL,
@@ -1287,6 +1288,22 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     this.#definitionGeneration++;
     this.#globalGeneration += 1;
     this.#inFlight.clear();
+  }
+
+  // Whether a populate answers with a cached entry rather than building the
+  // module again.
+  private isUsableEntry(
+    entry: DefinitionCacheEntry,
+    {
+      notBefore = 0,
+      acceptExpiredErrors = false,
+    }: Pick<LoadDefinitionCacheEntryArgs, 'notBefore' | 'acceptExpiredErrors'>,
+  ): boolean {
+    return (
+      (entry.createdAt ?? 0) >= notBefore &&
+      (!this.isExpiredErrorEntry(entry) ||
+        (acceptExpiredErrors && !isTransientModuleFailure(entry.error)))
+    );
   }
 
   // Returns true if the cached entry has a top-level error and has exceeded
@@ -2374,6 +2391,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     if (errorEntry?.error.deps?.length) {
       deps = [...new Set([...deps, ...errorEntry.error.deps])];
     }
+    let createdAt = response.startedAt ?? Date.now();
     let cacheEntry: DefinitionCacheEntry = {
       definitions: response.definitions ?? {},
       deps,
@@ -2381,6 +2399,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       cacheScope,
       authUserId: cacheScope === 'public' ? undefined : userId,
       resolvedRealmURL,
+      createdAt,
     };
     await this.writeToDatabaseCache({
       moduleUrl,
@@ -2392,7 +2411,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       cacheScope,
       authUserId: cacheScope === 'public' ? '' : userId,
       diagnostics: flattenPrerenderMeta(response.meta),
-      createdAt: response.startedAt ?? Date.now(),
+      createdAt,
     });
     return cacheEntry;
   }

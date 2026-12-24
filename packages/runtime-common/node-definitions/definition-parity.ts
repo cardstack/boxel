@@ -9,7 +9,11 @@ import {
   type DefinitionCheck,
   type DefinitionVerdict,
 } from './compare-definitions.ts';
-import type { ModuleEntry, NodeDefinitions } from './node-definitions.ts';
+import type {
+  ModuleEntry,
+  NodeDefinitions,
+  PopulateOptions,
+} from './node-definitions.ts';
 
 const log = logger('node-definitions');
 
@@ -21,7 +25,8 @@ export interface DefinitionParityChecked {
   // Verdicts recorded, by verdict.
   verdicts: Record<DefinitionVerdict, number>;
   // Modules whose definitions couldn't be compared, because one side's build
-  // didn't finish or was discarded. Their earlier verdicts stay.
+  // didn't finish or was discarded, or a module they reach changed meanwhile.
+  // Their earlier verdicts stay.
   unchecked: number;
 }
 
@@ -31,7 +36,8 @@ export interface DefinitionParityChecked {
 // A tab entry the cache lacks is built at the shadow's priority, below
 // everything else that asks for a tab, and kept, so the reader that would have
 // built it finds it there. A module whose Node entry already has its verdicts
-// is passed over.
+// is passed over. A difference is recorded only between entries built by this
+// run, except that the Node builder still can't build a module.
 //
 // `beforeEach` is called ahead of each module and ends the run by answering
 // false.
@@ -61,35 +67,41 @@ export async function checkDefinitionParity(
       break;
     }
     try {
-      let startedAt = Date.now();
       let node = await nodeDefinitions.entryOf(moduleURL);
+      if (!node) {
+        checked.unchecked++;
+        continue;
+      }
+      let identity = identityOf(node, indexerVersion);
+      let recorded = await recordedVerdicts(dbAdapter, identity);
       if (
-        node &&
-        (await hasVerdicts(dbAdapter, identityOf(node, indexerVersion)))
+        recorded.some(({ nodeBuiltAt }) => nodeBuiltAt === identity.nodeBuiltAt)
       ) {
         continue;
       }
-      let tab = await tabEntryOf(moduleURL);
-      if (!node || !tab) {
+      let tab = await tabEntryOf(moduleURL, {
+        // Stored for its readers, who would have run the same build.
+        persistErrors: 'finished',
+        // A module that neither side can build has nothing to compare, so its
+        // error isn't worth another render.
+        acceptExpiredErrors: Boolean(node.entry.error),
+      });
+      if (!tab) {
         checked.unchecked++;
         continue;
       }
       let checks = compareDefinitions(tab.entry, node.entry);
-      if (checks.some(({ differences }) => differences.length > 0)) {
-        // An entry already in the cache can be older than an edit to a module
-        // of another realm that this one reaches. So a difference counts only
-        // between two entries built now.
-        node = await nodeDefinitions.entryOf(moduleURL, {
-          notBefore: startedAt,
-        });
-        tab = await tabEntryOf(moduleURL, startedAt);
-        if (!node || !tab) {
+      if (
+        checks.some(({ differences }) => differences.length > 0) &&
+        !isRecordedNodeError(checks, recorded)
+      ) {
+        let rebuilt = await rebuild(moduleURL, tab);
+        if (!rebuilt) {
           checked.unchecked++;
           continue;
         }
-        checks = compareDefinitions(tab.entry, node.entry);
+        ({ identity, checks } = rebuilt);
       }
-      let identity = identityOf(node, indexerVersion);
       await recordVerdicts(dbAdapter, identity, checks, jobId);
       for (let check of checks) {
         checked.verdicts[check.verdict]++;
@@ -102,13 +114,53 @@ export async function checkDefinitionParity(
   }
   return checked;
 
-  async function tabEntryOf(moduleURL: string, notBefore?: number) {
+  async function tabEntryOf(moduleURL: string, options: PopulateOptions) {
     return await nodeDefinitions.entryOf(moduleURL, {
       lookup: tabLookup,
       priority: shadowIndexPriority,
-      persistErrors: 'finished',
-      notBefore,
+      ...options,
     });
+  }
+
+  // Compares a module's definitions again as both sides build them now. An
+  // edit to a module of another realm that this one reaches drops neither
+  // cached entry, so a difference between two of those may only be their age.
+  //
+  // The tab's render can wait a long time behind others, so the Node side is
+  // built before it and after it. When those two agree, no edit that matters
+  // here landed in between, and the tab read the same source as they did.
+  // Undefined when they don't, or when a build left no entry.
+  async function rebuild(moduleURL: string, cachedTab: ModuleEntry) {
+    let startedAt = Date.now();
+    let before = await nodeDefinitions.entryOf(moduleURL, {
+      notBefore: startedAt,
+    });
+    if (!before) {
+      return undefined;
+    }
+    let tab = await tabEntryOf(moduleURL, {
+      notBefore: startedAt,
+      // An error would take the place of an entry that readers can use.
+      persistErrors: cachedTab.entry.error ? 'finished' : false,
+      // A tab learns of edits to the module's own realm only.
+      reloadModules: await nodeDefinitions.reachesOtherRealm(before),
+    });
+    let node =
+      tab &&
+      (await nodeDefinitions.entryOf(moduleURL, { notBefore: Date.now() }));
+    if (
+      !tab ||
+      !node ||
+      compareDefinitions(before.entry, node.entry).some(
+        ({ differences }) => differences.length > 0,
+      )
+    ) {
+      return undefined;
+    }
+    return {
+      identity: identityOf(node, indexerVersion),
+      checks: compareDefinitions(tab.entry, node.entry),
+    };
   }
 }
 
@@ -140,30 +192,58 @@ function identityOf(
   { realmURL, moduleURL, entry }: ModuleEntry,
   indexerVersion: string,
 ): EntryIdentity {
+  if (entry.createdAt === undefined) {
+    throw new Error(`the Node entry of ${moduleURL} has no creation time`);
+  }
   return {
     realmURL,
     moduleURL,
     indexerVersion,
-    nodeBuiltAt: entry.createdAt ?? 0,
+    nodeBuiltAt: entry.createdAt,
   };
 }
 
-async function hasVerdicts(
+interface RecordedVerdict {
+  name: string;
+  nodeBuiltAt: number;
+  isNodeError: boolean;
+}
+
+// The verdicts this version of the Node builder has on a module.
+async function recordedVerdicts(
   dbAdapter: DBAdapter,
-  { realmURL, moduleURL, indexerVersion, nodeBuiltAt }: EntryIdentity,
-): Promise<boolean> {
-  let rows = await query(dbAdapter, [
-    'SELECT 1 FROM shadow_definitions WHERE realm_url =',
+  { realmURL, moduleURL, indexerVersion }: EntryIdentity,
+): Promise<RecordedVerdict[]> {
+  let rows = (await query(dbAdapter, [
+    `SELECT name, node_built_at, reasons = '["node-error"]'::jsonb AS is_node_error
+     FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
     'AND module_url =',
     param(moduleURL),
     'AND indexer_version =',
     param(indexerVersion),
-    'AND node_built_at =',
-    param(nodeBuiltAt),
-    'LIMIT 1',
-  ]);
-  return rows.length > 0;
+  ])) as { name: string; node_built_at: string; is_node_error: boolean }[];
+  return rows.map(({ name, node_built_at, is_node_error }) => ({
+    name,
+    nodeBuiltAt: Number(node_built_at),
+    isNodeError: is_node_error,
+  }));
+}
+
+// Whether all that is wrong is that the Node builder can't build the module,
+// and that is already on record. Its error entry expires and is built again,
+// so without this each job would have a tab confirm it.
+function isRecordedNodeError(
+  checks: DefinitionCheck[],
+  recorded: RecordedVerdict[],
+): boolean {
+  let known = new Set(
+    recorded.filter(({ isNodeError }) => isNodeError).map(({ name }) => name),
+  );
+  return checks.every(
+    ({ name, differences }) =>
+      known.has(name) && differences.every(({ code }) => code === 'node-error'),
+  );
 }
 
 // Replaces a module's verdicts, those of exports it no longer has included.

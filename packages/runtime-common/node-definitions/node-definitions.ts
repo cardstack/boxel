@@ -1,4 +1,5 @@
 import {
+  baseRealm,
   CachingDefinitionLookup,
   fetchAllRealmsWithOwners,
   fetchEffectiveRealmPermissions,
@@ -371,9 +372,13 @@ export interface ModuleEntry {
   entry: DefinitionCacheEntry;
 }
 
-type PopulateOptions = Pick<
+export type PopulateOptions = Pick<
   PopulateDefinitionCacheEntryArgs,
-  'notBefore' | 'persistErrors' | 'priority'
+  | 'acceptExpiredErrors'
+  | 'notBefore'
+  | 'persistErrors'
+  | 'priority'
+  | 'reloadModules'
 > & { lookup?: DefinitionLookup };
 
 // The definitions the Node indexer builds: `builder = 'node'` entries in the
@@ -490,6 +495,21 @@ export class NodeDefinitions {
     return realm && dep && entry
       ? { realmURL: realm.realmURL, moduleURL: dep, entry }
       : undefined;
+  }
+
+  // Whether a module's definitions depend on a realm other than its own,
+  // leaving out the base realm, whose modules change only with a deploy.
+  async reachesOtherRealm({ realmURL, entry }: ModuleEntry): Promise<boolean> {
+    for (let dep of entry.deps) {
+      if (dep.startsWith(baseRealm.url)) {
+        continue;
+      }
+      let owner = await this.#modules.owningRealm(dep);
+      if (owner && owner.realmURL !== realmURL) {
+        return true;
+      }
+    }
+    return false;
   }
 
   async #populate(

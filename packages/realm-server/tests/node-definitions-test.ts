@@ -791,12 +791,19 @@ module(basename(import.meta.filename), function (hooks) {
     let rendered: ModuleArgs[];
     // Changes what the tab answers for a module.
     let onRendered:
-      | ((url: string, response: ModuleResponse) => ModuleResponse)
+      | ((
+          url: string,
+          response: ModuleResponse,
+        ) => ModuleResponse | Promise<ModuleResponse>)
       | undefined;
+
+    // Answers a shadow worker's read of a module when it returns a response.
+    let shadowFetch: typeof onFetch;
 
     hooks.beforeEach(function () {
       rendered = [];
       onRendered = undefined;
+      shadowFetch = undefined;
     });
 
     // Renders the modules of the test's own realms. A definition reaches
@@ -811,7 +818,7 @@ module(basename(import.meta.filename), function (hooks) {
           }
           rendered.push(args);
           let response = await tabs.prerenderModule(args);
-          return onRendered?.(args.url, response) ?? response;
+          return (await onRendered?.(args.url, response)) ?? response;
         },
       };
     }
@@ -845,7 +852,15 @@ module(basename(import.meta.filename), function (hooks) {
                 dbAdapter,
                 virtualNetwork,
                 matrixServerName: 'localhost',
-                getAuthedFetch,
+                async getAuthedFetch(args) {
+                  let authedFetch = await getAuthedFetch(args);
+                  return (async (input: URL, init?: RequestInit) =>
+                    (await shadowFetch?.(input.href)) ??
+                    (await authedFetch(
+                      input,
+                      init,
+                    ))) as typeof globalThis.fetch;
+                },
                 indexerVersion: VERSION,
                 lookupIconModuleIR: lookupPlatformIconModuleIR,
               })
@@ -1060,6 +1075,48 @@ module(basename(import.meta.filename), function (hooks) {
       );
     }
 
+    // Leaves a tab entry as one built from other source would be.
+    async function makeTabRowDiffer(url: string) {
+      let tab = await tabRow(url);
+      let changed = structuredClone(tab!.definitions);
+      for (let definition of Object.values(changed)) {
+        if (definition.type === 'definition') {
+          definition.definition.displayName = 'Before the edit';
+        }
+      }
+      await dbAdapter.execute(
+        `UPDATE modules SET definitions = $1::jsonb WHERE builder = 'tab' AND url = $2`,
+        { bind: [JSON.stringify(changed), url] },
+      );
+    }
+
+    // Puts every error entry past its lifetime.
+    async function expireErrors() {
+      await dbAdapter.execute(
+        `UPDATE modules SET created_at = created_at::bigint - 3600000
+         WHERE error_doc IS NOT NULL`,
+      );
+    }
+
+    function failToEvaluate(
+      url: string,
+      response: ModuleResponse,
+    ): ModuleResponse {
+      return {
+        ...response,
+        status: 'error',
+        definitions: {},
+        error: {
+          type: 'module-error',
+          error: {
+            message: `could not evaluate ${url}`,
+            status: 500,
+            additionalErrors: null,
+          },
+        },
+      };
+    }
+
     // Takes the `searchable` annotation off a definition's fields.
     function withoutSearchable<
       T extends { definitions: ModuleRow['definitions'] },
@@ -1144,19 +1201,130 @@ module(basename(import.meta.filename), function (hooks) {
         JSON.stringify(visit.differences),
       );
       assert.deepEqual(visit.translation, { status: 'authored' });
+      assert.strictEqual(
+        visit.node_built_at,
+        (await nodeRow(`${clinic}visit.gts`))?.created_at,
+        'it names the Node entry it is about',
+      );
+
+      let count = rendered.length;
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      assert.strictEqual(
+        rendered.length,
+        count,
+        'a later job passes over the module',
+      );
+      assert.deepEqual(await verdicts(clinic), [visit]);
+    });
+
+    test('a definition that no longer matches loses its match', async function (assert) {
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      assert.strictEqual((await verdicts(clinic))[0].verdict, 'match');
+
+      // As an edit to the module leaves it.
+      await dbAdapter.execute(`DELETE FROM modules WHERE url = $1`, {
+        bind: [`${clinic}visit.gts`],
+      });
+      onRendered = (_url, response) => withoutSearchable(response);
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      assert.strictEqual((await verdicts(clinic))[0].verdict, 'mismatch');
+    });
+
+    test('a rebuild that fails leaves readers the tab entry they had', async function (assert) {
+      await makeTabRowDiffer(`${clinic}visit.gts`);
+      let before = await tabRow(`${clinic}visit.gts`);
+      onRendered = failToEvaluate;
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+
+      assert.strictEqual(rendered.length, 1, 'the tab was asked');
+      assert.deepEqual(await tabRow(`${clinic}visit.gts`), before);
+      assert.deepEqual(await verdicts(clinic), []);
+    });
+
+    test('an edit to another realm while the tab builds leaves no verdict', async function (assert) {
+      await makeTabRowDiffer(`${clinic}patient.gts`);
+      onRendered = (_url, response) => {
+        shadowFetch = async (url) =>
+          url === `${zoo}animal.gts`
+            ? new Response(
+                `
+                  import { contains, field, CardDef } from "@cardstack/base/card-api";
+                  import StringField from "@cardstack/base/string";
+                  export class Animal extends CardDef {
+                    @field diet = contains(StringField);
+                  }
+                `,
+                { headers: { 'content-type': 'application/vnd.card+source' } },
+              )
+            : undefined;
+        return response;
+      };
+      await runShadowJob(true, clinic, `${clinic}patient.gts`);
+
+      assert.deepEqual(await verdicts(clinic), []);
+      assert.true(
+        Object.keys(
+          definitionIn(await nodeRow(`${clinic}patient.gts`), 'Patient')!
+            .definition.fields,
+        ).includes('diet'),
+        'the Node entry has the edit',
+      );
+    });
+
+    test('a tab drops the modules it holds before it rebuilds one that reaches another realm', async function (assert) {
+      await makeTabRowDiffer(`${clinic}patient.gts`);
+      await makeTabRowDiffer(`${clinic}visit.gts`);
+      await runShadowJob(true, clinic, `${clinic}patient.gts`);
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      assert.deepEqual(
+        rendered.map(({ url, renderOptions }) => ({
+          url,
+          clearCache: renderOptions?.clearCache,
+        })),
+        [
+          { url: `${clinic}patient.gts`, clearCache: true },
+          { url: `${clinic}visit.gts`, clearCache: undefined },
+        ],
+      );
+    });
+
+    test('a module the Node builder still cannot build is not rendered again', async function (assert) {
+      shadowFetch = async (url) =>
+        url === `${clinic}visit.gts`
+          ? new Response('export class {', {
+              headers: { 'content-type': 'application/vnd.card+source' },
+            })
+          : undefined;
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      let [first] = await verdicts(clinic);
+      assert.deepEqual(first.reasons, ['node-error']);
+      assert.strictEqual(rendered.length, 1, 'a tab confirms it once');
+
+      await expireErrors();
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      let [second] = await verdicts(clinic);
+      assert.deepEqual(second.reasons, ['node-error']);
+      assert.true(
+        Number(second.node_built_at) > Number(first.node_built_at),
+        'the Node builder tried again',
+      );
+      assert.strictEqual(rendered.length, 1);
+    });
+
+    test('a module neither side can build is not rendered again', async function (assert) {
+      await deleteTabRow(`${clinic}unparsable.gts`);
+      await runShadowJob(true, clinic, `${clinic}unparsable.gts`);
+      assert.strictEqual(rendered.length, 1);
+      assert.ok((await tabRow(`${clinic}unparsable.gts`))?.error_doc);
+
+      await expireErrors();
+      await runShadowJob(true, clinic, `${clinic}unparsable.gts`);
+      assert.strictEqual(rendered.length, 1);
+      assert.deepEqual(await verdicts(clinic), []);
     });
 
     test('a tab entry that is out of date is built again before it counts as a mismatch', async function (assert) {
-      let tab = await tabRow(`${clinic}visit.gts`);
-      await dbAdapter.execute(
-        `UPDATE modules SET definitions = $1::jsonb WHERE builder = 'tab' AND url = $2`,
-        {
-          bind: [
-            JSON.stringify(withoutSearchable(tab!).definitions),
-            `${clinic}visit.gts`,
-          ],
-        },
-      );
+      await makeTabRowDiffer(`${clinic}visit.gts`);
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
 
       assert.deepEqual(
@@ -1237,19 +1405,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test('a definition that only the Node builder can build is a mismatch', async function (assert) {
-      onRendered = (url, response) => ({
-        ...response,
-        status: 'error',
-        definitions: {},
-        error: {
-          type: 'module-error',
-          error: {
-            message: `could not evaluate ${url}`,
-            status: 500,
-            additionalErrors: null,
-          },
-        },
-      });
+      onRendered = failToEvaluate;
       await deleteTabRow(`${clinic}person.gts`);
       await runShadowJob(true);
 

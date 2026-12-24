@@ -20,6 +20,10 @@ export interface DefinitionBuildRequest {
   userId: string;
   // Worker-job priority of the lookup that asked for the build.
   priority?: number;
+  // Has the tab drop every module it holds first, so the build evaluates each
+  // one from its current source. The next render on the tab loads its modules
+  // again too. A Node build reads the source each time either way.
+  reloadModules?: boolean;
 }
 
 // What a build answers: the module's definitions and the deps it read, or the
@@ -90,6 +94,7 @@ export class TabDefinitionBuilder implements DefinitionBuilder {
     realmURL,
     userId,
     priority,
+    reloadModules,
   }: DefinitionBuildRequest): Promise<DefinitionBuildResult> {
     let permissions = await fetchUserPermissions(this.#dbAdapter, {
       userId,
@@ -127,7 +132,10 @@ export class TabDefinitionBuilder implements DefinitionBuilder {
       url: moduleURL,
       auth,
       priority,
-      renderOptions: { loaderEpoch },
+      renderOptions: {
+        loaderEpoch,
+        ...(reloadModules ? { clearCache: true } : {}),
+      },
     });
   }
 }
