@@ -5,7 +5,7 @@ import { trimExecutableExtension } from '@cardstack/runtime-common';
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
 import type { ResolverContext } from '@cardstack/runtime-common/definition-resolver/types';
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
-import type { ModuleIR } from '@cardstack/runtime-common/module-ir/types';
+import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 import { lookupPlatformIconModuleIR } from '../../lib/platform-icon-modules.ts';
 
 const packages = fileURLToPath(new URL('../../..', import.meta.url));
@@ -15,9 +15,18 @@ export const REPO_REALMS = {
   '@cardstack/pretui/': join(packages, 'pretui'),
 };
 
-const repoModules = new Map<string, Promise<ModuleIR | 'missing'>>();
+const repoModules = new Map<string, Promise<ModuleSource | 'missing'>>();
 
-export function repoModule(identifier: string): Promise<ModuleIR | 'missing'> {
+export async function readModule(
+  moduleURL: string,
+  source: string,
+): Promise<ModuleSource> {
+  return { ir: await parseModuleIR(moduleURL, source), source };
+}
+
+export function repoModule(
+  identifier: string,
+): Promise<ModuleSource | 'missing'> {
   let pending = repoModules.get(identifier);
   if (!pending) {
     pending = (async () => {
@@ -25,7 +34,7 @@ export function repoModule(identifier: string): Promise<ModuleIR | 'missing'> {
         for (let extension of ['.gts', '.ts']) {
           let path = join(dir, identifier.slice(prefix.length) + extension);
           if (identifier.startsWith(prefix) && existsSync(path)) {
-            return await parseModuleIR(
+            return await readModule(
               identifier + extension,
               readFileSync(path, 'utf8'),
             );
@@ -48,13 +57,13 @@ export function contextFor(
   files: Record<string, string>,
 ): ResolverContext {
   return {
-    async lookupModuleIR(identifier) {
+    async lookupModule(identifier) {
       if (identifier.startsWith(realmURL)) {
         let file = Object.keys(files).find(
           (name) => trimExecutableExtension(realmURL + name) === identifier,
         );
         return file
-          ? await parseModuleIR(realmURL + file, files[file])
+          ? await readModule(realmURL + file, files[file])
           : 'missing';
       }
       return identifier.startsWith('@cardstack/')

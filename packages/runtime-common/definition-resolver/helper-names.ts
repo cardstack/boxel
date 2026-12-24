@@ -1,4 +1,5 @@
 import type { ModuleIR, Ref } from '../module-ir/types.ts';
+import type { ModuleSource } from '../translator/helpers.ts';
 import { ClassGraph, ResolutionFailure } from './class-graph.ts';
 import type { ResolverContext } from './types.ts';
 
@@ -19,12 +20,13 @@ export function importedHelperKey(ref: ImportedRef): string {
 // exports no such helper. So is one exported under another name than its `def`,
 // whose `helper-name-mismatch` belongs to the module that declares it.
 export async function importedHelperNames(
-  ir: ModuleIR,
-  lookupModuleIR: ResolverContext['lookupModuleIR'],
+  module: ModuleSource,
+  lookupModule: ResolverContext['lookupModule'],
 ): Promise<ImportedHelperNames> {
+  let { ir } = module;
   let graph = new ClassGraph(
-    { lookupModuleIR, lookupIconModuleIR: async () => 'missing' },
-    ir,
+    { lookupModule, lookupIconModuleIR: async () => 'missing' },
+    module,
   );
   let names: ImportedHelperNames = {};
   for (let ref of importedHelpers(ir)) {

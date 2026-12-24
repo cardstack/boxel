@@ -3160,6 +3160,26 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['unsupported-builtin', 'Math.round'],
     ],
   },
+  "a private member, whose class isn't in the source": {
+    source: 'function() { return this.#rate + Date.now(); }',
+    reasons: [
+      ['this-escape', 'this.#rate'],
+      ['reads-clock', 'Date.now()'],
+    ],
+  },
+  'a private member read in a method': {
+    source: 'computeVia() { return this.#rate; }',
+    reasons: [['this-escape', 'this.#rate']],
+  },
+  'a private member beside code that does not parse': {
+    source: 'function() { const a = this.#rate; const a = 1; return a; }',
+    reasons: [
+      [
+        'parse-error',
+        'function() { const a = this.#rate; const a = 1; return a; }',
+      ],
+    ],
+  },
   "a function callback's this, which is not the card": {
     source:
       'function() { return this.a.map(function (x) { return x * this.rate; }); }',

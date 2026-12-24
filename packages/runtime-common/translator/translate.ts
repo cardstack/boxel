@@ -190,17 +190,34 @@ export function inSourceOrder(a: { span: Span }, b: { span: Span }): number {
   return a.span.start - b.span.start || b.span.end - a.span.end;
 }
 
+// Parses code cut out of its class. The parser refuses a private name whose
+// class it can't see, so that error alone is let through, and the name gets
+// its own reason.
+function parseAlone(source: string): t.Expression {
+  let node = parseExpression(source, {
+    ...getBabelOptions(),
+    tokens: false,
+    errorRecovery: true,
+  });
+  let error = node.errors?.find(
+    ({ reasonCode }) => reasonCode !== 'InvalidPrivateFieldResolution',
+  );
+  if (error) {
+    throw error;
+  }
+  return node;
+}
+
 function parseFunction(
   source: string,
 ): { node: t.Node; offset: number } | undefined {
-  let options = { ...getBabelOptions(), tokens: false };
   try {
-    return { node: parseExpression(source, options), offset: 0 };
+    return { node: parseAlone(source), offset: 0 };
   } catch {
     // A method isn't an expression on its own; read it inside an object.
   }
   try {
-    let wrapped = parseExpression(`({${source}})`, options);
+    let wrapped = parseAlone(`({${source}})`);
     if (
       wrapped.type === 'ObjectExpression' &&
       wrapped.properties.length === 1 &&
