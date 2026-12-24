@@ -1,3 +1,4 @@
+import type { ConstantRead } from '../translator/translate.ts';
 import type { LeftField } from './convert-module.ts';
 import { messageFor, type ReasonCode } from './reason-messages.ts';
 
@@ -21,6 +22,9 @@ export interface FieldReport {
   // A converted field can have reasons too, for its other options.
   outcome: 'converted' | 'left';
   reasons: ReportedReason[];
+  // The constants whose values the formula, or a helper it calls, was written
+  // with. A later edit to one doesn't reach the field.
+  inlined: ConstantRead[];
 }
 
 export type DefinitionOutcome =
@@ -175,6 +179,18 @@ export function realmReportMarkdown(report: RealmReport): string {
             .join(', ')}`,
         ];
   });
+  let copies = new Map<string, string[]>();
+  for (let { definition, fields } of definitions) {
+    for (let { field, inlined } of fields) {
+      for (let { module, name: constant } of inlined) {
+        let from = `${code(constant)} in ${name(module)}`;
+        copies.set(from, [
+          ...(copies.get(from) ?? []),
+          code(`${definition}.${field}`),
+        ]);
+      }
+    }
+  }
   let section = (title: string, intro: string, body: string[]) =>
     body.length === 0 ? [] : [`## ${title}`, intro, ...body];
   let list = (lines: string[]) => (lines.length ? [lines.join('\n')] : []);
@@ -239,6 +255,15 @@ export function realmReportMarkdown(report: RealmReport): string {
         'What the codemod converts',
         'These fields become BXL formulas.',
         list(converted),
+      ),
+      ...section(
+        'Constants copied into formulas',
+        'These formulas hold the values the constants had when they were converted. If you change a constant, change them too.',
+        list(
+          [...copies]
+            .sort(byKey)
+            .map(([from, fields]) => `- ${from}: ${fields.join(', ')}`),
+        ),
       ),
     ].join('\n\n') + '\n'
   );

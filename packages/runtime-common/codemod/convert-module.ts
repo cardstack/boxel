@@ -1,6 +1,6 @@
 import type { NodePath, Scope } from '@babel/traverse';
 import type * as t from '@babel/types';
-import { isEqual } from 'lodash-es';
+import { isEqual, uniqBy } from 'lodash-es';
 
 import { parseModuleIR, parseProgram } from '../module-ir/parse.ts';
 import { spanOf, unwrap } from '../module-ir/syntax.ts';
@@ -8,6 +8,7 @@ import type { ModuleIR, Ref, Span } from '../module-ir/types.ts';
 import { isInTemplate, setTemplateNames } from '../translator/constants.ts';
 import type { HelperTranslator, ModuleSource } from '../translator/helpers.ts';
 import type {
+  ConstantRead,
   TranslatedHelper,
   TranslatorReason,
 } from '../translator/translate.ts';
@@ -25,6 +26,8 @@ export interface ConvertedField extends ComputedFieldAt {
   formula: string;
   // The names of the BXL helpers it passes to `bxl.with`.
   helpers: string[];
+  // The constants the formula and those helpers hold values of.
+  constants: ConstantRead[];
 }
 
 export type LeftField = ComputedFieldAt &
@@ -128,7 +131,11 @@ export async function convertModules(
       let helpers = Object.values(result.helpers);
       let others = modulesOf(helpers).filter((other) => other !== url);
       let formula = result.formula.source;
-      let field = { module: url, at, formula, helpers };
+      let constants = uniqBy(
+        [result, ...helpers].flatMap(({ constants }) => constants),
+        ({ module, name }) => JSON.stringify([module, name]),
+      );
+      let field = { module: url, at, formula, helpers, constants };
       let unwritable = others
         .filter((other) => !given.has(other) && !canWrite(other))
         .flatMap((other) =>
@@ -213,10 +220,11 @@ export async function convertModules(
         moduleURL: url,
         realm: realmOf(url),
         source: rewritten.get(url)?.source ?? source,
-        converted: own.map(({ at, formula, helpers }) => ({
+        converted: own.map(({ at, formula, helpers, constants }) => ({
           ...at,
           formula,
           helpers: helpers.map(({ defined }) => defined.name),
+          constants,
         })),
         left: (left.get(url) ?? []).sort((a, b) => a.span.start - b.span.start),
         helpers: rewritten.has(url)
@@ -236,6 +244,7 @@ interface TranslatedField {
   formula: string;
   // Every helper it reaches.
   helpers: TranslatedHelper[];
+  constants: ConstantRead[];
 }
 
 interface Rewritten {
@@ -597,7 +606,7 @@ function helperEdits({
   );
   let gone = new Set(replaced.keys());
   let isStale = ({ value }: t.Comment) =>
-    [...replaced.keys()].some((name) => value === noteOn(name));
+    [...replaced.keys()].some((name) => value.startsWith(noteOn(name)));
   let edits: Edit[] = [];
   let moves: { statement: t.Statement; text: string; above: t.Statement }[] =
     [];
@@ -627,7 +636,15 @@ function helperEdits({
       continue;
     }
     let literal = `export const ${name} = ${jq}\`${helper.source}\`;`;
-    let noted = `//${noteOn(helper.function)}${newline}${literal}`;
+    let copied = helper.constants.map(({ name }) =>
+      name === 'default' ? 'a default export' : name,
+    );
+    let note =
+      noteOn(helper.function) +
+      (copied.length > 0
+        ? ` It holds the values of ${copied.join(', ')}.`
+        : '');
+    let noted = `//${note}${newline}${literal}`;
     if (gone.delete(helper.function)) {
       let start = lineStartAbove(source, comments, from);
       let end = pastTrailingComment(source, from.end!);
@@ -802,6 +819,7 @@ function isDirective({ value }: t.Comment): boolean {
 }
 
 // The comment above a helper whose function stays, for whoever edits either.
+// The constants the helper copies are named after it.
 function noteOn(name: string): string {
   let of = name === 'default' ? 'the default export' : name;
   return ` The BXL form of ${of}, for computed fields. Change both together.`;

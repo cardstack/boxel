@@ -16,6 +16,7 @@ import {
   translateBody,
   translateHelper,
   type ComputeViaTranslation,
+  type ConstantRead,
   type EnclosingModule,
   type HelperFunction,
   type HelperNode,
@@ -46,6 +47,10 @@ export type LookupModule = (
 // with that helper's reasons. A constant at the top level of a module, found
 // the same way, becomes its value.
 //
+// A list or object that code changes isn't a constant. The modules it is
+// found through are checked for that, and so are `others`: modules that may
+// import it too, such as the rest of the realm.
+//
 // It keeps the modules it reads and the helpers it translates, so one
 // instance serves every body of a realm, as long as no module changes.
 export class HelperTranslator {
@@ -55,10 +60,15 @@ export class HelperTranslator {
   #modules = new Map<string, HelperModule>();
   // What each import read so far names, by importing module, then specifier.
   #imports = new Map<string, Map<string, HelperModule | undefined>>();
-  #translated = new Map<HelperFunction, TranslatedFunction>();
+  #translated = new Map<HelperFunction, Translated>();
+  #others: ModuleSource[];
+  // The imports in `others` that could name a table, once they are read.
+  #otherImports: TableImport[] | undefined;
 
-  constructor(lookupModule: LookupModule) {
+  constructor(lookupModule: LookupModule, others: ModuleSource[] = []) {
     this.#lookupModule = lookupModule;
+    this.#others = others;
+    this.#otherImports = others.length === 0 ? [] : undefined;
   }
 
   // `source` is the text of a `computeVia` value written in `module`.
@@ -71,16 +81,12 @@ export class HelperTranslator {
     // body calls. So one that meets an import not read yet is translated
     // again once it has been.
     for (;;) {
-      let missing = new Map<string, MissingImport>();
+      let missing: Missing = new Map();
       let result = this.#translate(source, home, missing);
       if (missing.size === 0) {
         return result;
       }
-      await Promise.all(
-        [...missing.values()].map(({ specifier, from }) =>
-          this.#import(specifier, from),
-        ),
-      );
+      await readAll(missing);
     }
   }
 
@@ -153,14 +159,43 @@ export class HelperTranslator {
     return read;
   }
 
+  async #readOtherImports() {
+    let modules = await Promise.all(
+      this.#others.map((module) => this.#module(module)),
+    );
+    let found = await Promise.all(
+      modules.flatMap((importer) =>
+        importer.ir.imports.map(async (binding) => {
+          for (;;) {
+            let missing: Missing = new Map();
+            let found = this.#exportOf(binding, importer, missing);
+            if (missing.size === 0) {
+              return { importer, local: binding.local, found };
+            }
+            await readAll(missing);
+          }
+        }),
+      ),
+    );
+    this.#otherImports = found.filter(
+      ({ found }) =>
+        found &&
+        found !== 'unreadable' &&
+        (found.local === '*' ||
+          typeof found.module.constants.get(found.local) === 'object'),
+    );
+  }
+
   #translate(
     source: string,
     home: HelperModule,
-    missing: Map<string, MissingImport>,
+    missing: Missing,
   ): ComputeViaTranslation {
+    // `constants` takes those whose value is given.
     let findIn = (
       module: HelperModule,
-      missing: Map<string, MissingImport>,
+      missing: Missing,
+      constants: Map<string, ConstantRead>,
     ): EnclosingModule => ({
       findHelper: (callee) => {
         let found = this.#find(callee, module, missing);
@@ -180,41 +215,53 @@ export class HelperTranslator {
         let within = helper ? this.#modules.get(helper.module)! : module;
         let found = this.#find(node, within, missing);
         let value = found?.module.constants.get(found.local);
-        return value === null ||
-          typeof value !== 'object' ||
-          this.#isOnlyRead(found!, value, missing)
-          ? value
-          : undefined;
+        if (
+          value === undefined ||
+          (value !== null &&
+            typeof value === 'object' &&
+            !this.#isOnlyRead(found!, value, missing))
+        ) {
+          return undefined;
+        }
+        let read = { module: found!.module.ir.moduleURL, name: found!.local };
+        constants.set(JSON.stringify([read.module, read.name]), read);
+        return value;
       },
       returnedBy: (helper) =>
         // A helper that calls itself is a reason of its own.
         translating.has(helper) ? {} : translationOf(helper, missing).returned,
       binds: (name) => module.bindings.has(name),
-      enclosing: (helper) => findIn(this.#modules.get(helper.module)!, missing),
+      enclosing: (helper) =>
+        findIn(this.#modules.get(helper.module)!, missing, constants),
     });
     let translating = new Set<HelperFunction>();
     // The helpers that wait for an import, with what each waits for. They are
     // translated again once it is read.
     let waiting = new Map<
       HelperFunction,
-      { translated: TranslatedFunction; needs: Map<string, MissingImport> }
+      { translated: Translated; needs: Missing }
     >();
     // `into` takes the imports the translation still needs.
     let translationOf = (
       helper: HelperFunction,
       into = missing,
-    ): TranslatedFunction => {
+    ): Translated => {
       let done = this.#translated.get(helper);
       if (done) {
         return done;
       }
       let found = waiting.get(helper);
       if (!found) {
-        let needs = new Map<string, MissingImport>();
+        let needs: Missing = new Map();
         let home = this.#modules.get(helper.module)!;
         translating.add(helper);
-        let within = findIn(home, needs);
-        let translated = translateHelper(helper, within);
+        let constants = new Map<string, ConstantRead>();
+        let within = findIn(home, needs, constants);
+        let translate = () => ({
+          ...translateHelper(helper, within),
+          constants: [...constants.values()],
+        });
+        let translated = translate();
         // A BXL helper the module has under the name already is this
         // function's when it is the same one. Any other, such as one written
         // before the function was last edited, keeps its name.
@@ -228,7 +275,7 @@ export class HelperTranslator {
           isAnothers()
         ) {
           helper.name = home.nextName(helper.local);
-          translated = translateHelper(helper, within);
+          translated = translate();
         }
         translating.delete(helper);
         if (needs.size === 0) {
@@ -243,7 +290,8 @@ export class HelperTranslator {
       }
       return found.translated;
     };
-    let body = translateBody(source, findIn(home, missing));
+    let constants = new Map<string, ConstantRead>();
+    let body = translateBody(source, findIn(home, missing, constants));
     let reached = new Map<string, HelperFunction>();
     let visited = new Set<HelperFunction>();
     let reasons: TranslatorReason[] = [];
@@ -307,6 +355,7 @@ export class HelperTranslator {
             mode: 'jq',
             source: translated.code,
             calls: [],
+            constants: translated.constants,
           };
           helpers[name].calls = include(translated);
         }
@@ -318,6 +367,7 @@ export class HelperTranslator {
       status: 'translated',
       formula: { mode: 'jq', source: body.code },
       helpers,
+      constants: [...constants.values()],
     };
   }
 
@@ -326,7 +376,7 @@ export class HelperTranslator {
   #find(
     node: t.Node,
     module: HelperModule,
-    missing: Map<string, MissingImport>,
+    missing: Missing,
   ): Declared | undefined {
     let importOf = (local: string) =>
       module.ir.imports.find((binding) => binding.local === local);
@@ -352,13 +402,17 @@ export class HelperTranslator {
     return found === 'unreadable' ? undefined : found;
   }
 
-  // Whether the module that declares a table, and each one it was found
-  // through, only read it, whatever names they import it by.
+  // Whether the module that declares a table, each one it was found through and
+  // the other modules only read it, whatever names they import it by.
   #isOnlyRead(
     { module, local, through }: Declared,
     value: ConstantValue,
-    missing: Map<string, MissingImport>,
+    missing: Missing,
   ): boolean {
+    if (!this.#otherImports) {
+      missing.set('others', () => this.#readOtherImports());
+      return false;
+    }
     let isTable = (found: Declared) =>
       found.module === module && found.local === local;
     // `path` is an import's name, or a property of a namespace import.
@@ -385,24 +439,23 @@ export class HelperTranslator {
           ))
       );
     };
+    let imports = through.flatMap((importer): TableImport[] =>
+      importer.ir.imports.map((binding) => ({
+        importer,
+        local: binding.local,
+        found: this.#exportOf(binding, importer, missing),
+      })),
+    );
     return (
       !module.isInTemplate(local) &&
       isTableOnlyRead(module.references(local), value) &&
-      through.every((importer) =>
-        importer.ir.imports.every((binding) => {
-          let found = this.#exportOf(binding, importer, missing);
-          if (
-            importer.isInTemplate(binding.local) &&
-            found &&
-            found !== 'unreadable' &&
-            (found.local === '*' || isTable(found))
-          ) {
-            return false;
-          }
-          return importer
-            .references(binding.local)
-            .every((path) => reads(path, found));
-        }),
+      [...imports, ...this.#otherImports].every(
+        ({ importer, local, found }) =>
+          !found ||
+          found === 'unreadable' ||
+          (found.local !== '*' && !isTable(found)) ||
+          (!importer.isInTemplate(local) &&
+            importer.references(local).every((path) => reads(path, found))),
       )
     );
   }
@@ -413,13 +466,15 @@ export class HelperTranslator {
   #exportOf(
     { specifier, imported }: { specifier: string; imported: string },
     importer: HelperModule,
-    missing: Map<string, MissingImport>,
+    missing: Missing,
     visited?: Set<string>,
   ): Declared | 'unreadable' | undefined {
     let from = importer.ir.moduleURL;
     let read = this.#imports.get(from);
     if (!read?.has(specifier)) {
-      missing.set(JSON.stringify([from, specifier]), { specifier, from });
+      missing.set(JSON.stringify([from, specifier]), () =>
+        this.#import(specifier, from),
+      );
       return 'unreadable';
     }
     let module = read.get(specifier);
@@ -441,7 +496,7 @@ export class HelperTranslator {
   #exportIn(
     module: HelperModule,
     imported: string,
-    missing: Map<string, MissingImport>,
+    missing: Missing,
     visited = new Set<string>(),
   ): Declared | 'unreadable' | undefined {
     let step = JSON.stringify([module.ir.moduleURL, imported]);
@@ -489,9 +544,20 @@ interface Declared {
   through: HelperModule[];
 }
 
-interface MissingImport {
-  specifier: string;
-  from: string;
+// What an import in `importer` names, under the name `local` there.
+interface TableImport {
+  importer: HelperModule;
+  local: string;
+  found: Declared | 'unreadable' | undefined;
+}
+
+type Translated = TranslatedFunction & { constants: ConstantRead[] };
+
+// What a translation needs that isn't read yet, with how to read each.
+type Missing = Map<string, () => Promise<unknown>>;
+
+async function readAll(missing: Missing) {
+  await Promise.all([...missing.values()].map((read) => read()));
 }
 
 interface HelperModule extends ModuleSource {

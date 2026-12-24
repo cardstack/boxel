@@ -540,6 +540,7 @@ module(basename(import.meta.filename), function () {
           source: body.includes('this.n') ? formula : '.m',
         },
         helpers: {},
+        constants: [],
       });
       let [result] = await convertModules(
         [await moduleOf(source)],
@@ -1143,7 +1144,7 @@ export class Sample extends CardDef {
         './price': `import { RATES } from './tables';
 import { jq } from '@cardstack/bxl';
 export const priced = (kind, n) => (RATES[kind] ?? 1) * n;
-// The BXL form of priced, for computed fields. Change both together.
+// The BXL form of priced, for computed fields. Change both together. It holds the values of RATES.
 export const helper_priced = jq\`def helper_priced($kind; $n): {"a": 2} as $RATES | js_mul(((js_index($RATES; $kind)) as $value | if $value == null then 1 else $value end); $n);\`;
 `,
       },

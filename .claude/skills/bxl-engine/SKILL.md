@@ -1022,7 +1022,8 @@ it writes is what the shadow measured. It reads and writes no files.
   compares. Helpers that a key calls are exported as any other is, and the
   comparator itself goes or stays by the rule above.
 - **A function that stays and its helper are two copies.** A comment above the
-  helper names the function and says to change both together. Fields already
+  helper names the function and the constants whose values the helper holds,
+  and says to change them together. Fields already
   converted don't follow a later edit to the function alone, and the next run
   leaves the old helper as it is and adds `helper_<name>_2` for the fields it
   converts then.
@@ -1130,6 +1131,14 @@ a platform job can all call it.
   converted, every file the earlier rounds changed, since one of them may have
   lost the import that made a cycle. When a file isn't written, don't write any
   file that needs it, or one that needs that one, and so on.
+- **It checks every module it is given for changes to a lookup table.** When
+  one imports a table and does more with it than read it, each field that reads
+  the table is left as `free-variable`, even if the card never imports that
+  module. It can't see a change made in another realm, or in a module of this
+  one that isn't in `modules` or can't be read, unless the table is imported
+  through that module. Then the formula holds the values the table was declared
+  with, and row parity doesn't show it, since the converted field is the same
+  formula in Node and in the tab. `inlined` says which fields to check.
 - **A module it can't read stops nothing.** One nested too deeply for the
   parser's stack, such as a sum of thousands of terms, is left alone like one
   with a syntax error.
@@ -1173,7 +1182,9 @@ A definition's `outcome` is one of:
   own (`module-not-writable`, `read-back-failed`, `module-unchanged`,
   `helpers-unwritten`).
 
-A field's `outcome` is `converted` or `left`, with its `reasons`. A converted
+A field's `outcome` is `converted` or `left`, with its `reasons`, and `inlined`,
+the `module` and `name` of each constant whose value its formula or a helper it
+calls was written with. A later edit to one doesn't reach the field. A converted
 field can have reasons too, for another of its options. A reason is a `code`,
 and a `module` when it isn't in the definition's own: the module of a shared
 function that can't be translated, or the one that needs the helper.

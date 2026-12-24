@@ -1,3 +1,5 @@
+import { sortBy } from 'lodash-es';
+
 import { computeContentHash } from '../content-hash.ts';
 import {
   definitionMarkers,
@@ -112,10 +114,12 @@ export async function convertRealm({
   let needs = new Map<string, Set<string>>();
   let rewritten = new Set<string>();
   do {
+    let sources = [...own.values()].map(({ current }) => current);
     conversions = await convertModules(
-      [...own.values()].map(({ current }) => current),
-      new HelperTranslator((specifier, from) =>
-        modules.imported(specifier, from),
+      sources,
+      new HelperTranslator(
+        (specifier, from) => modules.imported(specifier, from),
+        sources,
       ),
       (url) => modules.at(url).realm,
       (url) => {
@@ -138,8 +142,10 @@ export async function convertRealm({
           new Set([...(needs.get(moduleURL) ?? []), ...added, ...earlier]),
         );
       }
-      for (let { definition, field } of converted) {
-        definitions.field(moduleURL, definition, field).outcome = 'converted';
+      for (let { definition, field, constants } of converted) {
+        let report = definitions.field(moduleURL, definition, field);
+        report.outcome = 'converted';
+        report.inlined = sortBy(constants, ['module', 'name']);
       }
     }
   } while (conversions.some(({ converted }) => converted.length > 0));
@@ -330,7 +336,12 @@ class DefinitionReports {
 
   field(module: string, definition: string, field: string): FieldReport {
     let { fields } = this.at(module, definition);
-    let found = fields.get(field) ?? { field, outcome: 'left', reasons: [] };
+    let found = fields.get(field) ?? {
+      field,
+      outcome: 'left',
+      reasons: [],
+      inlined: [],
+    };
     fields.set(field, found);
     return found;
   }

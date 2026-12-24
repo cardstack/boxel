@@ -65,8 +65,17 @@ export type ComputeViaTranslation =
       // `def` name. All of them go in `bxl.with`, which puts nothing else in
       // scope for the formula or for the helpers.
       helpers: Record<string, TranslatedHelper>;
+      // The constants the formula itself holds values of.
+      constants: ConstantRead[];
     }
   | { status: 'rejected'; reasons: TranslatorReason[] };
+
+// A constant whose value a translation was made with, so a later edit to it
+// doesn't reach the BXL. `name` is its binding in the module that declares it.
+export interface ConstantRead {
+  module: string;
+  name: string;
+}
 
 // A JavaScript helper as a BXL one: an exported `jq` literal holding a `def`.
 export interface TranslatedHelper {
@@ -80,6 +89,8 @@ export interface TranslatedHelper {
   source: string;
   // The other helpers it calls.
   calls: string[];
+  // The constants it holds values of itself.
+  constants: ConstantRead[];
 }
 
 // A function at the top level of a module, as a call to it is translated.
@@ -166,6 +177,7 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
         status: 'translated',
         formula: { mode: 'jq', source: code },
         helpers: {},
+        constants: [],
       };
 }
 

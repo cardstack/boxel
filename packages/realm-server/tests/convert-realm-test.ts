@@ -144,16 +144,18 @@ module(basename(import.meta.filename), function () {
           definition: 'Bed',
           outcome: 'partly-converted',
           fields: [
-            { field: 'place', outcome: 'converted', reasons: [] },
+            { field: 'place', outcome: 'converted', reasons: [], inlined: [] },
             {
               field: 'sign',
               outcome: 'left',
               reasons: [{ code: 'method-call', module: `${REALM}text.ts` }],
+              inlined: [],
             },
             {
               field: 'age',
               outcome: 'left',
               reasons: [{ code: 'reads-clock' }],
+              inlined: [],
             },
           ],
           reasons: [{ code: 'non-literal-display-name' }],
@@ -167,6 +169,7 @@ module(basename(import.meta.filename), function () {
               field: 'made',
               outcome: 'left',
               reasons: [{ code: 'reads-clock' }],
+              inlined: [],
             },
           ],
           reasons: [],
@@ -176,8 +179,8 @@ module(basename(import.meta.filename), function () {
           definition: 'Plant',
           outcome: 'converted',
           fields: [
-            { field: 'title', outcome: 'converted', reasons: [] },
-            { field: 'copy', outcome: 'converted', reasons: [] },
+            { field: 'title', outcome: 'converted', reasons: [], inlined: [] },
+            { field: 'copy', outcome: 'converted', reasons: [], inlined: [] },
           ],
           reasons: [],
         },
@@ -192,6 +195,7 @@ module(basename(import.meta.filename), function () {
               reasons: [
                 { code: 'module-not-writable', module: `${SHARED}money.ts` },
               ],
+              inlined: [],
             },
           ],
           reasons: [],
@@ -205,6 +209,7 @@ module(basename(import.meta.filename), function () {
               field: 'due',
               outcome: 'left',
               reasons: [{ code: 'helper-call' }],
+              inlined: [],
             },
           ],
           reasons: [],
@@ -496,6 +501,116 @@ export const helper_a = jq\`def helper_a($s): $s;\`;
     });
     assert.deepEqual(report.summary.reasons, { 'with-key-mismatch': 1 });
     assert.true(files[0]?.source.includes('with-key-mismatch: '));
+  });
+
+  test('leaves a field that reads a table another module of the realm changes', async function (assert) {
+    let card = `${IMPORTS}import { RATES } from './rates';
+import { price } from './money';
+
+export class Card extends CardDef {
+  @field rate = contains(StringField, { computeVia() { return RATES.gold * this.n; } });
+  @field price = contains(StringField, { computeVia() { return price(this.n); } });
+}
+`;
+    let files = (setup: string): Files => ({
+      [`${REALM}card.gts`]: card,
+      [`${REALM}all.ts`]: `export * from './rates';\n`,
+      [`${REALM}money.ts`]: `import { RATES } from './rates';
+export const price = (n: number) => n * RATES.silver;
+`,
+      [`${REALM}rates.ts`]: `export const RATES = { gold: 1, silver: 2 };\n`,
+      [`${REALM}setup.ts`]: setup,
+    });
+    for (let setup of [
+      `import { RATES } from './rates';\nRATES.gold = 100;\n`,
+      `import { RATES as rates } from './all';\nObject.assign(rates, { gold: 100 });\n`,
+      `import * as all from './all';\ndelete all.RATES.gold;\n`,
+    ]) {
+      let { files: changed, report } = await convert(files(setup));
+      assert.deepEqual(
+        report.definitions.map(({ outcome, fields }) => [
+          outcome,
+          ...fields.map(({ reasons }) => reasons),
+        ]),
+        [
+          [
+            'commented',
+            [{ code: 'free-variable' }],
+            [{ code: 'free-variable', module: `${REALM}money.ts` }],
+          ],
+        ],
+        setup,
+      );
+      assert.false(changed.some(({ source }) => source.includes('jq`')));
+    }
+
+    let { report } = await convert(
+      files(
+        `import * as all from './all';\nexport const names = Object.keys(all.RATES);\n`,
+      ),
+    );
+    let rates = [{ module: `${REALM}rates.ts`, name: 'RATES' }];
+    assert.deepEqual(
+      report.definitions.flatMap(({ fields }) => fields),
+      ['rate', 'price'].map((field) => ({
+        field,
+        outcome: 'converted' as const,
+        reasons: [],
+        inlined: rates,
+      })),
+      'a module that only reads it changes nothing',
+    );
+    let markdown = realmReportMarkdown(report);
+    assert.true(
+      markdown.includes('- `RATES` in `rates.ts`: `Card.rate`, `Card.price`'),
+      markdown,
+    );
+  });
+
+  test("leaves a field that reads another realm's table this realm changes", async function (assert) {
+    let { files, report } = await convert(
+      {
+        [`${REALM}card.gts`]: `${IMPORTS}import { price } from '@cardstack/catalog/money';
+
+export class Card extends CardDef {
+  @field price = contains(StringField, { computeVia() { return price(this.n); } });
+}
+`,
+        [`${REALM}setup.ts`]: `import { RATES } from '@cardstack/catalog/money';
+RATES.gold = 100;
+`,
+        [`${SHARED}money.ts`]: `export const RATES = { gold: 1 };
+export const price = (n: number) => n * RATES.gold;
+`,
+      },
+      { canWriteRealm: () => true },
+    );
+    assert.deepEqual(files, []);
+    assert.deepEqual(report.summary.reasons, { 'free-variable': 1 });
+  });
+
+  test('says which constants a converted field holds the values of', async function (assert) {
+    let { report } = await convert({
+      [`${REALM}card.gts`]: `${IMPORTS}import { TAX as rate } from './tax';
+
+const UNUSED = 1;
+export class Card extends CardDef {
+  @field due = contains(StringField, { computeVia() { return this.n * rate; } });
+  @field n = contains(StringField, { computeVia() { return this.m; } });
+}
+`,
+      [`${REALM}tax.ts`]: 'export const TAX = 0.2;\n',
+    });
+    assert.deepEqual(
+      report.definitions[0].fields.map(({ field, inlined }) => [
+        field,
+        inlined,
+      ]),
+      [
+        ['due', [{ module: `${REALM}tax.ts`, name: 'TAX' }]],
+        ['n', []],
+      ],
+    );
   });
 
   test('replaces the comments of an earlier run', async function (assert) {
