@@ -1286,6 +1286,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.JSONAPI} /_operations`,
           `GET ${SupportedMimeType.RealmInfo} /_info`,
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+          `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
           `GET ${SupportedMimeType.JSON} /_host-routes`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
@@ -1299,7 +1300,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
+        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the report on one write, the host routes and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
       );
       assert.deepEqual(
         testRealm

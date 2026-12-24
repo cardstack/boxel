@@ -77,6 +77,15 @@ const REALM_PROBES: RealmProbe[] = [
     body: '  ',
   },
   {
+    // A write no index job carries, so a caller the policy judges is answered
+    // as for a write of their own that changed nothing.
+    label: 'GET /_indexing-errors?touchedBy',
+    lands: `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
+    method: 'GET',
+    path: '/_indexing-errors?touchedBy=refusal-matrix-write&waitMs=0',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     label: 'GET /_automations',
     lands: `GET ${SupportedMimeType.JSON} /_automations`,
     method: 'GET',
@@ -467,6 +476,7 @@ function postureOf(description: DispatchDescription): string {
       'aclOnly',
       'takesRunWrites',
       'admitsOnlyModuleWriters',
+      'admitsOnlyOwnWriteReports',
     ] as const
   ).filter((flag) => description[flag]);
   // What a route admits a caller who isn't signed in for, in full: routes that

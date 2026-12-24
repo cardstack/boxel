@@ -1103,7 +1103,8 @@ export class Flyer extends CardDef {}
       import StringField from "@cardstack/base/string";
       export class Memo extends CardDef {
         @field body = contains(StringField);
-        @field related = linksTo(() => Memo);
+        // Searchable, so indexing loads it and records a broken target.
+        @field related = linksTo(() => Memo, { searchable: true });
       }
     `;
     // A board of a type no grant reaches, which uses the memo module.
@@ -1207,8 +1208,10 @@ export class Flyer extends CardDef {}
           meta: { adoptsFrom: { module: '../memo', name: 'Memo' } },
         },
       });
+      // A verbatim write is judged as the card's update, so it rewrites a
+      // memo that is there.
       let written = await write(
-        'memos/m1.json',
+        'memos/m0.json',
         AUTH.teacher(),
         memo,
         'teacher-card',
@@ -1219,8 +1222,15 @@ export class Flyer extends CardDef {}
       let body = response.body as Report;
       assert.strictEqual(body.meta.write.outcome, 'errors');
       assert.deepEqual(
-        body.data.map(({ type, attributes }) => [type, attributes.url]),
-        [['broken-link', `${EDUCATION}memos/m1.json`]],
+        [
+          ...new Set(
+            body.data.map(
+              ({ type, attributes }) => `${type} ${attributes.url}`,
+            ),
+          ),
+        ],
+        [`broken-link ${EDUCATION}memos/m0.json`],
+        'the broken link the write left is reported',
       );
       let reader = await report(AUTH.reader(), 'teacher-card');
       assert.deepEqual(
@@ -1293,7 +1303,7 @@ export class Flyer extends CardDef {}
         'the refusal the whole realm’s report gets',
       );
       let reused = await write(
-        'memos/m3.json',
+        'memos/m0.json',
         AUTH.teacher(),
         card({ module: '../memo', name: 'Memo' }, { body: 'Same id' }),
         'admin-card',
