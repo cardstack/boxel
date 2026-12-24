@@ -1,5 +1,8 @@
 import { isStagedFile, type StagedFile } from './staged-file.ts';
-import { PROJECTED_CARD_JSON_CACHE_CONTROL } from './publicly-readable-prerender.ts';
+import {
+  PROJECTED_CARD_JSON_CACHE_CONTROL,
+  readHostedAndEpoch,
+} from './publicly-readable-prerender.ts';
 import { Deferred } from './deferred.ts';
 import {
   DEFAULT_ANONYMOUS_RATE_LIMIT,
@@ -436,6 +439,7 @@ import {
   resolveGatedOperation,
   runOperation,
   scopeCallerFor,
+  UnknownOperationFailure,
   storedFileUpdateOptions,
 } from './card-operations/dispatch.ts';
 import type {
@@ -479,6 +483,7 @@ import {
   namesForeignRealm,
   type AdmissionSubject,
 } from './card-operations/executors.ts';
+import { CAPABILITY_CHECK_CAP } from './card-operations/capability-wire.ts';
 import {
   checkCapabilities,
   type CapabilityCaller,
@@ -2934,6 +2939,7 @@ function buildEntryHtmlEtag(
   resolveLinksOnly = false,
   unboundedAssembly = false,
   unshareableFormats: readonly string[] = [],
+  publiclyReadablePrerenderEpoch?: number,
 ): string {
   let indexGeneration = doc.data.meta?.generation ?? 0;
   let htmlIds = doc.data.relationships.html?.data ?? [];
@@ -2978,6 +2984,12 @@ function buildEntryHtmlEtag(
   // pure-html body keeps the `<index>:<html>` validator a client rebuilds.
   if (unshareableFormats.length > 0) {
     base = `${base}:dataonly-${unshareableFormats.join(',')}`;
+  }
+  // Markup rendered as a visitor who isn't signed in is a different body from
+  // the realm's own at the same generations, and stops being served when the
+  // realm's epoch moves while they stand still, so it names the epoch.
+  if (publiclyReadablePrerenderEpoch !== undefined) {
+    base = `${base}:visitor-${publiclyReadablePrerenderEpoch}`;
   }
   return `"${base}"`;
 }
@@ -10348,7 +10360,87 @@ export class Realm {
       if (error.status >= 500) {
         throw new OperationsFailure(error);
       }
+      if (
+        err instanceof UnknownOperationFailure &&
+        error.code === 'unknown-operation'
+      ) {
+        error = await this.#withAvailableOperations(
+          error,
+          err,
+          requestContext,
+          clearance,
+        );
+      }
       return operationsRefused(clearance, error);
+    }
+  }
+
+  // An unknown name's refusal with the operations the caller may run on its
+  // target (`meta.available`), so a caller who sent a wrong name learns the
+  // right ones in the same answer. The target's names are put to the
+  // capability check as this caller, so the list says what `_capabilities`
+  // would tell them and nothing more: a name a policy doesn't grant them is
+  // left out. A caller who isn't signed in is told no list, since each
+  // question would count against their address, and so is one whose check
+  // fails: the refusal stands as the realm gave it either way.
+  async #withAvailableOperations(
+    error: OperationError,
+    failure: UnknownOperationFailure,
+    requestContext: RequestContext,
+    clearance: Clearance,
+  ): Promise<OperationError> {
+    let { target, candidates } = failure;
+    let subject =
+      target.kind === 'instance'
+        ? target.url
+        : isResolvedCodeRef(target.codeRef)
+          ? target.codeRef
+          : undefined;
+    if (
+      requestContext.anonymousCaller ||
+      subject === undefined ||
+      candidates.length === 0
+    ) {
+      return error;
+    }
+    try {
+      // A call judged as a write was judged at both lanes, as the batch
+      // itself runs under them. One judged as a read was not judged for
+      // writes, so its write lane is settled as a capability check's is.
+      let lane: WriteLane =
+        clearance.level === 'write'
+          ? { coarseDeclined: this.#coarseDeclined(requestContext) }
+          : await this.#settleWriteLane(requestContext, undefined);
+      let { answers } = await checkCapabilities(
+        clearance.run
+          ? this.#runOperationCore(
+              this.#runReadKeyOf(clearance.run),
+              clearance.run,
+            )
+          : this.operationCore,
+        candidates
+          .slice(0, CAPABILITY_CHECK_CAP)
+          .map((operation) => ({ target: subject, operation })),
+        {
+          caller: scopeCallerFor(clearance.effectiveUser ?? ''),
+          searchPrincipal: searchPrincipal(
+            clearance.effectiveUser,
+            clearance.realmAuthority,
+          ),
+          ...lane,
+        },
+      );
+      let available = answers
+        .filter(({ allowed }) => allowed)
+        .map(({ operation }) => operation);
+      return available.length > 0
+        ? { ...error, meta: { ...error.meta, available } }
+        : error;
+    } catch (e: unknown) {
+      this.#log.warn(
+        `could not list the operations available on ${typeof subject === 'string' ? subject : `${subject.module}/${subject.name}`}: ${String(e)}`,
+      );
+      return error;
     }
   }
 
@@ -10768,7 +10860,12 @@ export class Realm {
                 ? this.#callApiAnonymous(requestContext)
                 : {}),
               ...(definition.base === 'revertHistory'
-                ? { writeContext: call.writeContext }
+                ? {
+                    writeContext: call.writeContext,
+                    ...(caller.policyAudit
+                      ? { policyAudit: caller.policyAudit }
+                      : {}),
+                  }
                 : {}),
             },
           );
@@ -26559,6 +26656,7 @@ export class Realm {
           duringPrerender,
           resolveLinksOnly,
           unshareableFormats,
+          publiclyReadablePrerenderEpoch,
         },
       ) =>
         this.#realmIndexQueryEngine.searchEntry(url, query, {
@@ -26569,8 +26667,18 @@ export class Realm {
             : {}),
           ...(resolveLinksOnly ? { resolveLinksOnly: true } : {}),
           ...(unshareableFormats.length > 0 ? { unshareableFormats } : {}),
+          ...(publiclyReadablePrerenderEpoch !== undefined
+            ? { publiclyReadablePrerenderEpoch }
+            : {}),
         }),
       realmInfoHash: () => this.getCachedRealmInfoHash(),
+      publiclyReadablePrerenderEpoch: async () => {
+        let { hosted, epoch } = await readHostedAndEpoch(
+          this.#dbAdapter,
+          this.url,
+        );
+        return hosted ? epoch : undefined;
+      },
       instanceMarkdown: async (url) => {
         let entry = await this.#realmIndexQueryEngine.instance(url, {
           includeErrors: true,
@@ -26636,12 +26744,17 @@ export class Realm {
             return notFound(request, requestContext);
           case 'entry': {
             let { doc, validator } = read;
+            // A caller who isn't signed in is served different markup and
+            // items from a signed-in one at the same URL, so a shared cache
+            // keys on the credential too.
+            let varyOn = [...LINK_SHAPE_VARY, 'Authorization'];
             let etag = buildEntryHtmlEtag(
               doc,
               validator.realmInfoHash,
               validator.resolveLinksOnly,
               validator.duringPrerender,
               validator.withheldFormats,
+              validator.publiclyReadablePrerenderEpoch,
             );
             // An item carries the cards it reaches in another realm as this
             // reader may read them. A pure-html body carries none, and keeps
@@ -26653,7 +26766,7 @@ export class Realm {
             if (ifNoneMatch && ifNoneMatchMatches(ifNoneMatch, etag)) {
               return createResponse({
                 requestContext,
-                varyOn: LINK_SHAPE_VARY,
+                varyOn,
                 body: null,
                 init: {
                   status: 304,
@@ -26666,7 +26779,7 @@ export class Realm {
               init: {
                 headers: { 'content-type': mimeType, etag },
               },
-              varyOn: LINK_SHAPE_VARY,
+              varyOn,
               requestContext,
             });
           }

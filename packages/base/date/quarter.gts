@@ -2,10 +2,21 @@ import { FieldDef, Component, field, contains } from '../card-api';
 import NumberField from '../number';
 import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
-import { BoxelSelect } from '@cardstack/boxel-ui/components';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { fieldLabel } from '../helpers/field-label';
+import { not } from '@cardstack/pretui/helpers';
+import { Field } from '@cardstack/pretui/components/field';
+import { Select } from '@cardstack/pretui/components/select';
+import type { SelectOption } from '@cardstack/pretui/components/select';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import CalendarStatsIcon from '@cardstack/boxel-icons/calendar-stats';
 import { nowDate } from '../helpers/clock';
+
+const QUARTER_OPTIONS: SelectOption[] = [
+  { value: '1', label: 'Q1 (Jan-Mar)' },
+  { value: '2', label: 'Q2 (Apr-Jun)' },
+  { value: '3', label: 'Q3 (Jul-Sep)' },
+  { value: '4', label: 'Q4 (Oct-Dec)' },
+];
 
 class QuarterFieldEdit extends Component<typeof QuarterField> {
   @tracked quarter = 1;
@@ -17,90 +28,87 @@ class QuarterFieldEdit extends Component<typeof QuarterField> {
     this.year = this.args.model?.year || nowDate().getFullYear();
   }
 
-  get quarterOptions() {
-    return [
-      { value: 1, label: 'Q1 (Jan-Mar)' },
-      { value: 2, label: 'Q2 (Apr-Jun)' },
-      { value: 3, label: 'Q3 (Jul-Sep)' },
-      { value: 4, label: 'Q4 (Oct-Dec)' },
-    ];
+  // The form labels the field with an element that names no control, so each
+  // picker gets a hidden label in the words the form shows.
+  get label() {
+    return fieldLabel(this.args.fieldName, 'Quarter');
   }
 
   get selectedQuarter() {
-    return (
-      this.quarterOptions.find((opt) => opt.value === this.quarter) || null
-    );
-  }
-
-  get years() {
-    const currentYear = nowDate().getFullYear();
-    return Array.from({ length: 10 }, (_, i) => currentYear - 4 + i);
-  }
-
-  get yearOptions() {
-    return this.years.map((year) => ({ value: year, label: String(year) }));
+    return String(this.quarter);
   }
 
   get selectedYear() {
-    return this.yearOptions.find((opt) => opt.value === this.year) || null;
+    return String(this.year);
+  }
+
+  get yearOptions(): SelectOption[] {
+    const currentYear = nowDate().getFullYear();
+    return Array.from({ length: 10 }, (_, i) => {
+      let year = String(currentYear - 4 + i);
+      return { value: year, label: year };
+    });
   }
 
   @action
-  updateQuarter(option: { value: number; label: string } | null) {
-    this.quarter = option?.value || 1;
+  updateQuarter(value: string) {
+    this.quarter = Number(value) || 1;
     this.args.model.quarter = this.quarter;
   }
 
   @action
-  updateYear(option: { value: number; label: string } | null) {
-    this.year = option?.value || nowDate().getFullYear();
+  updateYear(value: string) {
+    this.year = Number(value) || nowDate().getFullYear();
     this.args.model.year = this.year;
   }
 
   <template>
     <div class='quarter-inputs'>
-      <div class='quarter-dropdown'>
-        <BoxelSelect
-          @options={{this.quarterOptions}}
-          @selected={{this.selectedQuarter}}
-          @onChange={{this.updateQuarter}}
-          @placeholder='Select quarter'
-          @dropdownClass='data-test-quarter-select'
-          @disabled={{not @canEdit}}
-          as |option|
-        >
-          {{option.label}}
-        </BoxelSelect>
-      </div>
-      <div class='year-dropdown'>
-        <BoxelSelect
-          @options={{this.yearOptions}}
-          @selected={{this.selectedYear}}
-          @onChange={{this.updateYear}}
-          @placeholder='Select year'
-          @disabled={{not @canEdit}}
-          data-test-quarter-year-select
-          as |option|
-        >
-          {{option.label}}
-        </BoxelSelect>
-      </div>
+      <Field @reserveMessage={{false}} class='quarter-control'>
+        <:default as |controlId|>
+          <VisuallyHidden>
+            <label for={{controlId}}>{{this.label}} quarter</label>
+          </VisuallyHidden>
+          <Select
+            @controlId={{controlId}}
+            @options={{QUARTER_OPTIONS}}
+            @value={{this.selectedQuarter}}
+            @onValueChange={{this.updateQuarter}}
+            @placeholder='Select quarter'
+            @disabled={{not @canEdit}}
+            data-test-quarter-select
+          />
+        </:default>
+      </Field>
+      <Field @reserveMessage={{false}} class='quarter-control'>
+        <:default as |controlId|>
+          <VisuallyHidden>
+            <label for={{controlId}}>{{this.label}} year</label>
+          </VisuallyHidden>
+          <Select
+            @controlId={{controlId}}
+            @options={{this.yearOptions}}
+            @value={{this.selectedYear}}
+            @onValueChange={{this.updateYear}}
+            @placeholder='Select year'
+            @disabled={{not @canEdit}}
+            data-test-quarter-year-select
+          />
+        </:default>
+      </Field>
     </div>
 
     <style scoped>
       .quarter-inputs {
         display: flex;
-        gap: 0.5rem;
+        gap: var(--boxel-sp-xs);
       }
-
-      .quarter-dropdown {
-        width: 48%;
+      /* the app's full control size, beside the edit form's other inputs */
+      .quarter-control {
+        flex: 1;
         min-width: 6rem;
-      }
-
-      .year-dropdown {
-        width: 48%;
-        flex-shrink: 0;
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
       }
     </style>
   </template>

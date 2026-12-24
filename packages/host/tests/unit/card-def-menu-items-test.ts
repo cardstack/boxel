@@ -3,7 +3,12 @@ import { module, test } from 'qunit';
 
 import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
-import { realmURL, testRealmURL, type Loader } from '@cardstack/runtime-common';
+import {
+  meta,
+  realmURL,
+  testRealmURL,
+  type Loader,
+} from '@cardstack/runtime-common';
 
 import { setupRenderingTest } from '../helpers/setup';
 
@@ -305,7 +310,7 @@ module('Unit | CardDef menu items', function (hooks) {
     );
   });
 
-  test('code-mode-playground includes sample-data tagged items and omits Open in Code Mode', function (assert: Assert) {
+  test('code-mode-playground includes sample-data tagged items and Open Card Instance', function (assert: Assert) {
     let card = new DummyCard(
       'https://example.com/realm/card-3',
       'Three',
@@ -316,6 +321,7 @@ module('Unit | CardDef menu items', function (hooks) {
       menuContext: 'code-mode-playground',
       toolContext: {} as any,
       format: 'isolated',
+      canOpenInCodeMode: true,
     });
 
     let hasCreateListing = items.some((i: MenuItemOptions) =>
@@ -324,8 +330,8 @@ module('Unit | CardDef menu items', function (hooks) {
     let hasSampleDataTagged = items.some((i: MenuItemOptions) =>
       (i.tags || []).includes('playground-sample-data'),
     );
-    let hasOpenInCodeMode = items.some(
-      (i: MenuItemOptions) => i.label === 'Open in Code Mode',
+    let hasOpenCardInstance = items.some(
+      (i: MenuItemOptions) => i.label === 'Open Card Instance',
     );
 
     assert.ok(hasCreateListing, 'contains Create Listing');
@@ -333,9 +339,26 @@ module('Unit | CardDef menu items', function (hooks) {
       hasSampleDataTagged,
       'contains items tagged playground-sample-data',
     );
+    assert.ok(hasOpenCardInstance, 'contains Open Card Instance');
+  });
+
+  test('code-mode-playground omits Open Card Instance when code mode cannot open the card', function (assert: Assert) {
+    let card = new DummyCard(
+      'https://example.com/realm/card-3',
+      'Three',
+    ) as unknown as CardDef;
+    let items = getDefaultCardMenuItems(card, {
+      canEdit: true,
+      cardCrudFunctions: {},
+      menuContext: 'code-mode-playground',
+      toolContext: {} as any,
+      format: 'isolated',
+      canOpenInCodeMode: false,
+    });
+
     assert.notOk(
-      hasOpenInCodeMode,
-      'does not contain Open in Code Mode (already in code submode)',
+      items.some((i: MenuItemOptions) => i.label === 'Open Card Instance'),
+      'does not contain Open Card Instance',
     );
   });
 
@@ -419,6 +442,61 @@ module('Unit | CardDef menu items', function (hooks) {
     assert.ok(
       texts.includes('Open in Interact Mode'),
       'contains Open in Interact Mode',
+    );
+  });
+
+  test('code-mode-playground offers the definition only when the host says code mode can open it', function (assert: Assert) {
+    let card = new DummyCard(
+      'https://example.com/realm/SpecialAuthor/card-6',
+      'Six',
+    ) as unknown as CardDef;
+    (card as any)[meta] = {
+      adoptsFrom: { module: '../special-author', name: 'SpecialAuthor' },
+    };
+    let labelsWith = (canOpenDefinitionInCodeMode: boolean) =>
+      getDefaultCardMenuItems(card, {
+        canEdit: true,
+        cardCrudFunctions: {},
+        menuContext: 'code-mode-playground',
+        toolContext: {} as any,
+        format: 'isolated',
+        canOpenInCodeMode: true,
+        canOpenDefinitionInCodeMode,
+      }).map((i: MenuItemOptions) => i.label);
+
+    assert.true(labelsWith(true).includes('Open Card Definition'));
+    assert.false(labelsWith(false).includes('Open Card Definition'));
+    assert.true(
+      labelsWith(false).includes('Open Card Instance'),
+      'the instance JSON is offered either way',
+    );
+  });
+
+  test('code-mode-preview offers Open Card Definition for the definition module only when code mode can open it', function (assert: Assert) {
+    let card = new DummyCard(
+      'https://example.com/realm/Author/card-5',
+      'Five',
+    ) as unknown as CardDef;
+    (card as any)[meta] = {
+      adoptsFrom: { module: '../author', name: 'Author' },
+    };
+    let labelsWith = (canOpenInCodeMode: boolean) =>
+      getDefaultCardMenuItems(card, {
+        canEdit: true,
+        cardCrudFunctions: {},
+        menuContext: 'code-mode-preview',
+        toolContext: {} as any,
+        format: 'isolated',
+        canOpenInCodeMode,
+      }).map((i: MenuItemOptions) => i.label);
+
+    assert.ok(
+      labelsWith(true).includes('Open Card Definition'),
+      'contains Open Card Definition',
+    );
+    assert.notOk(
+      labelsWith(false).includes('Open Card Definition'),
+      'does not contain Open Card Definition',
     );
   });
 });
