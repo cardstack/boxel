@@ -303,26 +303,37 @@ export class HostURLResolver {
 }
 
 // Reads, for every realm, the distinct URLs other than its own that its live
-// stored HTML was rendered against. The predicate is the one of the partial
-// index `prerendered_html_rendered_against_url_index`, so the read touches
-// only those rows. A null `rendered_against_url` is the realm's URL.
+// stored HTML was rendered against. A null `rendered_against_url` is the
+// realm's URL.
 //
-// The read turns sequential scans off for its own transaction. The planner
-// can't estimate `rendered_against_url <> realm_url`, a comparison of two
-// columns: it expects most of the table to match, when a render records the
-// realm's own URL and the partial index holds few rows or none. Left to its
-// estimate it reads the whole table, every time this cache expires.
+// The read walks the partial index `prerendered_html_rendered_against_url_index`
+// one distinct pair at a time (a loose index scan): each step asks for the
+// next pair after the last one, in the index's order, with `LIMIT 1`. It costs
+// one index descent per pair, however many rows each pair has. A plain
+// `SELECT DISTINCT` with the same predicate reads the whole table instead:
+// the planner can't estimate `rendered_against_url <> realm_url`, a comparison
+// of two columns, so it assumes nearly every row matches and costs the partial
+// index as if it held them all.
 async function loadRenderedAgainstURLs(
   dbAdapter: DBAdapter,
 ): Promise<RenderedAgainstURLs> {
-  let rows = (await dbAdapter.withTransaction(async (txQuery) => {
-    await txQuery(['SET LOCAL enable_seqscan = off']);
-    return await txQuery([
-      `SELECT DISTINCT realm_url, rendered_against_url FROM prerendered_html`,
-      `WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
-      `ORDER BY realm_url, rendered_against_url`,
-    ]);
-  })) as { realm_url: string; rendered_against_url: string }[];
+  let rows = (await query(dbAdapter, [
+    `WITH RECURSIVE pairs AS (`,
+    `  (SELECT realm_url, rendered_against_url FROM prerendered_html`,
+    `    WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
+    `    ORDER BY realm_url, rendered_against_url LIMIT 1)`,
+    `  UNION ALL`,
+    `  SELECT next.realm_url, next.rendered_against_url`,
+    `  FROM pairs CROSS JOIN LATERAL (`,
+    `    SELECT realm_url, rendered_against_url FROM prerendered_html`,
+    `    WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
+    `      AND (realm_url, rendered_against_url)`,
+    `        > (pairs.realm_url, pairs.rendered_against_url)`,
+    `    ORDER BY realm_url, rendered_against_url LIMIT 1) next`,
+    `)`,
+    `SELECT realm_url, rendered_against_url FROM pairs`,
+    `ORDER BY realm_url, rendered_against_url`,
+  ])) as { realm_url: string; rendered_against_url: string }[];
   let urls = new Map<string, string[]>();
   for (let row of rows) {
     let list = urls.get(row.realm_url);
