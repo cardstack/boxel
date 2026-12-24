@@ -7,7 +7,7 @@
 // `HARNESS_CLAUDE_BIN` and `HARNESS_CODEX_BIN` replace the model commands,
 // which is how the harness's own tests run it with a stub.
 
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ArmPlugin } from './arms.ts';
@@ -133,6 +133,16 @@ export interface CommandResult {
   timedOut: boolean;
 }
 
+const running = new Set<ChildProcess>();
+
+// Stops every command `runCommand` started that is still running, so the run
+// that started it ends and cleans up.
+export function stopRunningCommands(): void {
+  for (let child of running) {
+    child.kill('SIGTERM');
+  }
+}
+
 // Runs a command to completion, or stops it once `timeoutMs` passes.
 export function runCommand(
   command: string,
@@ -149,6 +159,7 @@ export function runCommand(
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    running.add(child);
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -161,10 +172,12 @@ export function runCommand(
     }, timeoutMs);
     child.on('error', (error) => {
       clearTimeout(timer);
+      running.delete(child);
       reject(error);
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      running.delete(child);
       resolve({ stdout, stderr, code, timedOut });
     });
   });

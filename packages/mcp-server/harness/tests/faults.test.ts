@@ -14,7 +14,9 @@ import {
 } from '../faults/hold-indexing.ts';
 import { startProxy } from '../faults/proxy.ts';
 
-async function fakeMcp() {
+const OK = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } });
+
+async function fakeMcp(answers: string[] = []) {
   let received: { headers: IncomingHttpHeaders; body: string }[] = [];
   let server = createServer(async (req, res) => {
     let body = '';
@@ -22,8 +24,8 @@ async function fakeMcp() {
       body += chunk;
     }
     received.push({ headers: req.headers, body });
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }));
+    res.writeHead(200);
+    res.end(answers.shift() ?? OK);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   let { port } = server.address() as AddressInfo;
@@ -69,8 +71,15 @@ test('the proxy sends the run’s token in place of any the client sends', async
   }
 });
 
-test('the proxy drops the first answer to the chosen tool, after /mcp has the call, and no other', async () => {
-  let mcp = await fakeMcp();
+test('the proxy drops the first saved answer to the chosen tool, after /mcp has the call, and no other', async () => {
+  // The first update is refused, in a server-sent event; a refusal saved
+  // nothing, so its answer goes through.
+  let refused = `event: message\ndata: ${JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    result: { isError: true, content: [] },
+  })}\n\n`;
+  let mcp = await fakeMcp([OK, refused]);
   let proxy = await startProxy({
     upstream: mcp.url,
     token: 't',
@@ -84,8 +93,10 @@ test('the proxy drops the first answer to the chosen tool, after /mcp has the ca
     });
   try {
     assert.equal((await send('boxel_read_card')).status, 200);
+    assert.equal(await (await send('boxel_update_cards')).text(), refused);
+    assert.deepEqual(proxy.dropped, []);
     await assert.rejects(send('boxel_update_cards'));
-    assert.equal(mcp.received.length, 2, '/mcp got the dropped call');
+    assert.equal(mcp.received.length, 3, '/mcp got the dropped call');
     assert.deepEqual(proxy.dropped, ['boxel_update_cards']);
     assert.equal((await send('boxel_update_cards')).status, 200);
     assert.deepEqual(proxy.dropped, ['boxel_update_cards']);
@@ -102,7 +113,7 @@ const PROCESSES: ProcessInfo[] = [
   {
     pid: 20,
     ppid: 1,
-    args: `node worker-manager.ts --toUrl=https://${HOST}/base/`,
+    args: `node worker-manager.ts --indexingDashboard --toUrl=https://${HOST}/base/`,
   },
   { pid: 21, ppid: 20, args: `node worker.ts --priority=0` },
   { pid: 22, ppid: 21, args: `chrome --headless` },
@@ -112,10 +123,21 @@ const PROCESSES: ProcessInfo[] = [
     args: `node worker-manager.ts --serviceName=worker-test --toUrl=https://${HOST}/base/`,
   },
   { pid: 31, ppid: 30, args: `node worker.ts` },
+  // The test worker started without ENV_MODE, and the base-realm worker.
+  {
+    pid: 32,
+    ppid: 1,
+    args: `node worker-manager.ts --fromUrl=https://${HOST}/test/ --toUrl=https://${HOST}/base/`,
+  },
+  {
+    pid: 33,
+    ppid: 1,
+    args: `node worker-manager.ts --port=4213 --toUrl=https://${HOST}/base/`,
+  },
   {
     pid: 40,
     ppid: 1,
-    args: 'node worker-manager.ts --toUrl=https://realm-server.other.localhost/base/',
+    args: 'node worker-manager.ts --indexingDashboard --toUrl=https://realm-server.other.localhost/base/',
   },
   { pid: 41, ppid: 40, args: `node worker.ts` },
 ];

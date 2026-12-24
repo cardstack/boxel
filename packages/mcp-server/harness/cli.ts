@@ -6,7 +6,7 @@
 //   pnpm harness list      the scenarios
 //   pnpm harness release   resume the stack's workers after a killed run
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,7 @@ import { claudeJudge } from './judge.ts';
 import { formatReport } from './report.ts';
 import { runScenario, type RunResult } from './run.ts';
 import { SCENARIOS } from './scenarios/index.ts';
+import { stopRunningCommands } from './session.ts';
 import { connectDatabase, stackConfig, StackSession } from './stack.ts';
 import { ARMS, CLIENTS, type ArmName, type ClientName } from './types.ts';
 
@@ -135,13 +136,28 @@ async function main() {
     return;
   }
 
+  // The first Ctrl-C resumes any hold and stops the current session, so its
+  // run still removes its grant and workspace-list entry, and no further run
+  // starts. A second one quits at once.
   let activeHolds = new Set<IndexingHold>();
-  for (let signal of ['SIGINT', 'SIGTERM'] as const) {
+  let stopping = false;
+  for (let [signal, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const) {
     process.on(signal, () => {
       for (let hold of activeHolds) {
         hold.resume();
       }
-      process.exit(130);
+      if (stopping) {
+        process.exit(code);
+      }
+      stopping = true;
+      process.exitCode = code;
+      console.error(
+        '[harness] stopping after cleaning up this run; press Ctrl-C again to quit now',
+      );
+      stopRunningCommands();
     });
   }
 
@@ -163,11 +179,14 @@ async function main() {
   };
   let results: RunResult[] = [];
   try {
-    for (let name of options.scenarios) {
+    runs: for (let name of options.scenarios) {
       let scenario = SCENARIOS.find((s) => s.name === name)!;
       for (let client of options.clients) {
         for (let arm of options.arms) {
           for (let n = 1; n <= options.repeat; n++) {
+            if (stopping) {
+              break runs;
+            }
             let label = `${scenario.name}.${client}.${arm}${options.repeat > 1 ? `.${n}` : ''}`;
             console.error(`[harness] ${label}`);
             let result: RunResult;
@@ -206,6 +225,7 @@ async function main() {
   console.log(report);
   console.log(`\nResults: ${resultsDir}`);
   if (
+    !stopping &&
     results.some(
       (r) => r.verdict === 'model-failure' || r.verdict === 'harness-failure',
     )
@@ -218,7 +238,7 @@ async function main() {
 // HTTPS stack with the development certificate starts itself again with
 // mkcert's root trusted.
 function trustDevCertificate(): boolean {
-  if (process.env.NODE_EXTRA_CA_CERTS || !process.env.BOXEL_ENVIRONMENT) {
+  if (process.env.NODE_EXTRA_CA_CERTS) {
     return false;
   }
   let caRoot: string;
@@ -227,11 +247,18 @@ function trustDevCertificate(): boolean {
   } catch {
     return false;
   }
-  let child = spawnSync(process.execPath, process.argv.slice(1), {
+  let child = spawn(process.execPath, process.argv.slice(1), {
     stdio: 'inherit',
     env: { ...process.env, NODE_EXTRA_CA_CERTS: join(caRoot, 'rootCA.pem') },
+    // In a process group of its own, a terminal's Ctrl-C reaches it once:
+    // through this process, which passes each signal on and waits for it,
+    // since the run cleans up on one.
+    detached: true,
   });
-  process.exitCode = child.status ?? 1;
+  for (let signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(signal, () => child.kill(signal));
+  }
+  child.on('close', (code) => (process.exitCode = code ?? 1));
   return true;
 }
 

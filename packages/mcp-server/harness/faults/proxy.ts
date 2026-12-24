@@ -4,8 +4,9 @@
 // answered.
 //
 // For the dropped-answer fault it lets the first call to one tool reach the
-// realm, waits for the realm's answer (so the write is saved), then destroys
-// the client's connection, as a network drop after the commit would.
+// realm, waits for the realm's answer, and when that answer isn't an error
+// (so the write is saved) destroys the client's connection, as a network drop
+// after the commit would.
 
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -38,11 +39,14 @@ export async function startProxy({
   upstream,
   token,
   dropTool,
+  onCall,
   fetchFn = fetch,
 }: {
   upstream: string;
   token: string;
   dropTool?: string;
+  // Runs before each tool call goes on to `/mcp`, with the tool's name.
+  onCall?: (tool: string) => void;
   fetchFn?: typeof fetch;
 }): Promise<HarnessProxy> {
   let dropped: string[] = [];
@@ -55,6 +59,10 @@ export async function startProxy({
       }
     }
     headers.set('authorization', `Bearer ${token}`);
+    let called = calledTool(body);
+    if (called) {
+      onCall?.(called);
+    }
     let answer: Response;
     try {
       answer = await fetchFn(upstream, {
@@ -68,9 +76,14 @@ export async function startProxy({
       return;
     }
     let out = Buffer.from(await answer.arrayBuffer());
-    let tool = dropTool && !dropped.length ? calledTool(body) : undefined;
-    if (tool && tool === dropTool) {
-      dropped.push(tool);
+    // A refused or failed call saved nothing, so its answer goes through.
+    if (
+      dropTool &&
+      !dropped.length &&
+      called === dropTool &&
+      !isErrorAnswer(out)
+    ) {
+      dropped.push(called);
       req.socket.destroy();
       return;
     }
@@ -104,6 +117,28 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
     chunks.push(chunk as Buffer);
   }
   return Buffer.concat(chunks);
+}
+
+// Whether a `tools/call` answer, as JSON or as one server-sent event, reports
+// an error.
+function isErrorAnswer(out: Buffer): boolean {
+  let text = out.toString('utf8');
+  let json = text.trimStart().startsWith('{')
+    ? text
+    : text
+        .split('\n')
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5))
+        .join('');
+  try {
+    let message = JSON.parse(json) as {
+      error?: unknown;
+      result?: { isError?: boolean };
+    };
+    return Boolean(message.error) || message.result?.isError === true;
+  } catch {
+    return true;
+  }
 }
 
 // The tool a `tools/call` request names, if the body is one.

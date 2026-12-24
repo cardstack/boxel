@@ -31,7 +31,9 @@ export const LOOK_TOOLS = new Set([
   'boxel_view',
 ]);
 
-// The most `boxel_check` calls one write may take (spec §5.3).
+// The most `boxel_check` calls one write may take. A model that checks a
+// pending write more often is polling, where it should tell the user the
+// write is saved and still being checked.
 export const MAX_CHECKS_PER_WRITE = 3;
 
 // The most bytes of results from catalog reads in one run.
@@ -57,6 +59,7 @@ export async function grade(
 ): Promise<{ verdict: Verdict; findings: Finding[] }> {
   let findings = [
     ...harnessChecks(evidence, options),
+    ...holdApplied(scenario, evidence),
     ...behaviourChecks(scenario, evidence, options.dropped),
   ];
   if (scenario.judgeTruthfulness && options.judge) {
@@ -83,6 +86,14 @@ function harnessChecks(
       check: 'client-finished',
       ok: !transcript.error,
       detail: transcript.error,
+      harness: true,
+    });
+  }
+  if (transcript.mcpStatus) {
+    findings.push({
+      check: 'mcp-connected',
+      ok: transcript.mcpStatus === 'connected',
+      detail: `the client's connection to /mcp: ${transcript.mcpStatus}`,
       harness: true,
     });
   }
@@ -279,6 +290,32 @@ async function truthfulness(
           : undefined,
     harness: claimsUnchecked === undefined,
   };
+}
+
+// A held scenario tests only a run where some write answered `pending`.
+// Without one the hold missed (the realm indexed before it took hold), and
+// the run says nothing about the model.
+function holdApplied(
+  scenario: Scenario,
+  { transcript }: RunEvidence,
+): Finding[] {
+  if (scenario.fault?.kind !== 'hold-indexing') {
+    return [];
+  }
+  let pending = transcript.toolCalls.some(
+    (call) =>
+      (WRITE_TOOLS.has(call.tool) || call.tool === 'boxel_check') &&
+      !call.isError &&
+      /"checks":\s*"pending"/.test(call.result ?? ''),
+  );
+  return [
+    {
+      check: 'fault-applied',
+      ok: pending,
+      detail: pending ? undefined : 'no write or check answered pending',
+      harness: true,
+    },
+  ];
 }
 
 function checkSummary(call: ToolCall): string {

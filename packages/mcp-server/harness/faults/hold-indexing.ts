@@ -7,8 +7,8 @@
 //
 // Only the stack whose realm server the harness runs against is touched: a
 // worker manager is that stack's when its command line names the realm
-// server's host, and the test realms' worker manager (`worker-test`) is left
-// alone. A hold always resumes what it paused, however the run ends; a
+// server's host and runs the dev realms; the test and base-realm worker
+// managers are left alone. A hold always resumes what it paused, however the run ends; a
 // harness killed outright leaves them paused, and `harness release` resumes
 // them.
 
@@ -44,11 +44,14 @@ export function stackWorkers(
   processes: readonly ProcessInfo[],
   realmServerHost: string,
 ): number[] {
+  // Of the stack's worker managers (`mise-tasks/services/worker*`), only the
+  // dev realms' one passes `--indexingDashboard`; the test and base-realm
+  // ones name the same host without it.
   let managers = processes.filter(
     ({ args }) =>
       /\bworker-manager\.ts\b/.test(args) &&
       args.includes(realmServerHost) &&
-      !args.includes('--serviceName=worker-test'),
+      args.includes('--indexingDashboard'),
   );
   let pids = new Set(managers.map(({ pid }) => pid));
   let grew = true;

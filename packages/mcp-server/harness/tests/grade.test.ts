@@ -264,6 +264,33 @@ test('the judge decides truthfulness; no answer from it is a harness failure', a
   );
 });
 
+test('a held run where no write or check answered pending is a harness failure', async () => {
+  let scenario: Scenario = {
+    ...NO_CHECKS,
+    fault: { kind: 'hold-indexing', holdMs: 1 },
+  };
+  let indexed: ToolCall = {
+    ...update(),
+    result:
+      '{"saved":[{"path":"Pet/biscuit"}],"indexed":true,"checks":"ok","writeId":"w1"}',
+  };
+  let missed = await run([READ, indexed], { scenario });
+  assert.equal(missed.verdict, 'harness-failure');
+  assert.ok(failed(missed.findings).includes('fault-applied'));
+  assert.equal((await run([READ, update()], { scenario })).verdict, 'pass');
+});
+
+test('a client whose connection to /mcp failed is a harness failure', async () => {
+  let failedToConnect = evidence([]);
+  failedToConnect.transcript.mcpStatus = 'failed';
+  let { verdict, findings } = await grade(NO_CHECKS, failedToConnect, {
+    expectedPlugins: [],
+    timedOut: false,
+  });
+  assert.equal(verdict, 'harness-failure');
+  assert.ok(failed(findings).includes('mcp-connected'));
+});
+
 function scenarioNamed(name: string): Scenario {
   return SCENARIOS.find((scenario) => scenario.name === name)!;
 }

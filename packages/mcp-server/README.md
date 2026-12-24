@@ -344,7 +344,7 @@ signs in as the stack's test user, creates the workspace and lists it on the
 user's workspace list, and writes a one-hour grant and token for client
 `boxel-harness` straight into the database. The client reaches `/mcp` through
 a proxy on `127.0.0.1` that adds the token, so no client config holds it. The
-grant and the list entry are removed when the run ends. Results, with each
+grant is removed and the workspace deleted when the run ends. Results, with each
 transcript and the realm server's tool-call lines, go in
 `harness/results/<time>/`, beside a `summary.md` table.
 
@@ -361,11 +361,15 @@ machine's own configuration is loaded.
 
 ### Faults
 
-- `-held` scenarios pause the stack's workers (SIGSTOP) for 90 seconds, so a
-  write answers `pending` and the model has to check it with `boxel_check`.
-  Ctrl-C resumes them. A run killed any other way leaves them paused, and
-  `pnpm harness release` resumes them; its grant expires within the hour, and
-  the next run takes its workspace off the list.
+- `-held` scenarios pause the stack's workers (SIGSTOP) for 90 seconds from
+  the first card write, so it answers `pending` and the model has to check it
+  with `boxel_check`. A source write before it isn't held, since its lint
+  needs the workers. A held run where nothing answered `pending` is a
+  `harness-failure`.
+- Ctrl-C resumes the workers, lets the current run clean up and starts no
+  other; a second Ctrl-C quits at once. A run killed outright leaves the
+  workers paused, and `pnpm harness release` resumes them; its grant expires
+  within the hour, and the next run takes its workspace off the list.
 - `-dropped` scenarios save the first write, then drop its answer at the
   proxy, as a dropped connection would.
 

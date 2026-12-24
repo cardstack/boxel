@@ -66,6 +66,7 @@ interface ClaudeEvent {
   type: string;
   subtype?: string;
   plugins?: { name: string; path?: string }[];
+  mcp_servers?: { name: string; status: string }[];
   message?: { content?: ContentBlock[] | string };
   num_turns?: number;
   total_cost_usd?: number;
@@ -86,6 +87,9 @@ export function parseClaudeTranscript(stdout: string): Transcript {
       transcript.plugins = (event.plugins ?? [])
         .filter((plugin) => plugin.path !== 'builtin')
         .map((plugin) => plugin.name);
+      transcript.mcpStatus =
+        event.mcp_servers?.find((server) => server.name === 'boxel')?.status ??
+        'missing';
     } else if (event.type === 'assistant') {
       for (let block of blocks(event)) {
         if (block.type === 'tool_use' && block.name?.startsWith(TOOL_PREFIX)) {

@@ -28,6 +28,9 @@ export interface Transcript {
   // The plugins the session loaded beyond the client's built-in ones, when
   // the client reports them (Claude Code does; Codex doesn't).
   plugins?: string[];
+  // How the client's connection to `/mcp` started, when the client reports
+  // it (Claude Code does: `connected`, `failed`, ...; Codex doesn't).
+  mcpStatus?: string;
   turns?: number;
   costUsd?: number;
   inputTokens?: number;
@@ -36,7 +39,7 @@ export interface Transcript {
   error?: string;
 }
 
-// A `tool-call` line from the realm server's `boxel:mcp` channel (spec TL1).
+// A `tool-call` line from the realm server's `boxel:mcp` channel.
 export interface ToolCallLine {
   tool?: string;
   outcome: string;
@@ -65,7 +68,7 @@ export interface WorkspaceSnapshot {
 }
 
 export type Fault =
-  // Pause the stack's workers for `holdMs` from the start of the session, so
+  // Pause the stack's workers for `holdMs` from the first card write, so
   // a write is saved but not indexed.
   | { kind: 'hold-indexing'; holdMs: number }
   // Let the first call to `tool` reach the realm, then cut the connection

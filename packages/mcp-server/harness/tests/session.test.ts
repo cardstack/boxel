@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { runSession } from '../session.ts';
 
 const STUB = fileURLToPath(
-  new URL('./fixtures/stub-model.mjs', import.meta.url),
+  new URL('./fixtures/stub-model.ts', import.meta.url),
 );
 chmodSync(STUB, 0o755);
 

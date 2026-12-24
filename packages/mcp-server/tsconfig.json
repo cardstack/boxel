@@ -14,5 +14,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "tests", "harness"]
+  "include": ["src", "tests", "harness"],
+  "exclude": ["harness/results"]
 }

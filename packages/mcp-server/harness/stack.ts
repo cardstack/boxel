@@ -27,13 +27,13 @@ export interface StackConfig {
 // The stack this worktree runs (`BOXEL_ENVIRONMENT`), or the plain one on
 // the usual ports.
 export function stackConfig(env: NodeJS.ProcessEnv = process.env): StackConfig {
-  let slug = env.BOXEL_ENVIRONMENT;
+  let slug = envSlug(env.BOXEL_ENVIRONMENT);
   let config: StackConfig = {
     realmServerUrl:
       env.HARNESS_REALM_SERVER_URL ??
       (slug
         ? `https://realm-server.${slug}.localhost`
-        : 'http://localhost:4201'),
+        : 'https://localhost:4201'),
     matrixUrl:
       env.HARNESS_MATRIX_URL ??
       (slug ? `https://matrix.${slug}.localhost` : 'http://localhost:8008'),
@@ -46,6 +46,18 @@ export function stackConfig(env: NodeJS.ProcessEnv = process.env): StackConfig {
   assertLocal(config.realmServerUrl);
   assertLocal(config.matrixUrl);
   return config;
+}
+
+// The stack's slug for an environment name, as `sanitizeSlug` in
+// `scripts/env-slug.js` makes it.
+function envSlug(raw: string | undefined): string {
+  return (raw ?? '')
+    .toLowerCase()
+    .replace(/\//g, '-')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .slice(0, 63)
+    .replace(/^-|-$/g, '');
 }
 
 // The harness writes grants into the database and pauses processes, so it
@@ -163,9 +175,24 @@ export class StackSession {
   }
 
   // Takes a workspace off the user's list, so a later run's model doesn't
-  // see it. Its files stay on disk.
+  // see it.
   async forgetWorkspace(realmUrl: string): Promise<void> {
     await this.#editWorkspaceList({ remove: [realmUrl] });
+  }
+
+  // Deletes a workspace the harness created, so runs don't leave mounted
+  // realms behind.
+  async deleteWorkspace(realmUrl: string): Promise<void> {
+    let response = await fetch(`${base(this.config)}/_delete-realm`, {
+      method: 'DELETE',
+      headers: {
+        Accept: 'application/vnd.api+json',
+        'Content-Type': 'application/vnd.api+json',
+        Authorization: this.#serverToken,
+      },
+      body: JSON.stringify({ data: { type: 'realm', id: realmUrl } }),
+    });
+    await expectOk(response, '/_delete-realm');
   }
 
   // Takes every other harness workspace off the list, such as one an

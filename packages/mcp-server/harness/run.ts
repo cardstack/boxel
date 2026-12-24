@@ -36,6 +36,8 @@ import type {
   Verdict,
 } from './types.ts';
 
+const CARD_WRITE_TOOLS = new Set(['boxel_create_cards', 'boxel_update_cards']);
+
 export interface RunContext {
   stack: StackSession;
   db: pg.Client;
@@ -108,11 +110,6 @@ export async function runScenario(
     });
     grantId = grant.grantId;
     let fault = scenario.fault;
-    let proxy = await startProxy({
-      upstream: mcpResource(stack.config),
-      token: grant.token,
-      dropTool: fault?.kind === 'drop-answer' ? fault.tool : undefined,
-    });
     let hold =
       fault?.kind === 'hold-indexing'
         ? new IndexingHold(
@@ -122,15 +119,32 @@ export async function runScenario(
             ),
           )
         : undefined;
-    let offset = logSize(stack.config.logFile);
-    let session;
     let holdTimer: NodeJS.Timeout | undefined;
-    try {
-      if (hold && fault?.kind === 'hold-indexing') {
+    // The hold starts as the first card write reaches the proxy, so the
+    // write is saved with indexing paused however long the model read first.
+    // Not a source write: its lint needs the workers, so while they're paused
+    // it's refused (`lint-unavailable`) and saves nothing.
+    let startHold = (tool: string) => {
+      if (
+        hold &&
+        fault?.kind === 'hold-indexing' &&
+        !holdTimer &&
+        CARD_WRITE_TOOLS.has(tool)
+      ) {
         context.activeHolds.add(hold);
         hold.pause();
         holdTimer = setTimeout(() => hold.resume(), fault.holdMs);
       }
+    };
+    let proxy = await startProxy({
+      upstream: mcpResource(stack.config),
+      token: grant.token,
+      dropTool: fault?.kind === 'drop-answer' ? fault.tool : undefined,
+      onCall: startHold,
+    });
+    let offset = logSize(stack.config.logFile);
+    let session;
+    try {
       session = await runSession({
         client,
         prompt: scenario.prompt,
@@ -206,5 +220,12 @@ export async function runScenario(
       await endGrant(db, grantId);
     }
     await stack.forgetWorkspace(realmUrl);
+    // A workspace left behind is only clutter, so a failed delete is said,
+    // not thrown.
+    await stack.deleteWorkspace(realmUrl).catch((error: unknown) => {
+      console.error(
+        `[harness] couldn't delete ${realmUrl}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
   }
 }
