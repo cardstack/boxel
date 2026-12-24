@@ -27,6 +27,7 @@ import {
   invokeOperationTool,
 } from '../src/tools/invoke-operation.ts';
 import { MCP_TOOLS } from '../src/tools.ts';
+import { DROPPED_NEXT } from '../src/write-core.ts';
 
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
 const REALM = 'https://boxel.example/u/notes/';
@@ -516,6 +517,50 @@ test("the built-in update names the card's type, as the realm reads a card docum
   assert.deepEqual(
     (seen.batches[0].body['boxel:operations'] as { data?: unknown }[])[0].data,
     { attributes: { nickname: 'Kiwi' }, meta: { adoptsFrom: PET } },
+  );
+});
+
+test('a write names the fields the realm says it dropped, and says to fix them', async () => {
+  let { realmAccess } = access({
+    batch: (input) => ({
+      'atomic:results': [
+        {
+          data: {
+            type: 'card',
+            id: CARD,
+            meta: {
+              version: 'v2',
+              droppedAttributes: ['firstNam'],
+              droppedRelationships: ['bestFrend'],
+            },
+          },
+        },
+      ],
+      writeId: input.writeId,
+      realm: REALM,
+    }),
+  });
+  let result = await call(
+    {
+      card: CARD,
+      name: 'update',
+      payload: { attributes: { firstNam: 'Kiwi' } },
+    },
+    realmAccess,
+  );
+  assert.equal(result.isError, undefined, JSON.stringify(result));
+  let answer = result.structuredContent as Record<string, unknown>;
+  assert.deepEqual(answer.saved, [
+    {
+      path: 'Pet/mango.json',
+      contentVersion: 'v2',
+      droppedAttributes: ['firstNam'],
+      droppedRelationships: ['bestFrend'],
+    },
+  ]);
+  assert.ok(
+    (answer.next as string).endsWith(` ${DROPPED_NEXT}`),
+    answer.next as string,
   );
 });
 
