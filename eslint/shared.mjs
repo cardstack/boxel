@@ -249,6 +249,10 @@ export function baseImportsOnlyConfig({ ignores = [] } = {}) {
       // The same files are linted with the rules these directives name
       // elsewhere (the realm lint engine), so they are not unused there.
       linterOptions: { reportUnusedDisableDirectives: 'off' },
+      // Set for the reason `rootConfig` sets it.
+      languageOptions: {
+        parserOptions: { tsconfigRootDir: import.meta.dirname },
+      },
       plugins: {
         '@cardstack/boxel': boxel,
         '@typescript-eslint': ts.plugin,
@@ -333,6 +337,9 @@ const CARD_CODE_RULES = {
   // `requestAnimationFrame` callbacks that write tracked state run outside
   // Glimmer's render loop and are invisible to the test waiters.
   '@cardstack/boxel/no-raf-for-state': 'error',
+  // Named here because only the `.gts` block extends the boxel recommended
+  // config, which sets it.
+  '@cardstack/boxel/no-url-form-base-imports': 'error',
 };
 
 // For a realm held to the repository's own rules, formatting included, and to

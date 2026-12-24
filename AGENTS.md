@@ -232,9 +232,9 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 
 ### packages/software-factory
 
-- run `pnpm lint` directly in this directory to lint changes made to this package. It covers the package's own code and its realm, `realm/`, whose `.gts` files ESLint checks with `realm/eslint.config.mjs`. The type check needs boxel-icons and boxel-ui built (`pnpm build-common-deps` from the repo root).
+- run `pnpm lint` directly in this directory to lint changes made to this package. It covers the package's own code, its realm (`realm/`) and its fixture realms (`test-fixtures/`). ESLint checks the realms' `.gts` files with the `eslint.config.mjs` in each of those two directories. The type check needs boxel-icons and boxel-ui built (`pnpm build-common-deps` from the repo root).
 - run `pnpm lint:fix` directly in this directory to apply the fixes that can be made automatically.
-- To see which card definitions in the realm Node indexing can't read (ADR 066), set the rollout stage: `INDEXING_STAGE=browser-fallback pnpm lint:js`. In the default stage lint doesn't report them.
+- To see which card definitions in those realms Node indexing can't read (ADR 066), set the rollout stage: `INDEXING_STAGE=browser-fallback pnpm lint:js`. In the default stage lint doesn't report them.
 - `packages/software-factory/AGENTS.md` lists the package's test commands. CI doesn't run the realm's own `realm/*.test.gts` files.
 
 ## PR Instructions

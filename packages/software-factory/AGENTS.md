@@ -29,8 +29,8 @@ local clone of the pinned cardstack/boxel-skills release (`boxel`,
 - `pnpm test:node` — QUnit node tests.
 - `pnpm test:playwright` — Playwright e2e tests.
 - `pnpm lint` — eslint + prettier + glint (`ember-tsc`) + ember-template-lint.
-  ESLint checks the package's own code and the card modules in `realm/`, which
-  have their own config, `realm/eslint.config.mjs`.
+  ESLint checks the package's own code and the card modules in `realm/` and
+  `test-fixtures/`, which each have their own `eslint.config.mjs`.
 
 ## Key files
 
