@@ -1289,6 +1289,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         'clean',
         'the clean write is indexed before the lane is held',
       );
+      assert.strictEqual(
+        (await report('listed-broken', 30_000)).body.meta.write.outcome,
+        'errors',
+        'the broken write is indexed before the lane is held',
+      );
       await seedLongChain('listed-long', `${realmURL.href}person-1.json`);
       let release = await holdIndexingLane(dbAdapter, realmURL.href, {
         priority: userInitiatedPriority,
