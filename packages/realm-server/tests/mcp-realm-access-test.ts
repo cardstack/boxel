@@ -62,7 +62,10 @@ import { readCardTool } from '@cardstack/mcp-server/src/tools/read-card';
 import { fetchTool } from '@cardstack/mcp-server/src/tools/fetch';
 import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
 import type { McpTool } from '@cardstack/mcp-server/src/types';
-import { computeContentHash } from '@cardstack/runtime-common/content-hash';
+import {
+  CONTENT_HASH_WHOLE_LIMIT_BYTES,
+  computeContentHash,
+} from '@cardstack/runtime-common/content-hash';
 import {
   connectorRefusal,
   inProcessRealmAccess,
@@ -1459,14 +1462,20 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(cut.truncated, 'says it was cut');
     assert.strictEqual(whole.content, content, 'read whole when it asks');
     assert.strictEqual(whole.truncated, undefined);
-    assert.strictEqual(
-      cut.version,
-      computeContentHash(content),
-      "the cut read carries the whole file's version",
-    );
-    assert.strictEqual(whole.version, cut.version);
+    assert.strictEqual(whole.version, computeContentHash(content));
+    if (cut.version !== undefined) {
+      assert.strictEqual(
+        cut.version,
+        whole.version,
+        "a cut read's version, where given, is the whole file's",
+      );
+    }
 
-    let limit = sizeLimitsFromEnv().file;
+    // The write limit, held to what a content hash covers whole.
+    let limit = Math.min(
+      sizeLimitsFromEnv().file,
+      CONTENT_HASH_WHOLE_LIMIT_BYTES,
+    );
     writeFileSync(join(readRealmPath, 'huge.txt'), 'b'.repeat(limit + 10));
     let huge = await access.readFile(
       { url: `${READ_REALM}huge.txt`, maxBytes: limit * 2 },

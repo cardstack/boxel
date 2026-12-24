@@ -106,13 +106,18 @@ async function fetchFile<C extends McpCaller>(
   }
   // The URL the read resolved to: a card's URL resolves to its `.json`.
   let url = file.url;
+  // A read that took only part of a file the realm recorded no version for
+  // carries none, so the version is the content hash from the file's
+  // metadata (`computeContentHashFromRanges` and `computeContentHash` agree
+  // by design). An index behind the file only costs an edit a
+  // `version-conflict`.
+  let etag =
+    file.version ??
+    (file.truncated
+      ? await contentHashOf(url, caller, realmAccess)
+      : undefined);
   if (file.encoding === 'base64') {
-    // A result carries no bytes of a binary file. A read that couldn't tell
-    // the whole file's version, as for one past what the realm hashes on a
-    // read, takes its content hash from its metadata
-    // (`computeContentHashFromRanges` and `computeContentHash` agree by
-    // design).
-    let etag = file.version ?? (await contentHashOf(url, caller, realmAccess));
+    // A result carries no bytes of a binary file.
     return toolResult({
       ...entryOf(url, titleOf(undefined, url)),
       text: '',
@@ -131,7 +136,7 @@ async function fetchFile<C extends McpCaller>(
       ...entryOf(url, titleOf(undefined, url)),
       text: file.content,
       metadata: {
-        ...(file.version !== undefined ? { etag: file.version } : {}),
+        ...(etag !== undefined ? { etag } : {}),
         contentType: file.contentType,
         ...(file.size ? { size: file.size } : {}),
       },

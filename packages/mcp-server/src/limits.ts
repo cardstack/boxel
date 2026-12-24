@@ -52,8 +52,8 @@ export const DEFAULT_LIMITS: Limits = {
 // The most bytes of a file a read takes for a result held to
 // `resultBytes`: a binary file is answered as base64, a third longer than
 // its bytes, and 1 KiB is left for the rest of the result (its URL, its media
-// type). A read is cut there whatever `maxBytes` it asks for, so no read
-// takes more of a file than can be answered.
+// type). A read that names no `maxBytes` is cut there, so it takes no more
+// of a file than can be answered.
 export function readBytesWithin(resultBytes: number): number {
   return Math.floor(((resultBytes - 1024) * 3) / 4);
 }

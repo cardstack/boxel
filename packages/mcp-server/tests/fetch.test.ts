@@ -403,6 +403,47 @@ test('a read the realm already cut is marked truncated, though it fits, and read
   assert.equal(report.truncated, true);
 });
 
+test("a cut page of a file the realm recorded no version for takes the hash its metadata records, and a whole read doesn't ask", async () => {
+  let seen = seeing();
+  let realmAccess = answering(
+    {
+      [MODULE]: {
+        url: MODULE,
+        content: 'export',
+        contentType: 'text/x-glimmer',
+        truncated: true,
+        size: 90_000,
+      },
+    },
+    { [MODULE]: fileMeta(MODULE, 'person.gts', 'text/x-glimmer') },
+    seen,
+  );
+  let result = await call({ id: MODULE, offset: 40_000 }, realmAccess);
+  let { metadata } = result.structuredContent as {
+    metadata: Record<string, unknown>;
+  };
+  assert.equal(metadata.etag, 'hash-of-person.gts');
+  assert.deepEqual(seen.cardReads, [MODULE]);
+
+  let whole = seeing();
+  await call(
+    { id: MODULE },
+    answering(
+      {
+        [MODULE]: {
+          url: MODULE,
+          content: MODULE_SOURCE,
+          contentType: 'text/x-glimmer',
+          version: 'v',
+        },
+      },
+      {},
+      whole,
+    ),
+  );
+  assert.deepEqual(whole.cardReads, []);
+});
+
 test('the last page of a file has no nextOffset', async () => {
   let result = await call(
     { id: MODULE, offset: 40_000 },

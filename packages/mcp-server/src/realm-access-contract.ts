@@ -608,11 +608,10 @@ export function realmAccessContract<C extends McpCaller>(
       assert.strictEqual(read.url, file);
       assert.strictEqual(read.content, READ_WORKSPACE.fileContent.slice(0, 3));
       assert.strictEqual(read.truncated, true);
-      assert.ok(read.version !== undefined, 'a version an edit can name');
-      assert.strictEqual(
-        read.version,
-        (whole as SourceFile).version,
-        "the whole file's, not the part read",
+      assert.ok(
+        read.version === undefined ||
+          read.version === (whole as SourceFile).version,
+        `a version, where given, is the whole file's: ${read.version}`,
       );
       assert.ok(
         read.size === undefined ||

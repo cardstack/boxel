@@ -46,7 +46,7 @@ export const readCardTool: McpTool = {
       '- `can` lists what you may do to the card now (`update`, `delete`). It is advisory: each call is judged again when it is made.',
       '- A card that failed to index answers its `error` instead of its fields. Read its file with `fetch`, fix it, and read the card again.',
       '- A workspace may reshape what a read of its cards answers. Then `projected` is true, and `card` is the card as the workspace gave it, which may lack any of the members above.',
-      '- A card too large for a result is refused `result-too-large`, with its `etag` and `contentVersion`. Read its `.json` file with `fetch`, a page at a time; to update it, send that `contentVersion`.',
+      '- A card too large for a result is refused `result-too-large`, with its `contentVersion`. Read its `.json` file with `fetch`, a page at a time; to update it, send that `contentVersion`.',
       '- After writing the card, pass the writeId the write answered as `afterWrite`. The read waits up to 5 seconds for the write to index, and `check` says how it went, as `boxel_check` answers it.',
       "- For a file, or a card's `.json` file as it is saved, use `fetch`.",
     ].join('\n'),
@@ -225,7 +225,7 @@ async function checkOf<C extends McpCaller>(
 // refused `result-too-large` here, pointing at its file, which `fetch` reads
 // in pages, since the handler's own refusal asks for a narrower query or fewer
 // fields, which this tool doesn't take. The refusal keeps the card's
-// versions, so a model can still update a card it can't read whole. The
+// `contentVersion`, so a model can still update a card it can't read whole. The
 // limit is the connector's, so this
 // is not a decision the realm makes (ADR 057 §1.2, §1.5).
 function boundedCardAnswer(
@@ -254,14 +254,13 @@ function boundedCardAnswer(
   }
   if (resultTextBytes(result) > resultBytes) {
     report.refused = 'result-too-large';
-    let { etag, contentVersion } = value;
+    let { contentVersion } = value;
     return {
       isError: true,
       ...toolResult({
         refused: 'result-too-large',
         message: `The card was larger than the connector's limit of ${resultBytes} bytes.`,
         next: `Read its file with \`fetch\` (id \`${value.id}.json\`) a page at a time. To update it, send this \`contentVersion\`.`,
-        ...(etag !== undefined ? { etag } : {}),
         ...(contentVersion !== undefined ? { contentVersion } : {}),
       }),
     };

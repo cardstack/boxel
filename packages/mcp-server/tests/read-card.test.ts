@@ -525,7 +525,7 @@ test("errors that don't fit beside the card are left to boxel_check, and the car
   assert.equal(report.truncated, true, "the call's report says it was cut");
 });
 
-test('a card too large for a result is refused with its versions, and the model is pointed at its file, which fetch reads in pages', async () => {
+test('a card too large for a result is refused with its contentVersion, and the model is pointed at its file, which fetch reads in pages', async () => {
   let data = READ.document.data as JsonApiResource;
   let large: CardRead = {
     ...READ,
@@ -556,7 +556,7 @@ test('a card too large for a result is refused with its versions, and the model 
     'content-hash-1',
     'the version an update sends, though the card is not answered',
   );
-  assert.equal(value.etag, 'W/"index-1"');
+  assert.equal('etag' in value, false, "the index's etag no edit takes");
   assert.equal(report.refused, 'result-too-large');
 });
 

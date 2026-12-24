@@ -104,7 +104,10 @@ import {
   type ReadFileInput,
   type ScopedCSSRead,
 } from '@cardstack/runtime-common/realm-procedures/procedures/read-file';
-import { computeContentHash } from '@cardstack/runtime-common/content-hash';
+import {
+  CONTENT_HASH_WHOLE_LIMIT_BYTES,
+  computeContentHash,
+} from '@cardstack/runtime-common/content-hash';
 import type { OperationSourceBody } from '@cardstack/runtime-common/card-operations/types';
 import { inferContentType } from '@cardstack/runtime-common/infer-content-type';
 import {
@@ -485,19 +488,19 @@ export function inProcessRealmAccess(
       }
       // A read that names no `maxBytes` takes what a result can hold. One
       // that names it takes up to the largest text file a write holds, so an
-      // edit reads its file whole, and no more, whatever it asks for. A file
-      // whose version the realm didn't record is read that far to hash it.
-      let whole = Math.max(
-        readBytesWithin(host.mcpLimits.resultBytes),
-        sizeLimitsFromEnv().file,
-      );
+      // edit reads its file whole, and no more, whatever it asks for. That is
+      // held to what a content hash covers whole: past it the hash samples
+      // the file's ends, and an edit's version check would miss a change in
+      // its middle.
       let range = {
         offset,
         maxBytes: Math.min(
           maxBytes ?? readBytesWithin(host.mcpLimits.resultBytes),
-          whole,
+          Math.max(
+            readBytesWithin(host.mcpLimits.resultBytes),
+            Math.min(sizeLimitsFromEnv().file, CONTENT_HASH_WHOLE_LIMIT_BYTES),
+          ),
         ),
-        hashWithin: whole,
       };
       let read = (url: string) =>
         runInRealm(host, url, sourceReadOf, caller, {
@@ -1864,17 +1867,15 @@ function sourceReadOf(
   >;
 }
 
-// The part of a file a read takes: `maxBytes` from `offset`. A file whose
-// version the realm didn't record is read up to `hashWithin` bytes, so the
-// read can hash it whole.
+// The part of a file a read takes: `maxBytes` from `offset`.
 interface ReadRange {
   offset: number;
   maxBytes: number;
-  hashWithin: number;
 }
 
 // The contract's answer for what a source read found: the file, the part of
-// it `range` names, with the whole file's version; another file to read
+// it `range` names, with the whole file's version where the realm recorded
+// one or the read took all of it; another file to read
 // instead, which a reader is redirected to; nothing there, worded as the
 // route's 404; or a policy that did not compile, worded as the route's 500.
 async function sourceFileOf(
@@ -1934,12 +1935,11 @@ async function sourceFileOf(
       if (opened.body === undefined) {
         throw new Error(`bug: a source read of ${url} for /mcp read no bytes`);
       }
-      // The read stops at the end of the range, where the realm recorded the
-      // file's version, and otherwise reads on to hash the file whole.
-      let end = range.offset + range.maxBytes;
+      // The read stops at the end of its range, so a page never costs more
+      // than the file up to it.
       let { bytes, truncated } = await bytesOf(
         opened.body,
-        source.version ? end : Math.max(end, range.hashWithin),
+        range.offset + range.maxBytes,
       );
       return sourceFileFrom(url, source.contentType, bytes, range, {
         more: truncated,
