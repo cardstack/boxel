@@ -88,15 +88,20 @@ export function skillReadType(id: string): StoreReadType {
   return isMarkdownSkillId(id) ? 'file-meta' : 'card';
 }
 
+// A skill's id without its origin and file name:
+// https://host/user/skills/trip-planner/SKILL.md → "user/skills/trip-planner"
+export function skillPath(id: string): string {
+  return id
+    .replace(/\/(SKILL\.(md|markdown)|index)?$/i, '')
+    .replace(/^https?:\/\/[^/]+\//i, '');
+}
+
 // A skill's id as its name, for when its title isn't loaded:
 // …/skills/boxel-showcase-director/SKILL.md → "showcase director"
 export function skillNameFromId(id: string): string {
-  // Taken from the whole id, so a skill at a realm's root is named by the realm:
-  // @cardstack/skills/SKILL.md → "skills"
-  let segment = id
-    .replace(/\/(SKILL\.(md|markdown)|index)?$/i, '')
-    .split('/')
-    .pop();
+  // `skillPath` keeps a prefix, so a skill at a realm's root is named by the
+  // realm: @cardstack/skills/SKILL.md → "skills"
+  let segment = skillPath(id).split('/').pop();
   return decodedLastSegmentOfIdentifier(`/${segment}`)
     .replace(/\.(md|markdown|json)$/i, '')
     .replace(/^boxel-/, '')

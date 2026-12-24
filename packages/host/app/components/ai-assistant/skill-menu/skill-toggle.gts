@@ -27,6 +27,7 @@ import consumeContext from '@cardstack/host/helpers/consume-context';
 import {
   isMarkdownSkillId,
   skillName,
+  skillPath,
   skillReadType,
 } from '@cardstack/host/lib/skill-tools';
 import type { RoomSkill } from '@cardstack/host/resources/room';
@@ -85,7 +86,7 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
   }
 
   // Unavailable skills of the same name are told apart by their realm's name,
-  // or by id when that is unknown or shared too.
+  // by path when that is unknown or shared too, or else by id.
   private get unavailableName(): string {
     let name = this.displayTitle;
     let { cardId, skills } = this.args;
@@ -100,9 +101,12 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
     }
     let realmNames = namesakes.map((s) => this.realm.info(s.cardId).name);
     let realmName = this.realm.info(cardId).name;
-    return realmName === UNKNOWN_REALM_NAME || realmNames.includes(realmName)
-      ? `${name} in ${cardId}`
-      : `${name} in ${realmName}`;
+    if (realmName !== UNKNOWN_REALM_NAME && !realmNames.includes(realmName)) {
+      return `${name} in ${realmName}`;
+    }
+    let path = skillPath(cardId);
+    let isShared = namesakes.some((s) => skillPath(s.cardId) === path);
+    return `${name} in ${isShared ? cardId : path}`;
   }
 
   private get isCreating() {
@@ -165,13 +169,14 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
         >
           <:default>
             <div class='pill-content'>
-              <div class='card-content' title={{@cardId}}>
-                <span
-                  class={{cn
-                    'unavailable-name'
-                    wraps=(not (eq this.unavailableName this.displayTitle))
-                  }}
-                >{{this.unavailableName}}</span>
+              <div
+                class={{cn
+                  'card-content'
+                  wraps=(not (eq this.unavailableName this.displayTitle))
+                }}
+                title={{@cardId}}
+              >
+                <span class='unavailable-name'>{{this.unavailableName}}</span>
                 <span class='unavailable-note'>(unavailable)</span>
               </div>
             </div>
@@ -291,7 +296,8 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
         text-overflow: ellipsis;
       }
       /* what tells namesakes apart comes last, so it can't be cut off */
-      .wraps {
+      .skill-toggle--unavailable .wraps {
+        display: block;
         white-space: normal;
         overflow-wrap: anywhere;
       }

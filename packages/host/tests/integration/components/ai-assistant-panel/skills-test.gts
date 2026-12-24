@@ -404,7 +404,7 @@ Instructions live in the markdown body.
     }
   });
 
-  test('unavailable skills of the same name are told apart by realm, or by id', async function (assert) {
+  test('unavailable skills of the same name are told apart by realm, or by path', async function (assert) {
     let inTestRealm = `${testRealmURL}skills/trip-planner/SKILL.md`;
     let inBaseRealm = '@cardstack/base/skills/trip-planner/SKILL.md';
     let current = `${testRealmURL}skills/menu-writer/SKILL.md`;
@@ -422,8 +422,8 @@ Instructions live in the markdown body.
     for (let [id, name] of [
       [inTestRealm, `trip planner in ${realmName} (unavailable)`],
       [inBaseRealm, 'trip planner in Base Workspace (unavailable)'],
-      [current, `menu writer in ${current} (unavailable)`],
-      [archived, `menu writer in ${archived} (unavailable)`],
+      [current, 'menu writer in test/skills/menu-writer (unavailable)'],
+      [archived, 'menu writer in test/archive/menu-writer (unavailable)'],
       [unique, 'packing list (unavailable)'],
     ]) {
       let row = `[data-test-skill-unavailable="${id}"]`;
