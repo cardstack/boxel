@@ -23,6 +23,9 @@ import {
   type UnresolvedHostRouteLinkRecords,
   MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS,
   UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL,
+  MAX_TEMPLATE_SEARCH_RESULTS,
+  TEMPLATE_SEARCH_RESULTS_GLOBAL,
+  type TemplateSearchResults,
   VISIT_PASS_ORDER,
   serializeRenderRouteOptions,
   logger,
@@ -2526,6 +2529,9 @@ export class RenderRunner {
         // most, unless the tab was evicted or timed out and may not answer.
         let unresolvedHostRouteLinks: UnresolvedHostRouteLinkRecords | null =
           null;
+        // The cards a search in the card's templates returned, read with
+        // the links above.
+        let templateSearchResults: TemplateSearchResults | null = null;
         if (
           visitType === 'prerender-html' &&
           !poolInfo.evicted &&
@@ -2533,6 +2539,9 @@ export class RenderRunner {
         ) {
           unresolvedHostRouteLinks = await abortable(signal, () =>
             this.#readUnresolvedHostRouteLinks(page),
+          );
+          templateSearchResults = await abortable(signal, () =>
+            this.#readTemplateSearchResults(page),
           );
         }
 
@@ -2618,6 +2627,9 @@ export class RenderRunner {
                 unresolvedHostRouteLinksDropped:
                   unresolvedHostRouteLinks.dropped,
               }
+            : {}),
+          ...(templateSearchResults?.ids.length
+            ? { templateSearchResults }
             : {}),
           iconHTML,
           isolatedHTML,
@@ -3333,6 +3345,36 @@ export class RenderRunner {
           ? record.dropped
           : 0;
       return { links, dropped };
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  // The record of the cards a search in the card's templates returned
+  // (`TemplateSearchResults`). Best-effort: null when the host build has no
+  // record or the page died mid-call.
+  async #readTemplateSearchResults(
+    page: Page,
+  ): Promise<TemplateSearchResults | null> {
+    try {
+      let record = (await page.evaluate((name: string) => {
+        let value = (globalThis as Record<string, unknown>)[name] as
+          | { ids?: unknown; truncated?: unknown }
+          | undefined;
+        return value ? { ids: value.ids, truncated: value.truncated } : null;
+      }, TEMPLATE_SEARCH_RESULTS_GLOBAL)) as {
+        ids?: unknown;
+        truncated?: unknown;
+      } | null;
+      if (!record || !Array.isArray(record.ids)) {
+        return null;
+      }
+      let ids = record.ids.filter((id): id is string => typeof id === 'string');
+      return {
+        ids: ids.slice(0, MAX_TEMPLATE_SEARCH_RESULTS),
+        truncated:
+          record.truncated === true || ids.length > MAX_TEMPLATE_SEARCH_RESULTS,
+      };
     } catch (_e) {
       return null;
     }

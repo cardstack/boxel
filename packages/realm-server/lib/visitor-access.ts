@@ -32,8 +32,9 @@ import { realmHoldsExtensionlessSourceModule } from './realm-routing.ts';
 // too, since the route finds its card with one.
 //
 // A card's template can also run its own search. The realm renders its cards
-// as itself, so the search finds cards a visitor can't, and the render
-// records them as deps. A page drawn for a visitor runs the same search, and
+// as itself, so the search finds cards a visitor can't. The render stores the
+// cards each search returned with the card's prerendered HTML, and records a
+// dep on each one it loaded rather than showed from its HTML. A page drawn for a visitor runs the same search, and
 // shows only what the rules open (ADR 062). Nothing links to these cards, so
 // their types are not opened unless the person opening the site chooses
 // them: the report lists each such type with the cards a search found, and
@@ -181,6 +182,9 @@ interface IndexRow {
   // prerendered HTML needs. A link the card's template renders is recorded
   // only in the second.
   deps: string[];
+  // The cards a search in its templates returned when its HTML was rendered
+  // (`diagnostics.templateSearchResults`).
+  searched: string[];
   title: string | undefined;
 }
 
@@ -297,6 +301,7 @@ async function indexRows(
 ): Promise<Map<string, IndexRow>> {
   let result = (await query(dbAdapter, [
     `SELECT i.url, i.type, i.types, i.deps, ph.deps AS render_deps,`,
+    `ph.diagnostics->'templateSearchResults' AS searched,`,
     `i.search_doc->>'cardTitle' AS title`,
     `FROM boxel_index AS i ${prerenderedJoin()}`,
     `WHERE i.realm_url =`,
@@ -308,6 +313,7 @@ async function indexRows(
     types: string[] | string | null;
     deps: string[] | string | null;
     render_deps: string[] | string | null;
+    searched: string[] | string | null;
     title: string | null;
   }[];
   let rows = new Map<string, IndexRow>();
@@ -327,6 +333,7 @@ async function indexRows(
       typeKey: types[0],
       types,
       deps: [...new Set([...jsonList(row.deps), ...jsonList(row.render_deps)])],
+      searched: jsonList(row.searched),
       title: row.title ?? undefined,
     });
   }
@@ -580,11 +587,12 @@ interface Reach {
 }
 
 // The cards, files and modules in this realm that serving the seed cards
-// needs, leaving out the cards in `skip`. Every card in this realm a seed's deps name is walked
-// in turn. A card's deps (both index channels, see `IndexRow`) name the
-// cards it links to and the files it shows, as well as its modules (see
-// `cardModules`). The rules open every card walked, so a read of each
-// answers its query-backed fields, and the cards they name are walked too.
+// needs, leaving out the cards in `skip`. Every card in this realm a seed's
+// deps or template searches name is walked in turn. A card's deps (both index
+// channels, see `IndexRow`) name the cards it links to and the files it
+// shows, as well as its modules (see `cardModules`). The rules open every
+// card walked, so a read of each answers its query-backed fields, and the
+// cards they name are walked too.
 async function reach(
   realm: Realm,
   rows: Map<string, IndexRow>,
@@ -612,7 +620,8 @@ async function reach(
     for (let module of await cardModules(realm, id)) {
       result.modules.add(module);
     }
-    for (let dep of rows.get(id)!.deps) {
+    let row = rows.get(id)!;
+    for (let dep of [...row.deps, ...row.searched]) {
       let url = depURL(realm, dep);
       if (!url) {
         continue;
@@ -694,10 +703,9 @@ async function cardLinks(
 }
 
 // The cards the walk reached that no link and no query-backed field leads to
-// from the seeds. A card's render deps name every card its template loaded,
-// and a template that runs its own search loads the cards the search found.
-// The render runs as the realm, which reads every card, so these are cards a
-// search in a template found, or that other template code loaded.
+// from the seeds: the cards a search in a template returned, and any other
+// card template code loaded. The render runs as the realm, which reads every
+// card, so the search finds cards a visitor can't read.
 async function foundByTemplates(
   rows: Map<string, IndexRow>,
   seeds: string[],

@@ -694,11 +694,38 @@ module(basename(import.meta.filename), function (hooks) {
   test("a search in the home card's template lists the types it finds, and opens one only when it is chosen", async function (assert) {
     let searching = realm(SEARCHING);
     await settlePrerenderHtmlJobs(db, SEARCHING, { timeout: 120_000 });
+    // Render the home card again now that every author has its HTML, so the
+    // search shows Bob from his HTML and the render loads no author, as on a
+    // running site.
+    await searching.write(
+      'index.json',
+      card(
+        './home',
+        'Home',
+        { headline: 'Welcome back' },
+        {
+          'posts.0': { links: { self: './posts/first' } },
+          'posts.1': { links: { self: './posts/second' } },
+        },
+      ),
+    );
+    await settlePrerenderHtmlJobs(db, SEARCHING, { timeout: 120_000 });
     let home = await prerenderedHtmlRowFor(db, `${SEARCHING}index.json`);
     let html = home?.isolated_html ?? '';
     assert.true(
+      html.includes('Welcome back'),
+      `the home card rendered again: ${html}`,
+    );
+    assert.true(
       html.includes(`${SEARCHING}secret/bob`),
       `the render drew the author the search found: ${html}`,
+    );
+    assert.true(
+      (
+        (home?.diagnostics as { templateSearchResults?: string[] } | null)
+          ?.templateSearchResults ?? []
+      ).some((id) => id.endsWith('secret/bob')),
+      'the row records the author the search returned',
     );
     let author = { module: `${SEARCHING}author`, name: 'Author' };
     let authorRule = (linked: { rules: VisitorAccessRule[] }) =>

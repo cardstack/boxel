@@ -36,6 +36,7 @@ import {
   type CapturesMeta,
   parseRenderRouteOptions,
   serializeRenderRouteOptions,
+  startTemplateSearchResults,
   logger as runtimeLogger,
   type BuildModelDiagnostics,
   type BuildModelStagesMs,
@@ -536,6 +537,8 @@ export default class RenderRoute extends Route<Model> {
     // Same reason for the links that don't resolve: the record the visit
     // reads after the format renders holds this card's links alone.
     this.hostRouteLinks.startUnresolvedLinkRecord();
+    // And for the cards a search in its template returns.
+    startTemplateSearchResults();
     // Same reason: a stale bucket set from the previous card must not be
     // readable as this build's. The trivial file branches below return
     // before any stage runs, so they leave this empty.
