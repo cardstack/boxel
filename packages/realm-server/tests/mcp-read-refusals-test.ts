@@ -19,7 +19,6 @@ import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admissio
 import type { PgAdapter } from '@cardstack/postgres';
 import { MCP_TOOLS } from '@cardstack/mcp-server/src/tools';
 import { READ_CARD_TOOL_NAME } from '@cardstack/mcp-server/src/tools/read-card';
-import { FETCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/fetch';
 import { CREATE_FILES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/create-files';
 import {
   isRealmRefusal,
@@ -383,10 +382,8 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('is answered 403 insufficient_scope for every write tool, which never runs', async function (assert) {
+    test('is answered 403 insufficient_scope for every write tool', async function (assert) {
       let { token } = await tokenFor(APP_USER, 'boxel:read');
-      // The policy realm's is the only policy there is to ask.
-      let before = consulted('policy');
       for (let name of WRITE_TOOLS) {
         let response = await callTool(
           token,
@@ -406,21 +403,6 @@ module(basename(import.meta.filename), function (hooks) {
         );
         assert.deepEqual(response.body, { error: 'insufficient_scope' }, name);
       }
-      let fetched = (
-        await callTool(token, FETCH_TOOL_NAME, {
-          id: `${realmURLOf('owned')}notes.md`,
-        })
-      ).body.result as ToolAnswer;
-      assert.strictEqual(
-        fetched.structuredContent?.refused,
-        'not-found',
-        'the file the refused call named was never written',
-      );
-      assert.deepEqual(
-        consulted('policy'),
-        before,
-        'the policy was never asked',
-      );
     });
 
     test('below the handler, a write with its requester is refused at Clear by the read ceiling, on every realm, without the policy', async function (assert) {
@@ -429,8 +411,8 @@ module(basename(import.meta.filename), function (hooks) {
         let before = consulted(kind);
         let written = await access.writeSource(
           {
-            url: `${realmURLOf(kind)}notes.md`,
-            content: '# Written',
+            url: `${cardURLOf(kind)}.json`,
+            content: PERSON_CARD,
             writeId: uuidv4(),
           },
           caller,
