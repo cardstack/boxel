@@ -99,13 +99,10 @@ class Edit extends Component<typeof DateRangeField> {
     this.range = { start: fromIso(next.start), end: fromIso(next.end) };
   }
 
+  // Writes both ends, so an end left unpicked can't keep its old date.
   write() {
-    if (this.range.start) {
-      this.args.model.start = this.range.start;
-    }
-    if (this.range.end) {
-      this.args.model.end = this.range.end;
-    }
+    this.args.model.start = this.range.start ?? undefined;
+    this.args.model.end = this.range.end ?? undefined;
   }
 
   @action save(close: () => void) {
@@ -113,24 +110,21 @@ class Edit extends Component<typeof DateRangeField> {
     close();
   }
 
-  // Closing without saving drops the range being picked.
-  @action onOpenChange(open: boolean) {
-    if (!open) {
-      this.range = {
-        start: this.args.model.start,
-        end: this.args.model.end,
-      };
-    }
+  // Opening starts from the stored range, which may have changed since the form
+  // rendered; closing without saving drops the range being picked.
+  @action onOpenChange() {
+    this.range = {
+      start: this.args.model.start,
+      end: this.args.model.end,
+    };
   }
 
-  // Reset empties the field, for a range that shouldn't be set at all.
+  // Clears the range being picked; saving it then empties the field.
   @action reset() {
     this.range = {
       start: null,
       end: null,
     };
-    this.args.model.start = undefined;
-    this.args.model.end = undefined;
   }
 
   <template>
