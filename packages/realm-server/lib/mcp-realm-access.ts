@@ -224,9 +224,9 @@ export function inProcessRealmAccess(
     // Through the realm's own `execute`, as the directory route is served,
     // so the tool and the route give one answer for one user (ADR 057
     // §1.1).
-    listDirectory: (input, caller) =>
-      runInRealm(host, input.url, listDirectory, caller, {
-        input: (target) => target,
+    listDirectory: ({ url: named, page, omitDates, omitNames }, caller) =>
+      runInRealm(host, named, listDirectory, caller, {
+        input: (target) => ({ ...target, page, omitDates, omitNames }),
         // The route answers this 404.
         answer: (listing, url) =>
           listing ?? {

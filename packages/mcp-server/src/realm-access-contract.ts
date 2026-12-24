@@ -21,6 +21,7 @@ import {
   type CardDocument,
   type CheckCapabilitiesInput,
   type CreateWorkspaceInput,
+  type ListDirectoryInput,
   type LintReport,
   type OperationsResults,
   type Outcome,
@@ -723,6 +724,56 @@ export function realmAccessContract<C extends McpCaller>(
       assert.deepEqual(await entries(`${url}${READ_WORKSPACE.directory}/`), [
         READ_WORKSPACE.file,
       ]);
+    };
+    tests[
+      'listDirectory: a page of a directory answers its total, without the names left out, and without dates when asked'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let listed = async (input: Omit<ListDirectoryInput, 'url'>) => {
+        let outcome = await harness
+          .access()
+          .listDirectory({ url, ...input }, reader);
+        assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+        let { data, meta } = outcome as {
+          data: { relationships: Record<string, { meta?: object }> };
+          meta?: { total?: number };
+        };
+        return { relationships: data.relationships, total: meta?.total };
+      };
+      let whole = await listed({});
+      assert.strictEqual(
+        whole.total,
+        undefined,
+        'an unpaged listing has no total',
+      );
+      let names = Object.keys(whole.relationships);
+      assert.ok(
+        names.length >= 2,
+        'the workspace root holds at least two entries',
+      );
+      let pages = [];
+      for (let number of [0, 1]) {
+        let page = await listed({ page: { number, size: 1 } });
+        assert.strictEqual(page.total, names.length);
+        pages.push(...Object.keys(page.relationships));
+      }
+      assert.deepEqual(pages, names.slice(0, 2), 'each page is the next slice');
+      let without = await listed({
+        page: { number: 0, size: names.length },
+        omitNames: [READ_WORKSPACE.directory],
+        omitDates: true,
+      });
+      assert.strictEqual(without.total, names.length - 1);
+      assert.deepEqual(
+        Object.keys(without.relationships),
+        names.filter((name) => name !== `${READ_WORKSPACE.directory}/`),
+      );
+      for (let [name, entry] of Object.entries(without.relationships)) {
+        assert.ok(
+          !(entry.meta && 'lastModified' in entry.meta),
+          `${name} carries no date`,
+        );
+      }
     };
     tests[
       'listDirectory: a directory the workspace does not hold is not found'
