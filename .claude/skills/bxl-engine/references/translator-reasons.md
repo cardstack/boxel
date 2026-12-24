@@ -287,7 +287,16 @@ matter:
   card fails. The translation gives an instance of the field's type.
 - **A `null` list inside a compound value becomes `[]`.** `{ as }` gives `[]` for a
   `containsMany` that is given `null`, where JavaScript keeps the `null`. The
-  search doc is the same, and the serialized value isn't.
+  search doc is the same, and the serialized value isn't. Where the list is
+  `undefined`, as `tags` is in `new Money({ tags: this.vendor?.tags })` with
+  `vendor` empty, card-api can't serialize the JavaScript's value, so indexing
+  the card fails. The translation gives `[]`.
+- **Any other field of a compound value holds `null` where JavaScript's holds
+  `undefined`,** as `amount` does in `new Money({ amount: this.vendor?.amount })`
+  with `vendor` empty. The serialized value is the same. So is the search doc for
+  a number or a date, but for a string it holds `null` where JavaScript's leaves
+  the key out. A computed field of the compound value that reads `amount`
+  coerces a `null`, as above.
 - **A field class's own constructor isn't given the values.** `{ as }` makes
   the instance with no arguments and then sets its fields, so a constructor
   that changes what it is passed has nothing to change.

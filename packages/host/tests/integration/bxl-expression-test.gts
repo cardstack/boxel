@@ -6,6 +6,7 @@ import {
   field,
   getFields,
   getQueryableValue,
+  linksTo,
   serializeCard,
 } from '@cardstack/base/card-api';
 import DateField from '@cardstack/base/date';
@@ -406,8 +407,23 @@ module('Integration | bxl expressions on real cards', function (hooks) {
         },
       });
     }
+    class CostField extends FieldDef {
+      static displayName = 'Cost';
+      @field amount = contains(NumberField);
+      @field note = contains(StringField);
+      @field currency = contains(CurrencyField);
+      @field tags = containsMany(StringField);
+    }
+    class Vendor extends CardDef {
+      static displayName = 'Vendor';
+      @field amount = contains(NumberField);
+      @field note = contains(StringField);
+      @field currency = contains(CurrencyField);
+      @field tags = containsMany(StringField);
+    }
     class Order extends CardDef {
       static displayName = 'Order';
+      @field vendor = linksTo(Vendor);
       @field amount = contains(NumberField);
       @field currency = contains(CurrencyField);
       @field due = contains(DateField);
@@ -448,6 +464,15 @@ module('Integration | bxl expressions on real cards', function (hooks) {
           return [new PriceField({ amount: this.amount })];
         },
       });
+      @field vendorCost = contains(CostField, {
+        computeVia: function (this: JsOrder) {
+          return new CostField({
+            amount: this.vendor?.amount,
+            note: this.vendor?.note,
+            currency: this.vendor?.currency,
+          });
+        },
+      });
     }
     class BxlOrder extends Order {
       @field price = contains(PriceField, {
@@ -474,13 +499,28 @@ module('Integration | bxl expressions on real cards', function (hooks) {
           { as: PriceField },
         ),
       });
+      @field vendorCost = contains(CostField, {
+        computeVia: bxl(
+          jq`{ amount: .vendor.amount, note: .vendor.note, currency: .vendor.currency }`,
+          { as: CostField },
+        ),
+      });
+    }
+    // card-api can't serialize the `undefined` list the JavaScript gives here.
+    class VendorTags extends Order {
+      @field cost = contains(CostField, {
+        computeVia: bxl(jq`{ tags: .vendor.tags }`, { as: CostField }),
+      });
     }
     shimTestModule(loader, `${testRealmURL}orders`, {
       CurrencyField,
       CryptoField,
       PriceField,
+      CostField,
+      Vendor,
       JsOrder,
       BxlOrder,
+      VendorTags,
     });
 
     for (let [name, data] of Object.entries({
@@ -509,6 +549,7 @@ module('Integration | bxl expressions on real cards', function (hooks) {
             attributes?.prices,
             attributes?.quote,
             attributes?.quotes,
+            attributes?.vendorCost,
             meta.fields,
           ],
           searchDoc: [price, prices, quote, quotes],
@@ -516,6 +557,15 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       };
       assert.deepEqual(valuesOf(translated), valuesOf(js), name);
     }
+
+    let { attributes } = serializeCard(new VendorTags(), {
+      includeComputeds: true,
+    }).data;
+    assert.deepEqual(
+      (attributes?.cost as { tags: unknown }).tags,
+      [],
+      'a list read through an empty link',
+    );
   });
 
   // ===========================================================================
