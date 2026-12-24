@@ -1625,20 +1625,16 @@ module(basename(import.meta.filename), function () {
     });
   });
   module('module-cache-invalidation', function () {
-    test('extracts dependency keys from import and export specifiers via AST parsing', function (assert) {
-      let source = `
-        import alpha from './alpha';
-        export { beta } from './beta.js';
-        export * from './gamma.gjs';
-        const ignored = "import './not-real'";
-        const ignoredTemplate = \`export * from "./also-not-real"\`;
-        await import('./delta.ts');
-        await import(dynamicPath);
-        import "https://example.com/not-in-realm";
-      `;
+    test('keys import specifiers by the in-realm module they name', function (assert) {
       let paths = new RealmPaths(new URL(testRealm), virtualNetwork);
       let deps = extractModuleDependencyKeys(
-        source,
+        [
+          './alpha',
+          './beta.js',
+          './gamma.gjs',
+          '../delta.ts',
+          'https://example.com/not-in-realm',
+        ],
         'dir/main.gts',
         paths,
         virtualNetwork,
@@ -1646,9 +1642,9 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         [...deps].sort(),
         [
+          moduleDependencyKey('delta.ts'),
           moduleDependencyKey('dir/alpha'),
           moduleDependencyKey('dir/beta.js'),
-          moduleDependencyKey('dir/delta.ts'),
           moduleDependencyKey('dir/gamma.gjs'),
         ].sort(),
       );
@@ -1660,16 +1656,15 @@ module(basename(import.meta.filename), function () {
         'http://localhost:4201/base/',
       );
       network.addRealmMapping('@test/realm/', testRealm);
-      let source = `
-        import { CardDef } from '@cardstack/base/card-api';
-        import { Pet } from '@test/realm/pets/pet';
-        import Component from '@glimmer/component';
-        import { tracked } from 'tracked-built-ins';
-        import sibling from './sibling';
-      `;
       let paths = new RealmPaths(new URL(testRealm), network);
       let deps = extractModuleDependencyKeys(
-        source,
+        [
+          '@cardstack/base/card-api',
+          '@test/realm/pets/pet',
+          '@glimmer/component',
+          'tracked-built-ins',
+          './sibling',
+        ],
         'dir/main.gts',
         paths,
         network,
@@ -1694,7 +1689,7 @@ module(basename(import.meta.filename), function () {
         network,
       );
       let deps = extractModuleDependencyKeys(
-        `import { Pet } from '@test/realm/pets/pet';`,
+        ['@test/realm/pets/pet'],
         'dir/main.gts',
         paths,
         network,
@@ -1710,10 +1705,7 @@ module(basename(import.meta.filename), function () {
       network.addRealmMapping('@test/realm/', testRealm);
       let paths = new RealmPaths(new URL(testRealm), network);
       let deps = extractModuleDependencyKeys(
-        `
-          import sibling from './sibling';
-          import { Pet } from '@test/realm/pets/pet';
-        `,
+        ['./sibling', '@test/realm/pets/pet'],
         'dir/main.gts',
         paths,
         network,

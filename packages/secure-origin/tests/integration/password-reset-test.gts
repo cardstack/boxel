@@ -22,6 +22,7 @@ import {
   setupTelemetrySecretsCheck,
   stringsIn,
 } from '../helpers/telemetry-secrets.ts';
+import { leaveField } from '../helpers/leave-field.ts';
 import { fieldNames } from '../helpers/field-names.ts';
 import { assertEnterSubmits } from '../helpers/implicit-submission.ts';
 
@@ -320,7 +321,7 @@ module('Integration | password reset', function (hooks) {
       );
     });
 
-    test('checks a password filled without an input event when its field loses focus', async function (assert) {
+    test('checks a confirmation filled without an input event against the password in the form', async function (assert) {
       servers.realmServer('POST _secure-sessions/password-change', () => ({
         status: 200,
         body: {},
@@ -331,8 +332,13 @@ module('Integration | password reset', function (hooks) {
         '[data-test-confirm-password-field]',
       ]) {
         (find(field) as HTMLInputElement).value = NEW_PASSWORD;
-        await triggerEvent(field, 'blur');
       }
+      // Only the confirmation is left: it is compared with the password the
+      // form holds, which no event reported.
+      await leaveField(
+        '[data-test-confirm-password-field]',
+        '[data-test-password-field]',
+      );
       assert.dom(error('password')).doesNotExist();
       assert.dom(error('confirm-password')).doesNotExist();
       await click('[data-test-reset-password-btn]');
@@ -365,16 +371,35 @@ module('Integration | password reset', function (hooks) {
       }
     });
 
+    test('correcting the new password clears the error of a confirmation it now matches', async function (assert) {
+      await render(<template><ResetPassword @link={{LINK}} /></template>);
+      await fillIn('[data-test-password-field]', 'something-else');
+      await fillIn('[data-test-confirm-password-field]', NEW_PASSWORD);
+      await leaveField(
+        '[data-test-confirm-password-field]',
+        '[data-test-password-field]',
+      );
+      assert.dom(error('confirm-password')).hasText('Passwords do not match');
+      await fillIn('[data-test-password-field]', NEW_PASSWORD);
+      assert.dom(error('confirm-password')).doesNotExist();
+    });
+
     test('checks the new password before it is sent', async function (assert) {
       await render(<template><ResetPassword @link={{LINK}} /></template>);
       await fillIn('[data-test-password-field]', 'short');
-      await triggerEvent('[data-test-password-field]', 'blur');
+      await leaveField(
+        '[data-test-password-field]',
+        '[data-test-confirm-password-field]',
+      );
       assert
         .dom(error('password'))
         .hasText('Password must be at least 8 characters long');
       await fillIn('[data-test-password-field]', NEW_PASSWORD);
       await fillIn('[data-test-confirm-password-field]', 'something-else');
-      await triggerEvent('[data-test-confirm-password-field]', 'blur');
+      await leaveField(
+        '[data-test-confirm-password-field]',
+        '[data-test-password-field]',
+      );
       assert.dom(error('confirm-password')).hasText('Passwords do not match');
       assert.deepEqual(
         fieldNames(),
