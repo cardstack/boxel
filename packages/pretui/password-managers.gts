@@ -15,10 +15,9 @@
 // filter box, which never takes a login and which no caller can reach, sets
 // them itself, as Select's search box does.
 //
-// Two copies of this list set the same hints where this module can't be
-// imported. Base's field templates use base's own copy
-// (`packages/base/components/password-managers.ts`), because card-api must
-// load without Pret UI. boxel-ui's Picker writes the list into its search field
+// Two copies of this list set the same hints. Base's field templates use
+// base's own copy (`packages/base/components/password-managers.ts`). boxel-ui's
+// Picker writes the list into its search field
 // (`packages/boxel-ui/src/components/picker/before-options-with-search.gts`),
 // because boxel-ui can't import Pret UI. Keep the attributes the same in all
 // three.
