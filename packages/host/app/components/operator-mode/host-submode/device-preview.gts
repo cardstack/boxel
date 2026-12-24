@@ -53,6 +53,9 @@ interface Signature {
     stack: string[];
     // `fill` draws the frame across the whole pane.
     device: Device | 'fill';
+    // A change draws the page in a new frame, which opens on the cards the
+    // last one had open.
+    reloadKey?: number;
     // Called with the cards the page in the frame has open, when a person
     // opens or closes one there.
     onNavigate: (primaryCardId: string | null, stack: string[]) => void;
@@ -85,32 +88,42 @@ export default class DevicePreview extends Component<Signature> {
   @service declare private network: NetworkService;
 
   @tracked private scale = 1;
-  // The frameSrc whose page has drawn its card. While it differs from
-  // `frameSrc`, the frame is still booting the app and the overlay covers it.
-  @tracked private readySrc: string | undefined;
-  // The frameSrc whose page never drew a card before READY_TIMEOUT_MS.
-  @tracked private failedSrc: string | undefined;
+  // The `loadKey` whose page has drawn its card. While it differs from
+  // `loadKey`, the frame is still booting the app and the overlay covers it.
+  @tracked private readyKey: string | undefined;
+  // The `loadKey` whose page never drew a card before READY_TIMEOUT_MS.
+  @tracked private failedKey: string | undefined;
   // Bumped by Try again, to draw a new frame.
   @tracked private attempt = 0;
-  // The cards the page in the frame last said it has open, as a src, and the
-  // src the frame was given then.
-  @tracked private reported: { src: string; frameSrc: string } | undefined;
+  // The cards the page in a frame last said it has open, as a src, and the
+  // src that frame was given then. A new frame starts from the current
+  // cards, not from the src an earlier frame was given.
+  @tracked private reported:
+    | { frameKey: string; src: string; frameSrc: string }
+    | undefined;
+
+  // Each frame is drawn under its own key.
+  private get frameKey() {
+    return `${this.attempt} ${this.args.reloadKey ?? 0}`;
+  }
+
+  private get frameKeys() {
+    return [this.frameKey];
+  }
+
+  private get loadKey() {
+    return `${this.frameKey} ${this.frameSrc}`;
+  }
 
   private get isLoading() {
-    return this.readySrc !== this.frameSrc && !this.didFail;
+    return this.readyKey !== this.loadKey && !this.didFail;
   }
 
   private get didFail() {
-    return this.failedSrc !== undefined && this.failedSrc === this.frameSrc;
-  }
-
-  private get attempts() {
-    return [this.attempt];
+    return this.failedKey === this.loadKey;
   }
 
   private retry = () => {
-    this.failedSrc = undefined;
-    this.readySrc = undefined;
     this.attempt++;
   };
 
@@ -154,7 +167,9 @@ export default class DevicePreview extends Component<Signature> {
   // shows it, so it keeps the src it has: a new one would load the page again.
   private get frameSrc(): string | undefined {
     let { src, reported } = this;
-    return reported && reported.src === src ? reported.frameSrc : src;
+    return reported?.frameKey === this.frameKey && reported.src === src
+      ? reported.frameSrc
+      : src;
   }
 
   private forwardClicks = modifier((frame: HTMLIFrameElement) => {
@@ -204,7 +219,7 @@ export default class DevicePreview extends Component<Signature> {
       let src = this.srcFor(primaryCardId, stack);
       let frameSrc = frame.getAttribute('src');
       if (src && frameSrc) {
-        this.reported = { src, frameSrc };
+        this.reported = { frameKey: this.frameKey, src, frameSrc };
       }
       this.args.onNavigate(primaryCardId, stack);
     };
@@ -239,7 +254,7 @@ export default class DevicePreview extends Component<Signature> {
   // Lifts the overlay once the page in the frame has rendered its primary
   // card. A page that renders none by READY_TIMEOUT_MS, such as one whose
   // request failed, ends in a state that says so and offers to load it again.
-  private watchReady = modifier((frame: HTMLIFrameElement, [src]: string[]) => {
+  private watchReady = modifier((frame: HTMLIFrameElement, [key]: string[]) => {
     let timer: number | undefined;
     let started = 0;
     let check = () => {
@@ -247,11 +262,11 @@ export default class DevicePreview extends Component<Signature> {
         '[data-host-mode-primary-card]',
       );
       if (found) {
-        this.readySrc = src;
+        this.readyKey = key;
         return;
       }
       if (Date.now() - started > READY_TIMEOUT_MS) {
-        this.failedSrc = src;
+        this.failedKey = key;
         return;
       }
       timer = window.setTimeout(check, READY_POLL_MS);
@@ -262,7 +277,7 @@ export default class DevicePreview extends Component<Signature> {
       check();
     };
     frame.addEventListener('load', onLoad);
-    // The modifier runs again whenever `frameSrc` is recomputed, which can be
+    // The modifier runs again whenever `loadKey` is recomputed, which can be
     // after the frame has loaded, so it starts looking without a load event.
     onLoad();
     return () => {
@@ -319,12 +334,12 @@ export default class DevicePreview extends Component<Signature> {
           style={{this.boxStyle}}
           data-test-device-preview-loading={{this.isLoading}}
         >
-          {{#each this.attempts key='@identity'}}
+          {{#each this.frameKeys key='@identity'}}
             <iframe
               src={{this.frameSrc}}
               title='The page at {{this.label}}'
               style={{this.frameStyle}}
-              {{this.watchReady this.frameSrc}}
+              {{this.watchReady this.loadKey}}
               {{this.followFrame}}
               {{this.forwardClicks}}
               data-test-device-preview-frame

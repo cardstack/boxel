@@ -42,6 +42,7 @@ import {
 import { loadHostURLs } from '@cardstack/host/resources/host-urls';
 
 import type HostModeService from '@cardstack/host/services/host-mode-service';
+import type MessageService from '@cardstack/host/services/message-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type StoreService from '@cardstack/host/services/store';
@@ -77,14 +78,37 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   @service declare private realm: RealmService;
   @service declare private hostModeService: HostModeService;
   @service declare private toolService: ToolService;
+  @service declare private messageService: MessageService;
 
   @tracked isPublishingRealmPopoverOpen = false;
   @tracked isOpenSitePopoverOpen = false;
   @tracked private previewSize: PreviewSize = 'fill';
+  // Counts the realm's index passes since host submode opened.
+  @tracked private realmChanges = 0;
 
   private setPreviewSize = (size: string) => {
     this.previewSize = size as PreviewSize;
   };
+
+  // The page in the frame doesn't start the Matrix client, so it hears none
+  // of the realm's events and would keep showing a card as it was when the
+  // frame loaded. The preview draws the page again after each index pass
+  // instead, so an edit made elsewhere shows in it.
+  private watchRealm = modifier(
+    (_element: HTMLElement, [realmURL]: [string | undefined]) => {
+      if (!realmURL) {
+        return;
+      }
+      return this.messageService.subscribe(realmURL, (event) => {
+        if (
+          event.eventName === 'index' &&
+          (event.indexType === 'incremental' || event.indexType === 'full')
+        ) {
+          this.realmChanges++;
+        }
+      });
+    },
+  );
 
   // Cards opened in the preview become the trail, so publishing and Open
   // Site start from the page the person is on.
@@ -465,6 +489,8 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @primaryCardId={{this.operatorModeStateService.hostModePrimaryCard}}
           @stack={{this.operatorModeStateService.hostModeStack}}
           @device={{this.previewSize}}
+          @reloadKey={{this.realmChanges}}
+          {{this.watchRealm this.realmURL}}
           @onNavigate={{this.followPreview}}
           @openInteractSubmode={{fn layout.updateSubmode 'interact'}}
           class='host-submode-content'
