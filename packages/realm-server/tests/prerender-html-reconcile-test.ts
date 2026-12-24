@@ -28,6 +28,7 @@ import {
   prerenderHtmlRepairBackoffMs,
   prerenderHtmlReconcile,
   query,
+  sweepQuery,
 } from '@cardstack/runtime-common';
 import { prerenderHtmlConcurrencyGroup } from '@cardstack/runtime-common/jobs/prerender-html';
 
@@ -241,6 +242,21 @@ module(basename(import.meta.filename), function (hooks) {
     }
     return rows;
   }
+
+  test('Postgres cancels a sweep read that runs past its timeout', async function (assert) {
+    let started = Date.now();
+    let error = await sweepQuery(
+      dbAdapter,
+      'slow read',
+      ['SELECT pg_sleep(5)'],
+      0.2,
+    ).then(
+      () => undefined,
+      (e: { code?: string }) => e,
+    );
+    assert.strictEqual(error?.code, '57014', 'cancelled at its timeout');
+    assert.ok(Date.now() - started < 4000, 'before the read finished');
+  });
 
   test('enqueues repair for stale and absent HTML rows, skipping fresh, deleted, and errored rows', async function (assert) {
     const realmURL = 'http://example.com/a/';
