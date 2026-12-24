@@ -84,6 +84,8 @@ function describeRequester(requester: Requester): string {
       return 'realm-internal';
     case 'capture':
       return `capture beside ${describeRequester(requester.presented)}`;
+    case 'service':
+      return `the ${requester.service} service`;
     default: {
       let unknown: never = requester;
       throw new Error(`unknown requester ${JSON.stringify(unknown)}`);

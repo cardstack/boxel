@@ -50,7 +50,8 @@ export type Requester =
   | UnidentifiedRequester
   | AnonymousRequester
   | RealmInternalRequester
-  | CaptureRequester;
+  | CaptureRequester
+  | ServiceRequester;
 
 // How a user's credential came in. A realm session, including the realm's
 // own Matrix user's and a render's, is `session`; a read-only session minted
@@ -253,6 +254,38 @@ export interface CaptureRequester {
 }
 
 type VerifiedTimes = { iat: number; exp: number };
+
+// A service calling the realm server with a credential of its own, which the
+// service's own Identify verified: an operator with an operator token for one
+// family of operator endpoints, the monitor with the monitoring token, the
+// deploy with the realm server's secret seed, the worker manager with a
+// worker request's signature, Stripe with a webhook delivery's signature,
+// ai-bot with its delegation signature, or the homeserver's modules with the
+// Matrix module secret.
+// No user stands behind it, so it reaches no realm: the realm server's Clear
+// clears it only for a call about the server itself, and a realm never
+// admits one.
+export type ServiceRequester =
+  | {
+      kind: 'service';
+      service: 'operator';
+      // The family of operator endpoints the token names.
+      scope: string;
+      // When the token was signed, in epoch seconds.
+      issuedAt: number;
+    }
+  | {
+      kind: 'service';
+      service:
+        | 'monitoring'
+        | 'deploy'
+        | 'worker'
+        | 'stripe'
+        | 'ai-bot'
+        | 'homeserver';
+    };
+
+export type ServiceName = ServiceRequester['service'];
 
 // A requester as a refusal or a clearance names it: who the caller is, without
 // what Identify read from their credential for Clear to judge.

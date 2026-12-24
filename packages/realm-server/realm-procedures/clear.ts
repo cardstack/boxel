@@ -15,7 +15,8 @@
 // and the realm judges it. In order:
 //
 // 1. Who may call: a user, a caller who presented no credential, an
-//    automation run, as the route's posture admits them.
+//    automation run, the service the route names, as the route's posture
+//    admits them.
 // 2. What the credential itself allows. For a run, its admission: the
 //    person it acts as kept their sessions, its row says it is running,
 //    owned by the token's attempt, as the token's person, and that person
@@ -42,8 +43,12 @@
 // admission straight to its clearance: it has no secure session, no OAuth
 // ceiling and no realm to be judged in. A run refused because its person is
 // no longer a direct writer is stopped as well, as a realm's Clear stops it,
-// so every later call answers that the run is not running. Clear doesn't
-// clear the server as a target, and throws for one.
+// so every later call answers that the run is not running.
+//
+// A service is cleared only for a call about the server itself, and only on
+// a route that names it: its own Identify verified its credential, and no
+// user stands behind it, so it goes from step 1 straight to its clearance.
+// A call about the server admits nobody else.
 
 import {
   automationRunForCall,
@@ -142,10 +147,13 @@ export async function clear<C extends ServerCallers>(
       `${descriptor.name} names a ${descriptor.target} target, but was cleared for a ${target.kind}`,
     );
   }
-  if (target.kind === 'server') {
+  if ((target.kind === 'server') !== (posture.callers === 'service')) {
     throw new Error(
-      `the realm server's Clear does not clear a ${target.kind} target (${descriptor.name})`,
+      `${descriptor.name} names a ${target.kind} target, which only a service is cleared for, and only for it`,
     );
+  }
+  if (posture.callers === 'service' && !posture.service) {
+    throw new Error(`${descriptor.name} admits a service without naming it`);
   }
 
   if (admitsRuns(posture.callers)) {
@@ -166,6 +174,26 @@ export async function clear<C extends ServerCallers>(
   // 1. Who may call.
   if (!admits(requester, posture.callers)) {
     return callerRefusal(caller, posture);
+  }
+
+  // A service, on the route that names it: the only caller a call about the
+  // server admits.
+  if (target.kind === 'server') {
+    let named = posture.service!;
+    if (
+      caller.kind !== 'service' ||
+      caller.service !== named.name ||
+      (named.scope !== undefined &&
+        (caller.service !== 'operator' || caller.scope !== named.scope))
+    ) {
+      return callerRefusal(caller, posture);
+    }
+    return mint<ServerClearance<AdmittedRequester<C>>>({
+      requester,
+      level,
+      transport,
+      subject: { kind: 'server' },
+    });
   }
 
   // 2, for a run: its admission, after which it is cleared.
@@ -307,6 +335,8 @@ function admits<C extends ServerCallers>(
       return callers === 'user-or-anonymous';
     case 'run':
       return admitsRuns(callers);
+    case 'service':
+      return callers === 'service';
     default:
       return false;
   }

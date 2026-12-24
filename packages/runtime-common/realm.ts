@@ -1,5 +1,8 @@
 import { isStagedFile, type StagedFile } from './staged-file.ts';
-import { PROJECTED_CARD_JSON_CACHE_CONTROL } from './publicly-readable-prerender.ts';
+import {
+  PROJECTED_CARD_JSON_CACHE_CONTROL,
+  readHostedAndEpoch,
+} from './publicly-readable-prerender.ts';
 import { Deferred } from './deferred.ts';
 import {
   DEFAULT_ANONYMOUS_RATE_LIMIT,
@@ -2936,6 +2939,7 @@ function buildEntryHtmlEtag(
   resolveLinksOnly = false,
   unboundedAssembly = false,
   unshareableFormats: readonly string[] = [],
+  publiclyReadablePrerenderEpoch?: number,
 ): string {
   let indexGeneration = doc.data.meta?.generation ?? 0;
   let htmlIds = doc.data.relationships.html?.data ?? [];
@@ -2980,6 +2984,12 @@ function buildEntryHtmlEtag(
   // pure-html body keeps the `<index>:<html>` validator a client rebuilds.
   if (unshareableFormats.length > 0) {
     base = `${base}:dataonly-${unshareableFormats.join(',')}`;
+  }
+  // Markup rendered as a visitor who isn't signed in is a different body from
+  // the realm's own at the same generations, and stops being served when the
+  // realm's epoch moves while they stand still, so it names the epoch.
+  if (publiclyReadablePrerenderEpoch !== undefined) {
+    base = `${base}:visitor-${publiclyReadablePrerenderEpoch}`;
   }
   return `"${base}"`;
 }
@@ -26646,6 +26656,7 @@ export class Realm {
           duringPrerender,
           resolveLinksOnly,
           unshareableFormats,
+          publiclyReadablePrerenderEpoch,
         },
       ) =>
         this.#realmIndexQueryEngine.searchEntry(url, query, {
@@ -26656,8 +26667,18 @@ export class Realm {
             : {}),
           ...(resolveLinksOnly ? { resolveLinksOnly: true } : {}),
           ...(unshareableFormats.length > 0 ? { unshareableFormats } : {}),
+          ...(publiclyReadablePrerenderEpoch !== undefined
+            ? { publiclyReadablePrerenderEpoch }
+            : {}),
         }),
       realmInfoHash: () => this.getCachedRealmInfoHash(),
+      publiclyReadablePrerenderEpoch: async () => {
+        let { hosted, epoch } = await readHostedAndEpoch(
+          this.#dbAdapter,
+          this.url,
+        );
+        return hosted ? epoch : undefined;
+      },
       instanceMarkdown: async (url) => {
         let entry = await this.#realmIndexQueryEngine.instance(url, {
           includeErrors: true,
@@ -26723,12 +26744,17 @@ export class Realm {
             return notFound(request, requestContext);
           case 'entry': {
             let { doc, validator } = read;
+            // A caller who isn't signed in is served different markup and
+            // items from a signed-in one at the same URL, so a shared cache
+            // keys on the credential too.
+            let varyOn = [...LINK_SHAPE_VARY, 'Authorization'];
             let etag = buildEntryHtmlEtag(
               doc,
               validator.realmInfoHash,
               validator.resolveLinksOnly,
               validator.duringPrerender,
               validator.withheldFormats,
+              validator.publiclyReadablePrerenderEpoch,
             );
             // An item carries the cards it reaches in another realm as this
             // reader may read them. A pure-html body carries none, and keeps
@@ -26740,7 +26766,7 @@ export class Realm {
             if (ifNoneMatch && ifNoneMatchMatches(ifNoneMatch, etag)) {
               return createResponse({
                 requestContext,
-                varyOn: LINK_SHAPE_VARY,
+                varyOn,
                 body: null,
                 init: {
                   status: 304,
@@ -26753,7 +26779,7 @@ export class Realm {
               init: {
                 headers: { 'content-type': mimeType, etag },
               },
-              varyOn: LINK_SHAPE_VARY,
+              varyOn,
               requestContext,
             });
           }

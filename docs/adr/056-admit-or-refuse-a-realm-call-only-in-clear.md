@@ -153,7 +153,13 @@ from the run's row on every call: the person it acts as kept their sessions,
 the run is running and owned by its token's attempt, as that person, and the
 person is a direct writer of its realm (ADR 026 §1.5). Clear MUST stop a run
 it refuses because its person is no longer a direct writer, as a realm's Clear
-does, and MUST admit a run only for a call whose target is its caller. It MUST
+does, and MUST admit a run only for a call whose target is its caller. A
+service (an operator token, the monitor, the deploy, the worker manager) is
+identified by the middleware that verifies its own credential, as a
+`ServiceRequester`. Clear MUST admit a service only for a call whose target is
+the server, only on a route whose posture names that service (and, for an
+operator token, the scope it names), and MUST admit nobody else for a call
+about the server. It MUST
 NOT ask a realm's policy: a call a policy could admit reaches the realm, which
 judges it. So where a call names several realms and its posture carries the
 ones the caller can't read, Clear MUST leave a caller with no credential who
