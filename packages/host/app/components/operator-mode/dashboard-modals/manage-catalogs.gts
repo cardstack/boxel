@@ -154,14 +154,14 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
             data-test-public-realm-list
           >
             {{#if this.rows.length}}
-              <ul class='realm-list' aria-label='Public realms'>
+              {{! The role keeps the list semantics Safari drops from a list with no
+                  markers. }}
+              <ul class='realm-list' role='list' aria-label='Public realms'>
                 {{#each this.rows key='url' as |realm|}}
-                  <li>
+                  <li class='realm-choice' data-test-public-realm={{realm.url}}>
                     <Checkbox
                       @checked={{this.isPicked realm}}
                       @onCheckedChange={{fn this.setPicked realm}}
-                      class='realm-choice'
-                      data-test-public-realm={{realm.url}}
                     >
                       <Avatar
                         @name={{displayName realm}}
@@ -230,6 +230,10 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
       .realm-list-scroller {
         /* Realm icons are rounded squares on the workspace tiles; match them. */
         --pretui-avatar-radius: var(--boxel-border-radius-sm);
+        /* Room for the checkbox's border and focus ring, which the viewport
+           would clip; the viewport pads it back so rows line up with the intro. */
+        --_realm-list-bleed: var(--boxel-sp-3xs);
+        margin-inline: calc(-1 * var(--_realm-list-bleed));
         scrollbar-color: color-mix(
             in oklch,
             var(--muted-foreground) 50%,
@@ -237,10 +241,13 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
           )
           transparent;
       }
-      /* Scroller has no height argument; cap its viewport so a short
-         viewport keeps the footer on screen. */
+      /* Scroller has no height or padding argument, and its viewport is the
+         element that scrolls and clips: cap its height so a short viewport
+         keeps the footer on screen, and pad it so the checkbox's focus ring
+         and border aren't cut off at its edge. */
       .realm-list-scroller :deep(.pretui-scroller-viewport) {
         max-height: min(50dvh, 26rem);
+        padding-inline: var(--_realm-list-bleed);
       }
       .realm-list {
         display: grid;
@@ -250,7 +257,7 @@ class ManageCatalogsModal extends Component<ManageCatalogsModalSignature> {
         list-style: none;
       }
       .realm-choice {
-        gap: var(--boxel-sp-sm);
+        --pretui-checkbox-gap: var(--boxel-sp-sm);
         padding-block: var(--boxel-sp-4xs);
       }
       .realm-text {

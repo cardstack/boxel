@@ -536,8 +536,10 @@ module('Acceptance | dashboard workspace', function (hooks) {
         .dom(realmCheckbox(publicGalleryURL))
         .isChecked('the realm the user added is checked');
 
-      // A click anywhere on the row toggles it, like its checkbox.
-      await click(`[data-test-public-realm="${publicGalleryURL}"]`);
+      // A click on the row's label, its name and icon, toggles it.
+      await click(
+        `[data-test-public-realm="${publicGalleryURL}"] [data-test-pretui-checkbox]`,
+      );
       assert.dom(realmCheckbox(publicGalleryURL)).isNotChecked();
       await click('[data-test-save-manage-catalogs]');
 
