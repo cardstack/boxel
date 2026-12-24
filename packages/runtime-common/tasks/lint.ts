@@ -4,6 +4,8 @@ import { resolve, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
 
 import type { ImportedHelperNames } from '../definition-resolver/helper-names.ts';
+import type { IndexingStage } from '../etc/indexing-stage.cjs';
+import type { LintCheck } from '../lint-headers.ts';
 import type { Task } from './index.ts';
 import type { LintPass } from './lint-engines.ts';
 import type { HelperNameLookup } from './lint-helper-names.ts';
@@ -44,6 +46,15 @@ export interface LintMessage {
   endColumn?: number;
   /** Which engine produced this finding. Optional for backwards compat. */
   source?: LintMessageSource;
+  // The next three come only from a check (`LintArgs.check`), and are absent
+  // when the source couldn't be checked, such as when it doesn't parse.
+  /** The reason code, which `message` also ends with. */
+  code?: string;
+  /** The reason code's entry in the authoring reference. */
+  url?: string;
+  /** Whether a lint without `check` would repair this in the source it
+   * returns. */
+  fixable?: boolean;
 }
 
 export interface LintArgs {
@@ -54,6 +65,10 @@ export interface LintArgs {
   // access they are read with, '' for someone who isn't signed in. Without it
   // those helpers aren't checked.
   imports?: { realmURL: string; readAs: string };
+  // 'definitions' reports only what `@cardstack/boxel/definition-syntax` finds
+  // in the source as written. Nothing is fixed or formatted, so each line and
+  // column is the source's own.
+  check?: LintCheck;
 }
 
 export interface LintResult {
@@ -63,6 +78,10 @@ export interface LintResult {
   /** True iff `messages` contains no error-severity entries. Optional for
    * backwards compat — callers can also compute from `messages`. */
   passed?: boolean;
+  /** The indexing rollout stage a check was made at, which decides whether its
+   * rule is off, warns or errors (ADR 066 §1.10). Every check names it, and a
+   * lint without `check` never does. */
+  stage?: IndexingStage;
 }
 
 // No coalesce handler: each lint enqueue carries its own `source` (the file
@@ -186,6 +205,7 @@ export class LintThread {
     filename: string,
     onProgress?: (progress: LintProgress) => void,
     helperNames?: ImportedHelperNames,
+    check?: LintCheck,
   ): Promise<LintResult> {
     clearTimeout(this.#idleTimer);
     let worker = this.#worker ?? this.#start();
@@ -200,6 +220,7 @@ export class LintThread {
         source,
         filename,
         helperNames,
+        check,
       } satisfies LintThreadRequest);
     });
   }
@@ -476,7 +497,7 @@ export const lintSource: Task<LintArgs, LintResult> = (taskArgs) => {
     // often a save waits on an engine load and how long it takes on this host.
     // A source rejected before it reaches the thread starts nothing, and a
     // thread that never got ready is not timed.
-    let startsThread = !thread.isRunning;
+    let previousStartup = thread.startup;
     // The thread's start and each completed pass are progress, so the queue's
     // no-progress deadline doesn't count the engine load against the lint.
     const result = await lintArgs(
@@ -486,7 +507,7 @@ export const lintSource: Task<LintArgs, LintResult> = (taskArgs) => {
       () => helperNamesFor(args),
     );
     let startup = thread.startup;
-    if (startsThread && startup?.readyAt !== undefined) {
+    if (startup !== previousStartup && startup?.readyAt !== undefined) {
       let tookMs = startup.readyAt - startup.startedAt;
       let io = describeStartupIo(startup);
       let message = `${jobIdentity(jobInfo as any)} lint-source started the lint thread, which loaded its engines in ${tookMs} ms before linting ${filename}: ${describeStartup(startup)}${
@@ -514,6 +535,21 @@ export async function lintArgs(
   // Called only for a source that is going to be linted.
   lookUpHelperNames?: () => Promise<ImportedHelperNames | undefined>,
 ): Promise<LintResult> {
+  const result = await lintInThread(
+    args,
+    thread,
+    onProgress,
+    lookUpHelperNames,
+  );
+  return args.check ? { ...result, stage: indexingStage() } : result;
+}
+
+async function lintInThread(
+  args: LintArgs,
+  thread: LintThread,
+  onProgress?: (progress: LintProgress) => void,
+  lookUpHelperNames?: () => Promise<ImportedHelperNames | undefined>,
+): Promise<LintResult> {
   const validated = validateArgs(args);
   if (!validated.ok) {
     return {
@@ -535,11 +571,16 @@ export async function lintArgs(
     );
   }
   try {
+    if (args.check && indexingStage() === 'shadow') {
+      // The one rule a check runs is off.
+      return { passed: true, output: args.source, fixed: false, messages: [] };
+    }
     return await thread.lint(
       args.source,
       validated.filename,
       onProgress,
       await lookUpHelperNames?.(),
+      args.check,
     );
   } catch (e) {
     if (e instanceof LintThreadOutOfMemoryError) {

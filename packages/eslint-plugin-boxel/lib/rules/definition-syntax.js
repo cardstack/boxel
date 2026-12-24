@@ -3,10 +3,8 @@
 const { createRequire } = require('node:module');
 
 const { fixBxlStringForm } = require('../utils/bxl-string-form');
+const { definitionReferenceURL } = require('../utils/definition-reference');
 const { currentHelperNames } = require('../utils/helper-names');
-
-const REFERENCE_URL =
-  'https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md';
 
 // What to say about each reason code this rule reports: those the module IR
 // parser gives (`unreadReasons` in
@@ -166,11 +164,11 @@ module.exports = {
     fixable: 'code',
     schema: [],
     // Keyed by reason code. The text carries the code and the link too,
-    // because `_lint` passes on only a message's text.
+    // because a lint that fixes passes on only a message's text.
     messages: Object.fromEntries(
       Object.entries(REASONS).map(([code, text]) => [
         code,
-        `${text} (${code}: ${REFERENCE_URL}#${code})`,
+        `${text} (${code}: ${definitionReferenceURL(code)})`,
       ]),
     ),
   },

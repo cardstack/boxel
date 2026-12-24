@@ -969,7 +969,11 @@ import {
   removeStacks,
   withholdsStacksFrom,
 } from './create-response.ts';
-import { decodeLintFilename, LINT_FILENAME_HEADER } from './lint-headers.ts';
+import {
+  decodeLintFilename,
+  LINT_FILENAME_HEADER,
+  parseLintCheck,
+} from './lint-headers.ts';
 import stableStringify from 'safe-stable-stringify';
 import {
   captureOutputContentType,
@@ -3802,7 +3806,8 @@ export interface RealmAdapter {
   ): Promise<void>;
 
   // Optional: lints in place of the realm's lint job, in tests, where ESLint
-  // can't run. Handed the source and the file name the lint is for.
+  // can't run. Handed the source, the file name the lint is for and the check
+  // asked for.
   lintStub?(args: LintArgs): Promise<LintResult>;
 }
 
@@ -4969,13 +4974,15 @@ const cardDependenciesCodec: RealmCodec<
 
 // The lint route's codec around `lint`: the body is the source, and the
 // `X-Filename` header names the file it is for, percent-encoded
-// (`lint-headers.ts`). An empty source is refused by the mapper
-// (`empty-lint-source`), in the route's own words.
+// (`lint-headers.ts`). `?check=definitions` asks for a check of the source as
+// written. An empty source is refused by the mapper (`empty-lint-source`), in
+// the route's own words.
 const lintCodec: RealmCodec<LintInput, LintResult> = {
   target: (request) => ({ url: request.url }),
   input: async (request) => ({
     source: await request.text(),
     filename: decodeLintFilename(request.headers.get(LINT_FILENAME_HEADER)),
+    check: parseLintCheck(request.url),
   }),
   encode: (result, { requestContext }) =>
     createResponse({
@@ -27487,10 +27494,11 @@ export class Realm {
   async #lint({
     source,
     filename,
+    check,
     readAs,
   }: Parameters<RealmProcedureHost['lint']>[0]): Promise<LintResult> {
     if (this.#adapter.lintStub) {
-      return await this.#adapter.lintStub({ source, filename });
+      return await this.#adapter.lintStub({ source, filename, check });
     }
     let job = await this.#queue.publish<LintResult>({
       jobType: `lint-source`,
@@ -27500,6 +27508,7 @@ export class Realm {
       args: {
         source,
         filename,
+        ...(check ? { check } : {}),
         ...(readAs === undefined
           ? {}
           : { imports: { realmURL: this.url, readAs } }),

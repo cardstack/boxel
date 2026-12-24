@@ -4,6 +4,7 @@
 // that thread's heap limit rather than the worker process's.
 
 import type { Linter } from 'eslint';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import Module from 'node:module';
 import { delimiter, extname, resolve } from 'node:path';
 
@@ -21,6 +22,15 @@ const HOST_PKG = resolve(import.meta.dirname, '..', '..', 'host');
 const HOST_ESLINT_CONFIG = resolve(HOST_PKG, 'eslint.config.mjs');
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..');
 export const LINT_ANCHOR = resolve(HOST_PKG, '__realm__');
+
+const DEFINITION_SYNTAX_RULE_ID = '@cardstack/boxel/definition-syntax';
+
+// Whether the lint running is a check of a module's definitions, which runs
+// that one rule and fixes nothing. A check and a lint share one ESLint
+// instance, because an instance keeps the last module it parsed, and the lint
+// thread's heap has no room for two large ones. The instance runs several
+// lints at once, so the mode belongs to the call.
+const checkingDefinitions = new AsyncLocalStorage<boolean>();
 
 // pnpm doesn't hoist transitive deps, so plugins host's template-lint config
 // names by string won't resolve from here. Mirror pnpm's own bin shim: add
@@ -91,6 +101,7 @@ interface LoadedESLint {
   eslint: any;
   // The plugin's, for the rule that checks what a module imports.
   withHelperNames<T>(names: ImportedHelperNames | undefined, lint: () => T): T;
+  definitionReferenceURL(code: string): string;
 }
 
 let eslintPromise: Promise<LoadedESLint> | undefined;
@@ -129,7 +140,9 @@ async function initESLint(): Promise<LoadedESLint> {
   const eslint = new ESLint({
     cwd: HOST_PKG,
     overrideConfigFile: HOST_ESLINT_CONFIG,
-    fix: true,
+    fix: () => !checkingDefinitions.getStore(),
+    ruleFilter: ({ ruleId }: { ruleId: string }) =>
+      !checkingDefinitions.getStore() || ruleId === DEFINITION_SYNTAX_RULE_ID,
     // Submission/realm files are in-memory; don't apply host's ignores to
     // them.
     ignore: false,
@@ -217,7 +230,7 @@ async function initESLint(): Promise<LoadedESLint> {
   // rather than part of the first lint pass.
   await eslint.calculateConfigForFile(resolve(LINT_ANCHOR, 'input.gts'));
   reportEngineStage('eslint-config');
-  return { eslint, withHelperNames: boxelPlugin.utils.withHelperNames };
+  return { eslint, ...boxelPlugin.utils };
 }
 
 let templateLinterPromise: Promise<any> | undefined;
@@ -307,18 +320,7 @@ export async function lintOne(
       working = settled.output;
       modified = true;
     }
-    for (const m of settled.messages) {
-      messages.push({
-        ruleId: m.ruleId ?? null,
-        severity: (m.severity === 2 ? 2 : 1) as 1 | 2,
-        message: m.message,
-        line: m.line ?? 1,
-        column: m.column ?? 1,
-        endLine: m.endLine,
-        endColumn: m.endColumn,
-        source: 'eslint',
-      });
-    }
+    messages.push(...settled.messages.map(toLintMessage));
   }
 
   if (TEMPLATE_LINT_EXTENSIONS.has(ext)) {
@@ -351,6 +353,55 @@ export async function lintOne(
     output: working,
     fixed: modified,
     messages,
+  };
+}
+
+// Checks a module's definitions in the source exactly as given: only the
+// `definition-syntax` rule runs, nothing is fixed or formatted, and lines and
+// columns are the source's own. A source that ESLint can't parse gets its parse
+// error, so that it isn't mistaken for one with nothing to report.
+export async function checkDefinitions(
+  source: string,
+  filename: string,
+  helperNames?: ImportedHelperNames,
+): Promise<LintResult> {
+  const messages: LintMessage[] = [];
+  if (ESLINT_EXTENSIONS.has(extname(filename).toLowerCase())) {
+    const { definitionReferenceURL } = await getESLint();
+    const found = await checkingDefinitions.run(true, () =>
+      runESLint(source, filename, helperNames),
+    );
+    for (const m of found.messages) {
+      messages.push({
+        ...toLintMessage(m),
+        ...(m.messageId
+          ? {
+              code: m.messageId,
+              url: definitionReferenceURL(m.messageId),
+              fixable: m.fix !== undefined,
+            }
+          : {}),
+      });
+    }
+  }
+  return {
+    passed: !messages.some((m) => m.severity === 2),
+    output: source,
+    fixed: false,
+    messages,
+  };
+}
+
+function toLintMessage(m: Linter.LintMessage): LintMessage {
+  return {
+    ruleId: m.ruleId ?? null,
+    severity: (m.severity === 2 ? 2 : 1) as 1 | 2,
+    message: m.message,
+    line: m.line ?? 1,
+    column: m.column ?? 1,
+    endLine: m.endLine,
+    endColumn: m.endColumn,
+    source: 'eslint',
   };
 }
 

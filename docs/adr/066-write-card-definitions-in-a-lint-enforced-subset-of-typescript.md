@@ -265,8 +265,10 @@ lint rule and the reference's documentation entry (§1.12).
 One lint engine MUST check the subset wherever authors write code: the realm's
 `_lint` endpoint, which the Boxel CLI and code mode call, and editors through
 `eslint-plugin-boxel`. It MUST report each rejecting form with its reason code
-and source span. Its severity MUST come from the same rollout-stage setting
-that routes definitions between the Node indexer and the browser, never from a
+and source span. A tool that doesn't save the source `_lint` returns SHOULD ask
+for a check instead (`_lint?check=definitions`), whose spans are in the source
+it was sent. Lint's severity MUST come from the same rollout-stage setting that
+routes definitions between the Node indexer and the browser, never from a
 severity written into the rule. That setting is `INDEXING_STAGE`, read through
 `packages/runtime-common/etc/indexing-stage.cjs`:
 
