@@ -18,6 +18,7 @@ import {
   creditsHeldByUnchargedFileTraffic,
   dbAdapterQuerier,
   insertPermissions,
+  logger,
   ri,
   rri,
   VirtualNetwork,
@@ -30,6 +31,7 @@ import {
   removeAutomation,
   switchOnAutomation,
 } from '@cardstack/runtime-common/automations';
+import { automationStorageCharge } from '@cardstack/runtime-common/tasks/automation-storage-charge';
 import { countFilesFor, recordFileTraffic } from '../lib/file-traffic.ts';
 import { createWriteStream } from '../lib/limited-fs.ts';
 import { meteredChargesFor } from '../lib/metered-charge.ts';
@@ -432,5 +434,39 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.deepEqual(await chargeThrough('2026-11-13'), [[broke, 'charged']]);
     assert.deepEqual((await ledger())[1], ['2026-11-13', broke, AUTOMATION, 5]);
+  });
+
+  test('traffic is charged by a job that never finishes measuring storage', async function (assert) {
+    await counted('2026-11-10', PAYER, 1);
+    let withoutStorage = new Proxy(dbAdapter, {
+      get(target, property) {
+        if (property === 'execute') {
+          return async (...args: Parameters<PgAdapter['execute']>) => {
+            if (args[0].includes('switched_on_at')) {
+              throw new Error('storage is not measured in time');
+            }
+            return await target.execute(...args);
+          };
+        }
+        let value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    let job = automationStorageCharge({
+      dbAdapter: withoutStorage,
+      meteredCharges: meteredChargesFor(dbAdapter, testPricing),
+      log: logger('test'),
+      reportStatus: () => {},
+    } as unknown as Parameters<typeof automationStorageCharge>[0]);
+    await assert.rejects(
+      job({
+        day: '2026-11-10',
+        jobInfo: { jobId: 1, reservationId: 1 },
+      } as unknown as Parameters<typeof job>[0]),
+      /storage is not measured in time/,
+    );
+    assert.deepEqual(await ledger(), [
+      ['2026-11-10', PAYER, AUTOMATION, Math.ceil(creditsPerGb())],
+    ]);
   });
 });

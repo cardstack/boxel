@@ -4,7 +4,7 @@ import { jobIdentity } from '../index.ts';
 import { chargeAutomationStorage } from '../automation-storage-charge.ts';
 import { chargeFileTraffic } from '../file-traffic-charge.ts';
 
-// Charges every switched-on automation's storage, and everyone's file traffic,
+// Charges everyone's file traffic, and every switched-on automation's storage,
 // through `day`, a UTC YYYY-MM-DD date that has ended. The cron names the day
 // when it enqueues the job, so a job that waits in the queue past midnight
 // still charges the day it was enqueued for.
@@ -37,6 +37,22 @@ const automationStorageCharge: Task<
         );
         return { charged: 0, failed: 0 };
       }
+      // File traffic goes first: it reads a few rows, while measuring storage
+      // reads the index rows of every file automations created and can use up
+      // the job's time.
+      let traffic = await chargeFileTraffic(dbAdapter, meteredCharges, day);
+      for (let { automationId, payer, error } of traffic.failed) {
+        log.error(
+          `${jobIdentity(jobInfo)} could not charge ${payer} for the file traffic of automation ${automationId} through ${day}:`,
+          error,
+        );
+      }
+      let trafficCharged = traffic.charges.filter(
+        (charge) => charge.outcome === 'charged',
+      ).length;
+      log.info(
+        `${jobIdentity(jobInfo)} file traffic charge through ${day}: ${trafficCharged} charged, ${traffic.charges.length - trafficCharged} not charged, ${traffic.failed.length} failed`,
+      );
       let { charges, failed } = await chargeAutomationStorage(
         dbAdapter,
         meteredCharges,
@@ -53,19 +69,6 @@ const automationStorageCharge: Task<
       ).length;
       log.info(
         `${jobIdentity(jobInfo)} automation-storage-charge through ${day}: ${charged} charged, ${charges.length - charged} not charged, ${failed.length} failed`,
-      );
-      let traffic = await chargeFileTraffic(dbAdapter, meteredCharges, day);
-      for (let { automationId, payer, error } of traffic.failed) {
-        log.error(
-          `${jobIdentity(jobInfo)} could not charge ${payer} for the file traffic of automation ${automationId} through ${day}:`,
-          error,
-        );
-      }
-      let trafficCharged = traffic.charges.filter(
-        (charge) => charge.outcome === 'charged',
-      ).length;
-      log.info(
-        `${jobIdentity(jobInfo)} file traffic charge through ${day}: ${trafficCharged} charged, ${traffic.charges.length - trafficCharged} not charged, ${traffic.failed.length} failed`,
       );
       return {
         charged: charged + trafficCharged,
