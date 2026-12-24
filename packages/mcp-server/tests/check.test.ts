@@ -432,7 +432,7 @@ test('records that the budget ran out when a write is still pending after it, bu
   let ranOut: McpCallReport = {};
   await callTool(
     { workspace: NOTES, writeIds: ['w1', 'w2'] },
-    realm({ w1: reportOn('w1', 'pending'), w2: reportOn('w2', 'clean') }),
+    realm({ w1: reportOn('pending'), w2: reportOn('clean') }),
     ranOut,
   );
   assert.equal(ranOut.write?.checks, 'pending');
@@ -440,7 +440,7 @@ test('records that the budget ran out when a write is still pending after it, bu
   let notStarted: McpCallReport = {};
   await callTool(
     { workspace: NOTES, writeIds: ['w1'] },
-    realm({ w1: reportOn('w1', 'no-index-pass') }),
+    realm({ w1: reportOn('no-index-pass') }),
     notStarted,
   );
   assert.equal(notStarted.write?.checks, 'pending');
