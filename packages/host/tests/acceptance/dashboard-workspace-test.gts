@@ -483,7 +483,7 @@ module('Acceptance | dashboard workspace', function (hooks) {
 
     // The picker's own checkbox for a realm's row.
     function realmCheckbox(url: string) {
-      return `[data-test-pretui-list-row]:has([data-test-public-realm="${url}"]) [data-test-pretui-list-select]`;
+      return `[data-test-public-realm="${url}"] input[type='checkbox']`;
     }
 
     async function storedCatalogRealms() {
@@ -536,8 +536,10 @@ module('Acceptance | dashboard workspace', function (hooks) {
         .dom(realmCheckbox(publicGalleryURL))
         .isChecked('the realm the user added is checked');
 
-      // A click anywhere on the row toggles it, like its checkbox.
-      await click(`[data-test-public-realm="${publicGalleryURL}"]`);
+      // A click on the row's label, its name and icon, toggles it.
+      await click(
+        `[data-test-public-realm="${publicGalleryURL}"] [data-test-pretui-checkbox]`,
+      );
       assert.dom(realmCheckbox(publicGalleryURL)).isNotChecked();
       await click('[data-test-save-manage-catalogs]');
 
@@ -547,6 +549,24 @@ module('Acceptance | dashboard workspace', function (hooks) {
       assert.deepEqual(await storedCatalogRealms(), []);
       let realmServer = getService('realm-server') as RealmServerService;
       assert.deepEqual(realmServer.userCatalogRealmIdentifiers, []);
+    });
+
+    test('a public realm with no indexed name is titled from its URL', async function (assert) {
+      const unnamedURL = 'http://test-realm/someone-else/choreo_gallery/';
+      setupPublicReadableRealms([unnamedURL]);
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      await click('[data-test-manage-catalogs]');
+      await waitFor(`[data-test-public-realm="${unnamedURL}"]`);
+
+      let row = `[data-test-public-realm="${unnamedURL}"]`;
+      assert.dom(row).includesText('Choreo Gallery');
+      assert
+        .dom(`${row} [data-test-pretui-avatar]`)
+        .hasAttribute(
+          'title',
+          'Choreo Gallery',
+          'the avatar takes its initials from the same name',
+        );
     });
 
     test('canceling the catalog picker changes nothing', async function (assert) {

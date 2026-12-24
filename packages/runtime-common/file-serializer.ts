@@ -217,6 +217,13 @@ async function processAttributes({
       continue;
     }
 
+    // `null` is a value any field can hold, a compound or plural one included.
+    // It has no nested fields to walk, so it's stored as it is.
+    if (fieldValue === null) {
+      result[fieldName] = null;
+      continue;
+    }
+
     let metaForField = metaFields?.[fieldName];
 
     if (fieldDefinition.type === 'containsMany') {
@@ -231,6 +238,9 @@ async function processAttributes({
         let metaArray = Array.isArray(metaForField) ? metaForField : undefined;
         result[fieldName] = await Promise.all(
           fieldValue.map(async (item, index) => {
+            if (item === null) {
+              return null;
+            }
             let itemMeta = metaArray?.[index];
             let itemAdoptsFrom = isMeta(itemMeta)
               ? itemMeta.adoptsFrom

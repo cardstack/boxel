@@ -3177,11 +3177,13 @@ export async function stageAppendContainsMany(
   let newArrays = new Map<string, unknown[]>();
   let newRelationships: [string, unknown][] = [];
   let newSidecars = new Map<string, unknown[]>();
+  let edits: SpliceEdit[] = [];
 
   for (let [field, items] of requested) {
     let itemDef = await appendableField(definition, field, url, ctx);
     let array = layout.arrays.get(field);
-    if (!array && layout.attributeKeys.has(field)) {
+    let storedNull = layout.nulls.get(field);
+    if (!array && !storedNull && layout.attributeKeys.has(field)) {
       throw new OperationFailure({
         id: url.href,
         status: 500,
@@ -3212,6 +3214,12 @@ export async function stageAppendContainsMany(
         array,
         values.map((value) => renderValue(value, indentsFor(array, style))),
       );
+    } else if (storedNull) {
+      edits.push({
+        at: storedNull.at,
+        remove: storedNull.length,
+        text: renderValue(values, indentsFor(layout.attributes!, style)),
+      });
     } else {
       newArrays.set(field, values);
     }
@@ -3326,7 +3334,6 @@ export async function stageAppendContainsMany(
     );
   }
 
-  let edits: SpliceEdit[] = [];
   for (let [container, members] of pending) {
     let edit = appendMembers(container, members, style);
     if (edit) {
