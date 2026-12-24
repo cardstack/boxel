@@ -2252,13 +2252,13 @@ export class Recorder implements ManagedRecorder {
       }
     }
     let cursor = this.#cursor;
-    // The furthest event is found by the table's `xid`, not the text alias
-    // the row carries it as, which would sort 1000 before 999.
+    // The furthest event is found by the table's `xid` and `seq`, not the
+    // text aliases the row carries them as, which would sort 1000 before 999.
     if (lastSeqs.size > 0) {
       let rows = await this.#query(
         `SELECT xid::text AS xid, seq::text AS seq FROM realm_change_events
          WHERE realm_id = $1 AND seq = ANY($2::bigint[])
-         ORDER BY realm_change_events.xid DESC, seq DESC LIMIT 1`,
+         ORDER BY realm_change_events.xid DESC, realm_change_events.seq DESC LIMIT 1`,
         [realm.id, [...lastSeqs].map(String)],
       );
       if (rows.length === 0) {
@@ -2271,7 +2271,7 @@ export class Recorder implements ManagedRecorder {
         rows = await this.#query(
           `SELECT xid::text AS xid, seq::text AS seq FROM realm_change_events
            WHERE realm_id = $1 AND seq <= $2
-           ORDER BY realm_change_events.xid DESC, seq DESC LIMIT 1`,
+           ORDER BY realm_change_events.xid DESC, realm_change_events.seq DESC LIMIT 1`,
           [realm.id, String(maxSeq)],
         );
         log.warn(
