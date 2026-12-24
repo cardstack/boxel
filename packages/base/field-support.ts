@@ -935,21 +935,20 @@ export function relationshipStateForEntry<T extends CardDef>(
 // A count-shaped rollup sidesteps all of it by reading `totalMatchCount` and
 // never touching the rows:
 //
-//   @field activityCount = contains(NumberField, {
-//     computeVia: function (this: Classroom) {
-//       let { totalMatchCount } = getRelationshipMembershipState(
-//         this,
-//         'everyActivity',
-//       );
-//       // `undefined` is unknown, not zero — see below. Returning it leaves the
-//       // field empty, which reads as "no answer"; `?? 0` would render a
-//       // confident nought over a set nobody counted.
-//       return totalMatchCount;
-//     },
-//   });
+//   get activityCount() {
+//     // `undefined` is unknown, not zero — see below. Returning it renders
+//     // nothing, which reads as "no answer"; `?? 0` would render a confident
+//     // nought over a set nobody counted.
+//     return getRelationshipMembershipState(this, 'everyActivity')
+//       .totalMatchCount;
+//   }
 //
-// Both are query-only. A declared link holds exactly what its document names,
-// so it reports `totalMatchCount: undefined` and `isPartial: false`.
+// It is a getter because a `computeVia` is a BXL formula, which can't call this
+// function, and indexing leaves out a field computed from a query-backed one.
+//
+// `isPartial` and `totalMatchCount` are query-only. A declared link holds
+// exactly what its document names, so it reports `totalMatchCount: undefined`
+// and `isPartial: false`.
 export interface RelationshipStatus<T extends CardDef = CardDef> {
   isLoading: boolean;
   isLoaded: boolean;
