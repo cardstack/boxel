@@ -249,8 +249,11 @@ export default class AiAssistantPanel extends Component<Signature> {
         --leading-display: 28px;
         --type-data: 12px;
         --leading-data: 18px;
-        /* the names Pret UI's components read, until they read the theme
-           contract */
+        /* the names Pret UI's components read: the --pretui-size-* steps,
+           and --text-ui-* for those that don't read the steps yet */
+        --pretui-size-xs: var(--type-caption);
+        --pretui-size-s: var(--type-caption);
+        --pretui-size-m: var(--type-ui);
         --text-ui-xs: var(--type-caption);
         --text-ui-sm: var(--type-caption);
         --text-ui-md: var(--type-ui);

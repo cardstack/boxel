@@ -13,7 +13,7 @@ One choice from a small set, with every option visible and labelled. Use it when
 
 An option's `description` is a line under its label saying what the choice means; the radio then sits on the label's first line. Each option's row carries `data-test-pretui-radio-option` with its value.
 
-Hybrid controlled/uncontrolled, the kit-wide idiom. `@disabled` on the group and `disabled` on an option are OR'd, so you can grey the whole set or individual rows.
+Hybrid controlled/uncontrolled, the kit-wide idiom. With `@value` set, a pick the owner declines puts the checked radio back. `@disabled` on the group and `disabled` on an option are OR'd, so you can grey the whole set or individual rows.
 
 The `name` attribute is generated once per component instance from `guidFor(this)`. That is the load-bearing detail: **it is what makes these native radios a real group**, which in turn is what gives the component its keyboard behaviour for free. Two RadioGroups on a page never collide, unless they are given the same `@name`.
 
