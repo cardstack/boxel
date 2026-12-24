@@ -21,6 +21,7 @@ import {
   type ResolvedBuiltinRegistry,
 } from '../registry/index.ts';
 import { resolveLazyBuiltinLibrariesForAst } from './lazy-formulas.ts';
+import { ROW_KEY_ARGS } from './row-key-args.ts';
 import {
   isMaterializedCardInput,
   unwrapMaterializedCardInput,
@@ -297,76 +298,26 @@ function collectExcelContribFilterDeps(
   scope: DependencyScope,
   currentOrigin: DependencyOrigin,
 ) {
-  const addStringKeyFromArg = (rowsIndex: number, keyIndex: number) => {
-    if (
-      expressionOutputOrigin(node.args[rowsIndex], scope, currentOrigin) ===
+  const spec = Object.hasOwn(ROW_KEY_ARGS, node.name)
+    ? ROW_KEY_ARGS[node.name]
+    : undefined;
+  if (
+    !spec ||
+    expressionOutputOrigin(node.args[spec.rows], scope, currentOrigin) !==
       'root'
-    ) {
-      const key = stringLiteralValue(node.args[keyIndex]);
-      if (key) {
-        deps.add(key);
-      }
+  ) {
+    return;
+  }
+  for (const index of spec.keys) {
+    const key = stringLiteralValue(node.args[index]);
+    if (key) {
+      deps.add(key);
     }
-  };
-
-  const addCriteriaObjectKeys = (criteriaIndex: number) => {
-    if (expressionOutputOrigin(node.args[0], scope, currentOrigin) === 'root') {
-      for (const key of objectLiteralKeys(node.args[criteriaIndex])) {
-        deps.add(key);
-      }
+  }
+  if (spec.criteria !== undefined) {
+    for (const key of objectLiteralKeys(node.args[spec.criteria])) {
+      deps.add(key);
     }
-  };
-
-  switch (node.name) {
-    case 'COL/2':
-      addStringKeyFromArg(0, 1);
-      return;
-    case 'SUMIF_BY/4':
-    case 'AVERAGEIF_BY/4':
-      addStringKeyFromArg(0, 1);
-      addStringKeyFromArg(0, 2);
-      return;
-    case 'COUNTIF_BY/3':
-      addStringKeyFromArg(0, 1);
-      return;
-    case 'SUMIFS_BY/3':
-    case 'AVERAGEIFS_BY/3':
-      addStringKeyFromArg(0, 1);
-      addCriteriaObjectKeys(2);
-      return;
-    case 'COUNTIFS_BY/2':
-      addCriteriaObjectKeys(1);
-      return;
-    case 'LOOKUP_BY/4':
-      addStringKeyFromArg(0, 1);
-      addStringKeyFromArg(0, 3);
-      return;
-    case 'NPV_BY/3':
-      addStringKeyFromArg(1, 2);
-      return;
-    case 'IRR_BY/2':
-      addStringKeyFromArg(0, 1);
-      return;
-    case 'IRR_BY/3':
-      addStringKeyFromArg(0, 1);
-      return;
-    case 'XNPV_BY/4':
-      addStringKeyFromArg(1, 2);
-      addStringKeyFromArg(1, 3);
-      return;
-    case 'XIRR_BY/3':
-      addStringKeyFromArg(0, 1);
-      addStringKeyFromArg(0, 2);
-      return;
-    case 'XIRR_BY/4':
-      addStringKeyFromArg(0, 1);
-      addStringKeyFromArg(0, 2);
-      return;
-    case 'VLOOKUP_BY/4':
-    case 'VLOOKUP_BY/5':
-      addStringKeyFromArg(0, 1);
-      addStringKeyFromArg(0, 3);
-      return;
   }
 }
 

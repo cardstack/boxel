@@ -16,6 +16,7 @@ import {
   closeServer,
   createJWT,
   setupPermissionedRealmCached,
+  storeRealmRenderingAsPubliclyReadable,
   testRealmURLFor,
 } from './helpers/index.ts';
 import {
@@ -552,6 +553,8 @@ module(basename(import.meta.filename), function () {
           `, '@test-owner:localhost')`,
         ]);
       }
+      // A host URL serves only the publicly readable prerender.
+      await storeRealmRenderingAsPubliclyReadable(dbAdapter, realmURL.href);
     });
 
     function get(path: string, accept: string, host = SPACE_HOST) {
@@ -623,16 +626,18 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('a page names the host URL, and the canonical host URL in its canonical link and og:url', async function (assert) {
+    // A page on a host URL that isn't canonical is redirected to the
+    // canonical host URL, so pages are read there.
+    test('a page names the canonical host URL, in its links as in its canonical link and og:url', async function (assert) {
       // person-1 is served at its routed address; its own path redirects
       // there.
-      let response = await get(`${SPACE_PREFIX}about`, 'text/html');
+      let response = await get('/about', 'text/html', CANONICAL_HOST);
 
       assert.strictEqual(response.status, 200, response.text.slice(0, 300));
       let html = response.text;
       assert.strictEqual(
         attr(html, /<a [^>]*data-person-self[^>]*>/, 'href'),
-        `${SPACE_HOST_URL}person-1`,
+        `${CANONICAL_HOST_URL}person-1`,
         'a link in the page names the host URL',
       );
       assert.strictEqual(
@@ -651,7 +656,7 @@ module(basename(import.meta.filename), function () {
     });
 
     test('the injected config routes by the host URL', async function (assert) {
-      let response = await get(`${SPACE_PREFIX}about`, 'text/html');
+      let response = await get('/about', 'text/html', CANONICAL_HOST);
 
       assert.strictEqual(response.status, 200, response.text.slice(0, 300));
       let routingMap = hostConfig(response.text).hostRoutingMap;
@@ -659,20 +664,20 @@ module(basename(import.meta.filename), function () {
         routingMap.find((rule: { path: string }) =>
           rule.path.endsWith('about'),
         ),
-        { path: `${SPACE_PREFIX}about`, id: `${SPACE_HOST_URL}person-1` },
+        { path: '/about', id: `${CANONICAL_HOST_URL}person-1` },
       );
       let redirect = routingMap.find((rule: { path: string }) =>
         rule.path.endsWith('tos'),
       );
-      assert.strictEqual(redirect?.path, `${SPACE_PREFIX}tos`);
-      assert.strictEqual(redirect?.redirectTo, `${SPACE_PREFIX}terms`);
+      assert.strictEqual(redirect?.path, '/tos');
+      assert.strictEqual(redirect?.redirectTo, '/terms');
 
       // The browser's link code reads the routes and their realm from here,
       // so they must name the host URL too.
       let dynamicRoutes = hostConfig(response.text).hostDynamicRoutes;
-      assert.strictEqual(dynamicRoutes?.realmURL, SPACE_HOST_URL);
+      assert.strictEqual(dynamicRoutes?.realmURL, CANONICAL_HOST_URL);
       assert.ok(
-        JSON.stringify(dynamicRoutes.routes).includes(SPACE_HOST_URL),
+        JSON.stringify(dynamicRoutes.routes).includes(CANONICAL_HOST_URL),
         'the routes name the host URL',
       );
       assert.notOk(
@@ -682,10 +687,28 @@ module(basename(import.meta.filename), function () {
     });
 
     test('a redirect names the host URL in its Location', async function (assert) {
-      let response = await get(`${SPACE_PREFIX}tos`, 'text/html');
+      let response = await get('/tos', 'text/html', CANONICAL_HOST);
 
       assert.strictEqual(response.status, 302);
-      assert.strictEqual(response.headers.location, `${SPACE_HOST_URL}terms`);
+      assert.strictEqual(
+        response.headers.location,
+        `${CANONICAL_HOST_URL}terms`,
+      );
+    });
+
+    test("a page on a host URL that isn't canonical is redirected to the canonical host URL, untranslated", async function (assert) {
+      let response = await get(`${SPACE_PREFIX}tos?ref=a`, 'text/html');
+
+      assert.strictEqual(response.status, 302);
+      assert.strictEqual(
+        response.headers.location,
+        `${CANONICAL_HOST_URL}tos?ref=a`,
+        "the same address on the canonical host URL, before the page's own redirect",
+      );
+      assert.false(
+        response.text.includes(SPACE_HOST_URL),
+        'the body names the canonical host URL too',
+      );
     });
 
     test('a request on the canonical host URL is answered in its terms', async function (assert) {
@@ -939,6 +962,12 @@ module(basename(import.meta.filename), function () {
               ...replace('isolated_html'),
               ...replace('head_html'),
               ...replaceValues('fitted_html'),
+              // The copy rendered as a visitor who isn't signed in, which a
+              // caller who isn't signed in is served, is rendered against the
+              // same URL.
+              ...replace('publicly_readable_prerender_isolated_html'),
+              ...replace('publicly_readable_prerender_head_html'),
+              ...replaceValues('publicly_readable_prerender_fitted_html'),
             ]
           : []),
         `WHERE realm_url =`,
@@ -963,13 +992,13 @@ module(basename(import.meta.filename), function () {
 
       // person-1 is served at its routed address; its own path redirects
       // there.
-      let response = await get(`${SPACE_PREFIX}about`, 'text/html');
+      let response = await get('/about', 'text/html', CANONICAL_HOST);
 
       assert.strictEqual(response.status, 200, response.text.slice(0, 300));
       let html = response.text;
       assert.strictEqual(
         attr(html, /<a [^>]*data-person-self[^>]*>/, 'href'),
-        `${SPACE_HOST_URL}person-1`,
+        `${CANONICAL_HOST_URL}person-1`,
         'a link in the page names the host URL',
       );
       assert.strictEqual(

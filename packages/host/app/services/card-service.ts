@@ -446,7 +446,7 @@ export default class CardService extends Service {
       if (error) {
         throw error;
       }
-      throw new Error(e);
+      throw new Error(e, { cause: e });
     }
   }
 

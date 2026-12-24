@@ -15,7 +15,7 @@ import {
   type RealmAccess,
   type RealmRefusal,
 } from './realm-access.ts';
-import type { McpCaller } from './types.ts';
+import type { McpCaller, McpWriteReport } from './types.ts';
 
 // What a check found, worst first: a workspace whose indexing failed, errors
 // to fix, indexing not finished, a workspace that answered without a report
@@ -306,6 +306,29 @@ async function loadModules<C extends McpCaller>(
       };
     }),
   );
+}
+
+// What a check tells its call's record: how it went, how long it was given
+// and took, and whether a write is `pending` because the budget ended first.
+// A write whose indexing hadn't started is `pending` however long it waits.
+export function checkReport(
+  { checks, writes }: WriteCheck,
+  checkBudgetMs: number,
+  indexWaitMs: number,
+): McpWriteReport {
+  let worst = writes.filter((write) => write.checks === checks);
+  let cause = worst[0]?.cause;
+  return {
+    checkBudgetMs,
+    indexWaitMs,
+    checks,
+    ...(cause && worst.every((write) => write.cause === cause)
+      ? { cause }
+      : {}),
+    budgetRanOut: writes.some(
+      (write) => write.checks === 'pending' && write.cause !== 'not-started',
+    ),
+  };
 }
 
 // Several checks as one: every write, the worst check with its `next`, and

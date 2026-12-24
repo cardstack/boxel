@@ -59,15 +59,15 @@ reindexing controls, catalog/listing operations, and more.
 - Templates format values with components: `FormatDate`, `FormatNumber`
   (currency and percent too), `RelativeTime`, `FormatBytes`. `formatBytes()`
   from `/components/format-bytes` returns a file size as a string for JS.
-- `/helpers` — logic helpers (`eq`, `gt`, `and`, `or`, `add`, …) and
-  `element` (dynamic tag).
+- `/helpers` — logic helpers (`eq`, `gt`, `and`, `or`, `add`, …), `cn`
+  (class names) and `element` (dynamic tag).
 - Icons come from `@cardstack/boxel-icons/<name>`
   (`import CheckIcon from '@cardstack/boxel-icons/check'`).
 - Still from `@cardstack/boxel-ui`, because Pret UI has no counterpart yet
-  (each moves when one lands): `/components` `CardContainer`, `FittedCard`
+  (each moves when one lands): `/components` `FittedCard`
   (the slot layout for a card's fitted template), `FilterList`, and the kanban
   placement types and helpers `Board` takes (`KanbanColumnConfig`,
-  `KanbanPlacement`, `autoPlaceKanban`, …); `/helpers` `cn`,
+  `KanbanPlacement`, `autoPlaceKanban`, …); `/helpers`
   `markdownEscape`, `MenuItemOptions` (the return type of a card's
   `[getMenuItems]`), and the formatters for strings built in JS
   (`formatDateTime`, `formatNumber`, `formatCurrency`, `formatRelativeTime`,

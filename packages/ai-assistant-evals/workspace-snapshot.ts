@@ -157,7 +157,7 @@ export async function readSettledHostRoutes(
     let fileUrl = realm.fileURL(REALM_CONFIG_PATH).href;
     let cardId = realm.fileRRI(REALM_CONFIG_PATH.replace(/\.json$/, ''));
     for (;;) {
-      let state = 'the realm could not be asked';
+      let state: string;
       try {
         let { lastModified } = await client.getSource(realmUrl, fileUrl);
         let indexed = (await client.getCard(realmUrl, cardId)).data.meta

@@ -31,7 +31,7 @@ import { RealmPaths } from './paths.ts';
 import { rri } from './realm-identifiers.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 import {
-  DEFAULT_REDIRECT_STATUS,
+  HOST_ROUTE_REDIRECT_STATUS,
   findRedirectCycles,
   normalizeRoutingPath,
   parseRedirectStatusCode,
@@ -337,9 +337,10 @@ export interface HostCardIdRoute extends HostRouteBase {
   // and for a route whose `card` uses its parent's own `:name`s, where the
   // id carries the nesting.
   parentLink: HostRouteParentLink | undefined;
-  // 301 on an alias route: it resolves the card, then redirects to the
-  // card's canonical address. Never canonical itself.
-  statusCode: 301 | undefined;
+  // 302 on an alias route: it resolves the card, then redirects to the
+  // card's canonical address. Never canonical itself. An authored 301
+  // makes an alias too.
+  statusCode: RedirectStatusCode | undefined;
 }
 
 // A field match: the path's values become one `eq` per field, plus `where`,
@@ -358,7 +359,7 @@ export interface HostFieldMatchRoute extends HostRouteBase {
   // As on a card id template, except that it is always set when the parent
   // route is dynamic.
   parentLink: HostRouteParentLink | undefined;
-  statusCode: 301 | undefined;
+  statusCode: RedirectStatusCode | undefined;
 }
 
 // The link that ties a dynamic child route's card to its parent route's
@@ -444,7 +445,7 @@ export type HostRouteWarningCode =
   | 'invalid-parent-link'
   // `parent` set where it has no meaning. Ignored.
   | 'ignored-parent'
-  // `statusCode` other than 301 on a dynamic card route. Ignored.
+  // `statusCode` other than 301 or 302 on a dynamic card route. Ignored.
   | 'ignored-status-code'
   // A route name an earlier route already has.
   | 'duplicate-name'
@@ -603,6 +604,28 @@ export function validateHostRoutes(
 ): HostRoutesValidation {
   let validator = new Validator(options);
   return validator.run(rules);
+}
+
+// The routes of a tree an index stored before every redirect answered 302
+// may hold a 301. Their redirects and aliases answer 302, as the routes
+// validated now do.
+export function withHostRouteRedirectStatus(
+  routes: readonly HostRoute[],
+): HostRoute[] {
+  return routes.map((route): HostRoute => {
+    let children = withHostRouteRedirectStatus(route.routes);
+    if (
+      route.kind === 'redirect' ||
+      (route.kind !== 'fixed-card' && route.statusCode !== undefined)
+    ) {
+      return {
+        ...route,
+        statusCode: HOST_ROUTE_REDIRECT_STATUS,
+        routes: children,
+      };
+    }
+    return { ...route, routes: children };
+  });
 }
 
 /**
@@ -965,8 +988,7 @@ class Validator {
           ...base,
           kind: 'redirect',
           redirectTo,
-          statusCode:
-            parseRedirectStatusCode(rule.statusCode) ?? DEFAULT_REDIRECT_STATUS,
+          statusCode: HOST_ROUTE_REDIRECT_STATUS,
           pattern,
           target,
         };
@@ -1300,16 +1322,16 @@ class Validator {
     rule: RawHostRoutingRule,
     position: readonly number[],
     path: string,
-  ): 301 | undefined {
+  ): RedirectStatusCode | undefined {
     if (rule.statusCode === undefined) {
       return undefined;
     }
-    if (parseRedirectStatusCode(rule.statusCode) === 301) {
-      return 301;
+    if (parseRedirectStatusCode(rule.statusCode) !== undefined) {
+      return HOST_ROUTE_REDIRECT_STATUS;
     }
     this.warn(
       'ignored-status-code',
-      'statusCode on a dynamic card route can only be 301, which makes it an alias that redirects to the canonical address; ignored',
+      'statusCode on a dynamic card route can only be 301 or 302, which makes it an alias that redirects to the canonical address; ignored',
       position,
       path,
       false,

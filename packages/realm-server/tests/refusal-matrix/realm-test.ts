@@ -67,6 +67,16 @@ const REALM_PROBES: RealmProbe[] = [
     body: 'not json',
   },
   {
+    // Whitespace only, so a caller the realm admits is answered with the
+    // route's own refusal of an empty source and no lint runs.
+    label: 'QUERY /_lint',
+    lands: `QUERY ${SupportedMimeType.JSON} /_lint`,
+    method: 'QUERY',
+    path: '/_lint',
+    accept: SupportedMimeType.JSON,
+    body: '  ',
+  },
+  {
     label: 'GET /_automations',
     lands: `GET ${SupportedMimeType.JSON} /_automations`,
     method: 'GET',
@@ -357,6 +367,15 @@ const REALM_PROBES: RealmProbe[] = [
     body: 'x'.repeat(MATRIX_FILE_SIZE_LIMIT_BYTES + 1),
   },
   {
+    // A file that doesn't exist, so a caller who may delete it deletes
+    // nothing.
+    label: 'DELETE card+source',
+    lands: `DELETE ${SupportedMimeType.CardSource} /.+`,
+    method: 'DELETE',
+    path: '/no-such-file.md',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
     label: 'POST /_operations',
     lands: `POST ${SupportedMimeType.BoxelOperations} /_operations`,
     method: 'POST',
@@ -447,6 +466,7 @@ function postureOf(description: DispatchDescription): string {
       'operationalEndpoint',
       'aclOnly',
       'takesRunWrites',
+      'admitsOnlyModuleWriters',
     ] as const
   ).filter((flag) => description[flag]);
   // What a route admits a caller who isn't signed in for, in full: routes that
