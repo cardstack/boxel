@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
 import { expect, test } from './fixtures.ts';
-import { appURL } from '../support/isolated-realm-server.ts';
+import { appURL, secureOriginURL } from '../support/isolated-realm-server.ts';
 import { getSynapseURL } from '../support/environment-config.ts';
 import {
   createUser,
@@ -347,6 +347,39 @@ test.describe('login_via_existing_session', () => {
       displayName: userA.username,
       userId: userA.credentials.userId,
     });
+  });
+
+  test('turning down a ?loginToken when the stored session is revoked goes on to sign in', async ({
+    page,
+  }) => {
+    await createSubscribedUserAndLogin(page, 'decline-stale-a');
+    let accessTokenA = await page.evaluate(
+      () => JSON.parse(localStorage.getItem('auth') ?? '{}').access_token,
+    );
+    let revoke = await fetch(`${getSynapseURL()}/_matrix/client/v3/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessTokenA}` },
+    });
+    expect(revoke.status, 'A’s stored session is revoked server-side').toBe(
+      200,
+    );
+    let { credentials: credentialsB } =
+      await createSubscribedUser('decline-stale-b');
+    let { login_token } = await mintLoginToken(credentialsB.accessToken);
+
+    await page.goto(`${appURL}?loginToken=${login_token}`);
+    await expect(
+      page.locator('[data-test-confirm-sign-in-account]'),
+    ).toHaveText(credentialsB.userId);
+    await page.locator('[data-test-confirm-sign-in-decline]').click();
+
+    // The stored session can't boot, so the confirmation page gives way to
+    // signing in, which sends the user to the secure origin.
+    await page.waitForURL(
+      (url) =>
+        url.origin === new URL(secureOriginURL).origin &&
+        url.pathname.endsWith('/sign-in'),
+    );
   });
 
   // ADR 005 §1.7: the login CSRF this guards against. Anyone can mint a token

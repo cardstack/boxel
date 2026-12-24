@@ -97,6 +97,9 @@ export default class Card extends Route {
   @service declare realmServer: RealmServerService;
 
   didMatrixServiceStart = false;
+  // True while `switchAccount` runs; the runs of the model hook it causes come
+  // in between, before the switch is over.
+  private switchingAccounts = false;
   initialLoading = true;
 
   @action
@@ -276,7 +279,12 @@ export default class Card extends Route {
         // re-enters this hook; set the one-shot flag first so that re-run skips
         // the boot below (the new session is already up).
         this.didMatrixServiceStart = true;
-        await this.matrixService.switchAccount(handoff, redeemed);
+        this.switchingAccounts = true;
+        try {
+          await this.matrixService.switchAccount(handoff, redeemed);
+        } finally {
+          this.switchingAccounts = false;
+        }
         // The confirmation page stays up through the switch: the old account
         // is signed out before the new one boots, and the sign-in page shown
         // in between would send the user to the secure origin.
@@ -353,9 +361,10 @@ export default class Card extends Route {
     // failure page stays up through the boot (the loading template covers it)
     // rather than flashing the login form, and clears only once we're booted.
     this.operatorModeStateService.operatorModeController.accountSwitchFailed = false;
-    // A switch the user agreed to clears it itself once the new session is
-    // up; this run may be the switch's own reboot, which comes in between.
-    if (this.matrixService.isLoggedIn) {
+    // A switch the user agreed to clears it itself once it is over. Any other
+    // run is past the confirmation page, as after the user declined it, even
+    // when the stored session failed to boot and the sign-in page comes next.
+    if (!this.switchingAccounts) {
       this.operatorModeStateService.operatorModeController.pendingSignIn = null;
     }
 
