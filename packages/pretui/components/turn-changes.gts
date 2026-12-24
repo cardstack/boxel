@@ -76,7 +76,7 @@ export class TurnChanges extends Component<TurnChangesSignature> {
           >Review</button>{{/if}}
       </div>
       <ul class='pretui-turnchanges-list' aria-label='Changed files'>
-        {{#each @files as |file|}}
+        {{#each @files key='path' as |file|}}
           <li>
             <button
               type='button'

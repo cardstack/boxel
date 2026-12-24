@@ -130,7 +130,10 @@ function workspace(
       return {
         data: findings,
         meta: {
-          write: { touchedBy, outcome: findings.length ? 'errors' : 'clean' },
+          writes: [touchedBy ?? []].flat().map((id) => ({
+            touchedBy: id,
+            outcome: findings.length ? 'errors' : 'clean',
+          })),
         },
       };
     },
