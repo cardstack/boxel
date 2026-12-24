@@ -32,6 +32,7 @@ import {
 } from '@cardstack/runtime-common';
 
 import AccountSwitchFailed from '@cardstack/host/components/matrix/account-switch-failed';
+import ConfirmSignIn from '@cardstack/host/components/matrix/confirm-sign-in';
 import SecureSignIn from '@cardstack/host/components/matrix/secure-sign-in';
 
 import CodeSubmode from '@cardstack/host/components/operator-mode/code-submode';
@@ -136,6 +137,29 @@ export default class OperatorModeContainer extends Component<Signature> {
       },
     });
   }
+  // Agree to the account a link's login token signs in as: the index model
+  // hook runs again and switches to it. It clears `pendingSignIn` once it is
+  // past the switch, so the page stays up meanwhile.
+  @action
+  private switchToPendingSignIn() {
+    let controller = this.operatorModeStateService.operatorModeController;
+    controller.confirmedSignIn = controller.pendingSignIn;
+    this.router.refresh();
+  }
+
+  // Keep the current account: end the session redeemed to name the other
+  // one, and run the index model hook again, which boots the current account,
+  // never torn down, and clears `pendingSignIn`.
+  @action
+  private async declinePendingSignIn() {
+    let controller = this.operatorModeStateService.operatorModeController;
+    let pending = controller.pendingSignIn;
+    if (pending) {
+      await this.matrixService.discardLogin(pending.auth);
+    }
+    this.router.refresh();
+  }
+
   @provide(GetCardContextName)
   // @ts-ignore "getCard" is declared but not used
   private get getCard(): GetCardType {
@@ -265,6 +289,15 @@ export default class OperatorModeContainer extends Component<Signature> {
         this.operatorModeStateService.operatorModeController.accountSwitchFailed
       }}
         <AccountSwitchFailed @onBackToHome={{this.backToHome}} />
+      {{else if
+        this.operatorModeStateService.operatorModeController.pendingSignIn
+      }}
+        <ConfirmSignIn
+          @account={{this.operatorModeStateService.operatorModeController.pendingSignIn.auth.user_id}}
+          @currentAccount={{this.matrixService.persistedUserId}}
+          @onConfirm={{this.switchToPendingSignIn}}
+          @onCancel={{this.declinePendingSignIn}}
+        />
       {{else if (not this.matrixService.isLoggedIn)}}
         <SecureSignIn />
       {{else if this.isCodeMode}}
