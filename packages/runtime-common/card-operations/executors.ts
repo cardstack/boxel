@@ -64,7 +64,10 @@ import {
   type OperationOutcome,
 } from './telemetry.ts';
 import type { LooseSingleCardDocument } from '../index.ts';
-import type { DroppedField } from '../file-serializer.ts';
+import {
+  relationshipFieldName,
+  type DroppedField,
+} from '../file-serializer.ts';
 import { rri, type RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { OperationTemplate } from './types.ts';
 import type { CreateLanding } from './gate.ts';
@@ -2618,7 +2621,7 @@ function droppedFields(sent?: CardResource) {
     }
     if (kind === 'relationship') {
       return Object.keys(sent.relationships ?? {}).some(
-        (key) => key === path || key.replace(/\.\d+$/, '') === path,
+        (key) => relationshipFieldName(key) === path,
       );
     }
     let value: unknown = sent.attributes;

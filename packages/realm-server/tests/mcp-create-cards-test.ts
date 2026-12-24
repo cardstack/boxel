@@ -278,7 +278,7 @@ module(basename(import.meta.filename), function (hooks) {
       ['frends'],
       'a field of many links is named once',
     );
-    assert.ok(answer.next.startsWith(`${DROPPED_NEXT} `), answer.next);
+    assert.ok(answer.next.endsWith(` ${DROPPED_NEXT}`), answer.next);
     let saved = stored('typos/ada.json')?.data;
     assert.strictEqual(saved.attributes.firstNam, undefined);
     assert.deepEqual(saved.attributes.address, { street: '1 Main St' });

@@ -157,13 +157,14 @@ export const RETRY_NEXT: Partial<Record<RealmRefusal['refused'], string>> = {
     'Re-read; if you were retrying, your earlier attempt may have landed.',
 };
 
-// What the model is told, ahead of how the check went, when the realm left out
-// fields a saved card's type doesn't declare.
+// What the model is told, after how the check went, when the realm left out
+// fields a saved card's type doesn't declare. After it, because the check's
+// own `next` may say not to write yet.
 export const DROPPED_NEXT =
   "Some fields weren't saved because the card's type doesn't declare them " +
-  '(`droppedAttributes` and `droppedRelationships` on each card). Read ' +
-  '`boxel_card_schema` for the type, then set the right fields with ' +
-  '`boxel_update_cards`.';
+  '(`droppedAttributes` and `droppedRelationships` on each card). Once the ' +
+  'check is done, read `boxel_card_schema` for the type and set the right ' +
+  'fields with `boxel_update_cards`.';
 
 // What the model is told when the write may or may not have been saved (ADR
 // 070 §1.5).
@@ -317,7 +318,7 @@ export async function saveThenCheck<C extends McpCaller>(
   if (
     saved.some((file) => file.droppedAttributes || file.droppedRelationships)
   ) {
-    check.next = `${DROPPED_NEXT} ${check.next}`;
+    check.next = `${check.next} ${DROPPED_NEXT}`;
   }
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.

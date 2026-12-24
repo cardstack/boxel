@@ -34,6 +34,12 @@ export interface DroppedField {
   path: string;
 }
 
+// A relationship key without the index of a link in a list (`friends.1` is
+// `friends`), the name a dropped relationship is reported by.
+export function relationshipFieldName(key: string): string {
+  return key.replace(/\.\d+$/, '');
+}
+
 export default async function serialize({
   doc,
   definition,
@@ -555,7 +561,7 @@ async function processRelationships({
     if (!fieldDefinition) {
       onDropped?.({
         kind: 'relationship',
-        path: relationshipKey.replace(/\.\d+$/, ''),
+        path: relationshipFieldName(relationshipKey),
       });
       continue;
     }

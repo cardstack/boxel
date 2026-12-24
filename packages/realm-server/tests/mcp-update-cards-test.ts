@@ -340,7 +340,7 @@ module(basename(import.meta.filename), function (hooks) {
       'a field the card held but its type doesn’t declare is not named',
     );
     assert.notOk(
-      declared.answer.next.startsWith(DROPPED_NEXT),
+      declared.answer.next.includes(DROPPED_NEXT),
       declared.answer.next,
     );
 
@@ -359,7 +359,7 @@ module(basename(import.meta.filename), function (hooks) {
       'firstNam',
     ]);
     assert.deepEqual(saved.droppedRelationships, ['bestFrend']);
-    assert.ok(answer.next.startsWith(`${DROPPED_NEXT} `), answer.next);
+    assert.ok(answer.next.endsWith(` ${DROPPED_NEXT}`), answer.next);
     let after = await stored('Person/dee');
     assert.strictEqual(after.data.attributes.firstNam, undefined);
     assert.strictEqual(after.data.attributes.address.stret, undefined);

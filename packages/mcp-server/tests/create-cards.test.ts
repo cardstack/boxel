@@ -407,7 +407,7 @@ test('answers each saved card at the path the call named, unescaped', async () =
   ]);
 });
 
-test('names on each saved card the fields the realm left out, and says to fix them before how the check went', async () => {
+test('names on each saved card the fields the realm left out, and says to fix them after how the check went', async () => {
   let { answer } = await create(LINKED, [
     ({ body, writeId }) => ({
       'atomic:results': (body['boxel:operations'] as any[]).map(
@@ -441,7 +441,7 @@ test('names on each saved card the fields the realm left out, and says to fix th
       droppedRelationships: ['frends'],
     },
   ]);
-  assert.equal(answer.next, `${DROPPED_NEXT} ${CHECK_NEXT.ok}`);
+  assert.equal(answer.next, `${CHECK_NEXT.ok} ${DROPPED_NEXT}`);
 
   let { answer: clean } = await create(LINKED);
   assert.equal(
