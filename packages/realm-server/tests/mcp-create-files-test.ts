@@ -10,6 +10,7 @@ import {
   type Realm,
   type RealmAdapter,
 } from '@cardstack/runtime-common';
+import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
 import {
@@ -218,7 +219,9 @@ module(basename(import.meta.filename), function (hooks) {
       [{ path: 'pet.gts' }],
       JSON.stringify(answer),
     );
-    assert.deepEqual(answer.fixed, [{ path: 'pet.gts', content: PET }]);
+    assert.deepEqual(answer.fixed, [
+      { path: 'pet.gts', content: PET, etag: computeContentHash(PET) },
+    ]);
     assert.strictEqual(await contentOf('pet.gts'), PET);
   });
 
