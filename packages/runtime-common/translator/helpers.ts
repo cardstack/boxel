@@ -64,6 +64,7 @@ export class HelperTranslator {
   #others: ModuleSource[];
   // The imports in `others` that could name a table, once they are read.
   #otherImports: TableImport[] | undefined;
+  #held = new Map<HelperModule, ReadonlySet<string>>();
 
   constructor(lookupModule: LookupModule, others: ModuleSource[] = []) {
     this.#lookupModule = lookupModule;
@@ -168,21 +169,20 @@ export class HelperTranslator {
         importer.ir.imports.map(async (binding) => {
           for (;;) {
             let missing: Missing = new Map();
-            let found = this.#exportOf(binding, importer, missing);
+            let named = this.#mayName(binding, importer, missing);
             if (missing.size === 0) {
-              return { importer, local: binding.local, found };
+              return { importer, local: binding.local, named };
             }
             await readAll(missing);
           }
         }),
       ),
     );
-    this.#otherImports = found.filter(
-      ({ found }) =>
-        found &&
-        found !== 'unreadable' &&
-        (found.local === '*' ||
-          typeof found.module.constants.get(found.local) === 'object'),
+    this.#otherImports = found.filter(({ named }) =>
+      named.some(
+        ({ module, local }) =>
+          local === '*' || typeof module.constants.get(local) === 'object',
+      ),
     );
   }
 
@@ -413,51 +413,155 @@ export class HelperTranslator {
       missing.set('others', () => this.#readOtherImports());
       return false;
     }
-    let isTable = (found: Declared) =>
-      found.module === module && found.local === local;
+    let mayBeTable = (named: Named) =>
+      named.local === '*'
+        ? this.#heldBy(named.module, missing).has(bindingKey({ module, local }))
+        : named.module === module && named.local === local;
     // `path` is an import's name, or a property of a namespace import.
-    let reads = (
-      path: NodePath,
-      found: Declared | 'unreadable' | undefined,
-    ): boolean => {
-      if (!found || found === 'unreadable') {
-        return true;
-      }
-      if (found.local !== '*') {
-        return !isTable(found) || isTableOnlyRead([path], value);
-      }
-      let member = path.parentPath!;
-      return (
-        member.isTSEntityName() ||
-        member.isTSType() ||
-        (path.key === 'object' &&
-          member.isMemberExpression({ computed: false }) &&
-          member.node.property.type === 'Identifier' &&
-          reads(
-            member,
-            this.#exportIn(found.module, member.node.property.name, missing),
-          ))
-      );
-    };
+    let reads = (path: NodePath, named: Named[]): boolean =>
+      named.filter(mayBeTable).every((found) => {
+        if (found.local !== '*') {
+          return isTableOnlyRead([path], value);
+        }
+        let member = path.parentPath!;
+        return (
+          member.isTSEntityName() ||
+          member.isTSType() ||
+          (path.key === 'object' &&
+            member.isMemberExpression({ computed: false }) &&
+            member.node.property.type === 'Identifier' &&
+            reads(
+              member,
+              this.#mayExport(found.module, member.node.property.name, missing),
+            ))
+        );
+      });
     let imports = through.flatMap((importer): TableImport[] =>
       importer.ir.imports.map((binding) => ({
         importer,
         local: binding.local,
-        found: this.#exportOf(binding, importer, missing),
+        named: this.#mayName(binding, importer, missing),
       })),
     );
     return (
       !module.isInTemplate(local) &&
       isTableOnlyRead(module.references(local), value) &&
       [...imports, ...this.#otherImports].every(
-        ({ importer, local, found }) =>
-          !found ||
-          found === 'unreadable' ||
-          (found.local !== '*' && !isTable(found)) ||
+        ({ importer, local, named }) =>
+          !named.some(mayBeTable) ||
           (!importer.isInTemplate(local) &&
-            importer.references(local).every((path) => reads(path, found))),
+            importer.references(local).every((path) => reads(path, named))),
       )
     );
+  }
+
+  // Every binding an import or a re-export in `importer` may name. Unlike
+  // `#exportOf`, it goes past an `export *` that can't be read, and takes what
+  // each of the others has under the name, since any of them may be the one.
+  #mayName(
+    { specifier, imported }: { specifier: string; imported: string },
+    importer: HelperModule,
+    missing: Missing,
+    visited?: Set<string>,
+  ): Named[] {
+    let module = this.#imported(specifier, importer, missing);
+    if (!module) {
+      return [];
+    }
+    return imported === '*'
+      ? [{ module, local: '*' }]
+      : this.#mayExport(module, imported, missing, visited);
+  }
+
+  #mayExport(
+    module: HelperModule,
+    imported: string,
+    missing: Missing,
+    visited = new Set<string>(),
+  ): Named[] {
+    let step = JSON.stringify([module.ir.moduleURL, imported]);
+    if (visited.has(step)) {
+      return [];
+    }
+    visited.add(step);
+    let { exports, imports } = module.ir;
+    let entry = exports.find((e) => e.exported === imported);
+    if (entry) {
+      let source =
+        'from' in entry
+          ? entry.from
+          : imports.find((binding) => binding.local === entry.local);
+      return source
+        ? this.#mayName(source, module, missing, visited)
+        : [{ module, local: (entry as { local: string }).local }];
+    }
+    return imported === 'default'
+      ? []
+      : exports.flatMap((star) =>
+          star.exported === '*' && 'from' in star
+            ? this.#mayName(
+                { specifier: star.from.specifier, imported },
+                module,
+                missing,
+                visited,
+              )
+            : [],
+        );
+  }
+
+  // The key of every binding that a namespace import of a module holds,
+  // through its re-exports and the namespaces it exports.
+  #heldBy(module: HelperModule, missing: Missing): ReadonlySet<string> {
+    let known = this.#held.get(module);
+    if (known) {
+      return known;
+    }
+    let held = new Set<string>();
+    let unread: Missing = new Map();
+    let namespaces = new Set([module]);
+    for (let namespace of namespaces) {
+      for (let entry of namespace.ir.exports) {
+        let named =
+          entry.exported === '*' && 'from' in entry
+            ? this.#mayName(
+                { specifier: entry.from.specifier, imported: '*' },
+                namespace,
+                unread,
+              )
+            : this.#mayExport(namespace, entry.exported, unread);
+        for (let found of named) {
+          if (found.local === '*') {
+            namespaces.add(found.module);
+          } else {
+            held.add(bindingKey(found));
+          }
+        }
+      }
+    }
+    if (unread.size === 0) {
+      this.#held.set(module, held);
+    }
+    for (let [key, read] of unread) {
+      missing.set(key, read);
+    }
+    return held;
+  }
+
+  // The module an import read so far names, or undefined when it can't be
+  // read. One not read yet is added to `missing`.
+  #imported(
+    specifier: string,
+    importer: HelperModule,
+    missing: Missing,
+  ): HelperModule | undefined {
+    let from = importer.ir.moduleURL;
+    let read = this.#imports.get(from);
+    if (!read?.has(specifier)) {
+      missing.set(JSON.stringify([from, specifier]), () =>
+        this.#import(specifier, from),
+      );
+    }
+    return read?.get(specifier);
   }
 
   // What `importer` gets by an import or a re-export, or `unreadable` when
@@ -469,15 +573,7 @@ export class HelperTranslator {
     missing: Missing,
     visited?: Set<string>,
   ): Declared | 'unreadable' | undefined {
-    let from = importer.ir.moduleURL;
-    let read = this.#imports.get(from);
-    if (!read?.has(specifier)) {
-      missing.set(JSON.stringify([from, specifier]), () =>
-        this.#import(specifier, from),
-      );
-      return 'unreadable';
-    }
-    let module = read.get(specifier);
+    let module = this.#imported(specifier, importer, missing);
     if (!module) {
       return 'unreadable';
     }
@@ -536,19 +632,26 @@ export class HelperTranslator {
   }
 }
 
-// A name at the top level of a module.
-interface Declared {
+// A name at the top level of a module, or the module itself under `*`.
+interface Named {
   module: HelperModule;
   local: string;
+}
+
+interface Declared extends Named {
   // The modules it was found through, which import or re-export it.
   through: HelperModule[];
 }
 
-// What an import in `importer` names, under the name `local` there.
+// What an import in `importer` may name, under the name `local` there.
 interface TableImport {
   importer: HelperModule;
   local: string;
-  found: Declared | 'unreadable' | undefined;
+  named: Named[];
+}
+
+function bindingKey({ module, local }: Named): string {
+  return JSON.stringify([module.ir.moduleURL, local]);
 }
 
 type Translated = TranslatedFunction & { constants: ConstantRead[] };

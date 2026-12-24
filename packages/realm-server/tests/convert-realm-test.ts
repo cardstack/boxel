@@ -515,6 +515,11 @@ export class Card extends CardDef {
     let files = (setup: string): Files => ({
       [`${REALM}card.gts`]: card,
       [`${REALM}all.ts`]: `export * from './rates';\n`,
+      [`${REALM}icons.ts`]: `export const Star = 1;\n`,
+      [`${REALM}mixed.ts`]: `export * from './rates';
+export * as rates from './rates';
+export * from 'some-package';
+`,
       [`${REALM}money.ts`]: `import { RATES } from './rates';
 export const price = (n: number) => n * RATES.silver;
 `,
@@ -525,6 +530,10 @@ export const price = (n: number) => n * RATES.silver;
       `import { RATES } from './rates';\nRATES.gold = 100;\n`,
       `import { RATES as rates } from './all';\nObject.assign(rates, { gold: 100 });\n`,
       `import * as all from './all';\ndelete all.RATES.gold;\n`,
+      `import { RATES } from './mixed';\nRATES.gold = 100;\n`,
+      `import * as mixed from './mixed';\nmixed.RATES.gold = 100;\n`,
+      `import { rates } from './mixed';\nrates.RATES.gold = 100;\n`,
+      `import * as mixed from './mixed';\nregister(mixed);\n`,
     ]) {
       let { files: changed, report } = await convert(files(setup));
       assert.deepEqual(
@@ -544,11 +553,19 @@ export const price = (n: number) => n * RATES.silver;
       assert.false(changed.some(({ source }) => source.includes('jq`')));
     }
 
-    let { report } = await convert(
-      files(
+    // Neither changes the table: one only reads it, and the other's namespace
+    // doesn't hold it.
+    let { report } = await convert({
+      ...files(
         `import * as all from './all';\nexport const names = Object.keys(all.RATES);\n`,
       ),
-    );
+      [`${REALM}page.gts`]: `import * as Icons from './icons';
+import * as pkg from 'some-package';
+
+export const all = [Icons, pkg];
+<template><Icons.Star /></template>
+`,
+    });
     let rates = [{ module: `${REALM}rates.ts`, name: 'RATES' }];
     assert.deepEqual(
       report.definitions.flatMap(({ fields }) => fields),
@@ -558,7 +575,7 @@ export const price = (n: number) => n * RATES.silver;
         reasons: [],
         inlined: rates,
       })),
-      'a module that only reads it changes nothing',
+      'a table that nothing changes is copied',
     );
     let markdown = realmReportMarkdown(report);
     assert.true(

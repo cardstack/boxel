@@ -1134,9 +1134,12 @@ a platform job can all call it.
 - **It checks every module it is given for changes to a lookup table.** When
   one imports a table and does more with it than read it, each field that reads
   the table is left as `free-variable`, even if the card never imports that
-  module. It can't see a change made in another realm, or in a module of this
-  one that isn't in `modules` or can't be read, unless the table is imported
-  through that module. Then the formula holds the values the table was declared
+  module. A namespace import counts only when
+  its module's exports, re-exports included, hold the table. The check can't see
+  a change made in another realm, or in a module of this one that isn't in
+  `modules` or can't be read, unless the table is imported through that module.
+  Nor does it follow a dynamic `import(…)`, or a re-export by a module that
+  can't be read. Then the formula holds the values the table was declared
   with, and row parity doesn't show it, since the converted field is the same
   formula in Node and in the tab. `inlined` says which fields to check.
 - **A module it can't read stops nothing.** One nested too deeply for the
