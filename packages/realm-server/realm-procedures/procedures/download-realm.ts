@@ -6,7 +6,8 @@
 //
 // A realm is downloaded by whoever may read it: Clear judges the caller, or a
 // caller who presented no credential, against the realm's ACL. A published
-// realm is world-readable, since publishing grants `*` read.
+// realm is world-readable, since publishing grants `*` read. An archived
+// realm is downloaded by nobody.
 //
 // The disk path is resolved without iterating the mounted realms: a realm
 // that isn't pinned stays unmounted until a request mounts it, so its path
@@ -21,7 +22,7 @@ const { existsSync, statSync } = fsExtra;
 import { realmDiskPath } from '../../lib/realm-disk-path.ts';
 import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
-import { notFound } from '../work-refusals.ts';
+import { forbidden, notFound } from '../work-refusals.ts';
 
 export interface DownloadedRealm {
   realm: string;
@@ -64,6 +65,22 @@ export const downloadRealm: ServerProcedure<
       );
     }
     let realm = subject.realm;
+    // An archived realm is downloaded by nobody: it is refused as a realm the
+    // caller may not read.
+    if (subject.archived) {
+      return requester.kind === 'user'
+        ? forbidden(
+            requester,
+            `Insufficient permissions to read realm: ${realm}`,
+          )
+        : {
+            refusal: true as const,
+            kind: 'final' as const,
+            reason: { code: 'authentication-required' as const },
+            requester,
+            message: `Authorization required for realm: ${realm}`,
+          };
+    }
     let mounted = reconciler.mounted.get(realm);
     let path: string | null;
     if (mounted) {

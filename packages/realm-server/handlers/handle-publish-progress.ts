@@ -63,13 +63,7 @@ export const publishProgressCodec: ServeCodec<
       `SELECT source_url FROM realm_registry WHERE kind = 'published' AND url =`,
       param(published),
     ])) as { source_url: string | null }[];
-    let source = row?.source_url
-      ? await registeredRealmTarget(
-          dbAdapter,
-          ensureTrailingSlash(new URL(row.source_url).href),
-        )
-      : undefined;
-    if (!source) {
+    if (!row?.source_url) {
       let requester = requesterOfRequest(ctxt);
       return targetRefusal(
         ctxt,
@@ -79,7 +73,16 @@ export const publishProgressCodec: ServeCodec<
         ),
       );
     }
-    return source;
+    // The source as the registry lists it, or named by its URL alone: Clear
+    // reads only its permission rows.
+    let realm = ensureTrailingSlash(new URL(row.source_url).href);
+    return (
+      (await registeredRealmTarget(dbAdapter, realm)) ?? {
+        kind: 'realm',
+        realm,
+        registry: { id: realm, diskId: '', kind: 'unregistered' },
+      }
+    );
   },
   async input(ctxt) {
     return { publishedRealmURL: publishedRealmOf(ctxt) as string };
