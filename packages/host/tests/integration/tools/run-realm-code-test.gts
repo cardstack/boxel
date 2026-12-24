@@ -23,10 +23,14 @@ import {
   LOCAL_SOURCE_URL_PREFIX,
 } from '@cardstack/runtime-common/matrix-constants';
 
+import type { HostURL } from '@cardstack/runtime-common/realm-operations';
+
+import ENV from '@cardstack/host/config/environment';
 import type MessageTool from '@cardstack/host/lib/matrix-classes/message-tool';
 import runRealmCode from '@cardstack/host/lib/realm-runner/runner';
 import { FOUND_CARD_SHAPE } from '@cardstack/host/lib/realm-runner/surfaces';
 import type { TelemetryEventInput } from '@cardstack/host/services/client-telemetry';
+import { HostURLRequestError } from '@cardstack/host/services/realm-server';
 import RunRealmCodeTool from '@cardstack/host/tools/run-realm-code';
 
 import {
@@ -41,6 +45,7 @@ import {
   setupRealmServerEndpoints,
   withCachedRealmSetup,
 } from '../../helpers';
+import { setupFeatureFlag } from '../../helpers/feature-flags';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { setupRenderingTest } from '../../helpers/setup';
 
@@ -3307,6 +3312,194 @@ await workspaces['del' + 'ete']('${oldWorkspace}');`;
       /must be called by that name/,
     );
     assert.deepEqual(deleteRealmCalls, [], 'no realm is deleted');
+  });
+
+  // Stands in for the realm server's host URL routes. Each claim, mount and
+  // unmount is recorded in the order the run made it.
+  function stubHostURLs(
+    options: { unmountRefusal?: string; mountFailure?: string } = {},
+  ) {
+    let calls: string[] = [];
+    let mounted: HostURL[] = [];
+    let realmServer = getService('realm-server');
+    realmServer.listHostURLs = async () => ({
+      hostURLs: mounted,
+      boxelSpaceURL: undefined,
+    });
+    realmServer.checkHomePage = async () => ({
+      homeCardReadable: true,
+      unloadableModules: [],
+      anonymousCanView: true,
+    });
+    realmServer.checkDomainAvailability = async (subdomain: string) => ({
+      available: true,
+      hostname: `${subdomain}.${ENV.publishedRealmBoxelSiteDomain}`,
+    });
+    realmServer.claimBoxelDomain = async (
+      _realmURL: string,
+      hostname: string,
+    ) => {
+      calls.push(`claim ${hostname}`);
+      return {};
+    };
+    realmServer.mountHostURL = async (realmURL: string, url: string) => {
+      if (options.mountFailure) {
+        throw new HostURLRequestError(500, options.mountFailure);
+      }
+      calls.push(`mount ${realmURL} ${url}`);
+      let hostURL: HostURL = {
+        id: `host-url-${mounted.length + 1}`,
+        realmURL,
+        url,
+        kind: 'site-name',
+        isCanonical: mounted.length === 0,
+      };
+      mounted.push(hostURL);
+      return hostURL;
+    };
+    realmServer.unmountHostURL = async (id: string) => {
+      if (options.unmountRefusal) {
+        throw new HostURLRequestError(422, options.unmountRefusal);
+      }
+      calls.push(`unmount ${id}`);
+    };
+    return calls;
+  }
+
+  test('realm.hostURLs.mount refuses when the hostModeV2 flag is off', async function (assert) {
+    let calls = stubHostURLs();
+    let command = new RunRealmCodeTool(getService('tool-service').toolContext);
+
+    await assert.rejects(
+      command.execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code: `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+      }),
+      /the hostModeV2 feature flag is off/,
+    );
+    assert.deepEqual(calls, [], 'nothing is claimed or mounted');
+  });
+
+  module('realm.hostURLs', function (hooks) {
+    setupFeatureFlag(hooks, 'hostModeV2');
+
+    test('a script that mounts or unmounts a host URL always waits for the user', function (assert) {
+      assert.true(
+        RunRealmCodeTool.neverAutoExecutesFor({
+          code: `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+        }),
+        'a run that names realm.hostURLs.mount waits for a click',
+      );
+      assert.true(
+        RunRealmCodeTool.neverAutoExecutesFor({
+          code: `await realm.hostURLs.unmount('https://my-site.example/');`,
+        }),
+        'a run that names realm.hostURLs.unmount waits for a click',
+      );
+    });
+
+    test('realm.hostURLs.mount claims a site name and mounts the run workspace there', async function (assert) {
+      let calls = stubHostURLs();
+      let command = new RunRealmCodeTool(
+        getService('tool-service').toolContext,
+      );
+      let siteURL = `https://my-site.${ENV.publishedRealmBoxelSiteDomain}/`;
+
+      let result = await command.execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code: `return await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+      });
+
+      assert.deepEqual(calls, [
+        `claim my-site.${ENV.publishedRealmBoxelSiteDomain}`,
+        `mount ${testRealmURL} ${siteURL}`,
+      ]);
+      assert.deepEqual(JSON.parse(result.scriptResult!), {
+        url: siteURL,
+        kind: 'site-name',
+        isCanonical: true,
+      });
+      assert.deepEqual(
+        result.hostURLActions,
+        [`Mounted ${siteURL}`],
+        'the result names the mount, also for a script that returns nothing',
+      );
+    });
+
+    test('realm.hostURLs.unmount gives the realm server’s reason unchanged, and the failed run names the mount it made', async function (assert) {
+      let refusal =
+        'Set another host URL as canonical before you unmount this one.';
+      let calls = stubHostURLs({ unmountRefusal: refusal });
+      let command = new RunRealmCodeTool(
+        getService('tool-service').toolContext,
+      );
+      let siteURL = `https://my-site.${ENV.publishedRealmBoxelSiteDomain}/`;
+
+      await assert.rejects(
+        command.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code: `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });
+await realm.hostURLs.unmount('my-site.${ENV.publishedRealmBoxelSiteDomain}');`,
+        }),
+        (error: Error) =>
+          error.message.includes(refusal) &&
+          error.message.includes(
+            `Host URL changes this run already made: Mounted ${siteURL}`,
+          ),
+      );
+      assert.notOk(
+        calls.some((call) => call.startsWith('unmount')),
+        'nothing is unmounted',
+      );
+    });
+
+    test('a mount that fails after its site name was claimed says the name stays claimed', async function (assert) {
+      let calls = stubHostURLs({ mountFailure: 'The server failed.' });
+      let command = new RunRealmCodeTool(
+        getService('tool-service').toolContext,
+      );
+      let hostname = `my-site.${ENV.publishedRealmBoxelSiteDomain}`;
+
+      await assert.rejects(
+        command.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code: `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+        }),
+        (error: Error) =>
+          error.message.includes('The server failed.') &&
+          error.message.includes(
+            `The site name ${hostname} was claimed for this workspace before the mount, and it stays claimed`,
+          ),
+      );
+      assert.deepEqual(calls, [`claim ${hostname}`]);
+    });
+
+    test('a script that reaches realm.hostURLs.mount another way is refused', async function (assert) {
+      let calls = stubHostURLs();
+      let command = new RunRealmCodeTool(
+        getService('tool-service').toolContext,
+      );
+      let code = `let hostURLs = realm.hostURLs;
+await hostURLs['mo' + 'unt']({ kind: 'site-name', name: 'my-site' });`;
+
+      assert.false(
+        RunRealmCodeTool.neverAutoExecutesFor({ code }),
+        'this run would not wait for a click',
+      );
+      await assert.rejects(
+        command.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code,
+        }),
+        /must be called by that name/,
+      );
+      assert.deepEqual(calls, [], 'nothing is claimed or mounted');
+    });
   });
 
   // The realm server does the indexing; these record what the run asked for.
