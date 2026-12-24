@@ -13,6 +13,7 @@ import { Historian } from '../src/historian.ts';
 import { Heartbeat } from '../src/health.ts';
 import { LeaseLostError, LeaseManager, shardOf } from '../src/lease.ts';
 import type { BackgroundKind } from '../src/background.ts';
+import { setRealmHistorySink } from '../src/telemetry.ts';
 import {
   insertEvent,
   insertRealm,
@@ -34,13 +35,23 @@ module('historian', (hooks) => {
   let managers: LeaseManager[] = [];
   let root: string;
   let recorded: ChangeEvent[];
+  // The holders of the tasks whose first poll is over.
+  let polled: Set<string>;
 
   hooks.beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'realm-historian-'));
     recorded = [];
+    polled = new Set();
+    // A task takes its first sample right after its first poll.
+    setRealmHistorySink((record) => {
+      if (record.kind === 'sample') {
+        polled.add(record.holder);
+      }
+    });
   });
 
   hooks.afterEach(async () => {
+    setRealmHistorySink(undefined);
     for (let historian of historians.splice(0)) {
       await historian.stop();
     }
@@ -101,6 +112,16 @@ module('historian', (hooks) => {
     return created;
   }
 
+  // Waits for the task's first poll to end. The task holds its shards and has
+  // its realms before that poll reads the journal, so an event inserted on
+  // either of those signals can be read with no wakeup. After the poll the
+  // task sleeps for `POLL_MS` unless something wakes it.
+  async function firstPoll(holder: string): Promise<void> {
+    await waitUntil(() => polled.has(holder), {
+      what: `the first poll of ${holder}`,
+    });
+  }
+
   // One realm in each shard, indexed by shard.
   async function realmPerShard(shardCount: number): Promise<TestRealm[]> {
     let realms: TestRealm[] = [];
@@ -157,10 +178,8 @@ module('historian', (hooks) => {
     let realm = await insertRealm(database.db, {
       url: 'http://localhost:4201/test-user/test-realm/',
     });
-    let task = historian('task');
-    await waitUntil(() => task.realms.has(realm.id), {
-      what: 'the realm to load',
-    });
+    historian('task');
+    await firstPoll('task');
     let seq = await insertEvent(dbAdapterQuerier(database.db), realm);
     await sleep(200);
     assert.deepEqual(recorded, [], 'nothing is read before the wakeup');
@@ -174,7 +193,7 @@ module('historian', (hooks) => {
 
   test('a realm enabled after startup is loaded for its first event', async (assert) => {
     let task = historian('task');
-    await waitUntil(() => task.held.length > 0, { what: 'the lease' });
+    await firstPoll('task');
     let realm = await insertRealm(database.db, {
       url: 'http://localhost:4201/test-user/late-realm/',
     });
@@ -290,11 +309,7 @@ module('historian', (hooks) => {
     // the first.
     let other = await otherHolder(shardCount);
     let task = historian('task', { shardCount, taskCount: 1 });
-    // Its realm's load comes after the lease and right before the first
-    // poll, so the events below arrive after that poll.
-    await waitUntil(() => task.realms.has(first.id), {
-      what: "the task's realm to load",
-    });
+    await firstPoll('task');
     assert.deepEqual(other.held, [0]);
     assert.deepEqual(task.held, [1]);
 
@@ -403,10 +418,10 @@ module('historian', (hooks) => {
       }
       return execute(sql, options);
     };
-    let task = historian('task', { db });
-    await waitUntil(() => task.realms.has(realm.id), {
-      what: 'the realm to load',
-    });
+    historian('task', { db });
+    // The first sample reads the same table, so it too is over before the
+    // loads are counted.
+    await firstPoll('task');
     let loadsAtStart = loads;
     // Events for a realm whose recording is off, as a realm disabled before
     // its events were read leaves them.
@@ -451,7 +466,7 @@ module('historian', (hooks) => {
       return rows;
     };
     let ages: number[] = [];
-    let task = historian('task', {
+    historian('task', {
       db,
       heartbeat,
       record: async (_event, beat) => {
@@ -462,7 +477,7 @@ module('historian', (hooks) => {
         ages.push(heartbeat.ageMs());
       },
     });
-    await waitUntil(() => task.held.length > 0, { what: 'the lease' });
+    await firstPoll('task');
     slowLoads = true;
     // A realm enabled after startup is loaded for its first event, between
     // the poll's beat for that event and the recorder.
