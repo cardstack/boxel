@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 
 import {
   formatEntry,
+  parseWaitSeconds,
+  writeOutcomeSummary,
   shortTransientRetriesExhausted,
   type TransientRenderRetriesExhaustedEntry,
 } from '../../src/commands/realm/indexing-errors.js';
@@ -55,5 +57,63 @@ describe('realm indexing-errors: transient-render-retries-exhausted', () => {
 
   it('never reads as a broken-link finding', () => {
     expect(formatEntry(exhausted())).not.toContain('broken links');
+  });
+});
+
+describe('realm indexing-errors: a report on one write', () => {
+  it('says how the write indexed, and what to do next', () => {
+    expect(
+      writeOutcomeSummary(
+        {
+          touchedBy: 'w1',
+          outcome: 'clean',
+          indexedURLs: ['https://example.test/a.gts', 'https://example.test/b'],
+        },
+        0,
+      ),
+    ).toBe(
+      'Write w1 indexed cleanly (2 files indexed, its dependents included).',
+    );
+    expect(writeOutcomeSummary({ touchedBy: 'w1', outcome: 'errors' }, 1)).toBe(
+      '1 indexing finding for write w1:',
+    );
+    expect(
+      writeOutcomeSummary(
+        { touchedBy: 'w1', outcome: 'errors', complete: false },
+        3,
+      ),
+    ).toBe(
+      '3 indexing findings for write w1, in the part of its indexing this report followed:',
+    );
+    expect(
+      writeOutcomeSummary({ touchedBy: 'w1', outcome: 'pending' }, 0),
+    ).toBe(
+      'Write w1 is still indexing. Run the command again, or wait longer with --wait <seconds>.',
+    );
+    expect(
+      writeOutcomeSummary(
+        { touchedBy: 'w1', outcome: 'index-failed', failure: 'worker died' },
+        0,
+      ),
+    ).toBe('Indexing write w1 failed: worker died');
+    expect(
+      writeOutcomeSummary({ touchedBy: 'w1', outcome: 'no-index-pass' }, 0),
+    ).toContain('No index job in this realm carries client request id w1');
+    expect(
+      writeOutcomeSummary({ touchedBy: 'w1', outcome: 'incomplete' }, 0),
+    ).toContain('Run the command without --touched-by');
+  });
+
+  it('takes --wait in seconds, from 0 to 50, and only with --touched-by', () => {
+    expect(parseWaitSeconds('0', 'w1')).toBe(0);
+    expect(parseWaitSeconds('2.5', 'w1')).toBe(2500);
+    expect(parseWaitSeconds('50', 'w1')).toBe(50_000);
+    expect(parseWaitSeconds('50.5', 'w1')).toMatch(/from 0 to 50/);
+    expect(parseWaitSeconds('-1', 'w1')).toMatch(/from 0 to 50/);
+    expect(parseWaitSeconds('soon', 'w1')).toMatch(/from 0 to 50/);
+    expect(parseWaitSeconds('', 'w1')).toMatch(/from 0 to 50/);
+    expect(parseWaitSeconds('5', undefined)).toBe(
+      '--wait is only taken with --touched-by',
+    );
   });
 });

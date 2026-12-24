@@ -23,6 +23,7 @@ Use this skill to triage realm health in one call, without reading the database 
 | "why isn't my skill's tool callable / which tools failed schema generation?" | `boxel realm indexing-errors --realm <realm-url> --json \| jq '.data[] \| select(.type == "tool-schema-error")'` |
 | "give me the full payload as JSON"                                           | `boxel realm indexing-errors --realm <realm-url> --json`                                                         |
 | "is anything broken in this realm right now?"                                | `boxel realm indexing-errors --realm <realm-url>` — exit 0 with "No indexing errors." is the all-clear           |
+| "did the file I just wrote index cleanly?"                                   | `boxel realm indexing-errors --realm <realm-url> --touched-by <client-request-id>` — see "Checking one write"    |
 
 ## Typical sequencing
 
@@ -41,6 +42,28 @@ Each finding reflects that URL's **most recent** indexing attempt. The `boxel_in
 
 **An empty result is not proof that nothing is broken.** A card whose import from _another_ realm moved or was deleted after the card was last indexed won't show up: dependents are only re-indexed within the same realm, so the card keeps its last clean result. When a cross-realm import may have changed, don't trust an empty result. Touch the importing `.gts` or `.json` file with `boxel file touch <path> --realm <realm-url>` (touch skips other extensions), or run `boxel file touch --all --realm <realm-url>` when you don't know which files import from the other realm. Then run `boxel realm wait-for-ready --realm <realm-url>` and run `boxel realm indexing-errors` again.
 
+## Checking one write
+
+`boxel file write` prints the client request id it sent with the write:
+
+```
+Written: card.gts → https://app.boxel.ai/owner/realm/
+Client request id: 6f0c2b1e-… (check its indexing: boxel realm indexing-errors --realm https://app.boxel.ai/owner/realm/ --touched-by 6f0c2b1e-…)
+```
+
+`--json` returns it as `clientRequestId`. Pass it to `--touched-by` to report on that write alone: the findings on every file its indexing rewrote, including the cards and modules that depend on the written file, and none of the realm's older findings. The first line says how the write's indexing went (`meta.write.outcome` in `--json`):
+
+| Outcome         | Meaning                                                                                                 | Next step                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `clean`         | Indexed, no findings.                                                                                   | Done.                                                            |
+| `errors`        | Indexed; the findings follow, one per line.                                                             | Fix them and write again.                                        |
+| `pending`       | Still indexing when the wait ran out.                                                                   | Run it again, or wait longer with `--wait <seconds>` (up to 50). |
+| `index-failed`  | The index job failed; the line gives its reason.                                                        | Fix the cause, or write again.                                   |
+| `incomplete`    | No findings in the part of the indexing the report followed, but there was more than one report covers. | Run the command without `--touched-by` to check the whole realm. |
+| `no-index-pass` | No index job in the realm carries this id.                                                              | Check the id and the realm.                                      |
+
+The command waits up to 10 seconds for the write's indexing by default. The exit code is 0 for every outcome; it is 1 only when the request itself fails.
+
 <!-- generated:commands:start -->
 
 ## Commands
@@ -54,6 +77,8 @@ List every card or module in a realm whose latest indexing attempt errored
 **Options:**
 
 - `--realm <realm-url>` — The realm URL to query
+- `--touched-by <client-request-id>` — Report on one write only: the client request id `boxel file write` printed. Covers the written file's dependents and says whether its indexing finished
+- `--wait <seconds>` — With --touched-by, how long to wait for the write's indexing to finish, from 0 to 50 (default: 10)
 - `--json` — Output the full JSON-API document
 
 <!-- generated:commands:end -->
