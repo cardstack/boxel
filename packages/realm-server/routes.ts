@@ -22,13 +22,17 @@ import type { CreateRealmDeps } from './handlers/create-realm.ts';
 import handleCreateRealmRequest from './handlers/handle-create-realm.ts';
 import handleDeleteRealm from './handlers/handle-delete-realm.ts';
 import {
-  handleFetchDisplayName,
-  handleEditWorkspaceList,
+  editWorkspacesCodec,
+  userDisplayNameCodec,
   workspaceListCodec,
 } from './handlers/handle-workspace-list.ts';
 import { serve } from './realm-procedures/http.ts';
 import type { RealmServerDeps } from './realm-procedures/server.ts';
 import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
+import { editWorkspaces } from './realm-procedures/procedures/edit-workspaces.ts';
+import { readUserDisplayName } from './realm-procedures/procedures/user-display-name.ts';
+import { createUser, fetchUser } from './realm-procedures/procedures/user.ts';
+import { createStripeSession } from './realm-procedures/procedures/stripe-session.ts';
 import { capture } from './realm-procedures/procedures/capture.ts';
 import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
 import { visitorAccess } from './realm-procedures/procedures/visitor-access.ts';
@@ -56,7 +60,7 @@ import { handleDiagnosticRenderToken } from './handlers/handle-diagnostic-render
 import handleFetchCatalogRealmsRequest from './handlers/handle-fetch-catalog-realms.ts';
 import handlePrefixRealmsRequest from './handlers/handle-prefix-realms.ts';
 import handleFetchPublicRealmsRequest from './handlers/handle-fetch-public-realms.ts';
-import handleFetchUserRequest from './handlers/handle-fetch-user.ts';
+import { fetchUserCodec } from './handlers/handle-fetch-user.ts';
 import handleStripeWebhookRequest from './handlers/handle-stripe-webhook.ts';
 import handlePublishRealm from './handlers/handle-publish-realm.ts';
 import handlePublishProgress from './handlers/handle-publish-progress.ts';
@@ -75,7 +79,7 @@ import {
 } from './middleware/index.ts';
 import type Koa from 'koa';
 import { checksItself } from './lib/route-guards.ts';
-import handleCreateUserRequest from './handlers/handle-create-user.ts';
+import { createUserCodec } from './handlers/handle-create-user.ts';
 import handleClientTelemetry from './handlers/handle-client-telemetry.ts';
 import handleQueueStatusRequest from './handlers/handle-queue-status.ts';
 import handleSkillValidation from './handlers/handle-skill-validation.ts';
@@ -93,7 +97,7 @@ import handleRemoveRealmUserPermission from './handlers/handle-remove-realm-user
 import handleRevokeUserSessions from './handlers/handle-revoke-user-sessions.ts';
 import handleHandoffRedeem from './handlers/handle-handoff-token.ts';
 import handleInviteCheck from './handlers/handle-invite-check.ts';
-import handleCreateStripeSessionRequest from './handlers/handle-create-stripe-session.ts';
+import { createStripeSessionCodec } from './handlers/handle-create-stripe-session.ts';
 import { requestForwardCodec } from './handlers/handle-request-forward.ts';
 import { requestForward } from './realm-procedures/procedures/request-forward.ts';
 import {
@@ -584,12 +588,12 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_stripe-session',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleCreateStripeSessionRequest(args),
+    serve(createStripeSession, server, createStripeSessionCodec),
   );
   router.get(
     '/_user',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleFetchUserRequest(args),
+    serve(fetchUser, server, fetchUserCodec),
   );
   router.get(
     '/_user-realms',
@@ -599,17 +603,17 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.patch(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleEditWorkspaceList(args),
+    serve(editWorkspaces, server, editWorkspacesCodec),
   );
   router.get(
     '/_user-display-name',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleFetchDisplayName(args),
+    serve(readUserDisplayName, server, userDisplayNameCodec),
   );
   router.post(
     '/_user',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleCreateUserRequest(args),
+    serve(createUser, server, createUserCodec),
   );
   router.get(
     '/_secure-origin',

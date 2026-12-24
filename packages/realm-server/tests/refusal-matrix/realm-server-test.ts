@@ -113,13 +113,41 @@ const SERVER_PROBES: ServerProbe[] = [
     contentType: SupportedMimeType.JSON,
     body: 'not json',
   },
-  // The sample of the routes a user's own token reaches behind
-  // `jwtMiddleware` alone, with a write scope over OAuth.
   {
     label: 'PATCH /_user-realms (write)',
     lands: 'PATCH /_user-realms',
     method: 'PATCH',
     path: '/_user-realms',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  // The routes no OAuth scope maps that Clear admits a user to, at read and
+  // at write.
+  {
+    label: 'GET /_user (read, no OAuth scope maps it)',
+    lands: 'GET /_user',
+    method: 'GET',
+    path: '/_user',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    label: 'POST /_user (write, no OAuth scope maps it)',
+    lands: 'POST /_user',
+    method: 'POST',
+    path: '/_user',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  // The sample of the routes a user's own token reaches behind
+  // `jwtMiddleware` alone, with a write scope over OAuth. A body that is no
+  // JSON is refused before any realm is named.
+  {
+    label: 'DELETE /_delete-realm (write)',
+    lands: 'DELETE /_delete-realm',
+    method: 'DELETE',
+    path: '/_delete-realm',
     accept: SupportedMimeType.JSONAPI,
     contentType: SupportedMimeType.JSON,
     body: 'not json',
@@ -591,20 +619,30 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
     });
   }
 
-  test('POST /_create-realm is cleared as its procedure’s descriptor declares', async function (assert) {
+  test('each route served from a procedure is cleared as its descriptor declares', async function (assert) {
     let { realmServer } = matrix.current();
-    let route = realmServer.routeFor('POST', '/_create-realm');
-    let options = route?.guards.find(
-      ({ guard }) => guard === 'cleared',
-    )?.options;
-    assert.deepEqual(
-      {
-        level: options?.level,
-        target: options?.target,
-        callers: options?.callers,
-      },
-      { level: 'write', target: 'caller', callers: 'user' },
-    );
+    for (let [method, path, level] of [
+      ['POST', '/_create-realm', 'write'],
+      ['GET', '/_user', 'read'],
+      ['POST', '/_user', 'write'],
+      ['GET', '/_user-display-name', 'read'],
+      ['PATCH', '/_user-realms', 'write'],
+      ['POST', '/_stripe-session', 'write'],
+    ] as const) {
+      let route = realmServer.routeFor(method, path);
+      let options = route?.guards.find(
+        ({ guard }) => guard === 'cleared',
+      )?.options;
+      assert.deepEqual(
+        {
+          level: options?.level,
+          target: options?.target,
+          callers: options?.callers,
+        },
+        { level, target: 'caller', callers: 'user' },
+        `${method} ${path}`,
+      );
+    }
   });
 
   test('every realm-server route has a guard, and every posture a sample route', async function (assert) {
