@@ -702,6 +702,19 @@ module('Integration | register', function (hooks) {
       );
     });
 
+    test('a refusal of a username typed over puts no error on the new one', async function (assert) {
+      username.value = 'new-user';
+      username.dispatchEvent(new Event('input', { bubbles: true }));
+      answer({
+        status: 400,
+        body: { errcode: 'M_INVALID_USERNAME', error: 'User ID is too long' },
+      });
+      await settled();
+      assert.dom(error('username')).doesNotExist();
+      assert.strictEqual(emails(), 0, 'no validation email goes out');
+      assert.dom('[data-test-register-btn]').isEnabled();
+    });
+
     test('a username changed and put back stops the form, and the next submit checks it', async function (assert) {
       for (let value of ['takenx', 'taken']) {
         username.value = value;
