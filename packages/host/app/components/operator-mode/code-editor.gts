@@ -1,13 +1,17 @@
 import { registerDestructor } from '@ember/destroyable';
 import { hash } from '@ember/helper';
+import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
+import { Alert } from '@cardstack/pretui/components/alert';
+import { Button } from '@cardstack/pretui/components/button';
 import {
   task,
+  dropTask,
   restartableTask,
   timeout,
   all,
@@ -33,6 +37,7 @@ import {
   codeRefWithAbsoluteIdentifier,
   type SingleCardDocument,
   type PatchData,
+  type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import { getName } from '@cardstack/runtime-common/schema-analysis-plugin';
 
@@ -52,6 +57,11 @@ import { findDeclarationByName } from '@cardstack/host/services/module-contents-
 import type MonacoService from '@cardstack/host/services/monaco-service';
 import type { MonacoSDK } from '@cardstack/host/services/monaco-service';
 import type NetworkService from '@cardstack/host/services/network';
+import {
+  SourceChangedError,
+  type FileVersion,
+  type default as OpenFileSavesService,
+} from '@cardstack/host/services/open-file-saves';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RecentFilesService from '@cardstack/host/services/recent-files-service';
 import type StoreService from '@cardstack/host/services/store';
@@ -61,13 +71,19 @@ import { applyBoxelFormatting } from '@cardstack/host/utils/editor/boxel-formatt
 
 import BinaryFileInfo from './binary-file-info';
 
+import type { CardDef } from '@cardstack/base/card-api';
+
 interface Signature {
   Args: {
     file: FileResource | undefined;
     moduleAnalysis: ModuleAnalysis | undefined;
     selectedDeclaration: ModuleDeclaration | undefined;
     isReadOnly: boolean;
-    saveSourceOnClose: (url: URL, content: string) => void;
+    saveSourceOnClose: (
+      id: RealmResourceIdentifier,
+      content: string,
+      version: FileVersion,
+    ) => void;
     selectDeclaration: (declaration: ModuleDeclaration) => void;
     onFileSave: (status: 'started' | 'finished') => void;
     onSetup: (
@@ -81,6 +97,7 @@ const log = logger('component:code-editor');
 
 export default class CodeEditor extends Component<Signature> {
   @service declare private monacoService: MonacoService;
+  @service declare private openFileSaves: OpenFileSavesService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private environmentService: EnvironmentService;
   @service declare private recentFilesService: RecentFilesService;
@@ -91,11 +108,12 @@ export default class CodeEditor extends Component<Signature> {
   @tracked private maybeMonacoSDK: MonacoSDK | undefined;
   @tracked private isFormatting = false;
   @tracked private formattingError: string | undefined;
+  // Why the last attempt to settle refused edits failed.
+  @tracked private resolveError: string | undefined;
   // The UTF-8 size of what the editor holds, after an edit made against the
-  // file as it was then (`editedFrom`). It answers until the file changes —
-  // the edit autosaving, or a write from outside the editor, which replaces
-  // the editor's content without an edit — and the file's own size answers
-  // after that.
+  // file as it was then (`editedFrom`). It answers until the edit autosaves or
+  // a newer version of the file replaces the editor's content, and the file's
+  // own size answers after that.
   @tracked private editorContentSize:
     | {
         editedFrom: { content: string; lastModified: string | undefined };
@@ -103,9 +121,18 @@ export default class CodeEditor extends Component<Signature> {
       }
     | undefined;
 
-  private hasUnsavedSourceChanges = false;
+  // The latest edit, and the version of the file it was made against, until the
+  // edit is saved or refused. A newer version loaded meanwhile doesn't replace
+  // it in the editor.
+  @tracked private latestEdit:
+    | { content: string; version: FileVersion }
+    | undefined;
+  // The version an edit not yet sent to the realm was made against.
+  private unsavedEditVersion: FileVersion | undefined;
   private hasSavedUnsavedSourceOnClose = false;
   private codePath;
+  // `codePath` as the identifier the realm knows the file by.
+  private fileId: RealmResourceIdentifier | null;
   private formatContextKey:
     | ReturnType<
         import('monaco-editor').editor.IStandaloneCodeEditor['createContextKey']
@@ -122,16 +149,24 @@ export default class CodeEditor extends Component<Signature> {
     // to the component that is being destroyed--rather we see the new codePath
     // that we are transitioning to.
     let codePath = this.operatorModeStateService.state.codePath;
+    this.fileId = codePath;
     this.codePath = codePath
       ? this.network.virtualNetwork.toURL(codePath)
       : null;
 
     registerDestructor(this, () => {
       this.saveUnsavedSourceOnClose();
+      if (this.fileId) {
+        this.openFileSaves.editorClosed(this.fileId, this);
+      }
       this.formatActionDisposable?.dispose();
       this.formatActionDisposable = undefined;
       this.formatContextKey = undefined;
     });
+
+    if (this.fileId) {
+      this.openFileSaves.editorOpened(this.fileId, this);
+    }
 
     this.loadMonaco.perform();
 
@@ -348,9 +383,154 @@ export default class CodeEditor extends Component<Signature> {
     }
   }
 
+  // Edits whose save was refused because the file has a newer version. They
+  // stay in the editor, and aren't saved, until the person picks a version.
+  private get refusedText(): string | undefined {
+    return this.fileId
+      ? this.openFileSaves.refusedText(this.fileId)
+      : undefined;
+  }
+
+  private get hasRefusedText() {
+    return this.refusedText !== undefined;
+  }
+
+  // The latest edit, when the file was loaded again after the edit was made.
+  private get editFromOlderVersion() {
+    return this.latestEdit && this.latestEdit.version !== this.readyFile.version
+      ? this.latestEdit
+      : undefined;
+  }
+
+  private get refusalTitle() {
+    let { name, isDeleted } = this.readyFile;
+    return isDeleted
+      ? `${name} no longer exists`
+      : `${name} changed after you opened the file`;
+  }
+
+  private get editorContent() {
+    return (
+      this.refusedText ??
+      this.editFromOlderVersion?.content ??
+      this.readyFile.content
+    );
+  }
+
+  // Text typed while refused edits are being settled would be in neither the
+  // version saved nor the one loaded.
+  private get isEditorReadOnly() {
+    return (
+      this.args.isReadOnly ||
+      this.loadNewerVersion.isRunning ||
+      this.saveOverNewerVersion.isRunning
+    );
+  }
+
+  private loadNewerVersion = dropTask(async () => {
+    let file = this.readyFile;
+    this.keepEditorText();
+    // An autosave still to come would bring the discarded edits back.
+    this.dropUnsavedEdit();
+    this.args.onWriteError?.(undefined);
+    this.resolveError = undefined;
+    try {
+      await file.loadNewerVersion();
+    } catch (error) {
+      console.error(error);
+      this.resolveError =
+        "Boxel couldn't load the newer version. Your edits are still in the editor. Try again.";
+      return;
+    }
+    this.focusEditor();
+    // A card's edits are shown in its preview before they are saved, so the
+    // card is loaded again too.
+    if (isReady(file) && file.url.endsWith('.json')) {
+      let instance = this.store.peek(file.url.replace(/\.json$/, ''));
+      if (instance && isCardInstance(instance)) {
+        await this.store.reloadForRollback(instance as CardDef);
+      }
+    }
+  });
+
+  private saveOverNewerVersion = dropTask(async () => {
+    this.keepEditorText();
+    let content = this.refusedText;
+    if (content === undefined) {
+      return;
+    }
+    this.args.onWriteError?.(undefined);
+    this.resolveError = undefined;
+    let file = this.readyFile;
+    if (file.name.endsWith('.json') && !this.safeJSONParse(content)) {
+      this.resolveError =
+        "Your edits aren't valid JSON. Fix the JSON, then save again.";
+      return;
+    }
+    this.syncWithStore.perform(content);
+    try {
+      let writing = file.write(content, {
+        flushLoader: hasExecutableExtension(file.name),
+        saveType: this.canSyncWithStore(content)
+          ? 'editor-with-instance'
+          : 'editor',
+        overwrite: true,
+      });
+      this.waitForSourceCodeWrite.perform();
+      await writing;
+    } catch (error) {
+      console.error(error);
+      this.resolveError =
+        "Boxel couldn't save your edits. Your edits are still in the editor. Try again.";
+      return;
+    }
+    this.unsavedEditVersion = undefined;
+    this.focusEditor();
+  });
+
+  // The kept text trails the editor by the time a change takes to settle, so
+  // it is brought up to date before the refusal ends.
+  private keepEditorText() {
+    let content = this.monacoService.getMonacoContent();
+    if (this.fileId && this.hasRefusedText && content !== null) {
+      this.openFileSaves.keepRefusedText(this.fileId, content);
+    }
+  }
+
+  // Called by the open-file-saves service too.
+  dropUnsavedEdit() {
+    this.contentChangedTask.cancelAll();
+    this.latestEdit = undefined;
+    this.unsavedEditVersion = undefined;
+  }
+
+  // The buttons that settle a refusal leave with it, so focus goes back to
+  // the text.
+  private focusEditor() {
+    this.monacoService.editor?.focus();
+  }
+
   private contentChangedTask = restartableTask(async (content: string) => {
-    this.hasUnsavedSourceChanges = true;
     this.hasSavedUnsavedSourceOnClose = false;
+    if (this.fileId && this.hasRefusedText) {
+      this.resolveError = undefined;
+      this.openFileSaves.keepRefusedText(this.fileId, content);
+      return;
+    }
+    // Held from here on: the file may be read again before the save is sent,
+    // and neither this edit nor the ones that follow it are based on what that
+    // read finds.
+    let version: FileVersion | undefined;
+    if (isReady(this.args.file)) {
+      if (content === this.args.file.content) {
+        version = this.args.file.version;
+        this.latestEdit = undefined;
+      } else {
+        version = this.latestEdit?.version ?? this.args.file.version;
+        this.latestEdit = { content, version };
+      }
+    }
+    this.unsavedEditVersion = version;
     if (isReady(this.args.file)) {
       this.editorContentSize = {
         editedFrom: {
@@ -373,9 +553,10 @@ export default class CodeEditor extends Component<Signature> {
       this.args.file,
       content,
       this.canSyncWithStore(content) ? 'editor-with-instance' : 'editor',
+      version,
     );
     this.waitForSourceCodeWrite.perform();
-    this.hasUnsavedSourceChanges = false;
+    this.unsavedEditVersion = undefined;
     this.hasSavedUnsavedSourceOnClose = false;
   });
 
@@ -473,6 +654,7 @@ export default class CodeEditor extends Component<Signature> {
     file: FileResource,
     content: string,
     saveType: SaveType,
+    version: FileVersion | undefined,
   ) {
     if (file.state !== 'ready') {
       throw new Error('File is not ready to be written to');
@@ -488,14 +670,29 @@ export default class CodeEditor extends Component<Signature> {
       return;
     }
 
+    let edit = this.latestEdit;
+    let settleEdit = () => {
+      // An edit made since is still to be saved.
+      if (this.latestEdit === edit) {
+        this.latestEdit = undefined;
+      }
+    };
+
     // flush the loader so that the preview (when card instance data is shown),
     // or schema editor (when module code is shown) gets refreshed on save
     return file
       .write(content, {
         flushLoader: hasExecutableExtension(file.name),
         saveType,
+        version,
       })
+      .then(settleEdit)
       .catch((error) => {
+        // The editor shows the refused text and what to do with it.
+        if (error instanceof SourceChangedError) {
+          settleEdit();
+          return;
+        }
         // Task cancellations are expected when the restartable contentChangedTask is
         // performed again while still running - this is normal behaviour, not an error
         if (didCancel(error)) {
@@ -528,10 +725,11 @@ export default class CodeEditor extends Component<Signature> {
     // The component destructor and the Monaco modifier's onDispose callback can
     // both run during the same file switch. We only want to persist the pending
     // buffer once for that transition.
+    let version = this.unsavedEditVersion;
     if (
       this.hasSavedUnsavedSourceOnClose ||
-      !this.codePath ||
-      !this.hasUnsavedSourceChanges
+      !this.fileId ||
+      (!version && !this.hasRefusedText)
     ) {
       return;
     }
@@ -542,8 +740,12 @@ export default class CodeEditor extends Component<Signature> {
     }
 
     this.hasSavedUnsavedSourceOnClose = true;
-    this.hasUnsavedSourceChanges = false;
-    this.args.saveSourceOnClose(this.codePath, monacoContent);
+    this.unsavedEditVersion = undefined;
+    if (this.hasRefusedText) {
+      this.openFileSaves.keepRefusedText(this.fileId, monacoContent);
+    } else if (version) {
+      this.args.saveSourceOnClose(this.fileId, monacoContent, version);
+    }
   }
 
   private get language(): string | undefined {
@@ -646,8 +848,9 @@ export default class CodeEditor extends Component<Signature> {
     let edited = this.editorContentSize;
     let bytes =
       edited &&
-      edited.editedFrom.content === file.content &&
-      edited.editedFrom.lastModified === file.lastModified
+      (this.editFromOlderVersion ||
+        (edited.editedFrom.content === file.content &&
+          edited.editedFrom.lastModified === file.lastModified))
         ? edited.bytes
         : file.size;
     if (bytes <= MAX_LINT_SOURCE_BYTES) {
@@ -672,6 +875,61 @@ export default class CodeEditor extends Component<Signature> {
         <BinaryFileInfo @readyFile={{this.readyFile}} />
       {{else}}
         <div class='monaco-wrapper'>
+          {{#if this.hasRefusedText}}
+            <div class='refused-save' data-theme='dark'>
+              <Alert
+                @tone={{if this.resolveError 'danger' 'warning'}}
+                @title={{this.refusalTitle}}
+                role='alert'
+                data-test-refused-save
+              >
+                <:default>
+                  {{#if this.resolveError}}
+                    <span
+                      data-test-refused-save-error
+                    >{{this.resolveError}}</span>
+                  {{else if this.readyFile.isDeleted}}
+                    Boxel hasn't saved your edits. You can discard your edits,
+                    or save your edits as a new file with the same name.
+                  {{else}}
+                    Boxel hasn't saved your edits. You can load the newer
+                    version, which discards your edits, or save your edits over
+                    the newer version.
+                  {{/if}}
+                </:default>
+                <:action>
+                  <div class='refused-save-actions'>
+                    <Button
+                      @tone='neutral'
+                      @appearance='filled'
+                      @size='s'
+                      @busy={{this.loadNewerVersion.isRunning}}
+                      @disabled={{this.saveOverNewerVersion.isRunning}}
+                      {{on 'click' (perform this.loadNewerVersion)}}
+                      data-test-load-newer-version
+                    >{{if
+                        this.readyFile.isDeleted
+                        'Discard edits'
+                        'Discard edits and load newer version'
+                      }}</Button>
+                    <Button
+                      @tone={{if this.readyFile.isDeleted 'neutral' 'danger'}}
+                      @appearance='accent'
+                      @size='s'
+                      @busy={{this.saveOverNewerVersion.isRunning}}
+                      @disabled={{this.loadNewerVersion.isRunning}}
+                      {{on 'click' (perform this.saveOverNewerVersion)}}
+                      data-test-save-over-newer-version
+                    >{{if
+                        this.readyFile.isDeleted
+                        'Save as new file'
+                        'Save over newer version'
+                      }}</Button>
+                  </div>
+                </:action>
+              </Alert>
+            </div>
+          {{/if}}
           {{#let this.lintSizeWarning as |warning|}}
             {{#if warning}}
               <div
@@ -720,7 +978,7 @@ export default class CodeEditor extends Component<Signature> {
             data-test-percy-hide
             data-monaco-container-operator-mode
             {{monacoModifier
-              content=this.readyFile.content
+              content=this.editorContent
               contentChanged=(perform this.contentChangedTask)
               monacoSDK=this.monacoSDK
               language=this.language
@@ -728,7 +986,7 @@ export default class CodeEditor extends Component<Signature> {
               onCursorPositionChange=this.onCursorPositionChange
               onSetup=this.setupFormatAction
               onDispose=this.onEditorDispose
-              readOnly=@isReadOnly
+              readOnly=this.isEditorReadOnly
               editorDisplayOptions=(hash lineNumbersMinChars=3 fontSize=12)
             }}
           ></div>
@@ -746,6 +1004,17 @@ export default class CodeEditor extends Component<Signature> {
         height: 100%;
         display: flex;
         flex-direction: column;
+      }
+
+      .refused-save {
+        flex: none;
+        padding: var(--boxel-sp-xs);
+      }
+
+      .refused-save-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--boxel-sp-2xs);
       }
 
       .lint-size-warning {

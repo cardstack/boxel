@@ -120,6 +120,8 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
     secureSession?: string;
     // A caller the target realm's ACL, or the direct-writer check, declined.
     forbidden?: (caller: string, realm: string) => string;
+    // A caller with no user the target realm's ACL declined.
+    unauthenticated?: (realm: string) => string;
     archived?: (realm: string) => string;
     // A caller the route doesn't admit (`callers`): one who presented no
     // credential is refused 401 with `anonymous`, and any other 403 with
