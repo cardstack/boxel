@@ -94,7 +94,7 @@ export class IkeaProduct extends CardDef {
           display: grid;
           grid-template-columns: minmax(18rem, 1.1fr) minmax(16rem, 0.9fr);
           gap: var(--boxel-sp-lg);
-          background: var(--card);
+          background-color: var(--card);
           color: var(--card-foreground);
           padding: var(--boxel-sp-2xl);
         }
