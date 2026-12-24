@@ -76,13 +76,14 @@ export type GetMenuItemParams = {
   workspacePin?: { pinned: boolean };
   // Set by the host when the user may read this card's version history.
   canReadHistory?: boolean;
-  // Set by the host when code mode can open the file the "Open in Code Mode"
-  // item goes to (the instance's JSON in the playground, the definition
-  // module in the preview), which needs read access to that file's realm.
+  // Set by the host when code mode can open the file the item goes to (the
+  // "Open Card Instance" item's JSON in the playground, the "Open Card
+  // Definition" item's module in the preview), which needs read access to that
+  // file's realm.
   canOpenInCodeMode?: boolean;
   // Set by the host when the playground's card is defined somewhere other than
   // the definition code mode has open, such as a subclass, and code mode can
-  // open that module.
+  // open that module with the playground's "Open Card Definition" item.
   canOpenDefinitionInCodeMode?: boolean;
 } & MenuContext;
 
@@ -127,14 +128,13 @@ function makeHistoryItem(
 function makeOpenDefinitionItem(
   card: CardDef,
   params: GetMenuItemParams,
-  label: string,
 ): MenuItemOptions | undefined {
   let codeRef = resolveAdoptsFrom(card);
   if (!codeRef) {
     return undefined;
   }
   return {
-    label,
+    label: 'Open Card Definition',
     action: async () => {
       await new UpdateCodePathWithSelectionTool(params.toolContext).execute({
         codeRef,
@@ -280,7 +280,7 @@ export function getDefaultCardMenuItems(
   }
   if (params.menuContext === 'code-mode-preview') {
     let definitionItem = params.canOpenInCodeMode
-      ? makeOpenDefinitionItem(card, params, 'Open in Code Mode')
+      ? makeOpenDefinitionItem(card, params)
       : undefined;
     if (definitionItem) {
       menuItems.push(definitionItem);
@@ -309,7 +309,7 @@ export function getDefaultCardMenuItems(
     // playground is showing it for.
     if (cardId && params.canOpenInCodeMode) {
       menuItems.push({
-        label: 'Open in Code Mode',
+        label: 'Open Card Instance',
         action: async () => {
           await new SwitchSubmodeTool(params.toolContext).execute({
             submode: 'code',
@@ -320,7 +320,7 @@ export function getDefaultCardMenuItems(
       });
     }
     let definitionItem = params.canOpenDefinitionInCodeMode
-      ? makeOpenDefinitionItem(card, params, 'Open Definition in Code Mode')
+      ? makeOpenDefinitionItem(card, params)
       : undefined;
     if (definitionItem) {
       menuItems.push(definitionItem);

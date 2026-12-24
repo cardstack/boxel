@@ -310,7 +310,7 @@ module('Unit | CardDef menu items', function (hooks) {
     );
   });
 
-  test('code-mode-playground includes sample-data tagged items and Open in Code Mode', function (assert: Assert) {
+  test('code-mode-playground includes sample-data tagged items and Open Card Instance', function (assert: Assert) {
     let card = new DummyCard(
       'https://example.com/realm/card-3',
       'Three',
@@ -330,8 +330,8 @@ module('Unit | CardDef menu items', function (hooks) {
     let hasSampleDataTagged = items.some((i: MenuItemOptions) =>
       (i.tags || []).includes('playground-sample-data'),
     );
-    let hasOpenInCodeMode = items.some(
-      (i: MenuItemOptions) => i.label === 'Open in Code Mode',
+    let hasOpenCardInstance = items.some(
+      (i: MenuItemOptions) => i.label === 'Open Card Instance',
     );
 
     assert.ok(hasCreateListing, 'contains Create Listing');
@@ -339,10 +339,10 @@ module('Unit | CardDef menu items', function (hooks) {
       hasSampleDataTagged,
       'contains items tagged playground-sample-data',
     );
-    assert.ok(hasOpenInCodeMode, 'contains Open in Code Mode');
+    assert.ok(hasOpenCardInstance, 'contains Open Card Instance');
   });
 
-  test('code-mode-playground omits Open in Code Mode when code mode cannot open the card', function (assert: Assert) {
+  test('code-mode-playground omits Open Card Instance when code mode cannot open the card', function (assert: Assert) {
     let card = new DummyCard(
       'https://example.com/realm/card-3',
       'Three',
@@ -357,8 +357,8 @@ module('Unit | CardDef menu items', function (hooks) {
     });
 
     assert.notOk(
-      items.some((i: MenuItemOptions) => i.label === 'Open in Code Mode'),
-      'does not contain Open in Code Mode',
+      items.some((i: MenuItemOptions) => i.label === 'Open Card Instance'),
+      'does not contain Open Card Instance',
     );
   });
 
@@ -464,15 +464,15 @@ module('Unit | CardDef menu items', function (hooks) {
         canOpenDefinitionInCodeMode,
       }).map((i: MenuItemOptions) => i.label);
 
-    assert.true(labelsWith(true).includes('Open Definition in Code Mode'));
-    assert.false(labelsWith(false).includes('Open Definition in Code Mode'));
+    assert.true(labelsWith(true).includes('Open Card Definition'));
+    assert.false(labelsWith(false).includes('Open Card Definition'));
     assert.true(
-      labelsWith(false).includes('Open in Code Mode'),
+      labelsWith(false).includes('Open Card Instance'),
       'the instance JSON is offered either way',
     );
   });
 
-  test('code-mode-preview offers Open in Code Mode for the definition module only when code mode can open it', function (assert: Assert) {
+  test('code-mode-preview offers Open Card Definition for the definition module only when code mode can open it', function (assert: Assert) {
     let card = new DummyCard(
       'https://example.com/realm/Author/card-5',
       'Five',
@@ -491,12 +491,12 @@ module('Unit | CardDef menu items', function (hooks) {
       }).map((i: MenuItemOptions) => i.label);
 
     assert.ok(
-      labelsWith(true).includes('Open in Code Mode'),
-      'contains Open in Code Mode',
+      labelsWith(true).includes('Open Card Definition'),
+      'contains Open Card Definition',
     );
     assert.notOk(
-      labelsWith(false).includes('Open in Code Mode'),
-      'does not contain Open in Code Mode',
+      labelsWith(false).includes('Open Card Definition'),
+      'does not contain Open Card Definition',
     );
   });
 });

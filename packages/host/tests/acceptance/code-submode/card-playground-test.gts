@@ -877,10 +877,10 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         .dom('[data-test-boxel-dropdown-content] [data-test-boxel-menu-item]')
         .exists({ count: 6 });
       assert
-        .dom('[data-test-boxel-menu-item-text="Open Definition in Code Mode"]')
+        .dom('[data-test-boxel-menu-item-text="Open Card Definition"]')
         .doesNotExist('the definition is the one already open');
 
-      await click('[data-test-boxel-menu-item-text="Open in Code Mode"]');
+      await click('[data-test-boxel-menu-item-text="Open Card Instance"]');
       assert
         .dom(
           `[data-test-code-mode-card-renderer-header="${testRealmURL}Author/jane-doe"]`,
@@ -889,7 +889,7 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       assert.dom('[data-test-module-inspector-view="preview"]').doesNotExist();
     });
 
-    test('Open in Code Mode opens the instance JSON when a module of the same name sits beside it', async function (assert) {
+    test('Open Card Instance opens the instance JSON when a module of the same name sits beside it', async function (assert) {
       await realm.write(
         'author.json',
         JSON.stringify({
@@ -912,7 +912,7 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         declaration: 'Author',
       });
       await click('[data-test-more-options-button]');
-      await click('[data-test-boxel-menu-item-text="Open in Code Mode"]');
+      await click('[data-test-boxel-menu-item-text="Open Card Instance"]');
       assert
         .dom(
           `[data-test-code-mode-card-renderer-header="${testRealmURL}author"]`,
@@ -955,11 +955,9 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       });
       await click('[data-test-more-options-button]');
       assert
-        .dom('[data-test-boxel-menu-item-text="Open in Code Mode"]')
+        .dom('[data-test-boxel-menu-item-text="Open Card Instance"]')
         .exists('the instance JSON is still offered');
-      await click(
-        '[data-test-boxel-menu-item-text="Open Definition in Code Mode"]',
-      );
+      await click('[data-test-boxel-menu-item-text="Open Card Definition"]');
       let { state } = getService('operator-mode-state-service');
       await waitUntil(() => state.codePath?.endsWith('special-author.gts'));
       assert.true(
@@ -969,7 +967,7 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       assert.strictEqual(state.codeSelection, 'SpecialAuthor');
     });
 
-    test('Open in Code Mode in an instance preview opens its definition module', async function (assert) {
+    test('Open Card Definition in an instance preview opens its definition module', async function (assert) {
       await visitOperatorMode({
         submode: 'code',
         codePath: `${testRealmURL}Author/jane-doe.json`,
@@ -977,7 +975,7 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       await click(
         `[data-test-code-mode-card-renderer-header="${testRealmURL}Author/jane-doe"] [data-test-more-options-button]`,
       );
-      await click('[data-test-boxel-menu-item-text="Open in Code Mode"]');
+      await click('[data-test-boxel-menu-item-text="Open Card Definition"]');
       await waitUntil(() =>
         getService('operator-mode-state-service').state.codePath?.endsWith(
           'author.gts',
