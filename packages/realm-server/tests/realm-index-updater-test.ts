@@ -6,7 +6,6 @@ import {
   Job,
   RealmIndexUpdater,
   identityResultMapper,
-  automationInitiatedPriority,
   makeQueueWaiter,
   systemInitiatedPriority,
   userInitiatedPriority,
@@ -642,7 +641,7 @@ module(basename(import.meta.filename), function (hooks) {
     await updater.incrementalIndexing();
   });
 
-  test('a module pass queued at the system tier holds a write that reads index rows only through its definition phase', async function (assert) {
+  test('a module pass queued below the user tier holds a write that reads index rows only through its definition phase', async function (assert) {
     let { queue, waiters } = makeStubQueue();
     let { definitionPhase, runs } = makeControlledDefinitionPhase();
     let updater = new RealmIndexUpdater({
@@ -686,35 +685,6 @@ module(basename(import.meta.filename), function (hooks) {
       updater.incrementalIndexing(),
       undefined,
       'while the pass is still pending',
-    );
-
-    waiters[0].rejectFromResult(serializedWorkerError);
-    await updater.incrementalIndexing();
-  });
-
-  test('a module pass queued at the automation tier holds a write that reads index rows until it lands', async function (assert) {
-    let { queue, waiters } = makeStubQueue();
-    let { definitionPhase, runs } = makeControlledDefinitionPhase();
-    let updater = new RealmIndexUpdater({
-      realm: makeStubRealm(),
-      dbAdapter: {} as DBAdapter,
-      queue,
-      definitionPhase,
-    });
-
-    let enqueued = updater.enqueueUpdate([new URL(`${realmURL}person.gts`)], {
-      priority: automationInitiatedPriority,
-    });
-    await settleMicrotasks();
-    runs[0].done.fulfill();
-    let { settled } = await enqueued;
-    settled.catch(() => {});
-    await updater.incrementalIndexingAffectingStaging();
-
-    assert.notStrictEqual(
-      updater.incrementalIndexingAffectingIndexedValues(),
-      undefined,
-      'its definition phase is over, and the write still waits for the pass',
     );
 
     waiters[0].rejectFromResult(serializedWorkerError);

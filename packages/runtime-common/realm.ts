@@ -7954,7 +7954,10 @@ export class Realm {
   // does, for the whole fan-out when it changed a module. A rewritten module
   // must compute what it computed before: until the pass lands, writes read
   // the values its dependents were indexed with (see
-  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`).
+  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`). The base
+  // realm's pass runs at the user tier instead (see
+  // `systemInitiatedIndexPriority`), so it is claimed alongside people's
+  // passes, and writes that read indexed values wait for it.
   //
   // Neither the write nor the pass announces anything to subscribers, so a
   // browser with a rewritten file open keeps the copy it has, and saving that
