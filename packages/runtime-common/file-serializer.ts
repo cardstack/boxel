@@ -26,9 +26,10 @@ import {
 
 // A field the caller sent that the card's type doesn't declare, which the
 // serializer leaves out of what it stores. An attribute is named by its path,
-// a nested field with dots and a list item with its index (`addresses.1.stret`).
-// A relationship is named by its key without the index of a link in a list,
-// so a field of many links is named once however many links it carries.
+// a nested field with dots and without the index of a list item, so a field
+// misspelled in every item of a list is named once (`addresses.stret`). A
+// relationship is named by its key without the index of a link in a list, so a
+// field of many links is named once however many links it carries.
 export interface DroppedField {
   kind: 'attribute' | 'relationship';
   path: string;
@@ -295,7 +296,7 @@ async function processAttributes({
               definitionLookup,
               virtualNetwork,
               onDropped,
-              path: `${path}${fieldName}.${index}.`,
+              path: `${path}${fieldName}.`,
             });
           }),
         );

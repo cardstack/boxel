@@ -45,7 +45,7 @@ const MCP = buildRegistry(SERVER).find(
 ) as OAuthResource;
 
 const PERSON_MODULE = `
-  import { contains, field, linksTo, linksToMany, CardDef, FieldDef } from "@cardstack/base/card-api";
+  import { contains, containsMany, field, linksTo, linksToMany, CardDef, FieldDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
   export class Address extends FieldDef {
     @field street = contains(StringField);
@@ -53,6 +53,7 @@ const PERSON_MODULE = `
   export class Person extends CardDef {
     @field firstName = contains(StringField);
     @field address = contains(Address);
+    @field addresses = containsMany(Address);
     @field shout = contains(StringField, {
       computeVia: function (this: Person) {
         return this.firstName?.toUpperCase();
@@ -253,6 +254,10 @@ module(basename(import.meta.filename), function (hooks) {
           attributes: {
             firstNam: 'Ada',
             address: { street: '1 Main St', stret: '1 Main St' },
+            addresses: [
+              { street: '2 Side St', stret: '2 Side St' },
+              { street: '3 Side St', stret: '3 Side St' },
+            ],
             shout: 'ADA',
           },
           relationships: {
@@ -270,8 +275,8 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.deepEqual(
       ada.droppedAttributes,
-      ['firstNam', 'address.stret'],
-      'a nested field is named by its path, and a computed field is not named',
+      ['firstNam', 'address.stret', 'addresses.stret'],
+      'a nested field is named by its path, a list item’s once for the list, and a computed field is not named',
     );
     assert.deepEqual(
       ada.droppedRelationships,
@@ -282,6 +287,10 @@ module(basename(import.meta.filename), function (hooks) {
     let saved = stored('typos/ada.json')?.data;
     assert.strictEqual(saved.attributes.firstNam, undefined);
     assert.deepEqual(saved.attributes.address, { street: '1 Main St' });
+    assert.deepEqual(saved.attributes.addresses, [
+      { street: '2 Side St' },
+      { street: '3 Side St' },
+    ]);
     assert.strictEqual(saved.relationships, undefined);
   });
 

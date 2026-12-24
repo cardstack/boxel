@@ -96,6 +96,7 @@ const PERSON = `
     @field firstName = contains(StringField);
     @field nicknames = containsMany(StringField);
     @field address = contains(Address);
+    @field addresses = containsMany(Address);
     @field bestFriend = linksTo(() => Person);
     @field friends = linksToMany(() => Person);
   }
@@ -347,7 +348,11 @@ module(basename(import.meta.filename), function (hooks) {
     let { isError, answer } = await update([
       {
         path: 'Person/dee',
-        attributes: { firstNam: 'Dee', address: { stret: '2 Side St' } },
+        attributes: {
+          firstNam: 'Dee',
+          address: { stret: '2 Side St' },
+          addresses: [{ stret: '3 Side St' }, { stret: '4 Side St' }],
+        },
         relationships: { bestFrend: { links: { self: `${REALM}Person/cy` } } },
         contentVersion: (await stored('Person/dee')).version,
       },
@@ -356,6 +361,7 @@ module(basename(import.meta.filename), function (hooks) {
     let [saved] = answer.saved;
     assert.deepEqual([...saved.droppedAttributes].sort(), [
       'address.stret',
+      'addresses.stret',
       'firstNam',
     ]);
     assert.deepEqual(saved.droppedRelationships, ['bestFrend']);

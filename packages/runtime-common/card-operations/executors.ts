@@ -2624,18 +2624,24 @@ function droppedFields(sent?: CardResource) {
         (key) => relationshipFieldName(key) === path,
       );
     }
-    let value: unknown = sent.attributes;
-    for (let segment of path.split('.')) {
-      if (
-        typeof value !== 'object' ||
-        value === null ||
-        !Object.hasOwn(value, segment)
-      ) {
-        return false;
+    // An attribute's path leaves out list indexes, so a list is searched
+    // item by item.
+    let sentAt = (value: unknown, segments: string[]): boolean => {
+      if (segments.length === 0) {
+        return true;
       }
-      value = (value as Record<string, unknown>)[segment];
-    }
-    return true;
+      if (Array.isArray(value)) {
+        return value.some((item) => sentAt(item, segments));
+      }
+      let [segment, ...rest] = segments;
+      return (
+        typeof value === 'object' &&
+        value !== null &&
+        Object.hasOwn(value, segment) &&
+        sentAt((value as Record<string, unknown>)[segment], rest)
+      );
+    };
+    return sentAt(sent.attributes, path.split('.'));
   };
   return {
     add: (dropped: DroppedField) => {
