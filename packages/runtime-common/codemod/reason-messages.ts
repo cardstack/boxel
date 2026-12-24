@@ -111,7 +111,7 @@ const TRANSLATOR_MESSAGES: Record<
   'has-parameters':
     "This computed field's function declares parameters, and it is called with none. Remove them, and read the card's fields in a BXL formula.",
   'this-escape':
-    "This code uses `this` for more than reading a field by name: it passes `this` on, looks up a name it works out, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs.",
+    "This code uses `this` for more than reading a field by name: it passes `this` on, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`.",
   'computed-member':
     'This code looks a property up by a name it works out. Write a BXL formula that names each field, or that chooses between the values with `if`.',
   'builtin-property':
