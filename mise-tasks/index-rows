@@ -6,9 +6,9 @@
 #   mise run index-rows record <realm URL>
 #   mise run index-rows compare <realm URL>
 #
-# Record before changing the realm's definitions, reindex after, then compare.
-# It exits 0 only when every card indexes the same. The `indexing-diagnostics`
-# skill (Mode U) explains the output.
+# Record before changing the realm's definitions, reindex the whole realm after,
+# then compare. It exits 0 only when every card was re-indexed and indexes the
+# same. The `indexing-diagnostics` skill (Mode U) explains the output.
 
 PGPORT="${PGPORT:-5435}" PGDATABASE="${PGDATABASE:-boxel}" \
   NODE_NO_WARNINGS=1 \

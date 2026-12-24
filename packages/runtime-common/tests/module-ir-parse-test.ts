@@ -1059,6 +1059,20 @@ const Plain = class {};
     ]);
   },
 
+  'reads a generic parent whatever follows it': async (assert) => {
+    for (let gap of [' ', '\n']) {
+      let source = `import { CardDef } from '@cardstack/base/card-api';
+export class Named extends CardDef<string>${gap}implements Other {}
+`;
+      let ir = await parseModuleIR('https://realm/generic.gts', source);
+      assert.deepEqual(
+        ir.classes.map((c) => c.extends),
+        [CARD_DEF],
+      );
+      assert.deepEqual(ir.unread, []);
+    }
+  },
+
   'reads an enumField bound to a name the module does not export': async (
     assert,
   ) => {

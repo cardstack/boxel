@@ -6,7 +6,11 @@ scope:
   - packages/runtime-common/definition-resolver/**
   - packages/eslint-plugin-boxel/lib/rules/definition-*.js
   - packages/runtime-common/tasks/lint*.ts
+  - packages/runtime-common/etc/indexing-stage.cjs
   - packages/runtime-common/realm.ts
+  - packages/host/app/tools/run-realm-code.ts
+  - packages/host/app/utils/lint-formatting.ts
+  - packages/mcp-server/src/lint-step.ts
   - packages/bxl/src/index.ts
   - packages/bxl/src/bxl/analysis/**
   - packages/bxl/src/bxl/ast/index.ts
@@ -244,7 +248,8 @@ One lint engine MUST check the subset wherever authors write code: the realm's
 `eslint-plugin-boxel`. It MUST report each rejecting form with its reason code
 and source span. Its severity MUST come from the same rollout-stage setting
 that routes definitions between the Node indexer and the browser, never from a
-severity written into the rule:
+severity written into the rule. That setting is `INDEXING_STAGE`, read through
+`packages/runtime-common/etc/indexing-stage.cjs`:
 
 | Stage                      | Lint                                                          |
 | -------------------------- | ------------------------------------------------------------- |
@@ -258,7 +263,9 @@ The realm server MUST accept a module write whatever forms it uses, and
 whether or not it parses. It MUST NOT run lint or the parser on the write
 path to refuse a write. A module the parser can't read takes the
 broken-module path, or routes its definitions to the browser, as §1.1 says.
-Tools such as the Boxel CLI MAY refuse to push a module locally when lint
+The `/mcp` write tools and the in-app assistant's `run-realm-code` refuse a
+module they lint when it has lint errors, and MUST NOT count this rule's among
+them. Tools such as the Boxel CLI MAY refuse to push a module locally when lint
 errors.
 
 ### 1.12. One authoring reference changes with the subset

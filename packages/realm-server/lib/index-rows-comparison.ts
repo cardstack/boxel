@@ -375,11 +375,11 @@ function compareRows(
 }
 
 // Whether the comparison shows that no card changed. Module changes don't
-// count against it. A comparison in which no card was indexed again shows
-// nothing.
+// count against it. A card that wasn't indexed again does: its row is the
+// recorded one, whether or not the change affects the card.
 export function isUnchanged(comparison: IndexRowsComparison): boolean {
   return (
-    comparison.reindexed > 0 &&
+    comparison.reindexed === comparison.compared &&
     comparison.same === comparison.compared &&
     comparison.missing.length === 0 &&
     comparison.added.length === 0
@@ -389,6 +389,7 @@ export function isUnchanged(comparison: IndexRowsComparison): boolean {
 // The comparison as text: URLs, paths and codes, never a value from a card.
 export function describeComparison(comparison: IndexRowsComparison): string {
   let { compared, reindexed, same } = comparison;
+  let notReindexed = compared - reindexed - comparison.visitFailed.length;
   let list = (heading: string, lines: string[]) =>
     lines.length > 0 ? [``, `${heading}:`, ...lines.map((l) => `  ${l}`)] : [];
   let cards = (entries: CardDifferences[]) =>
@@ -398,9 +399,9 @@ export function describeComparison(comparison: IndexRowsComparison): string {
     ]);
   return [
     `${compared} cards compared, ${reindexed} of them re-indexed since the recording: ${same} the same`,
-    ...(reindexed === 0
+    ...(notReindexed > 0
       ? [
-          `No card has been re-indexed since the recording, so this shows nothing. Reindex the realm, then compare again.`,
+          `Not re-indexed since the recording: ${notReindexed}. This shows nothing about those cards. Reindex the whole realm, then compare again.`,
         ]
       : []),
     ...list(`Missing (${comparison.missing.length})`, comparison.missing),

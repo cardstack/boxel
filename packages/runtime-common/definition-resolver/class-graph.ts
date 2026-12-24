@@ -109,6 +109,22 @@ function isCardAPIClass({ ir, cls }: ClassNode, name: string): boolean {
   return cls.local === name && moduleOf(ir) === CARD_API;
 }
 
+const RELATIVE = /^\.{0,2}\//;
+
+// Whether a module specifier may name a module a realm serves, rather than a
+// package or a host module.
+export function namesRealmModule(specifier: string): boolean {
+  return (
+    RELATIVE.test(specifier) ||
+    /^https?:\/\//.test(specifier) ||
+    PREFIX_REALM_PREFIXES.some((prefix) => specifier.startsWith(prefix))
+  );
+}
+
+export function isCardAPISpecifier(specifier: string): boolean {
+  return canonical(specifier) === CARD_API;
+}
+
 // The platform's icon modules, and the index that re-exports `boxel-ui`'s. No
 // realm serves them, so they hold no definitions, but an icon's markup is read
 // from them (ADR 066 §1.4). A name that isn't a plain one never gets this far,
@@ -139,12 +155,9 @@ export function realmModule(
   ir: ModuleIR,
 ): RealmResourceIdentifier | undefined {
   let absolute;
-  if (/^\.{0,2}\//.test(specifier)) {
+  if (RELATIVE.test(specifier)) {
     absolute = resolveRRIReference(specifier, rri(ir.moduleURL));
-  } else if (
-    /^https?:\/\//.test(specifier) ||
-    PREFIX_REALM_PREFIXES.some((prefix) => specifier.startsWith(prefix))
-  ) {
+  } else if (namesRealmModule(specifier)) {
     absolute = specifier;
   }
   return absolute === undefined ? undefined : canonical(absolute);

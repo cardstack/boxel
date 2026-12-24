@@ -4,15 +4,12 @@ interface ModalFocusArgs {
 }
 
 // Options for the `focusTrap` modifier on a modal whose element has the id
-// `dialogId`. Focus opens on the element marked `data-modal-initial-focus`,
-// or on the modal itself when none is, stays in the modal, and on close goes
-// to `returnFocusTarget` or back to where it was. Escape closes the modal.
+// `dialogId`. Focus opens on the modal itself, stays in the modal, and on
+// close goes to `returnFocusTarget` or back to where it was. Escape closes the
+// modal.
 export function modalFocusTrapOptions(dialogId: string, args: ModalFocusArgs) {
   return {
-    initialFocus: () =>
-      document.querySelector<HTMLElement>(
-        `#${dialogId} [data-modal-initial-focus]`,
-      ) ?? `#${dialogId}`,
+    initialFocus: `#${dialogId}`,
     fallbackFocus: `#${dialogId}`,
     allowOutsideClick: true,
     escapeDeactivates: () => {

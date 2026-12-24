@@ -53,6 +53,36 @@ export function contains(outer: Span, inner: Span): boolean {
   return outer.start <= inner.start && inner.end <= outer.end;
 }
 
+// Markers only a card or field class has.
+const DEFINITION_MARKERS = new Set<UnreadReason>([
+  'field-initializer',
+  'operation-form',
+  'non-literal-serializer',
+  'serializer-override',
+]);
+
+// Whether a class has members only a card or field definition has. `end` is
+// where the chain it belongs to stops.
+export function hasDefinitionMembers(
+  { ir, cls }: ClassNode,
+  end: Lineage['end'],
+): boolean {
+  return (
+    cls.form === 'enumField' ||
+    cls.fields.length > 0 ||
+    cls.operations.length > 0 ||
+    cls.primitive === true ||
+    cls.serializerName !== undefined ||
+    (cls.extends.kind === 'unread' && cls.extends.reason === 'class-factory') ||
+    // Commands have display names too, but they extend a package's class.
+    (end !== 'non-realm' && cls.displayName !== undefined) ||
+    ir.unread.some(
+      ({ reason, span }) =>
+        DEFINITION_MARKERS.has(reason) && contains(cls.span, span),
+    )
+  );
+}
+
 export function isUnread(value: unknown): value is Unread {
   return (
     value !== null &&
@@ -218,14 +248,6 @@ function serializerNameReason(
   }
 }
 
-// Markers only a card or field class has.
-const DEFINITION_MARKERS = new Set<UnreadReason>([
-  'field-initializer',
-  'operation-form',
-  'non-literal-serializer',
-  'serializer-override',
-]);
-
 // Whether a class is a card or field definition. A chain that reaches
 // `BaseDef` always is. One that stops anywhere else is usually an ordinary
 // class, such as a component, a command or an error, so it counts only when a
@@ -234,21 +256,6 @@ const DEFINITION_MARKERS = new Set<UnreadReason>([
 export function isDefinition({ classes, end }: Lineage): boolean {
   return (
     end === 'base-def' ||
-    classes.some(
-      ({ ir, cls }) =>
-        cls.form === 'enumField' ||
-        cls.fields.length > 0 ||
-        cls.operations.length > 0 ||
-        cls.primitive === true ||
-        cls.serializerName !== undefined ||
-        (cls.extends.kind === 'unread' &&
-          cls.extends.reason === 'class-factory') ||
-        // Commands have display names too, but they extend a package's class.
-        (end !== 'non-realm' && cls.displayName !== undefined) ||
-        ir.unread.some(
-          ({ reason, span }) =>
-            DEFINITION_MARKERS.has(reason) && contains(cls.span, span),
-        ),
-    )
+    classes.some((node) => hasDefinitionMembers(node, end))
   );
 }

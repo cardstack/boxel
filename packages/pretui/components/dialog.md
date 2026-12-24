@@ -11,9 +11,9 @@ A modal window built on the native `<dialog>` element. Use it when a task must b
 
 The one non-obvious decision: **the dialog is strictly controlled, and the platform is never allowed to close it.** The `cancel` event (Escape) is `preventDefault()`ed, and `@onClose` is called instead. So `@open` remains the single source of truth — the DOM cannot drift from your state. The consequence is that ignoring `@onClose` makes the dialog uncloseable; that is intended, and it is how `@dismissible={{false}}` is implemented (both Escape and backdrop click become no-ops).
 
-The second decision: `showModal()` is driven from a modifier rather than from a template `{{on}}` handler, because the kit's lint rule `no-invalid-interactive` rejects listeners on `<dialog>`. The modifier syncs `open`→`showModal()` / `!open`→`close()` on every re-render, and owns the `cancel` and `click` listeners with matching teardown.
+The second decision: `showModal()` is driven from a modifier rather than from a template `{{on}}` handler, because the kit's lint rule `no-invalid-interactive` rejects listeners on `<dialog>`. The modifier syncs `open`→`showModal()` / `!open`→`close()` on every re-render, and owns the `cancel`, `pointerdown`, and `click` listeners with matching teardown.
 
-Backdrop detection is a nice trick worth understanding: the inner wrapper covers the whole dialog box, so any `click` whose `target === currentTarget` (the `<dialog>` itself) necessarily landed on the `::backdrop`. No hit-testing, no extra scrim element.
+Backdrop detection is a nice trick worth understanding: the inner wrapper covers the whole dialog box, so a `click` whose `target === currentTarget` (the `<dialog>` itself) is either a click on the `::backdrop` or a drag that crossed the dialog's edge. A drag that started inside, such as a text selection, doesn't dismiss, so `pointerdown` records where the press began. No hit-testing, no extra scrim element.
 
 ## Prior art
 
