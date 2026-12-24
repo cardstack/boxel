@@ -8,6 +8,7 @@ import type {
   ModuleRenderResponse,
   FileExtractResponse,
   RenderRouteOptions,
+  SerializedError,
   CaptureRequestSpec,
   CapturePrerenderResponse,
 } from '@cardstack/runtime-common';
@@ -1430,8 +1431,10 @@ module(basename(import.meta.filename), function () {
           realm: realmURL,
           url: moduleURL,
           auth: auth(),
-          // Makes the tab fetch the module's source rather than reuse it.
-          renderOptions: { clearCache: true },
+          // A new epoch makes the first attempt fetch the module's source
+          // rather than reuse it. The retry keeps the loader that failed, as
+          // a definition lookup's does.
+          renderOptions: { loaderEpoch: `dropped-request-${Date.now()}` },
         });
         return {
           response,
@@ -9825,6 +9828,142 @@ module(basename(import.meta.filename), function () {
         RenderRunner.prototype.prerenderModuleAttempt = originalAttempt;
         await prerenderer?.stop();
       }
+    });
+
+    // Renders a module against a stubbed attempt that answers each call with
+    // the next of `answers`, the last one repeating.
+    async function renderModuleWith(
+      answers: {
+        error?: SerializedError;
+        evicted?: boolean;
+        // How long the stubbed attempt takes before it returns.
+        durationMs?: number;
+      }[],
+      opts?: { timeoutMs?: number },
+    ) {
+      let originalAttempt = RenderRunner.prototype.prerenderModuleAttempt;
+      let prerenderer: Prerenderer | undefined;
+      let attemptTimeouts: (number | undefined)[] = [];
+      let realm = 'https://chunk-retry.example/';
+      try {
+        RenderRunner.prototype.prerenderModuleAttempt = async function (
+          args: Parameters<RenderRunner['prerenderModuleAttempt']>[0],
+        ) {
+          let { error, evicted, durationMs } =
+            answers[Math.min(attemptTimeouts.length, answers.length - 1)];
+          attemptTimeouts.push(args.opts?.timeoutMs);
+          if (durationMs) {
+            await new Promise((r) => setTimeout(r, durationMs));
+          }
+          let nonce = `nonce-${attemptTimeouts.length}`;
+          let response: ModuleRenderResponse = error
+            ? moduleRouteError(args.url, nonce, {
+                type: 'module-error',
+                // Each attempt reports an error object of its own.
+                error: structuredClone(error),
+              })
+            : {
+                id: args.url,
+                nonce,
+                status: 'ready',
+                isShimmed: false,
+                lastModified: 0,
+                createdAt: 0,
+                deps: [],
+                definitions: {},
+              };
+          return attemptResult(
+            response,
+            args,
+            attemptTimeouts.length,
+            evicted ?? false,
+          );
+        };
+        prerenderer = getPrerendererForTesting({
+          maxPages: 1,
+          serverURL: 'http://127.0.0.1:4225',
+        });
+        let { response } = await prerenderer.prerenderModule({
+          affinityType: 'realm',
+          affinityValue: realm,
+          realm,
+          url: `${realm}module.gts`,
+          auth: 'test-auth',
+          ...(opts ? { opts } : {}),
+        });
+        return { response, attemptTimeouts };
+      } finally {
+        RenderRunner.prototype.prerenderModuleAttempt = originalAttempt;
+        await prerenderer?.stop();
+      }
+    }
+
+    let hostChunkError = hostChunkImportFailure(
+      'https://host.example/assets/ai-abc123.js',
+    );
+
+    test('a module whose host chunk fails to import on the fresh tab too is marked as a network failure', async function (assert) {
+      let { response, attemptTimeouts } = await renderModuleWith([
+        { error: hostChunkError, evicted: true },
+      ]);
+      assert.strictEqual(attemptTimeouts.length, 2, 'one retry');
+      assert.true(response.error?.error.gatewayFailure);
+    });
+
+    test('a dropped module fetch is retried, in the time left, when the console also names a failed host chunk', async function (assert) {
+      let { response, attemptTimeouts } = await renderModuleWith(
+        [
+          {
+            error: {
+              ...hostChunkError,
+              message:
+                'fetch failed for https://chunk-retry.example/module.gts: Failed to fetch',
+            },
+            durationMs: 50,
+          },
+          {},
+        ],
+        { timeoutMs: 10_000 },
+      );
+      assert.strictEqual(attemptTimeouts.length, 2, 'one retry');
+      assert.strictEqual(response.status, 'ready');
+      let retryTimeout = attemptTimeouts[1] ?? Infinity;
+      assert.true(
+        retryTimeout < 10_000,
+        `the retry has less than the whole limit (got ${attemptTimeouts[1]}ms)`,
+      );
+    });
+
+    test("a module's own error is not a network failure when only the console names a failed host chunk", async function (assert) {
+      let { response, attemptTimeouts } = await renderModuleWith([
+        {
+          error: {
+            ...hostChunkError,
+            message: 'SyntaxError: Unexpected token',
+          },
+        },
+      ]);
+      assert.strictEqual(attemptTimeouts.length, 1, 'no retry');
+      assert.strictEqual(response.error?.error.gatewayFailure, undefined);
+    });
+
+    test('a dropped module fetch is marked but not retried when less time remains than the attempt took', async function (assert) {
+      let { response, attemptTimeouts } = await renderModuleWith(
+        [
+          {
+            error: {
+              message: 'Failed to fetch',
+              status: 500,
+              additionalErrors: null,
+            },
+            durationMs: 150,
+          },
+          {},
+        ],
+        { timeoutMs: 200 },
+      );
+      assert.strictEqual(attemptTimeouts.length, 1, 'no retry');
+      assert.true(response.error?.error.gatewayFailure);
     });
 
     test('card prerender retries on a fresh tab when the evicted tab failed to import a host chunk', async function (assert) {

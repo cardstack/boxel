@@ -1661,6 +1661,19 @@ export class RenderRunner {
       }
 
       response.error = this.#mergeConsoleErrors(pageId, response.error);
+      let fetchFailure = this.moduleFetchFailure({ response, pool: poolInfo });
+      if (fetchFailure) {
+        // The error carries only Chrome's `Failed to fetch`. The tab's failed
+        // requests name the URL and the `net::ERR_*` reason, which a retry
+        // that succeeds would otherwise lose.
+        log.error(
+          `module render of ${url} failed a fetch after ${
+            Date.now() - renderStart
+          }ms: ${fetchFailure}; failedRequests=${JSON.stringify(
+            getFailedNetworkRequests(page, renderStart),
+          )}`,
+        );
+      }
       return {
         response,
         timings: { launchMs, renderMs: Date.now() - renderStart, waits },
@@ -3286,19 +3299,31 @@ export class RenderRunner {
   // The failed fetch a module render's error reports, if that is why it
   // failed: Chrome's network-layer failure for the module's source, for a
   // module it imports, or for the HEAD request that reads the module's
-  // timestamps. Such a failure says the connection dropped, not that the
-  // module is broken. A host chunk that failed to import is not reported here:
-  // the tab can't recover from it, so it is retried on a fresh one (see
-  // `failedHostChunkImport`).
-  moduleFetchFailure(response: ModuleRenderResponse): string | undefined {
-    if (
-      response.status === 'ready' ||
-      this.failedHostChunkImport(response.error)
-    ) {
+  // timestamps, or a host chunk whose failed import evicted the tab. A chunk
+  // named only by the tab's console errors is not why the render failed, and
+  // didn't evict the tab.
+  //
+  // Such a failure usually says the connection dropped, but Chrome words a
+  // CORS refusal, a hostname that doesn't resolve and an unsupported URL
+  // scheme the same way, so a module that imports from such a URL matches on
+  // every render. `TRANSIENT_MODULE_FAILURE_LIMIT` bounds how long a
+  // definition lookup reads that as transient.
+  moduleFetchFailure(result: {
+    response: ModuleRenderResponse;
+    pool: PoolInfo;
+  }): string | undefined {
+    let { response, pool } = result;
+    if (response.status === 'ready') {
       return undefined;
     }
     let message = response.error?.error.message ?? '';
-    return FETCH_FAILURE_RE.test(message) ? message : undefined;
+    if (FETCH_FAILURE_RE.test(message)) {
+      return message;
+    }
+    let failedChunk = pool.evicted
+      ? this.failedHostChunkImport(response.error)
+      : undefined;
+    return failedChunk && `host chunk ${failedChunk}`;
   }
 
   #isAuthError(err?: RenderError): boolean {
