@@ -112,7 +112,14 @@ function access({
     async indexingErrors({ realm, touchedBy }) {
       seen.checks++;
       seen.checked.push(realm);
-      return { data: [], meta: { write: { touchedBy, outcome: 'clean' } } };
+      return {
+        data: [],
+        meta: {
+          writes: [touchedBy ?? []]
+            .flat()
+            .map((id) => ({ touchedBy: id, outcome: 'clean' })),
+        },
+      };
     },
   });
   return { realmAccess, seen };

@@ -21,9 +21,9 @@ import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/discl
 // gives the same status, body and refusal headers the recording holds. So a
 // change to the mapper that moves a refusal's bytes fails here, against the
 // recording, without a server. A recorded answer the inverse does not read
-// is a route's own answer (a 400 for a body that isn't JSON, a 403 of the
-// run-commit check), or one worded as a route words its own (a 404, the
-// discovery answer), and is left alone.
+// is a route's own answer (a 400 for a body that isn't JSON), or one worded
+// as a route words its own (a 404, the discovery answer, a run route's
+// refusal of a caller that isn't a run), and is left alone.
 
 interface Recording {
   headers: Record<string, Record<string, string>>;
@@ -64,10 +64,10 @@ const PUBLIC_REALMS = ['public', 'archived-public'];
 // recording or to the inverse that moves these is a deliberate one,
 // re-counted here.
 const WORDED: Record<string, number> = {
-  'authentication-required': 1208,
-  archived: 157,
-  'token-refused': 182,
-  forbidden: 158,
+  'authentication-required': 1262,
+  archived: 164,
+  'token-refused': 198,
+  forbidden: 165,
   'insufficient-scope': 144,
   'shown as sign-in': 24,
 };

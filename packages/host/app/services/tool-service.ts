@@ -286,6 +286,93 @@ function coerceToSchema(
   return { value, changed: false };
 }
 
+// Moves into `attributes` each top-level key that the tool's `attributes`
+// schema declares and `attributes` doesn't already hold. A model sometimes
+// sends an input field beside `attributes` instead of inside it. A key given
+// in both places stays where it is, since we can't tell which value was meant.
+// `nestTopLevelAttributes` in message-tool.ts covers a call with no
+// `attributes` at all, and nests every field without a schema; this one
+// runs only on a call that failed validation, so it moves only the fields
+// the tool declares.
+function nestStrayAttributes(
+  value: unknown,
+  schema: any,
+): { value: unknown; changed: boolean } {
+  let declared = schema?.properties?.attributes?.properties;
+  if (
+    !declared ||
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value)
+  ) {
+    return { value, changed: false };
+  }
+  let { attributes, ...rest } = value as Record<string, unknown>;
+  if (
+    !attributes ||
+    typeof attributes !== 'object' ||
+    Array.isArray(attributes)
+  ) {
+    return { value, changed: false };
+  }
+  let nested: Record<string, unknown> = {
+    ...(attributes as Record<string, unknown>),
+  };
+  let changed = false;
+  for (let key of Object.keys(rest)) {
+    if (
+      Object.hasOwn(schema.properties, key) ||
+      !Object.hasOwn(declared, key) ||
+      Object.hasOwn(nested, key)
+    ) {
+      continue;
+    }
+    nested[key] = rest[key];
+    delete rest[key];
+    changed = true;
+  }
+  return changed
+    ? { value: { ...rest, attributes: nested }, changed }
+    : { value, changed };
+}
+
+// Ajv's text for a top-level key the schema doesn't allow names no key, so
+// the model can't tell what to change. Name every such key, and say to move
+// it into `attributes` or `relationships` when that is where the tool
+// declares it.
+function describeValidationErrors(ajv: Ajv, schema: any, args: unknown) {
+  let errors = (ajv.errors ?? []).map((error) => {
+    if (
+      error.keyword !== 'additionalProperties' ||
+      error.instancePath !== '' ||
+      !args ||
+      typeof args !== 'object'
+    ) {
+      return error;
+    }
+    let where = (key: string) =>
+      ['attributes', 'relationships'].find((group) =>
+        Object.hasOwn(schema.properties?.[group]?.properties ?? {}, key),
+      );
+    let givenIn = (group: string, key: string) => {
+      let value = (args as Record<string, unknown>)[group];
+      return !!value && typeof value === 'object' && key in value;
+    };
+    let keys = Object.keys(args)
+      .filter((key) => !Object.hasOwn(schema.properties, key))
+      .map((key) => {
+        let group = where(key);
+        return !group
+          ? `'${key}'`
+          : givenIn(group, key)
+            ? `'${key}': also given inside ${group}, send it only there`
+            : `'${key}': move it into ${group}`;
+      });
+    return { ...error, message: `${error.message} (${keys.join(', ')})` };
+  });
+  return ajv.errorsText(errors);
+}
+
 // The last lines a running call recorded: enough for the transcript, never
 // the whole log.
 const MAX_PROGRESS_LINES = 12;
@@ -2164,11 +2251,23 @@ export default class ToolService extends Service {
       const ajv = new Ajv();
       let valid = ajv.validate(jsonSchema, command.arguments);
       if (!valid) {
-        error = `Command "${command.name}" validation failed: ${ajv.errorsText()}`;
-        // A model sometimes sends an object argument as its JSON text, or a
-        // number as a string. Run the call if converting those makes it valid.
-        let coerced = coerceToSchema(command.arguments, jsonSchema);
-        if (coerced.changed && ajv.validate(jsonSchema, coerced.value)) {
+        error = `Command "${command.name}" validation failed: ${describeValidationErrors(
+          ajv,
+          jsonSchema,
+          command.arguments,
+        )}`;
+        // A model sometimes sends an input field beside `attributes` instead
+        // of inside it, an object argument as its JSON text, or a number as a
+        // string. Run the call if repairing those makes it valid.
+        // Convert first so `attributes` sent as JSON text is an object to
+        // nest into, then convert again for the fields just nested.
+        let parsed = coerceToSchema(command.arguments, jsonSchema);
+        let nested = nestStrayAttributes(parsed.value, jsonSchema);
+        let coerced = coerceToSchema(nested.value, jsonSchema);
+        if (
+          (parsed.changed || nested.changed || coerced.changed) &&
+          ajv.validate(jsonSchema, coerced.value)
+        ) {
           command.setCoercedArguments(coerced.value);
           error = undefined;
         }
