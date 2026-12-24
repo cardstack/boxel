@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parseClaudeTranscript } from '../clients/claude.ts';
 import { runSession } from '../session.ts';
 
 const STUB = fileURLToPath(
@@ -166,4 +167,30 @@ test('a session past its time limit is stopped and says so', async () => {
   assert.equal(timedOut, true);
   assert.ok(Date.now() - started < 8_000);
   assert.ok(transcript.error, 'a session cut short has no result');
+});
+
+test('a Claude call to a tool the session doesn’t offer is not counted, since it never reaches /mcp', () => {
+  let line = (event: unknown) => JSON.stringify(event);
+  let toolUse = (id: string, name: string) =>
+    line({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id, name, input: {} }] },
+    });
+  let transcript = parseClaudeTranscript(
+    [
+      line({
+        type: 'system',
+        subtype: 'init',
+        tools: ['ToolSearch', 'mcp__boxel__fetch'],
+        mcp_servers: [{ name: 'boxel', status: 'connected' }],
+      }),
+      toolUse('a', 'mcp__boxel__mcp__boxel__fetch'),
+      toolUse('b', 'mcp__boxel__fetch'),
+      line({ type: 'result', result: 'done', num_turns: 2 }),
+    ].join('\n'),
+  );
+  assert.deepEqual(
+    transcript.toolCalls.map((call) => call.tool),
+    ['fetch'],
+  );
 });

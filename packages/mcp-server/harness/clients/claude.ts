@@ -66,6 +66,7 @@ interface ClaudeEvent {
   type: string;
   subtype?: string;
   plugins?: { name: string; path?: string }[];
+  tools?: string[];
   mcp_servers?: { name: string; status: string }[];
   message?: { content?: ContentBlock[] | string };
   num_turns?: number;
@@ -82,8 +83,12 @@ export function parseClaudeTranscript(stdout: string): Transcript {
   let toolCalls: ToolCall[] = [];
   let byId = new Map<string, ToolCall>();
   let transcript: Transcript = { toolCalls, finalAnswer: '' };
+  // The tools the session offers. A call to any other name, such as one the
+  // model misspelled, is refused by Claude Code and never reaches `/mcp`.
+  let tools: Set<string> | undefined;
   for (let event of events) {
     if (event.type === 'system' && event.subtype === 'init') {
+      tools = event.tools ? new Set(event.tools) : undefined;
       transcript.plugins = (event.plugins ?? [])
         .filter((plugin) => plugin.path !== 'builtin')
         .map((plugin) => plugin.name);
@@ -92,7 +97,11 @@ export function parseClaudeTranscript(stdout: string): Transcript {
         'missing';
     } else if (event.type === 'assistant') {
       for (let block of blocks(event)) {
-        if (block.type === 'tool_use' && block.name?.startsWith(TOOL_PREFIX)) {
+        if (
+          block.type === 'tool_use' &&
+          block.name?.startsWith(TOOL_PREFIX) &&
+          (!tools || tools.has(block.name))
+        ) {
           let call: ToolCall = {
             tool: block.name.slice(TOOL_PREFIX.length),
             input: block.input,
