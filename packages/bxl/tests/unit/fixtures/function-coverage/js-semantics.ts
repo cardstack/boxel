@@ -148,6 +148,9 @@ const binaryOperators: [string, (a: any, b: any) => unknown][] = [
   ['js_le', (a, b) => a <= b],
 ];
 
+const isObject = (value: unknown) =>
+  value !== null && typeof value === 'object';
+
 // The string methods, with arguments that JavaScript reads from the end,
 // swaps, truncates, converts or takes as a pattern. A method an array has too
 // also runs on the arrays.
@@ -428,6 +431,25 @@ export const jsSemanticsCases: CoverageCase[] = [
     source: 'js_join(.value; ",")',
     input: { value: ['a', date] },
     throws: /host time zone/,
+  },
+  ...arithmeticOperands.flatMap((left) =>
+    arithmeticOperands.map(
+      (right): CoverageCase => ({
+        covers: 'js_eq/2',
+        source: 'js_eq(.left; .right)',
+        input: { left, right },
+        ...(isObject(left) && isObject(right)
+          ? { throws: /js_eq cannot compare two objects/ }
+          : { expected: left === right }),
+      }),
+    ),
+  ),
+  {
+    covers: 'js_eq/2',
+    // A date is an object to JavaScript, whatever text it holds.
+    source: 'js_eq(.date; .text)',
+    input: { date, text: date.toISOString() },
+    expected: false,
   },
   ...stringMethods.flatMap(({ name, method, args = [], onArrays }) =>
     // Only `replace` needs its last argument.

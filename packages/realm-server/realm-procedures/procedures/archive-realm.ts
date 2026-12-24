@@ -67,7 +67,7 @@ function archiveDescriptor<N extends string>(
     target: 'realm',
     posture: {
       callers: 'user',
-      administers: true,
+      asAdministrator: true,
       messages: {
         forbidden: (caller, realm) =>
           `${caller} does not have enough permission to ${action} realm ${realm}`,

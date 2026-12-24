@@ -29,15 +29,14 @@
 //    by the controller, and not here.
 // 5. The target: nothing to judge for the caller; for a realm, its ACL
 //    (the caller's own row, `*`, and `users` for a user with an account),
-//    the realm's administrators for `administer` or a posture that sets
-//    `administers`, its direct writers for a
+//    the realm's administrators for `administer` or where the posture asks
+//    for them at another level (`asAdministrator`), its direct writers for a
 //    call made in a person's name; for several realms, which the caller
 //    reads, which it reaches only through their policy, and which serve it
 //    nothing (`clearRealms`). For a caller who presented no credential on a
 //    route that carries the realms it can't read, those realms are left to
 //    be asked by the work, since asking a policy is not Clear's.
-// 6. The archived seal, where the route asks for it and doesn't ask for the
-//    realm's administrators. Several realms are
+// 6. The archived seal, where the route asks for it. Several realms are
 //    sealed by `clearRealms`: nothing is served from an archived one.
 //
 // A run is cleared only for a call about its caller, and goes from its
@@ -150,6 +149,12 @@ export async function clear<C extends ServerCallers>(
   if (target.kind === 'server') {
     throw new Error(
       `the realm server's Clear does not clear a ${target.kind} target (${descriptor.name})`,
+    );
+  }
+
+  if (posture.asAdministrator && target.kind !== 'realm') {
+    throw new Error(
+      `${descriptor.name} asks for administrators, which are judged only for a realm target`,
     );
   }
 
@@ -580,13 +585,15 @@ async function judgeRealm(
       )
     : [...(rows['*'] ?? [])];
 
-  // Administration is the ACL's alone to grant, whether the level asks for it
-  // or the route does beside its level.
-  let administers = level === 'administer' || !!posture.administers;
+  // A route that asks for the realm's administrators at `read` or `write`
+  // (`asAdministrator`) admits the callers `administer` does. The archived
+  // seal still applies at the route's own level: only `administer` passes it
+  // (ADR 056 §1.5).
+  let administers = level === 'administer' || posture.asAdministrator === true;
   let allowed: boolean;
   if (requester.kind === 'worker') {
     allowed = true;
-  } else if (administers) {
+  } else if (level === 'administer' || posture.asAdministrator) {
     allowed =
       !!user &&
       isRealmAdministrator(
@@ -597,8 +604,7 @@ async function judgeRealm(
         new URL(host.serverURL),
       );
   } else {
-    // `administer` never reaches here; the test narrows `level` to an action.
-    allowed = level !== 'administer' && actions.includes(level);
+    allowed = actions.includes(level);
   }
   if (allowed && posture.asPerson) {
     allowed =
@@ -627,7 +633,7 @@ async function judgeRealm(
   }
 
   let archived = await isRealmArchived(dbAdapter, realmURL);
-  if (archived && posture.refuseArchived && !administers) {
+  if (archived && posture.refuseArchived && level !== 'administer') {
     return refusal(
       requester,
       'final',

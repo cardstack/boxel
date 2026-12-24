@@ -66,8 +66,13 @@ non-reader's `HEAD`; the index being available; the read question for a
 `HEAD` its route answers with a read's headers; the anonymous budget; for a
 route that stages a run's write, the run acting as a direct writer (a run
 whose person the ACL declined is refused) or, for a removal, the run being one
-that may write; and the write lane of a route that asks about writes under a
-call judged as a read. A new check MUST be added inside Clear, at its place in that order, and MUST NOT
+that may write; for a route only an automation run may call
+(`RouteOptions.admitsOnlyRuns`), any other caller, refused after every other
+refusal so that a caller another step refuses hears that step's refusal; the
+write lane of a route that asks about writes under a call judged as a read;
+and, last, the session of a route that reads who is looking
+(`RouteOptions.vouchesSession`), which a public read let through unchecked and
+which refuses nothing. A new check MUST be added inside Clear, at its place in that order, and MUST NOT
 be added to a route or an entry point. Two refusals carry out a decision Clear
 made at a point only the route knows, and are not admission checks: the seal
 Clear defers to a route (`Clearance.seal`), and the anonymous budget counted
@@ -104,7 +109,8 @@ After Clear, a route, a handler or a dispatch MUST NOT verify a credential and
 MUST NOT run a check Clear ran. A route that needs the ACL's answer at another
 level or posture (a `HEAD` that answers a read, the capabilities check, a byte
 serve a grant may reach) MUST have Clear ask again, as a step its route options
-switch on (`RouteOptions.headAsksRead`, `RouteOptions.settlesWriteLane`), and
+switch on (`RouteOptions.headAsksRead`, `RouteOptions.settlesWriteLane`,
+`RouteOptions.vouchesSession`), and
 MUST read the answer from Clear's outcome, never ask again itself. A re-ask
 MUST decide from the requester Identify found, and MUST NOT verify its
 credential again. The policy gate judges an
@@ -146,12 +152,9 @@ return a `ServerClearance` or a `Refusal`, and §1.2 and §1.3 hold for it. It
 MUST run its checks in this order: who may call; what the credential itself
 allows; a secure session, where the posture asks for one; the OAuth ceiling
 against the level, unless the posture says the call reaches no realm; the
-target's ACL decision; the archived seal. A posture MAY ask for the realm's
-administrators beside a `read` or `write` level (`administers`), so that an
-OAuth token with that level's scope reaches the route and only an
-administrator is admitted. The seal MUST apply only where the posture asks for
-it, and never at `administer` or to a posture that asks for administrators,
-since restoring a realm has to reach it. For an automation run, what its credential allows is its admission,
+target's ACL decision; the archived seal. The seal MUST apply only where the
+posture asks for it, and never at `administer`, since restoring a realm has to
+reach it. For an automation run, what its credential allows is its admission,
 from the run's row on every call: the person it acts as kept their sessions,
 the run is running and owned by its token's attempt, as that person, and the
 person is a direct writer of its realm (ADR 026 §1.5). Clear MUST stop a run

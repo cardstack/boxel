@@ -132,7 +132,7 @@ export default function handleUnpublishRealm(
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return answeringFailures(
     serve(unpublishRealm, server, unpublishRealmCodec),
-    async (ctxt, error) => {
+    async (ctxt, error: any) => {
       let named = await publishedRealmOf(ctxt).catch(() => undefined);
       log.error(
         `Error unpublishing realm ${typeof named === 'string' ? named : ''}:`,

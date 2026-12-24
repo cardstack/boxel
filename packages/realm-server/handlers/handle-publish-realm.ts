@@ -246,7 +246,7 @@ export default function handlePublishRealm(
       await usual(ctxt, next);
     }
   }, guard);
-  return answeringFailures(dispatch, async (ctxt, error) => {
+  return answeringFailures(dispatch, async (ctxt, error: any) => {
     if (error instanceof PublishedRealmURLTakenError) {
       await sendResponseForError(ctxt, 409, 'Conflict', error.message);
       return;

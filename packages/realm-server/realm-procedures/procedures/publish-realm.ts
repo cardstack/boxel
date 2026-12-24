@@ -478,7 +478,7 @@ export const publishRealmDescriptor = {
   target: 'realm',
   posture: {
     callers: 'user',
-    administers: true,
+    asAdministrator: true,
     messages: { forbidden: (caller) => publishForbidden(caller) },
   },
 } as const satisfies ServerDescriptor<'user'>;

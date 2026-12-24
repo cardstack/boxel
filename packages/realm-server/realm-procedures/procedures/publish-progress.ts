@@ -77,7 +77,7 @@ export const readPublishProgressDescriptor = {
   target: 'realm',
   posture: {
     callers: 'user',
-    administers: true,
+    asAdministrator: true,
     messages: { forbidden: (caller) => publishProgressForbidden(caller) },
   },
 } as const satisfies ServerDescriptor<'user'>;

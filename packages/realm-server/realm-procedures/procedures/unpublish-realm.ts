@@ -74,7 +74,7 @@ export const unpublishRealmDescriptor = {
   target: 'realm',
   posture: {
     callers: 'user',
-    administers: true,
+    asAdministrator: true,
     messages: {
       forbidden: (caller) =>
         `${caller} does not have enough permission to unpublish this realm`,

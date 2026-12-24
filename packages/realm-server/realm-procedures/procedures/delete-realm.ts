@@ -43,7 +43,7 @@ export const deleteRealmDescriptor = {
   target: 'realm',
   posture: {
     callers: 'user',
-    administers: true,
+    asAdministrator: true,
     messages: {
       forbidden: (caller: string) =>
         `${caller} does not have enough permission to delete this realm`,

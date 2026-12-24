@@ -98,21 +98,20 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // caller must be a direct writer there, a person with a `write` row of
   // their own, never a bot.
   asPerson?: true;
-  // The caller must administer the target realm, whatever the level. A route
-  // an OAuth token reaches by a realm scope declares the level the scope
-  // admits it at, which the ceiling holds it to, and this for the realm's
-  // administrators alone; `administer` as the level would refuse every OAuth
-  // token, since no scope reaches it (ADR 021 §1.3).
-  administers?: true;
+  // The caller must administer the target realm, as at `administer`, while
+  // the OAuth ceiling is held to the route's own level: a route that writes
+  // no permission and mints nothing, and that the Boxel API's route map
+  // admits OAuth callers to, asks for its realm's administrators at `read`
+  // or `write` (ADR 021 §1.6), since no scope reaches `administer`.
+  asAdministrator?: true;
   // For a `realms` target: a realm the caller may not read is carried as
   // reached only through its policy rather than refusing the call, so each
   // realm answers for itself (`UnreadableRealms`). Off by default: the call
   // is refused.
   unreadableRealms?: 'carry';
   // A `read` or `write` call on an archived realm is refused. Off by default:
-  // routes answer an archived realm differently, and a call that asks for
-  // administration (at `administer` or through `administers`) is never
-  // refused for it, since restoring a realm has to reach it.
+  // routes answer an archived realm differently, and an `administer` call is
+  // never refused for it, since restoring a realm has to reach it.
   refuseArchived?: true;
   // The sentences the route's refusals are worded with, so each route keeps
   // its own. Each has a default.

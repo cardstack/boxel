@@ -442,13 +442,32 @@ const SERVER_PROBES: ServerProbe[] = [
 // Routes that name a realm, sent once for each kind of realm.
 const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
   {
-    // The realm server looks the realm up in its registry, then checks that
-    // the caller administers it.
+    // The realm server looks the realm up in its registry, then Clear checks
+    // that the caller administers it, holding an OAuth token to read.
     label: 'GET /_host-urls (realm-owner)',
     lands: 'GET /_host-urls',
     method: 'GET',
     path: '/_host-urls?realm=<realm-encoded>',
     accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // The realm is read from the body, then Clear checks that the caller
+    // administers it, holding an OAuth token to write. The host URL isn't
+    // http or https, so a caller it admits is answered 422 and nothing is
+    // mounted.
+    label: 'POST /_host-urls (realm-owner, write)',
+    lands: 'POST /_host-urls',
+    method: 'POST',
+    path: '/_host-urls',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: {
+          type: 'host-url',
+          attributes: { realmURL, url: 'ftp://nowhere.example/' },
+        },
+      }),
   },
   {
     // A declared procedure: the server clears the caller to administer the

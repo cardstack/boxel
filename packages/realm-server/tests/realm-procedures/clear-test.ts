@@ -1035,35 +1035,44 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
-    test('a route that asks for administration beside its level admits an OAuth token at that level, for administrators alone', async function (assert) {
+    test('a route that asks for administrators at read or write holds an OAuth caller to that level, and admits only administrators', async function (assert) {
       let user = person('a');
       let own = await realm({ [user]: ['read', 'write'] });
       let shared = await realm({ users: ['read', 'write'], [user]: ['read'] });
       await getOrCreateUser(db, user);
-      let d = descriptor('write', 'realm', {
-        administers: true,
+      let posture = {
+        asAdministrator: true as const,
         messages: {
-          forbidden: (caller) =>
-            `${caller} does not have enough permission to archive this realm`,
+          forbidden: (caller: string) =>
+            `${caller} does not have enough permission to manage the host URLs of this realm`,
         },
-      });
-      await cleared_(oauth(user, ['boxel:write'], 'write'), d, own);
-      await cleared_(session(user), d, own);
+      };
+      let read = descriptor('read', 'realm', posture);
+      let write = descriptor('write', 'realm', posture);
 
-      // `users` grants write, but administering takes a person's own row.
-      let refusal = await refused(session(user), d, shared);
-      assert.strictEqual(refusal.kind, 'final');
-      assert.deepEqual(refusal.reason, { code: 'forbidden' });
-      assert.strictEqual(
-        refusal.message,
-        `${user} does not have enough permission to archive this realm`,
+      // `administer` refuses every OAuth caller; these don't.
+      await cleared_(oauth(user, ['boxel:read'], 'read'), read, own);
+      await cleared_(oauth(user, ['boxel:write'], 'write'), write, own);
+      let reader = await refused(
+        oauth(user, ['boxel:read'], 'read'),
+        write,
+        own,
       );
-      // The level still holds the token to its ceiling.
-      assert.strictEqual(
-        (await refused(oauth(user, ['boxel:read'], 'read'), d, own)).reason
-          .code,
-        'ceiling-exceeded',
-      );
+      assert.deepEqual(reader.reason, {
+        code: 'ceiling-exceeded',
+        scope: ['boxel:read', 'boxel:write'],
+      });
+
+      // Writing through the realm's `users` row doesn't administer it.
+      for (let d of [read, write]) {
+        let refusal = await refused(session(user), d, shared);
+        assert.strictEqual(refusal.kind, 'final');
+        assert.deepEqual(refusal.reason, { code: 'forbidden' });
+        assert.strictEqual(
+          refusal.message,
+          `${user} does not have enough permission to manage the host URLs of this realm`,
+        );
+      }
     });
 
     test('a caller with no credential is refused in the route’s words', async function (assert) {

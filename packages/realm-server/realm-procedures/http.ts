@@ -170,6 +170,9 @@ export async function answerRefusal(
     case 'count-unavailable':
     case 'invalid-capability-check':
     case 'empty-lint-source':
+    case 'not-a-run':
+    case 'invalid-automation-query':
+    case 'run-refused':
       throw new Error(
         `the realm server has no answer for a refusal of reason ${reason.code}`,
       );
@@ -499,23 +502,25 @@ export function serve<
   });
 }
 
-// A route served through `serve` whose codec leaves its failures to Koa,
-// with whatever the work or the target reader throws and doesn't word for
-// its caller answered by `answer` (ADR 055 §1.5). The handler keeps
-// `serve`'s `cleared` tag.
+// A route `serve` runs whose failures no one worded for the caller (a
+// database that can't be read) are answered as the route answered them
+// before it moved: `answer` writes the route's own error and logs its own
+// line. Its codec leaves `failure` out, so `serve` throws each such failure
+// to here. The handler carries `serve`'s `cleared` tag.
 export function answeringFailures(
   served: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>,
-  answer: (ctxt: Koa.Context, error: any) => Promise<void>,
+  answer: (ctxt: Koa.Context, error: unknown) => Promise<void>,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  let guard = guardOf(served);
-  if (!guard) {
-    throw new Error('serve() returned a handler without its guard tag');
-  }
-  return tagGuard(async function (ctxt: Koa.Context, next: Koa.Next) {
+  let handler = async function (ctxt: Koa.Context, next: Koa.Next) {
     try {
       await served(ctxt, next);
     } catch (error: unknown) {
       await answer(ctxt, error);
     }
-  }, guard);
+  };
+  let guard = guardOf(served);
+  if (!guard) {
+    throw new Error('serve() returned a handler without its guard tag');
+  }
+  return tagGuard(handler, guard);
 }

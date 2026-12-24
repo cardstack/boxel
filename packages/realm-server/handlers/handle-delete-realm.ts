@@ -72,7 +72,7 @@ export default function handleDeleteRealm(
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return answeringFailures(
     serve(deleteRealm, server, deleteRealmCodec),
-    async (ctxt, error) => {
+    async (ctxt, error: any) => {
       Sentry.captureException(error);
       await sendResponseForSystemError(ctxt, error.message, error);
     },
