@@ -20,12 +20,16 @@ import type {
   ResolvedDefinition,
 } from '@cardstack/runtime-common/definition-resolver/types';
 import { internFieldDefinitions } from '@cardstack/runtime-common/intern-field-definitions';
-import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import type { ModuleIR } from '@cardstack/runtime-common/module-ir/types';
+import {
+  HelperTranslator,
+  type ModuleSource,
+} from '@cardstack/runtime-common/translator/helpers';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   REPO_REALMS,
   contextFor,
+  readModule,
   repoModule,
 } from './helpers/definition-resolver.ts';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
@@ -53,7 +57,7 @@ async function resolveFile(
   file: string,
 ) {
   return await resolveModuleDefinitions(
-    await parseModuleIR(realmURL + file, files[file]),
+    await readModule(realmURL + file, files[file]),
     contextFor(realmURL, files),
   );
 }
@@ -705,6 +709,158 @@ export class AsType extends CardDef { @field f = contains(Hidden, { computeVia: 
       });
     });
 
+    test('gives a JavaScript computed field the formula its body translates to', async function (assert) {
+      let total =
+        'function (this: Order) { return withTax(this.price * this.count); }';
+      let source = `
+${CARD_API}
+import NumberField from '@cardstack/base/number';
+import { withTax } from './money';
+export class Line extends FieldDef {
+  @field price = contains(NumberField);
+  @field count = contains(NumberField);
+  @field total = contains(NumberField, {
+    computeVia: ${total},
+  });
+  @field label = contains(StringField, {
+    computeVia() { return this.price ?? 'free'; },
+  });
+}
+export class Order extends CardDef {
+  @field line = contains(Line);
+  @field others = linksToMany(() => Order, { query: { filter: { eq: { cardTitle: 'x' } } } });
+  @field lineTotal = contains(NumberField, {
+    computeVia: function (this: Order) { return this.line?.total; },
+  });
+  @field first = contains(StringField, {
+    computeVia: function (this: Order) { return this.others?.[0]?.cardTitle; },
+  });
+}
+export class Rush extends Order {}
+`;
+      let files = {
+        'a.gts': source,
+        'money.ts': `import { rate } from './rate';
+export function withTax(amount: number) { return amount + rate(amount); }`,
+        'rate.ts': `export const rate = (amount: number) => amount * 0.2;`,
+      };
+
+      let line = await resolveOne(files, 'a.gts', 'Line');
+      assert.deepEqual(line.translation, {
+        status: 'translated',
+        fields: ['total', 'label'],
+      });
+      assert.deepEqual(computedOf(line, 'total'), {
+        mode: 'jq',
+        source: 'withTax(js_mul(.price; .count))',
+        with: { helper_rate: 'helper_rate', withTax: 'withTax' },
+        reads: ['count', 'price'],
+      });
+      assert.deepEqual(
+        Object.entries(line.helpers).map(([key, { defined, calls }]) => [
+          key,
+          defined,
+          calls,
+        ]),
+        [
+          ['helper_rate', { module: `${REALM}rate`, name: 'helper_rate' }, []],
+          [
+            'withTax',
+            { module: `${REALM}money`, name: 'withTax' },
+            ['helper_rate'],
+          ],
+        ] as any,
+        'BXL has a RATE of its own, so the translator renames that helper',
+      );
+      let translation = await new HelperTranslator(async (specifier) =>
+        readModule(
+          `${REALM}${specifier.slice(2)}.ts`,
+          (files as any)[`${specifier.slice(2)}.ts`],
+        ),
+      ).translateComputeVia(total, await readModule(`${REALM}a.gts`, source));
+      if (translation.status === 'rejected') {
+        throw new Error(JSON.stringify(translation.reasons));
+      }
+      assert.deepEqual(
+        [
+          computedOf(line, 'total')!.source,
+          line.helpers.withTax.source,
+          line.helpers.helper_rate.source,
+        ],
+        [
+          translation.formula.source,
+          translation.helpers.withTax.source,
+          translation.helpers.helper_rate.source,
+        ],
+        'the source is what the translator gives the codemod',
+      );
+
+      for (let name of ['Order', 'Rush']) {
+        let order = await resolveOne(files, 'a.gts', name);
+        assert.deepEqual(
+          order.translation,
+          { status: 'translated', fields: ['lineTotal', 'first'] },
+          `${name} names its own fields, not those of a type it holds`,
+        );
+        assert.deepEqual(computedOf(order, 'lineTotal')!.reads, ['line.total']);
+        assert.strictEqual(computedOf(order, 'lineTotal')!.tainted, undefined);
+        assert.deepEqual(computedOf(order, 'first')!.tainted, {
+          reason: 'reads-query-field',
+          path: 'others',
+        });
+      }
+    });
+
+    test('rejects a definition with a JavaScript body that does not translate', async function (assert) {
+      let source = `
+${CARD_API}
+import { stamp } from './stamp';
+export class Card extends CardDef {
+  @field name = contains(StringField);
+  @field copy = contains(StringField, { computeVia: function () { return this.name; } });
+  @field age = contains(StringField, { computeVia: function () { return Date.now(); } });
+  @field stamped = contains(StringField, { computeVia: function () { return stamp(this.name); } });
+}
+`;
+      let stamp = `export function stamp(name: string) { return name + Math.random(); }`;
+      let files = { 'a.gts': source, 'stamp.ts': stamp };
+      let card = await resolveOne(files, 'a.gts', 'Card');
+      let reasons = reasonsOf(card);
+      assert.deepEqual(
+        reasons.map(({ code, field, at, module }) => [code, field, at, module]),
+        [
+          ['reads-clock', 'age', undefined, `${REALM}a`],
+          ['reads-random', 'stamped', undefined, `${REALM}stamp`],
+        ] as any,
+      );
+      assert.strictEqual(textAt(source, reasons[0]), 'Date.now()');
+      assert.strictEqual(textAt(stamp, reasons[1]), 'Math.random()');
+      assert.strictEqual(computedOf(card, 'copy')!.source, '.name');
+      for (let name of ['age', 'stamped']) {
+        assert.true(fieldOf(card, name).isComputed);
+        assert.strictEqual(computedOf(card, name), undefined, name);
+      }
+    });
+
+    test('gives an error when a JavaScript body calls into a module that is missing', async function (assert) {
+      let files = {
+        'a.gts': `
+${CARD_API}
+import { gone } from './gone';
+export class Calls extends CardDef {
+  @field f = contains(StringField, { computeVia: function () { return gone(this.id); } });
+}
+`,
+      };
+      let definitions = await resolveAll(files, 'a.gts');
+      assert.deepEqual(definitions.Calls as any, {
+        error: {
+          module: `${REALM}gone`,
+          message: `${REALM}gone, imported by ${REALM}a, does not exist`,
+        },
+      });
+    });
+
     test('taints a computed field that depends on a query field or an unknown path', async function (assert) {
       let files = {
         'person.gts': `
@@ -716,7 +872,8 @@ export class Person extends CardDef {
   @field friend = linksTo(() => Person);
   @field pets = linksToMany(() => Person, { query: { filter: { eq: { name: 'x' } } } });
   @field petCount = contains(StringField, { computeVia: bxl(jq\`.pets | length\`) });
-  @field jsCount = contains(StringField, { computeVia: function () { return this.pets.length; } });
+  @field jsCount = contains(StringField, { computeVia: function () { return this.pets + 1; } });
+  @field jsClock = contains(StringField, { computeVia: function () { return Date.now(); } });
   @field clock = contains(StringField, { computeVia: bxl\`NOW()\` });
 }
 export class Broken extends CardDef { @field gone = linksTo(Gone); }`,
@@ -761,6 +918,7 @@ export class Card extends CardDef {
   @field nested = contains(Holder, { computeVia: bxl(jq\`{ inner: .policy }\`, { as: Holder }) });
   @field byJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsCount\`) });
   @field byRejected = contains(StringField, { computeVia: bxl(jq\`.owner.clock\`) });
+  @field byRejectedJavaScript = contains(StringField, { computeVia: bxl(jq\`.owner.jsClock\`) });
   @field unknown = contains(StringField, { computeVia: bxl(jq\`.owner.nickname.first\`) });
   @field missing = contains(StringField, { computeVia: bxl(jq\`.broken.gone.name\`) });
 
@@ -792,8 +950,9 @@ export class Card extends CardDef {
         ['asPolicy', 'reads-query-field', 'policy.holders'],
         ['wholeCopy', 'reads-query-field', 'policyCopy.holders'],
         ['nested', 'reads-query-field', 'policy.holders'],
-        ['byJavaScript', 'unresolved-read', 'owner.jsCount'],
+        ['byJavaScript', 'reads-query-field', 'owner.pets'],
         ['byRejected', 'unresolved-read', 'owner.clock'],
+        ['byRejectedJavaScript', 'unresolved-read', 'owner.jsClock'],
         ['unknown', 'unresolved-read', 'owner.nickname'],
         ['missing', 'unresolved-read', 'broken.gone'],
       ]) {
@@ -894,7 +1053,7 @@ export class Card extends CardDef {
       let source = `
 ${CARD_API}
 class Inner extends FieldDef {
-  @field total = contains(StringField, { computeVia: function () { return 'x'; } });
+  @field total = contains(StringField, { computeVia: function () { return Date.now(); } });
 }
 class Outer extends FieldDef {
   @field inner = contains(Inner);
@@ -910,7 +1069,7 @@ export class Card extends CardDef {
         reasons.map(({ code, field, at }) => ({ code, field, at })),
         [
           {
-            code: 'js-compute',
+            code: 'reads-clock',
             field: 'outer',
             at: {
               type: 'fieldOf',
@@ -924,7 +1083,7 @@ export class Card extends CardDef {
           },
         ] as any,
       );
-      assert.true(textAt(source, reasons[0]).startsWith('function ()'));
+      assert.strictEqual(textAt(source, reasons[0]), 'Date.now()');
     });
 
     test('rejects a definition that reaches outside the realms', async function (assert) {
@@ -1025,8 +1184,8 @@ ${CARD_API}
 import { Mixin } from './mixin';
 export class Parent extends CardDef {
   static displayName = ['Par', 'ent'].join('');
-  @field total = contains(StringField, { computeVia: () => 'x' });
-  @field name = contains(StringField, { computeVia: () => 'y' });
+  @field total = contains(StringField, { computeVia: () => Date.now() });
+  @field name = contains(StringField, { computeVia: () => Math.random() });
 }
 export class Child extends Parent {
   static displayName = 'Child';
@@ -1045,8 +1204,8 @@ export class Clean extends CardDef {
         parent.map(({ code, field }) => [code, field]),
         [
           ['non-literal-display-name', undefined],
-          ['js-compute', 'total'],
-          ['js-compute', 'name'],
+          ['reads-clock', 'total'],
+          ['reads-random', 'name'],
         ],
       );
       let child = await resolveOne(files, 'a.gts', 'Child');
@@ -1055,7 +1214,7 @@ export class Clean extends CardDef {
         reasonsOf(child).map(({ code, field, at }) => [code, field, at]),
         [
           ['non-literal-display-name', undefined, parentRef],
-          ['js-compute', 'total', parentRef],
+          ['reads-clock', 'total', parentRef],
         ],
         'what the child declares again is out of reach, but for a display name',
       );
@@ -1314,7 +1473,7 @@ export * from './y';`,
       let parent = `
 ${CARD_API}
 class Inner extends FieldDef {
-  @field total = contains(StringField, { computeVia: function () { return 'x'; } });
+  @field total = contains(StringField, { computeVia: function () { return Date.now(); } });
 }
 export class Parent extends CardDef { @field inner = contains(Inner); }
 `;
@@ -1330,7 +1489,7 @@ export class Child extends Parent {}`,
         card: { module: `${REALM}child`, name: 'Child' },
       });
       assert.strictEqual(reason.module as string, `${REALM}parent`);
-      assert.true(textAt(parent, reason).startsWith('function ()'));
+      assert.strictEqual(textAt(parent, reason), 'Date.now()');
     });
 
     test('tells definitions from other exports when the chain cannot be read', async function (assert) {
@@ -1562,7 +1721,7 @@ export class D extends CardDef { static icon = Button; }
       let asked = new Set<string>();
       let context = contextFor(REALM, files);
       let result = await resolveModuleDefinitions(
-        await parseModuleIR(`${REALM}cards.gts`, files['cards.gts']),
+        await readModule(`${REALM}cards.gts`, files['cards.gts']),
         {
           ...context,
           lookupIconModuleIR(identifier) {
@@ -1615,9 +1774,11 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
       let problems: unknown[] = [];
       let count = 0;
       for (let file of sourceFiles(dir)) {
-        let ir = await repoModule(baseRealmRRI + trimExecutableExtension(file));
+        let source = await repoModule(
+          baseRealmRRI + trimExecutableExtension(file),
+        );
         let result = await resolveModuleDefinitions(
-          ir as ModuleIR,
+          source as ModuleSource,
           contextFor(REALM, {}),
         );
         if ('error' in result) {
@@ -1745,7 +1906,7 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
         let name = type.slice(slash + 1);
         let context = contextFor(realmURL, modules);
         let resolved = await resolveModuleDefinitions(
-          (await context.lookupModuleIR(rri(module))) as ModuleIR,
+          (await context.lookupModule(rri(module))) as ModuleSource,
           context,
         );
         let entry =

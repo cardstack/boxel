@@ -955,6 +955,9 @@ with stable reason codes. The shadow and the codemod share it, and the
 codemod's comments and the shadow's backlog are made of its codes.
 A shared JavaScript helper a body calls becomes a BXL `def` passed with
 `bxl.with` (`translator/helpers.ts`).
+The definition resolver (`definition-resolver/formulas.ts`) runs the translator
+on each JavaScript body outside the base realm, and analyzes and stores the
+result as it does an authored formula.
 [`references/translator-reasons.md`](references/translator-reasons.md) lists
 every code, what it means and the path to translating it, and the places a
 translation can still differ from the JavaScript. Its tests

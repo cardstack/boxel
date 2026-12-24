@@ -370,6 +370,43 @@ export class A extends CardDef {
     ]);
   });
 
+  test('the modules of the functions a JavaScript computed field calls are in the index edge', async function (assert) {
+    let { deps, renderEdge } = await depsOf(
+      {
+        'barrel.ts': `export { netOf } from './net';`,
+        'net.ts': `
+import { half } from './half';
+export function netOf(amount) { return amount - half(amount); }
+`,
+        'half.ts': `export const half = (x) => x / 2;`,
+        'stamp.ts': `export function stamp(x) { return x + Date.now(); }`,
+        'label.ts': `export const label = (x) => 'No. ' + x;`,
+        'unused.ts': `export const unused = 1;`,
+        'a.gts': `
+import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+import { netOf } from './barrel';
+import { stamp } from './stamp';
+import { gone } from './gone';
+import { label } from './label';
+import { unused } from './unused';
+export class A extends CardDef {
+  @field amount = contains(StringField);
+  @field net = contains(StringField, { computeVia() { return netOf(this.amount); } });
+  @field stamped = contains(StringField, { computeVia: function () { return stamp(this.amount); } });
+  @field broken = contains(StringField, { computeVia() { return gone(this.amount) + label(this.amount); } });
+  static unused = unused;
+}
+`,
+      },
+      ref('./a', 'A'),
+    );
+    assert.deepEqual(
+      deps.filter((dep) => dep.startsWith('./')),
+      ['./a', './barrel', './gone', './half', './label', './net', './stamp'],
+    );
+    assert.true(renderEdge.includes('./unused'));
+  });
+
   test('the index edge holds every module that leads to an ancestor, a field type or a formula’s type', async function (assert) {
     let { deps } = await depsOf(
       {
@@ -596,11 +633,11 @@ export class A extends ${body}
     let graph = new ModuleGraph({
       ...context,
       iconsURL: ICONS_URL,
-      async lookupModuleIR(identifier) {
+      async lookupModule(identifier) {
         if (identifier === `${REALM}city` && failures-- > 0) {
           throw new Error('no answer');
         }
-        return await context.lookupModuleIR(identifier);
+        return await context.lookupModule(identifier);
       },
     });
     let person = [ref(`${REALM}person`, 'Person')];
