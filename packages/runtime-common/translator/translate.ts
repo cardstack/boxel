@@ -41,7 +41,8 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // and `Date.UTC`, the builtins in `GLOBAL_FUNCTIONS`, `js_index` for a numeric
 // or computed key, `js_length` for `.length`, `js_join` for `join`, `js_sort`
 // for `sort`, `js_spread` for a spread, and the builtins in `VALUE_METHODS` for
-// the other methods.
+// the other methods. The type name, `this.constructor.displayName`, is
+// `cardDisplayName`.
 //
 // A body whose result is a compound value it builds, `new Money({ … })` or an
 // object literal, becomes a jq object, and `as` names the class that
@@ -915,6 +916,27 @@ class Translator {
     }
     this.card.variable ??= this.variable('card');
     return memberOf(this.card.variable, key);
+  }
+
+  // Whether `node` is `this.constructor`, the card's class.
+  private isCardClass(node: t.Node): boolean {
+    return (
+      this.thisIsCard &&
+      (node.type === 'MemberExpression' ||
+        node.type === 'OptionalMemberExpression') &&
+      unwrap(node.object).type === 'ThisExpression' &&
+      propertyKey(node) === 'constructor'
+    );
+  }
+
+  // The display name of the card's type. The builtin reads the card from `.`.
+  // Every definition has one, since it inherits its parent's.
+  private typeName(): Out {
+    if (!this.card) {
+      return text('cardDisplayName');
+    }
+    this.card.variable ??= this.variable('card');
+    return text(`(${this.card.variable.code} | cardDisplayName)`);
   }
 
   translateFunction(
@@ -1859,6 +1881,9 @@ class Translator {
         return this.reject(node, 'this-escape');
       }
       return this.field(key);
+    }
+    if (key === 'displayName' && this.isCardClass(object)) {
+      return this.typeName();
     }
     if (key === undefined) {
       return this.lookup(node, scope);

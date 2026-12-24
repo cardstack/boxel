@@ -200,9 +200,10 @@ export class ModuleGraph {
 
   // The modules that decide what the given types are: those that declare or
   // re-export each class it extends, its icon, the type of each field, and each
-  // helper a formula names or function a JavaScript `computeVia` calls, and the
-  // same for each of those types. A linked type counts as a field's type does. A
-  // module that doesn't exist is one too, since creating it changes the type.
+  // helper a formula names or function or constant a JavaScript `computeVia`
+  // uses, and the same for each of those types. A linked type counts as a
+  // field's type does. A module that doesn't exist is one too, since creating it
+  // changes the type.
   async schemaModules(refs: Iterable<CodeRef>): Promise<Set<string>> {
     let schemas = [...refs].map((ref) => {
       // A `fieldOf` or `ancestorOf` type is one the named type's schema holds.
@@ -230,8 +231,12 @@ export class ModuleGraph {
       },
       lookupIconModuleIR: this.#context.lookupIconModuleIR,
     });
-    // It looks up the module of every function a body calls, and of those they
-    // call, whether or not the body translates.
+    // It looks up the module of every function a body calls and constant it
+    // reads, and of those the functions use, whether or not the body translates.
+    // For a constant table, it also looks up what each module on the way to it
+    // imports, to find every name that code there has for the table. The
+    // translator rejects a table that code there or in the declaring module may
+    // change. It doesn't see a change made in any other module.
     let translator = new HelperTranslator(async (specifier, from) => {
       try {
         return await classes.importedModule(specifier, from);

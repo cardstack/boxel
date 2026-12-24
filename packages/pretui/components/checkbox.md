@@ -6,14 +6,17 @@ A single binary choice, rendered as a label-wrapped native checkbox with a custo
 
 ```
 @label?, @controlId?, @checked?, @defaultChecked?, @disabled?
+@required?, @invalid?, @indeterminate?
 @onCheckedChange?(checked: boolean)
 <:default>   — the label's content when it needs markup; wins over @label
-Element: HTMLLabelElement
+Element: HTMLInputElement
 ```
 
 `@controlId` is the input's id, so a **Field**'s `<label for>` points at it: the checkbox is then named by the Field's label and its own.
 
-**The root element is the `<label>`, not the input.** `...attributes` therefore land on the label. This is what makes `@label` optional and safe: the input is _inside_ its label, so the implicit association exists whether or not text is rendered, and clicking anywhere in the row toggles. It also means that if you want to put attributes on the input itself, you cannot — the API is deliberately closed there.
+**The outer element is the `<label>`, but `...attributes` land on the input.** The input sits _inside_ its label, so the implicit association exists whether or not text is rendered, and clicking anywhere in the row toggles. Attributes go to the input, as on Input and NativeSelect, so `name`, `value`, `form`, `aria-describedby` and `aria-invalid` take effect and a test hook selects the input itself. A caller that lays out the row sets `--pretui-checkbox-gap` and `--pretui-checkbox-align` on an element it owns; a `class` on the Checkbox styles the box, not the row.
+
+`@required` is the native attribute, so the form won't submit while the box is unticked. `@invalid` sets `aria-invalid` and draws a 2px error edge, ticked or not, unless the box is disabled; an `aria-invalid` passed as an attribute draws it too. The edge is `--destructive-ink`, mixed evenly with `--destructive` in the dark scheme, and its second pixel goes inward, so the box keeps its size. The edge is color alone, so pair `@invalid` with visible error text that the box points at through `aria-describedby`, or a Field's message. `@indeterminate` sets the input's `indeterminate` property, which assistive technology reads as mixed and the face draws as a bar. It is controlled: a click reports the next checked value and the box stays mixed until the owner clears it. React Aria's `isInvalid`, `isRequired` and `isIndeterminate` are accepted as aliases.
 
 **Hybrid controlled/uncontrolled**, the kit-wide idiom: `@checked ?? @internal`, with `@internal` written only when `@checked === undefined`. `@onCheckedChange` receives a boolean read off the event target, never the event.
 
@@ -27,9 +30,7 @@ Where Pretui is better: it is a _real_ native input in a real label. Radix and W
 
 Where Pretui is thinner, and it matters:
 
-- **No indeterminate state.** Every kit above has it, and it is the standard affordance for "select all" over a partially selected list — a pattern **DataGrid** and **Table** will want. This is the most conspicuous missing feature.
-- **No `@invalid`.** There is no error dress and no `aria-invalid`; a required unchecked checkbox cannot be shown as failing except by the surrounding **Field**.
-- No `name`/`value` args. You can pass them through `...attributes`, but they land on the _label_, not the input — so native form submission by name is not actually reachable through the public API. Worth knowing before you assume the "native input" advantage extends to uncontrolled form posts.
+- No `name`/`value` args; pass them as attributes, which reach the input.
 - No size axis, unlike Button and the rest of the control family.
 
 ## Accessibility
@@ -38,21 +39,22 @@ Native `<input type="checkbox">`; no APG pattern required, and that is the right
 
 Honest gaps:
 
-- **`@label` is optional and nothing enforces a name.** `<Checkbox />` with no `@label` and no `aria-label` on the label element produces an unnamed control. It is easy to reach for in a table row's select column and end up with a grid full of unlabelled checkboxes.
+- **`@label` is optional and nothing enforces a name.** `<Checkbox />` with no `@label`, no block and no `aria-label` (which reaches the input) produces an unnamed control. It is easy to reach for in a table row's select column and end up with a grid full of unlabelled checkboxes.
 - **`@disabled` uses the native attribute**, removing the control from the tab order — so a disabled checkbox cannot be discovered or read by a keyboard user scanning the form. Spectrum and Web Awesome behave the same way, so this is conventional, but `aria-disabled` would be kinder in a long form.
-- **`opacity: 0.45` for disabled** will fail text contrast against most themes' backgrounds.
+- **`--boxel-disabled-opacity` (0.45) for disabled** will fail text contrast against most themes' backgrounds.
+- **A bare box is a 15px target.** With a label the whole row is the target; a box without one, such as a table's select column, needs the 24px spacing WCAG 2.5.8 allows instead.
 - **Focus-visible paints its own ring**: `outline: 2px solid var(--ring)` with a 2px offset, since `appearance: none` discards the UA ring.
 - Under forced colors (Windows High Contrast) the platform's checkbox, drawn in the system colors, stands in for the painted face, so the checked state still shows.
 
 ## Theming
 
-`--pretui-control-rest` (falling back to `--field`), `--pretui-control-border` (falling back to `--input`), `--pretui-control-checked-border` (the checked edge, falling back to `--primary` mixed with `--border`; a theme whose `--primary` is too faint for a 3:1 edge sets an ink here), `--pretui-control-hover` (falling back to `--hover`), `--primary` (checked fill), `--primary-foreground` (the tick), `--border` (mixed into the checked hairline), `--pretui-edge-highlight` (the inset top highlight that gives the checked box its pressed-metal read), `--pretui-dur-snap` / `--pretui-ease-snap`, `--text-ui-md`.
+`--pretui-checkbox-gap` and `--pretui-checkbox-align` (the row's gap and the box's alignment against a label of several lines; default `0.5rem` and `center`), `--pretui-control-rest` (falling back to `--field`), `--pretui-control-border` (falling back to `--input`), `--pretui-control-checked-border` (the checked edge, falling back to `--primary` mixed with `--border`; a theme whose `--primary` is too faint for a 3:1 edge sets an ink here), `--pretui-control-hover` (falling back to `--hover`), `--primary` (checked and mixed fill), `--primary-foreground` (the tick and the bar), `--destructive-ink` (the invalid edge) and `--destructive` (mixed into it in the dark scheme), `--border` (mixed into the checked hairline), `--pretui-edge-highlight` (the inset top highlight that gives the checked box its pressed-metal read), `--pretui-dur-snap` / `--pretui-ease-snap`, `--text-ui-md` (the label's size, falling back to `--boxel-font-size-xs`). An enabled invalid box ignores `--pretui-control-border`, `--pretui-control-checked-border` and `--pretui-edge-highlight` set above it.
 
-The 15px box, 5px radius and 9px tick are fixed; a theme cannot scale the control. If a theme sets `--primary` very light, the tick (painted `--primary-foreground`, usually white) disappears — define both together, as with Button's tone/on-tone pairs.
+The 15px box, 3px radius and 9px tick are fixed; a theme cannot scale the control. If a theme sets `--primary` very light, the tick (painted `--primary-foreground`, usually white) disappears — define both together, as with Button's tone/on-tone pairs.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
 ## React ecosystem
 
-Accept `isSelected` / `indeterminate` / `isDisabled`. Card-shaped
+Accept `isSelected` / `isIndeterminate` / `isDisabled` / `isRequired` / `isInvalid`. Card-shaped
 choices are **CheckboxCard**.
