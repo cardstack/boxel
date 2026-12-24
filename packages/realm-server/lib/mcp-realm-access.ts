@@ -655,7 +655,9 @@ export function inProcessRealmAccess(
               writeId,
             }),
           }),
-          answer: (results) => ({
+          // `realm` may name a card rather than its workspace, so the answer
+          // says which workspace ran the batch.
+          answer: (results, _url, ran) => ({
             'atomic:results':
               mode === 'write'
                 ? results['atomic:results'].map((result) =>
@@ -663,6 +665,7 @@ export function inProcessRealmAccess(
                   )
                 : results['atomic:results'],
             writeId,
+            realm: ran.url,
           }),
           failure: OPERATIONS_FAILURE,
         },
@@ -1649,6 +1652,19 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       let where = whereInBatch(reason.error);
       if (where) {
         answer.message = `${answer.message} (${where})`;
+      }
+      answer.reason = reason.error.code;
+      let available = reason.error.meta?.available;
+      if (
+        Array.isArray(available) &&
+        available.every((name): name is string => typeof name === 'string')
+      ) {
+        answer.available = available;
+      }
+      // An `output` runs on what the batch committed, so a refusal there
+      // comes after the write landed.
+      if (reason.error.meta?.stage === 'output') {
+        answer.landed = true;
       }
       let stale = staleCardsOf(reason.error.meta?.stale);
       if (answer.refused === 'version-conflict' && stale) {

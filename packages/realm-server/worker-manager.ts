@@ -95,6 +95,7 @@ import {
   dispatchWorkerRequest,
   WORKER_REQUEST_IPC_PREFIX,
 } from './lib/worker-request-forwarder.ts';
+import { indexingStage } from '@cardstack/runtime-common/etc/indexing-stage.cjs';
 import { isDeployedServerURL } from './lib/outbound/client.ts';
 import { withCredentialHeadersMasked } from './lib/request-telemetry.ts';
 import { getInstanceId, INHERITED_INSTANCE_ID_ENV } from './lib/instance-id.ts';
@@ -126,6 +127,10 @@ const WORKER_START_TIMEOUT_MS = (() => {
   );
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 30_000;
 })();
+
+// Lint reads the stage in each worker, on its first lint. Reading it here makes
+// a value that isn't a stage stop the deploy instead of failing every lint.
+indexingStage();
 
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {

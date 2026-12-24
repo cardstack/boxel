@@ -16,16 +16,16 @@ export const TRANSLATOR_REASONS = {
   'computed-member':
     'A property is read with a computed key other than a string or a non-negative integer literal.',
   'builtin-property':
-    'A JavaScript builtin property such as `length` is read from a value.',
+    'A JavaScript builtin property such as `constructor` is read from a value.',
   'method-call':
-    'A method is called on a value, such as `toFixed`, `trim` or `find`.',
+    'A method the translator does not map is called on a value, such as `toFixed` or `find`.',
   'helper-call':
     'A function the author wrote is called that the translator cannot read as a helper: one from a package or the host, a function another function built, or a method of the card or another class.',
   'recursive-helper': 'A helper calls itself, directly or through others.',
   'helper-name-conflict':
     'The body reaches two helpers of the same name in different modules, and `bxl.with` takes one helper for each name.',
   'nullable-argument':
-    'A helper parameter with a default is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
+    'A parameter with a default, of a helper or of a method such as `slice`, is given a value that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `value ?? fallback` translates.',
   'parameter-default': 'The default of a helper parameter is not a literal.',
   'unsupported-builtin':
     'A JavaScript global the translator does not map is used, such as `Math.trunc`, `parseFloat` or `JSON`.',
@@ -43,7 +43,7 @@ export const TRANSLATOR_REASONS = {
   'equality-without-literal':
     '`===`, `!==` or a `switch` case compares two non-literals, either of which may be an object, which JavaScript compares by identity.',
   'strict-nullish-equality':
-    '`===`, `!==` or a `switch` case compares with `null` or `undefined`, which JavaScript tells apart and BXL does not; `== null` translates.',
+    '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
     'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
   'new-expression': 'The body constructs an object with `new`.',

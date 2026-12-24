@@ -1,10 +1,11 @@
 // How much module compiling this process has done since the stats were last
-// taken, in wall time. A large compile's transform runs on the calling thread,
-// so a process that compiled for many seconds in a window most likely spent
-// those seconds unable to answer anything else. The times are wall time, not
-// time the thread was held: overlapping compiles each count their whole span.
-// The realm server's health line reports these beside its event-loop lag, so
-// a stall names its likely cause.
+// taken, in wall time. The realm server compiles on worker threads, where
+// these times are how long module requests waited on their compiles. Where a
+// compile's transform runs on the calling thread, a process that compiled for
+// many seconds in a window most likely spent those seconds unable to answer
+// anything else. The times are wall time, not time a thread was held:
+// overlapping compiles each count their whole span. The realm server's health
+// line reports these beside its event-loop lag.
 //
 // Only real compiles are recorded. A module answered from either transpile
 // cache did no compiling and is not counted.

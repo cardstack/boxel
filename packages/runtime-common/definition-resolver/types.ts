@@ -11,6 +11,7 @@ import type {
   UnreadReason,
 } from '../module-ir/types.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
+import type { SerializerName } from '../serializers/names.ts';
 
 // The resolved definition: the second of the two layers of a module
 // definition, compiled from the module IR of its module and of the modules it
@@ -22,6 +23,12 @@ export interface ResolvedDefinition extends Definition {
   // a class that extends it directly. Empty for those classes themselves. A
   // class its module doesn't export is an `ancestorOf` ref.
   extends: CodeRef[];
+  // The display names of this class and of each class in `extends` but
+  // `BaseDef`, as the index's `display_names` holds them. A class left with
+  // the name it inherits from its family's base class goes by its class name.
+  displayNames: string[];
+  // The serializer of a field type's values, declared or inherited.
+  serializerName?: SerializerName;
   fieldDefs: { [defId: string]: ResolvedFieldDefinition };
   // Every helper the definition's formulas reach, each after the helpers it
   // calls. The key is the helper's `def` name, with `#2` and so on after it

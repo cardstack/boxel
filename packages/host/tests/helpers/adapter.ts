@@ -231,6 +231,9 @@ export class TestRealmAdapter implements RealmAdapter {
     }
   }
 
+  // Nothing outside this process writes the files.
+  async revalidateDirectory(_path: LocalPath): Promise<void> {}
+
   async exists(path: LocalPath): Promise<boolean> {
     try {
       this.#traverseExisting(path.split('/'));
