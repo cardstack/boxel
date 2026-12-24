@@ -1006,6 +1006,49 @@ export class Twice extends CardDef {}
     assert.deepEqual(ir.classes, []);
   },
 
+  'reads a module with a decorator wherever the compiler accepts one': async (
+    assert,
+  ) => {
+    for (let [name, card] of Object.entries({
+      'before export': '@mark export class Note extends CardDef {',
+      'after export': 'export @mark class Note extends CardDef {',
+      'after export default':
+        'export default @mark class Note extends CardDef {',
+      'on a parameter':
+        'class Log { write(@mark line: string) {} }\nexport class Note extends CardDef {',
+      'after export, with a template':
+        'export const Label = <template>hi</template>;\nexport @mark class Note extends CardDef {',
+    })) {
+      let source = `import { CardDef, contains, field } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+import { mark } from './mark';
+${card}
+  @field title = contains(StringField);
+}
+`;
+      let ir = await parseModuleIR('https://realm/note.gts', source);
+      assert.strictEqual(ir.parseError, undefined, name);
+      let note = ir.classes.find(({ local }) => local === 'Note');
+      assert.deepEqual(
+        note?.fields.map(({ name, span }) => ({
+          name,
+          text: source.slice(span.start, span.end),
+        })),
+        [
+          {
+            name: 'title',
+            text: '@field title = contains(StringField);',
+          },
+        ],
+        name,
+      );
+      assert.true(
+        source.slice(note?.span.start, note?.span.end).endsWith('\n}'),
+        name,
+      );
+    }
+  },
+
   'reads string-named exports and re-exports': async (assert) => {
     let source = `const value = 1;
 export { value as "a-b" };
