@@ -1201,6 +1201,9 @@ export function writeResult(
         ...(result.meta.droppedRelationships
           ? { droppedRelationships: result.meta.droppedRelationships }
           : {}),
+        ...(result.meta.droppedFieldsTruncated
+          ? { droppedFieldsTruncated: result.meta.droppedFieldsTruncated }
+          : {}),
       },
     },
   };

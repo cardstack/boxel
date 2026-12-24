@@ -31,9 +31,13 @@ import {
 // relationship is named the same way, by its key without list indexes, so a
 // field of many links is named once however many links it carries. A compound
 // or link field sent as something other than an object is named itself.
+//
+// `path` holds the names one by one (a relationship's as its single name), so
+// a caller can compare them against what was sent without joining them; they
+// are joined with dots only for the name a caller is shown.
 export interface DroppedField {
   kind: 'attribute' | 'relationship';
-  path: string;
+  path: string[];
 }
 
 // A relationship key without its list indexes (`friends.1` is `friends`,
@@ -208,7 +212,7 @@ async function processAttributes({
   definitionLookup,
   virtualNetwork,
   onDropped,
-  path = '',
+  path = [],
 }: {
   attributes: Record<string, any>;
   definition: Definition;
@@ -225,9 +229,8 @@ async function processAttributes({
   definitionLookup: DefinitionLookup;
   virtualNetwork: VirtualNetwork;
   onDropped?: (dropped: DroppedField) => void;
-  // Where these attributes sit in the card, ending in `.`, for naming a
-  // dropped one.
-  path?: string;
+  // The names of the fields these attributes sit in, for naming a dropped one.
+  path?: string[];
 }): Promise<Record<string, any>> {
   const result: Record<string, any> = {};
 
@@ -235,7 +238,7 @@ async function processAttributes({
     const fieldDefinition = getImmediateFieldDef(definition, fieldName);
 
     if (!fieldDefinition) {
-      onDropped?.({ kind: 'attribute', path: `${path}${fieldName}` });
+      onDropped?.({ kind: 'attribute', path: [...path, fieldName] });
       continue;
     }
     if (fieldDefinition.isComputed) {
@@ -289,7 +292,7 @@ async function processAttributes({
               return item;
             }
             if (!isFieldObject(item)) {
-              onDropped?.({ kind: 'attribute', path: `${path}${fieldName}` });
+              onDropped?.({ kind: 'attribute', path: [...path, fieldName] });
               return {};
             }
             return await processAttributes({
@@ -302,7 +305,7 @@ async function processAttributes({
               definitionLookup,
               virtualNetwork,
               onDropped,
-              path: `${path}${fieldName}.`,
+              path: [...path, fieldName],
             });
           }),
         );
@@ -328,7 +331,7 @@ async function processAttributes({
         continue;
       }
       if (!isFieldObject(fieldValue)) {
-        onDropped?.({ kind: 'attribute', path: `${path}${fieldName}` });
+        onDropped?.({ kind: 'attribute', path: [...path, fieldName] });
         result[fieldName] = {};
         continue;
       }
@@ -342,7 +345,7 @@ async function processAttributes({
         definitionLookup,
         virtualNetwork,
         onDropped,
-        path: `${path}${fieldName}.`,
+        path: [...path, fieldName],
       });
     }
   }
@@ -582,7 +585,7 @@ async function processRelationships({
     if (!fieldDefinition) {
       onDropped?.({
         kind: 'relationship',
-        path: relationshipFieldName(relationshipKey),
+        path: [relationshipFieldName(relationshipKey)],
       });
       continue;
     }

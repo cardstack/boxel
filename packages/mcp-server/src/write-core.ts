@@ -73,16 +73,21 @@ export interface SavedFile {
   requested?: string;
   // The fields sent for this card that its type doesn't declare, which the
   // realm left out of what it saved: attributes by path (`address.stret`),
-  // relationships by field.
+  // relationships by field. At most 100 of each; `droppedFieldsTruncated` is
+  // set when more were left out than they name.
   droppedAttributes?: string[];
   droppedRelationships?: string[];
+  droppedFieldsTruncated?: true;
 }
 
 // The dropped fields an `/_operations` write result reports in its `meta`, as
 // a saved card carries them.
 export function droppedFieldsOf(
   meta: unknown,
-): Pick<SavedFile, 'droppedAttributes' | 'droppedRelationships'> {
+): Pick<
+  SavedFile,
+  'droppedAttributes' | 'droppedRelationships' | 'droppedFieldsTruncated'
+> {
   let names = (value: unknown) =>
     Array.isArray(value) &&
     value.length > 0 &&
@@ -98,6 +103,9 @@ export function droppedFieldsOf(
   return {
     ...(droppedAttributes ? { droppedAttributes } : {}),
     ...(droppedRelationships ? { droppedRelationships } : {}),
+    ...(record.droppedFieldsTruncated === true
+      ? { droppedFieldsTruncated: true as const }
+      : {}),
   };
 }
 
@@ -162,7 +170,9 @@ export const RETRY_NEXT: Partial<Record<RealmRefusal['refused'], string>> = {
 // own `next` may say not to write yet.
 export const DROPPED_NEXT =
   "Some fields weren't saved because the card's type doesn't declare them " +
-  '(`droppedAttributes` and `droppedRelationships` on each card). Once the ' +
+  '(`droppedAttributes` and `droppedRelationships` on each card; ' +
+  '`droppedFieldsTruncated` means more were left out than are named). ' +
+  'Once the ' +
   'check is done, read `boxel_card_schema` for the type and set the right ' +
   'fields with `boxel_update_cards`.';
 

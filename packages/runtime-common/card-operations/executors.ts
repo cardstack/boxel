@@ -428,6 +428,8 @@ export interface StagedChange {
   // write itself.
   droppedAttributes?: string[];
   droppedRelationships?: string[];
+  // Set when more fields were dropped than the two lists name.
+  droppedFieldsTruncated?: true;
   // What running this entry read and how long it took, for the entries that
   // run a program. Reported back on the result so a caller can see which layer
   // answered each of its program's reads without going to the logs.
@@ -2609,62 +2611,88 @@ function promoteStagedLinks(resource: CardResource, ctx: StagingContext): void {
 // Serialization
 // ---------------------------------------------------------------------------
 
-// Every path the caller sent an attribute at, named as the serializer names a
-// dropped one: dotted, without list indexes. A key sent with dots in it
-// (`address.street`) is named by that key.
-function attributePaths(
+// The most dropped fields of each kind a change names. Each name repeats its
+// whole path, so a type nested inside itself could otherwise make an answer
+// far larger than the request that caused it.
+const MAX_NAMED_DROPPED_FIELDS = 100;
+
+// The fields the caller sent, nested as they were sent, one name per level.
+// The items of a list share one entry, since a dropped field is named without
+// list indexes. A key sent with dots in it (`address.street`) is one name.
+type SentFields = Map<string, SentFields>;
+
+function sentAttributes(
   value: unknown,
-  prefix = '',
-  paths = new Set<string>(),
-): Set<string> {
+  fields: SentFields = new Map(),
+): SentFields {
   if (Array.isArray(value)) {
-    value.forEach((item) => attributePaths(item, prefix, paths));
+    value.forEach((item) => sentAttributes(item, fields));
   } else if (typeof value === 'object' && value !== null) {
     for (let [key, child] of Object.entries(value)) {
-      paths.add(`${prefix}${key}`);
-      attributePaths(child, `${prefix}${key}.`, paths);
+      let nested: SentFields = fields.get(key) ?? new Map();
+      fields.set(key, nested);
+      sentAttributes(child, nested);
     }
   }
-  return paths;
+  return fields;
 }
 
 // Collects the fields a serialization drops for the staged change to report.
 // Given what the caller sent (an update's patch), it keeps only the fields
-// found there, by the same path the serializer names them by. The sent paths
-// are listed once, so each dropped field is a single lookup however many the
-// caller sent.
+// found there. What was sent is gathered once into a tree that each dropped
+// field's names are looked up in one by one, so the cost follows the size of
+// the request however its fields are shaped. At most
+// `MAX_NAMED_DROPPED_FIELDS` of each kind are named, and the change says when
+// more were dropped.
 function droppedFields(sent?: CardResource) {
   let attributes = new Set<string>();
   let relationships = new Set<string>();
-  let sentPaths: Record<DroppedField['kind'], Set<string>> | undefined;
+  let truncated = false;
+  let sentFields: Record<DroppedField['kind'], SentFields> | undefined;
   let wasSent = ({ kind, path }: DroppedField): boolean => {
     if (!sent) {
       return true;
     }
-    sentPaths ??= {
-      attribute: attributePaths(sent.attributes),
-      relationship: new Set(
-        Object.keys(sent.relationships ?? {}).map(relationshipFieldName),
+    sentFields ??= {
+      attribute: sentAttributes(sent.attributes),
+      relationship: new Map(
+        Object.keys(sent.relationships ?? {}).map((key) => [
+          relationshipFieldName(key),
+          new Map(),
+        ]),
       ),
     };
-    return sentPaths[kind].has(path);
+    let at: SentFields | undefined = sentFields[kind];
+    for (let name of path) {
+      at = at?.get(name);
+    }
+    return at !== undefined;
   };
   return {
     add: (dropped: DroppedField) => {
-      if (wasSent(dropped)) {
-        (dropped.kind === 'attribute' ? attributes : relationships).add(
-          dropped.path,
-        );
+      if (!wasSent(dropped)) {
+        return;
+      }
+      let names = dropped.kind === 'attribute' ? attributes : relationships;
+      let name = dropped.path.join('.');
+      if (names.has(name)) {
+        return;
+      }
+      if (names.size < MAX_NAMED_DROPPED_FIELDS) {
+        names.add(name);
+      } else {
+        truncated = true;
       }
     },
     reported: (): Pick<
       StagedChange,
-      'droppedAttributes' | 'droppedRelationships'
+      'droppedAttributes' | 'droppedRelationships' | 'droppedFieldsTruncated'
     > => ({
       ...(attributes.size > 0 ? { droppedAttributes: [...attributes] } : {}),
       ...(relationships.size > 0
         ? { droppedRelationships: [...relationships] }
         : {}),
+      ...(truncated ? { droppedFieldsTruncated: true as const } : {}),
     }),
   };
 }

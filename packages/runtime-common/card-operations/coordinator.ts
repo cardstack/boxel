@@ -2854,6 +2854,9 @@ async function commitStaged(
         ...(change.droppedRelationships
           ? { droppedRelationships: change.droppedRelationships }
           : {}),
+        ...(change.droppedFieldsTruncated
+          ? { droppedFieldsTruncated: change.droppedFieldsTruncated }
+          : {}),
         ...(change.diagnostics ? { diagnostics: change.diagnostics } : {}),
         // Compared against the fingerprint the file carried before the commit,
         // read inside this same lock: the version the entry staged over, or,

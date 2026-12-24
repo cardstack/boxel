@@ -420,6 +420,22 @@ module(basename(import.meta.filename), function (hooks) {
       ['address', 'address.city'],
       'a dotted key is named as sent, and a compound field sent as text is named once',
     );
+
+    let many = await update([
+      {
+        path: 'Person/dee',
+        attributes: Object.fromEntries(
+          Array.from({ length: 101 }, (_, i) => [`typo${i}`, 'x']),
+        ),
+        contentVersion: (await stored('Person/dee')).version,
+      },
+    ]);
+    assert.strictEqual(many.isError, undefined, JSON.stringify(many.answer));
+    assert.strictEqual(many.answer.saved[0].droppedAttributes.length, 100);
+    assert.true(
+      many.answer.saved[0].droppedFieldsTruncated,
+      'an answer that names fewer dropped fields than were dropped says so',
+    );
   });
 
   test('keeps a link a list item’s own subtype declares, though it is the card’s only link', async function (assert) {
