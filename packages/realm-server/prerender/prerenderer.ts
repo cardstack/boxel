@@ -592,6 +592,13 @@ export class Prerenderer {
       // top of each iteration so launch+render still sums to ~total.
       let attemptStart = Date.now();
       let freshTabRetried = false;
+      let fetchRetried = false;
+      let attemptOpts = opts;
+      // A retry after a failed fetch gets only what is left of the one time
+      // limit a single render has, so that it ends before the caller, whose
+      // own limit is sized for one render, gives up on both.
+      let fetchRetryDeadline =
+        overallStart + (opts?.timeoutMs ?? cardRenderTimeout);
       for (let attempt = 0; attempt < 3; attempt++) {
         throwIfAborted(signal);
         attemptStart = Date.now();
@@ -607,7 +614,7 @@ export class Prerenderer {
             realm,
             url,
             auth,
-            opts,
+            opts: attemptOpts,
             renderOptions: attemptOptions,
             priority,
             signal,
@@ -645,7 +652,7 @@ export class Prerenderer {
               realm,
               url,
               auth,
-              opts,
+              opts: attemptOpts,
               renderOptions: attemptOptions,
               priority,
               signal,
@@ -669,6 +676,16 @@ export class Prerenderer {
           }
         }
         lastResult = result;
+
+        // A fetch that failed at the network layer is rarely the module's
+        // fault, so its error is marked: a definition lookup that reads it
+        // refuses as retryable rather than reporting that the type doesn't
+        // exist. An import that can never be fetched is marked too, until
+        // `TRANSIENT_MODULE_FAILURE_LIMIT` renders in a row have failed.
+        let fetchFailure = this.#renderRunner.moduleFetchFailure(result);
+        if (fetchFailure && result.response.error) {
+          result.response.error.error.gatewayFailure = true;
+        }
 
         let retrySignature = this.#renderRunner.shouldRetryWithClearCache(
           result.response,
@@ -711,6 +728,31 @@ export class Prerenderer {
         if (failedChunk) {
           log.warn(
             `module prerender for ${url} failed to import host chunk ${failedChunk} on a fresh tab too`,
+          );
+        }
+
+        if (fetchFailure && !failedChunk && !fetchRetried) {
+          let attemptMs = Date.now() - attemptStart;
+          let remainingMs = fetchRetryDeadline - Date.now();
+          // A retry left less time than the failed attempt took is unlikely
+          // to finish, so the failed attempt's result stands.
+          if (remainingMs >= attemptMs) {
+            log.warn(
+              `retrying module prerender for ${url} with ${remainingMs}ms left: the attempt failed a fetch: ${fetchFailure}`,
+            );
+            fetchRetried = true;
+            attemptOpts = { ...opts, timeoutMs: remainingMs };
+            continue;
+          }
+          log.warn(
+            `not retrying module prerender for ${url}: the attempt failed a fetch after ${attemptMs}ms and ${Math.max(
+              0,
+              remainingMs,
+            )}ms remain: ${fetchFailure}`,
+          );
+        } else if (fetchFailure && !failedChunk) {
+          log.error(
+            `module prerender for ${url} failed a fetch on its retry too: ${fetchFailure}`,
           );
         }
 
