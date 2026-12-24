@@ -476,6 +476,28 @@ test("a page of a file the realm recorded no version for takes the hash its meta
     'no etag from a stale hash',
   );
 
+  // A recorded size of 0 is unknown, not a file of another length.
+  let unmeasured = await call(
+    { id: MODULE, offset: 40_000 },
+    answering(
+      {
+        [MODULE]: {
+          url: MODULE,
+          content: 'export',
+          contentType: 'text/x-glimmer',
+          truncated: true,
+          size: 90_000,
+        },
+      },
+      { [MODULE]: fileMeta(MODULE, 'person.gts', 'text/x-glimmer', 0) },
+    ),
+  );
+  assert.equal(
+    (unmeasured.structuredContent as { metadata: Record<string, unknown> })
+      .metadata.etag,
+    'hash-of-person.gts',
+  );
+
   let whole = seeing();
   await call(
     { id: MODULE },

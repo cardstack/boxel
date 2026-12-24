@@ -152,7 +152,9 @@ async function fetchFile<C extends McpCaller>(
 // The content hash a file's metadata records, where the realm answers one
 // and it was taken of a file as long as the one read (`size`, where the read
 // knows it). A file replaced on disk can keep metadata indexed from what it
-// was before, and a hash of that is no version of the file now.
+// was before, and a hash of that is no version of the file now. A recorded
+// size of 0 says nothing: metadata the realm measures from the stream it
+// hashed reads 0 for a file that holds bytes.
 async function contentHashOf<C extends McpCaller>(
   url: string,
   size: number | undefined,
@@ -170,6 +172,7 @@ async function contentHashOf<C extends McpCaller>(
   if (
     size !== undefined &&
     typeof indexedSize === 'number' &&
+    indexedSize > 0 &&
     indexedSize !== size
   ) {
     return undefined;
