@@ -354,7 +354,12 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
     // Drop any prior run's findings as this one starts: every terminal state
     // below writes the findings it produced, so leftovers would contradict it.
     await this.patchWorkflowCard(ctx, {
-      attributes: { lintStatus: 'in-progress', lintErrors: [] },
+      attributes: {
+        lintStatus: 'in-progress',
+        lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: null,
+      },
     });
     log.info('pr-listing-create: linting files', {
       fileCount: textFiles.length,
@@ -370,7 +375,12 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
       let message = lintError?.message ?? 'lint runner crashed';
       log.error('pr-listing-create: lint runner crashed', { error: message });
       await this.patchWorkflowCard(ctx, {
-        attributes: { lintStatus: 'failed', lintErrors: [message] },
+        attributes: {
+          lintStatus: 'failed',
+          lintErrors: [message],
+          lintWarnings: [],
+          lintWarningCount: null,
+        },
       });
       throw new Error(message, { cause: lintError });
     }
@@ -384,7 +394,12 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
         },
       );
       await this.patchWorkflowCard(ctx, {
-        attributes: { lintStatus: 'failed', lintErrors: outcome.lintErrors },
+        attributes: {
+          lintStatus: 'failed',
+          lintErrors: outcome.lintErrors,
+          lintWarnings: outcome.lintWarnings,
+          lintWarningCount: outcome.lintWarningCount,
+        },
       });
       // The individual errors are already persisted in lintErrors above;
       // keep the thrown message short so prCreationError doesn't repeat them.
@@ -405,6 +420,8 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
       attributes: {
         lintStatus: 'passed',
         lintErrors: [],
+        lintWarnings: outcome.lintWarnings,
+        lintWarningCount: outcome.lintWarningCount,
         lintFixedCount: outcome.fixedFileCount,
       },
     });

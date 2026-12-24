@@ -2,11 +2,13 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import {
   LINT_NOT_RUN_RULE_IDS,
+  type LintMessage,
   type LintResult,
   type QueuePublisher,
 } from '@cardstack/runtime-common';
 import {
   makeLintSubmissionFiles,
+  MAX_LINT_WARNINGS,
   type SubmissionFile,
 } from '../lib/pr-listing/lint-submission-files.ts';
 
@@ -18,6 +20,29 @@ const OPTS = {
 function cleanResult(overrides: Partial<LintResult> = {}): LintResult {
   return { output: '', fixed: false, messages: [], passed: true, ...overrides };
 }
+
+const JS_COMPUTE_URL =
+  'https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#js-compute';
+
+function definitionWarning(line: number): LintMessage {
+  return {
+    ruleId: '@cardstack/boxel/definition-syntax',
+    severity: 1,
+    message: `\`computeVia\` must be a BXL formula (not a function). (js-compute: ${JS_COMPUTE_URL})`,
+    line,
+    column: 3,
+    source: 'eslint',
+  };
+}
+
+const OTHER_WARNING: LintMessage = {
+  ruleId: 'no-console',
+  severity: 1,
+  message: 'Unexpected console statement.',
+  line: 2,
+  column: 1,
+  source: 'eslint',
+};
 
 function makeQueuePublisher(
   resultsByFilename: Record<string, LintResult | Error>,
@@ -172,6 +197,99 @@ module('lint-submission-files', () => {
       // message, not the rule slot.
       'unparseable.gts:1:1 [lint] ESLint failed to process source: Unexpected token',
     ]);
+  });
+
+  test('collects definition warnings without failing the submission', async (assert) => {
+    let files: SubmissionFile[] = [
+      { filename: 'a.gts', contents: 'a' },
+      { filename: 'b.gts', contents: 'b' },
+    ];
+    let { queuePublisher } = makeQueuePublisher({
+      'a.gts': cleanResult({
+        output: 'a',
+        messages: [definitionWarning(4), OTHER_WARNING],
+      }),
+      'b.gts': cleanResult({ output: 'b', messages: [definitionWarning(9)] }),
+    });
+
+    let outcome = await makeLintSubmissionFiles(queuePublisher)(files, OPTS);
+
+    assert.true(outcome.passed);
+    assert.deepEqual(outcome.lintErrors, []);
+    let message = '`computeVia` must be a BXL formula (not a function).';
+    assert.deepEqual(outcome.lintWarnings, [
+      { file: 'a.gts', line: 4, message, referenceUrl: JS_COMPUTE_URL },
+      { file: 'b.gts', line: 9, message, referenceUrl: JS_COMPUTE_URL },
+    ]);
+    assert.strictEqual(outcome.lintWarningCount, 2);
+  });
+
+  test('collects definition warnings beside the errors that fail a submission', async (assert) => {
+    let files: SubmissionFile[] = [{ filename: 'a.gts', contents: 'a' }];
+    let { queuePublisher } = makeQueuePublisher({
+      'a.gts': cleanResult({
+        output: 'a',
+        passed: false,
+        messages: [
+          definitionWarning(4),
+          { ...OTHER_WARNING, severity: 2, line: 7 },
+        ],
+      }),
+    });
+
+    let outcome = await makeLintSubmissionFiles(queuePublisher)(files, OPTS);
+
+    assert.false(outcome.passed);
+    assert.deepEqual(outcome.lintErrors, [
+      'a.gts:7:1 [no-console] Unexpected console statement.',
+    ]);
+    assert.deepEqual(
+      outcome.lintWarnings.map(({ line }) => line),
+      [4],
+    );
+    assert.strictEqual(outcome.lintWarningCount, 1);
+  });
+
+  test('leaves out the warnings of other rules', async (assert) => {
+    let files: SubmissionFile[] = [{ filename: 'a.gts', contents: 'a' }];
+    let { queuePublisher } = makeQueuePublisher({
+      'a.gts': cleanResult({ output: 'a', messages: [OTHER_WARNING] }),
+    });
+
+    let outcome = await makeLintSubmissionFiles(queuePublisher)(files, OPTS);
+
+    assert.true(outcome.passed);
+    assert.deepEqual(outcome.lintWarnings, []);
+    assert.strictEqual(outcome.lintWarningCount, 0);
+  });
+
+  test('keeps the first definition warnings and counts them all', async (assert) => {
+    let files: SubmissionFile[] = [
+      { filename: 'a.gts', contents: 'a' },
+      { filename: 'b.gts', contents: 'b' },
+    ];
+    let warnings = (count: number) =>
+      Array.from({ length: count }, (_, i) => definitionWarning(i + 1));
+    let { queuePublisher } = makeQueuePublisher({
+      'a.gts': cleanResult({
+        output: 'a',
+        messages: warnings(MAX_LINT_WARNINGS - 1),
+      }),
+      'b.gts': cleanResult({ output: 'b', messages: warnings(3) }),
+    });
+
+    let outcome = await makeLintSubmissionFiles(queuePublisher)(files, OPTS);
+
+    assert.true(outcome.passed);
+    assert.strictEqual(outcome.lintWarnings.length, MAX_LINT_WARNINGS);
+    assert.deepEqual(
+      outcome.lintWarnings.slice(-2).map(({ file, line }) => [file, line]),
+      [
+        ['a.gts', MAX_LINT_WARNINGS - 1],
+        ['b.gts', 1],
+      ],
+    );
+    assert.strictEqual(outcome.lintWarningCount, MAX_LINT_WARNINGS + 2);
   });
 
   test('a file the engines did not run on fails the submission', async (assert) => {
