@@ -2167,7 +2167,7 @@ export class StagingWaitTimeoutError extends OperationFailure {
       status: 503,
       code: 'staging-wait-timeout',
       title: 'Indexing in progress',
-      detail: `this write waited longer than ${limitMs} ms for indexing of changed modules already in progress; nothing was written; retry shortly`,
+      detail: `this write waited longer than ${limitMs} ms for indexing already in progress over changed modules or the realm's config; nothing was written; retry shortly`,
       meta: { retryAfterSeconds: STAGING_WAIT_RETRY_AFTER_SECONDS },
     });
     this.name = 'StagingWaitTimeoutError';

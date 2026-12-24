@@ -1972,8 +1972,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
 
       hooks.beforeEach(function () {
         held = new Deferred<void>();
+        let released = false;
+        void held.promise.then(() => (released = true));
+        // Undefined once released, as the real gate is with nothing in flight.
         (realm.realmIndexUpdater as any).incrementalIndexingAffectingStaging =
-          () => held.promise;
+          () => (released ? undefined : held.promise);
         limitBefore = process.env.STAGING_WAIT_LIMIT_MS;
         process.env.STAGING_WAIT_LIMIT_MS = '300';
       });
