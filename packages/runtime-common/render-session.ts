@@ -15,17 +15,19 @@
  *   for a session at `/_realm-auth` or any other realm-server route that acts
  *   as its user. It is accepted only where a verifier asks for it by name: a
  *   realm's reads, and the federated read endpoints.
- * - It expires when the work it was minted for would be given up on, not a
- *   day later.
+ * - It expires in hours at most, not a day later. A job that renders many
+ *   files renews its sessions as it runs (`renewedRenderSessions`).
  *
  * Its scope is the owner's read set: every realm the user it reads as may read
  * when the session is used, which is what a render may link to. The claim
  * names the scope rather than listing the realms, so a session's size does not
  * grow with the read set.
  *
- * Deliberately a leaf module with no imports, so the realm, the realm server
- * and the host can share it without pulling in the runtime-common barrel.
+ * Deliberately a leaf module that imports only types, so the realm, the realm
+ * server and the host can share it without pulling in the runtime-common barrel.
  */
+
+import type { Prerenderer, RenderVisitResponse } from './index.ts';
 
 export const RENDER_SESSION_SCOPE = 'render-session';
 
@@ -42,6 +44,81 @@ export type RenderSessionScope = 'owner-read-set';
  */
 export function renderSessionSecret(realmSecretSeed: string): string {
   return `${realmSecretSeed}:${RENDER_SESSION_SCOPE}`;
+}
+
+/**
+ * How long a job renders with one set of render sessions before it mints the
+ * next. Every session lasts at least 15 minutes (`renderSessionLifetimeSeconds`
+ * in realm-server's prerender/auth.ts), so each visit starts with one that is
+ * good for 10 more.
+ */
+export const RENDER_SESSION_RENEWAL_MS = 5 * 60 * 1000;
+
+/**
+ * The render sessions of a job that visits many files, and the prerenderer it
+ * visits them with. `auth` is asked at each visit, and mints again once the
+ * sessions reach `RENDER_SESSION_RENEWAL_MS` or a visit made through
+ * `prerenderer` was refused because they were over.
+ *
+ * A job runs for as long as it makes progress, so sessions minted once at its
+ * start can expire while it is still rendering, and every render after that is
+ * refused. They can also end before they expire, when the user they read as has
+ * their sessions revoked, which a job learns only from the refusal.
+ *
+ * `onRefused` is called each time a refusal ends a set of sessions early, so
+ * the job can log it: a job whose every new set is refused mints at each visit,
+ * and otherwise shows only refused renders.
+ */
+export function renewedRenderSessions(
+  mint: () => string,
+  prerenderer: Prerenderer,
+  onRefused: () => void,
+): { auth: () => string; prerenderer: Prerenderer } {
+  let current: { sessions: string; mintedAt: number } | undefined;
+  return {
+    auth() {
+      let now = Date.now();
+      if (!current || now - current.mintedAt >= RENDER_SESSION_RENEWAL_MS) {
+        current = { sessions: mint(), mintedAt: now };
+      }
+      return current.sessions;
+    },
+    prerenderer: {
+      prerenderModule: (args) => prerenderer.prerenderModule(args),
+      async prerenderVisit(args) {
+        let response = await prerenderer.prerenderVisit(args);
+        // A visit that started on an earlier set says nothing about this one.
+        if (sessionWasOver(response) && current?.sessions === args.auth) {
+          current = undefined;
+          onRefused();
+        }
+        return response;
+      },
+      runCommand: (args) => prerenderer.runCommand(args),
+      ...(prerenderer.releaseBatch
+        ? { releaseBatch: (args) => prerenderer.releaseBatch!(args) }
+        : {}),
+      ...(prerenderer.prerenderCapture
+        ? { prerenderCapture: (args) => prerenderer.prerenderCapture!(args) }
+        : {}),
+    },
+  };
+}
+
+// Whether any part of a visit was refused because its session had expired or
+// been revoked.
+function sessionWasOver({
+  card,
+  fileExtract,
+  fileRender,
+  pageUnusableError,
+}: RenderVisitResponse): boolean {
+  return [
+    card?.error,
+    fileExtract?.error,
+    fileRender?.error,
+    pageUnusableError,
+  ].some((failure) => failure?.error.sessionExpired === true);
 }
 
 /**

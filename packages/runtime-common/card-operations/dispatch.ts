@@ -19,6 +19,7 @@ import {
 import { readAtRevisionOperation } from './read-at-revision.ts';
 import { dryRunRevertOperation } from './dry-run-revert.ts';
 import { revertHistoryOperation } from './revert-history.ts';
+import type { PolicyAuditOptions } from '../policy-share-audit.ts';
 import type { WriteContext } from '../realm-history.ts';
 import {
   hasTransforms,
@@ -76,6 +77,7 @@ import {
   isWrite,
   type BaseOperation,
   type OperationDefinition,
+  type OperationError,
   type OperationResult,
   type OperationRequest,
   type OperationSourceBody,
@@ -106,6 +108,7 @@ import type {
   SearchResult,
 } from '../realm-index-query-engine.ts';
 import type { SearchEntryQuery } from '../search-entry.ts';
+import type { Query } from '../query.ts';
 
 // ============================================================================
 // Running an operation.
@@ -317,6 +320,8 @@ export interface OperationIndexQueryEngine {
       skipLinkAssemblyBudget?: boolean;
       crossRealmReader?: CrossRealmReader;
       onCrossRealmRead?: () => void;
+      onCrossRealmLinkWithheld?: (url: string) => void;
+      scopeQueryField?: (query: Query) => Promise<Query | undefined>;
     },
   ): Promise<SearchResult | undefined>;
   instance(
@@ -353,6 +358,9 @@ export interface RunOperationOptions {
   // The context the request's writes carry, for an operation that commits
   // its own batch rather than one the envelope stages: a revert.
   writeContext?: WriteContext;
+  // The caller's policy audit, for the same operation's commit (see
+  // `CommitBatchOptions.policyAudit`).
+  policyAudit?: PolicyAuditOptions;
   // The metadata a response's headers are computed from, and no body: for a
   // `read` the four values the card+json headers rest on and no document, for
   // a `readSource` everything but the bytes. What a `HEAD`, or a conditional
@@ -381,6 +389,13 @@ export interface RunOperationOptions {
   // `CrossRealmReader`). Absent, another realm is read as this realm's owner.
   crossRealmReader?: CrossRealmReader;
   onCrossRealmRead?: () => void;
+  // Fires for each linked card in another realm that realm would not give the
+  // reader, which the document then names without carrying.
+  onCrossRealmLinkWithheld?: (url: string) => void;
+  // The query a query field of the document runs in this realm for its
+  // reader, or undefined where it admits none of their rows. Absent, it runs
+  // as declared (see `RealmIndexQueryEngine`'s option of the same name).
+  scopeQueryField?: (query: Query) => Promise<Query | undefined>;
   // The request this invocation arrived in is part of a render, which a
   // `callApi` refuses: a render is replayed and its output shared, so it may
   // not send requests on anyone's behalf. The realm sets it for a request
@@ -1497,13 +1512,34 @@ async function resolveUngated(
     };
   }
   if (!isBaseOperation(name) || own(DECLARATION_ONLY, name)) {
-    throw new OperationFailure({
-      id: targetId(target),
-      status: 404,
-      code: 'unknown-operation',
-      title: 'Unknown operation',
-      detail: `there is no operation named "${name}" on ${describeTarget(target)}`,
-    });
+    throw new UnknownOperationFailure(
+      {
+        id: targetId(target),
+        status: 404,
+        code: 'unknown-operation',
+        title: 'Unknown operation',
+        detail: `there is no operation named "${name}" on ${describeTarget(target)}`,
+      },
+      target,
+      [
+        ...new Set([
+          ...Object.entries(definition?.operations ?? {})
+            .filter(
+              ([, declaredOne]) =>
+                !declaredOne.invalid &&
+                runsInBatchOn(target, declaredOne.base, declaredOne.of),
+            )
+            .map(([declaredName]) => declaredName),
+          ...(Object.keys(ALLOWED_BASE_OPERATIONS[kind]) as BaseOperation[])
+            .filter(
+              (builtIn) =>
+                !own(DECLARATION_ONLY, builtIn) &&
+                runsInBatchOn(target, builtIn, undefined),
+            )
+            .map(String),
+        ]),
+      ],
+    );
   }
   if (!carries(target, kind, name)) {
     throw notAllowed(target, name, kind, name);
@@ -2011,6 +2047,7 @@ async function runBaseOperation(
         canonical,
         opts.gated?.decision,
         opts.writeContext,
+        opts.policyAudit,
       );
     case 'explain':
       return await explainOperation(core, canonical);
@@ -2605,6 +2642,51 @@ function describeTarget(target: OperationTarget): string {
   return target.kind === 'instance'
     ? target.url
     : JSON.stringify(target.codeRef);
+}
+
+// The refusal of a name the target has no operation by. It also carries the
+// target and the names the target does have, its declared operations and the
+// built-ins its kind carries, which the operations envelope asks the
+// capability check about, so the refusal lists only those the caller may run.
+// Neither is on the wire: a name the caller may not run is not theirs to learn.
+export class UnknownOperationFailure extends OperationFailure {
+  readonly target: OperationTarget;
+  readonly candidates: readonly string[];
+
+  constructor(
+    error: OperationError,
+    target: OperationTarget,
+    candidates: readonly string[],
+  ) {
+    super(error);
+    this.target = target;
+    this.candidates = candidates;
+  }
+
+  withError(error: OperationError): UnknownOperationFailure {
+    return new UnknownOperationFailure(error, this.target, this.candidates);
+  }
+}
+
+// Whether an operation on `base` runs in an operations batch on this kind of
+// target, which is what a refusal of an unknown name in a batch offers in its
+// place. A saved search and a read of stored bytes never run in a batch
+// (`assertTravelsInEnvelope`). A type is only what a create mints from, and
+// every other behavior runs against a stored card or file, where a create
+// runs too when it names the type it mints (`of`): it reads the card for
+// context.
+function runsInBatchOn(
+  target: OperationTarget,
+  base: BaseOperation,
+  of: CodeRef | undefined,
+): boolean {
+  if (base === 'query' || base === 'readSource') {
+    return false;
+  }
+  if (target.kind === 'type') {
+    return base === 'create';
+  }
+  return base !== 'create' || of !== undefined;
 }
 
 function targetId(target: OperationTarget): string | undefined {

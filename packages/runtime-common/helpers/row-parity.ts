@@ -39,6 +39,7 @@ export function assertRowParity(
   let {
     renderEdgeModules,
     nulledFields,
+    undefinedReads,
     offSnapshotReads,
     unreadableUnderPolicyReads,
   } = node;
@@ -59,6 +60,7 @@ export function assertRowParity(
             ...nodeCard,
             renderEdgeModules,
             nulledFields,
+            undefinedReads,
             offSnapshotReads,
             unreadableUnderPolicyReads,
           },

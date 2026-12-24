@@ -990,8 +990,8 @@ module('Acceptance | prerender | html', function (hooks) {
       'message includes enough information for AI to fix the problem',
     );
     assert.ok(
-      error.stack?.includes('at transpileJS'),
-      `stack should include "at transpileJS" but was ${error.stack}`,
+      error.stack?.includes('at transpileModule'),
+      `stack should include "at transpileModule" but was ${error.stack}`,
     );
     assert.strictEqual(
       error.additionalErrors,

@@ -296,7 +296,7 @@ module('Integration | computeds', function (hooks) {
       @field people = containsMany(Person);
       @field totalAge = contains(NumberField, {
         computeVia: function (this: Family) {
-          return this.people.reduce((sum, person) => (sum += person.age), 0);
+          return this.people.reduce((sum, person) => sum + person.age, 0);
         },
       });
     }

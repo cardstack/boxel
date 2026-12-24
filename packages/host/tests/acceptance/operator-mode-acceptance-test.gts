@@ -1846,6 +1846,11 @@ module('Acceptance | operator mode tests', function (hooks) {
         );
         returnTo.searchParams.delete('loginNonce');
         assert.strictEqual(returnTo.href, page.href);
+        assert.strictEqual(
+          fragment.get('current'),
+          '@testuser:localhost',
+          'names the account the app is on',
+        );
       });
 
       test('a tab another tab switched to another account holds still, keeps its text, and offers to reload', async function (assert) {

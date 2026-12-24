@@ -1195,6 +1195,17 @@
       ],
       "telemetry": []
     },
+    "027cd88ed4": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "02b4ce85e3": {
       "status": 401,
       "headers": "ba1724bd59",
@@ -1270,17 +1281,6 @@
         "info realm:requests: <-- PATCH application/vnd.api+json <realm>/_permissions",
         "warn realm: JWT verification failed for PATCH <realm>/_permissions (accept: application/vnd.api+json): an operator token is not a realm session",
         "info realm:requests: --> PATCH application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "037c7122cc": {
-      "status": 401,
-      "headers": "07d75f3e30",
-      "body": "{\n  \"errors\": [\n    {\n      \"status\": 401,\n      \"code\": \"actor-required\",\n      \"title\": \"Authentication required\",\n      \"detail\": \"Missing Authorization header\"\n    }\n  ]\n}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
-        "warn realm: auth failed for GET <realm>/_info (accept: application/vnd.api+json) missing auth header",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1709,6 +1709,17 @@
       ],
       "telemetry": []
     },
+    "0798f28c48": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: run-token call QUERY <realm>/_lint refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "07b2d08747": {
       "status": 200,
       "headers": "05ed4dd7e7",
@@ -1917,6 +1928,17 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
         "warn realm: auth failed for POST <realm>/_invalidate (accept: application/vnd.api+json), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "0a74b00b15": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: JWT verification failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source): an operator token is not a realm session",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2130,6 +2152,17 @@
       ],
       "telemetry": []
     },
+    "0c2516c235": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: auth failed for QUERY <realm>/_lint (accept: application/json), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "0c26d58453": {
       "status": 401,
       "headers": "891dcf7373",
@@ -2190,6 +2223,17 @@
         "info realm: OAuth token refused for POST <realm>/_invalidate, client boxel-cli, run-command tab token: route not mapped",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/_invalidate\",\"message\":\"token refused: route not mapped, Boxel API realm route, POST <realm>/_invalidate, client boxel-cli\"}",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "0c961b683f": {
+      "status": 403,
+      "headers": "5d43bc5889",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info diagnostic-render: diagnostic session a-mint presented on QUERY <realm>/_lint as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2606,6 +2650,17 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/_permissions",
         "warn realm: auth failed for GET <realm>/_permissions (accept: application/vnd.card+source), diagnostic session a-mint attempted administer; diagnostic sessions are read-only",
         "info realm:requests: --> GET application/vnd.card+source <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "11a51ce486": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: JWT verification failed for QUERY <realm>/_lint (accept: application/json): an operator token is not a realm session",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3178,6 +3233,17 @@
       ],
       "telemetry": []
     },
+    "18f2f73a98": {
+      "status": 401,
+      "headers": "05883076dd",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "18f4492efa": {
       "status": 401,
       "headers": "891dcf7373",
@@ -3317,6 +3383,29 @@
         "info realm:requests: <-- GET application/json <realm>/_automations",
         "warn realm: auth failed for GET <realm>/_automations (accept: application/json) missing auth header",
         "info realm:requests: --> GET application/json <realm>/_automations: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "1a4352f40f": {
+      "status": 403,
+      "headers": "5372f9acdc",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-file.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"DELETE <realm>/.+\",\"message\":\"token refused: insufficient scope, Boxel API realm route, DELETE <realm>/.+, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "1a5203e8dd": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: JWT verification failed for QUERY <realm>/_lint (accept: application/json): invalid token",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3483,6 +3572,17 @@
       ],
       "telemetry": []
     },
+    "1b967be529": {
+      "status": 400,
+      "headers": "695b42503c",
+      "body": "{\"error\":\"Empty source code provided\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info diagnostic-render: diagnostic session a-mint presented on QUERY <realm>/_lint as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 400 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "1b9f2081ea": {
       "status": 401,
       "headers": "11b0f7a611",
@@ -3513,6 +3613,17 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
         "warn realm: JWT verification failed for POST <realm>/_invalidate (accept: application/vnd.api+json): invalid token",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "1be704b148": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: auth failed for QUERY <realm>/_lint (accept: application/json) missing auth header",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3875,6 +3986,18 @@
         "info realm:requests: <-- GET application/vnd.card.file-meta+html <realm>/_permissions",
         "warn realm: JWT verification failed for GET <realm>/_permissions (accept: application/vnd.card.file-meta+html): jwt malformed",
         "info realm:requests: --> GET application/vnd.card.file-meta+html <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "1f7e699643": {
+      "status": 401,
+      "headers": "05883076dd",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info realm: OAuth token refused for QUERY <realm>/_lint, client boxel-cli: it can't assume another user",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"assume-user\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"QUERY <realm>/_lint\",\"message\":\"token refused: assume user, Boxel API realm route, QUERY <realm>/_lint, client boxel-cli\"}",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4737,6 +4860,17 @@
       ],
       "telemetry": []
     },
+    "28280bc456": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: run-token call DELETE <realm>/no-such-file.md refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "283355b3db": {
       "status": 200,
       "headers": "3a8be2ff71",
@@ -4908,6 +5042,17 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic?token=REDACTED",
         "warn realm: auth failed for POST <realm>/_atomic?token=REDACTED (accept: application/vnd.api+json) missing auth header",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "2a10018fd3": {
+      "status": 404,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"Could not find <realm>/no-such-file.md\",\"status\":404,\"title\":\"Not Found\",\"id\":\"<realm>/no-such-file.md\",\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), for user @matrix-stranger:localhost permissions insufficient. requires write, but user permissions: []",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 404 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5189,6 +5334,16 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/",
         "warn realm: auth failed for GET <realm>/ (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost is scoped to realm <public>/, not <realm>/",
         "info realm:requests: --> GET application/vnd.card+source <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "2d1fa9bf1d": {
+      "status": 403,
+      "headers": "45e8a1fd6c",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -6088,6 +6243,17 @@
       ],
       "telemetry": []
     },
+    "3622553b55": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: run-token call QUERY <realm>/_lint refused: run <uuid> is in realm <private>/, not <realm>/",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "3628c5e520": {
       "status": 401,
       "headers": "891dcf7373",
@@ -6291,6 +6457,17 @@
         "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
         "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
         "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "381b4216bb": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), for user @matrix-reader:localhost token permissions do not match realm permissions for user. token permissions: [\"read\",\"write\"], user's realm permissions: [\"read\"]",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -6572,6 +6749,17 @@
       ],
       "telemetry": []
     },
+    "3aee576f71": {
+      "status": 400,
+      "headers": "886fe8402d",
+      "body": "{\"error\":\"Empty source code provided\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info diagnostic-render: diagnostic session a-mint read QUERY <realm>/_lint as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 400 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "3b3235aad3": {
       "status": 401,
       "headers": "514117a73b",
@@ -6580,6 +6768,17 @@
         "info realm:requests: <-- GET text/markdown <realm>/person-1",
         "warn realm: run-token call GET <realm>/person-1 refused: run <uuid> is in realm <private>/, not <realm>/",
         "info realm:requests: --> GET text/markdown <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "3b51043e36": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: auth failed for QUERY <realm>/_lint (accept: application/json), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -6679,6 +6878,18 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
         "warn realm: auth failed for POST <realm>/_atomic (accept: application/vnd.api+json), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "3cea177dda": {
+      "status": 403,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"operation \\\"delete\\\" is not permitted on <realm>/no-such-file.md\",\"status\":403,\"title\":\"Operation not permitted\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), for user @matrix-reader:localhost permissions insufficient. requires write, but user permissions: [\"read\"]",
+        "warn realm:router: handler for DELETE <realm>/no-such-file.md threw CardError (status 403): operation \"delete\" is not permitted on <realm>/no-such-file.md",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -6829,6 +7040,17 @@
       ],
       "telemetry": []
     },
+    "3eea774dc5": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "The automation run is not running",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: run-token call QUERY <realm>/_lint refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "3ef6653a53": {
       "status": 403,
       "headers": "c814fa5239",
@@ -6885,17 +7107,6 @@
       ],
       "telemetry": []
     },
-    "3f40a36f90": {
-      "status": 401,
-      "headers": "07d75f3e30",
-      "body": "{\n  \"errors\": [\n    {\n      \"status\": 401,\n      \"code\": \"actor-required\",\n      \"title\": \"Authentication required\",\n      \"detail\": \"Missing Authorization header\"\n    }\n  ]\n}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info?token=REDACTED",
-        "warn realm: auth failed for GET <realm>/_info?token=REDACTED (accept: application/vnd.api+json) missing auth header",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/_info?token=REDACTED: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "3f54fc404f": {
       "status": 401,
       "headers": "05883076dd",
@@ -6937,6 +7148,17 @@
         "info realm:requests: <-- GET application/vnd.card+html <realm>/_permissions",
         "warn realm: auth failed for GET <realm>/_permissions (accept: application/vnd.card+html), for user @matrix-reader:localhost permissions insufficient. requires administer, but user permissions: [\"read\"]",
         "info realm:requests: --> GET application/vnd.card+html <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "3f8db38967": {
+      "status": 401,
+      "headers": "05883076dd",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7151,6 +7373,17 @@
         "info realm:requests: <-- GET application/vnd.card+html <realm>/_permissions",
         "warn realm: run-token call GET <realm>/_permissions refused: run <uuid> is in realm <private>/, not <realm>/",
         "info realm:requests: --> GET application/vnd.card+html <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "42a214f942": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: JWT verification failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source): invalid token",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7409,6 +7642,18 @@
       ],
       "telemetry": []
     },
+    "455b466afa": {
+      "status": 403,
+      "headers": "0338cf91f0",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info realm: OAuth token refused for QUERY <realm>/_lint, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"QUERY <realm>/_lint\",\"message\":\"token refused: insufficient scope, Boxel API realm route, QUERY <realm>/_lint, client boxel-cli\"}",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "45626b2877": {
       "status": 401,
       "headers": "891dcf7373",
@@ -7560,6 +7805,17 @@
       "logs": [
         "info realm:requests: <-- GET image/png <realm>/_capture/person-1",
         "info realm:requests: --> GET image/png <realm>/_capture/person-1: 404 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "46881a164a": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: run-token call QUERY <realm>/_lint refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7764,6 +8020,17 @@
       ],
       "telemetry": []
     },
+    "48d90527b1": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: run-token call DELETE <realm>/no-such-file.md refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "48e42a5987": {
       "status": 401,
       "headers": "11b0f7a611",
@@ -7772,6 +8039,16 @@
         "info realm:requests: <-- GET text/plain <realm>/sample.md",
         "warn realm: JWT verification failed for GET <realm>/sample.md (accept: text/plain): jwt malformed",
         "info realm:requests: --> GET text/plain <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "490e8245d5": {
+      "status": 404,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"no-such-file.md not found\",\"status\":404,\"title\":\"Not Found\",\"id\":\"<realm>/no-such-file.md\",\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 404 dur=<n>"
       ],
       "telemetry": []
     },
@@ -8012,6 +8289,28 @@
       ],
       "telemetry": []
     },
+    "4b4d0a7d50": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "The automation run is not running",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: run-token call QUERY <realm>/_lint refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "4b57e2df27": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "The automation run is not running",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: run-token call DELETE <realm>/no-such-file.md refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "4b5898b74f": {
       "status": 403,
       "headers": "3bcb7a3ddd",
@@ -8043,6 +8342,17 @@
         "info realm:requests: <-- POST application/json <realm>/_capabilities",
         "warn realm: run-token call POST <realm>/_capabilities refused: run <uuid> is in realm <public>/, not <realm>/",
         "info realm:requests: --> POST application/json <realm>/_capabilities: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "4bcfbfa350": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), for user @matrix-reader:localhost token permissions do not match realm permissions for user. token permissions: [\"read\",\"write\"], user's realm permissions: [\"read\"]",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -8416,6 +8726,17 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_run-commit-check",
         "warn realm: auth failed for POST <realm>/_run-commit-check (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_run-commit-check: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "4fb59337ec": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -9353,6 +9674,17 @@
       ],
       "telemetry": []
     },
+    "5949a1386f": {
+      "status": 401,
+      "headers": "ba1724bd59",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "59aca5a95f": {
       "status": 401,
       "headers": "891dcf7373",
@@ -9485,6 +9817,17 @@
       ],
       "telemetry": []
     },
+    "5a4026c610": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: auth failed for QUERY <realm>/_lint (accept: application/json), delegated session for user @matrix-reader:localhost is scoped to realm <public>/, not <realm>/",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "5a6c82e5de": {
       "status": 401,
       "headers": "891dcf7373",
@@ -9561,6 +9904,13 @@
         "warn realm: auth failed for QUERY <realm>/_search (accept: application/vnd.card+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
         "info realm:requests: --> QUERY application/vnd.card+json <realm>/_search: 401 dur=<n>"
       ],
+      "telemetry": []
+    },
+    "5afd678537": {
+      "status": 400,
+      "headers": "24e5d3d817",
+      "body": "{\"error\":\"Empty source code provided\"}",
+      "logs": [],
       "telemetry": []
     },
     "5b14485c0b": {
@@ -10103,6 +10453,13 @@
       ],
       "telemetry": []
     },
+    "6046382013": {
+      "status": 404,
+      "headers": "b90180a154",
+      "body": "{\"errors\":[{\"message\":\"no-such-file.md not found\",\"status\":404,\"title\":\"Not Found\",\"id\":\"<realm>/no-such-file.md\",\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [],
+      "telemetry": []
+    },
     "604ca4d09c": {
       "status": 403,
       "headers": "ca1463a1cd",
@@ -10125,6 +10482,13 @@
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST <realm>/_invalidate\",\"message\":\"token refused: route not mapped, Boxel API realm route, POST <realm>/_invalidate, client boxel-cli\"}",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
       ],
+      "telemetry": []
+    },
+    "605aae2fa5": {
+      "status": 400,
+      "headers": "b90180a154",
+      "body": "{\"error\":\"Empty source code provided\"}",
+      "logs": [],
       "telemetry": []
     },
     "60737ab6f0": {
@@ -10388,6 +10752,17 @@
         "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
         "warn realm: auth failed for POST <realm>/_operations (accept: application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\"), for user @matrix-reader:localhost token permissions do not match realm permissions for user. token permissions: [\"read\",\"write\"], user's realm permissions: [\"read\"]",
         "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "63a72331f8": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: run-token call DELETE <realm>/no-such-file.md refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -10675,6 +11050,18 @@
       ],
       "telemetry": []
     },
+    "668c5ad2d9": {
+      "status": 403,
+      "headers": "3bcb7a3ddd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-file.md, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"DELETE <realm>/.+\",\"message\":\"token refused: insufficient scope, Boxel API realm route, DELETE <realm>/.+, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "669419449d": {
       "status": 200,
       "headers": "874253cae6",
@@ -10958,6 +11345,18 @@
       ],
       "telemetry": []
     },
+    "68b3cad921": {
+      "status": 403,
+      "headers": "91a0837375",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-file.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"DELETE <realm>/.+\",\"message\":\"token refused: insufficient scope, Boxel API realm route, DELETE <realm>/.+, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "68e04a844c": {
       "status": 401,
       "headers": "514117a73b",
@@ -11195,6 +11594,17 @@
       ],
       "telemetry": []
     },
+    "6a70aed6d4": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: run-token call DELETE <realm>/no-such-file.md refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "6ac1fa8bfa": {
       "status": 401,
       "headers": "891dcf7373",
@@ -11398,6 +11808,17 @@
         "info realm:requests: <-- POST text/plain <realm>/sample.md",
         "warn realm: auth failed for POST <realm>/sample.md (accept: text/plain), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> POST text/plain <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "6d2e5ef4e4": {
+      "status": 200,
+      "headers": "07d75f3e30",
+      "body": "<served application/vnd.api+json>",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info?token=REDACTED",
+        "warn realm: auth failed for GET <realm>/_info?token=REDACTED (accept: application/vnd.api+json) missing auth header",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_info?token=REDACTED: 200 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11732,6 +12153,17 @@
       ],
       "telemetry": []
     },
+    "711d742f12": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "71422463d1": {
       "status": 401,
       "headers": "514117a73b",
@@ -11743,6 +12175,17 @@
       ],
       "telemetry": []
     },
+    "718b5beff5": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: JWT verification failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source): jwt malformed",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "71a12f4200": {
       "status": 401,
       "headers": "514117a73b",
@@ -11751,6 +12194,16 @@
         "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
         "warn realm: JWT verification failed for POST <realm>/_operations (accept: application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\"): invalid token",
         "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "71a5f465e7": {
+      "status": 403,
+      "headers": "5d43bc5889",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11893,6 +12346,17 @@
         "info realm:requests: <-- GET application/vnd.card+json <realm>/person-1",
         "warn realm: run-token call GET <realm>/person-1 refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
         "info realm:requests: --> GET application/vnd.card+json <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "72b95a28e9": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -12198,6 +12662,17 @@
       ],
       "telemetry": []
     },
+    "75ad0ef009": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Insufficient permissions to perform this action",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), for user @matrix-stranger:localhost permissions insufficient. requires write, but user permissions: []",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "75b12b24b1": {
       "status": 401,
       "headers": "ba1724bd59",
@@ -12447,6 +12922,17 @@
       ],
       "telemetry": []
     },
+    "7786b3c935": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token expired",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: JWT verification failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source): jwt expired, expired at <time>",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "7807f5d280": {
       "status": 403,
       "headers": "45e8a1fd6c",
@@ -12511,6 +12997,16 @@
       ],
       "telemetry": []
     },
+    "788c994023": {
+      "status": 403,
+      "headers": "5d43bc5889",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint?token=REDACTED",
+        "info realm:requests: --> QUERY application/json <realm>/_lint?token=REDACTED: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "78f14f20e9": {
       "status": 401,
       "headers": "891dcf7373",
@@ -12555,6 +13051,16 @@
       ],
       "telemetry": []
     },
+    "796eee29b7": {
+      "status": 400,
+      "headers": "695b42503c",
+      "body": "{\"error\":\"Empty source code provided\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 400 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "797f4a7b35": {
       "status": 401,
       "headers": "891dcf7373",
@@ -12584,6 +13090,18 @@
         "info realm:requests: <-- HEAD application/vnd.card+source <realm>/_permissions",
         "warn realm: auth failed for HEAD <realm>/_permissions (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> HEAD application/vnd.card+source <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "79bb81bac7": {
+      "status": 401,
+      "headers": "ba1724bd59",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info realm: OAuth token refused for QUERY <realm>/_lint, client boxel-cli: it can't assume another user",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"assume-user\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"QUERY <realm>/_lint\",\"message\":\"token refused: assume user, Boxel API realm route, QUERY <realm>/_lint, client boxel-cli\"}",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -12649,6 +13167,17 @@
         "info realm:requests: <-- HEAD application/json <realm>/_readiness-check",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
         "info realm:requests: --> HEAD application/json <realm>/_readiness-check: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "7a43783591": {
+      "status": 401,
+      "headers": "07d75f3e30",
+      "body": "{\n  \"errors\": [\n    {\n      \"status\": 401,\n      \"code\": \"actor-required\",\n      \"title\": \"Authentication required\",\n      \"detail\": \"Missing Authorization header\"\n    }\n  ]\n}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -13237,6 +13766,17 @@
       ],
       "telemetry": []
     },
+    "80e5fdf77f": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Delegated sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost attempted write; delegated sessions are read-only",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "80fad56c52": {
       "status": 401,
       "headers": "891dcf7373",
@@ -13345,6 +13885,27 @@
         "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
         "warn realm: auth failed for DELETE <realm>/no-such-card (accept: application/vnd.card+json), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
         "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "81ad49f6f4": {
+      "status": 400,
+      "headers": "695b42503c",
+      "body": "{\"error\":\"Empty source code provided\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint?token=REDACTED",
+        "info realm:requests: --> QUERY application/json <realm>/_lint?token=REDACTED: 400 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "81b74772e2": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "An automation run may only read this realm",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: run-token call DELETE <realm>/no-such-file.md refused: run <uuid> may only read <realm>/",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -13546,6 +14107,28 @@
       ],
       "telemetry": []
     },
+    "83c40cb9e1": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: JWT verification failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source): an operator token is not a realm session",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "83fa9d84b5": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "83fe1cb87c": {
       "status": 401,
       "headers": "07d75f3e30",
@@ -13641,6 +14224,16 @@
         "info realm:requests: <-- PATCH application/vnd.api+json <realm>/_permissions",
         "warn realm: auth failed for PATCH <realm>/_permissions (accept: application/vnd.api+json), render session for user @matrix-owner:localhost attempted administer; render sessions are read-only",
         "info realm:requests: --> PATCH application/vnd.api+json <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "84596026bd": {
+      "status": 403,
+      "headers": "45e8a1fd6c",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -14119,6 +14712,17 @@
       ],
       "telemetry": []
     },
+    "89caa97987": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Insufficient permissions to perform this action",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), for user @matrix-reader:localhost permissions insufficient. requires write, but user permissions: [\"read\"]",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "89d08d3f8c": {
       "status": 401,
       "headers": "514117a73b",
@@ -14353,6 +14957,17 @@
       ],
       "telemetry": []
     },
+    "8bb6d08e86": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost is scoped to realm <public>/, not <realm>/",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "8bdb1c2049": {
       "status": 403,
       "headers": "5d43bc5889",
@@ -14372,6 +14987,17 @@
         "info realm:requests: <-- HEAD application/json <realm>/person-1",
         "warn realm: run-token call HEAD <realm>/person-1 refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
         "info realm:requests: --> HEAD application/json <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "8c63102c06": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -14749,6 +15375,17 @@
       ],
       "telemetry": []
     },
+    "8f0a37af51": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "8f193c8471": {
       "status": 401,
       "headers": "891dcf7373",
@@ -14948,6 +15585,13 @@
       ],
       "telemetry": []
     },
+    "91937b8167": {
+      "status": 404,
+      "headers": "24e5d3d817",
+      "body": "{\"errors\":[{\"message\":\"no-such-file.md not found\",\"status\":404,\"title\":\"Not Found\",\"id\":\"<realm>/no-such-file.md\",\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [],
+      "telemetry": []
+    },
     "91ee0240c1": {
       "status": 401,
       "headers": "ba1724bd59",
@@ -14968,6 +15612,17 @@
         "info realm: OAuth token refused for HEAD <realm>/person-1, client boxel-cli: insufficient scope",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"HEAD <realm>/.*\",\"message\":\"token refused: insufficient scope, Boxel API realm route, HEAD <realm>/.*, client boxel-cli\"}",
         "info realm:requests: --> HEAD application/json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "9210881d7c": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Insufficient permissions to perform this action",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: auth failed for QUERY <realm>/_lint (accept: application/json), for user @matrix-stranger:localhost permissions insufficient. requires read, but user permissions: []",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -14992,6 +15647,16 @@
       ],
       "telemetry": []
     },
+    "92dea8c4b9": {
+      "status": 404,
+      "headers": "d46356d977",
+      "body": "{\"errors\":[{\"message\":\"no-such-file.md not found\",\"status\":404,\"title\":\"Not Found\",\"id\":\"<realm>/no-such-file.md\",\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 404 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "92e381b96a": {
       "status": 404,
       "headers": "1a3944fd99",
@@ -15008,6 +15673,17 @@
       "headers": "24e5d3d817",
       "body": "{\"errors\":[{\"message\":\"<realm>/ not found\",\"status\":404,\"title\":\"Not Found\",\"id\":\"<realm>/\",\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
       "logs": [],
+      "telemetry": []
+    },
+    "9350594d7d": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: run-token call DELETE <realm>/no-such-file.md refused: run <uuid> is in realm <private>/, not <realm>/",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
       "telemetry": []
     },
     "93607b4832": {
@@ -15208,6 +15884,18 @@
       ],
       "telemetry": []
     },
+    "94e84caee3": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info realm: OAuth token refused for QUERY <realm>/_lint, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"QUERY <realm>/_lint\",\"message\":\"token refused: insufficient scope, Boxel API realm route, QUERY <realm>/_lint, client boxel-cli\"}",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "94fcb5a700": {
       "status": 403,
       "headers": "3bcb7a3ddd",
@@ -15306,6 +15994,18 @@
       ],
       "telemetry": []
     },
+    "96661f0498": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Insufficient permissions to perform this action",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: auth failed for QUERY <realm>/_lint (accept: application/json), for user @matrix-stranger:localhost permissions insufficient. requires read, but user permissions: []",
+        "info boxel:operations: {\"channel\":\"boxel:operations\",\"kind\":\"lint-admission\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-stranger:localhost\",\"admitted\":false,\"policyUnreadable\":false,\"totalMs\":0}",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "967d201148": {
       "status": 403,
       "headers": "c814fa5239",
@@ -15314,6 +16014,17 @@
         "info realm:requests: <-- HEAD application/json <realm>/_permissions",
         "warn realm: run-token call HEAD <realm>/_permissions refused: run <uuid> may only read <realm>/",
         "info realm:requests: --> HEAD application/json <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "967df75818": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token expired",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: JWT verification failed for QUERY <realm>/_lint (accept: application/json): jwt expired, expired at <time>",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -15481,6 +16192,17 @@
       ],
       "telemetry": []
     },
+    "9867d17365": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: JWT verification failed for QUERY <realm>/_lint (accept: application/json): jwt malformed",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "9877b13712": {
       "status": 401,
       "headers": "a5809e8204",
@@ -15534,6 +16256,17 @@
       ],
       "telemetry": []
     },
+    "993b001905": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: run-token call QUERY <realm>/_lint refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "99415ad9eb": {
       "status": 200,
       "headers": "94e05c84ab",
@@ -15542,6 +16275,16 @@
         "info realm:requests: <-- GET application/json <realm>/_automations",
         "warn realm: auth failed for GET <realm>/_automations (accept: application/json) missing auth header",
         "info realm:requests: --> GET application/json <realm>/_automations: 200 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "9947811909": {
+      "status": 403,
+      "headers": "5d43bc5889",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -16143,6 +16886,16 @@
       ],
       "telemetry": []
     },
+    "9f21284f98": {
+      "status": 400,
+      "headers": "886fe8402d",
+      "body": "{\"error\":\"Empty source code provided\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 400 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "9f3ebea332": {
       "status": 403,
       "headers": "45e8a1fd6c",
@@ -16334,6 +17087,17 @@
         "info realm:requests: <-- HEAD application/vnd.card+source <realm>/",
         "warn realm: run-token call HEAD <realm>/ refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
         "info realm:requests: --> HEAD application/vnd.card+source <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "a10b6684e7": {
+      "status": 200,
+      "headers": "07d75f3e30",
+      "body": "<served application/vnd.api+json>",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
+        "warn realm: auth failed for GET <realm>/_info (accept: application/vnd.api+json) missing auth header",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 200 dur=<n>"
       ],
       "telemetry": []
     },
@@ -16541,6 +17305,17 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
         "warn realm: auth failed for POST <realm>/_invalidate (accept: application/vnd.api+json), for user @matrix-reader:localhost token permissions do not match realm permissions for user. token permissions: [\"read\",\"write\"], user's realm permissions: [\"read\"]",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "a2ee1a52cf": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -16775,6 +17550,17 @@
       ],
       "telemetry": []
     },
+    "a663277da7": {
+      "status": 403,
+      "headers": "45e8a1fd6c",
+      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"archived\",\"title\":\"Realm Archived\",\"detail\":\"Realm <realm>/ is archived\"}]}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info diagnostic-render: diagnostic session a-mint read QUERY <realm>/_lint as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "a6774789fd": {
       "status": 403,
       "headers": "5d43bc5889",
@@ -16814,6 +17600,17 @@
         "info realm:requests: <-- POST application/vnd.card+source <realm>/sample.md",
         "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
         "info realm:requests: --> POST application/vnd.card+source <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "a6e8fd1a0c": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Session revoked",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -17512,6 +18309,17 @@
       ],
       "telemetry": []
     },
+    "ae3dc1dcac": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: run-token call DELETE <realm>/no-such-file.md refused: run <uuid> is in realm <public>/, not <realm>/",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "ae408f9efe": {
       "status": 403,
       "headers": "ca1463a1cd",
@@ -17616,6 +18424,17 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/_permissions",
         "warn realm: JWT verification failed for GET <realm>/_permissions (accept: application/vnd.card+source): invalid token",
         "info realm:requests: --> GET application/vnd.card+source <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "af131a671a": {
+      "status": 401,
+      "headers": "07d75f3e30",
+      "body": "{\n  \"errors\": [\n    {\n      \"status\": 401,\n      \"code\": \"actor-required\",\n      \"title\": \"Authentication required\",\n      \"detail\": \"Missing Authorization header\"\n    }\n  ]\n}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md?token=REDACTED",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md?token=REDACTED (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md?token=REDACTED: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -17853,6 +18672,18 @@
       ],
       "telemetry": []
     },
+    "b1119bf898": {
+      "status": 403,
+      "headers": "ca1463a1cd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-file.md, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"DELETE <realm>/.+\",\"message\":\"token refused: insufficient scope, Boxel API realm route, DELETE <realm>/.+, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "b114f37bd0": {
       "status": 200,
       "headers": "005260b2a8",
@@ -18059,6 +18890,17 @@
         "info realm:requests: <-- GET text/plain <realm>/sample.md",
         "warn realm: run-token call GET <realm>/sample.md refused: run <uuid> is in realm <public>/, not <realm>/",
         "info realm:requests: --> GET text/plain <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "b2a111bb3a": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint?token=REDACTED",
+        "warn realm: auth failed for QUERY <realm>/_lint?token=REDACTED (accept: application/json) missing auth header",
+        "info realm:requests: --> QUERY application/json <realm>/_lint?token=REDACTED: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -18582,6 +19424,17 @@
       ],
       "telemetry": []
     },
+    "b87cdd6a98": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md?token=REDACTED",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md?token=REDACTED (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "b8a3e86107": {
       "status": 401,
       "headers": "891dcf7373",
@@ -18590,6 +19443,17 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/",
         "warn realm: auth failed for GET <realm>/ (accept: application/vnd.card+source), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> GET application/vnd.card+source <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "b8a6abdb3b": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Diagnostic sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), diagnostic session a-mint attempted write; diagnostic sessions are read-only",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -19587,6 +20451,17 @@
       ],
       "telemetry": []
     },
+    "c3415e48d5": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "c357df14b7": {
       "status": 401,
       "headers": "891dcf7373",
@@ -20250,6 +21125,17 @@
       ],
       "telemetry": []
     },
+    "c9f94e550e": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: auth failed for QUERY <realm>/_lint (accept: application/json), for user @matrix-reader:localhost token permissions do not match realm permissions for user. token permissions: [\"read\",\"write\"], user's realm permissions: [\"read\"]",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "ca042aff5b": {
       "status": 404,
       "headers": "712155664f",
@@ -20862,6 +21748,17 @@
       ],
       "telemetry": []
     },
+    "cff6302030": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: run-token call QUERY <realm>/_lint refused: run <uuid> is in realm <public>/, not <realm>/",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d040abd8a2": {
       "status": 403,
       "headers": "0338cf91f0",
@@ -21048,6 +21945,17 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
         "warn realm: run-token call GET <realm>/_info refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "d2313d37d3": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: auth failed for QUERY <realm>/_lint (accept: application/json), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -22313,6 +23221,17 @@
       ],
       "telemetry": []
     },
+    "deff30df2e": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: run-token call QUERY <realm>/_lint refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "df24c359a0": {
       "status": 403,
       "headers": "ca1463a1cd",
@@ -22830,6 +23749,17 @@
       "logs": [],
       "telemetry": []
     },
+    "e5925c41b3": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "The automation run is not running",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: run-token call DELETE <realm>/no-such-file.md refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "e5a223e2a2": {
       "status": 403,
       "headers": "921c69c749",
@@ -23021,6 +23951,17 @@
         "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
         "warn realm: auth failed for POST <realm>/sample.md (accept: application/octet-stream), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
         "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "e79e447505": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: run-token call DELETE <realm>/no-such-file.md refused: run <uuid> is in realm <private>/, not <realm>/",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -23523,6 +24464,17 @@
         "info realm:requests: <-- POST application/octet-stream <realm>/sample.md",
         "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
         "info realm:requests: --> POST application/octet-stream <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "ecb0fd9dbe": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: auth failed for QUERY <realm>/_lint (accept: application/json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -24094,6 +25046,17 @@
       ],
       "telemetry": []
     },
+    "f483e32967": {
+      "status": 401,
+      "headers": "ba1724bd59",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "f484c11fd0": {
       "status": 401,
       "headers": "07d75f3e30",
@@ -24102,6 +25065,18 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/no-such-file.gts",
         "warn realm: auth failed for GET <realm>/no-such-file.gts (accept: application/vnd.card+source) missing auth header",
         "info realm:requests: --> GET application/vnd.card+source <realm>/no-such-file.gts: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "f485372f0b": {
+      "status": 403,
+      "headers": "f6eb70c6b3",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-file.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"DELETE <realm>/.+\",\"message\":\"token refused: insufficient scope, Boxel API realm route, DELETE <realm>/.+, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -24275,6 +25250,18 @@
       ],
       "telemetry": []
     },
+    "f573083b7d": {
+      "status": 403,
+      "headers": "07c83f12c8",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-file.md, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"DELETE <realm>/.+\",\"message\":\"token refused: insufficient scope, Boxel API realm route, DELETE <realm>/.+, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "f579828c17": {
       "status": 401,
       "headers": "514117a73b",
@@ -24338,6 +25325,17 @@
         "info realm:requests: <-- GET text/markdown <realm>/_permissions",
         "warn realm: run-token call GET <realm>/_permissions refused: run <uuid> is in realm <public>/, not <realm>/",
         "info realm:requests: --> GET text/markdown <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "f67a93f966": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -24490,6 +25488,28 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/_permissions",
         "warn realm: auth failed for GET <realm>/_permissions (accept: application/vnd.card+source), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
         "info realm:requests: --> GET application/vnd.card+source <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "f8b344f0ee": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Missing Authorization header",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md?token=REDACTED",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md?token=REDACTED (accept: application/vnd.card+source) missing auth header",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "f8b4728a4a": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "User permissions in the JWT payload do not match the server's permissions",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: auth failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source), for user @matrix-stranger:localhost token permissions do not match realm permissions for user. token permissions: [], user's realm permissions: [\"read\"]",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -24894,6 +25914,17 @@
       ],
       "telemetry": []
     },
+    "fdbc934d37": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token expired",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: JWT verification failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source): jwt expired, expired at <time>",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "fde26cf0ae": {
       "status": 401,
       "headers": "514117a73b",
@@ -24925,6 +25956,17 @@
         "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli, capture tab token: requires write, scopes allow read",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"DELETE <realm>/|/.+(?<!.json)\",\"message\":\"token refused: insufficient scope, Boxel API realm route, DELETE <realm>/|/.+(?<!.json), client boxel-cli\"}",
         "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "fe21bfe208": {
+      "status": 401,
+      "headers": "514117a73b",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: JWT verification failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source): invalid token",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -24961,6 +26003,17 @@
       ],
       "telemetry": []
     },
+    "fec88e6c13": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_lint",
+        "warn realm: run-token call QUERY <realm>/_lint refused: run <uuid> is in realm <private>/, not <realm>/",
+        "info realm:requests: --> QUERY application/json <realm>/_lint: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "feedb0c1a4": {
       "status": 401,
       "headers": "891dcf7373",
@@ -24969,6 +26022,17 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/",
         "warn realm: auth failed for GET <realm>/ (accept: application/vnd.card+source), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
         "info realm:requests: --> GET application/vnd.card+source <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "ff43499b1b": {
+      "status": 401,
+      "headers": "891dcf7373",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+source <realm>/no-such-file.md",
+        "warn realm: JWT verification failed for DELETE <realm>/no-such-file.md (accept: application/vnd.card+source): jwt malformed",
+        "info realm:requests: --> DELETE application/vnd.card+source <realm>/no-such-file.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -25061,6 +26125,49 @@
         "realm's own Matrix user": "2b09c82cc6",
         "render session: owner": "985222cf54",
         "webhook signature": "7d0aac0da5"
+      },
+      "DELETE card+source": {
+        "assume-user: realm's own user as reader": "89caa97987",
+        "automation run token: acts as a revoked user": "6a70aed6d4",
+        "automation run token: acts as the realm's own user": "28280bc456",
+        "automation run token: another realm": "e79e447505",
+        "automation run token: finished run": "e5925c41b3",
+        "automation run token: may only read this realm": "81b74772e2",
+        "automation run token: this realm": "84596026bd",
+        "capture-URL token: reader": "b87cdd6a98",
+        "delegated session: reader, another realm": "4fb59337ec",
+        "delegated session: reader, this realm": "80e5fdf77f",
+        "delegation signature": "83fa9d84b5",
+        "diagnostic session: reader": "b8a6abdb3b",
+        "failed token: JWT-shaped": "42a214f942",
+        "failed token: not a JWT": "5949a1386f",
+        "Grafana secret": "ff43499b1b",
+        "monitoring token": "5949a1386f",
+        "none": "83fa9d84b5",
+        "OAuth tab token: capture": "b1119bf898",
+        "OAuth tab token: run-command": "84596026bd",
+        "OAuth tab token: run-command, boxel:spend-credit": "84596026bd",
+        "OAuth token: boxel:read": "f485372f0b",
+        "OAuth token: boxel:read, assuming the reader": "f485372f0b",
+        "OAuth token: boxel:spend-credit": "f573083b7d",
+        "OAuth token: boxel:write": "84596026bd",
+        "operator token: system-keys": "83c40cb9e1",
+        "realm session: expired": "7786b3c935",
+        "realm session: owner": "84596026bd",
+        "realm session: owner, carrying realm authority": "c3415e48d5",
+        "realm session: reader": "89caa97987",
+        "realm session: revoked": "711d742f12",
+        "realm session: stale permissions": "381b4216bb",
+        "realm session: stranger": "75ad0ef009",
+        "realm session: writer": "84596026bd",
+        "realm-internal": "6046382013",
+        "realm-server session: expired": "7786b3c935",
+        "realm-server session: expired over a week ago": "7786b3c935",
+        "realm-server session: owner": "a2ee1a52cf",
+        "realm-server session: revoked": "711d742f12",
+        "realm's own Matrix user": "84596026bd",
+        "render session: owner": "f67a93f966",
+        "webhook signature": "83fa9d84b5"
       },
       "GET /_automations": {
         "assume-user: realm's own user as reader": "515266fbfe",
@@ -27126,6 +28233,49 @@
         "render session: owner": "43154d8f19",
         "webhook signature": "cba2a06c82"
       },
+      "QUERY /_lint": {
+        "assume-user: realm's own user as reader": "2d1fa9bf1d",
+        "automation run token: acts as a revoked user": "0798f28c48",
+        "automation run token: acts as the realm's own user": "deff30df2e",
+        "automation run token: another realm": "fec88e6c13",
+        "automation run token: finished run": "4b4d0a7d50",
+        "automation run token: may only read this realm": "2d1fa9bf1d",
+        "automation run token: this realm": "2d1fa9bf1d",
+        "capture-URL token: reader": "b2a111bb3a",
+        "delegated session: reader, another realm": "d2313d37d3",
+        "delegated session: reader, this realm": "2d1fa9bf1d",
+        "delegation signature": "1be704b148",
+        "diagnostic session: reader": "a663277da7",
+        "failed token: JWT-shaped": "1a5203e8dd",
+        "failed token: not a JWT": "f483e32967",
+        "Grafana secret": "9867d17365",
+        "monitoring token": "f483e32967",
+        "none": "1be704b148",
+        "OAuth tab token: capture": "2d1fa9bf1d",
+        "OAuth tab token: run-command": "2d1fa9bf1d",
+        "OAuth tab token: run-command, boxel:spend-credit": "2d1fa9bf1d",
+        "OAuth token: boxel:read": "2d1fa9bf1d",
+        "OAuth token: boxel:read, assuming the reader": "79bb81bac7",
+        "OAuth token: boxel:spend-credit": "94e84caee3",
+        "OAuth token: boxel:write": "2d1fa9bf1d",
+        "operator token: system-keys": "11a51ce486",
+        "realm session: expired": "967df75818",
+        "realm session: owner": "2d1fa9bf1d",
+        "realm session: owner, carrying realm authority": "ecb0fd9dbe",
+        "realm session: reader": "2d1fa9bf1d",
+        "realm session: revoked": "3b51043e36",
+        "realm session: stale permissions": "c9f94e550e",
+        "realm session: stranger": "9210881d7c",
+        "realm session: writer": "2d1fa9bf1d",
+        "realm-internal": "605aae2fa5",
+        "realm-server session: expired": "967df75818",
+        "realm-server session: expired over a week ago": "967df75818",
+        "realm-server session: owner": "0c2516c235",
+        "realm-server session: revoked": "3b51043e36",
+        "realm's own Matrix user": "2d1fa9bf1d",
+        "render session: owner": "2d1fa9bf1d",
+        "webhook signature": "1be704b148"
+      },
       "QUERY /_operations": {
         "assume-user: realm's own user as reader": "009668474e",
         "automation run token: acts as a revoked user": "ac3ac460ce",
@@ -27256,6 +28406,49 @@
         "realm's own Matrix user": "d81ac713bd",
         "render session: owner": "985222cf54",
         "webhook signature": "748d98fd49"
+      },
+      "DELETE card+source": {
+        "assume-user: realm's own user as reader": "89caa97987",
+        "automation run token: acts as a revoked user": "48d90527b1",
+        "automation run token: acts as the realm's own user": "63a72331f8",
+        "automation run token: another realm": "9350594d7d",
+        "automation run token: finished run": "4b57e2df27",
+        "automation run token: may only read this realm": "81b74772e2",
+        "automation run token: this realm": "9947811909",
+        "capture-URL token: reader": "f8b344f0ee",
+        "delegated session: reader, another realm": "8f0a37af51",
+        "delegated session: reader, this realm": "80e5fdf77f",
+        "delegation signature": "027cd88ed4",
+        "diagnostic session: reader": "b8a6abdb3b",
+        "failed token: JWT-shaped": "fe21bfe208",
+        "failed token: not a JWT": "3f8db38967",
+        "Grafana secret": "718b5beff5",
+        "monitoring token": "3f8db38967",
+        "none": "027cd88ed4",
+        "OAuth tab token: capture": "668c5ad2d9",
+        "OAuth tab token: run-command": "9947811909",
+        "OAuth tab token: run-command, boxel:spend-credit": "9947811909",
+        "OAuth token: boxel:read": "1a4352f40f",
+        "OAuth token: boxel:read, assuming the reader": "1a4352f40f",
+        "OAuth token: boxel:spend-credit": "68b3cad921",
+        "OAuth token: boxel:write": "9947811909",
+        "operator token: system-keys": "0a74b00b15",
+        "realm session: expired": "fdbc934d37",
+        "realm session: owner": "9947811909",
+        "realm session: owner, carrying realm authority": "8c63102c06",
+        "realm session: reader": "89caa97987",
+        "realm session: revoked": "a6e8fd1a0c",
+        "realm session: stale permissions": "4bcfbfa350",
+        "realm session: stranger": "f8b4728a4a",
+        "realm session: writer": "9947811909",
+        "realm-internal": "91937b8167",
+        "realm-server session: expired": "fdbc934d37",
+        "realm-server session: expired over a week ago": "fdbc934d37",
+        "realm-server session: owner": "72b95a28e9",
+        "realm-server session: revoked": "a6e8fd1a0c",
+        "realm's own Matrix user": "9947811909",
+        "render session: owner": "f67a93f966",
+        "webhook signature": "027cd88ed4"
       },
       "GET /_automations": {
         "assume-user: realm's own user as reader": "678a49d56e",
@@ -29321,6 +30514,49 @@
         "render session: owner": "43154d8f19",
         "webhook signature": "208e56acaa"
       },
+      "QUERY /_lint": {
+        "assume-user: realm's own user as reader": "71a5f465e7",
+        "automation run token: acts as a revoked user": "46881a164a",
+        "automation run token: acts as the realm's own user": "993b001905",
+        "automation run token: another realm": "3622553b55",
+        "automation run token: finished run": "3eea774dc5",
+        "automation run token: may only read this realm": "71a5f465e7",
+        "automation run token: this realm": "71a5f465e7",
+        "capture-URL token: reader": "788c994023",
+        "delegated session: reader, another realm": "71a5f465e7",
+        "delegated session: reader, this realm": "71a5f465e7",
+        "delegation signature": "71a5f465e7",
+        "diagnostic session: reader": "0c961b683f",
+        "failed token: JWT-shaped": "71a5f465e7",
+        "failed token: not a JWT": "18f2f73a98",
+        "Grafana secret": "71a5f465e7",
+        "monitoring token": "18f2f73a98",
+        "none": "71a5f465e7",
+        "OAuth tab token: capture": "71a5f465e7",
+        "OAuth tab token: run-command": "71a5f465e7",
+        "OAuth tab token: run-command, boxel:spend-credit": "71a5f465e7",
+        "OAuth token: boxel:read": "71a5f465e7",
+        "OAuth token: boxel:read, assuming the reader": "1f7e699643",
+        "OAuth token: boxel:spend-credit": "455b466afa",
+        "OAuth token: boxel:write": "71a5f465e7",
+        "operator token: system-keys": "71a5f465e7",
+        "realm session: expired": "71a5f465e7",
+        "realm session: owner": "71a5f465e7",
+        "realm session: owner, carrying realm authority": "71a5f465e7",
+        "realm session: reader": "71a5f465e7",
+        "realm session: revoked": "71a5f465e7",
+        "realm session: stale permissions": "71a5f465e7",
+        "realm session: stranger": "71a5f465e7",
+        "realm session: writer": "71a5f465e7",
+        "realm-internal": "5afd678537",
+        "realm-server session: expired": "71a5f465e7",
+        "realm-server session: expired over a week ago": "71a5f465e7",
+        "realm-server session: owner": "71a5f465e7",
+        "realm-server session: revoked": "71a5f465e7",
+        "realm's own Matrix user": "71a5f465e7",
+        "render session: owner": "71a5f465e7",
+        "webhook signature": "71a5f465e7"
+      },
       "QUERY /_operations": {
         "assume-user: realm's own user as reader": "c6ff190504",
         "automation run token: acts as a revoked user": "8997d3fd42",
@@ -29451,6 +30687,49 @@
         "realm's own Matrix user": "9b78284e61",
         "render session: owner": "985222cf54",
         "webhook signature": "8d6bd74024"
+      },
+      "DELETE card+source": {
+        "assume-user: realm's own user as reader": "3cea177dda",
+        "automation run token: acts as a revoked user": "6a70aed6d4",
+        "automation run token: acts as the realm's own user": "28280bc456",
+        "automation run token: another realm": "e79e447505",
+        "automation run token: finished run": "e5925c41b3",
+        "automation run token: may only read this realm": "81b74772e2",
+        "automation run token: this realm": "490e8245d5",
+        "capture-URL token: reader": "af131a671a",
+        "delegated session: reader, another realm": "4fb59337ec",
+        "delegated session: reader, this realm": "80e5fdf77f",
+        "delegation signature": "7a43783591",
+        "diagnostic session: reader": "b8a6abdb3b",
+        "failed token: JWT-shaped": "42a214f942",
+        "failed token: not a JWT": "5949a1386f",
+        "Grafana secret": "ff43499b1b",
+        "monitoring token": "5949a1386f",
+        "none": "7a43783591",
+        "OAuth tab token: capture": "b1119bf898",
+        "OAuth tab token: run-command": "490e8245d5",
+        "OAuth tab token: run-command, boxel:spend-credit": "490e8245d5",
+        "OAuth token: boxel:read": "f485372f0b",
+        "OAuth token: boxel:read, assuming the reader": "f485372f0b",
+        "OAuth token: boxel:spend-credit": "f573083b7d",
+        "OAuth token: boxel:write": "490e8245d5",
+        "operator token: system-keys": "83c40cb9e1",
+        "realm session: expired": "7786b3c935",
+        "realm session: owner": "490e8245d5",
+        "realm session: owner, carrying realm authority": "c3415e48d5",
+        "realm session: reader": "3cea177dda",
+        "realm session: revoked": "711d742f12",
+        "realm session: stale permissions": "381b4216bb",
+        "realm session: stranger": "2a10018fd3",
+        "realm session: writer": "490e8245d5",
+        "realm-internal": "6046382013",
+        "realm-server session: expired": "7786b3c935",
+        "realm-server session: expired over a week ago": "7786b3c935",
+        "realm-server session: owner": "a2ee1a52cf",
+        "realm-server session: revoked": "711d742f12",
+        "realm's own Matrix user": "490e8245d5",
+        "render session: owner": "f67a93f966",
+        "webhook signature": "7a43783591"
       },
       "GET /_automations": {
         "assume-user: realm's own user as reader": "7e8c9943cd",
@@ -29632,16 +30911,16 @@
         "automation run token: finished run": "158f3ae2f7",
         "automation run token: may only read this realm": "63ba5eb9bf",
         "automation run token: this realm": "63ba5eb9bf",
-        "capture-URL token: reader": "3f40a36f90",
+        "capture-URL token: reader": "6d2e5ef4e4",
         "delegated session: reader, another realm": "377984f764",
         "delegated session: reader, this realm": "63ba5eb9bf",
-        "delegation signature": "037c7122cc",
+        "delegation signature": "a10b6684e7",
         "diagnostic session: reader": "99206cd281",
         "failed token: JWT-shaped": "c357df14b7",
         "failed token: not a JWT": "de3e710cda",
         "Grafana secret": "37fb27a4a4",
         "monitoring token": "de3e710cda",
-        "none": "037c7122cc",
+        "none": "a10b6684e7",
         "OAuth tab token: capture": "63ba5eb9bf",
         "OAuth tab token: run-command": "63ba5eb9bf",
         "OAuth tab token: run-command, boxel:spend-credit": "63ba5eb9bf",
@@ -29665,7 +30944,7 @@
         "realm-server session: revoked": "2cd6014190",
         "realm's own Matrix user": "63ba5eb9bf",
         "render session: owner": "63ba5eb9bf",
-        "webhook signature": "037c7122cc"
+        "webhook signature": "a10b6684e7"
       },
       "GET /_mtimes": {
         "assume-user: realm's own user as reader": "6d039d2e44",
@@ -31516,6 +32795,49 @@
         "render session: owner": "43154d8f19",
         "webhook signature": "cba2a06c82"
       },
+      "QUERY /_lint": {
+        "assume-user: realm's own user as reader": "9f21284f98",
+        "automation run token: acts as a revoked user": "0798f28c48",
+        "automation run token: acts as the realm's own user": "deff30df2e",
+        "automation run token: another realm": "fec88e6c13",
+        "automation run token: finished run": "4b4d0a7d50",
+        "automation run token: may only read this realm": "9f21284f98",
+        "automation run token: this realm": "9f21284f98",
+        "capture-URL token: reader": "b2a111bb3a",
+        "delegated session: reader, another realm": "d2313d37d3",
+        "delegated session: reader, this realm": "9f21284f98",
+        "delegation signature": "1be704b148",
+        "diagnostic session: reader": "3aee576f71",
+        "failed token: JWT-shaped": "1a5203e8dd",
+        "failed token: not a JWT": "f483e32967",
+        "Grafana secret": "9867d17365",
+        "monitoring token": "f483e32967",
+        "none": "1be704b148",
+        "OAuth tab token: capture": "9f21284f98",
+        "OAuth tab token: run-command": "9f21284f98",
+        "OAuth tab token: run-command, boxel:spend-credit": "9f21284f98",
+        "OAuth token: boxel:read": "9f21284f98",
+        "OAuth token: boxel:read, assuming the reader": "79bb81bac7",
+        "OAuth token: boxel:spend-credit": "94e84caee3",
+        "OAuth token: boxel:write": "9f21284f98",
+        "operator token: system-keys": "11a51ce486",
+        "realm session: expired": "967df75818",
+        "realm session: owner": "9f21284f98",
+        "realm session: owner, carrying realm authority": "ecb0fd9dbe",
+        "realm session: reader": "9f21284f98",
+        "realm session: revoked": "3b51043e36",
+        "realm session: stale permissions": "c9f94e550e",
+        "realm session: stranger": "96661f0498",
+        "realm session: writer": "9f21284f98",
+        "realm-internal": "605aae2fa5",
+        "realm-server session: expired": "967df75818",
+        "realm-server session: expired over a week ago": "967df75818",
+        "realm-server session: owner": "0c2516c235",
+        "realm-server session: revoked": "3b51043e36",
+        "realm's own Matrix user": "9f21284f98",
+        "render session: owner": "9f21284f98",
+        "webhook signature": "1be704b148"
+      },
       "QUERY /_operations": {
         "assume-user: realm's own user as reader": "fc111a3d21",
         "automation run token: acts as a revoked user": "ac3ac460ce",
@@ -31646,6 +32968,49 @@
         "realm's own Matrix user": "9b78284e61",
         "render session: owner": "985222cf54",
         "webhook signature": "7d0aac0da5"
+      },
+      "DELETE card+source": {
+        "assume-user: realm's own user as reader": "89caa97987",
+        "automation run token: acts as a revoked user": "6a70aed6d4",
+        "automation run token: acts as the realm's own user": "28280bc456",
+        "automation run token: another realm": "ae3dc1dcac",
+        "automation run token: finished run": "e5925c41b3",
+        "automation run token: may only read this realm": "81b74772e2",
+        "automation run token: this realm": "490e8245d5",
+        "capture-URL token: reader": "b87cdd6a98",
+        "delegated session: reader, another realm": "8bb6d08e86",
+        "delegated session: reader, this realm": "80e5fdf77f",
+        "delegation signature": "83fa9d84b5",
+        "diagnostic session: reader": "b8a6abdb3b",
+        "failed token: JWT-shaped": "42a214f942",
+        "failed token: not a JWT": "5949a1386f",
+        "Grafana secret": "ff43499b1b",
+        "monitoring token": "5949a1386f",
+        "none": "83fa9d84b5",
+        "OAuth tab token: capture": "b1119bf898",
+        "OAuth tab token: run-command": "490e8245d5",
+        "OAuth tab token: run-command, boxel:spend-credit": "490e8245d5",
+        "OAuth token: boxel:read": "f485372f0b",
+        "OAuth token: boxel:read, assuming the reader": "f485372f0b",
+        "OAuth token: boxel:spend-credit": "f573083b7d",
+        "OAuth token: boxel:write": "490e8245d5",
+        "operator token: system-keys": "83c40cb9e1",
+        "realm session: expired": "7786b3c935",
+        "realm session: owner": "490e8245d5",
+        "realm session: owner, carrying realm authority": "c3415e48d5",
+        "realm session: reader": "89caa97987",
+        "realm session: revoked": "711d742f12",
+        "realm session: stale permissions": "381b4216bb",
+        "realm session: stranger": "75ad0ef009",
+        "realm session: writer": "490e8245d5",
+        "realm-internal": "6046382013",
+        "realm-server session: expired": "7786b3c935",
+        "realm-server session: expired over a week ago": "7786b3c935",
+        "realm-server session: owner": "a2ee1a52cf",
+        "realm-server session: revoked": "711d742f12",
+        "realm's own Matrix user": "490e8245d5",
+        "render session: owner": "f67a93f966",
+        "webhook signature": "83fa9d84b5"
       },
       "GET /_automations": {
         "assume-user: realm's own user as reader": "7e8c9943cd",
@@ -33711,6 +35076,49 @@
         "render session: owner": "43154d8f19",
         "webhook signature": "cba2a06c82"
       },
+      "QUERY /_lint": {
+        "assume-user: realm's own user as reader": "9f21284f98",
+        "automation run token: acts as a revoked user": "0798f28c48",
+        "automation run token: acts as the realm's own user": "deff30df2e",
+        "automation run token: another realm": "cff6302030",
+        "automation run token: finished run": "4b4d0a7d50",
+        "automation run token: may only read this realm": "9f21284f98",
+        "automation run token: this realm": "9f21284f98",
+        "capture-URL token: reader": "b2a111bb3a",
+        "delegated session: reader, another realm": "5a4026c610",
+        "delegated session: reader, this realm": "9f21284f98",
+        "delegation signature": "1be704b148",
+        "diagnostic session: reader": "3aee576f71",
+        "failed token: JWT-shaped": "1a5203e8dd",
+        "failed token: not a JWT": "f483e32967",
+        "Grafana secret": "9867d17365",
+        "monitoring token": "f483e32967",
+        "none": "1be704b148",
+        "OAuth tab token: capture": "9f21284f98",
+        "OAuth tab token: run-command": "9f21284f98",
+        "OAuth tab token: run-command, boxel:spend-credit": "9f21284f98",
+        "OAuth token: boxel:read": "9f21284f98",
+        "OAuth token: boxel:read, assuming the reader": "79bb81bac7",
+        "OAuth token: boxel:spend-credit": "94e84caee3",
+        "OAuth token: boxel:write": "9f21284f98",
+        "operator token: system-keys": "11a51ce486",
+        "realm session: expired": "967df75818",
+        "realm session: owner": "9f21284f98",
+        "realm session: owner, carrying realm authority": "ecb0fd9dbe",
+        "realm session: reader": "9f21284f98",
+        "realm session: revoked": "3b51043e36",
+        "realm session: stale permissions": "c9f94e550e",
+        "realm session: stranger": "9210881d7c",
+        "realm session: writer": "9f21284f98",
+        "realm-internal": "605aae2fa5",
+        "realm-server session: expired": "967df75818",
+        "realm-server session: expired over a week ago": "967df75818",
+        "realm-server session: owner": "0c2516c235",
+        "realm-server session: revoked": "3b51043e36",
+        "realm's own Matrix user": "9f21284f98",
+        "render session: owner": "9f21284f98",
+        "webhook signature": "1be704b148"
+      },
       "QUERY /_operations": {
         "assume-user: realm's own user as reader": "fc111a3d21",
         "automation run token: acts as a revoked user": "ac3ac460ce",
@@ -33841,6 +35249,49 @@
         "realm's own Matrix user": "32610d8fec",
         "render session: owner": "985222cf54",
         "webhook signature": "748d98fd49"
+      },
+      "DELETE card+source": {
+        "assume-user: realm's own user as reader": "89caa97987",
+        "automation run token: acts as a revoked user": "48d90527b1",
+        "automation run token: acts as the realm's own user": "63a72331f8",
+        "automation run token: another realm": "9350594d7d",
+        "automation run token: finished run": "4b57e2df27",
+        "automation run token: may only read this realm": "81b74772e2",
+        "automation run token: this realm": "92dea8c4b9",
+        "capture-URL token: reader": "f8b344f0ee",
+        "delegated session: reader, another realm": "8f0a37af51",
+        "delegated session: reader, this realm": "80e5fdf77f",
+        "delegation signature": "027cd88ed4",
+        "diagnostic session: reader": "b8a6abdb3b",
+        "failed token: JWT-shaped": "fe21bfe208",
+        "failed token: not a JWT": "3f8db38967",
+        "Grafana secret": "718b5beff5",
+        "monitoring token": "3f8db38967",
+        "none": "027cd88ed4",
+        "OAuth tab token: capture": "668c5ad2d9",
+        "OAuth tab token: run-command": "92dea8c4b9",
+        "OAuth tab token: run-command, boxel:spend-credit": "92dea8c4b9",
+        "OAuth token: boxel:read": "1a4352f40f",
+        "OAuth token: boxel:read, assuming the reader": "1a4352f40f",
+        "OAuth token: boxel:spend-credit": "68b3cad921",
+        "OAuth token: boxel:write": "92dea8c4b9",
+        "operator token: system-keys": "0a74b00b15",
+        "realm session: expired": "fdbc934d37",
+        "realm session: owner": "92dea8c4b9",
+        "realm session: owner, carrying realm authority": "8c63102c06",
+        "realm session: reader": "89caa97987",
+        "realm session: revoked": "a6e8fd1a0c",
+        "realm session: stale permissions": "4bcfbfa350",
+        "realm session: stranger": "f8b4728a4a",
+        "realm session: writer": "92dea8c4b9",
+        "realm-internal": "91937b8167",
+        "realm-server session: expired": "fdbc934d37",
+        "realm-server session: expired over a week ago": "fdbc934d37",
+        "realm-server session: owner": "72b95a28e9",
+        "realm-server session: revoked": "a6e8fd1a0c",
+        "realm's own Matrix user": "92dea8c4b9",
+        "render session: owner": "f67a93f966",
+        "webhook signature": "027cd88ed4"
       },
       "GET /_automations": {
         "assume-user: realm's own user as reader": "826479551b",
@@ -35905,6 +37356,49 @@
         "realm's own Matrix user": "f11389ba1a",
         "render session: owner": "43154d8f19",
         "webhook signature": "208e56acaa"
+      },
+      "QUERY /_lint": {
+        "assume-user: realm's own user as reader": "796eee29b7",
+        "automation run token: acts as a revoked user": "46881a164a",
+        "automation run token: acts as the realm's own user": "993b001905",
+        "automation run token: another realm": "3622553b55",
+        "automation run token: finished run": "3eea774dc5",
+        "automation run token: may only read this realm": "796eee29b7",
+        "automation run token: this realm": "796eee29b7",
+        "capture-URL token: reader": "81ad49f6f4",
+        "delegated session: reader, another realm": "796eee29b7",
+        "delegated session: reader, this realm": "796eee29b7",
+        "delegation signature": "796eee29b7",
+        "diagnostic session: reader": "1b967be529",
+        "failed token: JWT-shaped": "796eee29b7",
+        "failed token: not a JWT": "18f2f73a98",
+        "Grafana secret": "796eee29b7",
+        "monitoring token": "18f2f73a98",
+        "none": "796eee29b7",
+        "OAuth tab token: capture": "796eee29b7",
+        "OAuth tab token: run-command": "796eee29b7",
+        "OAuth tab token: run-command, boxel:spend-credit": "796eee29b7",
+        "OAuth token: boxel:read": "796eee29b7",
+        "OAuth token: boxel:read, assuming the reader": "1f7e699643",
+        "OAuth token: boxel:spend-credit": "455b466afa",
+        "OAuth token: boxel:write": "796eee29b7",
+        "operator token: system-keys": "796eee29b7",
+        "realm session: expired": "796eee29b7",
+        "realm session: owner": "796eee29b7",
+        "realm session: owner, carrying realm authority": "796eee29b7",
+        "realm session: reader": "796eee29b7",
+        "realm session: revoked": "796eee29b7",
+        "realm session: stale permissions": "796eee29b7",
+        "realm session: stranger": "796eee29b7",
+        "realm session: writer": "796eee29b7",
+        "realm-internal": "5afd678537",
+        "realm-server session: expired": "796eee29b7",
+        "realm-server session: expired over a week ago": "796eee29b7",
+        "realm-server session: owner": "796eee29b7",
+        "realm-server session: revoked": "796eee29b7",
+        "realm's own Matrix user": "796eee29b7",
+        "render session: owner": "796eee29b7",
+        "webhook signature": "796eee29b7"
       },
       "QUERY /_operations": {
         "assume-user: realm's own user as reader": "9823221e27",

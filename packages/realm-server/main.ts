@@ -29,15 +29,12 @@ import {
   CachingDefinitionLookup,
   claimHostShellGeneration,
   reportableHostShellGeneration,
-  DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-  DEFAULT_CARD_SIZE_LIMIT_BYTES,
-  DEFAULT_FILE_SIZE_LIMIT_BYTES,
-  DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
   parseRateLimitSpec,
   markRealmPublishable,
   ri,
 } from '@cardstack/runtime-common';
 import { NodeAdapter } from './node-realm.ts';
+import { sizeLimitsFromEnv } from './lib/size-limits.ts';
 import yargs from 'yargs';
 import { RealmServer } from './server.ts';
 import * as Sentry from '@sentry/node';
@@ -114,7 +111,9 @@ import {
 import { systemInitiatedIndexPriority } from '@cardstack/runtime-common/jobs/indexing';
 import { checkPricingAtStartup } from './lib/pricing.ts';
 import { recordCurrentPricing } from './lib/metered-charge.ts';
+import { startRecordingFileTraffic } from './lib/file-traffic.ts';
 import { transpilerIdentity } from './lib/transpiler-identity.ts';
+import { ModuleCompilePool } from './lib/module-compile-pool.ts';
 import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
 import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
 
@@ -749,6 +748,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     process.exit(-2);
   }
   let realms: Realm[] = [];
+  let sizeLimits = sizeLimitsFromEnv();
   let dbAdapter = new PgAdapter({ autoMigrate });
   let queue = new PgQueuePublisher(dbAdapter);
   await reportPlaintextCensus(dbAdapter);
@@ -758,6 +758,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // a slow or failing insert never holds up the start; `recordCurrentPricing`
   // logs any failure.
   void recordCurrentPricing(dbAdapter, 'realm-server');
+  let stopRecordingFileTraffic = startRecordingFileTraffic(dbAdapter);
   // DB-backed job-scoped search cache, shared across replicas via Postgres.
   // One instance per process, shared between the request handlers (via
   // RealmServer → createRoutes) and the JobsFinishedListener so a
@@ -771,10 +772,14 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // before a search storm — not only inside saturation windows.
   // The session table is read on a connection of its own, outside the pool,
   // so a starved pool cannot silence the reading that explains it.
+  // Compiles every mounted realm's modules on worker threads, so a large
+  // module's compile holds up only its own request.
+  let moduleCompilePool = new ModuleCompilePool();
   let sessionSampling = startSessionSampling(new SessionProbe());
   let stopHealthSampler = startHealthSampler({
     connectionStats: () => dbAdapter.connectionStats,
     sessionStats: sessionSampling.latest,
+    compilePoolStats: () => moduleCompilePool.takeStats(),
   });
   let reconciler: RealmRegistryReconciler | undefined;
   let fileChangesListener: RealmFileChangesListener | undefined;
@@ -1019,20 +1024,11 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           // each direction.
           transpileCoordinator: moduleCacheCoordinator,
           transpilerIdentity: transpilerId,
-          cardSizeLimitBytes: Number(
-            process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
-          ),
-          fileSizeLimitBytes: Number(
-            process.env.FILE_SIZE_LIMIT_BYTES ?? DEFAULT_FILE_SIZE_LIMIT_BYTES,
-          ),
-          audioSizeLimitBytes: Number(
-            process.env.AUDIO_SIZE_LIMIT_BYTES ??
-              DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-          ),
-          videoSizeLimitBytes: Number(
-            process.env.VIDEO_SIZE_LIMIT_BYTES ??
-              DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
-          ),
+          moduleCompiler: moduleCompilePool.compile,
+          cardSizeLimitBytes: sizeLimits.card,
+          fileSizeLimitBytes: sizeLimits.file,
+          audioSizeLimitBytes: sizeLimits.audio,
+          videoSizeLimitBytes: sizeLimits.video,
           mediaCacheAdapter,
           cardDocumentCache,
           realmFor: (url: URL) =>
@@ -1223,6 +1219,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           moduleCacheCoordinator?.shutDown(),
           livenessResponder?.stop(),
           sessionSampling.stop(),
+          stopRecordingFileTraffic(),
         ]);
         // Stopped only once the responder is gone, never before: the loop is
         // still turning while the shutdown above runs, and a check arriving in

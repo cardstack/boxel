@@ -80,8 +80,16 @@ export interface BaseDescriptor<P = unknown> {
 // the rest of the server, and are taken besides: rendering a card or a file
 // (`capture`), loading a module to render (`prerender-module`), and loading a
 // definition the cache doesn't hold (`definition-miss`), which only the work
-// learns, so the work takes it itself (`WorkLimits`).
-export type RateBucket = 'call' | 'capture' | 'prerender-module' | WorkBucket;
+// learns, so the work takes it itself (`WorkLimits`). `create-workspace` is
+// for making a workspace, which mounts a realm and queues its first full
+// index, and which a connection can't undo, so a model stuck in a loop stops
+// after a few.
+export type RateBucket =
+  | 'call'
+  | 'capture'
+  | 'prerender-module'
+  | 'create-workspace'
+  | WorkBucket;
 
 // A bucket only the work can tell it needs, as it runs.
 export type WorkBucket = 'definition-miss';

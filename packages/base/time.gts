@@ -1,8 +1,11 @@
 import { FieldDef, Component, field, contains } from './card-api';
 import StringField from './string';
 import { action } from '@ember/object';
-import { eq, not, formatDateTime } from '@cardstack/boxel-ui/helpers';
-import { BoxelInput } from '@cardstack/boxel-ui/components';
+import { fieldLabel } from './helpers/field-label';
+import { formatDateTime } from '@cardstack/boxel-ui/helpers';
+import { eq, not } from '@cardstack/pretui/helpers';
+import { Field } from '@cardstack/pretui/components/field';
+import { TimeInput } from '@cardstack/pretui/components/time-input';
 import ClockIcon from '@cardstack/boxel-icons/clock';
 import { TimeSlots } from './components/time-slots';
 import { nowDate } from './helpers/clock';
@@ -17,20 +20,64 @@ interface TimeConfiguration {
 }
 
 class TimeFieldEdit extends Component<typeof TimeField> {
+  // The time is a group of segments no <label for> can point at, so it names
+  // itself in the words the form shows.
+  get label() {
+    return fieldLabel(this.args.fieldName, 'Time');
+  }
+
+  // 12-hour unless configured otherwise, as the embedded view shows it
+  get hourCycle() {
+    let hourCycle = (this.args.configuration as TimeConfiguration | undefined)
+      ?.hourCycle;
+    return hourCycle === 'h23' || hourCycle === 'h24' ? '24' : '12';
+  }
+
+  // An unset time is null, which TimeInput reads as empty; undefined would
+  // leave it showing the last time it had
+  get value() {
+    return this.args.model?.value ?? null;
+  }
+
+  // A stored time with seconds shows them. While the time is empty the last
+  // answer holds, so clearing a segment keeps the seconds segment. The answer
+  // is a plain field, which the getter updates as it reads.
+  private secondsShown = false;
+  get withSeconds() {
+    let value = this.args.model?.value;
+    if (value) {
+      this.secondsShown = /^\d{2}:\d{2}:\d{2}$/.test(value);
+    }
+    return this.secondsShown;
+  }
+
+  // An incomplete time reports '', which clears the stored value as a
+  // cleared native time input did.
   @action
   updateTime(value: string) {
     this.args.model.value = value;
   }
 
   <template>
-    <BoxelInput
-      @type='time'
-      @id='time-input'
-      @value={{@model.value}}
-      @onInput={{this.updateTime}}
-      @disabled={{not @canEdit}}
-      data-test-time-input
-    />
+    <Field @reserveMessage={{false}} class='time-field-edit'>
+      <TimeInput
+        @value={{this.value}}
+        @onValueChange={{this.updateTime}}
+        @label={{this.label}}
+        @hourCycle={{this.hourCycle}}
+        @withSeconds={{this.withSeconds}}
+        @disabled={{not @canEdit}}
+        data-test-time-input
+      />
+    </Field>
+
+    <style scoped>
+      /* the app's full control size, beside the edit form's other inputs */
+      .time-field-edit {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+    </style>
   </template>
 }
 

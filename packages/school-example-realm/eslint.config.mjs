@@ -56,6 +56,10 @@ export default defineConfig([
     files: ['**/*.ts'],
     rules: CARD_CODE_RULES,
   },
+  {
+    files: ['**/*.ts', '**/*.gts'],
+    extends: [boxel.configs.definitions],
+  },
   gtsBlock({
     extraExtends: [boxel.configs.recommended],
     rules: {

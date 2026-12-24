@@ -1,7 +1,8 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { createServer, type AddressInfo, type Socket } from 'net';
 import { basename } from 'path';
-import type { PgAdapter } from '@cardstack/postgres';
+import { PgAdapter } from '@cardstack/postgres';
 import { setupDB } from './helpers/index.ts';
 
 // A Postgres connection can die under a healthy process — a failover, a
@@ -102,3 +103,59 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 });
+
+module(
+  `${basename(import.meta.filename)} | a server that never answers`,
+  function () {
+    test('fails every query within the connect timeout, those waiting for a turn included', async function (assert) {
+      let sockets: Socket[] = [];
+      // Accepts connections and never speaks, as a host does that is reachable
+      // but stuck.
+      let server = createServer((socket) => sockets.push(socket));
+      await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', resolve),
+      );
+      let env = { host: process.env.PGHOST, port: process.env.PGPORT };
+      process.env.PGHOST = '127.0.0.1';
+      process.env.PGPORT = String((server.address() as AddressInfo).port);
+      let dbAdapter = new PgAdapter({ connectTimeoutMs: 100 });
+      try {
+        // More queries than the pool has connections, so the later ones get a
+        // turn only if the timed-out attempts give theirs back.
+        let results = await Promise.race([
+          Promise.allSettled(
+            Array.from({ length: 200 }, () => dbAdapter.execute('SELECT 1')),
+          ),
+          new Promise<'hung'>((resolve) =>
+            setTimeout(() => resolve('hung'), 20_000).unref(),
+          ),
+        ]);
+        assert.notStrictEqual(results, 'hung', 'every query settles');
+        if (results !== 'hung') {
+          assert.deepEqual(
+            [...new Set(results.map(({ status }) => status))],
+            ['rejected'],
+          );
+          assert.true(
+            sockets.length > 100,
+            `each query made its own attempt (${sockets.length})`,
+          );
+        }
+      } finally {
+        restoreEnv('PGHOST', env.host);
+        restoreEnv('PGPORT', env.port);
+        sockets.forEach((socket) => socket.destroy());
+        server.close();
+        await dbAdapter.close();
+      }
+    });
+  },
+);
+
+function restoreEnv(name: string, value: string | undefined) {
+  if (value === undefined) {
+    delete process.env[name];
+  } else {
+    process.env[name] = value;
+  }
+}

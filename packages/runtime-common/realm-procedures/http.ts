@@ -2,8 +2,12 @@ import {
   anonymousCountRefusal,
   countRefusalResponse,
 } from '../anonymous-admission.ts';
+import { RESOURCE_ALREADY_EXISTS_TITLE } from '../constants.ts';
 import { errorsDocument } from '../card-operations/envelope.ts';
-import { AUTHENTICATION_REQUIRED } from '../card-operations/types.ts';
+import {
+  AUTHENTICATION_REQUIRED,
+  type OperationError,
+} from '../card-operations/types.ts';
 import { CONNECT_SESSION_DEAD } from '../connect-session.ts';
 import { createResponse } from '../create-response.ts';
 import {
@@ -18,6 +22,7 @@ import { SupportedMimeType } from '../router.ts';
 import { buildSearchErrorBody, searchErrorHeaders } from '../search-utils.ts';
 import { shownMessage } from './disclose.ts';
 import type {
+  AtomicWriteRefusal,
   CardWriteError,
   FileWriteError,
   Refusal,
@@ -192,7 +197,7 @@ export function httpResponseFor(
       return responseWithError(
         new CardError(message, {
           status: 409,
-          title: 'Resource already exists',
+          title: RESOURCE_ALREADY_EXISTS_TITLE,
           id: reason.id,
         }),
         requestContext,
@@ -216,6 +221,8 @@ export function httpResponseFor(
       );
     case 'file-write-refused':
       return fileWriteRefusalResponse(reason.error, requestContext);
+    case 'atomic-write-refused':
+      return atomicWriteRefusedResponse(reason.refused, requestContext);
     case 'run-staged':
       return responseWithError(
         new CardError(message, { status: 406, id: reason.id }),
@@ -256,6 +263,8 @@ export function httpResponseFor(
         },
         requestContext,
       });
+    case 'operations-refused':
+      return operationsErrorResponse(reason.error, requestContext);
     case 'invalid-query':
       return createResponse({
         body: JSON.stringify(buildSearchErrorBody(message)),
@@ -294,6 +303,32 @@ export function httpResponseFor(
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+// An operations batch's refusal or failure, as the envelope answers it: its
+// error document at its status. A batch is never HTTP-cached, and a refusal
+// for a limit says when to come back as the header a client's backoff reads,
+// as well as in `meta`.
+export function operationsErrorResponse(
+  error: OperationError,
+  requestContext: RequestContext,
+): Response {
+  let retryAfterSeconds = error.meta?.retryAfterSeconds;
+  return createResponse({
+    body: JSON.stringify(errorsDocument(error), null, 2),
+    init: {
+      status: error.status,
+      headers: {
+        'content-type': SupportedMimeType.BoxelOperations,
+        'cache-control': 'no-store',
+        ...((error.status === 429 || error.status === 503) &&
+        typeof retryAfterSeconds === 'number'
+          ? { 'Retry-After': String(retryAfterSeconds) }
+          : {}),
+      },
+    },
+    requestContext,
+  });
 }
 
 // A card write's refusal as the `CardError` the card routes answer it with:
@@ -372,6 +407,41 @@ export function fileWriteCardError({
     error.meta = meta;
   }
   return error;
+}
+
+// An atomic batch's refusal, in the words `/_atomic` answers it with (see
+// `AtomicWriteRefusal`).
+function atomicWriteRefusedResponse(
+  refused: AtomicWriteRefusal,
+  requestContext: RequestContext,
+): Response {
+  switch (refused.as) {
+    case 'errors':
+      return createResponse({
+        body: JSON.stringify({ errors: refused.errors }),
+        init: {
+          status: refused.status,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
+    case 'card-error': {
+      let error = new CardError(String(refused.body.detail ?? ''), {
+        status: refused.status,
+        ...(refused.title !== undefined ? { title: refused.title } : {}),
+      });
+      if (refused.retryAfterSeconds !== undefined) {
+        error.meta = { retryAfterSeconds: refused.retryAfterSeconds };
+      }
+      return responseWithError(refused.body, error, requestContext);
+    }
+    case 'run-not-running':
+      return createResponse({
+        body: 'The automation run is not running',
+        init: { status: 401 },
+        requestContext,
+      });
+  }
 }
 
 // The response a refusal Disclose masked is given (see `disclose.ts`).
