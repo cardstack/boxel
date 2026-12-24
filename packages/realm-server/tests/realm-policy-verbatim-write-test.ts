@@ -1240,7 +1240,7 @@ export class Flyer extends CardDef {}
       );
     });
 
-    test('a policy-only writer checks its own module write, and a dependent it can’t read is withheld and counted', async function (assert) {
+    test('a policy-only writer checks its own module write, and the cards it broke are withheld and counted', async function (assert) {
       let written = await write(
         'memo.gts',
         AUTH.teacher(),
@@ -1251,37 +1251,34 @@ export class Flyer extends CardDef {}
       let reader = await report(AUTH.reader(), 'teacher-module');
       assert.strictEqual(reader.status, 200, status(reader));
       let whole = reader.body as Report;
-      let unreadable = (url: string) =>
-        url.startsWith(`${EDUCATION}boards/`) ||
-        url === `${EDUCATION}memo-board.gts`;
-      let hidden = whole.data.filter(({ attributes }) =>
-        unreadable(attributes.url),
+      let found = whole.data.map(({ attributes }) => attributes.url);
+      assert.ok(
+        found.includes(`${EDUCATION}memos/m0.json`),
+        `the memo fails with the module it uses: ${JSON.stringify(found)}`,
       );
       assert.ok(
-        hidden.length > 0,
-        `the board fails with the module it uses: ${JSON.stringify(whole.data.map((f) => f.attributes.url))}`,
+        found.some((url) => url.startsWith(`${EDUCATION}boards/`)),
+        `and so does the board: ${JSON.stringify(found)}`,
       );
 
       let response = await report(AUTH.teacher(), 'teacher-module');
       assert.strictEqual(response.status, 200, status(response));
       let body = response.body as Report;
-      assert.strictEqual(body.meta.write.outcome, 'errors');
-      assert.deepEqual(
-        body.data,
-        whole.data.filter(({ attributes }) => !unreadable(attributes.url)),
-        'every finding on a path the writer may read, and none other',
+      assert.strictEqual(
+        body.meta.write.outcome,
+        'errors',
+        'the write still reads as having errors',
       );
-      assert.ok(
-        body.data.some(
-          ({ attributes }) => attributes.url === `${EDUCATION}memos/m0.json`,
-        ),
-        'the memo that uses the module is reported',
-      );
-      assert.strictEqual(body.meta.write.withheld, hidden.length);
+      // A card that fails to index names a type the policy can't match, so
+      // the writer may not read it, though the memo was theirs to read before.
+      assert.deepEqual(body.data, [], 'no finding is on a path they may read');
+      assert.strictEqual(body.meta.write.withheld, whole.data.length);
       assert.deepEqual(
         body.meta.write.indexedURLs,
-        whole.meta.write.indexedURLs!.filter((url) => !unreadable(url)),
-        'the paths the writer may not read are not named',
+        whole.meta.write.indexedURLs!.filter(
+          (url) => url === `${EDUCATION}memo.gts`,
+        ),
+        'only the module they may read is named',
       );
     });
 
