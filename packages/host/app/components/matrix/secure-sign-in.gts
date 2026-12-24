@@ -4,7 +4,6 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import { Button } from '@cardstack/pretui/components/button';
-
 import AuthContainer from '@cardstack/secure-origin/components/auth-container.gts';
 import BusyMessage from '@cardstack/secure-origin/components/busy-message.gts';
 import { restartableTask } from 'ember-concurrency';
@@ -181,11 +180,11 @@ export default class SecureSignIn extends Component {
   }
 
   private redirect() {
-    let signInURL = this.startSignIn();
     if (this.framed) {
       this.state = 'framed';
       return;
     }
+    let signInURL = this.startSignIn();
     if (redirectedRecently()) {
       this.state = 'incomplete';
       return;

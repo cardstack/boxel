@@ -75,12 +75,14 @@ export function withLoginNonce(returnTo: string): string {
 }
 
 // Takes a nonce handed back with no token out of the address, as when the
-// user went back from the secure origin without signing in.
+// user went back from the secure origin without signing in, and forgets it:
+// its sign-in is over, so no token may match it later.
 export function stripLoginNonce() {
   let url = new URL(window.location.href);
   if (!url.searchParams.has(LOGIN_NONCE_PARAM)) {
     return;
   }
+  storage()?.removeItem(LOGIN_NONCE_KEY);
   url.searchParams.delete(LOGIN_NONCE_PARAM);
   window.history.replaceState(
     window.history.state,

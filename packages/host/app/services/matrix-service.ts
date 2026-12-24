@@ -2873,6 +2873,8 @@ export default class MatrixService extends Service {
     let waiterToken = signInWaiter.beginAsync();
     try {
       await this.ready;
+      // Sent with the live client, which adds its access token, if any;
+      // `/login` ignores it for `m.login.token`.
       return await this.client.loginRequest({ type: 'm.login.token', token });
     } finally {
       signInWaiter.endAsync(waiterToken);

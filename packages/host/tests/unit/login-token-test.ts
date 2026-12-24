@@ -4,6 +4,7 @@ import { module, test } from 'qunit';
 
 import {
   consumeLoginTokenFromUrl,
+  stripLoginNonce,
   withLoginNonce,
 } from '@cardstack/host/utils/login-token';
 
@@ -93,6 +94,15 @@ module('Unit | login-token', function (hooks) {
       null,
       'the same address again is refused',
     );
+  });
+
+  test('a sign-in the user came back from without a token leaves no nonce to match', function (assert) {
+    let page = askedFor('/x');
+    arriveAt(page);
+    stripLoginNonce();
+    assert.deepEqual(replacedWith, ['/x'], 'stripped from the address');
+    arriveAt(`${page}#loginToken=L`);
+    assert.strictEqual(consumeLoginTokenFromUrl(), null);
   });
 
   test('a later sign-in in this tab replaces the nonce', function (assert) {

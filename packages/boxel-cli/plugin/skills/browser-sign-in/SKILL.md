@@ -4,7 +4,7 @@ description: Sign a browser into the Boxel app as a boxel-cli profile with `boxe
 
 # Signing a browser in
 
-Wraps `boxel browse`. It gets a single-use Matrix login token for the profile's account and builds a host-app URL that redeems it on load. The browser comes up signed in as that profile, optionally deep-linked to a card, and never touches the sign-in page. Running it with another `--profile` switches the browser to that account, with no password.
+Wraps `boxel browse`. It gets a single-use Matrix login token for the profile's account and builds a host-app URL that redeems it on load. The app names the profile's account and signs in as it once the user clicks **Continue as** (or **Switch to**, when the browser is signed in as another account), then opens, optionally deep-linked to a card, without touching the sign-in page. A browser already signed in as that account asks nothing. The app asks because anyone can send a link carrying a login token for their own account. Running it with another `--profile` switches the browser to that account, with no password.
 
 Where the token comes from depends on how the profile signed in (`boxel profile list` shows it):
 
@@ -32,7 +32,7 @@ When the user wants a browser signed in, run `boxel browse` for them. Don't hand
 
 `boxel profile list` shows the profiles; match an account the user names ("my test account") to its ID there, and pass `--profile` even when it is the active one. A staging profile is `@<user>:stack.cards`, with realm server `https://realms-staging.stack.cards/`; a production one is `@<user>:boxel.ai`, with `https://app.boxel.ai/`. Without `--host-url`, the token is redeemed on the profile's realm-server origin (`https://localhost:4200/` for standard local dev).
 
-The browser that opens is the user's default browser, not one you drive. You can't see it, so a clean exit ("Opening <host> as <id>") is all the confirmation you get: tell the user which account should be signed in and to say if the page shows otherwise.
+The browser that opens is the user's default browser, not one you drive. You can't see it, so a clean exit ("Opening <host> as <id>") is all the confirmation you get: tell the user which account the page will ask to sign in as, to click Continue (or Switch to) if it asks, and to say if it shows another account.
 
 A published-realm card URL needs no sign-in: `boxel browse <published-url>` opens it as-is.
 
@@ -54,7 +54,7 @@ Sign in the browser the work happens in. Sessions live in each browser's own sto
 
 In the Chrome row the URL goes from the CLI to Chrome through a shell variable, so it never reaches the output, and `&&` stops Chrome opening when `boxel browse` fails (its error is on stderr). Run exactly that shape: never print `$url`, and don't add `echo`. Don't read the tab's address back to check it either. Chrome opens the URL in its last-used profile; if the user has several Chrome profiles, have them bring the right one forward first.
 
-**A browser you drive that isn't the user's.** You would have to navigate it to the URL yourself, which puts the token in your hands, so don't. Open that browser on the host, run `boxel browse … --profile <id> --print-url | pbcopy` (or the platform's clipboard tool), and ask the user to paste into its address bar within 2 minutes. Pass `--host-url` when that browser is on a local or custom origin.
+**A browser you drive that isn't the user's.** You would have to navigate it to the URL yourself, which puts the token in your hands, so don't. Open that browser on the host, run `boxel browse … --profile <id> --print-url | pbcopy` (or the platform's clipboard tool), and ask the user to paste into its address bar within 2 minutes. The app then asks to confirm the account: click Continue as (`[data-test-confirm-sign-in-accept]`) once it names the right one. Pass `--host-url` when that browser is on a local or custom origin.
 
 ## Keep the token out of your context
 
