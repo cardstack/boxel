@@ -435,6 +435,7 @@ const LOWERCASE_BXL_HELPERS = new Set([
   'js_date_utc',
   'js_div',
   'js_ends_with',
+  'js_eq',
   'js_floor',
   'js_get_time',
   'js_get_utc_date',

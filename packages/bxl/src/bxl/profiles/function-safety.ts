@@ -223,6 +223,7 @@ export const BXL_BOUNDED_SCALAR_CALLS = names([
   'js_date_utc',
   'js_div',
   'js_ends_with',
+  'js_eq',
   'js_floor',
   'js_get_time',
   'js_get_utc_date',

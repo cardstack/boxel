@@ -24,13 +24,13 @@ import type { TranslatorReasonCode } from './reasons.ts';
 // against a label. JavaScript's coercions come from the js-semantics helpers
 // in `@cardstack/bxl`: `js_truthy` for every condition, `js_add` for `+`,
 // `js_sub`, `js_mul`, `js_div`, `js_mod` and `js_neg` for the other
-// arithmetic, `js_lt` and `js_le` for comparisons, `js_number` and
-// `js_string` for `Number()` and `String()`, `js_round`, `js_floor`,
-// `js_ceil`, `js_trunc`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`,
-// `js_date` and `js_date_utc` for `new Date(value)` and `Date.UTC`, the
-// builtins in `GLOBAL_FUNCTIONS`, `js_index` for a numeric index, `js_length`
-// for `.length`, `js_join` for `join`, and the builtins in `VALUE_METHODS` for
-// the other methods.
+// arithmetic, `js_lt` and `js_le` for comparisons, `js_eq` for `===` without
+// a literal, `js_number` and `js_string` for `Number()` and `String()`,
+// `js_round`, `js_floor`, `js_ceil`, `js_trunc`, `js_abs`, `js_pow`, `js_max`
+// and `js_min` for `Math`, `js_date` and `js_date_utc` for `new Date(value)`
+// and `Date.UTC`, the builtins in `GLOBAL_FUNCTIONS`, `js_index` for a numeric
+// index, `js_length` for `.length`, `js_join` for `join`, and the builtins in
+// `VALUE_METHODS` for the other methods.
 //
 // Two differences from JavaScript are inherent, not choices: BXL has no
 // `undefined`, so a field the card omits reads as `null`; and where the
@@ -204,12 +204,17 @@ class TooLarge extends Error {}
 // It is also true of a list that may hold such a value. A helper is
 // translated apart from its calls, so what one is given and what it gives
 // always may be one.
+// `primitive` is true for a value of kind `value` that is a number, a string
+// or a boolean, or is `null` only where the JavaScript has `undefined`, so
+// `===` never compares it by identity and never tells its `null` from
+// another's.
 interface Out {
   code: string;
   kind: 'bool' | 'string' | 'date' | 'value';
   cheap: boolean;
   nonNull?: boolean;
   hidesUndefined?: boolean;
+  primitive?: boolean;
   chain?: Chain;
 }
 
@@ -297,20 +302,27 @@ const MATH_FUNCTIONS: Record<string, { builtin: string; arity: number }> = {
 // called by. `isNaN` is true for `undefined` and false for `null`, so what it
 // is given can't be either, nor be converted from either. `Number.isNaN`
 // converts nothing, so only the second applies to it. The rest give a value
-// ADR 069 §1.4 allows.
+// ADR 069 §1.4 allows. `numeric` marks the ones that convert to a number, which
+// throws for a bigint.
 const GLOBAL_FUNCTIONS = new Map<
   string,
-  { builtin: string; kind: Out['kind']; rejects?: (out: Out) => boolean }
+  {
+    builtin: string;
+    kind: Out['kind'];
+    numeric?: boolean;
+    rejects?: (out: Out) => boolean;
+  }
 >([
   [
     'isNaN',
     {
       builtin: 'js_is_nan',
       kind: 'bool',
+      numeric: true,
       rejects: (out) => !isNonNull(out) || hidesUndefined(out),
     },
   ],
-  ['isFinite', { builtin: 'js_is_finite', kind: 'bool' }],
+  ['isFinite', { builtin: 'js_is_finite', kind: 'bool', numeric: true }],
   ['parseFloat', { builtin: 'js_parse_float', kind: 'value' }],
   [
     'Number.isNaN',
@@ -329,6 +341,62 @@ const CALLBACK_BUILTINS = new Map([
   ['parseFloat', 'js_parse_float'],
 ]);
 
+// The js-semantics builtins that give a number, a string or a boolean, or
+// `null` for a method called on `null`. One that can give a list or an object
+// must stay out, since `===` between two of those is by identity: `js_date`,
+// `js_index`, `js_slice`, `js_split`, and `js_length`, which reads an object's
+// own `length`.
+const PRIMITIVE_BUILTINS = new Set([
+  'js_abs',
+  'js_add',
+  'js_ceil',
+  'js_date_utc',
+  'js_div',
+  'js_ends_with',
+  'js_eq',
+  'js_floor',
+  'js_get_time',
+  'js_get_utc_date',
+  'js_get_utc_day',
+  'js_get_utc_full_year',
+  'js_get_utc_hours',
+  'js_get_utc_milliseconds',
+  'js_get_utc_minutes',
+  'js_get_utc_month',
+  'js_get_utc_seconds',
+  'js_includes',
+  'js_is_finite',
+  'js_is_nan',
+  'js_join',
+  'js_le',
+  'js_lower',
+  'js_lt',
+  'js_max',
+  'js_min',
+  'js_mod',
+  'js_mul',
+  'js_neg',
+  'js_number',
+  'js_number_is_finite',
+  'js_number_is_nan',
+  'js_pad_start',
+  'js_parse_float',
+  'js_pow',
+  'js_replace',
+  'js_round',
+  'js_starts_with',
+  'js_string',
+  'js_sub',
+  'js_substring',
+  'js_to_fixed',
+  'js_to_iso_string',
+  'js_to_locale_string',
+  'js_trim',
+  'js_trunc',
+  'js_truthy',
+  'js_upper',
+]);
+
 const LIST_METHODS = new Set(['map', 'filter', 'reduce', 'join']);
 
 interface ValueMethod {
@@ -340,6 +408,11 @@ interface ValueMethod {
   // left out, from `null`. Everywhere else the two convert alike or print
   // their names.
   defaulted?: number[];
+  // The positions JavaScript converts to a number, which throws for a bigint.
+  numeric?: number[];
+  // Whether JavaScript can throw for what it is called on, or for these
+  // arguments, whatever their type.
+  throws?(args: t.Expression[]): boolean;
   // What it gives: `same` is a string or a list, as its receiver is.
   gives: 'string' | 'bool' | 'number' | 'list' | 'same';
 }
@@ -353,7 +426,14 @@ const VALUE_METHODS = new Map<string, ValueMethod>([
   ['toLowerCase', { builtin: 'js_lower', max: 0, min: 0, gives: 'string' }],
   [
     'slice',
-    { builtin: 'js_slice', max: 2, min: 0, defaulted: [1], gives: 'same' },
+    {
+      builtin: 'js_slice',
+      max: 2,
+      min: 0,
+      defaulted: [1],
+      numeric: [0, 1],
+      gives: 'same',
+    },
   ],
   [
     'substring',
@@ -362,18 +442,39 @@ const VALUE_METHODS = new Map<string, ValueMethod>([
       max: 2,
       min: 1,
       defaulted: [1],
+      numeric: [0, 1],
       gives: 'string',
     },
   ],
   [
     'split',
-    { builtin: 'js_split', max: 2, min: 1, defaulted: [0, 1], gives: 'list' },
+    {
+      builtin: 'js_split',
+      max: 2,
+      min: 1,
+      defaulted: [0, 1],
+      numeric: [1],
+      gives: 'list',
+    },
   ],
-  ['includes', { builtin: 'js_includes', max: 2, min: 1, gives: 'bool' }],
-  ['startsWith', { builtin: 'js_starts_with', max: 2, min: 1, gives: 'bool' }],
+  [
+    'includes',
+    { builtin: 'js_includes', max: 2, min: 1, numeric: [1], gives: 'bool' },
+  ],
+  [
+    'startsWith',
+    { builtin: 'js_starts_with', max: 2, min: 1, numeric: [1], gives: 'bool' },
+  ],
   [
     'endsWith',
-    { builtin: 'js_ends_with', max: 2, min: 1, defaulted: [1], gives: 'bool' },
+    {
+      builtin: 'js_ends_with',
+      max: 2,
+      min: 1,
+      defaulted: [1],
+      numeric: [1],
+      gives: 'bool',
+    },
   ],
   [
     'padStart',
@@ -382,15 +483,35 @@ const VALUE_METHODS = new Map<string, ValueMethod>([
       max: 2,
       min: 1,
       defaulted: [1],
+      numeric: [0],
       gives: 'string',
     },
   ],
   ['replace', { builtin: 'js_replace', max: 2, min: 2, gives: 'string' }],
-  ['toFixed', { builtin: 'js_to_fixed', max: 1, min: 0, gives: 'string' }],
+  [
+    'toFixed',
+    {
+      builtin: 'js_to_fixed',
+      max: 1,
+      min: 0,
+      // It takes 0 to 100 digits.
+      throws: ([digits]) =>
+        digits !== undefined &&
+        !(digits.type === 'NumericLiteral' && digits.value <= 100),
+      gives: 'string',
+    },
+  ],
   ['getTime', { builtin: 'js_get_time', max: 0, min: 0, gives: 'number' }],
   [
     'toISOString',
-    { builtin: 'js_to_iso_string', max: 0, min: 0, gives: 'string' },
+    {
+      builtin: 'js_to_iso_string',
+      max: 0,
+      min: 0,
+      // An invalid date has no text.
+      throws: () => true,
+      gives: 'string',
+    },
   ],
   ...Object.entries({
     getUTCFullYear: 'js_get_utc_full_year',
@@ -491,6 +612,11 @@ class Translator {
   // Whether a value the function body being translated returns hides an
   // `undefined`.
   private returnsHidden = false;
+  // Inside a `try` block, the nodes where JavaScript may throw. At a read,
+  // the translation gives `null` and goes on instead.
+  private throwing: Set<t.Node> | undefined;
+  // Inside a callback or a helper, whose result is not the field's value.
+  private inCallback = false;
 
   constructor(offset: number, module: EnclosingModule) {
     this.offset = offset;
@@ -762,17 +888,11 @@ class Translator {
         }
         return next();
       case 'TryStatement':
-        this.reject(statement, 'try-catch');
-        this.within(scope, statement.block, statement.finalizer);
-        if (statement.handler) {
-          this.within(
-            statement.handler.param
-              ? this.bound(scope, this.patternNames(statement.handler.param))
-              : scope,
-            statement.handler.body,
-          );
-        }
-        return next();
+        return this.tryStatement(
+          statement,
+          scope,
+          once(() => next()),
+        );
       case 'ThrowStatement':
         this.reject(statement, 'throw');
         this.within(scope, statement.argument);
@@ -784,6 +904,80 @@ class Translator {
         this.reject(statement, 'unsupported-statement');
         return next();
     }
+  }
+
+  // A `try` whose `catch` only returns a value translates to its block. That
+  // is exact when nothing in the block can throw. Where something can, the
+  // field must become `null`, which row parity allows in place of the text
+  // the `catch` returned (`fallback-null`), so the `null` the translation
+  // reads there has to be what the function returns: `'Hi ' + this.a.b` would
+  // give "Hi null".
+  private tryStatement(
+    statement: t.TryStatement,
+    scope: Scope,
+    rest: () => string,
+  ): string {
+    let { block, handler, finalizer } = statement;
+    let outer = this.throwing;
+    let throwing = (this.throwing = new Set<t.Node>());
+    let code: string;
+    try {
+      code = this.statements([block], 0, scope, () => {
+        // The statements after the `try` are outside it.
+        this.throwing = outer;
+        try {
+          return rest();
+        } finally {
+          this.throwing = throwing;
+        }
+      });
+    } finally {
+      this.throwing = outer;
+    }
+    let canThrow = throwing.size > 0;
+    if (!this.inCallback) {
+      forgetReturnedReads(block, throwing);
+    }
+    let fallback = handler && this.catchValue(handler, scope);
+    this.within(scope, finalizer);
+    if (
+      !fallback ||
+      finalizer ||
+      throwing.size > 0 ||
+      (canThrow && fallback !== NULL && fallback.kind !== 'string')
+    ) {
+      this.reject(statement, 'try-catch');
+      return rest();
+    }
+    return code;
+  }
+
+  // The value a `catch` returns, or undefined when it does anything else.
+  // Logging is dropped here as it is everywhere.
+  private catchValue(handler: t.CatchClause, scope: Scope): Out | undefined {
+    let inner = handler.param
+      ? this.bound(scope, this.patternNames(handler.param))
+      : scope;
+    let statements = handler.body.body;
+    let last = statements[statements.length - 1];
+    if (
+      last?.type !== 'ReturnStatement' ||
+      !statements
+        .slice(0, -1)
+        .every(
+          (statement) =>
+            statement.type === 'ExpressionStatement' &&
+            isConsoleCall(statement.expression, inner),
+        )
+    ) {
+      this.within(inner, handler.body);
+      return undefined;
+    }
+    this.within(inner, ...statements.slice(0, -1));
+    let { argument } = last;
+    return argument
+      ? this.discard(() => this.expression(argument, inner))
+      : NULL;
   }
 
   // A loop's head and body, for the reasons they hold. Its own counter and
@@ -895,6 +1089,9 @@ class Translator {
     base: Out | undefined,
     inner: Map<string, Out>,
   ): string[] {
+    if (base) {
+      this.throwsOnNull(pattern, base);
+    }
     let bindings: string[] = [];
     for (let property of pattern.properties) {
       if (
@@ -1016,15 +1213,26 @@ class Translator {
         continue;
       }
       let matches = group.tests.map((test) => {
-        if (isNullish(test!, switchScope)) {
+        if (
+          isNullish(test!, switchScope) ||
+          isNullish(statement.discriminant, scope)
+        ) {
+          this.within(switchScope, test);
           this.reject(test!, 'strict-nullish-equality');
           return 'false';
         }
-        if (!isEqualityLiteral(test!, switchScope)) {
+        let value = this.expression(test!, switchScope);
+        if (
+          isEqualityLiteral(test!, switchScope) ||
+          isEqualityLiteral(statement.discriminant, scope)
+        ) {
+          return `${discriminant.code} == ${value.code}`;
+        }
+        if (!isPrimitive(discriminant) || !isPrimitive(value)) {
           this.reject(test!, 'equality-without-literal');
           return 'false';
         }
-        return `${discriminant.code} == ${this.expression(test!, switchScope).code}`;
+        return call('js_eq', discriminant, value).code;
       });
       code = checked(
         `if ${matches.join(' or ')} then ${body} else ${code} end`,
@@ -1079,6 +1287,7 @@ class Translator {
           nonNull: isNonNull(consequent) && isNonNull(alternate),
           hidesUndefined:
             hidesUndefined(consequent) || hidesUndefined(alternate),
+          primitive: isPrimitive(consequent) && isPrimitive(alternate),
         };
       }
       case 'ArrayExpression':
@@ -1170,7 +1379,27 @@ class Translator {
       this.within(scope, object);
       return this.reject(node.property, 'builtin-property');
     }
-    return memberOf(this.expression(object, scope), key);
+    let base = this.expression(object, scope);
+    if (!node.optional) {
+      this.throwsOnNull(node, base);
+    }
+    return memberOf(base, key);
+  }
+
+  // Records that JavaScript throws at `node` when `base` is `null`.
+  private throwsOnNull(node: t.Node, base: Out): void {
+    if (!isNonNull(base)) {
+      this.throwing?.add(node);
+    }
+  }
+
+  // Records that JavaScript throws at `node` for a bigint, which any field may
+  // hold: `Math`, `isNaN`, `isFinite`, `new Date` and `Date.UTC` refuse one, so
+  // does a method's position or length, and an operator refuses one beside a
+  // number.
+  // BXL throws there too, but only where the formula evaluates it.
+  private throwsOnBigInt(node: t.Node): void {
+    this.throwing?.add(node);
   }
 
   private newExpression(node: t.NewExpression, scope: Scope): Out {
@@ -1184,6 +1413,7 @@ class Translator {
         return this.reject(node, 'reads-clock');
       }
       if (args.length === 1 && args[0].type !== 'SpreadElement') {
+        this.throwsOnBigInt(node);
         return {
           ...call('js_date', this.expression(args[0], scope)),
           kind: 'date',
@@ -1202,6 +1432,7 @@ class Translator {
   // A function in `GLOBAL_FUNCTIONS`, or undefined when `name` isn't one or
   // is given nothing.
   private globalFunction(
+    node: t.Node,
     name: string,
     args: t.Expression[],
     scope: Scope,
@@ -1213,6 +1444,9 @@ class Translator {
     let { out, rejected } = this.argument(args[0], scope);
     if (fn.rejects?.(out) && !rejected) {
       this.reject(args[0], 'nullable-argument');
+    }
+    if (fn.numeric) {
+      this.throwsOnBigInt(node);
     }
     this.within(scope, ...args.slice(1));
     return { ...call(fn.builtin, out), kind: fn.kind };
@@ -1279,7 +1513,7 @@ class Translator {
         }
       }
       return (
-        this.globalFunction(callee.name, args, scope) ??
+        this.globalFunction(node, callee.name, args, scope) ??
         rejectCall(
           JS_GLOBALS.has(callee.name) ? 'unsupported-builtin' : 'helper-call',
         )
@@ -1302,6 +1536,9 @@ class Translator {
             return rejectCall('reads-random');
           }
           let math = MATH_FUNCTIONS[method];
+          if (args.length > 0) {
+            this.throwsOnBigInt(node);
+          }
           if (math && args.length >= math.arity) {
             return call(math.builtin, ...leading(math.arity));
           }
@@ -1327,13 +1564,14 @@ class Translator {
         }
         if (object.name === 'Date' && method === 'UTC' && args.length > 0) {
           let parts = leading(7);
+          this.throwsOnBigInt(node);
           return {
             ...call('js_date_utc', list(parts)),
             hidesUndefined: parts.some(convertsUndefined),
           };
         }
         return (
-          this.globalFunction(`${object.name}.${method}`, args, scope) ??
+          this.globalFunction(node, `${object.name}.${method}`, args, scope) ??
           rejectCall(
             JS_GLOBALS.has(object.name) ? 'unsupported-builtin' : 'helper-call',
           )
@@ -1352,7 +1590,7 @@ class Translator {
         !node.optional &&
         (method === 'join' || args.length > 0)
       ) {
-        return this.listMethod(method, object, args, scope);
+        return this.listMethod(method, callee, args, scope);
       }
       let valueMethod = VALUE_METHODS.get(method);
       if (valueMethod && !node.optional && args.length >= valueMethod.min) {
@@ -1360,11 +1598,11 @@ class Translator {
           // A list tells `null` from `undefined`, as `===` does.
           return rejectCall('strict-nullish-equality', object);
         }
-        return this.valueMethod(valueMethod, node, object, args, scope);
+        return this.valueMethod(valueMethod, node, callee, args, scope);
       }
       if (HOST_ZONE_METHODS.has(method) && !node.optional) {
         return method === 'toLocaleString' && isEnUS(args)
-          ? this.valueMethod(EN_US_NUMBER, node, object, [], scope)
+          ? this.valueMethod(EN_US_NUMBER, node, callee, [], scope)
           : rejectCall('reads-zone-or-locale', object);
       }
       return rejectCall('method-call', object);
@@ -1405,6 +1643,8 @@ class Translator {
     node: t.Node,
     args: (Argument | undefined)[],
   ): Out {
+    // A helper's own reads can throw, and its result can be used in any way.
+    this.throwing?.add(node);
     this.calls.push({
       helper,
       span: this.spanOf(node),
@@ -1461,15 +1701,29 @@ class Translator {
   // A method in `VALUE_METHODS`. Each builtin gives `null` for `null`, so an
   // optional chain needs no test of its own.
   private valueMethod(
-    { builtin, max, min, defaulted = [], gives }: ValueMethod,
-    node: t.CallExpression | t.OptionalCallExpression,
-    object: t.Node,
+    {
+      builtin,
+      max,
+      min,
+      defaulted = [],
+      numeric = [],
+      throws,
+      gives,
+    }: ValueMethod,
+    node: t.Node,
+    callee: t.MemberExpression | t.OptionalMemberExpression,
     args: t.Expression[],
     scope: Scope,
   ): Out {
-    let receiver = this.expression(object, scope);
+    let receiver = this.expression(callee.object, scope);
     if (builtin === 'js_to_locale_string' && receiver.kind === 'date') {
       return this.reject(node, 'reads-zone-or-locale');
+    }
+    if (!callee.optional) {
+      this.throwsOnNull(callee, receiver);
+    }
+    if (throws?.(args)) {
+      this.throwing?.add(node);
     }
     let given = args.slice(0, max);
     while (
@@ -1485,6 +1739,13 @@ class Translator {
         // JavaScript uses the default for `undefined` and not for `null`,
         // and BXL holds both as `null`.
         this.reject(arg, 'nullable-argument');
+      }
+      if (
+        numeric.includes(index) &&
+        out.kind === 'value' &&
+        !isEqualityLiteral(arg, scope)
+      ) {
+        this.throwsOnBigInt(node);
       }
       return out;
     });
@@ -1512,11 +1773,14 @@ class Translator {
   // holds one: a method of the card itself is a `helper-call`.
   private listMethod(
     method: string,
-    object: t.Node,
+    callee: t.MemberExpression | t.OptionalMemberExpression,
     args: t.Expression[],
     scope: Scope,
   ): Out {
-    let receiver = this.expression(object, scope);
+    let receiver = this.expression(callee.object, scope);
+    if (!callee.optional) {
+      this.throwsOnNull(callee, receiver);
+    }
     let chain = receiver.chain;
     // A `reduce` can give `null` itself, so what follows it tests again.
     if (!chain || !isNonNull(chain.value)) {
@@ -1549,6 +1813,7 @@ class Translator {
       kind: 'value',
       cheap: false,
       hidesUndefined: hidesUndefined(value),
+      primitive: isPrimitive(value),
       chain: { ...chain, value },
     };
   }
@@ -1600,7 +1865,7 @@ class Translator {
       }
       item = this.parameter(itemParam, 'item', hidesUndefined(value));
       let index = this.parameter(indexParam, 'index');
-      index.nonNull = true;
+      index.nonNull = index.primitive = true;
       source = indexParam
         ? `(${value.code} | to_entries[]) as {key: ${index.code}, value: ${item.code}}`
         : `${term(value)}[] as ${item.code}`;
@@ -1650,7 +1915,7 @@ class Translator {
     let accumulator = this.parameter(accumulatorParam, 'result', true);
     let item = this.parameter(itemParam, 'item', hidesUndefined(value));
     let index = this.parameter(indexParam, 'index');
-    index.nonNull = true;
+    index.nonNull = index.primitive = true;
     let outerCard = this.card;
     let card = (this.card ??= {});
     let body: Out;
@@ -1767,10 +2032,11 @@ class Translator {
         }
       }
     });
-    let { thisIsCard, loopDepth, returnsHidden } = this;
+    let { thisIsCard, loopDepth, inCallback, returnsHidden } = this;
     // A `function`'s `this` is not the card's; an arrow function keeps it.
     this.thisIsCard = thisIsCard && fn.type === 'ArrowFunctionExpression';
     this.loopDepth = 0;
+    this.inCallback = true;
     this.returnsHidden = false;
     try {
       if (fn.body.type !== 'BlockStatement') {
@@ -1793,6 +2059,7 @@ class Translator {
       this.thisIsCard = thisIsCard;
       this.loopDepth = loopDepth;
       this.returnsHidden = returnsHidden;
+      this.inCallback = inCallback;
     }
   }
 
@@ -1859,21 +2126,26 @@ class Translator {
     switch (node.operator) {
       case '+': {
         let [left, right] = operands();
+        let concatenates = left.kind === 'string' || right.kind === 'string';
+        if (!concatenates) {
+          this.throwsOnBigInt(node);
+        }
         return {
           ...call('js_add', left, right),
-          kind:
-            left.kind === 'string' || right.kind === 'string'
-              ? 'string'
-              : 'value',
+          kind: concatenates ? 'string' : 'value',
         };
       }
       case '-':
+        this.throwsOnBigInt(node);
         return call('js_sub', ...operands());
       case '*':
+        this.throwsOnBigInt(node);
         return call('js_mul', ...operands());
       case '/':
+        this.throwsOnBigInt(node);
         return call('js_div', ...operands());
       case '%':
+        this.throwsOnBigInt(node);
         return call('js_mod', ...operands());
       case '<': {
         let [left, right] = operands();
@@ -1898,17 +2170,24 @@ class Translator {
         // compare by value. Two non-literals could be objects, which
         // JavaScript compares by identity. `null` and `undefined` are the
         // exception: JavaScript tells an omitted field from a stored `null`,
-        // and BXL holds both as `null`.
+        // and BXL holds both as `null`. Without a literal, neither side may
+        // be an object, and `js_eq` compares them.
         if (isNullish(node.left, scope) || isNullish(node.right, scope)) {
           return rejectBinary('strict-nullish-equality');
         }
+        let [left, right] = operands();
         if (
           !isEqualityLiteral(node.left, scope) &&
           !isEqualityLiteral(node.right, scope)
         ) {
-          return rejectBinary('equality-without-literal');
+          if (!isPrimitive(left) || !isPrimitive(right)) {
+            return this.reject(node, 'equality-without-literal');
+          }
+          let equal: Out = { ...call('js_eq', left, right), kind: 'bool' };
+          return node.operator === '==='
+            ? equal
+            : { ...equal, code: `(${equal.code} | not)` };
         }
-        let [left, right] = operands();
         let operator = node.operator === '===' ? '==' : '!=';
         return {
           code: `(${left.code} ${operator} ${right.code})`,
@@ -1979,6 +2258,7 @@ class Translator {
       // `??` and `||` never give a `null` left operand.
       nonNull: isNonNull(right) && (node.operator !== '&&' || isNonNull(left)),
       hidesUndefined: hidesUndefined(left) || hidesUndefined(right),
+      primitive: isPrimitive(left) && isPrimitive(right),
     };
   }
 
@@ -2035,6 +2315,7 @@ class Translator {
       cheap: true,
       nonNull: value?.nonNull,
       hidesUndefined: value?.hidesUndefined,
+      primitive: value?.primitive,
     };
   }
 
@@ -2226,6 +2507,52 @@ function isUndefined(node: t.Node, scope: Scope): boolean {
   );
 }
 
+// Takes out of `reads` those whose `null` is what a `return` in `node` gives:
+// the value itself, a property of it, a list method on it, or the operand or
+// branch that decides the result.
+function forgetReturnedReads(
+  node: t.Node | null | undefined,
+  reads: Set<t.Node>,
+): void {
+  if (!node) {
+    return;
+  }
+  node = unwrap(node);
+  switch (node.type) {
+    case 'BlockStatement':
+      node.body.forEach((child) => forgetReturnedReads(child, reads));
+      break;
+    case 'IfStatement':
+    case 'ConditionalExpression':
+      forgetReturnedReads(node.consequent, reads);
+      forgetReturnedReads(node.alternate, reads);
+      break;
+    case 'SwitchStatement':
+      node.cases
+        .flatMap((switchCase) => switchCase.consequent)
+        .forEach((child) => forgetReturnedReads(child, reads));
+      break;
+    case 'ReturnStatement':
+      forgetReturnedReads(node.argument, reads);
+      break;
+    case 'LogicalExpression':
+      if (node.operator === '&&') {
+        forgetReturnedReads(node.left, reads);
+      }
+      forgetReturnedReads(node.right, reads);
+      break;
+    case 'CallExpression':
+    case 'OptionalCallExpression':
+      forgetReturnedReads(node.callee, reads);
+      break;
+    case 'MemberExpression':
+    case 'OptionalMemberExpression':
+      reads.delete(node);
+      forgetReturnedReads(node.object, reads);
+      break;
+  }
+}
+
 // Whether every path through `body` returns, so nothing after it runs.
 function alwaysReturns(body: t.Statement[]): boolean {
   return body.some((statement) => {
@@ -2240,6 +2567,12 @@ function alwaysReturns(body: t.Statement[]): boolean {
           statement.alternate !== undefined &&
           alwaysReturns([statement.consequent]) &&
           alwaysReturns([statement.alternate])
+        );
+      case 'TryStatement':
+        return (
+          alwaysReturns([statement.block]) &&
+          !!statement.handler &&
+          alwaysReturns([statement.handler.body])
         );
       default:
         return false;
@@ -2263,6 +2596,7 @@ function call(name: string, ...args: Out[]): Out {
     hidesUndefined: args.some(
       NAN_FOR_NULL.has(name) ? hidesUndefined : convertsUndefined,
     ),
+    primitive: PRIMITIVE_BUILTINS.has(name),
   };
 }
 
@@ -2281,7 +2615,7 @@ function convertsUndefined(out: Out): boolean {
 }
 
 function literal(code: string): Out {
-  return { code, kind: 'value', cheap: true, nonNull: true };
+  return { code, kind: 'value', cheap: true, nonNull: true, primitive: true };
 }
 
 function text(code: string): Out {
@@ -2300,6 +2634,10 @@ function list(items: Out[]): Out {
 
 function isNonNull(out: Out): boolean {
   return out.kind !== 'value' || out.nonNull === true;
+}
+
+function isPrimitive(out: Out): boolean {
+  return out.kind === 'string' || out.kind === 'bool' || out.primitive === true;
 }
 
 function sharedKind(a: Out, b: Out): Out['kind'] {
