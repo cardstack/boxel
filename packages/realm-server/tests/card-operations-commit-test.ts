@@ -303,6 +303,7 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
           comments: [null, { body: 'Reviewed.', postedBy: null }],
         },
         'report-null-list': { resolution: null, comments: null },
+        'report-append-null-list': { resolution: null, comments: null },
         'report-patch-nulls': {
           resolution: { body: 'Approved.', postedBy: null },
           comments: [],
@@ -1712,6 +1713,27 @@ module(basename(import.meta.filename), function (hooks) {
         comments: null,
       },
       'the set lands, and the null list is stored as it was',
+    );
+  });
+
+  test('appendContainsMany adds the first item to a list stored as null', async function (assert) {
+    await commit([
+      {
+        op: 'appendContainsMany',
+        href: `${testRealmHref}report-append-null-list`,
+        field: 'comments',
+        items: [{ body: 'Reviewed.' }],
+      },
+    ]);
+    assert.deepEqual(
+      storedCard('report-append-null-list').attributes,
+      {
+        headline: 'Quarterly Review',
+        status: 'open',
+        resolution: null,
+        comments: [{ body: 'Reviewed.' }],
+      },
+      'the list holds the item, and the other null is stored as it was',
     );
   });
 
