@@ -264,6 +264,10 @@ const BOOTSTRAP = `
             create: (options) => call('workspaces.create', [options ?? {}]),
             delete: (url) => call('workspaces.delete', [url]),
           },
+          hostURLs: {
+            mount: (options) => call('hostURLs.mount', [options ?? {}]),
+            unmount: (url) => call('hostURLs.unmount', [url]),
+          },
           automations: {
             estimate: (path) => call('automations.estimate', [path]),
             preview: (path) => call('automations.preview', [path]),

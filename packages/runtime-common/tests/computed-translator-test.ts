@@ -833,6 +833,187 @@ const translates: Record<string, Translates> = {
     bxl: 'js_add(js_add(js_trim(.v); js_upper(.v)); js_slice(.v; 0; 1))',
     inputs: [{ v: ' ab ', w: 'x' }],
   },
+  'find, some and every, which stop at the element that decides them': {
+    source: `function() {
+      const late = this.items.find((i) => i.due > this.now);
+      return [late?.name ?? 'none', this.items.some((i) => i.due > this.now), this.items.every(({ due }, index) => due > index), this.items.some((i, x, all) => i.due === 5 && x === 0) ? 'y' : 'n'];
+    }`,
+    bxl: '(if .items == null then null else first((.items[] as $i | if js_lt(.now; $i.due) then $i else empty end), null) end) as $late | [if $late.name == null then "none" else $late.name end, if .items == null then null else any(.items[] as $i_2 | js_lt(.now; $i_2.due); .) end, if .items == null then null else all((.items | to_entries[]) as {key: $index_3, value: $item} | $item.due as $due | js_lt($index_3; $due); .) end, if js_truthy(if .items == null then null else any(.items as $list | ($list | to_entries[]) as {key: $x, value: $i_3} | (($i_3.due == 5) and ($x == 0)); .) end) then "y" else "n" end]',
+    inputs: [
+      {
+        now: 3,
+        items: [
+          { due: 2, name: 'A' },
+          { due: 5, name: 'B' },
+          { due: 6, name: 'C' },
+        ],
+      },
+      {
+        now: 9,
+        items: [
+          { due: 5, name: 'A' },
+          { due: 0, name: 'B' },
+        ],
+      },
+      { now: 0, items: [] },
+    ],
+  },
+  "a list search that stops before an element it can't read": {
+    source: `function() {
+      return [this.items.find((i) => i.tags.length > 0).name, this.items.some((i) => i.n.code === 'A'), this.items.every((i) => i.n.code === 'B')];
+    }`,
+    bxl: '[(if .items == null then null else first((.items[] as $i | if js_lt(0; js_length($i.tags)) then $i else empty end), null) end).name, if .items == null then null else any(.items[] as $i_2 | ($i_2.n.code == "A"); .) end, if .items == null then null else all(.items[] as $i_3 | ($i_3.n.code == "B"); .) end]',
+    inputs: [
+      {
+        items: [
+          { tags: ['x'], name: 'A', n: { code: 'A' } },
+          { tags: [], name: 'B', n: 'text' },
+        ],
+      },
+    ],
+  },
+  'list searches through an optional chain, and by Boolean': {
+    source: `function() {
+      return [this.items?.find((i) => i.ok)?.name ?? 'none', this.items?.some(Boolean) ?? 'none', this.items?.every(Boolean) ? 'all' : 'some', !this.items?.some((i) => i.ok)];
+    }`,
+    bxl: '[(((if .items == null then null else first((.items[] as $i | if js_truthy($i.ok) then $i else empty end), null) end).name) as $value | if $value == null then "none" else $value end), ((if .items == null then null else any(.items[] as $item | js_truthy($item); .) end) as $value_2 | if $value_2 == null then "none" else $value_2 end), if js_truthy(if .items == null then null else all(.items[] as $item_2 | js_truthy($item_2); .) end) then "all" else "some" end, (js_truthy(if .items == null then null else any(.items[] as $i_2 | js_truthy($i_2.ok); .) end) | not)]',
+    inputs: [
+      { items: [{ ok: true, name: 'A' }, null] },
+      { items: [] },
+      { items: null },
+    ],
+  },
+  'flatMap and flat, which flatten one level unless told': {
+    source: `function() {
+      return [this.rows.flatMap((r) => r.tags ?? r.name), this.rows.map((r) => r.nested ?? []).flat(), this.deep.flat(), this.deep.flat(undefined), this.deep.flat(2), this.deep.flat(Infinity), this.deep.flat(0), this.gone?.flatMap((g) => g.tags) ?? 'none'];
+    }`,
+    bxl: '[if .rows == null then null else js_flat([.rows[] as $r | if $r.tags == null then $r.name else $r.tags end]; 1) end, js_flat(if .rows == null then null else [.rows[] as $r_2 | if $r_2.nested == null then [] else $r_2.nested end] end; 1), js_flat(.deep; 1), js_flat(.deep; 1), js_flat(.deep; 2), js_flat(.deep; infinite), js_flat(.deep; 0), ((if .gone == null then null else js_flat([.gone[] as $g | $g.tags]; 1) end) as $value | if $value == null then "none" else $value end)]',
+    inputs: [
+      {
+        rows: [
+          { tags: ['a', 'b'] },
+          { name: 'c', tags: null },
+          { tags: [['d']], nested: [[1], 2] },
+        ],
+        deep: [1, [2, [3, [4, []]]], null],
+        gone: null,
+      },
+    ],
+  },
+  'indexOf, on a string and on a list': {
+    source: `function() {
+      return [this.v.indexOf('b'), this.v.indexOf('a', 1), this.v.indexOf(this.search), this.v.indexOf('z') === -1 ? 'out' : 'in', this.w?.indexOf('a') ?? 'none'];
+    }`,
+    bxl: '[js_index_of(.v; "b"), js_index_of(.v; "a"; 1), js_index_of(.v; .search), if (js_index_of(.v; "z") == -1) then "out" else "in" end, ((js_index_of(.w; "a")) as $value | if $value == null then "none" else $value end)]',
+    inputs: [
+      { v: 'abca', search: 5, w: 'cat' },
+      { v: ['a', 'b', '5', 'a'], search: 5, w: ['cat'] },
+      { v: [NaN, 5], search: NaN, w: null },
+      { v: ['5'], search: ['5'], w: [] },
+    ],
+  },
+  'a spread, of a list and of a string': {
+    source: `function() {
+      return [[...this.a], [...this.a, 'x', ...this.s], [...(this.none ?? [])].length];
+    }`,
+    bxl: '[js_spread(.a), [js_spread(.a)[], "x", js_spread(.s)[]], js_length(js_spread(if .none == null then [] else .none end))]',
+    inputs: [
+      { a: [1, null, [2]], s: 'a\u{1F600}', none: null },
+      { a: [], s: '', none: [1] },
+    ],
+  },
+  'sort without a comparator, which compares as text': {
+    source: `function() {
+      return [[...this.v].sort(), this.v.slice().sort(undefined), this.v.map((x) => String(x)).sort().slice(-1)[0] ?? 'none'];
+    }`,
+    bxl: '[js_sort(js_spread(.v)), ((js_slice(.v; 0)) as $list | if $list == null then null else js_sort($list) end), ((js_index(js_slice(if .v == null then null else js_sort([.v[] as $x | js_string($x)]) end; -1); 0)) as $value | if $value == null then "none" else $value end)]',
+    inputs: [
+      { v: [10, 9, 1, 'b', 'B', '\u{1F600}', '\uffff', true, null, [2, 1]] },
+      { v: ['only'] },
+      { v: [] },
+    ],
+  },
+  'sort by a difference, keeping the order of equals': {
+    source: `function() {
+      const byRank = [...this.items].sort((a, b) => a.rank - b.rank);
+      return [byRank.map((i) => i.id).join(), [...this.items].sort((a, b) => (b.rank ?? 2) - (a.rank ?? 2)).map((i) => i.id).join(), this.items.filter((i) => i.rank).sort((x, y) => Number(x.rank) * this.k - Number(y.rank) * this.k)[0]?.id ?? 'none'];
+    }`,
+    bxl: '(((js_spread(.items)) as $list | js_sort($list; [$list[] as $a | [$a.rank]]; "a - b"))) as $byRank | [js_join([$byRank[] as $i | $i.id]; ","), js_join([(((js_spread(.items)) as $list_2 | js_sort($list_2; [$list_2[] as $a_2 | [if $a_2.rank == null then 2 else $a_2.rank end]]; "b - a")))[] as $i_2 | $i_2.id]; ","), (((js_index(if .items == null then null else ([.items[] as $i_3 | if js_truthy($i_3.rank) then $i_3 else empty end] as $list_3 | js_sort($list_3; [$list_3[] as $x | [js_mul(js_number($x.rank); .k)]]; "a - b")) end; 0)).id) as $value | if $value == null then "none" else $value end)]',
+    inputs: [
+      {
+        k: -1,
+        items: [
+          { id: 'a', rank: 2 },
+          { id: 'b', rank: '1' },
+          { id: 'c', rank: 2 },
+          { id: 'd', rank: null },
+          { id: 'e', rank: 'x' },
+          { id: 'f', rank: 1 },
+        ],
+      },
+      { k: 1, items: [] },
+    ],
+  },
+  'sort by text, then by another key': {
+    source: `function() {
+      return this.items.slice().sort((a, b) => a.name.localeCompare(b.name) || b.n - a.n).map((i) => \`\${i.name}\${i.n}\`).join(' ');
+    }`,
+    bxl: '((js_slice(.items; 0)) as $list | if $list == null then null else js_join([(js_sort($list; [$list[] as $a | [$a.name, $a.n]]; "a.localeCompare(b) || b - a"))[] as $i | "\\(js_string($i.name))\\(js_string($i.n))"]; " ") end)',
+    inputs: [
+      {
+        items: [
+          { name: 'b', n: 1 },
+          { name: 'B', n: 1 },
+          { name: '\u00e9', n: 1 },
+          { name: 'a', n: 1 },
+          { name: 'a', n: 2 },
+          { name: 'f', n: 0 },
+        ],
+      },
+    ],
+  },
+  'sort by < and >, as a conditional and as ifs, up and down': {
+    source: `function() {
+      const up = [...this.items].sort((a, b) => (a.v < b.v ? -1 : a.v > b.v ? 1 : 0));
+      const down = [...this.items].sort(({ v: left }, { v: right }) => {
+        if (left > right) return -1;
+        else if (left < right) { return 1; }
+        return 0;
+      });
+      const flipped = [...this.items].sort((a, b) => (b.v > a.v ? 1 : b.v < a.v ? -1 : 0));
+      return [up, down, flipped].map((l) => l.map((i) => i.id).join(''));
+    }`,
+    bxl: '(((js_spread(.items)) as $list | js_sort($list; [$list[] as $a | [$a.v]]; "a < b"))) as $up | (((js_spread(.items)) as $list_2 | js_sort($list_2; [$list_2[] as $item | [$item.v]]; "b < a"))) as $down | (((js_spread(.items)) as $list_3 | js_sort($list_3; [$list_3[] as $a_2 | [$a_2.v]]; "b < a"))) as $flipped | [[$up, $down, $flipped][] as $l | if $l == null then null else js_join([$l[] as $i | $i.id]; "") end]',
+    inputs: [
+      {
+        items: [
+          { id: 1, v: 'b' },
+          { id: 2, v: 'a' },
+          { id: 3, v: 'b' },
+          { id: 4, v: 'B' },
+        ],
+      },
+      {
+        items: [
+          { id: 1, v: 2 },
+          { id: 2, v: null },
+          { id: 3, v: '10' },
+          { id: 4, v: 'x' },
+          { id: 5, v: 1 },
+        ],
+      },
+    ],
+  },
+  'sort through an optional chain and inside a reduce': {
+    source: `function() {
+      return [this.gone?.map((x) => x).sort((a, b) => a - b) ?? 'none', this.items.reduce((acc, i) => [...acc, i].sort((a, b) => b * this.k - a * this.k).slice(0, 2), [])];
+    }`,
+    bxl: '[((if .gone == null then null else ([.gone[] as $x | $x] as $list | js_sort($list; [$list[] as $a | [$a]]; "a - b")) end) as $value | if $value == null then "none" else $value end), if .items == null then null else (. as $card | reduce .items[] as $i ([]; . as $acc | js_slice(([js_spread($acc)[], $i] as $list_2 | js_sort($list_2; [$list_2[] as $a_2 | [js_mul($a_2; $card.k)]]; "b - a")); 0; 2))) end]',
+    inputs: [
+      { gone: null, k: 2, items: [3, 1, 2] },
+      { gone: [2, 1], k: -1, items: [3, 1, 2] },
+    ],
+  },
   'TypeScript casts and logging': {
     source: `function(this: Note) {
       console.log('computing');
@@ -981,6 +1162,33 @@ const translates: Record<string, Translates> = {
       { a: 'x', b: null },
     ],
   },
+  '=== between the results of list searches': {
+    source: `function() {
+      return [
+        this.a?.some((x) => x.ok) === this.b?.every((x) => x.ok),
+        this.xs?.indexOf(this.n) !== this.ys?.indexOf(this.n),
+      ];
+    }`,
+    bxl: '[js_eq(if .a == null then null else any(.a[] as $x | js_truthy($x.ok); .) end; if .b == null then null else all(.b[] as $x_2 | js_truthy($x_2.ok); .) end), (js_eq(js_index_of(.xs; .n); js_index_of(.ys; .n)) | not)]',
+    inputs: [
+      { a: [{ ok: 1 }], b: [{ ok: true }], xs: [1, 2n], ys: [2n], n: 2n },
+      { a: [{ ok: 0 }], b: [], xs: ['a', 1], ys: [0, 1], n: 1 },
+      { a: null, b: null, xs: null, ys: null, n: 1 },
+      { a: null, b: [{ ok: 0 }], xs: null, ys: [], n: 1 },
+    ],
+  },
+  'a try whose block builds, sorts and searches a list without throwing': {
+    source: `function() {
+      try {
+        const list = [...(this.xs ?? []), 'b'].sort();
+        return [list.indexOf('b'), list.some(Boolean), list.flat(1).length];
+      } catch {
+        return [];
+      }
+    }`,
+    bxl: '(js_sort([js_spread(if .xs == null then [] else .xs end)[], "b"])) as $list | [js_index_of($list; "b"), any($list[] as $item | js_truthy($item); .), js_length(js_flat($list; 1))]',
+    inputs: [{ xs: null }, { xs: ['c', 'a'] }, { xs: [2n, [3, 4]] }],
+  },
   "a callback's index compared with another": {
     source:
       'function() { return this.xs.map((x, i) => this.xs.filter((y, j) => i !== j && i === j + 1)); }',
@@ -1016,6 +1224,21 @@ const translates: Record<string, Translates> = {
       "function() { let a = [1]; const b = a.slice(); let n = a.length; n++; b.push(n); a.push(3); const parts = `${this.b},z`.split(','); parts.push('y'); return [a, b, parts]; }",
     bxl: '[1] as $a | (js_slice($a; 0)) as $b | (js_length($a)) as $n | (js_add($n; 1)) as $n_2 | ($b + [$n_2]) as $b_2 | ($a + [3]) as $a_2 | (js_split("\\(js_string(.b)),z"; ",")) as $parts | ($parts + ["y"]) as $parts_2 | [$a_2, $b_2, $parts_2]',
     inputs: [{ b: 'q' }, { b: 4 }],
+  },
+  'a push onto a list that was spread, sorted as a copy, or given a fallback': {
+    source:
+      'function() { const a = [3, 1]; const b = [...a].sort(); const c = a.slice().sort((x, y) => y - x); a.push(2); b.push(4); const d = this.xs?.map((x) => x.n) ?? []; d.push(5); return [a, b, c, d]; }',
+    bxl: '[3, 1] as $a | (js_sort(js_spread($a))) as $b | (((js_slice($a; 0)) as $list | js_sort($list; [$list[] as $x | [$x]]; "b - a"))) as $c | ($a + [2]) as $a_2 | ($b + [4]) as $b_2 | (((if .xs == null then null else [.xs[] as $x_2 | $x_2.n] end) as $value | if $value == null then [] else $value end)) as $d | ($d + [5]) as $d_2 | [$a_2, $b_2, $c, $d_2]',
+    inputs: [{ xs: [{ n: 1 }] }, { xs: [] }, { xs: null }],
+  },
+  'a loop over a slice, which may be text, and one over a sorted copy': {
+    source:
+      "function() { let s = ''; for (const c of this.b.slice(1)) s += c + '.'; for (const x of [...this.xs].sort((p, q) => p.n - q.n)) s += x.n; return s; }",
+    bxl: '(reduce js_spread(js_slice(.b; 1))[] as $c (""; . as $s | js_add($s; js_add($c; ".")))) as $s_3 | reduce (((js_spread(.xs)) as $list | js_sort($list; [$list[] as $p | [$p.n]]; "a - b")))[] as $x ($s_3; . as $s_4 | js_add($s_4; $x.n))',
+    inputs: [
+      { b: 'a👋c', xs: [{ n: 2 }, { n: 1 }] },
+      { b: ['x', 'y', 'z'], xs: [] },
+    ],
   },
   'a sum over a loop, with a guard that continues': {
     source:
@@ -1308,8 +1531,8 @@ const rejects: Record<
     at: 'Math.random()',
   },
   'array-literal': {
-    source: 'function() { return [...this.a, this.b]; }',
-    at: '[...this.a, this.b]',
+    source: 'function() { return [this.a, , this.b]; }',
+    at: '[this.a, , this.b]',
   },
   'object-literal': {
     source: 'function() { return { label: this.name }; }',
@@ -1346,6 +1569,11 @@ const rejects: Record<
   callback: {
     source: 'function() { const twice = (n) => n * 2; return 1; }',
     at: '(n) => n * 2',
+  },
+  comparator: {
+    source:
+      'function() { return [...this.items].sort((a, b) => (a.n > b.n ? 1 : -1)); }',
+    at: '(a, b) => (a.n > b.n ? 1 : -1)',
   },
   'callback-reference': {
     source: 'function() { return this.items.filter(isOpen); }',
@@ -1861,6 +2089,66 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
       },
     ],
   },
+  'helpers as the callbacks of list searches and flatMap': {
+    modules: {
+      card: `import { isOpen } from './task';
+        const tagsOf = (t) => t.tags;
+        const first = (list) => list[0];`,
+      task: 'export const isOpen = (t, i) => t.open && i > 0;',
+    },
+    source:
+      "function () { return [this.ts.find(isOpen)?.name ?? 'none', this.ts.some(isOpen), this.ts.every(isOpen), first(this.ts.flatMap(tagsOf))]; }",
+    bxl: '[(((if .ts == null then null else first(((.ts | to_entries[]) as {key: $i, value: $t} | if js_truthy(isOpen($t; $i)) then $t else empty end), null) end).name) as $value | if $value == null then "none" else $value end), if .ts == null then null else any((.ts | to_entries[]) as {key: $i_2, value: $t_2} | js_truthy(isOpen($t_2; $i_2)); .) end, if .ts == null then null else all((.ts | to_entries[]) as {key: $i_3, value: $t_3} | js_truthy(isOpen($t_3; $i_3)); .) end, helper_first(if .ts == null then null else js_flat([.ts[] as $t_4 | tagsOf($t_4)]; 1) end)]',
+    helpers: {
+      isOpen: {
+        from: 'task isOpen',
+        bxl: 'def isOpen($t; $i): if js_truthy($t.open) then js_lt(0; $i) else $t.open end;',
+      },
+      helper_first: {
+        from: 'card first',
+        bxl: 'def helper_first($list): js_index($list; 0);',
+      },
+      tagsOf: { from: 'card tagsOf', bxl: 'def tagsOf($t): $t.tags;' },
+    },
+    inputs: [
+      {
+        ts: [
+          { open: true, name: 'a', tags: ['x'] },
+          { open: true, name: 'b', tags: [] },
+        ],
+      },
+      { ts: [] },
+    ],
+  },
+  'a comparator that is a helper, read where it is declared': {
+    modules: {
+      card: `import { byPlace as order } from './sorts'; const Number = (n) => 0;`,
+      sorts: `import { rankOf } from './rank';
+        const Math = 1;
+        export function byPlace(a: Place, b: Place) {
+          return rankOf(a, 5) - rankOf(b, 5) || Number(b.n) - Number(a.n);
+        }`,
+      rank: 'export const rankOf = (p, other) => p.rank ?? other;',
+    },
+    source:
+      "function () { return [...this.places].sort(order).map((p) => p.name).join(''); }",
+    bxl: 'js_join([(((js_spread(.places)) as $list | js_sort($list; [$list[] as $a | [rankOf($a; 5), js_number($a.n)]]; "a - b || b - a")))[] as $p | $p.name]; "")',
+    helpers: {
+      rankOf: {
+        from: 'rank rankOf',
+        bxl: 'def rankOf($p; $other): if $p.rank == null then $other else $p.rank end;',
+      },
+    },
+    inputs: [
+      {
+        places: [
+          { name: 'a', rank: null, n: 1 },
+          { name: 'b', rank: 5, n: '2' },
+          { name: 'c', rank: 1, n: 1 },
+        ],
+      },
+    ],
+  },
   'functions whose own names BXL would share': {
     modules: {
       card: `const $a$ = (n) => n + 1;
@@ -1933,12 +2221,12 @@ const translatesHelpers: Record<string, TranslatesHelpers> = {
       card: `const inner = (n) => n + 1;
         const outer = (n) => inner(n) * 2;
         const same = (xs) => xs;
-        const first = (n) => n;`,
+        const only = (n) => n;`,
     },
     source:
-      'function () { outer(1); console.log(outer(2)); for (const x of same(this.xs)) {} same(this.xs).forEach((x) => {}); return first(this.n, outer(3)); }',
-    bxl: 'first(.n)',
-    helpers: { first: { from: 'card first', bxl: 'def first($n): $n;' } },
+      'function () { outer(1); console.log(outer(2)); for (const x of same(this.xs)) {} same(this.xs).forEach((x) => {}); return only(this.n, outer(3)); }',
+    bxl: 'only(.n)',
+    helpers: { only: { from: 'card only', bxl: 'def only($n): $n;' } },
     inputs: [{ n: 4, xs: [1] }],
   },
   'a this annotation, which is not a parameter': {
@@ -1998,6 +2286,20 @@ const rejectsHelpers: Record<
     reasons: [
       ['recursive-helper', 'isOdd(n - 1)', 'card isEven'],
       ['recursive-helper', 'isEven(n - 1)', 'card isOdd'],
+    ],
+  },
+  "a comparator helper that isn't a plain comparison, or can't be expressed": {
+    modules: {
+      card: `const byName = (a, b) => (a.name > b.name ? 1 : -1);
+        const bySlug = (a, b) => a.slug.normalize() - b.slug.normalize();`,
+    },
+    source:
+      'function () { return [[...this.a].sort(byName), [...this.a].sort(bySlug)]; }',
+    reasons: [
+      ['comparator', 'byName'],
+      ['comparator', 'bySlug'],
+      ['method-call', 'a.slug.normalize()', 'card bySlug'],
+      ['method-call', 'b.slug.normalize()', 'card bySlug'],
     ],
   },
   "functions that can't be read as helpers": {
@@ -2520,6 +2822,71 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['mutation', 'seen[0] = x'],
     ],
   },
+  "a sort of a list that isn't the body's own, which changes it in place": {
+    source: `function() {
+      const own = this.a.map((x) => x.n);
+      own.sort();
+      return [this.a.sort((a, b) => a.n - b.n), this.a[0], own.sort(), (this.a ?? []).sort(), (this.open ? this.a : []).sort(), this.a.map((x) => x.tags.sort())];
+    }`,
+    reasons: [
+      ['mutation', 'own.sort()'],
+      ['mutation', 'this.a.sort((a, b) => a.n - b.n)'],
+      ['mutation', 'own.sort()'],
+      ['mutation', '(this.a ?? []).sort()'],
+      ['mutation', '(this.open ? this.a : []).sort()'],
+      ['mutation', 'x.tags.sort()'],
+    ],
+  },
+  'comparators that compare anything but one key of each element': {
+    source: `function() {
+      return [
+        [...this.a].sort((a, b) => a.n - b.m),
+        [...this.a].sort((a, b) => a.n - a.m),
+        [...this.a].sort((a, b) => a.n - a.n),
+        [...this.a].sort((a, b) => this.n - b.n),
+        [...this.a].sort((a) => a.n),
+        [...this.a].sort((a, b) => (a.n < b.n ? -1 : 1)),
+        [...this.a].sort((a, b) => (a.n < b.n ? -1 : a.n > b.n ? 1 : 2)),
+        [...this.a].sort((a, b) => (a.n < b.n ? -1 : a.n < b.n ? 1 : 0)),
+        [...this.a].sort((a, b) => (a.n < b.n ? -1 : a.n > b.n ? -1 : 0)),
+        [...this.a].sort((a, b) => (a.n < b.n ? -1 : a.m > b.m ? 1 : 0)),
+        [...this.a].sort((a, b) => { const d = a.n - b.n; return d; }),
+        [...this.a].sort((a, b) => a.s.localeCompare(b.s, 'de')),
+        [...this.a].sort((a, b) => a.s?.localeCompare(b.s)),
+      ];
+    }`,
+    reasons: [
+      ['comparator', '(a, b) => a.n - b.m'],
+      ['comparator', '(a, b) => a.n - a.m'],
+      ['comparator', '(a, b) => a.n - a.n'],
+      ['comparator', '(a, b) => this.n - b.n'],
+      ['comparator', '(a) => a.n'],
+      ['comparator', '(a, b) => (a.n < b.n ? -1 : 1)'],
+      ['comparator', '(a, b) => (a.n < b.n ? -1 : a.n > b.n ? 1 : 2)'],
+      ['comparator', '(a, b) => (a.n < b.n ? -1 : a.n < b.n ? 1 : 0)'],
+      ['comparator', '(a, b) => (a.n < b.n ? -1 : a.n > b.n ? -1 : 0)'],
+      ['comparator', '(a, b) => (a.n < b.n ? -1 : a.m > b.m ? 1 : 0)'],
+      ['comparator', '(a, b) => { const d = a.n - b.n; return d; }'],
+      ['comparator', "(a, b) => a.s.localeCompare(b.s, 'de')"],
+      ['method-call', "a.s.localeCompare(b.s, 'de')"],
+      ['comparator', '(a, b) => a.s?.localeCompare(b.s)'],
+      ['method-call', 'a.s?.localeCompare(b.s)'],
+    ],
+  },
+  'list searches without a function, or for null': {
+    source:
+      'function() { return [this.a.find(), this.a.some(this.isOpen), this.a.indexOf(null), this.a.indexOf(), this.a.flat(this.depth), this.a.find?.(Boolean), [...this.a].sort(this.byName)]; }',
+    reasons: [
+      ['method-call', 'this.a.find()'],
+      ['callback-reference', 'this.isOpen'],
+      ['strict-nullish-equality', 'this.a.indexOf(null)'],
+      ['method-call', 'this.a.indexOf()'],
+      ['nullable-argument', 'this.depth'],
+      ['method-call', 'this.a.find?.(Boolean)'],
+      ['unsupported-builtin', 'Boolean'],
+      ['callback-reference', 'this.byName'],
+    ],
+  },
   'a comparison where one side may be an object, or null rather than undefined':
     {
       source:
@@ -2683,6 +3050,47 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['equality-without-literal', 'this.a?.length === Number(this.b)'],
     ],
   },
+  '=== with what find gives, or a list the body builds': {
+    source:
+      'function() { return [this.a?.find((x) => x.ok) === String(this.b), [...(this.a ?? [])] === this.a?.flat()]; }',
+    reasons: [
+      [
+        'equality-without-literal',
+        'this.a?.find((x) => x.ok) === String(this.b)',
+      ],
+      ['equality-without-literal', '[...(this.a ?? [])] === this.a?.flat()'],
+    ],
+  },
+  'a try with a spread of null, or a list method that throws for some values': {
+    source: `function() {
+      if (this.k === 1) { try { [...this.a]; return 'ok'; } catch { return 'x'; } }
+      if (this.k === 2) { try { return [0, ...this.a]; } catch { return 'x'; } }
+      if (this.k === 3) { try { return [...(this.a ?? [])].sort((p, q) => p - q); } catch { return 'x'; } }
+      if (this.k === 4) { try { return [...(this.a ?? [])].sort((p, q) => p.localeCompare(q)); } catch { return 'x'; } }
+      if (this.k === 5) { try { return this.a?.flat(this.n ?? 1); } catch { return 'x'; } }
+      try { return this.a?.indexOf('b', this.n); } catch { return 'x'; }
+    }`,
+    reasons: [
+      ['try-catch', "try { [...this.a]; return 'ok'; } catch { return 'x'; }"],
+      ['try-catch', "try { return [0, ...this.a]; } catch { return 'x'; }"],
+      [
+        'try-catch',
+        "try { return [...(this.a ?? [])].sort((p, q) => p - q); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return [...(this.a ?? [])].sort((p, q) => p.localeCompare(q)); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return this.a?.flat(this.n ?? 1); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return this.a?.indexOf('b', this.n); } catch { return 'x'; }",
+      ],
+    ],
+  },
   'a try that can throw, whose fallback is not text or whose result is not the field':
     {
       source:
@@ -2820,6 +3228,17 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['unassigned-variable', 'n'],
     ],
   },
+  'an unassigned variable beside a spread, or from any list callback': {
+    source:
+      'function() { let n; for (const x of this.xs) n = x.n; return [[...this.ys, n], this.ys.find((y) => n), this.ys.flatMap((y) => n), [...this.ys].sort((a, b) => (a ?? n) - (b ?? n))]; }',
+    reasons: [
+      ['unassigned-variable', 'n'],
+      ['unassigned-variable', 'n'],
+      ['unassigned-variable', 'n'],
+      ['unassigned-variable', 'a ?? n'],
+      ['unassigned-variable', 'b ?? n'],
+    ],
+  },
   'a string method argument that may be unassigned, but for a position': {
     source:
       "function() { let s; return [this.b.includes(s), this.b.replace('-', s), this.b.endsWith(undefined), this.b.slice(s)]; }",
@@ -2827,6 +3246,14 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['unassigned-variable', 's'],
       ['unassigned-variable', 's'],
       ['unassigned-variable', 'undefined'],
+    ],
+  },
+  'a push onto a new list that may be null, and a sort of a built list': {
+    source:
+      'function() { const a = this.xs?.slice(); a.push(1); const b = [2, 1]; b.sort(); return [a, b]; }',
+    reasons: [
+      ['mutation', 'a.push(1)'],
+      ['mutation', 'b.sort()'],
     ],
   },
   'a push through another name for a list': {
@@ -2896,9 +3323,9 @@ const reportsEveryReason: Record<
     ],
   },
   "in a method the translator doesn't map, and its callback": {
-    source: 'function() { return this.items.find((i) => i.ok); }',
+    source: 'function() { return this.items.findIndex((i) => i.ok); }',
     reasons: [
-      ['method-call', 'this.items.find((i) => i.ok)'],
+      ['method-call', 'this.items.findIndex((i) => i.ok)'],
       ['callback', '(i) => i.ok'],
     ],
   },

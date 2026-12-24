@@ -243,6 +243,7 @@ check('the length of a list, or a search of it, reads no element', () => {
     'js_length(.items)',
     'js_length(js_slice(.items; 0; 3))',
     'js_includes(.items; "a")',
+    'js_index_of(.items; "a")',
   ]) {
     const { reads, wholeReads, elementReads } = jqMode(source);
     deepStrictEqual(reads, ['items'], source);
@@ -279,8 +280,26 @@ check("a translated loop leads to its list's elements", () => {
   deepStrictEqual(wholeReads, ['items.price']);
 });
 
-check('spreading a list reads its elements', () => {
-  deepStrictEqual(jqMode('js_spread(.items)').elementReads, ['items']);
+check("a translated spread, flat or sort leads to its list's elements", () => {
+  for (const source of [
+    '[js_spread(.items)[] as $item | $item.price]',
+    '[js_flat([.items[]]; 1)[] as $item | $item.price]',
+    '[js_flat([.orders[] as $order | $order.items]; 1)[] as $item | $item.price]',
+  ]) {
+    const { reads, wholeReads } = jqMode(source);
+    const path = source.includes('orders') ? 'orders.items' : 'items';
+    ok(reads.includes(`${path}.price`), source);
+    deepStrictEqual(wholeReads, [], source);
+  }
+});
+
+check('a sort by keys reads the keys, and one without reads it whole', () => {
+  const byKey = jqMode(
+    '[js_sort(.items; [.items[] as $a | [$a.rank]]; "a - b")[] as $item | $item.price]',
+  );
+  deepStrictEqual(byKey.reads, ['items', 'items.price', 'items.rank']);
+  deepStrictEqual(byKey.wholeReads, ['items.rank']);
+  deepStrictEqual(jqMode('js_sort(.items)').wholeReads, ['items']);
 });
 
 check('a list searched for in another reads it whole', () => {

@@ -1135,18 +1135,38 @@ class ReadAnalysis {
           this.#readWhole(arg(i));
         }
         return this.#part(arg(0));
+      case 'js_spread/1':
+        // The elements, copied without looking inside them.
+        this.#readEntries(arg(0));
+        return this.#part(arg(0));
+      case 'js_flat/2': {
+        const list = arg(0);
+        this.#readEntries(list);
+        this.#readWhole(arg(1));
+        return this.#join(
+          this.#value({ items: this.#unnested(this.#entry(list)) }),
+          this.#computed,
+        );
+      }
+      // Without keys the elements themselves are compared. With them, only
+      // the keys are, and the elements pass through.
+      case 'js_sort/1':
+        this.#readWhole(arg(0));
+        return this.#part(arg(0));
+      case 'js_sort/3':
+        this.#readWhole(arg(1));
+        this.#readWhole(arg(2));
+        return this.#part(arg(0));
       case 'js_includes/2':
       case 'js_includes/3':
+      case 'js_index_of/2':
+      case 'js_index_of/3':
         // Elements are compared without looking inside them.
         this.#readEntries(arg(0));
         for (let i = 1; i < args.length; i++) {
           this.#readWhole(arg(i));
         }
         return this.#computed;
-      case 'js_spread/1':
-        // The elements of a list, or the characters of a string.
-        this.#readEntries(arg(0));
-        return this.#part(arg(0));
       case 'IF/2':
       case 'IF/3':
         this.#use(arg(0));
