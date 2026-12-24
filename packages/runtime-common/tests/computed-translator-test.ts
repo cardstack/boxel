@@ -819,6 +819,168 @@ const translates: Record<string, Translates> = {
       { v: '', w: 1 },
     ],
   },
+  'toFixed, back to a number and in text': {
+    source: `function(this: Photo) {
+      if (!this.width || !this.height) return undefined;
+      return [Number((this.width / this.height).toFixed(4)), \`\${Math.abs(this.width).toFixed(1)}°\`, this.width.toFixed(), this.width.toFixed(undefined), this.depth?.toFixed(this.digits)];
+    }`,
+    bxl: 'if ((js_truthy(.width) | not) or (js_truthy(.height) | not)) then null else [js_number(js_to_fixed(js_div(.width; .height); 4)), "\\(js_to_fixed(js_abs(.width); 1))°", js_to_fixed(.width; 0), js_to_fixed(.width; null), js_to_fixed(.depth; .digits)] end',
+    inputs: [
+      { width: 16, height: 9, depth: 1.005, digits: 2 },
+      { width: 1e21, height: 3, depth: -0.5, digits: null },
+      { width: NaN, height: 3, depth: 1, digits: 1 },
+      { width: -2.5, height: Infinity, depth: null, digits: 1 },
+      { width: 0, height: 1, depth: 1, digits: 1 },
+    ],
+  },
+  'toLocaleString for a pinned locale': {
+    source: `function(this: Grant) {
+      return \`\${(this.shares ?? 0).toLocaleString('en-US')} shares\`;
+    }`,
+    bxl: '"\\(js_to_locale_string(if .shares == null then 0 else .shares end)) shares"',
+    inputs: [
+      { shares: 1234567.8915 },
+      { shares: -1200 },
+      { shares: NaN },
+      { shares: null },
+    ],
+  },
+  'tests for a number, which convert it or do not': {
+    source: `function(this: Reading) {
+      return [Number.isFinite(this.v), isFinite(this.v), Number.isNaN(this.v), isNaN(this.v ?? 'x'), isNaN(Number(this.v ?? 'x')), Math.trunc(this.v)];
+    }`,
+    bxl: '[js_number_is_finite(.v), js_is_finite(.v), js_number_is_nan(.v), js_is_nan(if .v == null then "x" else .v end), js_is_nan(js_number(if .v == null then "x" else .v end)), js_trunc(.v)]',
+    inputs: [
+      { v: 1.9 },
+      { v: -1.9 },
+      { v: '1.9' },
+      { v: 'x' },
+      { v: '' },
+      { v: NaN },
+      { v: -Infinity },
+      { v: true },
+      { v: null },
+      { v: [] },
+      { v: new Date(NaN) },
+      { v: new Date(5) },
+    ],
+  },
+  'a guard with Number.isFinite, whose result is a boolean': {
+    source: `function(this: Reading) {
+      if (!Number.isFinite(this.v)) return 'none';
+      return this.v;
+    }`,
+    bxl: 'if (js_number_is_finite(.v) | not) then "none" else .v end',
+    inputs: [{ v: 1 }, { v: NaN }, { v: '1' }, { v: null }],
+  },
+  'parseFloat, called and as a callback': {
+    source: `function(this: Reading) {
+      return [parseFloat(this.v), Number.parseFloat(this.v), Number.isNaN(parseFloat(this.v)), (this.list ?? []).map(parseFloat)];
+    }`,
+    bxl: '[js_parse_float(.v), js_parse_float(.v), js_number_is_nan(js_parse_float(.v)), [(if .list == null then [] else .list end)[] as $item | js_parse_float($item)]]',
+    inputs: [
+      { v: ' 12.5kg', list: ['1e3x', '.5', '-', 7, null, [3, 4]] },
+      { v: '$5', list: null },
+      { v: null, list: [] },
+      { list: [] },
+    ],
+  },
+  'a stored date read as a number and in UTC': {
+    source: `function(this: Shift) {
+      const d = new Date(this.at);
+      return [d.getTime(), d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCDay(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()];
+    }`,
+    bxl: '(js_date(.at)) as $d | [js_get_time($d), js_get_utc_full_year($d), js_get_utc_month($d), js_get_utc_date($d), js_get_utc_day($d), js_get_utc_hours($d), js_get_utc_minutes($d), js_get_utc_seconds($d), js_get_utc_milliseconds($d)]',
+    inputs: [
+      { at: '2026-12-21' },
+      { at: '2026-12-21T23:30:05.125-05:30' },
+      { at: new Date('2026-01-31T23:59:59.999Z') },
+      { at: 1700000000123.7 },
+      { at: 9e15 },
+      { at: 'not a date' },
+      { at: '' },
+      { at: new Date(NaN) },
+      { at: null },
+    ],
+  },
+  'a stored date given as the value': {
+    source: `function(this: Shift) {
+      return new Date(this.at);
+    }`,
+    bxl: 'js_date(.at)',
+    inputs: [
+      { at: '2026-12-21T09:00:00Z' },
+      { at: 'soon' },
+      { at: new Date(5) },
+    ],
+  },
+  'a day from toISOString': {
+    source: `function(this: Entry) {
+      return this.createdAt ? this.createdAt.toISOString().slice(0, 10) : '';
+    }`,
+    bxl: 'if js_truthy(.createdAt) then js_slice(js_to_iso_string(.createdAt); 0; 10) else "" end',
+    inputs: [
+      { createdAt: new Date('2026-12-21T23:30:00Z') },
+      { createdAt: null },
+    ],
+  },
+  'the last day of a quarter with Date.UTC': {
+    source: `function(this: Quarter) {
+      return new Date(Date.UTC(this.year, this.quarter * 3, 0)).toISOString().slice(0, 10);
+    }`,
+    bxl: 'js_slice(js_to_iso_string(js_date(js_date_utc([.year, js_mul(.quarter; 3), 0]))); 0; 10)',
+    inputs: [
+      { year: 2026, quarter: 1 },
+      { year: 2028, quarter: 4 },
+      { year: 26, quarter: 2 },
+    ],
+  },
+  'minutes between two dates, with a guard for an invalid one': {
+    source: `function(this: Shift) {
+      const from = new Date(this.from ?? '').getTime();
+      const to = new Date(this.to ?? '');
+      if (isNaN(from) || isNaN(to.getTime()) || isNaN(to)) return 'invalid';
+      return Math.round((to.getTime() - from) / 60000);
+    }`,
+    bxl: '(js_get_time(js_date(if .from == null then "" else .from end))) as $from | (js_date(if .to == null then "" else .to end)) as $to | if ((js_is_nan($from) or js_is_nan(js_get_time($to))) or js_is_nan($to)) then "invalid" else js_round(js_div(js_sub(js_get_time($to); $from); 60000)) end',
+    inputs: [
+      { from: '2026-12-21T09:00Z', to: '2026-12-21T17:45Z' },
+      { from: '2026-12-21', to: 'later' },
+      { from: new Date(NaN), to: '2026-12-21' },
+      { to: '2026-12-21' },
+      { from: '2026-12-21', to: null },
+    ],
+  },
+  'a guard on the time of a field that is a date already': {
+    source: `function(this: Shift) {
+      return !this.at || isNaN(this.at.getTime()) ? 'none' : this.at.getUTCFullYear();
+    }`,
+    bxl: 'if ((js_truthy(.at) | not) or js_is_nan(js_get_time(.at))) then "none" else js_get_utc_full_year(.at) end',
+    inputs: [
+      { at: new Date('2026-12-21') },
+      { at: new Date(NaN) },
+      { at: null },
+    ],
+  },
+  'dates compared by their instants': {
+    source: `function(this: Term) {
+      return [new Date(this.a) < new Date(this.b), new Date(this.a) >= new Date(this.b), new Date(this.a).getTime() === 1797811200000, this.a > this.b];
+    }`,
+    bxl: '[js_lt(js_date(.a); js_date(.b)), js_le(js_date(.b); js_date(.a)), (js_get_time(js_date(.a)) == 1797811200000), js_lt(.b; .a)]',
+    inputs: [
+      { a: new Date('2026-12-21'), b: new Date('2026-12-22') },
+      { a: new Date('2026-12-21'), b: new Date('2026-12-21') },
+      { a: new Date('2026-12-22'), b: new Date('2026-12-21') },
+      { a: new Date('2026-12-21'), b: new Date(NaN) },
+    ],
+  },
+  'an optional chain that skips a date method': {
+    source: `function(this: Entry) {
+      return this.at?.getTime() ?? 'none';
+    }`,
+    bxl: '((js_get_time(.at)) as $value | if $value == null then "none" else $value end)',
+    inputs: [{ at: new Date(5) }, { at: null }],
+  },
   'an optional chain that skips every string method after it': {
     source: `function() {
       return this.owner?.email.trim().split('@')[0].slice(0, 3).padStart(5, '.') ?? 'none';
@@ -1162,6 +1324,57 @@ const translates: Record<string, Translates> = {
       { a: 'x', b: null },
     ],
   },
+  '=== between number formats, number tests and dates as numbers or text': {
+    source: `function() {
+      return [
+        this.n?.toFixed(1) === this.m?.toLocaleString('en-US'),
+        parseFloat(this.s) === Math.trunc(this.n),
+        Number.isFinite(this.n) === isFinite(this.m),
+        this.at?.getTime() === Date.UTC(2026, 11, 21),
+        this.at?.toISOString() === String(this.s),
+        this.at?.getUTCDate() !== new Date(this.on ?? 0).getUTCDate(),
+      ];
+    }`,
+    bxl: '[js_eq(js_to_fixed(.n; 1); js_to_locale_string(.m)), js_eq(js_parse_float(.s); js_trunc(.n)), js_eq(js_number_is_finite(.n); js_is_finite(.m)), js_eq(js_get_time(.at); js_date_utc([2026, 11, 21])), js_eq(js_to_iso_string(.at); js_string(.s)), (js_eq(js_get_utc_date(.at); js_get_utc_date(js_date(if .on == null then 0 else .on end))) | not)]',
+    inputs: [
+      {
+        n: 1.5,
+        m: 1.5,
+        s: '1 kg',
+        at: new Date('2026-12-21'),
+        on: '2026-12-21',
+      },
+      {
+        n: 1.54,
+        m: 2,
+        s: '2026-12-21T09:00:00.000Z',
+        at: new Date('2026-12-21T09:00:00Z'),
+        on: null,
+      },
+      { n: null, m: 0, s: null, at: null, on: 1 },
+    ],
+  },
+  'a sort by a stored date or a parsed number': {
+    source: `function() {
+      return [
+        [...this.items].sort((a, b) => new Date(a.on) - new Date(b.on)).map((i) => i.id).join(),
+        [...this.items].sort((a, b) => b.at.getTime() - a.at.getTime()).map((i) => i.id).join(),
+        [...this.items].sort((a, b) => a.at.toISOString().localeCompare(b.at.toISOString())).map((i) => i.id).join(),
+        [...this.items].sort((a, b) => parseFloat(a.size) - parseFloat(b.size)).map((i) => i.id).join(),
+      ];
+    }`,
+    bxl: '[js_join([(((js_spread(.items)) as $list | js_sort($list; [$list[] as $a | [js_date($a.on)]]; "a - b")))[] as $i | $i.id]; ","), js_join([(((js_spread(.items)) as $list_2 | js_sort($list_2; [$list_2[] as $a_2 | [js_get_time($a_2.at)]]; "b - a")))[] as $i_2 | $i_2.id]; ","), js_join([(((js_spread(.items)) as $list_3 | js_sort($list_3; [$list_3[] as $a_3 | [js_to_iso_string($a_3.at)]]; "a.localeCompare(b)")))[] as $i_3 | $i_3.id]; ","), js_join([(((js_spread(.items)) as $list_4 | js_sort($list_4; [$list_4[] as $a_4 | [js_parse_float($a_4.size)]]; "a - b")))[] as $i_4 | $i_4.id]; ",")]',
+    inputs: [
+      {
+        items: [
+          { id: 1, on: '2026-12-21', at: new Date(3e12), size: '10 kg' },
+          { id: 2, on: null, at: new Date(1e12), size: '9 kg' },
+          { id: 3, on: '2026-02-01T00:00Z', at: new Date(2e12), size: '9.5' },
+        ],
+      },
+      { items: [] },
+    ],
+  },
   '=== between the results of list searches': {
     source: `function() {
       return [
@@ -1250,16 +1463,16 @@ const rejects: Record<
     at: 'constructor',
   },
   'method-call': {
-    source: 'function() { return this.price.toFixed(2); }',
-    at: 'this.price.toFixed(2)',
+    source: 'function() { return this.price.toPrecision(2); }',
+    at: 'this.price.toPrecision(2)',
   },
   'helper-call': {
     source: 'function() { return roundCurrency(this.total); }',
     at: 'roundCurrency(this.total)',
   },
   'unsupported-builtin': {
-    source: 'function() { return parseFloat(this.total); }',
-    at: 'parseFloat(this.total)',
+    source: 'function() { return parseInt(this.total); }',
+    at: 'parseInt(this.total)',
   },
   'free-variable': {
     source: 'function() { return this.rate * TAX_RATE; }',
@@ -1268,6 +1481,10 @@ const rejects: Record<
   'reads-clock': {
     source: 'function() { return new Date() > this.validUntil; }',
     at: 'new Date()',
+  },
+  'reads-zone-or-locale': {
+    source: 'function() { return this.birthday.getFullYear(); }',
+    at: 'this.birthday.getFullYear()',
   },
   'reads-random': {
     source: 'function() { return Math.floor(Math.random() * 6); }',
@@ -1472,6 +1689,28 @@ const nullsFallback: Record<
       [{ kind: 'part', name: 'a' }, 'None'],
     ],
   },
+  'a number format or a date method whose result is returned': {
+    source: `function() {
+      try {
+        if (this.kind === 'fixed') return this.n.toFixed(2);
+        if (this.kind === 'local') return this.n.toLocaleString('en-US');
+        return this.at.getUTCFullYear();
+      } catch {
+        return 'None';
+      }
+    }`,
+    bxl: 'if (.kind == "fixed") then js_to_fixed(.n; 2) else if (.kind == "local") then js_to_locale_string(.n) else js_get_utc_full_year(.at) end end',
+    inputs: [
+      { kind: 'fixed', n: 1.005 },
+      { kind: 'local', n: 1234.5 },
+      { kind: 'year', at: new Date('2026-12-21T09:00:00Z') },
+    ],
+    caught: [
+      [{ kind: 'fixed', n: null }, 'None'],
+      [{ kind: 'local', n: null }, 'None'],
+      [{ kind: 'year', at: null }, 'None'],
+    ],
+  },
   'a catch that returns null, which the translation gives exactly': {
     source: 'function() { try { return this.a.b; } catch { return null; } }',
     bxl: '.a.b',
@@ -1509,8 +1748,11 @@ function runTranslation(source: string, input: Record<string, unknown>) {
 }
 
 // BXL has no `undefined`: a body or a callback that returns nothing gives
-// `null`.
+// `null`. A date is its time, so that two invalid ones are equal.
 function normalize(value: unknown): unknown {
+  if (value instanceof Date) {
+    return { date: value.getTime() };
+  }
   return Array.isArray(value) ? value.map(normalize) : (value ?? null);
 }
 
@@ -2223,6 +2465,24 @@ const translatesConstants: Record<
       { t: 'gone', d: 1 },
     ],
   },
+  'constants and lookups formatted, tested and read as dates': {
+    modules: {
+      card: "const RATE = 1.005; const DIGITS = 2; const LOCALE = 'en-US'; const START = '2026-01-02'; const WEIGHTS = { a: 2.5, b: 1234.5 };",
+    },
+    source: `function () {
+      const texts = [RATE.toFixed(DIGITS), (WEIGHTS[this.k] ?? this.n).toLocaleString(LOCALE), new Date(START).toISOString()];
+      const tests = [isNaN(RATE), Number.isNaN(WEIGHTS[this.k]), Number.isFinite(WEIGHTS[this.k]), Number.isNaN(Number(WEIGHTS[this.k] ?? 0)), parseFloat(WEIGHTS[this.k] ?? '3.5kg')];
+      if (this.k) return [texts, tests];
+      try { return this.n.toFixed(DIGITS); } catch { return ''; }
+    }`,
+    bxl: '{"a": 2.5, "b": 1234.5} as $WEIGHTS | [js_to_fixed(1.005; 2), js_to_locale_string(((js_index($WEIGHTS; .k)) as $value | if $value == null then .n else $value end)), js_to_iso_string(js_date("2026-01-02"))] as $texts | [js_is_nan(1.005), js_number_is_nan(js_index($WEIGHTS; .k)), js_number_is_finite(js_index($WEIGHTS; .k)), js_number_is_nan(js_number(((js_index($WEIGHTS; .k)) as $value_2 | if $value_2 == null then 0 else $value_2 end))), js_parse_float(((js_index($WEIGHTS; .k)) as $value_3 | if $value_3 == null then "3.5kg" else $value_3 end))] as $tests | if js_truthy(.k) then [$texts, $tests] else js_to_fixed(.n; 2) end',
+    inputs: [
+      { k: 'a', n: 1 },
+      { k: 'b', n: 2.345 },
+      { k: 'gone', n: 98765.4321 },
+      { k: '', n: 2.345 },
+    ],
+  },
   'tables that code copies, or reads, without changing them': {
     modules: {
       card: `export const ORDER = ['b', 'a']; const BASE = { a: 1 }; const ROWS = [{ id: 1, tags: ['x'] }];
@@ -2342,6 +2602,18 @@ const rejectsHelpers: Record<
     modules: { card: "const show = (s = '-') => s;" },
     source: 'function () { return this.xs.map(show); }',
     reasons: [['nullable-argument', 'show']],
+  },
+  'a NaN test in a helper, and of what a helper gives': {
+    modules: {
+      card: "const safe = (x) => Number.isNaN(x) ? 'bad' : 'ok'; const twice = (n) => n * 2;",
+    },
+    source:
+      'function () { return [safe(this.n * 1), Number.isNaN(twice(this.n)), Number.isNaN(this.xs.map(twice)[0])]; }',
+    reasons: [
+      ['nullable-argument', 'x', 'card safe'],
+      ['nullable-argument', 'twice(this.n)'],
+      ['nullable-argument', 'this.xs.map(twice)[0]'],
+    ],
   },
   'arguments that may be null, or are rejected already, for a default': {
     modules: { card: "const show = (s = '-') => s;" },
@@ -2474,6 +2746,30 @@ const rejectsHelpers: Record<
       ['computed-member', 'T[this.k]'],
     ],
   },
+  'a lookup that may find nothing given to a number or date function, and constants that toFixed or a locale refuses':
+    {
+      modules: {
+        card: "const T = { a: 1 }; const DIGITS = 200; const LOCALE = 'de-DE';",
+      },
+      source: `function () {
+      const all = [new Date(T[this.k]).getTime(), Date.UTC(T[this.k], 0), isFinite(T[this.k]), isNaN(T[this.k]),
+        this.n.toFixed(T[this.k]), Number.isNaN(Number(T[this.k])), this.n.toLocaleString(LOCALE)];
+      try { return this.n.toFixed(DIGITS); } catch { return 'none'; }
+    }`,
+      reasons: [
+        ['computed-member', 'T[this.k]'],
+        ['computed-member', 'T[this.k]'],
+        ['computed-member', 'T[this.k]'],
+        ['nullable-argument', 'T[this.k]'],
+        ['computed-member', 'T[this.k]'],
+        ['computed-member', 'T[this.k]'],
+        ['reads-zone-or-locale', 'this.n.toLocaleString(LOCALE)'],
+        [
+          'try-catch',
+          "try { return this.n.toFixed(DIGITS); } catch { return 'none'; }",
+        ],
+      ],
+    },
   'a list whose items a lookup may not have found, sorted, searched or joined to another':
     {
       modules: {
@@ -2995,9 +3291,9 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     ],
   },
   'a JavaScript global as a callback': {
-    source: 'function() { return this.a.map(parseFloat).map(Math.round); }',
+    source: 'function() { return this.a.map(parseInt).map(Math.round); }',
     reasons: [
-      ['unsupported-builtin', 'parseFloat'],
+      ['unsupported-builtin', 'parseInt'],
       ['unsupported-builtin', 'Math.round'],
     ],
   },
@@ -3117,6 +3413,95 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['method-call', 'this.a.trim?.()'],
       ['this-escape', 'this.length'],
     ],
+  },
+  "values that read the host's time zone or locale": {
+    source:
+      "function() { return [this.d.getMonth(), this.d?.toLocaleDateString('en-US'), this.n.toLocaleString(), this.n.toLocaleString(this.locale), this.n.toLocaleString('en-US', OPTIONS), new Date(this.year, 0, 1), new Date(this.d).toLocaleString('en-US')]; }",
+    reasons: [
+      ['reads-zone-or-locale', 'this.d.getMonth()'],
+      ['reads-zone-or-locale', "this.d?.toLocaleDateString('en-US')"],
+      ['reads-zone-or-locale', 'this.n.toLocaleString()'],
+      ['reads-zone-or-locale', 'this.n.toLocaleString(this.locale)'],
+      ['reads-zone-or-locale', "this.n.toLocaleString('en-US', OPTIONS)"],
+      ['free-variable', 'OPTIONS'],
+      ['reads-zone-or-locale', 'new Date(this.year, 0, 1)'],
+      ['reads-zone-or-locale', "new Date(this.d).toLocaleString('en-US')"],
+    ],
+  },
+  'the clock, through a date and as a number': {
+    source:
+      'function() { return new Date().getTime() - new Date(Date.now()).getTime(); }',
+    reasons: [
+      ['reads-clock', 'new Date()'],
+      ['reads-clock', 'Date.now()'],
+    ],
+  },
+  'isNaN of a value that may be undefined, which is not a number, or null, which is':
+    {
+      source:
+        'function() { return isNaN(this.n) || isNaN(this.d?.getTime()); }',
+      reasons: [
+        ['nullable-argument', 'this.n'],
+        ['nullable-argument', 'this.d?.getTime()'],
+      ],
+    },
+  'a NaN test of a number or a date converted from a value that may be undefined':
+    {
+      source:
+        'function() { const d = new Date(this.at); return [isNaN(d), isNaN(d.getTime()), isNaN(Number(this.v)), Number.isNaN(this.v * 2), Number.isNaN(this.ok ? Date.UTC(this.y) : 1), isNaN(Number((this.v - 1).toFixed(2))), isNaN(Number(`${-this.v}`)), Number.isNaN(this.v), isNaN(Number(this.a < this.b))]; }',
+      reasons: [
+        ['nullable-argument', 'd'],
+        ['nullable-argument', 'd.getTime()'],
+        ['nullable-argument', 'Number(this.v)'],
+        ['nullable-argument', 'this.v * 2'],
+        ['nullable-argument', 'this.ok ? Date.UTC(this.y) : 1'],
+        ['nullable-argument', 'Number((this.v - 1).toFixed(2))'],
+        ['nullable-argument', 'Number(`${-this.v}`)'],
+      ],
+    },
+  'a NaN test of a sum over items that may leave a number out': {
+    source:
+      "function() { const total = this.items.reduce((s, i) => s + i.price * i.qty, 0); return Number.isNaN(total) ? 'check prices' : total.toFixed(2); }",
+    reasons: [['nullable-argument', 'total']],
+  },
+  'a NaN test of a list item, or of what a callback is given or returns': {
+    source: `function() {
+      const list = [this.n * 1];
+      return [
+        Number.isNaN(list[0]),
+        Number.isNaN(Number(list.join())),
+        list.filter((a) => !Number.isNaN(a)),
+        list.map((b, i, all) => Number.isNaN(all[0])),
+        this.items.map((c) => { if (c.ok) { return c.n * 1; } return 0; }).map((d) => Number.isNaN(d)),
+        (this.items ?? this.others)?.map(Number).map((e) => Number.isNaN(e)),
+        this.items.reduce((sum, f) => Number.isNaN(sum) ? 0 : sum + f.n * 1, 0),
+        Number.isNaN(this.items.length),
+        this.items.map((g) => Number.isNaN(g.n)),
+      ];
+    }`,
+    reasons: [
+      ['nullable-argument', 'list[0]'],
+      ['nullable-argument', 'Number(list.join())'],
+      ['nullable-argument', 'a'],
+      ['nullable-argument', 'all[0]'],
+      ['nullable-argument', 'd'],
+      ['nullable-argument', 'e'],
+      ['nullable-argument', 'sum'],
+    ],
+  },
+  'a number test given nothing, and one passed by a name with a dot': {
+    source:
+      'function() { return [isNaN(), Date.UTC(), this.a.filter(Number.isFinite)]; }',
+    reasons: [
+      ['unsupported-builtin', 'isNaN()'],
+      ['unsupported-builtin', 'Date.UTC()'],
+      ['unsupported-builtin', 'Number.isFinite'],
+    ],
+  },
+  'a date that is changed in place': {
+    source:
+      'function() { const d = new Date(this.d); d.setUTCDate(1); return d; }',
+    reasons: [['method-call', 'd.setUTCDate(1)']],
   },
   'a function the body declares': {
     source: 'function() { return twice(this.a); function twice(n) {} }',
@@ -3349,6 +3734,81 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
         ],
       ],
     },
+  'a try with a date or a number function that throws for a bigint, an invalid date or a number of digits':
+    {
+      source: `function() {
+      if (this.k === 1) { try { return new Date(this.d ?? 0).getTime(); } catch { return 'x'; } }
+      if (this.k === 2) { try { return Date.UTC(this.n); } catch { return 'x'; } }
+      if (this.k === 3) { try { return isNaN(this.n ?? 0); } catch { return 'x'; } }
+      if (this.k === 4) { try { return isFinite(this.n); } catch { return 'x'; } }
+      if (this.k === 5) { try { return Math.trunc(this.n); } catch { return 'x'; } }
+      if (this.k === 6) { try { this.d?.toISOString(); return 'ok'; } catch { return 'x'; } }
+      if (this.k === 7) { try { this.n?.toFixed(this.digits); return 'ok'; } catch { return 'x'; } }
+      try { this.n?.toFixed(101); return 'ok'; } catch { return 'x'; }
+    }`,
+      reasons: [
+        [
+          'try-catch',
+          "try { return new Date(this.d ?? 0).getTime(); } catch { return 'x'; }",
+        ],
+        ['try-catch', "try { return Date.UTC(this.n); } catch { return 'x'; }"],
+        [
+          'try-catch',
+          "try { return isNaN(this.n ?? 0); } catch { return 'x'; }",
+        ],
+        ['try-catch', "try { return isFinite(this.n); } catch { return 'x'; }"],
+        [
+          'try-catch',
+          "try { return Math.trunc(this.n); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { this.d?.toISOString(); return 'ok'; } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { this.n?.toFixed(this.digits); return 'ok'; } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { this.n?.toFixed(101); return 'ok'; } catch { return 'x'; }",
+        ],
+      ],
+    },
+  'Number.isNaN of a number converted from undefined, through a list method or a spread':
+    {
+      source: `function() {
+      const list = this.items.map((i) => i.n * 1);
+      return [
+        Number.isNaN([...list][0]),
+        Number.isNaN([1, ...list][1]),
+        Number.isNaN(this.items.flatMap((i) => [i.n * 2])[0]),
+        Number.isNaN(list.find((n) => n !== 1)),
+        Number.isNaN([...list].sort()[2]),
+        Number.isNaN([...list].sort((a, b) => a - b)[3]),
+        Number.isNaN([list].flat()[4]),
+        list.some((m) => Number.isNaN(m)),
+        Number.isNaN([...this.items][0]),
+        this.items.some((p) => Number.isNaN(p.n)),
+      ];
+    }`,
+      reasons: [
+        ['nullable-argument', '[...list][0]'],
+        ['nullable-argument', '[1, ...list][1]'],
+        ['nullable-argument', 'this.items.flatMap((i) => [i.n * 2])[0]'],
+        ['nullable-argument', 'list.find((n) => n !== 1)'],
+        ['nullable-argument', '[...list].sort()[2]'],
+        ['nullable-argument', '[...list].sort((a, b) => a - b)[3]'],
+        ['nullable-argument', '[list].flat()[4]'],
+        ['nullable-argument', 'm'],
+      ],
+    },
+  '=== between two dates, which JavaScript compares by identity': {
+    source: 'function() { return new Date(this.a) === new Date(this.b); }',
+    reasons: [
+      ['equality-without-literal', 'new Date(this.a) === new Date(this.b)'],
+    ],
+  },
   '=== with a slice, a split or a length, which may be a list or an object': {
     source:
       'function() { return [this.a?.slice(1) === String(this.b), this.a?.split(1) === String(this.b), this.a?.length === Number(this.b)]; }',
@@ -3450,10 +3910,10 @@ const reportsEveryReason: Record<
 > = {
   'inside a template literal': {
     source:
-      'function() { return `${formatDate(this.d)} ${this.price.toFixed(2)}`; }',
+      'function() { return `${formatDate(this.d)} ${this.price.toPrecision(2)}`; }',
     reasons: [
       ['helper-call', 'formatDate(this.d)'],
-      ['method-call', 'this.price.toFixed(2)'],
+      ['method-call', 'this.price.toPrecision(2)'],
     ],
   },
   'inside a builtin property read': {
