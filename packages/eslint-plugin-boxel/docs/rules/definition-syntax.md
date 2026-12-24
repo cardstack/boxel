@@ -8,7 +8,9 @@
 
 The realm server reads a card or field definition with a parser instead of running it, so a definition may only use the forms the parser can read. This rule runs that parser and reports each form it can't read, with its reason code and a link to the code's entry in the [card definition syntax reference](../../../../docs/card-definition-syntax.md). Each entry has an allowed example, a rejected example and the fix.
 
-It reports what one module's own source shows. A problem that takes another module or an analysis of a BXL formula to find, such as `non-realm-definition` or `derive-call-banned`, isn't reported. The one exception is the key of a helper passed to `bxl.with`. When the realm server's `_lint` endpoint runs the rule, it looks up the `def` names of the helpers the module imports, so the key can be checked against them. In an editor, only the keys of helpers written in the same module are checked.
+It also runs BXL's static analysis on each computed field's formula, with the helpers written in the same module, and reports why the formula can't be a computed field, such as `bxl-syntax`, `unknown-helper` or `derive-call-banned`. The definition resolver decides with the same code, so the rule reports no formula the resolver accepts.
+
+It reports what one module's own source shows. A problem that takes another module to find, such as `non-realm-definition` or a fault inside an imported helper, isn't reported. Neither is a problem in a formula that an imported helper it passes could explain. The one exception is the key of a helper passed to `bxl.with`. When the realm server's `_lint` endpoint runs the rule, it looks up the `def` names of the helpers the module imports, so the key can be checked against them. In an editor, only the keys of helpers written in the same module are checked.
 
 ## Autofix
 

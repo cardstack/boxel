@@ -511,7 +511,8 @@ function exportNamedBy(ref: Exclude<Ref, { kind: 'local' }>): string {
   return ref.kind === 'import' ? ref.imported : ref.member;
 }
 
-function localTarget(
+// What a name declared in the module `ir` names.
+export function localTarget(
   local: string,
   ir: ModuleIR,
   // The name it is exported under, when an export led to it.

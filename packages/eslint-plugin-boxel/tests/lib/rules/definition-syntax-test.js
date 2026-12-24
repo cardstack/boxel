@@ -125,6 +125,166 @@ const REJECTED = {
     }`,
 };
 
+// For each code about what a formula says, a rejected formula with « » around
+// what the rule reports and an allowed one, in each form. `helpers` are the
+// literals the formula passes to `bxl.with`, each exported by its key.
+const FORMULAS = {
+  'bxl-syntax': {
+    fx: [{ formula: 'Price * «(»Quantity' }, { formula: 'Price * (Quantity)' }],
+    jq: [{ formula: '.price «)» * 2' }, { formula: '(.price) * 2' }],
+  },
+  'helper-not-one-def': {
+    fx: [
+      {
+        formula: 'net(Price)',
+        helpers: { net: '«fx`def net(n): n; def tax(n): n;`»' },
+      },
+      { formula: 'net(Price)', helpers: { net: 'fx`def net(n): n;`' } },
+    ],
+    jq: [
+      {
+        formula: 'net(.price)',
+        helpers: { net: '«jq`def net(n): n; net(1)`»' },
+      },
+      {
+        formula: 'net(.price)',
+        helpers: { net: 'jq`def net(n): def tax: 2; n * tax;`' },
+      },
+    ],
+  },
+  'helper-shadows-builtin': {
+    fx: [
+      {
+        formula: 'sum(Out; Back)',
+        helpers: { sum: '«fx`def sum(a; b): a + b;`»' },
+      },
+      {
+        formula: 'addUp(Out; Back)',
+        helpers: { addUp: 'fx`def addUp(a; b): a + b;`' },
+      },
+    ],
+    jq: [
+      {
+        formula: 'round(.price; 2)',
+        helpers: { round: '«jq`def round(n; d): n;`»' },
+      },
+      {
+        formula: 'rounded(.price)',
+        helpers: { rounded: 'jq`def rounded(n): n | round;`' },
+      },
+    ],
+  },
+  'recursive-helper': {
+    fx: [
+      {
+        formula: 'half(Price)',
+        helpers: {
+          half: 'fx`def half(n): twice(n) / 4;`',
+          twice: '«fx`def twice(n): half(n) * 4;`»',
+        },
+      },
+      {
+        formula: 'half(Price)',
+        helpers: {
+          half: 'fx`def half(n): twice(n) / 4;`',
+          twice: 'fx`def twice(n): n * 2;`',
+        },
+      },
+    ],
+    jq: [
+      {
+        formula: 'down(.price)',
+        helpers: { down: '«jq`def down(n): down(n - 1);`»' },
+      },
+      {
+        formula: 'down(.price)',
+        helpers: { down: 'jq`def down(n): [range(n)] | reverse;`' },
+      },
+    ],
+  },
+  'unknown-helper': {
+    fx: [
+      { formula: 'Price + «netOf»(Price; 10)' },
+      {
+        formula: 'Price + netOf(Price; 10)',
+        helpers: { netOf: 'fx`def netOf(n; pct): n * pct;`' },
+      },
+    ],
+    jq: [{ formula: '«price» * 2' }, { formula: '.price * 2' }],
+  },
+  'derive-call-banned': {
+    fx: [
+      { formula: 'YEAR(«TODAY»()) - BirthYear' },
+      { formula: 'BirthYear + 18' },
+    ],
+    jq: [
+      {
+        formula: 'age(.born)',
+        helpers: { age: 'jq`def age(d): «now» - d;`' },
+      },
+      { formula: '.now - .born' },
+    ],
+  },
+  'derive-context-banned': {
+    fx: [
+      { formula: '"For " & «@User».name' },
+      { formula: '"For @User " & Owner' },
+    ],
+    jq: [{ formula: '«$new».price' }, { formula: '.price as $n | $n' }],
+  },
+  'derive-try-banned': {
+    fx: [
+      { formula: '«try» (.raw | tonumber) catch 0' },
+      { formula: '(.raw | tonumber?) // 0' },
+    ],
+    jq: [{ formula: '«try» .raw' }, { formula: '.try?' }],
+  },
+  'derive-assignment-banned': {
+    fx: [{ formula: 'Price «+=» 2' }, { formula: 'Price = 2' }],
+    jq: [{ formula: '(.tags «|=» sort) | .tags' }, { formula: '.price == 2' }],
+  },
+  'derive-recursive-descent-banned': {
+    fx: [{ formula: '[«..» | numbers] | add' }, { formula: 'SUM(Amounts)' }],
+    jq: [{ formula: '[«..» | numbers] | add' }, { formula: '.amounts | add' }],
+  },
+  'derive-control-flow-banned': {
+    fx: [
+      { formula: '«label» $found | .scores[]' },
+      { formula: '[.scores[] | select(. >= 60)][0]' },
+    ],
+    jq: [
+      { formula: '«label» $found | .scores[]' },
+      { formula: 'first(.scores[])' },
+    ],
+  },
+  'derive-format-banned': {
+    fx: [{ formula: '.rows | «@csv»' }, { formula: '.rows | join(",")' }],
+    jq: [{ formula: '.rows | «@json»' }, { formula: '.rows | tojson' }],
+  },
+  // The message is about the `def`, which the formula's text doesn't place.
+  'derive-def-recursive': {
+    fx: [
+      { formula: 'def down(n): down(n + 1); down(Start)', whole: true },
+      { formula: 'def down(n): n + 1; down(Start)' },
+    ],
+    jq: [
+      { formula: 'def down: down; down', whole: true },
+      { formula: 'def down: .start; down' },
+    ],
+  },
+};
+
+function formulaModule(form, { formula, helpers = {}, whole }) {
+  let literal = `${form}\`${formula}\``;
+  let keys = Object.keys(helpers).join(', ');
+  let call = `${keys ? `bxl.with({ ${keys} })` : 'bxl'}(${literal})`;
+  return computed(whole ? `«${call}»` : call, {
+    before: Object.entries(helpers)
+      .map(([key, helper]) => `export const ${key} = ${helper};`)
+      .join('\n'),
+  });
+}
+
 // A card whose one computed field is `formula`.
 function computed(
   formula,
@@ -232,7 +392,10 @@ function positionAt(text, index) {
 }
 
 function rejected(code) {
-  let marked = IMPORTS + REJECTED[code];
+  return unmark(IMPORTS + REJECTED[code]);
+}
+
+function unmark(marked) {
   let start = marked.indexOf('«');
   let end = marked.indexOf('»') - 1;
   let source = marked.replace(/[«»]/g, '');
@@ -339,6 +502,44 @@ new RuleTester({ languageOptions }).run('definition-syntax', rule, {
         }
       `,
     },
+    ...Object.entries(FORMULAS).flatMap(([code, forms]) =>
+      Object.entries(forms).map(([form, [, allowed]]) => ({
+        name: `${code} in ${form}, allowed`,
+        filename: 'card.gts',
+        code: formulaModule(form, allowed),
+      })),
+    ),
+    // Nothing here says what an imported helper is, so nothing it could explain
+    // is reported.
+    {
+      name: 'formulas that depend on an imported helper',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        import { netOf, rate } from './money';
+        import * as money from './money';
+        export const total = fx\`def total(n): netOf(n) + rate;\`;
+        export class Order extends CardDef {
+          @field a = contains(NumberField, {
+            computeVia: bxl.with({ netOf, rate })\`netOf(Price; 10) * rate\`,
+          });
+          @field b = contains(NumberField, {
+            computeVia: bxl.with({ total, netOf, rate })\`total(Price)\`,
+          });
+          @field c = contains(NumberField, {
+            computeVia: bxl.with({ now: money.now })(jq\`now\`),
+          });
+        }
+      `,
+    },
+    // No formula passes the helper, and the other formulas aren't a field's.
+    {
+      name: 'a helper and a formula no field uses',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        export const since = jq\`def since(d): now - d;\`;
+        export const text = bxl\`NOW()\`;
+      `,
+    },
     // ESLint's parser accepts this module and this rule's doesn't.
     { filename: 'twice.ts', code: `const a = 1; const a = field;` },
   ],
@@ -378,6 +579,82 @@ new RuleTester({ languageOptions }).run('definition-syntax', rule, {
         errors: [{ messageId: code, ...span }],
       };
     }),
+    ...Object.entries(FORMULAS).flatMap(([code, forms]) =>
+      Object.entries(forms).map(([form, [bad]]) => {
+        let { source, span } = unmark(formulaModule(form, bad));
+        return {
+          name: `${code} in ${form}`,
+          filename: 'card.gts',
+          code: source,
+          output: null,
+          errors: [{ messageId: code, ...span }],
+        };
+      }),
+    ),
+    {
+      name: 'what is wrong beside an imported helper',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        import { netOf } from './money';
+        export class Order extends CardDef {
+          @field net = contains(NumberField, {
+            computeVia: bxl.with({ netOf })\`netOf(NOW()) + fee(Price)\`,
+          });
+        }
+      `,
+      errors: [
+        { messageId: 'derive-call-banned' },
+        { messageId: 'unknown-helper' },
+      ],
+    },
+    {
+      name: 'a fault in a helper once, however many formulas pass it',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        export const age = jq\`def age(d): now - d;\`;
+        export class Person extends CardDef {
+          @field a = contains(NumberField, { computeVia: bxl.with({ age })\`age(Born)\` });
+          @field b = contains(NumberField, { computeVia: bxl.with({ age })\`age(Died)\` });
+        }
+      `,
+      errors: [{ messageId: 'derive-call-banned' }],
+    },
+    {
+      name: 'every unknown name a helper calls',
+      filename: 'card.gts',
+      code: computed('bxl.with({ total })`total(Price)`', {
+        before: 'export const total = fx`def total(n): fee(n) + tax(n);`;',
+      }),
+      errors: [
+        { messageId: 'unknown-helper' },
+        { messageId: 'unknown-helper' },
+      ],
+    },
+    // A helper's own text doesn't say what the formula passed with it.
+    {
+      name: 'a helper another helper needs, at the formula',
+      filename: 'card.gts',
+      ...(({ source, span }) => ({
+        code: source,
+        errors: [{ messageId: 'unknown-helper', ...span }],
+      }))(
+        unmark(
+          computed('«bxl.with({ total })`total(Price)`»', {
+            before: 'export const total = fx`def total(n): n + fee(n);`;',
+          }),
+        ),
+      ),
+    },
+    // The text of a template literal has one character for each line break here,
+    // so an offset into it isn't one into the module.
+    {
+      name: 'the whole form when its lines end in CRLF',
+      filename: 'card.gts',
+      ...(({ source, span }) => ({
+        code: source,
+        errors: [{ messageId: 'derive-call-banned', ...span }],
+      }))(unmark(computed('«bxl`Price\r\n + NOW()`»'))),
+    },
     {
       name: 'a mismatched key when the helper has the wrong name too is one form',
       filename: 'card.gts',
@@ -422,9 +699,37 @@ new RuleTester({ languageOptions }).run('definition-syntax', rule, {
 });
 
 test('every reason code has a message and a case here', () => {
-  let codes = [...unreadReasons, ...NAME_CODES].sort();
+  let codes = [
+    ...new Set([
+      ...unreadReasons,
+      ...NAME_CODES,
+      ...bxlExports.BXL_FORMULA_VIOLATION_CODES,
+    ]),
+  ].sort();
   expect(Object.keys(rule.meta.messages).sort()).toEqual(codes);
-  expect(Object.keys(REJECTED).sort()).toEqual(codes);
+  expect([...Object.keys(REJECTED), ...Object.keys(FORMULAS)].sort()).toEqual(
+    codes,
+  );
+});
+
+test('a message about a formula says what is wrong in it', () => {
+  let message = (code, form) =>
+    lintAt(
+      'browser-fallback',
+      unmark(formulaModule(form, FORMULAS[code][form][0])).source,
+    )[0].message;
+  expect(message('bxl-syntax', 'fx')).toMatch(
+    /^This isn't valid BXL: Unclosed '\('\. \(bxl-syntax: /,
+  );
+  expect(message('recursive-helper', 'fx')).toContain('twice → half → twice');
+  expect(message('unknown-helper', 'fx')).toContain('`netOf` isn');
+  expect(message('derive-call-banned', 'fx')).toContain("can't call `TODAY`");
+  for (let [code, forms] of Object.entries(FORMULAS)) {
+    for (let form of Object.keys(forms)) {
+      // ESLint leaves a placeholder it has no value for as it is.
+      expect(message(code, form)).not.toMatch(/\{\{|undefined/);
+    }
+  }
 });
 
 test('a message about a name says which names differ', () => {
