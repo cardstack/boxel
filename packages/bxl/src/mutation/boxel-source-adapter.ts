@@ -446,18 +446,17 @@ function projectObject(
           if (!childSchema || childSchema.fields.length === 0) {
             return cloneJson(item) as BxlMutationJson;
           }
-          // An item stored as `null` reads as `null`: the item is there, and
-          // holds no fields to project.
-          if (item === null) return null;
-          if (!isRecord(item)) {
+          if (item !== null && !isRecord(item)) {
             throw sourceError(
               'validate',
               'card-source-contained-item-shape',
               `Contained field ${JSON.stringify(path.join('.'))} has a non-object item.`,
             );
           }
+          // An item stored as `null` reads as an object with no values, as a
+          // `contains` field does below and as the loaded card has it.
           return projectObject(
-            item,
+            item ?? {},
             childSchema,
             resource,
             [...path, index],

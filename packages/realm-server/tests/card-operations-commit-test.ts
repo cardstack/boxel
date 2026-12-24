@@ -304,8 +304,9 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
           comments: [null, { body: 'Reviewed.', postedBy: null }],
         },
         'report-null-list': { resolution: null, comments: null },
-        'report-append-null-list': { comments: null },
-        'report-append-no-list': {},
+        'report-append-null-list': { resolution: null, comments: null },
+        'report-comment-null-list': { comments: null },
+        'report-comment-no-list': {},
         'report-patch-nulls': {
           resolution: { body: 'Approved.', postedBy: null },
           comments: [],
@@ -1718,6 +1719,27 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('appendContainsMany adds the first item to a list stored as null', async function (assert) {
+    await commit([
+      {
+        op: 'appendContainsMany',
+        href: `${testRealmHref}report-append-null-list`,
+        field: 'comments',
+        items: [{ body: 'Reviewed.' }],
+      },
+    ]);
+    assert.deepEqual(
+      storedCard('report-append-null-list').attributes,
+      {
+        headline: 'Quarterly Review',
+        status: 'open',
+        resolution: null,
+        comments: [{ body: 'Reviewed.' }],
+      },
+      'the list holds the item, and the other null is stored as it was',
+    );
+  });
+
   test('a PATCH stores null for a compound field and a list item', async function (assert) {
     let response = await request
       .patch('/report-patch-nulls')
@@ -1757,7 +1779,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('an append to a list the card stores no value for creates it', async function (assert) {
-    for (let name of ['report-append-no-list', 'report-append-null-list']) {
+    for (let name of ['report-comment-no-list', 'report-comment-null-list']) {
       await invoke('addComment', name, { body: 'Reviewed.' });
 
       assert.deepEqual(
