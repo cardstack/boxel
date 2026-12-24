@@ -1,7 +1,9 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { existsSync, readFileSync } from 'fs';
-import { basename } from 'path';
+import { createRequire } from 'module';
+import { basename, join } from 'path';
+import { ensureBoxelSkills } from '../../boxel-cli/scripts/boxel-skills.mts';
 import { BXL_FORMULA_VIOLATION_CODES } from '@cardstack/bxl';
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
 import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
@@ -102,7 +104,19 @@ function readDoc(markdown: string) {
   return { entries, others };
 }
 
-const { entries, others } = readDoc(doc);
+// The `card-definition-syntax` skill in cardstack/boxel-skills carries a copy of
+// the doc's entries, so the release this repo pins is held to the same rules.
+// Releases up to v0.1.32 don't have the skill.
+const skillReferences = join(
+  ensureBoxelSkills(),
+  'card-definition-syntax',
+  'references',
+);
+const skillDocs = existsSync(skillReferences)
+  ? ['definitions.md', 'formulas.md'].map((name) =>
+      readDoc(readFileSync(join(skillReferences, name), 'utf8')),
+    )
+  : undefined;
 
 const REALM = 'https://realm.example/';
 const BASE_REALM = '@cardstack/base/';
@@ -201,6 +215,19 @@ async function baseModule(name: string): Promise<ModuleIR | 'missing'> {
 }
 
 module(basename(import.meta.filename), function () {
+  testEntries(readDoc(doc));
+
+  if (skillDocs) {
+    module('the copy in the boxel-skills release', function () {
+      testEntries({
+        entries: skillDocs.flatMap(({ entries }) => entries),
+        others: skillDocs.flatMap(({ others }) => others),
+      });
+    });
+  }
+});
+
+function testEntries({ entries, others }: ReturnType<typeof readDoc>) {
   test('there is exactly one entry for each reason code', function (assert) {
     assert.deepEqual(entries.map(({ code }) => code).sort(), ALL_CODES.sort());
   });
@@ -212,6 +239,34 @@ module(basename(import.meta.filename), function () {
         (await codesIn(example)).codes,
         [],
         `line ${example.line}`,
+      );
+    }
+  });
+
+  // Lint reports the parser's codes. An entry for any other code belongs to a
+  // code only the resolver or the BXL analysis gives.
+  test('lint has a message for each parser code, which links to its entry', function (assert) {
+    let { rules } = createRequire(import.meta.url)(
+      '@cardstack/eslint-plugin-boxel',
+    );
+    let messages: Record<string, string> =
+      rules['definition-syntax'].meta.messages;
+    let notLinted = ALL_CODES.filter(
+      (code) => !(unreadReasons as readonly string[]).includes(code),
+    );
+    assert.deepEqual(
+      Object.keys(messages).sort(),
+      entries
+        .map(({ code }) => code)
+        .filter((code) => !notLinted.includes(code))
+        .sort(),
+    );
+    for (let [code, message] of Object.entries(messages)) {
+      assert.true(
+        message.includes(
+          `(${code}: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#${code})`,
+        ),
+        message,
       );
     }
   });
@@ -237,4 +292,4 @@ module(basename(import.meta.filename), function () {
       }
     });
   }
-});
+}

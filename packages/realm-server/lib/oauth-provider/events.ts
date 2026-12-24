@@ -164,14 +164,17 @@ export type ConfirmationCodeProblem = 'missing' | 'malformed' | 'unexpected';
 // - `unconnected-clients`: registered clients that never connected
 //   (`unconnected-client-cap.ts`);
 // - `account-setups`: Boxel accounts set up for the first time
-//   (`session-room.ts`).
+//   (`session-room.ts`);
+// - `realm-downloads`: realms downloaded by callers who aren't signed in
+//   (`handle-download-realm.ts`).
 export type RateLimitAlertName =
   | 'flows-started'
   | 'device-codes-entered'
   | 'failed-token-requests'
   | 'new-clients'
   | 'unconnected-clients'
-  | 'account-setups';
+  | 'account-setups'
+  | 'realm-downloads';
 
 // A limit's warning in numbers: past `alertMark` it warns, at `refusedAt` it
 // refuses everyone, both within `windowSeconds` for a limit that refills (a

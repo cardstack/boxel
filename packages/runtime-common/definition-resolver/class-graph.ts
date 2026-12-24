@@ -88,7 +88,7 @@ export function moduleOf(ir: ModuleIR): RealmResourceIdentifier {
   return canonical(ir.moduleURL);
 }
 
-function canonical(identifier: string): RealmResourceIdentifier {
+export function canonical(identifier: string): RealmResourceIdentifier {
   return trimExecutableExtension(
     rri(
       identifier.startsWith(baseRealmAliasURL)
@@ -107,6 +107,22 @@ export const cardDefRef = { module: rri(CARD_API), name: 'CardDef' };
 
 function isCardAPIClass({ ir, cls }: ClassNode, name: string): boolean {
   return cls.local === name && moduleOf(ir) === CARD_API;
+}
+
+const RELATIVE = /^\.{0,2}\//;
+
+// Whether a module specifier may name a module a realm serves, rather than a
+// package or a host module.
+export function namesRealmModule(specifier: string): boolean {
+  return (
+    RELATIVE.test(specifier) ||
+    /^https?:\/\//.test(specifier) ||
+    PREFIX_REALM_PREFIXES.some((prefix) => specifier.startsWith(prefix))
+  );
+}
+
+export function isCardAPISpecifier(specifier: string): boolean {
+  return canonical(specifier) === CARD_API;
 }
 
 // The platform's icon modules, and the index that re-exports `boxel-ui`'s. No
@@ -139,12 +155,9 @@ function realmModule(
   ir: ModuleIR,
 ): RealmResourceIdentifier | undefined {
   let absolute;
-  if (/^\.{0,2}\//.test(specifier)) {
+  if (RELATIVE.test(specifier)) {
     absolute = resolveRRIReference(specifier, rri(ir.moduleURL));
-  } else if (
-    /^https?:\/\//.test(specifier) ||
-    PREFIX_REALM_PREFIXES.some((prefix) => specifier.startsWith(prefix))
-  ) {
+  } else if (namesRealmModule(specifier)) {
     absolute = specifier;
   }
   return absolute === undefined ? undefined : canonical(absolute);
@@ -164,9 +177,12 @@ export class ClassGraph {
   #lineages = new Map<ClassIR, Promise<Lineage>>();
   #fields = new Map<ClassIR, Promise<Map<string, ResolvedField>>>();
 
-  constructor(root: ModuleIR, context: ModuleLookups) {
+  // `root` is a module the caller has read already.
+  constructor(context: ModuleLookups, root?: ModuleIR) {
     this.#context = context;
-    this.#modules.set(moduleOf(root), Promise.resolve(root));
+    if (root) {
+      this.#modules.set(moduleOf(root), Promise.resolve(root));
+    }
   }
 
   // The module a specifier names, or undefined when no realm serves it. The

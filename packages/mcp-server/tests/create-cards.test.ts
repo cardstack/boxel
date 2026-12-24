@@ -42,6 +42,7 @@ const atCreationPaths: Answer = ({ body, writeId }) => ({
     },
   })),
   writeId,
+  realm: NOTES,
 });
 
 async function create(
@@ -185,6 +186,7 @@ test('a caller whose cards the realm names gets them at the paths it chose, each
       }),
     ),
     writeId,
+    realm: NOTES,
   });
   let { answer, sent, listed } = await create(
     LINKED,
@@ -395,6 +397,7 @@ test('answers each saved card at the path the call named, unescaped', async () =
           },
         ],
         writeId,
+        realm: NOTES,
       }),
     ],
   );

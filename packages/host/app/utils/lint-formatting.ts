@@ -27,6 +27,35 @@ export function formatLintIssue(
   return `${trimmedMessage}${ruleId}`.trim();
 }
 
+// Whether a formatted issue comes from the rule that checks card definitions
+// against the supported syntax. The realm accepts a module whatever syntax it
+// uses (ADR 066 §1.11), so these never stop a save.
+export function isDefinitionSyntaxIssue(issue: string): boolean {
+  return issue.endsWith('(@cardstack/boxel/definition-syntax)');
+}
+
+const ISSUE_LINE = /^line (\d+)(?::\d+)? /;
+
+// Formatted issues with each distinct message named once, after the lines it
+// is reported on, in the order the messages first appear.
+export function groupLintIssues(issues: string[]): string[] {
+  let linesOf = new Map<string, Set<string>>();
+  for (let issue of issues) {
+    let message = issue.replace(ISSUE_LINE, '');
+    let lines = linesOf.get(message) ?? new Set();
+    linesOf.set(message, lines);
+    let line = issue.match(ISSUE_LINE)?.[1];
+    if (line) {
+      lines.add(line);
+    }
+  }
+  return [...linesOf].map(([message, lines]) =>
+    lines.size
+      ? `${lines.size > 1 ? 'lines' : 'line'} ${[...lines].join(', ')} ${message}`
+      : message,
+  );
+}
+
 export function formatLintIssues(
   messages: LintResult['messages'] | undefined,
 ): string[] {

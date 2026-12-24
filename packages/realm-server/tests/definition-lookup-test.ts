@@ -1280,11 +1280,11 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    // Invalidation depends only on the `deps` each cached entry records, not
-    // on which builder produced the entry. The rows here are written straight
+    // Invalidation depends only on the `deps` each cached entry records, and
+    // follows them among the entries of the builder that recorded them. The rows here are written straight
     // into the modules table and the lookup's prerenderer refuses every call,
     // so nothing but the recorded deps can drive the fan-out.
-    test('invalidation follows the deps an entry records, whichever builder wrote it', async function (assert) {
+    test('invalidation follows the deps each builder’s entries record, and leaves the other’s alone', async function (assert) {
       await dbAdapter.execute('DELETE FROM modules');
 
       let lookup = new CachingDefinitionLookup(
@@ -1341,24 +1341,41 @@ module(basename(import.meta.filename), function () {
         },
       };
 
-      // The direct entry is the node builder's, so the walk from leaf to the
-      // transitive entry passes through another builder's entry.
+      // The node builder's entry for `crossed` names `leaf`, and the tab's
+      // doesn't. Nor does the tab's entry for the module that uses `crossed`.
+      let crossedModule = `${realmURL}crossed-card.gts`;
+      let crossedAlias = trimExecutableExtension(rri(crossedModule));
+      let crossedUserModule = `${realmURL}crossed-user-card.gts`;
       let entries: {
         url: string;
         builder: 'tab' | 'node';
         deps: string[];
         definitions: object;
       }[] = [
+        ...(['tab', 'node'] as const).flatMap((builder) => [
+          {
+            url: directModule,
+            builder,
+            deps: [leafAlias],
+            definitions: {},
+          },
+          {
+            url: transitiveModule,
+            builder,
+            deps: [directAlias],
+            definitions: {},
+          },
+          {
+            url: crossedModule,
+            builder,
+            deps: builder === 'node' ? [leafAlias] : [],
+            definitions: {},
+          },
+        ]),
         {
-          url: directModule,
-          builder: 'node',
-          deps: [leafAlias],
-          definitions: {},
-        },
-        {
-          url: transitiveModule,
+          url: crossedUserModule,
           builder: 'tab',
-          deps: [directAlias],
+          deps: [crossedAlias],
           definitions: {},
         },
         {
@@ -1396,14 +1413,16 @@ module(basename(import.meta.filename), function () {
 
       let remaining = (
         (await dbAdapter.execute(
-          `SELECT url FROM modules WHERE resolved_realm_url = $1 ORDER BY url`,
+          `SELECT url, builder FROM modules WHERE resolved_realm_url = $1 ORDER BY url, builder`,
           { bind: [realmURL] },
-        )) as { url: string }[]
-      ).map((row) => row.url);
+        )) as { url: string; builder: string }[]
+      ).map(({ url, builder }) => `${builder} ${url}`);
       assert.deepEqual(
         remaining,
-        [unrecordedModule],
-        'entries whose recorded deps reach leaf, directly or through another entry, are removed and the rest stay',
+        [crossedModule, crossedUserModule, unrecordedModule].map(
+          (url) => `tab ${url}`,
+        ),
+        'entries whose recorded deps reach leaf, directly or through another entry of the same builder, are removed and the rest stay',
       );
       assert.deepEqual(
         [directModule, transitiveModule, unrecordedModule].map((url) =>
