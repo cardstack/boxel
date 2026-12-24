@@ -157,9 +157,12 @@ export async function initRepo(gitDir: string): Promise<void> {
 // Creates `path` with `content` unless it exists, so that it appears whole or
 // not at all: written under a temporary name, then linked into place, which
 // fails on an existing file as an exclusive create does. An empty file, which
-// a process killed while creating it the old way leaves, and which git reads
-// as no repo at all, is replaced.
+// a process killed between creating a file and writing it leaves, and which
+// git reads as no repo at all, is replaced.
 async function createWhole(path: string, content: string): Promise<void> {
+  if (((await stat(path).catch(() => undefined))?.size ?? 0) > 0) {
+    return;
+  }
   let temp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   await writeFile(temp, content, { flag: 'wx' });
   try {
