@@ -145,7 +145,7 @@ const TRANSLATOR_MESSAGES: Record<
   'loose-equality':
     'This code compares with `==` or `!=`, which convert the values first. Compare with `===`, or write the comparison in a BXL formula.',
   'equality-without-literal':
-    'This code compares two values that may be objects, and JavaScript asks whether they are the same object. In a BXL formula, compare something that identifies each one, such as its `id`.',
+    'This code compares two values that may be objects, and JavaScript asks whether they are the same object. In a BXL formula, compare numbers and text with `==`, as in ``bxl(jq`.a == .b`)``, and compare objects by something that identifies each one, such as its `id`.',
   'strict-nullish-equality':
     "This code tells null from undefined, and a formula has only null. If the code doesn't need to tell a stored null from an unset field, compare with `== null`. If it does, store what tells them apart in a field of its own, and read that.",
   'unsupported-operator':
