@@ -602,6 +602,11 @@ const PLACED: [string, BxlFormulaSource, string[]][] = [
     ['derive-call-banned'],
   ],
   [
+    'a name inside a string, beside a field with that name',
+    { mode: 'tag', source: 'Today & " as of \\(TODAY())"' },
+    ['derive-call-banned'],
+  ],
+  [
     'a formula that ends too soon',
     { mode: 'jq', source: '.x |' },
     ['bxl-syntax'],
@@ -636,6 +641,32 @@ const UNREAD: [string, BxlFormulaSource, string[]][] = [
     'a call to a banned name it may have',
     { mode: 'jq', source: 'now', unreadHelpers: ['now'] },
     [],
+  ],
+  // Each of these parses only when the helper takes parameters, or only when it
+  // takes none.
+  [
+    'a name that parses only as a field',
+    { mode: 'tag', source: 'Tags[net: 3]' },
+    [],
+  ],
+  [
+    'a name that parses only as a call',
+    { mode: 'tag', source: 'End + 1', unreadHelpers: ['End'] },
+    [],
+  ],
+  [
+    'one of each',
+    {
+      mode: 'tag',
+      source: 'Tags[net: 3] & End',
+      unreadHelpers: ['End', 'net'],
+    },
+    [],
+  ],
+  [
+    'a formula that parses neither way',
+    { mode: 'tag', source: 'net(Price' },
+    ['bxl-syntax'],
   ],
   [
     'what it does not explain',

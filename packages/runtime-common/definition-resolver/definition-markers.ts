@@ -122,7 +122,8 @@ export function definitionProblems(
       }
       for (let problem of formulaProblems(computeVia, ir)) {
         // Every formula that passes a helper reports what is wrong with it.
-        let key = JSON.stringify([problem.code, problem.span, problem.inside]);
+        let { code, span, inside, name, helper } = problem;
+        let key = JSON.stringify([code, span, inside, name, helper]);
         if (!reported.has(key)) {
           reported.add(key);
           problems.push(problem);

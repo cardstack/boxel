@@ -619,6 +619,17 @@ new RuleTester({ languageOptions }).run('definition-syntax', rule, {
       `,
       errors: [{ messageId: 'derive-call-banned' }],
     },
+    {
+      name: 'every unknown name a helper calls',
+      filename: 'card.gts',
+      code: computed('bxl.with({ total })`total(Price)`', {
+        before: 'export const total = fx`def total(n): fee(n) + tax(n);`;',
+      }),
+      errors: [
+        { messageId: 'unknown-helper' },
+        { messageId: 'unknown-helper' },
+      ],
+    },
     // A helper's own text doesn't say what the formula passed with it.
     {
       name: 'a helper another helper needs, at the formula',

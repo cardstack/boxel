@@ -89,8 +89,8 @@ export function parseWithHelpers(
   options: {
     schema?: ReadableSchema;
     readableSyntax?: boolean;
-    /** The keys of helpers the program calls that aren't in `helpers`. */
-    unreadHelpers?: readonly string[];
+    /** The names of helpers that aren't in `helpers` and take no parameters. */
+    boundHelpers?: readonly string[];
   },
 ): ParsedWithHelpers {
   const heads = Object.entries(helpers).map(([key, helper]) => {
@@ -113,8 +113,7 @@ export function parseWithHelpers(
   });
   const boundHelpers = [
     ...heads.filter((head) => head.zeroArity).map((head) => head.key),
-    // Any of these may take no parameters.
-    ...(options.unreadHelpers ?? []),
+    ...(options.boundHelpers ?? []),
   ];
 
   // A readable call that names an Excel function in any case is dispatched

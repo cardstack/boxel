@@ -117,16 +117,18 @@ export function analyzeBxlFormula(
   };
   let parsed: ParsedWithHelpers;
   try {
-    parsed = parseWithHelpers(formula.source, formula.with ?? {}, {
-      schema: formula.schema,
-      readableSyntax: formula.mode !== 'jq',
-      unreadHelpers: formula.unreadHelpers,
-    });
+    parsed = parseFormula(formula);
   } catch (error) {
+    if (error === UNDECIDED) {
+      return { ...nothingRead, calls: [], helperCalls: {}, violations: [] };
+    }
+    const { message } = error as Error;
     const helper = error instanceof BxlHelperError ? error.helper : undefined;
     const code = error instanceof BxlHelperError ? error.code : 'bxl-syntax';
     const span =
-      code === 'bxl-syntax' ? syntaxErrorSpan(formula, helper) : undefined;
+      code === 'bxl-syntax'
+        ? syntaxErrorSpan(formula, helper, message)
+        : undefined;
     return {
       ...nothingRead,
       calls: [],
@@ -134,7 +136,7 @@ export function analyzeBxlFormula(
       violations: [
         {
           code,
-          message: (error as Error).message,
+          message,
           ...(helper === undefined ? {} : { helper }),
           ...(span ? { span } : {}),
         },
@@ -182,10 +184,55 @@ export function analyzeBxlFormula(
   };
 }
 
+// Thrown for a formula with too many unread helpers to say it doesn't parse.
+const UNDECIDED = new Error('undecided');
+const MAX_UNREAD_TRIED = 6;
+
+// A readable formula compiles differently when a name is a helper that takes no
+// parameters, and either way can fail to parse where the other doesn't. An
+// unread helper could be either, so the formula fails only when it does for
+// every combination of those it names.
+function parseFormula(formula: BxlFormulaSource): ParsedWithHelpers {
+  const parse = (boundHelpers: readonly string[]) =>
+    parseWithHelpers(formula.source, formula.with ?? {}, {
+      schema: formula.schema,
+      readableSyntax: formula.mode !== 'jq',
+      boundHelpers,
+    });
+  const unread = formula.unreadHelpers ?? [];
+  try {
+    return parse(unread);
+  } catch (error) {
+    const sources = [formula, ...Object.values(formula.with ?? {})];
+    const named = unread.filter((key) =>
+      sources.some(({ source }) => source.includes(key)),
+    );
+    let failure = error;
+    if (
+      named.length === 0 ||
+      (error instanceof BxlHelperError && error.code !== 'bxl-syntax')
+    ) {
+      throw failure;
+    }
+    if (named.length > MAX_UNREAD_TRIED) {
+      throw UNDECIDED;
+    }
+    for (let bound = 2 ** named.length - 2; bound >= 0; bound--) {
+      try {
+        return parse(named.filter((_, i) => bound & (1 << i)));
+      } catch (error) {
+        failure = error;
+      }
+    }
+    throw failure;
+  }
+}
+
 // The compiled program has no positions in the source, so a violation is found
 // there by its name. The source can also use that name for something else, such
 // as an object's key, so the places are given only when there are as many as
-// there are violations.
+// there are violations. None are when a string could hold one of them in a
+// `\(…)`, where no token is.
 function withSpans(
   formula: BxlFormulaSource,
   violations: BxlFormulaViolation[],
@@ -218,6 +265,16 @@ function sourceOf(formula: BxlFormulaSource, helper: string | undefined) {
 
 function spansOf(name: string, source: string): Span[] {
   const tokens = tokensOf(source);
+  if (
+    tokens.some(
+      ({ type, raw }) =>
+        type === 'string' &&
+        raw?.includes('\\(') &&
+        raw.toUpperCase().includes(name.toUpperCase()),
+    )
+  ) {
+    return [];
+  }
   return tokens
     .filter(({ type, value }, i) => {
       if (type !== 'ident') {
@@ -234,10 +291,11 @@ function spansOf(name: string, source: string): Span[] {
 
 // Where a formula or helper that doesn't parse goes wrong, which is the token
 // the parser stopped at. A readable formula can also fail once it is compiled,
-// where the place isn't one in its source.
+// where the place isn't one in its source. `message` is what went wrong.
 function syntaxErrorSpan(
   formula: BxlFormulaSource,
   helper: string | undefined,
+  message: string,
 ): Span | undefined {
   const { mode, source } = sourceOf(formula, helper);
   let position: number | undefined;
@@ -252,7 +310,8 @@ function syntaxErrorSpan(
     }
   } catch (error) {
     if (error instanceof ReadableSyntaxError) {
-      position = error.position;
+      // Compiled without the formula's helpers, it can fail in another place.
+      position = message.endsWith(error.message) ? error.position : undefined;
     } else if (
       error instanceof NativeJqDialectError &&
       error.cause instanceof JqParseError

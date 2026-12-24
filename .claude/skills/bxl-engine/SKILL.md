@@ -575,7 +575,7 @@ The ESLint rule `definition-syntax` turns each violation into a message at its
 `span`, offsets into the formula's source, or the helper's when `helper` is
 set. The compiled program has no source positions, so a violation is found by
 matching its `name` against the source's tokens, and gets a span only when
-there are as many matches as violations. A syntax error's span comes from the
+there are as many matches as violations, and no string with a `\(…)` holds the name. A syntax error's span comes from the
 `position` on `ReadableSyntaxError` or `JqParseError`, which is dropped when the
 source was rewritten before it was read. A wrong place is worse than none, so
 keep both checks when changing either. A new check in the `derive` profile
@@ -584,9 +584,7 @@ formula, and a new code needs a message in the rule and an entry in
 `docs/card-definition-syntax.md`.
 
 Lint has only one module, so it names the helpers imported from others in
-`unreadHelpers`. A violation one of them could explain is left out: a call by
-that name, whatever its arguments, and a call to another helper that is only
-out of order. Reporting a formula the resolver accepts is the failure to avoid
+`unreadHelpers`. A violation one of them could explain is left out: a call by that name, whatever its arguments, and a call to another helper that is only out of order. A name also compiles differently when it is a helper without parameters, and either way can fail to parse where the other doesn't (`Tags[net: 3]`, `End + 1`). So `bxl-syntax` is reported only when the formula fails for every combination of the unread helpers it names, and never when it names more than six. Reporting a formula the resolver accepts is the failure to avoid
 here, so a new violation has to hold for every helper the unread one could be.
 
 Past its limits on steps, nesting and paths, the analysis stops and reports the
