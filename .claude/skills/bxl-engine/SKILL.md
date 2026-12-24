@@ -1038,10 +1038,10 @@ it writes is what the shadow measured. It reads and writes no files.
 - **A helper's module can be another module, or in another realm.** The result
   has a conversion for every module passed in and for every other module that
   needs a helper added. `realm` is what the caller's `realmOf` gave, and
-  `needs` lists the modules to write before this one. A realm that the caller's
+  `needs` lists the modules to write before this one. A module that the caller's
   `canWrite` is false for gets no helpers, though those it has already are used.
-  The translator's lookup still has to give that realm's modules, as it does
-  every module it can read: an import cycle through a module it can't give goes
+  The translator's lookup still has to give that module, as it does every module
+  it can read: an import cycle through a module it can't give goes
   unseen, and the converted card may then fail to load.
 - **It imports a helper from the module that declares it,** never through a
   re-export, since `export { fmt } from './text'` doesn't pass `helper_fmt` on.
@@ -1059,8 +1059,8 @@ it writes is what the shadow measured. It reads and writes no files.
   convert. It doesn't run a formatter.
 - **It converts field by field.** `left` lists each field that is still
   JavaScript, and `why`: `rejected`, with the translator's reasons;
-  `realm-not-writable`, for a field that needs a helper added to a realm
-  `canWrite` is false for; `import-cycle`; `read-back-failed`;
+  `module-not-writable`, for a field that needs a helper added to a module
+  `canWrite` is false for, with the functions that need one; `import-cycle`; `read-back-failed`;
   `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
   failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
@@ -1121,16 +1121,26 @@ a platform job can all call it.
   converts until a round converts nothing more (one round can remove the import
   behind another field's `import-cycle`), and comments what is left. Converting
   the result again changes nothing.
-- **It writes only its own realm** unless `canWriteRealm` says otherwise. A
-  field that needs a helper added elsewhere is `realm-not-writable`, and
-  `convertFirst` names that realm and the modules.
+- **It writes only the modules it is given** and, when `canWriteRealm` says so,
+  helpers in another realm's. To leave a file of the realm alone, leave it out
+  of `modules`. A field that needs a helper added to a module it can't write is
+  `module-not-writable`, and `convertFirst` names the module and the functions.
+- **A changed file can rely on others.** `needs`, in the report's `files`, lists
+  them: those with a helper it imports, and for a field that a later round
+  converted, every file the earlier rounds changed, since one of them may have
+  lost the import that made a cycle. When a file isn't written, don't write any
+  file that needs it, or one that needs that one, and so on.
+- **A module it can't read stops nothing.** One nested too deeply for the
+  parser's stack, such as a sum of thousands of terms, is left alone like one
+  with a syntax error.
 - **Converting the other realm by itself may not add the helper,** since a realm
   gets only the helpers its own fields call. To get it, convert this realm with
   `canWriteRealm` true for the other. `files` then has the other realm's
   modules too, each with its `realm`, and those are written first. Once the
   helper is there, this realm converts with no such permission.
 - **It comments what module-local checks find:** the translator's reasons, the
-  parser's markers and the names `definitionProblems` rejects, as lint does. It
+  parser's markers and the names `definitionProblems` rejects, as lint does,
+  imported helpers' names included. It
   doesn't run the definition resolver, so a reason only the resolver gives, such
   as `non-realm-definition` or a formula that breaks the `derive` profile, isn't
   in the report. `converted` says the codemod has nothing left to do in a
@@ -1141,16 +1151,16 @@ renders it for the realm's owner. It holds names, module URLs, codes, counts and
 hashes, never source text or a card's values, and the same modules give the same
 report byte for byte.
 
-| Field                | What it holds                                                                                                                                                                                                                    |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `realm`              | The realm's URL, as the caller gave it                                                                                                                                                                                           |
-| `summary`            | Counts of `definitions` by outcome and of `fields` by outcome, and for each code in `reasons`, how many definitions have it                                                                                                      |
-| `definitions`        | Each definition with something to convert or change: `module`, `definition` (its class's name), `outcome`, its `fields`, and the `reasons` that are in no field. One that needs nothing isn't listed                             |
-| `outsideDefinitions` | Codes in a module's code that belong to no definition                                                                                                                                                                            |
-| `skipped`            | The realm's modules left alone: `parse-error`, with the line, or `missing`, for one the reader has no file for                                                                                                                   |
-| `convertFirst`       | The other realms, and their modules, that need helpers before this realm can be written                                                                                                                                          |
-| `missingImports`     | Imports the codemod followed that the reader had no module for. A field that calls something from one is left with `helper-call` or `free-variable`, as if it came from a package, so check this list before applying the result |
-| `files`              | Every module read, other realms' included: `module`, `realm`, `contentHash` of the text it was read with, and whether it `changed`                                                                                               |
+| Field                | What it holds                                                                                                                                                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `realm`              | The realm's URL, as the caller gave it                                                                                                                                                                                                           |
+| `summary`            | Counts of `definitions` by outcome and of `fields` by outcome, and for each code in `reasons`, how many definitions have it                                                                                                                      |
+| `definitions`        | Each definition with something to convert or change: `module`, `definition` (its class's name), `outcome`, its `fields`, and the `reasons` that are in no field. One that needs nothing isn't listed                                             |
+| `outsideDefinitions` | Codes in a module's code that belong to no definition                                                                                                                                                                                            |
+| `skipped`            | The modules to convert that were left alone, with `why`: `parse-error`, with the line; `too-deep`, for one nested too deeply to parse; or `missing`, for one the reader has no file for                                                          |
+| `convertFirst`       | By realm and module, the `functions` that need a helper before the fields that call them can be converted                                                                                                                                        |
+| `unreadImports`      | Imports the codemod followed to a module it couldn't read, with the same `why`. A field that calls something from one is left with `helper-call` or `free-variable`, as if it came from a package, so check this list before applying the result |
+| `files`              | Every file read, other realms' included: `module`, `realm`, `contentHash` of the text it was read with, whether it was `listed` in `modules`, whether it `changed`, and the changed files it `needs`                                             |
 
 A definition's `outcome` is one of:
 
@@ -1159,8 +1169,8 @@ A definition's `outcome` is one of:
 - `commented`: nothing was converted, and a comment in the realm says what to
   change.
 - `not-converted`: nothing was converted, and there is no comment, because each
-  reason is in another realm's code or is one of the codemod's own
-  (`realm-not-writable`, `read-back-failed`, `module-unchanged`,
+  reason is in a module that wasn't to be converted or is one of the codemod's
+  own (`module-not-writable`, `read-back-failed`, `module-unchanged`,
   `helpers-unwritten`).
 
 A field's `outcome` is `converted` or `left`, with its `reasons`. A converted

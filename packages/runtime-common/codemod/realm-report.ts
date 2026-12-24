@@ -10,7 +10,7 @@ export type ReportedCode = ReasonCode | WaitingCode;
 export interface ReportedReason {
   code: ReportedCode;
   // The module the reason is in, when it isn't the definition's own: a shared
-  // function's, or for `realm-not-writable` and `helpers-unwritten`, the
+  // function's, or for `module-not-writable` and `helpers-unwritten`, the
   // module that needs a helper added.
   module?: string;
 }
@@ -30,8 +30,8 @@ export type DefinitionOutcome =
   // Nothing in it was converted, and a comment in the realm says what its
   // author can change.
   | 'commented'
-  // Nothing in it was converted, and no comment says why: every reason is in
-  // another realm or is the codemod's own.
+  // Nothing in it was converted, and no comment says why: every reason is in a
+  // module that wasn't to be converted or is the codemod's own.
   | 'not-converted';
 
 export interface DefinitionReport {
@@ -44,6 +44,13 @@ export interface DefinitionReport {
   // The reasons that are in no field, such as a computed `displayName`.
   reasons: ReportedReason[];
 }
+
+// Why a module couldn't be read: its realm has no such file, it doesn't parse,
+// or it is nested too deeply for the parser's stack, though it may be valid.
+export type Unread =
+  | { why: 'missing' }
+  | { why: 'parse-error'; line: number }
+  | { why: 'too-deep' };
 
 // What the codemod did in one realm. It is plain data, stored and printed as
 // JSON as it is, and holds names, module URLs, codes, counts and hashes, never
@@ -62,32 +69,37 @@ export interface RealmReport {
   definitions: DefinitionReport[];
   // Reasons in code that belongs to no definition.
   outsideDefinitions: { module: string; code: ReportedCode }[];
-  // The realm's modules that were left alone, because they don't parse or
-  // because the reader has no such file.
-  skipped: (
-    | { module: string; why: 'parse-error'; line: number }
-    | { module: string; why: 'missing' }
-  )[];
-  // The other realms that need helpers added to these modules before this
-  // realm's fields that call them can be written.
-  convertFirst: { realm: string; modules: string[] }[];
-  // Imports the codemod followed to a realm whose reader had no such module.
-  // A field that calls something from one is left, as if it came from a
-  // package.
-  missingImports: { module: string; specifier: string }[];
-  // Every module read, those of other realms included, with the hash of the
-  // text it was converted from.
+  // The modules to convert that were left alone, because they can't be read.
+  skipped: ({ module: string } & Unread)[];
+  // The functions that need a BXL helper before the fields that call them can
+  // be converted, in modules that couldn't be written: another realm's, or one
+  // of this realm's that wasn't to be converted.
+  convertFirst: {
+    realm: string;
+    modules: { module: string; functions: string[] }[];
+  }[];
+  // Imports the codemod followed to a realm's module that can't be read. A
+  // field that calls something from one is left, as if it came from a package.
+  unreadImports: ({ module: string; specifier: string } & Unread)[];
+  // Every file read, those of other realms included.
   files: {
     module: string;
     realm: string;
+    // The hash of the text it was read with.
     contentHash: string;
+    // Whether it was one of the modules to convert.
+    listed: boolean;
     changed: boolean;
+    // The other changed files whose changes this one's rely on. Unless every
+    // one of them is written, and what they need too, this one must not be: it
+    // may import a helper that isn't there. Two files can need each other.
+    needs: string[];
   }[];
 }
 
 const WAITING_MESSAGES: Record<WaitingCode, string> = {
-  'realm-not-writable':
-    'These fields call a function in another workspace, which needs a BXL version of it first.',
+  'module-not-writable':
+    "These fields call a function that needs a BXL version first, in a file the codemod wasn't allowed to change.",
   'read-back-failed':
     "The codemod couldn't write these fields correctly, so it left their files as they were. This is a bug in the codemod.",
   'module-unchanged':
@@ -100,8 +112,8 @@ function isWaiting(code: ReportedCode): code is WaitingCode {
   return Object.hasOwn(WAITING_MESSAGES, code);
 }
 
-// Whether the codemod leaves a comment for a reason. `isOwn` tells the realm's
-// own modules from other realms'.
+// Whether the codemod leaves a comment for a reason. `isOwn` says which modules
+// were to be converted.
 export function isCommented(
   { code, module }: ReportedReason,
   isOwn: (module: string) => boolean,
@@ -113,7 +125,7 @@ export function isCommented(
 export function realmReportMarkdown(report: RealmReport): string {
   let { realm, summary, definitions } = report;
   let own = new Set(
-    report.files.filter((f) => f.realm === realm).map(({ module }) => module),
+    report.files.filter((f) => f.listed).map(({ module }) => module),
   );
   let isOwn = (module: string) => own.has(module);
   let name = (module: string) =>
@@ -179,7 +191,7 @@ export function realmReportMarkdown(report: RealmReport): string {
         `| Converted | ${counts.converted} |`,
         `| Partly converted | ${counts['partly-converted']} |`,
         `| Not converted, with a comment on what to change | ${counts.commented} |`,
-        `| Not converted, for a cause outside this workspace | ${counts['not-converted']} |`,
+        `| Not converted, for a cause outside the converted files | ${counts['not-converted']} |`,
       ].join('\n'),
       `Fields converted: ${fields.converted}. Fields left: ${fields.left}.`,
       ...section(
@@ -188,17 +200,19 @@ export function realmReportMarkdown(report: RealmReport): string {
         byReason(toChange),
       ),
       ...section(
-        'Left because of something outside this workspace',
-        'The cause is a function in another workspace, or the codemod itself, so no comment marks these. You can write any of them as a BXL formula yourself.',
+        'Left because of something outside the converted files',
+        'The cause is a function in another workspace or in a file the codemod was told to leave alone, or the codemod itself, so no comment marks these. You can write any of them as a BXL formula yourself.',
         byReason(waiting),
       ),
       ...section(
-        'Workspaces to convert first',
-        'Fields here call functions in these files.',
+        'Functions that need a BXL version first',
+        'Fields here call these functions.',
         list(
-          report.convertFirst.map(
-            ({ realm, modules }) =>
-              `- ${code(realm)}: ${modules.map(name).join(', ')}`,
+          report.convertFirst.flatMap(({ modules }) =>
+            modules.map(
+              ({ module, functions }) =>
+                `- ${functions.map(code).join(', ')} in ${name(module)}`,
+            ),
           ),
         ),
       ),
@@ -206,20 +220,18 @@ export function realmReportMarkdown(report: RealmReport): string {
         'Files left alone',
         "The codemod couldn't read these.",
         list(
-          report.skipped.map((skipped) =>
-            skipped.why === 'parse-error'
-              ? `- ${name(skipped.module)}: syntax error on line ${skipped.line}`
-              : `- ${name(skipped.module)}: file not found`,
+          report.skipped.map(
+            (skipped) => `- ${name(skipped.module)}: ${unreadText(skipped)}`,
           ),
         ),
       ),
       ...section(
-        'Imports not found',
+        'Imports that could not be read',
         'A field that calls something from one of these is left as it was.',
         list(
-          report.missingImports.map(
-            ({ module, specifier }) =>
-              `- ${code(specifier)} in ${name(module)}`,
+          report.unreadImports.map(
+            (unread) =>
+              `- ${code(unread.specifier)} in ${name(unread.module)}: ${unreadText(unread)}`,
           ),
         ),
       ),
@@ -230,6 +242,17 @@ export function realmReportMarkdown(report: RealmReport): string {
       ),
     ].join('\n\n') + '\n'
   );
+}
+
+function unreadText(unread: Unread): string {
+  switch (unread.why) {
+    case 'missing':
+      return 'file not found';
+    case 'parse-error':
+      return `syntax error on line ${unread.line}`;
+    case 'too-deep':
+      return 'code nested too deeply to read';
+  }
 }
 
 // Orders entries by key the same way on every machine.

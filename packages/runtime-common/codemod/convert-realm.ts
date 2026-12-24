@@ -1,8 +1,13 @@
+import { computeContentHash } from '../content-hash.ts';
 import {
   definitionMarkers,
   definitionProblems,
 } from '../definition-resolver/definition-markers.ts';
 import { realmModule } from '../definition-resolver/class-graph.ts';
+import {
+  importedHelperNames,
+  type ImportedHelperNames,
+} from '../definition-resolver/helper-names.ts';
 import { contains } from '../definition-resolver/reasons.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
 import type { ModuleIR, Span } from '../module-ir/types.ts';
@@ -22,6 +27,7 @@ import {
   type RealmReport,
   type ReportedCode,
   type ReportedReason,
+  type Unread,
 } from './realm-report.ts';
 
 export interface RealmModule {
@@ -36,7 +42,9 @@ export interface RealmModule {
 
 export interface RealmToConvert {
   realm: string;
-  // The URL of each of the realm's modules, with its extension.
+  // The canonical URL of each of the realm's modules to convert, with its
+  // extension. A module of the realm that isn't here is read when one of these
+  // imports it, and never changed.
   modules: string[];
   // The module an absolute identifier names, in this realm or another. The
   // identifier may lack its extension. `missing` is for one its realm doesn't
@@ -45,7 +53,7 @@ export interface RealmToConvert {
   lookupModule(
     identifier: string,
   ): Promise<RealmModule | 'missing' | 'non-realm'>;
-  // Whether helpers may be added to modules of another realm. By default they
+  // Whether helpers may be added to another realm's modules. By default they
   // may not, and a field that needs one is left.
   canWriteRealm?: (realm: string) => boolean;
 }
@@ -59,7 +67,8 @@ export interface ConvertedFile {
 }
 
 export interface RealmConversion {
-  // The files that change, with their new text.
+  // The files that change, with their new text. The report's `files` says which
+  // others each one needs.
   files: ConvertedFile[];
   report: RealmReport;
 }
@@ -75,20 +84,23 @@ export async function convertRealm({
   lookupModule,
   canWriteRealm = () => false,
 }: RealmToConvert): Promise<RealmConversion> {
-  let modules = new ModuleReader(realm, lookupModule);
+  let modules = new ModuleReader(lookupModule);
   let skipped: RealmReport['skipped'] = [];
   let own = new Map<string, ReadModule>();
-  let sorted = [...new Set(urls)].sort();
+  let listed = new Set(urls);
+  let sorted = [...listed].sort();
   let read = await Promise.all(sorted.map((url) => modules.lookup(url)));
   for (let [i, module] of read.entries()) {
-    if (typeof module === 'string') {
-      skipped.push({ module: sorted[i], why: 'missing' });
-    } else if (module.current.ir.parseError) {
-      let { start } = module.current.ir.parseError.span;
-      let line = module.current.source.slice(0, start).split('\n').length;
-      skipped.push({ module: module.url, why: 'parse-error', line });
-    } else {
+    if (module instanceof ReadModule) {
       own.set(module.url, module);
+      if (module.current.source.includes(CODEMOD_MARKER)) {
+        // What an earlier run said has no part in this one. A comment on a
+        // function would keep the function from being replaced.
+        await module.rewrite(await commentModule(module.current, []));
+      }
+    } else {
+      let unread = module === 'non-realm' ? MISSING : module;
+      skipped.push({ module: sorted[i], ...unread });
     }
   }
 
@@ -97,6 +109,8 @@ export async function convertRealm({
   // reasons of the last round at their places in the final source.
   let definitions = new DefinitionReports();
   let conversions: ModuleConversion[];
+  let needs = new Map<string, Set<string>>();
+  let rewritten = new Set<string>();
   do {
     conversions = await convertModules(
       [...own.values()].map(({ current }) => current),
@@ -104,10 +118,26 @@ export async function convertRealm({
         modules.imported(specifier, from),
       ),
       (url) => modules.at(url).realm,
-      (other) => other === realm || canWriteRealm(other),
+      (url) => {
+        let other = modules.at(url).realm;
+        return other !== realm && canWriteRealm(other);
+      },
     );
-    for (let { moduleURL, source, converted } of conversions) {
-      await modules.at(moduleURL).rewrite(source);
+    let earlier = [...rewritten];
+    for (let { moduleURL, source, converted, needs: added } of conversions) {
+      let module = modules.at(moduleURL);
+      if (source !== module.current.source) {
+        rewritten.add(moduleURL);
+        await module.rewrite(source);
+      }
+      if (converted.length > 0) {
+        // What a later round converts can rely on any change of the earlier
+        // ones: a helper added, or an import removed that made a cycle.
+        needs.set(
+          moduleURL,
+          new Set([...(needs.get(moduleURL) ?? []), ...added, ...earlier]),
+        );
+      }
       for (let { definition, field } of converted) {
         definitions.field(moduleURL, definition, field).outcome = 'converted';
       }
@@ -117,12 +147,13 @@ export async function convertRealm({
   let comments = new Map<string, ModuleReason[]>();
   let comment = (url: string, code: ReasonCode, span: Span) =>
     comments.set(url, [...(comments.get(url) ?? []), { code, span }]);
-  let convertFirst = new Map<string, Set<string>>();
-  let needsHelpersIn = (url: string) => {
-    let other = modules.at(url).realm;
-    if (other !== realm) {
-      convertFirst.set(other, (convertFirst.get(other) ?? new Set()).add(url));
-    }
+  // The functions that need a helper, by realm, then module.
+  let convertFirst = new Map<string, Map<string, Set<string>>>();
+  let needsHelper = ({ module, name }: { module: string; name: string }) => {
+    let { realm } = modules.at(module);
+    let inRealm = convertFirst.get(realm) ?? new Map<string, Set<string>>();
+    convertFirst.set(realm, inRealm);
+    inRealm.set(module, (inRealm.get(module) ?? new Set()).add(name));
   };
   for (let { moduleURL, left } of conversions) {
     for (let field of left) {
@@ -141,25 +172,26 @@ export async function convertRealm({
         }
         continue;
       }
+      let places = [moduleURL];
       if (field.why === 'import-cycle') {
         comment(moduleURL, field.why, field.span);
+      } else if (field.why === 'module-not-writable') {
+        field.functions.forEach(needsHelper);
+        places = field.functions.map(({ module }) => module);
+      } else if (field.why === 'helpers-unwritten') {
+        places = field.modules;
       }
-      if (field.why === 'realm-not-writable') {
-        field.modules.forEach(needsHelpersIn);
-      }
-      // The comment on an import cycle is in the field's own module.
-      if ('modules' in field && field.why !== 'import-cycle') {
-        for (let module of field.modules) {
-          addReason(reasons, field.why, module, moduleURL);
-        }
-      } else {
-        addReason(reasons, field.why, moduleURL, moduleURL);
+      for (let place of places) {
+        addReason(reasons, field.why, place, moduleURL);
       }
     }
   }
   let outsideDefinitions: RealmReport['outsideDefinitions'] = [];
   for (let [url, { current }] of own) {
-    for (let { code, span } of syntaxReasons(current.ir)) {
+    let helperNames = await importedHelperNames(current, (identifier) =>
+      modules.source(identifier),
+    );
+    for (let { code, span } of syntaxReasons(current.ir, helperNames)) {
       comment(url, code, span);
       let place = placeOf(current.ir, span);
       if (!place) {
@@ -185,32 +217,45 @@ export async function convertRealm({
     await module.rewrite(await commentModule(module.current, reasons));
   }
 
-  let changed = modules.all().filter((module) => module.isChanged);
-  changed.forEach(({ url }) => needsHelpersIn(url));
+  let files = modules.files();
   let reports = [...own].flatMap(([url, { current }]) =>
     definitions.inOrderOf(current.ir, url, (module) => own.has(module)),
   );
   return {
-    files: changed.map(({ url, realm, current: { source } }) => ({
-      moduleURL: url,
-      realm,
-      source,
-    })),
+    files: files.flatMap(({ module }) =>
+      module?.isChanged
+        ? [
+            {
+              moduleURL: module.url,
+              realm: module.realm,
+              source: module.current.source,
+            },
+          ]
+        : [],
+    ),
     report: {
       realm,
       summary: summaryOf(reports),
       definitions: reports,
       outsideDefinitions,
       skipped,
-      convertFirst: [...convertFirst]
-        .sort(byKey)
-        .map(([realm, urls]) => ({ realm, modules: [...urls].sort() })),
-      missingImports: modules.missingImports(),
-      files: modules.all().map(({ url, realm, contentHash, isChanged }) => ({
+      convertFirst: [...convertFirst].sort(byKey).map(([realm, inRealm]) => ({
+        realm,
+        modules: [...inRealm].sort(byKey).map(([module, functions]) => ({
+          module,
+          functions: [...functions].sort(),
+        })),
+      })),
+      unreadImports: modules.unreadImports(),
+      files: files.map(({ url, realm, contentHash, module }) => ({
         module: url,
         realm,
         contentHash,
-        changed: isChanged,
+        listed: listed.has(url),
+        changed: module?.isChanged ?? false,
+        needs: [...(needs.get(url) ?? [])]
+          .filter((other) => other !== url)
+          .sort(),
       })),
     },
   };
@@ -218,13 +263,16 @@ export async function convertRealm({
 
 // The module's markers and rejected names, but for the JavaScript bodies,
 // which have the translator's reasons.
-function syntaxReasons(ir: ModuleIR): ModuleReason[] {
+function syntaxReasons(
+  ir: ModuleIR,
+  helperNames: ImportedHelperNames,
+): ModuleReason[] {
   return [
     ...definitionMarkers(ir).map(({ reason, span }) => ({
       code: reason,
       span,
     })),
-    ...definitionProblems(ir),
+    ...definitionProblems(ir, helperNames),
   ]
     .filter(({ code }) => code !== 'js-compute')
     .map(({ code, span }) => ({ code, span }));
@@ -360,15 +408,12 @@ function summaryOf(definitions: DefinitionReport[]): RealmReport['summary'] {
 class ReadModule {
   url: string;
   realm: string;
-  // The hash of the text it was read with.
-  contentHash: string;
   current: ModuleSource;
   #authored: string;
 
   constructor(realm: string, module: ModuleSource) {
     this.url = module.ir.moduleURL;
     this.realm = realm;
-    this.contentHash = module.ir.contentHash;
     this.current = module;
     this.#authored = module.source;
   }
@@ -384,22 +429,32 @@ class ReadModule {
   }
 }
 
+const MISSING: Unread = { why: 'missing' };
+
+// A file as it was read. It has no `module` when it couldn't be parsed.
+interface ReadFile {
+  url: string;
+  realm: string;
+  contentHash: string;
+  module?: ReadModule;
+}
+
+type Lookup = ReadModule | Unread | 'non-realm';
+
 // The modules the codemod reads, each of them once.
 class ModuleReader {
-  #realm: string;
   #lookupModule: RealmToConvert['lookupModule'];
-  #lookups = new Map<string, Promise<ReadModule | 'missing' | 'non-realm'>>();
-  #reading = new Map<string, Promise<ReadModule>>();
-  #read = new Map<string, ReadModule>();
+  #lookups = new Map<string, Promise<Lookup>>();
+  #reading = new Map<string, Promise<ReadModule | Unread>>();
+  #files = new Map<string, ReadFile>();
   // By module and specifier.
-  #missing = new Map<string, { module: string; specifier: string }>();
+  #unreadImports = new Map<string, RealmReport['unreadImports'][number]>();
 
-  constructor(realm: string, lookupModule: RealmToConvert['lookupModule']) {
-    this.#realm = realm;
+  constructor(lookupModule: RealmToConvert['lookupModule']) {
     this.#lookupModule = lookupModule;
   }
 
-  lookup(identifier: string): Promise<ReadModule | 'missing' | 'non-realm'> {
+  lookup(identifier: string): Promise<Lookup> {
     let lookup = this.#lookups.get(identifier);
     if (!lookup) {
       lookup = this.#lookup(identifier);
@@ -408,9 +463,12 @@ class ModuleReader {
     return lookup;
   }
 
-  async #lookup(identifier: string) {
+  async #lookup(identifier: string): Promise<Lookup> {
     let found = await this.#lookupModule(identifier);
-    if (typeof found === 'string') {
+    if (found === 'missing') {
+      return MISSING;
+    }
+    if (found === 'non-realm') {
       return found;
     }
     // An import names a module without its extension.
@@ -422,16 +480,34 @@ class ModuleReader {
     return await reading;
   }
 
-  async #readModule({ moduleURL, realm, source }: RealmModule) {
-    let ir = await parseModuleIR(moduleURL, source);
-    let module = new ReadModule(realm, { ir, source });
-    this.#read.set(moduleURL, module);
-    if (realm === this.#realm && source.includes(CODEMOD_MARKER)) {
-      // What an earlier run said has no part in this one. A comment on a
-      // function would keep the function from being replaced.
-      await module.rewrite(await commentModule(module.current, []));
+  async #readModule({
+    moduleURL: url,
+    realm,
+    source,
+  }: RealmModule): Promise<ReadModule | Unread> {
+    let file: ReadFile = {
+      url,
+      realm,
+      contentHash: computeContentHash(source),
+    };
+    this.#files.set(url, file);
+    let ir: ModuleIR;
+    try {
+      ir = await parseModuleIR(url, source);
+    } catch (error) {
+      if (error instanceof RangeError) {
+        // Nested too deeply for the parser's stack, though it may be valid.
+        return { why: 'too-deep' };
+      }
+      throw error;
     }
-    return module;
+    if (ir.parseError) {
+      let { start } = ir.parseError.span;
+      let line = source.slice(0, start).split('\n').length;
+      return { why: 'parse-error', line };
+    }
+    file.module = new ReadModule(realm, { ir, source });
+    return file.module;
   }
 
   // What the translator gets for an import.
@@ -440,26 +516,41 @@ class ModuleReader {
     from: string,
   ): Promise<ModuleSource | undefined> {
     let identifier = realmModule(specifier, { moduleURL: from });
-    let found = identifier && (await this.lookup(identifier));
-    if (found === 'missing') {
-      this.#missing.set(JSON.stringify([from, specifier]), {
+    let found = identifier ? await this.lookup(identifier) : 'non-realm';
+    if (found instanceof ReadModule) {
+      return found.current;
+    }
+    if (found !== 'non-realm') {
+      this.#unreadImports.set(JSON.stringify([from, specifier]), {
         module: from,
         specifier,
+        ...found,
       });
     }
-    return typeof found === 'object' ? found.current : undefined;
+    return undefined;
+  }
+
+  // What the definition resolver gets for an identifier.
+  async source(
+    identifier: string,
+  ): Promise<ModuleSource | 'missing' | 'non-realm'> {
+    let found = await this.lookup(identifier);
+    if (found instanceof ReadModule) {
+      return found.current;
+    }
+    return found === 'non-realm' ? found : 'missing';
   }
 
   // A module read so far.
   at(url: string): ReadModule {
-    return this.#read.get(url)!;
+    return this.#files.get(url)!.module!;
   }
 
-  all(): ReadModule[] {
-    return [...this.#read].sort(byKey).map(([, module]) => module);
+  files(): ReadFile[] {
+    return [...this.#files].sort(byKey).map(([, file]) => file);
   }
 
-  missingImports() {
-    return [...this.#missing].sort(byKey).map(([, missing]) => missing);
+  unreadImports() {
+    return [...this.#unreadImports].sort(byKey).map(([, unread]) => unread);
   }
 }

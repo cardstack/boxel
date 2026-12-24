@@ -46,6 +46,15 @@ function withChanges(
   };
 }
 
+// What each changed file of `REALM` needs, by name.
+function needsOf({ report }: Awaited<ReturnType<typeof convert>>) {
+  return Object.fromEntries(
+    report.files
+      .filter(({ realm, changed }) => realm === REALM && changed)
+      .map(({ module, needs }) => [module.slice(REALM.length), needs]),
+  );
+}
+
 const IMPORTS = `import { CardDef, FieldDef, contains, field } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
 `;
@@ -124,9 +133,9 @@ module(basename(import.meta.filename), function () {
         reasons: {
           'helper-call': 1,
           'method-call': 1,
+          'module-not-writable': 1,
           'non-literal-display-name': 1,
           'reads-clock': 2,
-          'realm-not-writable': 1,
         },
       },
       definitions: [
@@ -181,7 +190,7 @@ module(basename(import.meta.filename), function () {
               field: 'shown',
               outcome: 'left',
               reasons: [
-                { code: 'realm-not-writable', module: `${SHARED}money.ts` },
+                { code: 'module-not-writable', module: `${SHARED}money.ts` },
               ],
             },
           ],
@@ -205,11 +214,17 @@ module(basename(import.meta.filename), function () {
         { module: `${REALM}wrapped.ts`, code: 'platform-name-not-static' },
       ],
       skipped: [{ module: `${REALM}broken.gts`, why: 'parse-error', line: 5 }],
-      convertFirst: [{ realm: SHARED, modules: [`${SHARED}money.ts`] }],
-      missingImports: [
+      convertFirst: [
+        {
+          realm: SHARED,
+          modules: [{ module: `${SHARED}money.ts`, functions: ['money'] }],
+        },
+      ],
+      unreadImports: [
         {
           module: `${REALM}price.gts`,
           specifier: '@cardstack/catalog/gone',
+          why: 'missing',
         },
       ],
       files: [
@@ -224,7 +239,9 @@ module(basename(import.meta.filename), function () {
         module,
         realm,
         contentHash: hashOf(module),
+        listed: realm === REALM,
         changed,
+        needs: module === `${REALM}plant.gts` ? [`${REALM}text.ts`] : [],
       })),
     });
     assert.deepEqual(
@@ -248,7 +265,7 @@ module(basename(import.meta.filename), function () {
       sourceOf('text.ts'),
     );
     assert.false(
-      sourceOf('price.gts').includes('realm-not-writable'),
+      sourceOf('price.gts').includes('module-not-writable'),
       'no comment on what the author has no say in',
     );
   });
@@ -295,9 +312,8 @@ module(basename(import.meta.filename), function () {
     assert.true(money?.source.includes('export const helper_money = jq`'));
     let price = first.report.definitions.find((d) => d.definition === 'Price');
     assert.strictEqual(price?.outcome, 'converted');
-    assert.deepEqual(first.report.convertFirst, [
-      { realm: SHARED, modules: [`${SHARED}money.ts`] },
-    ]);
+    assert.deepEqual(first.report.convertFirst, []);
+    assert.deepEqual(needsOf(first)['price.gts'], [`${SHARED}money.ts`]);
 
     // Once that realm has the helper, this one converts by itself.
     let { report } = await convert({
@@ -333,8 +349,153 @@ export class Label extends CardDef {
     let first = await convert(files);
     assert.deepEqual(first.report.summary.fields, { converted: 2, left: 0 });
     assert.deepEqual(first.report.summary.reasons, {});
+    assert.deepEqual(needsOf(first), {
+      'card.gts': [`${REALM}label.gts`],
+      'label.gts': [],
+    });
     let again = await convert(withChanges(files, first));
     assert.deepEqual(again.files, []);
+  });
+
+  test('a file needs one whose import had to go first', async function (assert) {
+    // `card.gts` and `label.ts` alone would still load each other through
+    // `prefix.gts`, which gets no helper.
+    let files: Files = {
+      [`${REALM}card.gts`]: `${IMPORTS}import { label } from './label';
+
+export const PREFIX = 'No. ';
+export class Card extends CardDef {
+  @field shown = contains(StringField, { computeVia() { return label(this.name); } });
+}
+`,
+      [`${REALM}label.ts`]: `import { Prefix } from './prefix';
+
+export const label = (s: string) => s ?? 'no label';
+export const prefix = () => Prefix;
+`,
+      [`${REALM}prefix.gts`]: `${IMPORTS}import { PREFIX } from './card';
+
+export class Prefix extends CardDef {
+  @field text = contains(StringField, { computeVia() { return this.name ?? PREFIX; } });
+}
+`,
+    };
+    let result = await convert(files);
+    assert.strictEqual(result.report.summary.fields.converted, 2);
+    assert.deepEqual(needsOf(result), {
+      'card.gts': [`${REALM}label.ts`, `${REALM}prefix.gts`],
+      'label.ts': [],
+      'prefix.gts': [],
+    });
+  });
+
+  test("a module that can't be read doesn't stop the others", async function (assert) {
+    let deep = `export const deep = ${'['.repeat(5000)}${']'.repeat(5000)};
+export const twice = (n: number) => n * 2;
+`;
+    let card = (
+      specifier: string,
+    ) => `${IMPORTS}import { twice } from '${specifier}';
+
+export class Card extends CardDef {
+  @field copy = contains(StringField, { computeVia() { return this.name; } });
+  @field sum = contains(StringField, { computeVia() { return twice(this.amount); } });
+}
+`;
+    let { files, report } = await convert({
+      [`${REALM}a.gts`]: card('./deep'),
+      [`${REALM}b.gts`]: card('@cardstack/catalog/deep'),
+      [`${REALM}c.gts`]: card('@cardstack/catalog/broken'),
+      [`${REALM}deep.ts`]: deep,
+      [`${SHARED}deep.ts`]: deep,
+      [`${SHARED}broken.ts`]: `export const fine = 1;\nexport const = 2;\n`,
+    });
+    assert.deepEqual(report.skipped, [
+      { module: `${REALM}deep.ts`, why: 'too-deep' },
+    ]);
+    assert.deepEqual(report.unreadImports, [
+      { module: `${REALM}a.gts`, specifier: './deep', why: 'too-deep' },
+      {
+        module: `${REALM}b.gts`,
+        specifier: '@cardstack/catalog/deep',
+        why: 'too-deep',
+      },
+      {
+        module: `${REALM}c.gts`,
+        specifier: '@cardstack/catalog/broken',
+        why: 'parse-error',
+        line: 2,
+      },
+    ]);
+    assert.deepEqual(report.summary.fields, { converted: 3, left: 3 });
+    assert.deepEqual(
+      files.map(({ moduleURL }) => moduleURL),
+      ['a.gts', 'b.gts', 'c.gts'].map((name) => REALM + name),
+    );
+    let markdown = realmReportMarkdown(report);
+    assert.true(
+      markdown.includes('- `deep.ts`: code nested too deeply to read'),
+      markdown,
+    );
+    assert.true(
+      markdown.includes(
+        '- `@cardstack/catalog/broken` in `c.gts`: syntax error on line 2',
+      ),
+      markdown,
+    );
+  });
+
+  test("never changes a module of the realm that isn't listed", async function (assert) {
+    let files: Files = {
+      [`${REALM}card.gts`]: `${IMPORTS}import { money, tax } from './money';
+import { shout } from './text';
+
+export class Card extends CardDef {
+  @field shown = contains(StringField, { computeVia() { return money(tax(this.amount)); } });
+  @field loud = contains(StringField, { computeVia() { return shout(this.name); } });
+}
+`,
+      [`${REALM}money.ts`]: `export const money = (n: number) => n + 1;
+export const tax = (n: number) => n * 2;
+`,
+      [`${REALM}text.ts`]: `/* @boxel-codemod
+ * method-call: an earlier run's
+ */
+export const shout = (s: string) => s.notAMethod();
+`,
+    };
+    let result = await convert(files, { modules: [`${REALM}card.gts`] });
+    assert.deepEqual(result.files, []);
+    assert.deepEqual(result.report.convertFirst, [
+      {
+        realm: REALM,
+        modules: [{ module: `${REALM}money.ts`, functions: ['money', 'tax'] }],
+      },
+    ]);
+    assert.deepEqual(
+      result.report.definitions.map(({ outcome }) => outcome),
+      ['not-converted'],
+    );
+    let markdown = realmReportMarkdown(result.report);
+    assert.false(markdown.includes('## What you need to change'), markdown);
+    assert.true(markdown.includes('- `money`, `tax` in `money.ts`'), markdown);
+  });
+
+  test("comments a formula that passes an imported helper under another's name", async function (assert) {
+    let { files, report } = await convert({
+      [`${REALM}card.gts`]: `${IMPORTS}import { bxl, jq } from '@cardstack/bxl';
+import { helper_a } from './helpers';
+
+export class Card extends CardDef {
+  @field text = contains(StringField, { computeVia: bxl.with({ wrong: helper_a })(jq\`wrong(.name)\`) });
+}
+`,
+      [`${REALM}helpers.ts`]: `import { jq } from '@cardstack/bxl';
+export const helper_a = jq\`def helper_a($s): $s;\`;
+`,
+    });
+    assert.deepEqual(report.summary.reasons, { 'with-key-mismatch': 1 });
+    assert.true(files[0]?.source.includes('with-key-mismatch: '));
   });
 
   test('replaces the comments of an earlier run', async function (assert) {
@@ -384,7 +545,7 @@ export class Label extends CardDef {
     assert.true(toChange.includes('- `wrapped.ts`'));
     assert.false(toChange.includes('Price'));
     let elsewhere = sections.get(
-      'Left because of something outside this workspace',
+      'Left because of something outside the converted files',
     )!;
     assert.true(elsewhere.includes('- `Price.shown` in `price.gts`'));
     assert.true(

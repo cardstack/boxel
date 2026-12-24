@@ -60,9 +60,11 @@ function whyLeft(left: LeftField[], source: string) {
       ? field.reasons.map(
           ({ code, span }) => `${code}: ${source.slice(span.start, span.end)}`,
         )
-      : 'modules' in field
-        ? field.modules
-        : []),
+      : field.why === 'module-not-writable'
+        ? field.functions.map(({ module, name }) => `${name} in ${module}`)
+        : 'modules' in field
+          ? field.modules
+          : []),
   ]);
 }
 
@@ -1152,7 +1154,7 @@ export const helper_priced = jq\`def helper_priced($kind; $n): {"a": 2} as $RATE
     });
   });
 
-  test("leaves a field that needs a helper added to a realm it can't write", async function (assert) {
+  test("leaves a field that needs a helper added to a module it can't write", async function (assert) {
     let source = `${HEAD}import { twice } from 'https://other.example/math';
 import { half } from './half';
 export class Sample extends CardDef {
@@ -1180,13 +1182,13 @@ export const Theme = () => Sample;
           'https://other.example/theme': theme,
         }),
         realmOf,
-        (realm) => realm === REALM,
+        (url) => realmOf(url) === REALM,
       );
       return whyLeft(left, source);
     };
     let cycle = ['Sample.b', 'import-cycle', `${REALM}half`];
     assert.deepEqual(await leftWith(twice), [
-      ['Sample.a', 'realm-not-writable', math],
+      ['Sample.a', 'module-not-writable', `twice in ${math}`],
       cycle,
     ]);
     assert.deepEqual(

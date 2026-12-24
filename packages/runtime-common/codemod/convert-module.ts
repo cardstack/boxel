@@ -40,9 +40,12 @@ export type LeftField = ComputedFieldAt &
     // it, but `bxl.with` takes a BXL one while the class is being defined,
     // which can be before its module has run.
     | { why: 'import-cycle'; modules: string[] }
-    // The formula needs helpers added to these modules, which are in realms
-    // that can't be written.
-    | { why: 'realm-not-writable'; modules: string[] }
+    // The formula needs a helper added for each of these functions, in modules
+    // that can't be written. `name` is the function's own in its module.
+    | {
+        why: 'module-not-writable';
+        functions: { module: string; name: string }[];
+      }
     // The rewritten module doesn't hold the formula the translator gave, or a
     // helper it adds.
     | { why: 'read-back-failed' }
@@ -74,12 +77,12 @@ export interface ModuleConversion {
 // Rewrites each JavaScript `computeVia` in the modules that the translator can
 // express as a BXL formula, and each JavaScript helper those formulas need as
 // an exported BXL helper beside it. Gives a conversion for each module passed
-// in, then one for each other module that needs a helper added, which can be
-// in another realm that `canWrite` holds for.
+// in, then one for each other module that needs a helper added, in this realm
+// or another, when `canWrite` holds for it.
 //
-// `translator` has to look up every module it can read, whether or not its
-// realm can be written. An import cycle through one it can't look up goes
-// unseen, and the converted card may then fail to load.
+// `translator` has to look up every module it can read, whether or not it can
+// be written. An import cycle through one it can't look up goes unseen, and
+// the converted card may then fail to load.
 //
 // It changes nothing else but the imports that needs, and a JavaScript helper
 // that only what it replaced used, which goes unless the module exports it. A
@@ -98,7 +101,7 @@ export async function convertModules(
     'translateComputeVia' | 'moduleAt' | 'specifierOf' | 'loads'
   >,
   realmOf: (moduleURL: string) => string,
-  canWrite: (realm: string) => boolean,
+  canWrite: (moduleURL: string) => boolean,
 ): Promise<ModuleConversion[]> {
   let sources = new Map(modules.map((module) => [module.ir.moduleURL, module]));
   let given = new Set(sources.keys());
@@ -126,14 +129,17 @@ export async function convertModules(
       let others = modulesOf(helpers).filter((other) => other !== url);
       let formula = result.formula.source;
       let field = { module: url, at, formula, helpers };
-      let unwritable = others.filter(
-        (other) =>
-          !given.has(other) &&
-          !canWrite(realmOf(other)) &&
-          missingHelpers(translator.moduleAt(other).ir, [field]).length > 0,
-      );
+      let unwritable = others
+        .filter((other) => !given.has(other) && !canWrite(other))
+        .flatMap((other) =>
+          missingHelpers(translator.moduleAt(other).ir, [field]),
+        );
       if (unwritable.length > 0) {
-        leave(url, { ...at, why: 'realm-not-writable', modules: unwritable });
+        let functions = unwritable.map(({ defined, function: name }) => ({
+          module: defined.module,
+          name,
+        }));
+        leave(url, { ...at, why: 'module-not-writable', functions });
         continue;
       }
       let cyclic: string[] = [];
