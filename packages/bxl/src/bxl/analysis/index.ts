@@ -147,7 +147,13 @@ export function analyzeBxlFormula(
   const units = programUnits(parsed);
   const { helperCalls, calls } = helperGraph(units);
   const recursion = recursionIn(parsed, units, helperCalls);
-  const unread = new Set(formula.unreadHelpers);
+  const unread = formula.unreadHelpers ?? [];
+  // A readable call to an unread `today` compiles to the Excel function
+  // `TODAY`, so case doesn't tell the two apart there.
+  const isUnread = (name: string, helper: string | undefined) =>
+    sourceOf(formula, helper).mode === 'jq'
+      ? unread.includes(name)
+      : unread.some((key) => key.toUpperCase() === name.toUpperCase());
   return {
     ...(recursion.length > 0
       ? nothingRead
@@ -160,18 +166,18 @@ export function analyzeBxlFormula(
     violations: withSpans(formula, [
       ...recursion,
       ...profileViolations(units).filter(
-        ({ code, name }) =>
+        ({ code, name, helper }) =>
           code !== RECURSIVE_DEF_CODE &&
-          !(code === 'derive-call-banned' && unread.has(name!)),
+          !(code === 'derive-call-banned' && isUnread(name!, helper)),
       ),
       // In a cycle, a call to a helper defined later is out of scope too,
       // and the cycle already reports it. An unread helper can change the
       // order the others are defined in.
       ...callsOutOfScope(units)
         .filter(
-          ({ name }) =>
-            !unread.has(keyOf(name)) &&
-            ((recursion.length === 0 && unread.size === 0) ||
+          ({ name, helper }) =>
+            !isUnread(keyOf(name), helper && keyOf(helper)) &&
+            ((recursion.length === 0 && unread.length === 0) ||
               !parsed.helperDefs.includes(name)),
         )
         .map(({ name, helper, message }) => ({

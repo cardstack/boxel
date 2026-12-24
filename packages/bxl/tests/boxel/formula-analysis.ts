@@ -642,6 +642,16 @@ const UNREAD: [string, BxlFormulaSource, string[]][] = [
     { mode: 'jq', source: 'now', unreadHelpers: ['now'] },
     [],
   ],
+  [
+    'a call it would be refused for, as the Excel function of its name',
+    { mode: 'tag', source: 'today(Born) + today()', unreadHelpers: ['today'] },
+    [],
+  ],
+  [
+    'a jq call that differs from it in case',
+    { mode: 'jq', source: 'NOW', unreadHelpers: ['now'] },
+    ['derive-call-banned'],
+  ],
   // Each of these parses only when the helper takes parameters, or only when it
   // takes none.
   [
