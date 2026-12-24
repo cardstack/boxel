@@ -136,7 +136,7 @@ type Templates = Map<number, string>;
 // becomes an empty static block. Line breaks are kept, so line numbers in a
 // parse error stay right too. Each expression template is added to
 // `templates`.
-export function blankTemplates(source: string, templates: Templates): string {
+function blankTemplates(source: string, templates: Templates): string {
   // content-tag's offsets come out short when the source starts with a byte
   // order mark, so it parses the source without one and the offsets are
   // moved back.
@@ -159,6 +159,23 @@ export function blankTemplates(source: string, templates: Templates): string {
     offset = end;
   }
   return output + source.slice(offset);
+}
+
+// The program of a module that parses, with its scope tracked. Every offset in
+// it is an offset into the authored source, and `js` is what Babel parsed: the
+// source with each template written over.
+export async function parseProgram(
+  source: string,
+): Promise<{ program: NodePath<t.Program>; js: string }> {
+  let js = source;
+  if (source.includes('<template')) {
+    await loadContentTag();
+    js = blankTemplates(source, new Map());
+  }
+  let program = programPath(
+    babelParse(js, { ...getBabelOptions(), tokens: false }),
+  );
+  return { program, js };
 }
 
 // The parse error a syntax error from Babel or content-tag gives, or undefined
