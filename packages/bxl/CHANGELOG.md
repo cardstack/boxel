@@ -139,6 +139,14 @@ versions may change syntax behavior until `1.0.0`.
   `js_includes` work on strings and lists. Each gives `null` for `null`, as
   optional chaining does.
 
+- **List builtins for translated computed fields.** `js_spread(v)` gives
+  `[...v]`, a string's characters included, `js_flat(v, depth)` gives
+  `v.flat(depth)` and `js_index_of(v, x)` gives `v.indexOf(x)` on a string or
+  a list. `js_sort(v)` sorts by text as `v.sort()` does, and
+  `js_sort(v; keys; order)` sorts by a list of keys for each element, in an
+  order such as `"b - a || a.localeCompare(b)"`. `localeCompare` always uses
+  the `en-US` collation.
+
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
   so a program can read computed values (from `pristine_doc`) and linked
