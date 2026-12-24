@@ -295,7 +295,8 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
       ]),
     ),
     // Reports whose files hold `null` where the type declares a compound
-    // field, an item of a list of them, or the whole list.
+    // field, an item of a list of them, or the whole list, or hold nothing
+    // for the list.
     ...Object.fromEntries(
       Object.entries({
         'report-null-compounds': {
@@ -304,6 +305,8 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
         },
         'report-null-list': { resolution: null, comments: null },
         'report-append-null-list': { resolution: null, comments: null },
+        'report-comment-null-list': { comments: null },
+        'report-comment-no-list': {},
         'report-patch-nulls': {
           resolution: { body: 'Approved.', postedBy: null },
           comments: [],
@@ -1773,6 +1776,22 @@ module(basename(import.meta.filename), function (hooks) {
       [{ body: 'Reviewed.', postedBy: '@tester:localhost' }],
       'the item carries the payload and the authenticated caller',
     );
+  });
+
+  test('an append to a list the card stores no value for creates it', async function (assert) {
+    for (let name of ['report-comment-no-list', 'report-comment-null-list']) {
+      await invoke('addComment', name, { body: 'Reviewed.' });
+
+      assert.deepEqual(
+        storedCard(name).attributes,
+        {
+          headline: 'Quarterly Review',
+          status: 'open',
+          comments: [{ body: 'Reviewed.', postedBy: '@tester:localhost' }],
+        },
+        `${name} holds the item in a new list`,
+      );
+    }
   });
 
   test('an append to a link collection records an edge to the card the payload names', async function (assert) {
