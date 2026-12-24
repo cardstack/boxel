@@ -114,7 +114,9 @@ const PROPAGATION_TIMEOUT_MS = 20 * 60_000;
  *
  * The poll downloads the tarball with `npm pack` because the registry can list
  * a version while its tarball still answers 404, which would fail the install
- * that follows.
+ * that follows. `--prefer-online` makes every attempt ask the registry: npm 11.8
+ * otherwise reuses the version list an earlier attempt cached, for up to five
+ * minutes.
  *
  * Only a concrete version makes this meaningful: `npm pack pkg@1.2.3` errors
  * until that exact version exists, so the poll waits for it. A dist-tag
@@ -140,6 +142,7 @@ function waitForPublishedVersion(version: string, downloadDir: string): void {
         `${PACKAGE_NAME}@${version}`,
         '--pack-destination',
         downloadDir,
+        '--prefer-online',
         '--loglevel',
         'error',
       ],
