@@ -37,6 +37,8 @@ function usdPerUnit(pricing: Pricing): Record<MeteredUnit, number> {
     downloaded_gb: pricing.values.usdPerDownloadedGb,
     file_storage_gb_months: pricing.values.usdPerFileStorageGbMonth,
     database_storage_gb_months: pricing.values.usdPerDatabaseStorageGbMonth,
+    file_read_gb: pricing.values.usdPerFileReadGb,
+    file_written_gb: pricing.values.usdPerFileWrittenGb,
   };
 }
 

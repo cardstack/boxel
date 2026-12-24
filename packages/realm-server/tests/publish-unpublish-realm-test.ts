@@ -1272,6 +1272,16 @@ module(basename(import.meta.filename), function () {
           'ephemeral-card.json exists in published realm after first publish',
         );
 
+        // Compiled text the published realm holds for a file the republish
+        // drops, and for one it keeps.
+        let publishedRealmURL = 'http://testuser.localhost:4445/test-realm/';
+        for (let path of ['ephemeral-card.json', 'realm.json']) {
+          await dbAdapter.execute(
+            `INSERT INTO module_transpile_cache (realm_url, canonical_path, body) VALUES ($1, $2, 'compiled') ON CONFLICT DO NOTHING`,
+            { bind: [publishedRealmURL, `${publishedRealmURL}${path}`] },
+          );
+        }
+
         // Delete the file from the source realm filesystem
         removeSync(join(sourceRealmFsPath, 'ephemeral-card.json'));
         assert.notOk(
@@ -1304,6 +1314,23 @@ module(basename(import.meta.filename), function () {
         assert.notOk(
           existsSync(join(publishedRealmPath, 'ephemeral-card.json')),
           'ephemeral-card.json should not exist in published realm after republish',
+        );
+        let transpiled = (
+          await dbAdapter.execute(
+            `SELECT canonical_path FROM module_transpile_cache WHERE realm_url = $1 AND canonical_path IN ($2, $3)`,
+            {
+              bind: [
+                publishedRealmURL,
+                `${publishedRealmURL}ephemeral-card.json`,
+                `${publishedRealmURL}realm.json`,
+              ],
+            },
+          )
+        ).map(({ canonical_path }) => canonical_path);
+        assert.deepEqual(
+          transpiled,
+          [`${publishedRealmURL}realm.json`],
+          'module_transpile_cache drops the row of the removed file and keeps the other',
         );
       });
 

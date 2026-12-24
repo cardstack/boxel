@@ -84,3 +84,8 @@ export const SORT_OPTIONS: SortOption[] = [
     ],
   },
 ];
+
+// How long a card chooser waits after a keystroke before it searches.
+// Shorter than the search sheet's 300 ms: a chooser should feel quick to
+// narrow, and 150–250 ms still collapses a burst of keystrokes into one search.
+export const SEARCH_KEY_DEBOUNCE_MS = 200;

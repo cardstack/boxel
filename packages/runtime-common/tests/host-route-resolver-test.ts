@@ -835,7 +835,7 @@ const tests: SharedTests<unknown> = Object.freeze({
             statusCode: internal.statusCode,
           }
         : internal.kind,
-      { location: '/people/wr%C3%AFter%20x', external: false, statusCode: 301 },
+      { location: '/people/wr%C3%AFter%20x', external: false, statusCode: 302 },
     );
     let external = await resolve(rules, realm, '/ext/a%2Fb');
     assert.deepEqual(
@@ -881,7 +881,7 @@ const tests: SharedTests<unknown> = Object.freeze({
               position: result.position,
             }
           : result.kind,
-        { cardHref: abs('Person/writer-a'), statusCode: 301, position: [1] },
+        { cardHref: abs('Person/writer-a'), statusCode: 302, position: [1] },
       );
       let missing = await resolve(rules, realm, '/p/nobody');
       assert.strictEqual(missing.kind, 'nothing', 'an alias can miss too');

@@ -195,6 +195,7 @@ interface SchemaAnswer {
   module: string;
   name: string;
   kind: string;
+  operations: { name: string; base: string; params?: object }[];
   fields: {
     name: string;
     type: string;
@@ -254,6 +255,7 @@ module(basename(import.meta.filename), function (hooks) {
       ),
       limits: DEFAULT_LIMITS,
       docs: NO_DOCS,
+      deadline: Infinity,
     };
   }
 
@@ -409,7 +411,11 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(schema.module, `${REALM}pet`);
     assert.strictEqual(schema.name, 'Pet');
     assert.strictEqual(schema.kind, 'card-def');
-    assert.false('operations' in schema, 'no operations are answered');
+    assert.deepEqual(
+      schema.operations,
+      [],
+      'a type that declares no operations lists none',
+    );
     let fields = Object.fromEntries(
       schema.fields.map((field) => [field.name, field]),
     );

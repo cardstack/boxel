@@ -331,16 +331,21 @@ export default class HostLinkNavigationService extends Service {
       if (scroller) {
         scroller.scrollTop = 0;
       }
-      // Focusable only for this move, so the page gains no tab stop.
-      if (!page.hasAttribute('tabindex')) {
-        page.setAttribute('tabindex', '-1');
-        page.addEventListener('blur', () => page.removeAttribute('tabindex'), {
-          once: true,
-        });
-      }
-      page.focus({ preventScroll: true });
+      focusPage(page);
     });
   }
+}
+
+// Moves focus to the page, as after a page load. Focusable only for this
+// move, so the page gains no tab stop.
+export function focusPage(page: HTMLElement) {
+  if (!page.hasAttribute('tabindex')) {
+    page.setAttribute('tabindex', '-1');
+    page.addEventListener('blur', () => page.removeAttribute('tabindex'), {
+      once: true,
+    });
+  }
+  page.focus({ preventScroll: true });
 }
 
 // What tells one page of the site from another: the index route's path.

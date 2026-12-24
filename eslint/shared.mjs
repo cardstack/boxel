@@ -32,17 +32,6 @@ export {
 
 const require = createRequire(import.meta.url);
 
-// ESLint 10 added these to `eslint:recommended`. They are off until the
-// code they report is fixed; a config that extends `eslint:recommended`
-// spreads this after it.
-export const ESLINT_10_RECOMMENDED_OFF = {
-  rules: {
-    'no-unassigned-vars': 'off',
-    'no-useless-assignment': 'off',
-    'preserve-caught-error': 'off',
-  },
-};
-
 // Dotfiles and dot-directories are not linted.
 export const DOTFILE_IGNORES = globalIgnores(['**/.*'], 'dotfiles');
 
@@ -141,7 +130,6 @@ export function rootConfig(pkg) {
   return [
     DOTFILE_IGNORES,
     js.configs.recommended,
-    ESLINT_10_RECOMMENDED_OFF,
     ...ts.configs.recommended,
     prettierRecommended,
     {
@@ -239,12 +227,13 @@ export const NODE_GLOBALS = {
   languageOptions: { globals: globals.node },
 };
 
-// For a realm whose source ESLint checks for one thing: a base-realm module is
+// For a realm whose source ESLint checks for two things. A base-realm module is
 // imported by its `@cardstack/base/` prefix, never the
-// `https://cardstack.com/base/` alias. The repository's style rules stay out
-// of a realm that has never been formatted to them. The `@typescript-eslint`
-// and `import` plugins are registered, with no rules of theirs turned on, so
-// inline disables that name their rules still resolve.
+// `https://cardstack.com/base/` alias. Card definitions use the supported
+// syntax, with the severity the indexing rollout stage gives. The repository's
+// style rules stay out of a realm that has never been formatted to them. The
+// `@typescript-eslint` and `import` plugins are registered, with no rules of
+// theirs turned on, so inline disables that name their rules still resolve.
 export function baseImportsOnlyConfig({ ignores = [] } = {}) {
   return [
     // Only `.ts` and `.gts` files are realm source here.
@@ -273,7 +262,10 @@ export function baseImportsOnlyConfig({ ignores = [] } = {}) {
     },
     {
       files: ['**/*.ts', '**/*.gts'],
-      rules: { '@cardstack/boxel/no-url-form-base-imports': 'error' },
+      rules: {
+        '@cardstack/boxel/no-url-form-base-imports': 'error',
+        ...boxel.configs.definitions.rules,
+      },
     },
   ];
 }
@@ -292,7 +284,6 @@ export function gtsBlock({
     ...(ignores ? { ignores } : {}),
     extends: [
       js.configs.recommended,
-      ESLINT_10_RECOMMENDED_OFF,
       ...ts.configs.recommended,
       ember.configs.gts,
       prettierRecommended,

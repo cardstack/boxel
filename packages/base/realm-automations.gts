@@ -2,6 +2,8 @@ import { getComponent, type CardContext, type CreateCardFn } from './card-api';
 import { isLiveRender } from './render-context';
 import { now } from './helpers/clock';
 import {
+  AUTOMATION_FILE_LIMIT,
+  AUTOMATION_FOLDER_FILE_LIMIT,
   ensureTrailingSlash,
   realmConfigCardURL,
   rri,
@@ -243,6 +245,7 @@ const PAUSED_BECAUSE: Record<string, string> = {
     'Boxel paused the automation because someone archived this workspace.',
   'repeated-failures':
     'Boxel paused the automation after the automation’s runs failed several times in a row.',
+  'too-many-files': `Boxel paused the automation because the automation’s runs created too many files. An automation can keep up to ${AUTOMATION_FOLDER_FILE_LIMIT.toLocaleString('en-US')} files in one folder, and ${AUTOMATION_FILE_LIMIT.toLocaleString('en-US')} files in all.`,
   'invalid-declaration':
     'Boxel paused the automation because the automation’s settings have problems.',
 };
@@ -269,6 +272,7 @@ const PAUSED_SHORT: Record<string, string> = {
     'Paused: someone deleted a workspace the automation reads or writes',
   'realm-archived': 'Paused: someone archived this workspace',
   'repeated-failures': 'Paused: the runs failed several times in a row',
+  'too-many-files': 'Paused: the runs created too many files',
   'invalid-declaration': 'Paused: the automation’s settings have problems',
 };
 
@@ -308,6 +312,21 @@ function workspaceList(realms: readonly string[]): string {
   return realms.length === 1
     ? realms[0]!
     : `${realms.slice(0, -1).join(', ')} and ${realms[realms.length - 1]}`;
+}
+
+// A sentence, after a space, naming the folder where the automation created the
+// most files, so the payer knows where to delete, or '' when the notice names
+// none.
+function fullestFolder({ folder }: AutomationNotice): string {
+  if (!folder) {
+    return '';
+  }
+  let where = folder.path
+    ? `the folder “${folder.path}”`
+    : 'the workspace’s top folder';
+  let workspace = folder.realm ? ` of ${workspaceList([folder.realm])}` : '';
+  let files = `${folder.files.toLocaleString('en-US')} ${folder.files === 1 ? 'file' : 'files'}`;
+  return ` The fullest is ${where}${workspace}, with ${files} the automation created.`;
 }
 
 // `realms` names the workspaces the runs can't read, for a pause about them.
@@ -390,6 +409,11 @@ export function automationNoticeText(
         fix: notice.credential
           ? credentialFix(notice)
           : 'The payer should fix what the runs fail on, check the fix with a Preview, and then resume the automation.',
+      };
+    case 'too-many-files':
+      return {
+        happened: `${paused(notice.reason)}${fullestFolder(notice)}`,
+        fix: 'The payer should delete files the automation created, change the automation so that the automation creates fewer files, and then resume the automation.',
       };
     case 'payer-lost-access':
       return {
@@ -476,7 +500,7 @@ export function automationNoticeText(
       };
     case 'waiting-for-credits':
       return {
-        happened: `A run of ${name} didn’t start because the payer’s available credits were below one run’s minimum balance. Available credits are the payer’s balance less what the payer’s automation runs in flight and unsettled batched AI hold.`,
+        happened: `A run of ${name} didn’t start because the payer’s available credits were below one run’s minimum balance. Available credits are the payer’s balance less what the payer’s automation runs in flight, unsettled batched AI and uncharged file traffic hold.`,
         fix: 'Boxel checks the payer’s available credits again each minute, and the automation runs again once they cover a run. The payer can add credits.',
       };
     case 'credential-rejected':

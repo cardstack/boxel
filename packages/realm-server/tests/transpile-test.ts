@@ -1,7 +1,10 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
-import { transpileJS } from '@cardstack/runtime-common/transpile';
+import {
+  transpileJS,
+  transpileModule,
+} from '@cardstack/runtime-common/transpile';
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
 
 module(basename(import.meta.filename), function () {
@@ -46,6 +49,39 @@ module(basename(import.meta.filename), function () {
       }
       `,
     );
+  });
+
+  test('collects the specifiers of the compiled import and export declarations', async function (assert) {
+    let { importSpecifiers } = await transpileModule(
+      `
+      import { CardDef, Component } from '@cardstack/base/card-api';
+      import type { Foo } from './types';
+      import { Bar } from './bar';
+      export { x } from './x';
+      export * from './all';
+      export * as ns from './ns';
+      export class Person extends CardDef {
+        static isolated = class extends Component<typeof this> {
+          <template>hi</template>
+        };
+        bar?: Bar;
+        async load() {
+          return await import('./lazy');
+        }
+      }
+      `,
+      '/person.gts',
+    );
+    // Imports used only as types are gone from the output, the template
+    // compiler's imports are in it, and `import()` became a loader call.
+    assert.deepEqual([...importSpecifiers].sort(), [
+      './all',
+      './ns',
+      './x',
+      '@cardstack/base/card-api',
+      '@ember/component',
+      '@ember/template-factory',
+    ]);
   });
 
   test('leaves classes untagged without a module identifier', async function (assert) {

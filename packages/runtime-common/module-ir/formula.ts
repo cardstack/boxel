@@ -152,22 +152,25 @@ function withOf(
         : undefined;
     let ref =
       key !== undefined && property.type === 'ObjectProperty'
-        ? ctx.refOf(unwrap(property.value))
+        ? helperRefOf(unwrap(property.value), ctx)
         : undefined;
-    // Only an imported helper is in scope: a named import, or ns.name on a
-    // namespace import (ADR 066 §1.8). A helper is exported under its def
-    // name, so a default import can't name one.
-    if (
-      key === undefined ||
-      !ref ||
-      ref.kind === 'local' ||
-      (ref.kind === 'import' && ref.imported === 'default')
-    ) {
+    if (key === undefined || !ref) {
       return ctx.marker('with-not-literal', object);
     }
     refs[key] = ref;
   }
   return refs;
+}
+
+// A helper a formula may pass: a named import, ns.name on a namespace import,
+// or one of the module's own (ADR 066 §1.8). A helper is exported under its def
+// name, so a default import can't name one.
+function helperRefOf(node: t.Node, ctx: ReaderContext): Ref | undefined {
+  let ref = ctx.refOf(node);
+  return ref?.kind === 'namespace' ||
+    (ref?.kind === 'import' && ref.imported !== 'default')
+    ? ref
+    : ctx.localHelper(node);
 }
 
 // `bxl('…')` and the `expression` and `expr` aliases.

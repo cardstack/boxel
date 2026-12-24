@@ -1,6 +1,6 @@
 {
   "repository": "cardstack/boxel-catalog",
-  "revision": "f1011654dcb99536cba95da2c78d8a83a8b2f824",
+  "revision": "abb482ffc7c9bce7eeb7d70aaa4d741be88feeec",
   "files": [
     {
       "path": "realm-policy/realm-policy.gts",
@@ -34,7 +34,8 @@
       "Integration | policy-scoped search",
       "Integration | a realm that checks permissions",
       "Acceptance | realm config | Automations",
-      "Acceptance | host URL manager | visitor access"
+      "Acceptance | host URL manager | visitor access",
+      "Integration | realm-config | routing rule instance editor"
     ],
     "realmServer": [
       "anonymous-home-page-test",
@@ -60,7 +61,10 @@
       "key-grant-rejection-test",
       "key-limits-test",
       "key-usage-test",
+      "mcp-create-cards-test",
       "mcp-files-and-schema-test",
+      "mcp-invoke-operation-test",
+      "mcp-update-cards-test",
       "oauth-connections-test",
       "policy-share-audit-test",
       "published-realm-shared-key-test",

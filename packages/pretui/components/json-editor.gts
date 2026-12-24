@@ -1,5 +1,6 @@
 // Pretui — JsonEditor: a structural JSON editor (APG treegrid).
 import { tracked } from '@glimmer/tracking';
+import { modifier } from 'ember-modifier';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { Button } from './button';
@@ -8,7 +9,7 @@ import { Input } from './input';
 import { Select } from './select';
 import { Textarea } from './textarea';
 import { EmptyState } from './empty-state';
-import { focusWhen, listen, rovingTabindex } from '../focus';
+import { OwnedTimers, focusWhen, listen, ownsTimers, rovingTabindex } from '../focus';
 import { JsonHistory, addEntry, addItem, allContainerPaths, changeKind, emptyNodeOfKind, fromPlainValue, moveChild, parseJson, readScalar, removeAt, renameKey, setNode, stringifyJson, toPlainValue } from '../json-model';
 import type { EditResult, JsonDiagnostic, JsonKind, JsonNode } from '../json-model';
 import { JsonRowsBase, KIND_OPTIONS } from '../internal/json-tree';
@@ -20,7 +21,8 @@ import type { ViewRow } from '../internal/json-tree';
 
 export interface JsonEditorSignature {
   Args: {
-    /** Starting document as text. Parsed once; the editor owns it afterwards. */
+    /** Starting document as text. Followed until the first edit; the editor
+     * owns the document from then on. */
     json?: string;
     /** Starting document as a plain JavaScript value. */
     value?: unknown;
@@ -46,7 +48,8 @@ export interface JsonEditorSignature {
     onChange?: (json: string, value: unknown) => void;
     /**
      * Fires when an edit is rejected or degraded — an unreadable number, a
-     * duplicate property name, a lossy type change. Invalid state is surfaced
+     * duplicate property name, a lossy type change, text in the paste box
+     * that doesn't parse when it loses focus. Invalid state is surfaced
      * for the caller to render; it is never resolved by coercing the data.
      */
     onIssue?: (diagnostics: ReadonlyArray<JsonDiagnostic>) => void;
@@ -57,7 +60,15 @@ export interface JsonEditorSignature {
   Element: HTMLDivElement;
 }
 
-/** `{}` and `[]` parse cleanly but render no rows. */
+/** Hands the element to `sink`, and `null` on teardown. */
+const captureElement = modifier(
+  (el: HTMLElement, [sink]: [(el: HTMLElement | null) => void]) => {
+    sink(el);
+    return () => sink(null);
+  },
+);
+
+/** `{}` and `[]` parse cleanly but flatten to a lone root row. */
 function isEmptyContainer(node: JsonNode): boolean {
   if (node.kind === 'object') {
     return node.entries.length === 0;
@@ -143,10 +154,10 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
   get canRedo(): boolean {
     return this.historyTick >= 0 && this.history.canRedo;
   }
-  get emptyMessage(): string {
-    return this.hasQuery
-      ? 'No property name or value matches this search.'
-      : 'This document is empty. Add a property to begin.';
+  /** `{}` and `[]` still flatten to a root row; a blank document gets the
+   * empty state, not a lone "0 properties" row. */
+  get showTree(): boolean {
+    return this.hasRows && !isEmptyContainer(this.doc);
   }
 
   /* ---- the blank document ------------------------------------------ *
@@ -154,20 +165,64 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
    * EmptyState with an illustration reads as "something is missing"; what
    * is actually true is "nothing has been written yet". So the empty state
    * IS the input: a bare textarea whose only chrome is a one-word hint that
-   * JSON is what goes here. Paste or type, and on the keystroke the text
-   * becomes valid it parses straight into the tree and this input is gone.
+   * JSON is what goes here. Paste or type: a non-empty object or array
+   * parses into the tree on the keystroke it becomes valid, and anything
+   * else is read when the textarea loses focus.
    * ------------------------------------------------------------------- */
 
-  /** Raw text held while the document is still empty. */
-  @tracked private seedText = '';
+  /** `@json` that doesn't parse, until the first edit. It counts as blank,
+   * so the paste box shows it with its error, to be repaired rather than
+   * overwritten. Follows `@json` the way `seeded` does. */
+  private get unparsed(): { text: string; message: string } | undefined {
+    const text = this.args.json;
+    if (this.edited !== undefined || text === undefined || text.trim() === '') {
+      return undefined;
+    }
+    const result = parseJson(text);
+    return result.ok ? undefined : { text, message: this.parseMessage(result) };
+  }
+  /** What the reader has typed since the paste box last came up, or
+   * `undefined` before they type. An empty string is a deleted draft, which
+   * the textarea's own undo can bring back. */
+  @tracked private draft: string | undefined = undefined;
+  /** The `@json` the draft was typed over, or `undefined` once the draft has
+   * ended. */
+  @tracked private draftOver: { json: string | undefined } | undefined;
+  /** The draft counts only for the `@json` it was typed over. */
+  private get typed(): string | undefined {
+    const over = this.draftOver;
+    return over !== undefined && over.json === this.args.json ? this.draft : undefined;
+  }
+  /** The box going away ends the draft for good, so a later blank document
+   * starts empty even under the same `@json`. A `@value` with content ends it
+   * this way too, since the box goes away. */
+  endDraft = modifier((_el: Element) => () => {
+    this.draftOver = undefined;
+  });
   /** Set on blur only — a half-typed `{` is not an error while you type. */
-  @tracked private seedIssue: string | undefined = undefined;
+  @tracked private draftIssue: string | undefined = undefined;
+  get seedText(): string {
+    return this.typed ?? this.unparsed?.text ?? '';
+  }
+  get seedIssue(): string | undefined {
+    return this.typed === undefined ? this.unparsed?.message : this.draftIssue;
+  }
+  /** An edit emptied the document while focus was in the grid, which is
+   * about to unmount; focus follows to the paste box, or to Undo when
+   * `<:empty>` replaces the box. */
+  @tracked focusSeed = false;
+  /** This editor's own grid, so focus in another treegrid on the page never
+   * counts as focus here. Not tracked: only read inside event handlers. */
+  private grid: HTMLElement | null = null;
+  takeGrid = (el: HTMLElement | null): void => {
+    this.grid = el;
+  };
+  timers = new OwnedTimers();
 
-  /** Editable and unfiltered: show the input. A no-match search or a
-   * read-only document still wants a notice, because in those cases the
-   * emptiness is a *result*, not an invitation. */
+  /** Editable: show the input, filter or not, since a blank document has no
+   * rows to filter. A read-only one gets a notice instead. */
   get showSeedInput(): boolean {
-    return !this.isReadonly && !this.hasQuery;
+    return !this.isReadonly;
   }
   get seedLabel(): string {
     return this.args.label ?? 'JSON editor';
@@ -175,41 +230,179 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
   get seedInvalid(): boolean | undefined {
     return this.seedIssue ? true : undefined;
   }
-  /** The whole of the empty-state copy. One word when all is well. */
-  get seedHint(): string {
-    return this.seedIssue ?? 'JSON';
+  /** The empty-state copy while the text parses; an issue takes its line. */
+  get seedHint(): string | undefined {
+    return this.seedIssue ? undefined : 'JSON';
+  }
+  get emptyTitle(): string {
+    return this.unparsed ? 'Not valid JSON' : 'Empty document';
+  }
+  get emptyMessage(): string {
+    return this.unparsed?.message ?? 'This document is empty.';
   }
 
   seedInput = (text: string): void => {
-    this.seedText = text;
-    this.seedIssue = undefined;
+    this.draft = text;
+    this.draftOver = { json: this.args.json };
+    this.draftIssue = undefined;
     if (text.trim() === '') {
       return;
     }
     const result = parseJson(text);
-    // An empty `{}` parses fine but yields no rows, which would silently
-    // swallow what was typed and leave the field looking untouched. Hold it
-    // until there is something to show.
-    if (result.ok && !isEmptyContainer(result.root)) {
-      this.history.push(this.doc);
-      this.edited = result.root;
-      this.historyTick = this.historyTick + 1;
-      this.seedText = '';
-      this.announce('JSON parsed into the editor.');
-      this.emit(result.root);
+    // An empty `{}` or `[]` would only flatten to a lone root row, which
+    // would swallow what was typed and leave the field looking untouched.
+    // Hold it until there is something to show. A scalar waits for blur:
+    // `1` is valid JSON, and so is every prefix of `123`.
+    if (result.ok && (result.root.kind === 'object' || result.root.kind === 'array') && !isEmptyContainer(result.root)) {
+      // The textarea that holds focus is about to unmount; hand focus to the
+      // tree's first row so a keyboard user isn't dropped onto the page.
+      this.commitSeed(result.root, result.diagnostics, true);
     }
   };
 
+  /** Blur also fires when a render removes the focused box, as when the
+   * editor closes or `@json` loads a document; the box is read after that
+   * render, and not at all if the editor is gone. */
   seedBlur = (): void => {
-    const text = this.seedText.trim();
+    this.timers.after(0, this.readSeed);
+  };
+
+  private readSeed = (): void => {
+    this.focusSeed = false;
+    // Nothing typed over this `@json`, so nothing to read: `@json`'s own
+    // error stays its own, and a newer `@json` replaces the draft.
+    const typed = this.typed;
+    if (typed === undefined) {
+      return;
+    }
+    const text = typed.trim();
     if (text === '') {
-      this.seedIssue = undefined;
+      // An emptied repair box shows `@json` again: the caller still holds it.
+      this.draft = undefined;
+      this.draftIssue = undefined;
       return;
     }
     const result = parseJson(text);
-    this.seedIssue = result.ok
-      ? undefined
-      : (result.diagnostics[0]?.message ?? 'That is not valid JSON.');
+    if (!result.ok) {
+      this.draftIssue = this.parseMessage(result);
+      this.args.onIssue?.(result.diagnostics);
+      return;
+    }
+    // The `{}` that stands in for unparseable `@json` isn't what the caller
+    // holds, so repairing it to `{}` is still a change.
+    if (this.unparsed === undefined && isEmptyContainer(result.root) && result.root.kind === this.doc.kind) {
+      // `{}` on an empty object is the document as it stands; nothing to save.
+      this.draft = undefined;
+      return;
+    }
+    // A scalar, or `[]` for `{}` and back: an empty container of the other
+    // kind is still a change the caller should hear about.
+    this.commitSeed(result.root, result.diagnostics, false);
+  };
+
+  private parseMessage(result: { diagnostics: ReadonlyArray<JsonDiagnostic> }): string {
+    return result.diagnostics[0]?.message ?? 'That is not valid JSON.';
+  }
+
+  /** Ctrl/Cmd+Z in a paste box the reader hasn't typed in undoes the edit
+   * that emptied the document; once they have typed, even if they then
+   * deleted it all, the textarea's own undo applies. */
+  seedKeydown = (event: Event): void => {
+    const ev = event as KeyboardEvent;
+    if (this.typed === undefined && this.seedText === '' && (ev.metaKey || ev.ctrlKey) && (ev.key === 'z' || ev.key === 'Z')) {
+      ev.preventDefault();
+      if (ev.shiftKey) {
+        this.redo();
+      } else {
+        this.undo();
+      }
+      // The textarea unmounts when the tree comes back; focus goes with it.
+      if (!isEmptyContainer(this.doc)) {
+        this.focusId = undefined;
+        this.navigating = true;
+      }
+    }
+  };
+
+  private commitSeed(root: JsonNode, diagnostics: ReadonlyArray<JsonDiagnostic>, focusTree: boolean): void {
+    if (diagnostics.length > 0) {
+      this.args.onIssue?.(diagnostics);
+    }
+    // The `{}` standing in for unparseable `@json` was never the caller's
+    // document, so undo never goes back to it.
+    if (this.unparsed === undefined) {
+      this.history.push(this.doc);
+    }
+    this.edited = root;
+    this.historyTick = this.historyTick + 1;
+    this.draft = undefined;
+    this.draftIssue = undefined;
+    this.focusSeed = false;
+    this.editingId = undefined;
+    this.focusId = undefined;
+    this.navigating = focusTree;
+    this.announce('JSON parsed into the editor.');
+    this.emit(root);
+  }
+
+  /** Call after any edit that replaces the document. A draft from an
+   * earlier blank state never comes back with a later one. */
+  private followFocusToSeed(next: JsonNode): void {
+    this.draft = undefined;
+    this.draftIssue = undefined;
+    // Focus in the grid, or already on the page: a mouse pick in the type
+    // list's popup moves it there before the edit lands.
+    const active = document.activeElement;
+    const ours =
+      active === null || active === document.body || this.grid?.contains(active) === true;
+    this.focusSeed = isEmptyContainer(next) && ours && this.showSeedInput;
+  }
+
+  /** `<:empty>` has nothing of ours to focus; Undo stays mounted and enabled. */
+  focusUndo = (hasEmptyBlock: boolean): boolean => hasEmptyBlock && this.focusSeed;
+
+  /** A pressed Undo or Redo that disables itself would drop focus to the
+   * page; it goes back to the row that had it (the first row if that one is
+   * gone), or to the paste box when blank. */
+  onUndoPress = (event: Event): void => {
+    const held = document.activeElement === event.currentTarget;
+    this.undo();
+    if (held && !this.canUndo) {
+      this.landFocus();
+    }
+  };
+  onRedoPress = (event: Event): void => {
+    const held = document.activeElement === event.currentTarget;
+    this.redo();
+    if (held && !this.canRedo) {
+      this.landFocus();
+    }
+  };
+  private landFocus(): void {
+    if (isEmptyContainer(this.doc)) {
+      this.focusSeed = this.showSeedInput;
+    } else {
+      this.navigating = true;
+    }
+  }
+
+  /** Focus that leaves the grid ends keyboard navigation, so a later render
+   * never pulls it back to the roving row. */
+  onFocusOut = (event: Event): void => {
+    const to = (event as FocusEvent).relatedTarget as Node | null;
+    if (to !== null) {
+      if (this.grid?.contains(to) === false) {
+        this.navigating = false;
+      }
+      return;
+    }
+    // No target: a click on empty page, or the focused row re-rendering.
+    // Decide once this task's render has refocused a row, or hasn't.
+    this.timers.after(0, () => {
+      if (this.grid?.contains(document.activeElement) !== true) {
+        this.navigating = false;
+      }
+    });
   };
 
   get cannotUndo(): boolean {
@@ -274,6 +467,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
       return false;
     }
     this.history.push(this.doc);
+    this.followFocusToSeed(result.root);
     this.edited = result.root;
     this.historyTick = this.historyTick + 1;
     this.announce(result.announcement);
@@ -399,6 +593,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
     }
     this.clearPending();
     this.clearKeyDraft();
+    this.followFocusToSeed(previous);
     this.edited = previous;
     this.historyTick = this.historyTick + 1;
     this.announce('Undone.');
@@ -413,6 +608,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
     }
     this.clearPending();
     this.clearKeyDraft();
+    this.followFocusToSeed(next);
     this.edited = next;
     this.historyTick = this.historyTick + 1;
     this.announce('Redone.');
@@ -538,7 +734,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
   };
 
   <template>
-    <div class='pretui-json pretui-json-edit' data-test-pretui-json-editor ...attributes>
+    <div class='pretui-json pretui-json-edit' data-test-pretui-json-editor {{ownsTimers this.timers}} ...attributes>
       <div class='pretui-json-bar'>
         <span class='pretui-json-bar-name'>{{this.treeLabel}}</span>
         {{#if this.hasQuery}}
@@ -553,7 +749,8 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
           @size='xs'
           @disabled={{this.cannotUndo}}
           data-test-pretui-json-undo
-          {{on 'click' this.undo}}
+          {{on 'click' this.onUndoPress}}
+          {{focusWhen (this.focusUndo (has-block 'empty'))}}
         >Undo</Button>
         <Button
           @tone='neutral'
@@ -561,25 +758,27 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
           @size='xs'
           @disabled={{this.cannotRedo}}
           data-test-pretui-json-redo
-          {{on 'click' this.redo}}
+          {{on 'click' this.onRedoPress}}
         >Redo</Button>
-        <Button
-          @tone='neutral'
-          @appearance='plain'
-          @size='xs'
-          data-test-pretui-json-expand-all
-          {{on 'click' this.expandAll}}
-        >Expand all</Button>
-        <Button
-          @tone='neutral'
-          @appearance='plain'
-          @size='xs'
-          data-test-pretui-json-collapse-all
-          {{on 'click' this.collapseAll}}
-        >Collapse all</Button>
+        {{#if this.showTree}}
+          <Button
+            @tone='neutral'
+            @appearance='plain'
+            @size='xs'
+            data-test-pretui-json-expand-all
+            {{on 'click' this.expandAll}}
+          >Expand all</Button>
+          <Button
+            @tone='neutral'
+            @appearance='plain'
+            @size='xs'
+            data-test-pretui-json-collapse-all
+            {{on 'click' this.collapseAll}}
+          >Collapse all</Button>
+        {{/if}}
       </div>
 
-      {{#if this.hasRows}}
+      {{#if this.showTree}}
         <div
           class='pretui-json-list'
           role='treegrid'
@@ -588,6 +787,8 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
           {{listen 'click' this.onClick}}
           {{listen 'keydown' this.onKeydown}}
           {{listen 'focusin' this.onFocusIn}}
+          {{listen 'focusout' this.onFocusOut}}
+          {{captureElement this.takeGrid}}
         >
           {{#each this.rows key='id' as |row|}}
             <div
@@ -733,15 +934,20 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
             @value={{this.seedText}}
             placeholder='{ "name": "value" }'
             @invalid={{this.seedInvalid}}
+            @errorMessage={{this.seedIssue}}
+            @announceErrors={{true}}
             @helperText={{this.seedHint}}
             @onInput={{this.seedInput}}
             aria-label={{this.seedLabel}}
             {{on 'blur' this.seedBlur}}
+            {{on 'keydown' this.seedKeydown}}
+            {{focusWhen this.focusSeed}}
+            {{this.endDraft}}
             data-test-pretui-json-seed
           />
         </div>
       {{else}}
-        <EmptyState @title='Empty document' @message={{this.emptyMessage}} @texture={{false}} />
+        <EmptyState @title={{this.emptyTitle}} @message={{this.emptyMessage}} @texture={{false}} />
       {{/if}}
 
       <p class='pretui-json-live' aria-live='polite' data-test-pretui-json-live>
@@ -766,14 +972,15 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
            label the scale has. Reserves the rows' own minimum height so the
            field does not jump when the first paste lands (Law 8's corollary
            — a value that arrives late reserves its space). */
+        /* Textarea pins its own `font: inherit` inline, so the mono family is
+           set here for it to inherit. */
         .pretui-json-seed {
           display: flex;
           flex-direction: column;
+          font-family: var(--font-mono);
         }
         .pretui-json-seed :is(textarea) {
           min-height: calc(var(--_row-h) * 4);
-          font-family: var(--font-mono);
-          font-size: var(--text-ui-md, 12.5px);
         }
         .pretui-json-bar {
           display: flex;

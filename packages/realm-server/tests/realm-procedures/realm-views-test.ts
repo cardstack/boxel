@@ -488,6 +488,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         staged?: StagedRendering;
         unshareable?: ('isolated' | 'embedded' | 'fitted')[];
         missing?: true;
+        // The realm's publicly readable prerender epoch, where it has a host
+        // URL.
+        epoch?: number;
       } = {},
     ): { host: Host; asked: Asked } {
       let asked: Asked = {
@@ -523,6 +526,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
               };
         },
         realmInfoHash: () => 'realm-info-hash',
+        publiclyReadablePrerenderEpoch: async () => options.epoch,
       };
       return { host, asked };
     }
@@ -754,6 +758,34 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         },
       ]);
       assert.true(asked.searched[0][2].duringPrerender);
+    });
+
+    test("a caller who isn't signed in reads an entry's markup as a visitor where the realm has a host URL", async function (assert) {
+      let { host, asked } = readingHost({ epoch: 3 });
+      let anonymous = { effectiveUser: undefined, anonymous: true as const };
+      let card = resultOf(
+        (await execute(entryHtml, inputFor(`${REALM}cards/1`), host, anonymous))
+          .executed,
+      );
+      await execute(
+        fileMetaHtml,
+        inputFor(`${REALM}notes/a.md`),
+        host,
+        anonymous,
+      );
+      await execute(entryHtml, inputFor(`${REALM}cards/1`), host);
+      assert.deepEqual(
+        asked.searched.map(([, , how]) => how.publiclyReadablePrerenderEpoch),
+        [3, 3, undefined],
+        'the card and file reads by a caller who is not signed in are served as a visitor',
+      );
+      assert.strictEqual(
+        card.kind === 'entry'
+          ? card.validator.publiclyReadablePrerenderEpoch
+          : undefined,
+        3,
+        'and its validator names the epoch',
+      );
     });
 
     test('the permissions-path twins run the same reads at administer', async function (assert) {

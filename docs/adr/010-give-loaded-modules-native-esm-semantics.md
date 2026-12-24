@@ -19,6 +19,7 @@ scope:
   - packages/host/lib/import-meta-loader-plugin.cjs
   - packages/host/lib/bundled-scoped-css.mjs
   - packages/host/lib/engine-fetch-plugin.cjs
+  - packages/host/lib/source-scanner.mjs
   - packages/host/scripts/check-bundled-base.mjs
   - packages/host/scripts/check-bundled-pretui.mjs
   - packages/runtime-common/bundled-module-loader.ts

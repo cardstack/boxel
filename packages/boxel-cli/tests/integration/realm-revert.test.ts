@@ -297,7 +297,6 @@ describe('realm revert', () => {
     await writeRecorded([['local/kept.txt', 'v1\n']]);
     let [target] = await revisions();
     await writeRecorded([['local/kept.txt', 'v2\n']]);
-    let before = (await revisions()).length;
 
     let otherRealm = scratchDir();
     await saveManifest(otherRealm, {
@@ -329,7 +328,7 @@ describe('realm revert', () => {
     // the revert doesn't touch it, but a pull of the realm would overwrite it.
     await writeRecorded([['elsewhere.txt', 'from the realm\n']]);
     fs.writeFileSync(path.join(checkout, 'elsewhere.txt'), 'mine\n');
-    before = (await revisions()).length;
+    let before = (await revisions()).length;
 
     let reverted = await boxel([
       'realm',

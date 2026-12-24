@@ -11,18 +11,20 @@ import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { eq } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 
-import { Submodes } from '@cardstack/host/components/submode-switcher';
-import type CardService from '@cardstack/host/services/card-service';
-import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
-import type RealmService from '@cardstack/host/services/realm';
-import type RealmServerService from '@cardstack/host/services/realm-server';
 import type {
   VisitorAccessCard,
   VisitorAccessOption,
   VisitorAccessPreview,
   VisitorAccessReport,
   VisitorAccessRule,
-} from '@cardstack/host/services/realm-server';
+} from '@cardstack/runtime-common/realm-operations';
+
+import { Submodes } from '@cardstack/host/components/submode-switcher';
+import type CardService from '@cardstack/host/services/card-service';
+import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
+import type RealmService from '@cardstack/host/services/realm';
+import type RealmServerService from '@cardstack/host/services/realm-server';
+
 import {
   readPolicyCard,
   sameRules,
@@ -463,12 +465,11 @@ export default class HostURLVisitorAccess extends Component<Signature> {
             {{#if this.preview.refusedLinks.length}}
               <Alert
                 @tone='warning'
-                @title='Some links will be refused'
+                @title='Some linked cards will be left out'
                 data-test-visitor-access-refused-links
               >
-                Visitors see these linked cards inside the card that links to
-                them, but a visitor who follows the link to open one on its own
-                is refused:
+                Visitors may not read these linked cards, so they’re left out of
+                the card that links to them:
                 <ul class='cards'>
                   {{#each (this.refusedLinksListed this.preview) as |link|}}
                     <li data-test-visitor-access-refused-link={{link.to}}>

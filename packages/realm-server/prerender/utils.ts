@@ -241,6 +241,7 @@ export function buildCommandRunnerURL(
       error instanceof Error ? error.message : 'Unknown URL parsing error';
     throw new Error(
       `Could not build command-runner URL from page URL "${origin}": ${detail}`,
+      { cause: error },
     );
   }
   return `${origin}/command-runner/${encodeURIComponent(requestId)}/${encodeURIComponent(
@@ -585,7 +586,7 @@ async function waitForRoutePathSuffix(
     opts.expectedId,
     opts?.expectedNonce ?? null,
   );
-  let matchedByPath = false;
+  let matchedByPath: boolean;
   try {
     matchedByPath = new URL(page.url()).pathname.endsWith(suffix);
   } catch {
@@ -3430,7 +3431,7 @@ export async function withTimeout<T>(
   // below reports it to distinguish a render starved by neighbours from
   // one stalled on its own.
   activeRenderCount++;
-  let concurrentRenders = activeRenderCount;
+  let concurrentRenders: number;
   // Affinity-scoped CPU profiling (opt-in). When
   // `PRERENDER_PROFILE_AFFINITY` lists one or more affinity keys and
   // this render's affinity key is one of them, wrap the render work in a
