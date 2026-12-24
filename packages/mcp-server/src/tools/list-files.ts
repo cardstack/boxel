@@ -59,6 +59,7 @@ export const listFilesTool: McpTool = {
       "- A card is stored as `<path>.json`; its URL is the workspace URL followed by its path without `.json`. A card's definition is a `.gts` module.",
       "- Refused `not-found`: the folder is not there, or you may not list this workspace's files. Refused `forbidden`: you may not list this workspace's files. A workspace that shares only some of its cards with you keeps its files to itself.",
       `- A page holds ${LIST_FILES_PAGE_SIZE} entries. \`total\` is how many the folder holds: when it is more, call again with \`page\` + 1. Pages start at 0.`,
+      '- If you add or delete files in the folder, or `total` changes between pages, start again from page 0: entries may have been skipped or repeated.',
       "- `truncated` is true when the page was cut short to fit the result's size limit, and `cut` lists the paths left out.",
       '- Safe to call again: it changes nothing.',
     ].join('\n'),
