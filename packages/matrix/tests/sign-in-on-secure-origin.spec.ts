@@ -88,6 +88,10 @@ test.describe('Sign in on the secure origin', () => {
     let back = new URL(page.url());
     expect(back.searchParams.has('loginToken')).toBe(false);
     expect(
+      back.searchParams.has('loginNonce'),
+      'the nonce came back with the token and was spent',
+    ).toBe(false);
+    expect(
       JSON.parse(back.searchParams.get('operatorModeState')!).stacks[0][0].id,
     ).toBe(`${appURL}/index`);
     await snapshot(testInfo, page, 'back in the app, signed in');

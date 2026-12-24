@@ -1065,10 +1065,24 @@ export default class MatrixService extends Service {
   // caller stays signed in as A. The snapshot is taken up front because
   // loginWithSsoToken() rewrites the live client's access token in place and
   // logout() clears persisted auth — this is the only point A's session is
-  // recoverable for a server-side logout.
-  async switchAccount(handoff: LoginHandoff): Promise<void> {
+  // recoverable for a server-side logout. A token the user confirmed was
+  // already redeemed to name its account, so it comes as `redeemed`.
+  async switchAccount(
+    handoff: LoginHandoff,
+    redeemed?: LoginResponse,
+  ): Promise<void> {
     await this.ready;
     let previousAuth = this.getAuth();
+    if (!previousAuth && redeemed) {
+      // Another tab signed out while the user agreed to this account: there
+      // is nothing to switch away from, so the session they agreed to boots.
+      try {
+        await this.start({ auth: redeemed, refreshRoutes: true });
+      } catch (e) {
+        throw new AccountSwitchError('boot', e);
+      }
+      return;
+    }
     if (!previousAuth) {
       throw new Error(
         `switchAccount requires a persisted session to switch away from`,
@@ -1076,7 +1090,7 @@ export default class MatrixService extends Service {
     }
     let auth: LoginResponse;
     try {
-      auth = await this.loginWithSsoToken(handoff);
+      auth = redeemed ?? (await this.loginWithSsoToken(handoff));
     } catch (e) {
       // Redemption failed before any teardown, so the current account is still
       // intact and recoverable. Tagged 'redeem' so the caller can show a
@@ -1621,6 +1635,9 @@ export default class MatrixService extends Service {
     await this.ready;
 
     let { auth, refreshRoutes } = opts;
+    if (auth) {
+      this.chooseLogin(auth);
+    }
     if (!auth) {
       auth = this.getAuth();
       if (!auth) {
@@ -2862,6 +2879,66 @@ export default class MatrixService extends Service {
       return await this.client.loginWithToken(token);
     } finally {
       signInWaiter.endAsync(waiterToken);
+    }
+  }
+
+  // Redeems a login token the app didn't ask for, to name the account it signs
+  // in as before the user agrees to it. The session it makes is returned,
+  // not signed in with: the live client keeps whatever session it holds.
+  async redeemLoginToken({ token }: LoginHandoff): Promise<LoginResponse> {
+    let waiterToken = signInWaiter.beginAsync();
+    try {
+      await this.ready;
+      // Sent with the live client, which adds its access token, if any;
+      // `/login` ignores it for `m.login.token`.
+      let auth = await this.client.loginRequest({
+        type: 'm.login.token',
+        token,
+      });
+      // The session lives only in memory until the user chooses, so leaving
+      // the page first ends it on the server, or nothing ever could.
+      let endOnLeave = () => {
+        fetch(`${matrixURL.replace(/\/$/, '')}/_matrix/client/v3/logout`, {
+          method: 'POST',
+          keepalive: true,
+          headers: { Authorization: `Bearer ${auth.access_token}` },
+        }).catch(() => undefined);
+      };
+      window.addEventListener('pagehide', endOnLeave);
+      this.unchosenLogins.set(auth.access_token, () =>
+        window.removeEventListener('pagehide', endOnLeave),
+      );
+      return auth;
+    } finally {
+      signInWaiter.endAsync(waiterToken);
+    }
+  }
+
+  // Sessions `redeemLoginToken` made that the user hasn't chosen yet, by
+  // access token, each with what stops it ending when the page goes away.
+  private unchosenLogins = new Map<string, () => void>();
+
+  private chooseLogin(auth: LoginResponse) {
+    this.unchosenLogins.get(auth.access_token)?.();
+    this.unchosenLogins.delete(auth.access_token);
+  }
+
+  // Ends a session `redeemLoginToken` made that the user turned down, on the
+  // server, so it doesn't stay behind, with a throwaway client as `logout`
+  // does for the outgoing account of a switch.
+  async discardLogin(auth: LoginResponse) {
+    this.chooseLogin(auth);
+    try {
+      await this.matrixSDK
+        .createClient({
+          baseUrl: matrixURL,
+          accessToken: auth.access_token,
+          userId: auth.user_id,
+          deviceId: auth.device_id,
+        })
+        .logout(true);
+    } catch (e) {
+      console.error('Error ending a declined sign-in', e);
     }
   }
 
