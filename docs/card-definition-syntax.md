@@ -846,7 +846,7 @@ export class Order extends CardDef {
 
 ### `helper-not-one-def`
 
-A helper literal holds one `def` and nothing after it. Anything else imported by name and passed as a helper, such as a function or a value from an npm package, gets this code too. A function written in the card's own module gets `with-not-literal`.
+A helper literal holds one `def` and nothing after it. Anything else imported by name and passed as a helper, such as a function or a value from an npm package, gets this code too. A function written in the card's own module gets `with-not-literal`, and fails in the browser too, because it isn't a BXL helper.
 
 **Allowed**
 
