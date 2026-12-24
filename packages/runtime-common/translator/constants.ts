@@ -140,7 +140,7 @@ export function isTableOnlyRead(
 // listed here are known to be reads, so any other gives false. A primitive
 // can't be changed, so what is done with one doesn't matter.
 function isOnlyRead(path: NodePath, among: ConstantValue[]): boolean {
-  let values = among.filter((value) => !isPrimitive(value));
+  let values = among.filter((value) => !isScalar(value));
   if (values.length === 0) {
     return true;
   }
@@ -168,7 +168,7 @@ function isOnlyRead(path: NodePath, among: ConstantValue[]): boolean {
     case 'LogicalExpression':
       return isOnlyRead(parent, values);
     case 'SpreadElement':
-      return propertiesOf(values).every(isPrimitive);
+      return propertiesOf(values).every(isScalar);
     case 'VariableDeclarator':
       return isBindingOnlyRead(parent.get('id') as NodePath, values);
     case 'ForOfStatement': {
@@ -308,7 +308,7 @@ function isBindingOnlyRead(
   pattern: NodePath,
   values: ConstantValue[],
 ): boolean {
-  if (values.every(isPrimitive)) {
+  if (values.every(isScalar)) {
     return true;
   }
   if (pattern.isIdentifier()) {
@@ -359,7 +359,7 @@ function isGlobal(path: NodePath, name: string): boolean {
   return path.isIdentifier({ name }) && !path.scope.hasBinding(name, true);
 }
 
-export function isPrimitive(
+export function isScalar(
   value: ConstantValue | undefined,
 ): value is string | number | boolean | null {
   return value !== undefined && (value === null || typeof value !== 'object');
