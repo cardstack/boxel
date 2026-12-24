@@ -7954,8 +7954,9 @@ export class Realm {
   // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`).
   //
   // Neither the write nor the pass announces anything to subscribers, so a
-  // browser with a rewritten file open keeps the copy it has, and saving that
-  // copy replaces the rewrite.
+  // browser with a rewritten file open keeps the copy it has. Code mode sends
+  // the version its copy came from with each save, so the realm refuses to save
+  // that copy over the rewrite. A write that sends no `If-Match` replaces it.
   //
   // Sending the same rewrite again is safe. One that failed partway leaves the
   // files it reached in place, recorded as a `partial` revision and indexed,
