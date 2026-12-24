@@ -61,6 +61,9 @@ beforeEach(() => {
   repo = mkdtempSync(join(tmpdir(), 'check-reindex-requests-'));
   git('init', '--quiet', '--initial-branch=main');
   git('config', 'commit.gpgsign', 'false');
+  // Otherwise a commit can start a background repack that is still writing to
+  // the repo when afterEach deletes it.
+  git('config', 'maintenance.auto', 'false');
   add('reindex-requests/README.md');
   add(EXISTING);
   add(DELETED);
@@ -136,6 +139,23 @@ test('a name that reached main in a merged pull request fails', () => {
   commit('request a reindex');
   git('checkout', '--quiet', 'main');
   git('merge', '--quiet', '--no-ff', '-m', 'merge', 'feature');
+  git('rm', '--quiet', file);
+  commit('delete a request');
+  publishMain();
+  git('checkout', '--quiet', '-b', 'later');
+  add(file);
+  commit('request a reindex');
+  assertFails(file, /already had a request with this name/);
+});
+
+test('a name a merge commit added and main deleted fails', () => {
+  let file = 'reindex-requests/2026-01-10-merge-commit.md';
+  add('other.txt');
+  commit('change something else');
+  git('checkout', '--quiet', 'main');
+  git('merge', '--quiet', '--no-ff', '--no-commit', 'feature');
+  add(file);
+  commit('merge');
   git('rm', '--quiet', file);
   commit('delete a request');
   publishMain();
