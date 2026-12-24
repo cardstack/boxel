@@ -544,18 +544,10 @@ export class List<T> extends Component<ListSignature<T>> {
           outline: 2px solid var(--ring);
           outline-offset: -2px;
         }
-        /* Selection reads in a still frame and in greyscale (Law 8): a rule on
-           the inline start, not colour alone. */
+        /* the row's ticked box or checked radio carries selection without
+           color; the tint only adds to it */
         .pretui-list-row[data-selected='true'] {
           background: var(--pretui-selected, var(--boxel-100));
-        }
-        .pretui-list-row[data-selected='true']::before {
-          content: '';
-          position: absolute;
-          inset-block: 0;
-          inset-inline-start: 0;
-          inline-size: 2px;
-          background: var(--primary);
         }
         .pretui-list-pick {
           flex: none;

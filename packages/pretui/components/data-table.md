@@ -81,7 +81,7 @@ What the component does, from its rendered markup and its tests:
 - **A `role='status'` live region** announces the settled count: "6 of 24 lots", "3 lots", or "No lots". It is rendered empty at first and filled only from settled load state, so a filter keystroke that re-queries announces once when the results land. Paging composes **Pagination**, whose current page carries `aria-current='page'`.
 - **`@busy` sets `aria-busy`** and dims the scroll box without replacing the rows, so focus and scroll position survive.
 
-The caller's failures to avoid: a `<:cell>` that puts an interactive control in a cell relies on document tab order, which is correct for a table without `role='grid'` but means a long page of buttons is a long Tab sequence; a `<:actions>` trigger needs its own `aria-label` (the usage page shows "Actions for …"); and the meaning of a row must not depend on `@striped` or the selection tint alone — the selected row also gets a rule down its inline start, so it reads in greyscale.
+The caller's failures to avoid: a `<:cell>` that puts an interactive control in a cell relies on document tab order, which is correct for a table without `role='grid'` but means a long page of buttons is a long Tab sequence; a `<:actions>` trigger needs its own `aria-label` (the usage page shows "Actions for …"); and the meaning of a row must not depend on `@striped`. A selected row's ticked box or checked radio shows its selection without color; the tint only adds to it.
 
 ## Theming
 

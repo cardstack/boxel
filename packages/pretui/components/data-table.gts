@@ -1574,13 +1574,6 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt-row[data-selected='true'] td {
           background: var(--pretui-selected, var(--boxel-100));
         }
-        /* Selection reads without colour too (Law 8): a rule down the inline
-           start of the row. */
-        .pretui-dt-row[data-selected='true'] td:first-child {
-          box-shadow:
-            inset 2px 0 0 var(--primary),
-            inset 0 -1px 0 var(--border);
-        }
         /* Pinned cells inherit the row's computed background, so zebra,
            hover and selection all survive the pin. */
         .pretui-dt-table td[data-pin],
