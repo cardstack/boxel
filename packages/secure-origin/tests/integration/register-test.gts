@@ -11,6 +11,10 @@ import {
 import { setupRenderingTest } from 'ember-qunit';
 import { module, test } from 'qunit';
 
+import {
+  INVALID_EMAIL,
+  USERNAME_REFUSED,
+} from '../../src/security/registration.ts';
 import { navigation } from '../../src/shell/navigation.js';
 import Register from '../../src/shell/register/register.gts';
 import VerifyEmail from '../../src/shell/register/verify-email.gts';
@@ -550,6 +554,81 @@ module('Integration | register', function (hooks) {
       servers.requests('matrix', 'POST register/email/requestToken').length,
       0,
       'no validation email goes out',
+    );
+  });
+
+  test('a malformed email shows its error on leaving the field, and stops the form before any email is sent', async function (assert) {
+    openServer(servers);
+    await render(<template><Register @signInURL='sign-in' /></template>);
+    await fillRegistration();
+    for (let email of ['abc', 'abc@', 'a b@example.com']) {
+      await fillIn('[data-test-email-field]', email);
+      assert.dom(error('email')).doesNotExist('typing clears the error');
+      await leaveField(
+        '[data-test-email-field]',
+        '[data-test-username-field] input',
+      );
+      assert.dom(error('email')).hasText(INVALID_EMAIL, email);
+      await click('[data-test-register-btn]');
+      assert.dom(error('email')).hasText(INVALID_EMAIL, email);
+      assert.dom('[data-test-email-field]').isFocused();
+    }
+    for (let email of [
+      'name+tag@example.com',
+      'ada@mail.example.co.uk',
+      '  ada@example.com  ',
+    ]) {
+      await fillIn('[data-test-email-field]', email);
+      await leaveField(
+        '[data-test-email-field]',
+        '[data-test-username-field] input',
+      );
+      assert.dom(error('email')).doesNotExist(email);
+    }
+    assert.strictEqual(
+      servers.requests('matrix', 'POST register/email/requestToken').length,
+      0,
+      'no validation email goes out',
+    );
+  });
+
+  test('a username the check refuses stops the form before any email is sent', async function (assert) {
+    openServer(servers);
+    servers.matrix('GET register/available', () => ({
+      status: 400,
+      body: { errcode: 'M_INVALID_USERNAME', error: 'User ID is too long' },
+    }));
+    await render(<template><Register @signInURL='sign-in' /></template>);
+    await fillIn('[data-test-name-field]', 'New User');
+    await fillIn('[data-test-email-field]', 'new-user@example.com');
+    await fillIn('[data-test-password-field]', PASSWORD);
+    await fillIn('[data-test-confirm-password-field]', PASSWORD);
+    await fillIn('[data-test-username-field] input', 'too-long');
+    await click('[data-test-register-btn]');
+    assert.dom(error('username')).hasText(USERNAME_REFUSED);
+    assert.dom('[data-test-username-field] input').isFocused();
+    assert.dom('[data-test-register-btn]').isEnabled();
+    assert.strictEqual(
+      servers.requests('matrix', 'POST register/email/requestToken').length,
+      0,
+      'no validation email goes out',
+    );
+  });
+
+  test('a check that fails lets the form go on, with the username as typed', async function (assert) {
+    openServer(servers);
+    servers.matrix('GET register/available', () => ({ network: 'down' }));
+    await render(<template><Register @signInURL='sign-in' /></template>);
+    await fillIn('[data-test-name-field]', 'New User');
+    await fillIn('[data-test-email-field]', 'new-user@example.com');
+    await fillIn('[data-test-password-field]', PASSWORD);
+    await fillIn('[data-test-confirm-password-field]', PASSWORD);
+    await fillIn('[data-test-username-field] input', 'NewUser');
+    await click('[data-test-register-btn]');
+    await waitFor('[data-test-email-validation]');
+    assert.strictEqual(
+      servers.requests('matrix', 'POST register')[0]!.body.username,
+      'NewUser',
     );
   });
 
