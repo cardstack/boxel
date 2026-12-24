@@ -227,7 +227,8 @@ function recalculateIntersectingHandles({
           Math.max(top + 1, Math.min(y, bottom - 1)),
         );
 
-        if (topElement !== null && !dragHandleElement.contains(topElement)) {
+        // null is a point off screen, where nothing shows what covers the handle
+        if (!dragHandleElement.contains(topElement)) {
           return;
         }
       }

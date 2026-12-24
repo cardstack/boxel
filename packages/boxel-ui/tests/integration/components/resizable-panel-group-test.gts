@@ -1118,6 +1118,35 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
         assert.true(moved < -40, `the handle moved ${moved}px`);
       });
 
+      test<MyTestContext>(`a press on a modal over a handle just off screen doesn't resize, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        await renderCoverScene({ modalInset: '0' });
+        let isHorizontal = orientationProperties.orientation === 'horizontal';
+        let handle = find('[data-boxel-panel-resize-handle-id]') as HTMLElement;
+        let modal = find('[data-test-modal]') as HTMLElement;
+        let scene = modal.parentElement!;
+        let edge = () => {
+          let rect = handle.getBoundingClientRect();
+          return isHorizontal ? rect.right : rect.bottom;
+        };
+        // The test container is scaled down
+        let scale = handle.getBoundingClientRect().width / handle.offsetWidth;
+        let shift = (-1 - edge()) / scale;
+        scene.style.translate = isHorizontal ? `${shift}px 0` : `0 ${shift}px`;
+        let before = edge();
+        assert.true(before < 0 && before > -2, 'the handle ends off screen');
+
+        let rect = handle.getBoundingClientRect();
+        let point = (along: number) =>
+          isHorizontal
+            ? { clientX: along, clientY: rect.top + rect.height / 2 }
+            : { clientX: rect.left + rect.width / 2, clientY: along };
+        await triggerEvent(modal, 'pointerdown', point(2));
+        await triggerEvent(modal, 'pointermove', point(2 - 50 * scale));
+        await triggerEvent(modal, 'pointerup', point(2 - 50 * scale));
+        await waitForRerender();
+        assert.strictEqual(edge(), before, 'the handle stays put');
+      });
+
       test<MyTestContext>(`the touchmove listener is in place before a press and gone once the last handle unregisters, in ${orientationProperties.orientation} orientation`, async function (assert) {
         // Safari treats a touchmove listener added during a touch as passive
         let { body } = document;
