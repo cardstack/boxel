@@ -39,10 +39,22 @@ import type {
 export interface ListDirectoryInput {
   // The directory's URL, in the realm the clearance is for.
   url: string;
+  // One page of the sorted listing: `size` entries from entry
+  // `number * size`. A paged listing answers how many entries the whole
+  // listing holds (`meta.total`), and reads dates only for the page's files.
+  page?: { number: number; size: number };
+  // Leaves out each file's dates, which cost two reads per file.
+  omitDates?: boolean;
+  // Entry names to leave out, a folder's without its trailing `/`. They are
+  // left out before the listing is counted and paged, so a page stays full
+  // and `total` doesn't count them.
+  omitNames?: readonly string[];
 }
 
 export interface DirectoryListing {
   data: ResourceObjectWithId;
+  // Only on a paged listing.
+  meta?: { total: number };
 }
 
 // The file tree is no policy grant's to open, so the listing is coarse read
@@ -83,7 +95,7 @@ export const listPermissionsPathDirectory: RealmProcedure<
 > = defineProcedure(PERMISSIONS_PATH_READ, list);
 
 async function list(
-  { url: directory }: ListDirectoryInput,
+  { url: directory, page, omitDates, omitNames }: ListDirectoryInput,
   clearance: Clearance,
   host: Reads,
 ): Promise<DirectoryListing | undefined> {
@@ -125,14 +137,25 @@ async function list(
   };
 
   let dir = host.paths.local(url);
+  if (omitNames?.length) {
+    let omitted = new Set(omitNames);
+    entries = entries.filter((e) => !omitted.has(e.name));
+  }
   // the entries are sorted such that the parent directory always
   // appears before the children
   entries.sort((a, b) =>
     `/${join(dir, a.name)}`.localeCompare(`/${join(dir, b.name)}`),
   );
+  let total = entries.length;
+  if (page) {
+    let start = page.number * page.size;
+    entries = entries.slice(start, start + page.size);
+  }
   for (let entry of entries) {
     let meta: FileMeta | DirectoryMeta;
-    if (entry.kind === 'file' && stagedFiles.has(entry.name)) {
+    if (entry.kind === 'file' && omitDates) {
+      meta = { kind: 'file' } as FileMeta;
+    } else if (entry.kind === 'file' && stagedFiles.has(entry.name)) {
       meta = { kind: 'file', lastModified: null } as FileMeta;
     } else if (entry.kind === 'file') {
       let innerPath = host.paths.local(
@@ -160,5 +183,5 @@ async function list(
     data.relationships![entry.name + (entry.kind === 'directory' ? '/' : '')] =
       relationship;
   }
-  return { data };
+  return page ? { data, meta: { total } } : { data };
 }

@@ -11,6 +11,7 @@ import { NO_DOCS } from '../src/docs.ts';
 import {
   realmAccessWith,
   type JsonApiDocument,
+  type JsonApiResource,
   type ListDirectoryInput,
   type RealmAccess,
   type RealmRefusal,
@@ -49,6 +50,8 @@ function listing(
   };
 }
 
+// A realm that answers `outcome`, paged and with names left out as the realm
+// pages a listing it is asked for a page of.
 function answering(
   outcome: JsonApiDocument | RealmRefusal,
   seen: { input?: ListDirectoryInput; caller?: McpCaller } = {},
@@ -57,9 +60,37 @@ function answering(
     async listDirectory(input, caller) {
       seen.input = input;
       seen.caller = caller;
-      return outcome;
+      if ('refused' in outcome || !input.page) {
+        return outcome;
+      }
+      let data = outcome.data as JsonApiResource;
+      let omitted = new Set(input.omitNames ?? []);
+      let entries = Object.entries(data.relationships ?? {}).filter(
+        ([key]) => !omitted.has(key.replace(/\/$/, '')),
+      );
+      let start = input.page.number * input.page.size;
+      return {
+        data: {
+          ...data,
+          relationships: Object.fromEntries(
+            entries.slice(start, start + input.page.size),
+          ),
+        },
+        meta: { total: entries.length },
+      };
     },
   });
+}
+
+// What the tool asks the realm for: one page of the folder at `url`, without
+// file dates, and without the folders it never lists.
+function pageOf(url: string, page = 0): ListDirectoryInput {
+  return {
+    url,
+    page: { number: page, size: 100 },
+    omitDates: true,
+    omitNames: ['.history'],
+  };
 }
 
 async function call(
@@ -109,7 +140,7 @@ test('lists the workspace root when no folder is named, each entry by its path i
     ),
     report,
   );
-  assert.deepEqual(seen.input, { url: WORKSPACE });
+  assert.deepEqual(seen.input, pageOf(WORKSPACE));
   assert.strictEqual(seen.caller, READER, 'the caller is passed on as it is');
   assert.equal(result.isError, undefined);
   let expected = {
@@ -144,7 +175,7 @@ test('lists a nested folder however its path is spelled, so a folder path it ans
         seen,
       ),
     );
-    assert.deepEqual(seen.input, { url: folderURL }, folder);
+    assert.deepEqual(seen.input, pageOf(folderURL), folder);
     assert.deepEqual(result.structuredContent, {
       url: folderURL,
       entries: [
@@ -164,7 +195,7 @@ test('names a workspace without its trailing slash, query or fragment as the wor
     { workspace: 'https://boxel.example/u/notes?x=1#top', folder: 'Person' },
     answering(listing(`${WORKSPACE}Person/`, []), seen),
   );
-  assert.deepEqual(seen.input, { url: `${WORKSPACE}Person/` });
+  assert.deepEqual(seen.input, pageOf(`${WORKSPACE}Person/`));
 });
 
 test('asks for a folder whose name needs escaping by its URL, and answers its path as named', async () => {
@@ -174,7 +205,7 @@ test('asks for a folder whose name needs escaping by its URL, and answers its pa
     { workspace: WORKSPACE, folder: 'My Notes' },
     answering(listing(folderURL, [['a b.md', 'file']]), seen),
   );
-  assert.deepEqual(seen.input, { url: folderURL });
+  assert.deepEqual(seen.input, pageOf(folderURL));
   assert.deepEqual(
     (result.structuredContent as { entries: unknown[] }).entries,
     [{ name: 'a b.md', path: 'My Notes/a b.md', kind: 'file' }],
@@ -200,21 +231,24 @@ test('asks for a folder whose name holds a character the realm keeps escaped by 
       answering(listing(`${WORKSPACE}${segment}/`, []), seen),
     );
     assert.equal(result.isError, undefined, folder);
-    assert.deepEqual(seen.input, { url: `${WORKSPACE}${segment}/` }, folder);
+    assert.deepEqual(seen.input, pageOf(`${WORKSPACE}${segment}/`), folder);
   }
 });
 
 test('never lists .history, whatever the realm answers, and leaves .git to the realm, which hides it', async () => {
+  // A realm that answers the whole folder, whatever it was asked to leave out.
   let result = await call(
     { workspace: WORKSPACE },
-    answering(
-      listing(WORKSPACE, [
-        ['.git', 'directory'],
-        ['.history', 'directory'],
-        ['.gitignore', 'file'],
-        ['index.json', 'file'],
-      ]),
-    ),
+    realmAccessWith({
+      async listDirectory() {
+        return listing(WORKSPACE, [
+          ['.git', 'directory'],
+          ['.history', 'directory'],
+          ['.gitignore', 'file'],
+          ['index.json', 'file'],
+        ]);
+      },
+    }),
   );
   assert.deepEqual(
     (result.structuredContent as { entries: { name: string }[] }).entries.map(
@@ -247,7 +281,7 @@ test('asks the realm for a .git folder, and passes its answer on', async () => {
     { workspace: WORKSPACE, folder: '.git' },
     answering(refusal, seen),
   );
-  assert.deepEqual(seen.input, { url: `${WORKSPACE}.git/` });
+  assert.deepEqual(seen.input, pageOf(`${WORKSPACE}.git/`));
   assert.deepEqual(result.structuredContent, refusal);
 });
 
