@@ -40,13 +40,15 @@ Field reads through `this`, optional chaining and literal indexes; local
 `const`s, `let`s that are never reassigned, and `var`s declared at the top
 of the function; object destructuring of `this` or a value; `??`, `&&`,
 `||`, `!` and ternaries; `if` chains, including branches that fall through
-to the statements after them; `switch` over literal cases; `+ - * / %` and
-unary `-`; `< > <= >=`; `===` and `!==` against a literal; `== null` and
-`!= null`; `Number()`, `String()`, `Boolean()`, and `Math.round`, `floor`,
-`ceil`, `abs`, `pow`, `max` and `min`; template literals; array literals,
-spreads included; and `map`, `filter`, `reduce`, `find`, `some`, `every`,
-`flatMap`, `flat`, `join` and `sort` on a list, where a callback is written
-inline, is a helper, or is `Boolean`, `Number` or `String`. `.length`
+to the statements after them; `switch`, with cases held to the same rule as
+`===`; `try` with a `catch` that returns a value (see
+[below](#try-and-catch)); `+ - * / %` and unary `-`; `< > <= >=`; `===` and
+`!==` against a literal, or between two values that are always primitives;
+`== null` and `!= null`; `Number()`, `String()`, `Boolean()`, and `Math.round`,
+`floor`, `ceil`, `abs`, `pow`, `max` and `min`; template literals; array
+literals, spreads included; and `map`, `filter`, `reduce`, `find`, `some`,
+`every`, `flatMap`, `flat`, `join` and `sort` on a list, where a callback is
+written inline, is a helper, or is `Boolean`, `Number` or `String`. `.length`
 translates, and so do `slice`, `includes` and `indexOf`, on a string or a
 list, and `trim`, `toUpperCase`, `toLowerCase`, `substring`,
 `split`, `startsWith`, `endsWith`, `padStart` and `replace` on a string, with
@@ -56,13 +58,14 @@ initial value. `console` calls and TypeScript type declarations are dropped.
 
 The output is plain jq, so a field name never resolves against a label, and
 JavaScript's coercions come from the js-semantics builtins: `js_truthy` for
-every condition, `js_add`, `js_sub`, `js_mul`, `js_div`, `js_mod` and
-`js_neg` for arithmetic, `js_lt` and `js_le` for comparisons, `js_number`
-and `js_string` for `Number()` and `String()`, and `js_round`, `js_floor`,
-`js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min` for `Math`. `Math.max`
-and `Math.min` with more than two arguments reduce pairwise. A numeric index
-reads through `js_index`, since jq refuses to index a string where
-JavaScript gives a character, so `this.firstName?.[0]` gives an initial.
+every condition, `js_add`, `js_sub`, `js_mul`, `js_div`, `js_mod` and `js_neg`
+for arithmetic, `js_lt` and `js_le` for comparisons, `js_eq` for `===` without
+a literal, `js_number` and `js_string` for `Number()` and `String()`, and
+`js_round`, `js_floor`, `js_ceil`, `js_abs`, `js_pow`, `js_max` and `js_min`
+for `Math`. `Math.max` and `Math.min` with more than two arguments reduce
+pairwise. A numeric index reads through `js_index`, since jq refuses to index
+a string where JavaScript gives a character, so `this.firstName?.[0]` gives an
+initial.
 
 `.length` becomes `js_length` and each string method the builtin named for it:
 `js_trim`, `js_upper`, `js_lower`, `js_slice`, `js_substring`, `js_split`,
@@ -118,6 +121,64 @@ be the same expression of their element, so `a.n - b.m` is a `comparator`, and s
 is `a.n > b.n ? 1 : -1`, whose order for equal elements depends on the
 engine's algorithm. A comparator that is a helper is read the same way, and
 the formula holds its keys rather than a call to it.
+
+### `===` between two values
+
+JavaScript compares two objects by identity, which a BXL value doesn't have, so
+`===` without a literal translates only when neither side can be an object.
+That is so for arithmetic, a comparison, `!`, string building, `Number()`,
+`String()`, `Boolean()`, `Math`, `join`, `some`, `every`, `indexOf`, a
+callback's index and every string method but `slice` and `split`, which may
+give a list, and for a constant, ternary, `??`, `&&` or `||` of nothing else. A
+field read can be an object, so `this.a === this.b` and `this.a + 1 === this.b`
+are `equality-without-literal`. So can what `find` gives, and a `.length`, when
+the value is an object with a field of that name. `PRIMITIVE_BUILTINS` in
+`translate.ts` lists the builtins that always give a primitive; add a new one
+there only if it can never give a list or an object.
+
+### `try` and `catch`
+
+A `try` is dropped and its block translated, when its `catch` does nothing but
+return a value (logging is dropped, as everywhere) and it has no `finally`.
+What the `catch` returned is lost, so the block has to be one of these:
+
+- **It can't throw.** Every read of a value that may be `null` uses `?.` or
+  follows a `??`, it spreads nothing that may be `null`, it calls no helper, and it does nothing that throws for a
+  bigint (see below). The `catch` never runs, so it may return anything and
+  the translation is exact.
+- **It can throw, and gives `null` where it does.** `.a.b.c` is `null` in BXL
+  where `this.a.b.c` throws, so the field is `null` in place of the fallback.
+  Row parity allows that as `fallback-null` for a fallback that is text, so
+  the `catch` must return text or `null`.
+
+Anything else is `try-catch`. BXL reads a property of `null` as `null` and
+goes on, so dropping the `try` from `try { return 'Hi ' + this.a.b; } catch {
+return ''; }` would give "Hi null", which is neither JavaScript's value nor
+`null`. So the read that throws has to be what the function returns: the value
+itself, a property of it, a list or string method on it, or the operand or
+branch that decides the result. A `try` in a callback or a helper has to be
+the first kind, because its result goes on to something else.
+
+| JavaScript                                                       | BXL                                     |
+| ---------------------------------------------------------------- | --------------------------------------- |
+| `try { return this.a?.b ?? []; } catch { return []; }`           | `if .a.b == null then [] else .a.b end` |
+| `try { return this.a.b; } catch { return 'None'; }`              | `.a.b`, `null` where `a` is empty       |
+| `try { return this.a.b; } catch { return 0; }`                   | `try-catch`                             |
+| `try { return this.a.b ?? 'None'; } catch { return 'Unknown'; }` | `try-catch`                             |
+
+Any field may hold a bigint, and JavaScript throws for one in `- * / %`, in a
+`+` with no text beside it, in every `Math` function, in a method's position,
+limit, length or depth, such as `slice(this.n)` or `flat(this.n)`, and in a
+`sort` whose comparator subtracts. The BXL builtins throw
+there too, but only where the formula evaluates them, and a dropped statement,
+logged argument or extra argument never is: `try { Math.round(this.n); return
+'ok'; } catch { return 'bad'; }` would give "ok" for a bigint. So a `try`
+around any of these is `try-catch`. Joining text, comparing, unary `-` and
+`Number()` take a bigint, so they don't count.
+
+A new mapping must call `throwsOnNull` if it throws on `null`, and
+`throwsOnBigInt` if it throws on a bigint, or a `try` around it is dropped as
+if it couldn't throw.
 
 ## Shared helpers
 
@@ -197,8 +258,8 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 | `regex-literal`                | uses a regular expression                                                                                                                                                                                                                                                                                                  | A new mapping, when the backlog shows it is worth one                                                                            |
 | `unsupported-literal`          | uses a bigint literal                                                                                                                                                                                                                                                                                                      | A rewrite                                                                                                                        |
 | `loose-equality`               | uses `==` or `!=` with something other than `null` or `undefined`                                                                                                                                                                                                                                                          | Use `===` against a literal                                                                                                      |
-| `equality-without-literal`     | compares two non-literals with `===`, `!==` or a `switch`, which JavaScript compares by identity when they are objects                                                                                                                                                                                                     | A rewrite                                                                                                                        |
-| `strict-nullish-equality`      | compares with `null` or `undefined` using `===`, `!==` or a `switch` case, or looks for one with `includes` or `indexOf`                                                                                                                                                                                                   | Use `== null`: JavaScript tells an omitted field from a stored `null`, and BXL holds both as `null`                              |
+| `equality-without-literal`     | compares two non-literals with `===`, `!==` or a `switch` case, either of which may be an object, which JavaScript compares by identity                                                                                                                                                                                    | A rewrite, such as `Number(a) === Number(b)`                                                                                     |
+| `strict-nullish-equality`      | compares with `null` or `undefined` using `===`, `!==` or a `switch`, as its value or a case, or looks for one with `includes` or `indexOf`                                                                                                                                                                                | Use `== null`: JavaScript tells an omitted field from a stored `null`, and BXL holds both as `null`                              |
 | `unsupported-operator`         | uses `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator. Unary `+` throws on a bigint where `js_number` converts it, and `**` takes two bigints where `js_pow` refuses them                                                                                                   | A rewrite                                                                                                                        |
 | `new-expression`               | constructs an object with `new`, other than `new Date()`                                                                                                                                                                                                                                                                   | Date and URL patterns                                                                                                            |
 | `callback`                     | defines a function other than an inline callback of a list method the translator maps, such as a nested helper or the callback of a method it doesn't map                                                                                                                                                                  | Inline it, or make it a BXL helper                                                                                               |
@@ -208,7 +269,7 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 | `nullable-separator`           | gives `join` a separator that may be `null` or `undefined`: JavaScript joins with "null" for one and a comma for the other, and BXL holds both as `null`                                                                                                                                                                   | Give it a fallback: `separator ?? ','`                                                                                           |
 | `mutation`                     | assigns, increments, decrements or deletes; declares a `var` inside a block, which assigns to the function's `var` of that name; or sorts in place a list it didn't just build, such as `this.items.sort()` or a local constant                                                                                            | Rewrite as constants, or a list `reduce`; copy a list before sorting it: `[...list].sort()`                                      |
 | `loop`                         | loops, or uses `break` or `continue` anywhere but at the end of a `switch` case                                                                                                                                                                                                                                            | A list `map`, `filter` or `reduce`                                                                                               |
-| `try-catch`                    | uses `try`                                                                                                                                                                                                                                                                                                                 | Drop the `try`: the Node indexer turns an evaluation error into `null`, so a fallback the `catch` returned becomes a blank field |
+| `try-catch`                    | has a `finally` or a `catch` that does more than return a value, or a `try` block that can throw and either wouldn't give `null` there or has a `catch` that returns something other than text or `null`; see [`try` and `catch`](#try-and-catch)                                                                          | Drop the `try`: the Node indexer turns an evaluation error into `null`, so a fallback the `catch` returned becomes a blank field |
 | `throw`                        | throws                                                                                                                                                                                                                                                                                                                     | None: a formula can't raise an error                                                                                             |
 | `destructuring`                | destructures with defaults, rest, nesting or computed keys, has a callback or helper parameter that is a list pattern or rest, or has a callback parameter with a default                                                                                                                                                  | A rewrite                                                                                                                        |
 | `unsupported-statement`        | holds a statement the translator doesn't map, such as a labeled statement or a `switch` case that falls through into the next                                                                                                                                                                                              | A rewrite                                                                                                                        |

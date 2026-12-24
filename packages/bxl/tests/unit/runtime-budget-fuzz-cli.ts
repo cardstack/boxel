@@ -253,6 +253,9 @@ function attackCases(): Case[] {
       'js_sort(.list; .keys; "a - b") | length',
       sharedKey('1'.repeat(60_000)),
     ],
+    ['Bessel J of a huge order', 'jn(1e15; 5)'],
+    ['Bessel J of a huge order below its argument', 'jn(-1e15; 2e15)'],
+    ['Bessel Y of a huge order', 'yn(1e15; 5e7)'],
     ['format that grows text', '.big * 30 | @base64'],
     ['array subtraction', '[range(0;100000)] as $a | $a - $a | length'],
     [

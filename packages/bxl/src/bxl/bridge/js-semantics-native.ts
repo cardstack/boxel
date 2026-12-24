@@ -1,7 +1,7 @@
 /**
  * The JavaScript-semantics builtins: `js_truthy`, `js_string`, `js_add`,
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
- * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt` and `js_le`,
+ * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt`, `js_le` and `js_eq`,
  * `js_index` for a numeric index, `js_length` for `.length`, `js_spread`
  * for a spread, the list methods `js_join`, `js_flat` and `js_sort`, and
  * `js_slice`, `js_includes`, `js_index_of` and the string methods.
@@ -88,6 +88,10 @@
  * - `js_lt(a; b)` and `js_le(a; b)`: `a < b` and `a <= b`. Two strings
  *   compare by UTF-16 code unit; otherwise both sides convert to numbers,
  *   and a `NaN` on either side makes both `false`. `a > b` is `js_lt(b; a)`.
+ * - `js_eq(a; b)`: `a === b`, which converts nothing. It differs from jq's
+ *   `==` in two ways: two equal bigints are equal, where `==` finds no two
+ *   bigints equal, and two lists, objects or dates are an error, since
+ *   JavaScript compares them by an identity a BXL value doesn't have.
  *
  * A method converts its arguments as JavaScript does and then calls
  * JavaScript's own. Called on `null` it gives `null`, as optional chaining
@@ -134,6 +138,10 @@ import { countSplitPieces } from '../../jqtools/evaluate/utils/utils.ts';
 // By brand rather than `instanceof`, so a Date from another realm counts.
 function isDate(value: unknown): value is Date {
   return Object.prototype.toString.call(value) === '[object Date]';
+}
+
+function isObject(value: unknown): value is object {
+  return value !== null && typeof value === 'object';
 }
 
 /**
@@ -334,10 +342,6 @@ function replacedLength(
     if (inserted !== undefined) length += inserted - 2;
   }
   return length;
-}
-
-function isObject(value: unknown): boolean {
-  return value !== null && typeof value === 'object';
 }
 
 /** A value to look for in an array. No object equals a primitive. */
@@ -666,6 +670,14 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   },
   *'js_le/2'(_input, left, right) {
     yield jsOperator(left, right, (a, b) => a <= b);
+  },
+  *'js_eq/2'(_input, left, right) {
+    if (isObject(left) && isObject(right)) {
+      throw new JqEvaluateError(
+        'js_eq cannot compare two objects, which JavaScript compares by identity',
+      );
+    }
+    yield left === right;
   },
 };
 

@@ -433,6 +433,7 @@ const LOWERCASE_BXL_HELPERS = new Set([
   'js_ceil',
   'js_div',
   'js_ends_with',
+  'js_eq',
   'js_flat',
   'js_floor',
   'js_includes',
