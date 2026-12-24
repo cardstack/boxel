@@ -5,7 +5,10 @@ import {
   containsMany,
   field,
   getFields,
+  getQueryableValue,
+  serializeCard,
 } from '@cardstack/base/card-api';
+import DateField from '@cardstack/base/date';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 import { bxl, expression, fx, jq } from '@cardstack/bxl';
@@ -25,6 +28,7 @@ import {
   bxlTrackingPol100Renewal,
   bxlTrackingRealmContents,
 } from '../helpers/cards/bxl-tracking';
+import { shimTestModule } from '../helpers/identity-tags';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupRenderingTest } from '../helpers/setup';
 
@@ -379,6 +383,105 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       panels.map((entry: PanelField & { label: string }) => entry.label),
       ['a', 'b'],
     );
+  });
+
+  test('a translated compound value serializes and indexes as the JavaScript one does', async function (assert) {
+    class CurrencyField extends FieldDef {
+      static displayName = 'Currency';
+      @field code = contains(StringField);
+    }
+    class CryptoField extends CurrencyField {
+      static displayName = 'Crypto';
+      @field chain = contains(StringField);
+    }
+    class PriceField extends FieldDef {
+      static displayName = 'Price';
+      @field amount = contains(NumberField);
+      @field currency = contains(CurrencyField);
+      @field due = contains(DateField);
+      @field tags = containsMany(StringField);
+      @field label = contains(StringField, {
+        computeVia: function (this: PriceField) {
+          return `${this.amount} ${this.currency?.code}`;
+        },
+      });
+    }
+    class Order extends CardDef {
+      static displayName = 'Order';
+      @field amount = contains(NumberField);
+      @field currency = contains(CurrencyField);
+      @field due = contains(DateField);
+      @field tags = containsMany(StringField);
+      @field amounts = containsMany(NumberField);
+    }
+    class JsOrder extends Order {
+      @field price = contains(PriceField, {
+        computeVia: function (this: JsOrder) {
+          return new PriceField({
+            amount: (this.amount ?? 0) * 2,
+            currency: this.currency,
+            due: this.due,
+            tags: this.tags,
+          });
+        },
+      });
+      @field prices = containsMany(PriceField, {
+        computeVia: function (this: JsOrder) {
+          return (this.amounts ?? []).map(
+            (amount) => new PriceField({ amount }),
+          );
+        },
+      });
+    }
+    class BxlOrder extends Order {
+      @field price = contains(PriceField, {
+        computeVia: bxl(
+          jq`{ amount: (js_mul(if .amount == null then 0 else .amount end; 2)), currency: .currency, due: .due, tags: .tags }`,
+          { as: PriceField },
+        ),
+      });
+      @field prices = containsMany(PriceField, {
+        computeVia: bxl(
+          jq`[(if .amounts == null then [] else .amounts end)[] as $amount | { amount: $amount }]`,
+          { as: PriceField },
+        ),
+      });
+    }
+    shimTestModule(loader, `${testRealmURL}orders`, {
+      CurrencyField,
+      CryptoField,
+      PriceField,
+      JsOrder,
+      BxlOrder,
+    });
+
+    for (let [name, data] of Object.entries({
+      'every field, with a subclass of a nested type': () => ({
+        amount: 21,
+        currency: new CryptoField({ code: 'ETH', chain: 'main' }),
+        due: new Date(2026, 0, 2),
+        tags: ['a', 'b'],
+        amounts: [1, 2],
+      }),
+      'a card with no values': () => ({}),
+    })) {
+      let js = new JsOrder(data());
+      let translated = new BxlOrder(data());
+      let valuesOf = (card: Order) => {
+        let { attributes, meta } = serializeCard(card, {
+          includeComputeds: true,
+        }).data;
+        let { price, prices } = getQueryableValue(
+          card.constructor as typeof CardDef,
+          card,
+        );
+        return {
+          serialized: [attributes?.price, attributes?.prices, meta.fields],
+          searchDoc: [price, prices],
+        };
+      };
+      assert.deepEqual(valuesOf(translated), valuesOf(js), name);
+    }
   });
 
   // ===========================================================================

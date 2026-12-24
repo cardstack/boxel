@@ -35,7 +35,8 @@ export const TRANSLATOR_REASONS = {
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-random': 'The body reads a random value (`Math.random()`).',
   'array-literal': 'An array literal has a spread or a hole.',
-  'object-literal': 'The body builds an object.',
+  'object-literal':
+    'The body builds an object other than the value of its field, or one that a formula cannot build, such as one with a spread or a computed key.',
   'regex-literal': 'The body uses a regular expression.',
   'unsupported-literal': 'The body uses a bigint literal.',
   'loose-equality':
@@ -46,7 +47,8 @@ export const TRANSLATOR_REASONS = {
     '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
     'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
-  'new-expression': 'The body constructs an object with `new`.',
+  'new-expression':
+    'The body constructs an object with `new` other than the value of its field, or of a class that a formula cannot name with `{ as }`.',
   callback:
     'The body defines a function other than an inline callback of `map`, `filter` or `reduce`, such as a nested helper.',
   'callback-reference':

@@ -642,6 +642,13 @@ Two rules at that boundary:
   fallback. Keep both bridges working — the symbol is what stays correct when
   several loader universes are alive at once.
 
+`{ as: Money }` copies each object a program outputs into a new `Money`,
+field by field. A value the program read from the card rather than built comes
+back as it is when it is already an instance of the class, so a subclass keeps
+its own fields, or when its field is primitive, such as a `Date`. A primitive
+class is known by `Symbol.for('cardstack-primitive')`, the key card-api marks
+it with.
+
 Excel error sentinels thrown out of a program (`#N/A`, `#DIV/0!`, …) are caught
 at this boundary and surfaced as `null`, so a bad formula leaves a blank field
 instead of tearing down an indexing render. The materialization depth-cap error
@@ -1099,6 +1106,9 @@ writes no files.
   ``computeVia: bxl(jq`…`)``. A comment inside a body moves ahead of the
   formula, except a directive such as `@ts-expect-error` or `eslint-disable`,
   which is about the JavaScript.
+- **It writes a compound value's class as the module does.** A formula with an
+  `as` becomes ``bxl(jq`…`, { as: Money })``, by the class's local or
+  imported name, and that import stays.
 - **Otherwise it edits only imports.** It reuses the module's bindings of
   `bxl` and `jq`, aliased or through a namespace, and otherwise adds them to
   the module's `@cardstack/bxl` import or writes a new one, as `bxl2` or `jq2`
@@ -1115,10 +1125,11 @@ writes no files.
   `calls-helpers`, for a body that needs BXL helpers; `read-back-failed`; or
   `module-unchanged`.
 - **It reads its output back.** The result is parsed again, and each converted
-  field must hold exactly the formula the translator gave. If one doesn't, it
-  returns the authored source: that field is `read-back-failed` and the others
-  it would have converted are `module-unchanged`. A `read-back-failed` is a bug
-  in the codemod or the parser, never in the card.
+  field must hold exactly the formula and the `{ as }` class the translator
+  gave. If one doesn't, it returns the authored source: that field is
+  `read-back-failed` and the others it would have converted are
+  `module-unchanged`. A `read-back-failed` is a bug in the codemod or the
+  parser, never in the card.
 - **A second run changes nothing,** since a converted field is no longer a
   `js-compute` marker. A `HelperTranslator` keeps the modules it reads, so use
   a new one after writing a module.

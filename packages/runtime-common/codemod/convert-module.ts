@@ -1,9 +1,10 @@
 import type { NodePath } from '@babel/traverse';
 import type * as t from '@babel/types';
+import { isEqual } from 'lodash-es';
 
 import { parseModuleIR, parseProgram } from '../module-ir/parse.ts';
 import { spanOf } from '../module-ir/syntax.ts';
-import type { ModuleIR, Span } from '../module-ir/types.ts';
+import type { ModuleIR, Ref, Span } from '../module-ir/types.ts';
 import type { HelperTranslator, ModuleSource } from '../translator/helpers.ts';
 import type { TranslatorReason } from '../translator/translate.ts';
 
@@ -16,8 +17,10 @@ export interface ComputedFieldAt {
 }
 
 export interface ConvertedField extends ComputedFieldAt {
-  // The formula, as the translator gave it.
+  // The formula, as the translator gave it, and the class it takes as
+  // `{ as }`.
   formula: string;
+  as?: Ref;
 }
 
 export type LeftField = ComputedFieldAt &
@@ -50,8 +53,9 @@ export interface ModuleConversion {
 // Rewrites each JavaScript `computeVia` in a module that the translator can
 // express as a BXL formula, and changes nothing else but the imports that
 // needs: `bxl` and `jq` are imported, and an import that only converted bodies
-// used is removed. A comment inside a converted body moves ahead of the
-// formula, unless it is a directive to a tool about the JavaScript.
+// used is removed, unless a formula names it as `{ as }`. A comment inside a
+// converted body moves ahead of the formula, unless it is a directive to a tool
+// about the JavaScript.
 //
 // The result is parsed again, and the module is left as it was unless every
 // converted field reads back as exactly the translator's formula.
@@ -66,7 +70,8 @@ export async function convertModule(
   let converted: ConvertedField[] = [];
   let left: LeftField[] = [];
   for (let cls of ir.classes) {
-    for (let { name: field, options } of cls.fields) {
+    for (let fieldIR of cls.fields) {
+      let { name: field, options } = fieldIR;
       let { computeVia } = options;
       if (
         !computeVia ||
@@ -80,6 +85,7 @@ export async function convertModule(
       let result = await translator.translateComputeVia(
         source.slice(span.start, span.end),
         module,
+        fieldIR,
       );
       if (result.status === 'rejected') {
         let reasons = result.reasons.map((reason) =>
@@ -90,7 +96,8 @@ export async function convertModule(
         let helpers = Object.keys(result.helpers);
         left.push({ ...at, why: 'calls-helpers', helpers });
       } else {
-        converted.push({ ...at, formula: result.formula.source });
+        let { source: formula, as } = result.formula;
+        converted.push({ ...at, formula, ...(as ? { as } : {}) });
       }
     }
   }
@@ -128,7 +135,7 @@ function notReadBack(
   converted: ConvertedField[],
 ): Set<ConvertedField> {
   return new Set(
-    converted.filter(({ definition, field, formula }) => {
+    converted.filter(({ definition, field, formula, as }) => {
       let computeVia = ir.classes
         .find((cls) => cls.local === definition)
         ?.fields.find(({ name }) => name === field)?.options.computeVia;
@@ -136,7 +143,8 @@ function notReadBack(
         computeVia &&
         'mode' in computeVia &&
         computeVia.mode === 'jq' &&
-        computeVia.source === formula
+        computeVia.source === formula &&
+        isEqual(computeVia.as, as)
       );
     }),
   );
@@ -167,14 +175,20 @@ async function rewrite(
       text: ' '.repeat(end! - start!),
     })),
   );
+  let shadowed = classNamesAround(program, converted);
+  let asNames = converted.map(({ as }) => as && nameOf(as, ir, shadowed));
+  let kept = new Set(asNames.map((name) => name?.split('.')[0]));
   let unused = new Set(
     declarations.flatMap((declaration) =>
-      removable(source, code, declaration, ({ local }) =>
-        names.onlyInConverted(local.name),
+      removable(
+        source,
+        code,
+        declaration,
+        ({ local }) =>
+          names.onlyInConverted(local.name) && !kept.has(local.name),
       ),
     ),
   );
-  let shadowed = classNamesAround(program, converted);
   let taken = new Set(
     declarations.flatMap(({ specifiers }) =>
       specifiers.map(({ local }) => local.name),
@@ -201,14 +215,14 @@ async function rewrite(
   let jq = nameFor('jq');
 
   let methods = methodStarts(program);
-  let edits: Edit[] = converted.map(({ span, formula }) =>
+  let edits: Edit[] = converted.map(({ span, formula }, i) =>
     replaceBody(
       source,
       span,
       methods.has(span.start),
       comments,
       newline,
-      `${bxl}(${jq}\`${formula}\`)`,
+      `${bxl}(${jq}\`${formula}\`${asNames[i] ? `, { as: ${asNames[i]} }` : ''})`,
     ),
   );
   for (let declaration of declarations) {
@@ -220,6 +234,26 @@ async function rewrite(
     );
   }
   return applyEdits(source, edits);
+}
+
+// How the module writes a class it declares or imports. Undefined when a class
+// expression hides the name, so the field fails its read-back.
+function nameOf(
+  ref: Ref,
+  { imports }: ModuleIR,
+  shadowed: Set<string>,
+): string | undefined {
+  if (ref.kind === 'local') {
+    return shadowed.has(ref.name) ? undefined : ref.name;
+  }
+  let imported = ref.kind === 'namespace' ? '*' : ref.imported;
+  let local = imports.find(
+    (binding) =>
+      binding.specifier === ref.specifier &&
+      binding.imported === imported &&
+      !shadowed.has(binding.local),
+  )?.local;
+  return local && ref.kind === 'namespace' ? `${local}.${ref.member}` : local;
 }
 
 // Where each `computeVia() { … }` starts. Its span holds the key too.

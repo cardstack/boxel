@@ -489,6 +489,68 @@ export const slug = (s) => s.trim();`;
     assert.strictEqual(source, crlf(EVERY_FORM_CONVERTED));
   });
 
+  test('names the class of a value a body builds and keeps its import', async function (assert) {
+    let money = `import { FieldDef } from '@cardstack/base/card-api';
+export class Money extends FieldDef {}
+export class Fee extends Money {}
+export const unused = 1;`;
+    let source = `import { CardDef, contains, containsMany, field } from '@cardstack/base/card-api';
+import { Money, Fee as Charge, unused } from './money';
+import * as m from './money';
+
+export class Sample extends CardDef {
+  @field price = contains(Money, {
+    computeVia: function (this: Sample) {
+      return new Money({ amount: this.amount });
+    },
+  });
+  @field fee = contains(Money, {
+    computeVia: function (this: Sample) {
+      return new Charge({ amount: 1 });
+    },
+  });
+  @field parts = containsMany(m.Money, {
+    computeVia: function (this: Sample) {
+      return this.parts.map((n: typeof unused) => new m.Money({ amount: n }));
+    },
+  });
+  @field total = contains(Money, {
+    computeVia: function (this: Sample) {
+      return { amount: this.amount };
+    },
+  });
+}
+`;
+    let result = await convert(source, { './money': money });
+    assert.deepEqual(result.left, []);
+    assert.strictEqual(
+      result.source,
+      `import { CardDef, contains, containsMany, field } from '@cardstack/base/card-api';
+import { Money, Fee as Charge } from './money';
+import * as m from './money';
+import { bxl, jq } from '@cardstack/bxl';
+
+export class Sample extends CardDef {
+  @field price = contains(Money, {
+    computeVia: bxl(jq\`{ amount: .amount }\`, { as: Money }),
+  });
+  @field fee = contains(Money, {
+    computeVia: bxl(jq\`{ amount: 1 }\`, { as: Charge }),
+  });
+  @field parts = containsMany(m.Money, {
+    computeVia: bxl(jq\`if .parts == null then null else [.parts[] as $n | { amount: $n }] end\`, { as: m.Money }),
+  });
+  @field total = contains(Money, {
+    computeVia: bxl(jq\`{ amount: .amount }\`, { as: Money }),
+  });
+}
+`,
+    );
+    let again = await convert(result.source, { './money': money });
+    assert.strictEqual(again.source, result.source);
+    assert.deepEqual(again.converted, []);
+  });
+
   test("leaves the module alone when a field doesn't read back", async function (assert) {
     let source = cardWith(
       '',

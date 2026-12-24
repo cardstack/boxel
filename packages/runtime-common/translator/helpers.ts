@@ -1,14 +1,16 @@
 import type * as t from '@babel/types';
 import { bxl, jq } from '@cardstack/bxl';
+import { isEqual } from 'lodash-es';
 
 import { parseProgram } from '../module-ir/parse.ts';
 import { unwrap } from '../module-ir/syntax.ts';
-import type { ModuleIR } from '../module-ir/types.ts';
+import type { ModuleIR, Ref } from '../module-ir/types.ts';
 import {
   inSourceOrder,
   parameters,
   translateBody,
   translateHelper,
+  type ComputedFieldType,
   type ComputeViaTranslation,
   type EnclosingModule,
   type HelperFunction,
@@ -54,10 +56,12 @@ export class HelperTranslator {
     this.#lookupModule = lookupModule;
   }
 
-  // `source` is the text of a `computeVia` value written in `module`.
+  // `source` is the text of a `computeVia` value written in `module`. Without
+  // the `field` it computes, a body that builds a compound value is rejected.
   async translateComputeVia(
     source: string,
     module: ModuleSource,
+    field?: ComputedFieldType,
   ): Promise<ComputeViaTranslation> {
     let home = await this.#module(module);
     // Translating is synchronous, and only translating shows which imports a
@@ -65,7 +69,7 @@ export class HelperTranslator {
     // again once it has been.
     for (;;) {
       let missing = new Map<string, MissingImport>();
-      let result = this.#translate(source, home, missing);
+      let result = this.#translate(source, home, missing, field);
       if (missing.size === 0) {
         return result;
       }
@@ -94,12 +98,23 @@ export class HelperTranslator {
     source: string,
     home: HelperModule,
     missing: Map<string, MissingImport>,
+    field: ComputedFieldType | undefined,
   ): ComputeViaTranslation {
     let findIn = (
       module: HelperModule,
       missing: Map<string, MissingImport>,
     ): EnclosingModule => ({
-      findHelper: (callee) => this.#find(callee, module, missing),
+      findHelper: (callee) =>
+        functionOrNone(this.#find(callee, module, missing)),
+      findClass: (callee, declared) => {
+        let ref = refOf(callee, module.ir);
+        return ref &&
+          (isEqual(ref, declared) ||
+            (ref.kind !== 'local' &&
+              this.#find(callee, module, missing) === 'class'))
+          ? ref
+          : undefined;
+      },
       binds: (name) => module.bindings.has(name),
     });
     let translationOf = (helper: HelperFunction): TranslatedFunction => {
@@ -117,7 +132,7 @@ export class HelperTranslator {
       }
       return translated;
     };
-    let body = translateBody(source, findIn(home, missing));
+    let body = translateBody(source, findIn(home, missing), field);
     let reached = new Map<string, HelperFunction>();
     let visited = new Set<HelperFunction>();
     let reasons: TranslatorReason[] = [];
@@ -177,23 +192,27 @@ export class HelperTranslator {
     include(body);
     return {
       status: 'translated',
-      formula: { mode: 'jq', source: body.code },
+      formula: {
+        mode: 'jq',
+        source: body.code,
+        ...(body.as ? { as: body.as } : {}),
+      },
       helpers,
     };
   }
 
-  // The helper an identifier or `ns.name` names in `module`.
+  // What an identifier or `ns.name` names in `module`.
   #find(
     callee: t.Node,
     module: HelperModule,
     missing: Map<string, MissingImport>,
-  ): HelperFunction | undefined {
+  ): Found {
     let importOf = (local: string) =>
       module.ir.imports.find((binding) => binding.local === local);
     if (callee.type === 'Identifier') {
       let binding = importOf(callee.name);
       return binding
-        ? helperOrNone(this.#exportOf(binding, module, missing))
+        ? this.#exportOf(binding, module, missing)
         : module.functions.get(callee.name);
     }
     if (
@@ -206,24 +225,23 @@ export class HelperTranslator {
       if (binding?.imported === '*') {
         let { specifier } = binding;
         let imported = callee.property.name;
-        return helperOrNone(
-          this.#exportOf({ specifier, imported }, module, missing),
-        );
+        return this.#exportOf({ specifier, imported }, module, missing);
       }
     }
     return undefined;
   }
 
   // The function a module exports under a name, followed through re-exports,
-  // or `unreadable` for an export that isn't one, or that may be. Undefined
-  // when the module has no such export. When two `export *` hold the name the
-  // loader installs the last one's.
+  // `class` for a class the IR records, or `unreadable` for any other export,
+  // or for one that can't be told. Undefined when the module has no such
+  // export. When two `export *` hold the name the loader installs the last
+  // one's.
   #exportOf(
     { specifier, imported }: { specifier: string; imported: string },
     importer: HelperModule,
     missing: Map<string, MissingImport>,
     visited = new Set<string>(),
-  ): HelperFunction | 'unreadable' | undefined {
+  ): Found {
     let from = importer.ir.moduleURL;
     let key = JSON.stringify([from, specifier]);
     if (!this.#imports.has(key)) {
@@ -246,10 +264,16 @@ export class HelperTranslator {
         'from' in entry
           ? entry.from
           : imports.find((binding) => binding.local === entry.local);
-      return source
-        ? this.#exportOf(source, module, missing, visited)
-        : (module.functions.get((entry as { local: string }).local) ??
-            'unreadable');
+      if (source) {
+        return this.#exportOf(source, module, missing, visited);
+      }
+      let { local } = entry as { local: string };
+      return (
+        module.functions.get(local) ??
+        (module.ir.classes.some((cls) => cls.local === local)
+          ? 'class'
+          : 'unreadable')
+      );
     }
     if (imported === 'default') {
       return undefined;
@@ -272,10 +296,44 @@ export class HelperTranslator {
   }
 }
 
-function helperOrNone(
-  found: HelperFunction | 'unreadable' | undefined,
-): HelperFunction | undefined {
-  return found === 'unreadable' ? undefined : found;
+type Found = HelperFunction | 'class' | 'unreadable' | undefined;
+
+function functionOrNone(found: Found): HelperFunction | undefined {
+  return typeof found === 'object' ? found : undefined;
+}
+
+// The import or the module's own class that an identifier or `ns.Name` names,
+// as the IR records a reference to it.
+function refOf(node: t.Node, { imports, classes }: ModuleIR): Ref | undefined {
+  if (node.type === 'Identifier') {
+    let binding = imports.find(({ local }) => local === node.name);
+    if (binding) {
+      let { specifier, imported } = binding;
+      return imported === '*'
+        ? undefined
+        : { kind: 'import', specifier, imported };
+    }
+    return classes.some(({ local }) => local === node.name)
+      ? { kind: 'local', name: node.name }
+      : undefined;
+  }
+  if (
+    node.type === 'MemberExpression' &&
+    !node.computed &&
+    node.object.type === 'Identifier' &&
+    node.property.type === 'Identifier'
+  ) {
+    let { name } = node.object;
+    let binding = imports.find(({ local }) => local === name);
+    return binding?.imported === '*'
+      ? {
+          kind: 'namespace',
+          specifier: binding.specifier,
+          member: node.property.name,
+        }
+      : undefined;
+  }
+  return undefined;
 }
 
 interface MissingImport {
