@@ -166,7 +166,8 @@ export const DEEP_NEXT_ERRORS =
 // Added to `next` when a deep check couldn't load a module this time.
 export const DEEP_NEXT_UNAVAILABLE =
   ' A module in `deep` could not be loaded this time: call `boxel_check` ' +
-  'with `deep` again in a minute to load it.';
+  'with `deep` again in a minute to load it. If its message names a URL that ' +
+  'still fails then, check that URL.';
 
 // The most modules one deep check loads, each a render the connection's
 // module-render rate counts.
