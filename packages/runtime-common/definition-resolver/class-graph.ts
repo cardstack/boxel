@@ -18,6 +18,7 @@ import {
   baseRealmRRI,
   PREFIX_REALM_PREFIXES,
 } from '../realm-prefixes.ts';
+import type { ModuleSource } from '../translator/helpers.ts';
 import type {
   PlatformIconSpecifier,
   ResolutionError,
@@ -83,8 +84,11 @@ export class ResolutionFailure extends Error {
   }
 }
 
+// All that is needed of a module to say which one it is.
+export type ModuleAddress = Pick<ModuleIR, 'moduleURL'>;
+
 // The canonical identifier of a module, as a code ref names it.
-export function moduleOf(ir: ModuleIR): RealmResourceIdentifier {
+export function moduleOf(ir: ModuleAddress): RealmResourceIdentifier {
   return canonical(ir.moduleURL);
 }
 
@@ -152,7 +156,7 @@ type Declaration =
 // package or a host module rather than one a realm serves.
 export function realmModule(
   specifier: string,
-  ir: ModuleIR,
+  ir: ModuleAddress,
 ): RealmResourceIdentifier | undefined {
   let absolute;
   if (RELATIVE.test(specifier)) {
@@ -165,7 +169,7 @@ export function realmModule(
 
 type ModuleLookups = Pick<
   ResolverContext,
-  'lookupModuleIR' | 'lookupIconModuleIR'
+  'lookupModule' | 'lookupIconModuleIR'
 >;
 
 // Follows references between classes across modules, through their IRs. It
@@ -174,22 +178,40 @@ type ModuleLookups = Pick<
 export class ClassGraph {
   #context: ModuleLookups;
   #modules = new Map<string, Promise<ModuleIR | 'missing' | 'non-realm'>>();
+  // The authored source of each realm module read.
+  #sources = new Map<string, string>();
   #lineages = new Map<ClassIR, Promise<Lineage>>();
   #fields = new Map<ClassIR, Promise<Map<string, ResolvedField>>>();
 
   // `root` is a module the caller has read already.
-  constructor(context: ModuleLookups, root?: ModuleIR) {
+  constructor(context: ModuleLookups, root?: ModuleSource) {
     this.#context = context;
     if (root) {
-      this.#modules.set(moduleOf(root), Promise.resolve(root));
+      this.#modules.set(moduleOf(root.ir), Promise.resolve(root.ir));
+      this.#sources.set(moduleOf(root.ir), root.source);
     }
+  }
+
+  // A realm module this graph has read, with its authored source.
+  withSource(ir: ModuleIR): ModuleSource {
+    return { ir, source: this.#sources.get(moduleOf(ir))! };
+  }
+
+  // The module a specifier written in the module at `from` names, or undefined
+  // when no realm serves it.
+  async importedModule(
+    specifier: string,
+    from: string,
+  ): Promise<ModuleSource | undefined> {
+    let ir = await this.#import(specifier, { moduleURL: from }, false);
+    return ir && this.withSource(ir);
   }
 
   // The module a specifier names, or undefined when no realm serves it. The
   // platform's icon modules are found only when following an icon.
   async #import(
     specifier: string,
-    from: ModuleIR,
+    from: ModuleAddress,
     forIcon: boolean,
   ): Promise<ModuleIR | undefined> {
     let identifier: ResolutionError['module'] | undefined = realmModule(
@@ -216,7 +238,7 @@ export class ClassGraph {
     if (!pending) {
       pending = isPlatformIcon(identifier)
         ? this.#context.lookupIconModuleIR(identifier)
-        : this.#context.lookupModuleIR(identifier);
+        : this.#readModule(identifier);
       this.#modules.set(identifier, pending);
     }
     let ir = await pending;
@@ -231,6 +253,17 @@ export class ClassGraph {
     }
     assertParsed(ir);
     return ir;
+  }
+
+  async #readModule(
+    identifier: RealmResourceIdentifier,
+  ): Promise<ModuleIR | 'missing' | 'non-realm'> {
+    let found = await this.#context.lookupModule(identifier);
+    if (typeof found === 'string') {
+      return found;
+    }
+    this.#sources.set(moduleOf(found.ir), found.source);
+    return found.ir;
   }
 
   // What a reference written in `from` names.

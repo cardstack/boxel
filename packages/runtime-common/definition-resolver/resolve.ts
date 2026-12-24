@@ -4,6 +4,7 @@ import { internFieldDefinitions } from '../intern-field-definitions.ts';
 import type { FieldIR, JsonLike, ModuleIR, Ref } from '../module-ir/types.ts';
 import type { Query } from '../query.ts';
 import { isSerializerName, type SerializerName } from '../serializers/names.ts';
+import type { ModuleSource } from '../translator/helpers.ts';
 import {
   assertParsed,
   baseDefRef,
@@ -40,7 +41,8 @@ import type {
 // Compiles one module's IR into its resolved definitions, one for each export
 // that is a card or field definition. It runs no card code and loads no
 // module: what it needs of other modules, the base realm's included, it reads
-// from their IRs.
+// from their IRs. A computed field written in JavaScript is translated to BXL
+// from the module's authored source, with the functions it calls.
 //
 // An export is a definition when its `extends` chain reaches a base realm card
 // or field class. A definition that reaches a form outside the supported
@@ -48,10 +50,11 @@ import type {
 // reason for each. One that can't be built at all, because a module it
 // reaches is missing or doesn't parse, is an error instead.
 export async function resolveModuleDefinitions(
-  ir: ModuleIR,
+  module: ModuleSource,
   context: ResolverContext,
 ): Promise<ResolvedModule> {
-  let graph = new ClassGraph(context, ir);
+  let { ir } = module;
+  let graph = new ClassGraph(context, module);
   let builder = new DefinitionResolver(graph, context);
   let names: Set<string>;
   try {
@@ -178,9 +181,10 @@ class DefinitionResolver {
     let { depth } = familyOf(lineage);
     let serializerName = serializerNameOf(lineage);
     let icon = await this.#iconOf(shape);
+    let { translated, ...computedFields } = await this.#computedFieldsOf(shape);
     return {
       ...shape.definition,
-      ...(await this.#computedFieldsOf(shape)),
+      ...computedFields,
       ...(operations ? { operations } : {}),
       extends: [
         ...shape.refs.slice(1, depth),
@@ -194,19 +198,26 @@ class DefinitionResolver {
       route: 'browser',
       translation: reasons.list.length
         ? { status: 'rejected', reasons: reasons.list }
-        : { status: 'authored' },
+        : translated.length
+          ? { status: 'translated', fields: translated }
+          : { status: 'authored' },
     };
   }
 
-  // The definition's fields with their formulas, and the helpers those reach.
+  // The definition's fields with their formulas, the helpers those reach, and
+  // the names of the fields whose formula is a translation.
   async #computedFieldsOf({
     definition,
     lineage,
+    fields,
     refOf,
   }: Shape): Promise<
-    Pick<ResolvedDefinition, 'fields' | 'fieldDefs' | 'helpers'>
+    Pick<ResolvedDefinition, 'fields' | 'fieldDefs' | 'helpers'> & {
+      translated: string[];
+    }
   > {
     let helpers = new HelperTable();
+    let translated: string[] = [];
     let entries: [string, ResolvedFieldDefinition][] = [];
     for (let [name, id] of Object.entries(definition.fields)) {
       let computed = await this.#formulas.computedField(
@@ -215,12 +226,19 @@ class DefinitionResolver {
         refOf,
         helpers,
       );
+      if (computed && isUnread(fields.get(name)!.field.options.computeVia)) {
+        translated.push(name);
+      }
       entries.push([
         name,
         { ...definition.fieldDefs[id], ...(computed ? { computed } : {}) },
       ]);
     }
-    return { ...internFieldDefinitions(entries), helpers: helpers.entries };
+    return {
+      ...internFieldDefinitions(entries),
+      helpers: helpers.entries,
+      translated,
+    };
   }
 
   // The nearest declared icon decides, as it does for a class in a tab. When
