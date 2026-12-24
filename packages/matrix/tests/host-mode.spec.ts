@@ -722,10 +722,11 @@ test.describe('Host submode preview', () => {
 
     // A visitor who isn't signed in may read nothing in a private realm, and
     // host mode answers a card it refuses them as not found.
+    // The option's label takes the click: its text covers the radio.
     await page
-      .locator(
-        '[data-test-preview-viewer] [data-test-pretui-segmented-option="visitor"]',
-      )
+      .locator('[data-test-preview-viewer] label', {
+        has: page.locator('[data-test-pretui-segmented-option="visitor"]'),
+      })
       .click();
     await expect(frameElement).toHaveAttribute('name', 'boxel-visitor-preview');
     await expect(frame.locator('[data-test-host-mode-404]')).toBeVisible({
