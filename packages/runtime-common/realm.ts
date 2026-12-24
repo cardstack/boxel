@@ -3574,7 +3574,9 @@ export interface WriteOptions {
 
 // One file of a platform rewrite (see `Realm.rewriteFiles`): the text to store
 // at `path`, and the hash of the content it was computed from, as
-// `computeContentHash` gives it.
+// `computeContentHash` gives it. A rewrite only changes files that exist: it
+// can't create, delete or move one, and a path that holds no file comes back
+// as a conflict.
 export interface RealmFileRewrite {
   path: LocalPath;
   content: string;
@@ -8088,7 +8090,8 @@ export class Realm {
   // Each file is compared, under the write locks, with the content the caller
   // computed its rewrite from. A file that has changed since is left alone and
   // named in the result, and the rest are committed. The bytes are stored as
-  // given: no card is serialized again.
+  // given: no card is serialized again, so a card document has to arrive in
+  // the 2-space form a realm stores (ADR 035 §1.1).
   //
   // It returns once the files are durable and their index pass is queued. The
   // pass runs at the system tier in `boxel-system`'s own lanes, so it never
@@ -8097,7 +8100,10 @@ export class Realm {
   // does, for the whole fan-out when it changed a module. A rewritten module
   // must compute what it computed before: until the pass lands, writes read
   // the values its dependents were indexed with (see
-  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`).
+  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`). The base
+  // realm's pass runs at the user tier instead (see
+  // `systemInitiatedIndexPriority`), so it is claimed alongside people's
+  // passes, and writes that read indexed values wait for it.
   //
   // Neither the write nor the pass announces anything to subscribers, so a
   // browser with a rewritten file open keeps the copy it has. Code mode sends
