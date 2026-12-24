@@ -30,7 +30,7 @@ import { resolveRangeHeader } from './http-range.ts';
 import { isPlainObject } from './is-plain-object.ts';
 import {
   awaitRealmIndexSettled,
-  awaitWriteIndexed,
+  awaitWritesIndexed,
   INDEX_WRITING_JOB_TYPES,
   indexLag,
   readLaneHoldersBestEffort,
@@ -4440,7 +4440,9 @@ function automationRunCardCodec(
 // The indexing errors route's codec around `indexingErrors`: a request that
 // asks not to wait on indexing, or one from inside a render, answers from the
 // index as it stands. `?touchedBy=<client request id>&waitMs=<n>` asks for
-// the report on that one write; a `waitMs` that isn't a whole number reaches
+// the report on that one write, and `touchedBy` repeated asks for the report
+// on each of those writes (so over the route a list of one is the one-write
+// report); a `waitMs` that isn't a whole number reaches
 // the procedure as one it refuses. The stored error documents lose their stacks for a
 // caller the realm withholds them from (`Disclosure.withholdStacks`), as a
 // 200 that reports them.
@@ -4451,12 +4453,16 @@ const indexingErrorsCodec: RealmCodec<
   target: (request) => ({ url: request.url }),
   input: async (request) => {
     let search = new URL(request.url).searchParams;
-    let touchedBy = search.get('touchedBy');
+    let touchedBy = search.getAll('touchedBy');
     let waitMs = search.get('waitMs');
     return {
       url: request.url,
       skipIndexWait: skipsIndexWait(request),
-      ...(touchedBy !== null ? { touchedBy } : {}),
+      ...(touchedBy.length === 1
+        ? { touchedBy: touchedBy[0] }
+        : touchedBy.length > 1
+          ? { touchedBy }
+          : {}),
       ...(waitMs !== null
         ? { waitMs: /^\d+$/.test(waitMs) ? Number(waitMs) : NaN }
         : {}),
@@ -26813,8 +26819,8 @@ export class Realm {
         return key ? await this.#runHasStaged(key) : false;
       },
       drainForIndexReport: (wait) => this.#drainForIndexReportWait(wait),
-      writeIndexOutcome: (clientRequestId, waitMs) =>
-        awaitWriteIndexed(this.#dbAdapter, this.url, clientRequestId, {
+      writeIndexOutcomes: (clientRequestIds, waitMs) =>
+        awaitWritesIndexed(this.#dbAdapter, this.url, clientRequestIds, {
           timeoutMs: waitMs,
         }),
       indexingErrorRows: (urls) => this.#indexingErrorRows(urls),

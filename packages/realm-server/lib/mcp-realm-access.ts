@@ -352,8 +352,8 @@ export function inProcessRealmAccess(
     // Through the realm's own `execute`, as the indexing errors route is
     // served, waiting on indexing as a request that doesn't ask to skip the
     // wait does. `touchedBy` and `waitMs` reach the procedure as the route's
-    // query reads them, so the report on one write, and a filter it refuses
-    // `invalid-input`, are the route's.
+    // query reads them, so the report on one write or several, and a filter
+    // it refuses `invalid-input`, are the route's.
     indexingErrors: (input, caller) =>
       runInRealm(host, input.realm, indexingErrors, caller, {
         input: ({ url }) => ({
