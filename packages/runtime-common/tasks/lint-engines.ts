@@ -358,7 +358,7 @@ export async function lintOne(
 
 // Checks a module's definitions in the source exactly as given: only the
 // `definition-syntax` rule runs, nothing is fixed or formatted, and lines and
-// columns are the source's own. A source that ESLint can't parse gets its parse
+// columns are the source's own. A source that can't be parsed gets its parse
 // error, so that it isn't mistaken for one with nothing to report.
 export async function checkDefinitions(
   source: string,
@@ -372,6 +372,11 @@ export async function checkDefinitions(
       runESLint(source, filename, helperNames),
     );
     for (const m of found.messages) {
+      // `ruleFilter` leaves in ESLint's complaints about the source's own
+      // directive comments, such as one that names a rule the config lacks.
+      if (m.ruleId !== DEFINITION_SYNTAX_RULE_ID && !m.fatal) {
+        continue;
+      }
       messages.push({
         ...toLintMessage(m),
         ...(m.messageId
@@ -383,6 +388,9 @@ export async function checkDefinitions(
           : {}),
       });
     }
+    if (messages.length === 0) {
+      messages.push(...(await definitionParseErrors(source, filename)));
+    }
   }
   return {
     passed: !messages.some((m) => m.severity === 2),
@@ -390,6 +398,43 @@ export async function checkDefinitions(
     fixed: false,
     messages,
   };
+}
+
+// Why the parser that reads definitions can't read this source, if it can't.
+// That parser rejects some sources ESLint's accepts, such as one that imports
+// a name twice, and the rule reports nothing for them: a lint's other rules, or
+// the compiler, say what is wrong.
+async function definitionParseErrors(
+  source: string,
+  filename: string,
+): Promise<LintMessage[]> {
+  const { parseModuleIR } = await import('../module-ir/parse.ts');
+  let message: string;
+  let start = 0;
+  try {
+    const { parseError } = await parseModuleIR(filename, source);
+    if (!parseError) {
+      return [];
+    }
+    message = parseError.message;
+    start = parseError.span.start;
+  } catch (e) {
+    if (!(e instanceof RangeError)) {
+      throw e;
+    }
+    message = 'the module is nested too deeply to read its definitions';
+  }
+  const before = source.slice(0, start).split(/\r\n|[\r\n\u2028\u2029]/);
+  return [
+    {
+      ruleId: null,
+      severity: 2,
+      message: `Parsing error: ${message}`,
+      line: before.length,
+      column: before[before.length - 1].length + 1,
+      source: 'eslint',
+    },
+  ];
 }
 
 function toLintMessage(m: Linter.LintMessage): LintMessage {
@@ -431,6 +476,7 @@ async function runESLint(
       messages: [
         {
           ruleId: null,
+          fatal: true,
           severity: 2,
           message: `ESLint failed to process source: ${
             e && typeof e === 'object' && 'message' in e

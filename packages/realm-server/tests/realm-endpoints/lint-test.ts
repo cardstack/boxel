@@ -1064,22 +1064,74 @@ export class Person extends CardDef { static displayName='Person';
         process.env.INDEXING_STAGE = 'browser-fallback';
         let thread = new LintThread();
         try {
-          let source = `${UNFORMATTED}export class Broken extends {\n`;
-          let result = await lintArgs(
-            { source, filename: 'person.gts', check: 'definitions' },
-            thread,
-          );
-          assert.false(result.passed);
-          assert.strictEqual(result.output, source);
-          assert.strictEqual(result.stage, 'browser-fallback');
+          for (let [name, source, line, column] of [
+            [
+              'an unfinished class',
+              `${UNFORMATTED}export class Broken extends {\n`,
+              12,
+              31,
+            ],
+            // ESLint's parser accepts these two. The one that reads
+            // definitions doesn't.
+            [
+              'a name imported twice',
+              `import { field } from '@cardstack/base/card-api';\n${UNFORMATTED}`,
+              2,
+              29,
+            ],
+            [
+              'a class declared twice',
+              `${UNFORMATTED}export class Person extends CardDef {}\n`,
+              12,
+              14,
+            ],
+          ] as const) {
+            let result = await lintArgs(
+              { source, filename: 'person.gts', check: 'definitions' },
+              thread,
+            );
+            assert.false(result.passed, name);
+            assert.strictEqual(result.output, source, name);
+            assert.strictEqual(result.stage, 'browser-fallback', name);
+            assert.deepEqual(
+              result.messages.map(
+                ({ ruleId, severity, line, column, code }) => ({
+                  ruleId,
+                  severity,
+                  line,
+                  column,
+                  code,
+                }),
+              ),
+              [{ ruleId: null, severity: 2, line, column, code: undefined }],
+              name,
+            );
+          }
+        } finally {
+          await thread.terminate();
+        }
+      });
+
+      test('a check leaves out what ESLint says about directive comments for other rules', async function (assert) {
+        process.env.INDEXING_STAGE = 'browser-fallback';
+        let thread = new LintThread();
+        try {
+          let source = `/* eslint no-console: "bogus" */
+// eslint-disable-next-line import/no-unresolved
+export const answer = 42;
+`;
           assert.deepEqual(
-            result.messages.map(({ ruleId, severity, line, code }) => ({
-              ruleId,
-              severity,
-              line,
-              code,
-            })),
-            [{ ruleId: null, severity: 2, line: 12, code: undefined }],
+            await lintArgs(
+              { source, filename: 'answer.gts', check: 'definitions' },
+              thread,
+            ),
+            {
+              passed: true,
+              output: source,
+              fixed: false,
+              messages: [],
+              stage: 'browser-fallback',
+            },
           );
         } finally {
           await thread.terminate();
