@@ -446,7 +446,14 @@ export const jsSemanticsCases: CoverageCase[] = [
                 covers,
                 source,
                 input: { value, args: given },
-                ...javaScriptGives(() => (value as any)[method](...given)),
+                // A `null` to look for may have been `undefined`, which
+                // JavaScript wouldn't find in a list that holds `null`.
+                ...(name === 'js_includes' &&
+                given[0] === null &&
+                Array.isArray(value) &&
+                value.includes(null)
+                  ? { throws: /`undefined` from `null`/ }
+                  : javaScriptGives(() => (value as any)[method](...given))),
               }),
             ),
         ),
