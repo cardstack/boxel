@@ -15,7 +15,7 @@
 // and the realm judges it. In order:
 //
 // 1. Who may call: a user, a caller who presented no credential, an
-//    automation run, as the route's posture admits them.
+//    automation run, a worker job, as the route's posture admits them.
 // 2. What the credential itself allows. For a run, its admission: the
 //    person it acts as kept their sessions, its row says it is running,
 //    owned by the token's attempt, as the token's person, and that person
@@ -29,7 +29,8 @@
 //    by the controller, and not here.
 // 5. The target: nothing to judge for the caller; for a realm, its ACL
 //    (the caller's own row, `*`, and `users` for a user with an account),
-//    the realm's administrators for `administer`, its direct writers for a
+//    the realm's administrators for `administer` or where the posture asks
+//    for them at another level (`asAdministrator`), its direct writers for a
 //    call made in a person's name; for several realms, which the caller
 //    reads, which it reaches only through their policy, and which serve it
 //    nothing (`clearRealms`). For a caller who presented no credential on a
@@ -42,7 +43,10 @@
 // admission straight to its clearance: it has no secure session, no OAuth
 // ceiling and no realm to be judged in. A run refused because its person is
 // no longer a direct writer is stopped as well, as a realm's Clear stops it,
-// so every later call answers that the run is not running. Clear doesn't
+// so every later call answers that the run is not running. A worker job acts
+// for the platform and names no user, so it has no credential to judge, no
+// secure session and no ceiling, and no realm's ACL is asked about it: only
+// the archived seal can refuse it once the route admits it. Clear doesn't
 // clear the server as a target, and throws for one.
 
 import {
@@ -145,6 +149,12 @@ export async function clear<C extends ServerCallers>(
   if (target.kind === 'server') {
     throw new Error(
       `the realm server's Clear does not clear a ${target.kind} target (${descriptor.name})`,
+    );
+  }
+
+  if (posture.asAdministrator && target.kind !== 'realm') {
+    throw new Error(
+      `${descriptor.name} asks for administrators, which are judged only for a realm target`,
     );
   }
 
@@ -302,11 +312,13 @@ function admits<C extends ServerCallers>(
 ): requester is AdmittedRequester<C> {
   switch (requester.kind) {
     case 'user':
-      return callers !== 'run';
+      return callers !== 'run' && callers !== 'worker';
     case 'anonymous':
       return callers === 'user-or-anonymous';
     case 'run':
       return admitsRuns(callers);
+    case 'worker':
+      return callers === 'worker';
     default:
       return false;
   }
@@ -573,8 +585,15 @@ async function judgeRealm(
       )
     : [...(rows['*'] ?? [])];
 
+  // A route that asks for the realm's administrators at `read` or `write`
+  // (`asAdministrator`) admits the callers `administer` does. The archived
+  // seal still applies at the route's own level: only `administer` passes it
+  // (ADR 056 §1.5).
+  let administers = level === 'administer' || posture.asAdministrator === true;
   let allowed: boolean;
-  if (level === 'administer') {
+  if (requester.kind === 'worker') {
+    allowed = true;
+  } else if (level === 'administer' || posture.asAdministrator) {
     allowed =
       !!user &&
       isRealmAdministrator(
@@ -598,14 +617,14 @@ async function judgeRealm(
     if (!user) {
       return refusal(
         requester,
-        level === 'administer' ? 'final' : 'unauthenticated',
+        administers ? 'final' : 'unauthenticated',
         { code: 'authentication-required' },
         `Authorization required for realm ${target.realm}`,
       );
     }
     return refusal(
       requester,
-      level === 'administer' ? 'final' : 'insufficient',
+      administers ? 'final' : 'insufficient',
       { code: 'forbidden' },
       posture.messages?.forbidden?.(user, target.realm) ??
         `${user} does not have enough permission to ${level} ${target.realm}`,

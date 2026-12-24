@@ -1324,44 +1324,44 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_delegate-session',
     checksItself('ai-bot delegation signature', handleDelegateSession(args)),
   );
-  // Handles a worker-originated request bridged in through the worker manager,
-  // dispatched on its `type`. Shared-secret authenticated (HMAC over body +
-  // timestamp), same as /_delegate-session — auth is inside the handler.
+  // Handles a request from a worker container, dispatched on its `type`.
+  // Shared-secret authenticated (HMAC over body + timestamp), same as
+  // /_delegate-session — auth is inside the handler.
   router.post(
     '/_worker-request',
-    checksItself('worker request signature', handleWorkerRequest(args)),
+    checksItself('worker request signature', handleWorkerRequest(server)),
   );
   router.get(
     '/_check-boxel-domain-availability',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleCheckBoxelDomainAvailabilityRequest(args),
+    handleCheckBoxelDomainAvailabilityRequest(server),
   );
   router.get(
     '/_boxel-claimed-domains',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleGetBoxelClaimedDomainRequest(args),
+    handleGetBoxelClaimedDomainRequest(server),
   );
   router.post(
     '/_boxel-claimed-domains',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleClaimBoxelDomainRequest(args),
+    handleClaimBoxelDomainRequest(server),
   );
   router.delete(
     '/_boxel-claimed-domains/:claimedDomainId',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleDeleteBoxelClaimedDomainRequest(args),
+    handleDeleteBoxelClaimedDomainRequest(server),
   );
   // A realm's host URLs: the addresses it is served at besides its own URL
   // (ADR 033). See `handlers/handle-host-urls.ts`.
   router.get(
     '/_host-urls',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleListHostURLs(args),
+    handleListHostURLs(server),
   );
   router.get(
     '/_host-urls/home-page-check',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleHostURLHomePageCheck(args),
+    handleHostURLHomePageCheck(server),
   );
   router.get(
     '/_host-urls/visitor-access',
@@ -1371,17 +1371,17 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_host-urls',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleMountHostURL(args),
+    handleMountHostURL(server),
   );
   router.patch(
     '/_host-urls/:id',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleUpdateHostURL(args),
+    handleUpdateHostURL(server),
   );
   router.delete(
     '/_host-urls/:id',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleUnmountHostURL(args),
+    handleUnmountHostURL(server),
   );
   // Whether Boxel Connect is available on a site (`lib/boxel-connect.ts`).
   router.get(

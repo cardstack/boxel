@@ -45,6 +45,7 @@ import {
   fileMeta,
   fileMetaPermissionsPath,
 } from '@cardstack/runtime-common/realm-procedures/procedures/file-meta';
+import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import {
   discoveryHead,
   discoveryHeadPermissionsPath,
@@ -1473,6 +1474,146 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         'card type summary unavailable: this run has staged files, and the index holds only what the realm made from the committed ones',
       );
       assert.deepEqual(asked, { staged: 1, summary: 0 });
+    });
+  });
+
+  module('listDirectory', function () {
+    // A folder of 250 files and a `.history` folder, which the realm answers
+    // unsorted, over a host that records each date it is asked for.
+    const NAMES = Array.from(
+      { length: 250 },
+      (_, i) => `card-${String(i).padStart(3, '0')}.json`,
+    );
+    const FOLDER = `${REALM}people/`;
+
+    function folderHost() {
+      let reads: string[] = [];
+      let host = {
+        paths,
+        directoryEntries: async (url: URL) =>
+          url.href === FOLDER
+            ? [
+                { name: '.history', kind: 'directory' as const },
+                ...NAMES.map((name) => ({ name, kind: 'file' as const })),
+              ]
+                .reverse()
+                .map((entry) => ({ ...entry, path: `people/${entry.name}` }))
+            : undefined,
+        stagedPathsUnder: unexpected('stagedPathsUnder'),
+        stagedRemovalsUnder: unexpected('stagedRemovalsUnder'),
+        // Each file's date is its number, so a date names the file it is of.
+        lastModified: async (path: LocalPath) => {
+          reads.push(`lastModified ${path}`);
+          return Number(path.slice(-8, -5));
+        },
+        createdAt: async (path: LocalPath) => {
+          reads.push(`createdAt ${path}`);
+          return 5000 + Number(path.slice(-8, -5));
+        },
+        warn: unexpected('warn'),
+      };
+      return { host, reads };
+    }
+
+    function datesOf(names: string[]) {
+      return names.flatMap((name) => [
+        `createdAt people/${name}`,
+        `lastModified people/${name}`,
+      ]);
+    }
+
+    function fileEntry(name: string, dated: boolean) {
+      let number = Number(name.slice(-8, -5));
+      return {
+        links: { related: `${FOLDER}${name}` },
+        meta: dated
+          ? {
+              kind: 'file',
+              lastModified: number,
+              resourceCreatedAt: 5000 + number,
+            }
+          : { kind: 'file' },
+      };
+    }
+
+    test('without paging, lists the whole folder sorted, every file with its dates, and no total', async function (assert) {
+      let { host, reads } = folderHost();
+      let { executed } = await execute(listDirectory, { url: FOLDER }, host);
+      let listing = resultOf(executed)!;
+      assert.deepEqual(listing, {
+        data: {
+          id: FOLDER,
+          type: 'directory',
+          relationships: {
+            '.history/': {
+              links: { related: `${FOLDER}.history/` },
+              meta: { kind: 'directory' },
+            },
+            ...Object.fromEntries(
+              NAMES.map((name) => [name, fileEntry(name, true)]),
+            ),
+          },
+        },
+      });
+      assert.deepEqual(
+        Object.keys(listing.data.relationships!),
+        ['.history/', ...NAMES],
+        'in sorted order',
+      );
+      assert.deepEqual(reads, datesOf(NAMES));
+    });
+
+    test('a page without dates reads no dates, and counts the folder without the names left out', async function (assert) {
+      let { host, reads } = folderHost();
+      let { executed } = await execute(
+        listDirectory,
+        {
+          url: FOLDER,
+          page: { number: 1, size: 100 },
+          omitDates: true,
+          omitNames: ['.history'],
+        },
+        host,
+      );
+      let listing = resultOf(executed)!;
+      assert.deepEqual(listing.meta, { total: 250 });
+      assert.deepEqual(
+        listing.data.relationships,
+        Object.fromEntries(
+          NAMES.slice(100, 200).map((name) => [name, fileEntry(name, false)]),
+        ),
+      );
+      assert.deepEqual(
+        Object.keys(listing.data.relationships!),
+        NAMES.slice(100, 200),
+        'in sorted order',
+      );
+      assert.deepEqual(reads, [], 'no date is read');
+    });
+
+    test('a page with dates reads only the dates of its own files', async function (assert) {
+      let { host, reads } = folderHost();
+      let { executed } = await execute(
+        listDirectory,
+        { url: FOLDER, page: { number: 2, size: 100 } },
+        host,
+      );
+      let listing = resultOf(executed)!;
+      // `.history/` sorts first, so it is counted and pushes the files on.
+      assert.deepEqual(listing.meta, { total: 251 });
+      let pageNames = NAMES.slice(199);
+      assert.deepEqual(
+        listing.data.relationships,
+        Object.fromEntries(
+          pageNames.map((name) => [name, fileEntry(name, true)]),
+        ),
+      );
+      assert.deepEqual(
+        Object.keys(listing.data.relationships!),
+        pageNames,
+        'in sorted order',
+      );
+      assert.deepEqual(reads, datesOf(pageNames));
     });
   });
 

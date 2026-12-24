@@ -1,6 +1,7 @@
 // `checkWrites` and `boxel_check` with a fake `RealmAccess` that reports on
-// one write as the realm does (`meta.write`): each check and what it tells the
-// model next, the budget, refusals, and the tool's answer over several writes.
+// a list of writes as the realm does (`meta.writes`, and each finding once in
+// `data`): each check and what it tells the model next, the budget, refusals,
+// and the tool's answer over several writes.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -39,40 +40,64 @@ function finding(url: string, type = 'indexing-error'): JsonApiResource {
   return { type, id: url, attributes: { url, message: `${url} is broken` } };
 }
 
-function reportOn(
-  touchedBy: string,
-  outcome: string,
-  extra: { data?: JsonApiResource[]; failure?: string; complete?: false } = {},
-): JsonApiDocument {
-  return {
-    data: extra.data ?? [],
-    meta: {
-      transientRenderRetriesExhausted: 0,
-      write: {
-        touchedBy,
-        outcome,
-        ...(extra.failure ? { failure: extra.failure } : {}),
-        ...(extra.complete === false ? { complete: false } : {}),
-      },
-    },
-  };
+// What the fake realm says about one write: its report, and the findings on
+// what its indexing rewrote.
+interface Written {
+  outcome: string;
+  data?: JsonApiResource[];
+  failure?: string;
+  complete?: false;
 }
 
-type Answer = JsonApiDocument | RealmRefusal | Promise<never>;
+function reportOn(
+  outcome: string,
+  extra: { data?: JsonApiResource[]; failure?: string; complete?: false } = {},
+): Written {
+  return { outcome, ...extra };
+}
 
-// A realm that answers each write by its id, and remembers what it was asked.
-function realm(
-  answers: Record<string, Answer>,
-  asked: IndexingErrorsInput[] = [],
-): RealmAccess {
+// A realm's whole answer to the check's one call: the writes it reports on
+// by id, a document as it stands, a refusal, or no answer.
+type Answer =
+  | Record<string, Written>
+  | JsonApiDocument
+  | RealmRefusal
+  | Promise<never>;
+
+// A realm that answers the writes it is asked about together, as the realm
+// does: one report per write it knows in `meta.writes`, and each finding on
+// what they rewrote once in `data`. It remembers what it was asked.
+function realm(answer: Answer, asked: IndexingErrorsInput[] = []): RealmAccess {
   return realmAccessWith({
     async indexingErrors(input) {
       asked.push(input);
-      let answer = answers[input.touchedBy ?? ''];
-      if (!answer) {
-        throw new Error(`no answer for ${input.touchedBy}`);
+      if (
+        answer instanceof Promise ||
+        'refused' in answer ||
+        'data' in answer
+      ) {
+        return answer as JsonApiDocument | RealmRefusal;
       }
-      return answer;
+      let writes = answer as Record<string, Written>;
+      let ids = Array.isArray(input.touchedBy) ? input.touchedBy : [];
+      let data = new Map<string, JsonApiResource>();
+      for (let id of ids) {
+        for (let found of writes[id]?.data ?? []) {
+          data.set(`${found.type} ${found.id}`, found);
+        }
+      }
+      return {
+        data: [...data.values()],
+        meta: {
+          transientRenderRetriesExhausted: 0,
+          writes: ids
+            .filter((id) => writes[id])
+            .map((id) => {
+              let { data: _data, ...report } = writes[id];
+              return { touchedBy: id, ...report };
+            }),
+        },
+      };
     },
   });
 }
@@ -80,13 +105,13 @@ function realm(
 const NEVER = () => new Promise<never>(() => {});
 
 async function check(
-  answers: Record<string, Answer>,
+  answer: Answer,
   writeIds: string[],
   budgetMs = CHECK_BUDGET_MS,
   asked: IndexingErrorsInput[] = [],
 ): Promise<WriteCheck> {
   let result = await checkWrites(
-    realm(answers, asked),
+    realm(answer, asked),
     READER,
     { workspace: NOTES, writeIds },
     { budgetMs },
@@ -95,20 +120,17 @@ async function check(
   return result as WriteCheck;
 }
 
-test('asks the workspace about each write by its id, waiting within the budget', async () => {
+test('asks the workspace about every write in one call, waiting within the budget', async () => {
   let asked: IndexingErrorsInput[] = [];
   let result = await check(
-    { w1: reportOn('w1', 'clean'), w2: reportOn('w2', 'clean') },
+    { w1: reportOn('clean'), w2: reportOn('clean') },
     ['w1', 'w2'],
     CHECK_BUDGET_MS,
     asked,
   );
   assert.deepEqual(
     asked.map(({ realm, touchedBy }) => ({ realm, touchedBy })),
-    [
-      { realm: NOTES, touchedBy: 'w1' },
-      { realm: NOTES, touchedBy: 'w2' },
-    ],
+    [{ realm: NOTES, touchedBy: ['w1', 'w2'] }],
   );
   for (let { waitMs } of asked) {
     assert.ok(
@@ -129,15 +151,15 @@ test('asks the workspace about each write by its id, waiting within the budget',
 
 test('never asks the realm to wait past its cap, or less than not at all', async () => {
   let asked: IndexingErrorsInput[] = [];
-  await check({ w1: reportOn('w1', 'clean') }, ['w1'], 120_000, asked);
-  await check({ w1: reportOn('w1', 'clean') }, ['w1'], 10, asked);
+  await check({ w1: reportOn('clean') }, ['w1'], 120_000, asked);
+  await check({ w1: reportOn('clean') }, ['w1'], 10, asked);
   assert.deepEqual(
     asked.map(({ waitMs }) => waitMs),
     [MAX_WRITE_WAIT_MS, 0],
   );
 });
 
-test('lists the findings on what the writes indexed, dependents included, once each', async () => {
+test("lists the realm's findings on what the writes indexed, dependents included", async () => {
   let card = finding(`${NOTES}Person/1.json`);
   let stale = finding(
     `${NOTES}Person/2.json`,
@@ -145,8 +167,8 @@ test('lists the findings on what the writes indexed, dependents included, once e
   );
   let result = await check(
     {
-      w1: reportOn('w1', 'errors', { data: [card, stale] }),
-      w2: reportOn('w2', 'errors', { data: [card] }),
+      w1: reportOn('errors', { data: [card, stale] }),
+      w2: reportOn('errors', { data: [card] }),
     },
     ['w1', 'w2'],
   );
@@ -157,7 +179,7 @@ test('lists the findings on what the writes indexed, dependents included, once e
 });
 
 test('a write not indexed within the wait is pending', async () => {
-  let result = await check({ w1: reportOn('w1', 'pending') }, ['w1']);
+  let result = await check({ w1: reportOn('pending') }, ['w1']);
   assert.deepEqual(result, {
     indexed: false,
     checks: 'pending',
@@ -167,11 +189,11 @@ test('a write not indexed within the wait is pending', async () => {
 });
 
 test('a write whose indexing has not started is pending, and says the content may be unchanged', async () => {
-  let result = await check({ w1: reportOn('w1', 'no-index-pass') }, ['w1']);
+  let result = await check({ w1: reportOn('no-index-pass') }, ['w1']);
   assert.equal(result.checks, 'pending');
   assert.equal(result.next, CHECK_NEXT['not-started']);
   let mixed = await check(
-    { w1: reportOn('w1', 'no-index-pass'), w2: reportOn('w2', 'pending') },
+    { w1: reportOn('no-index-pass'), w2: reportOn('pending') },
     ['w1', 'w2'],
   );
   assert.equal(
@@ -181,8 +203,8 @@ test('a write whose indexing has not started is pending, and says the content ma
   );
   let both = await check(
     {
-      w1: reportOn('w1', 'no-index-pass'),
-      w2: reportOn('w2', 'no-index-pass'),
+      w1: reportOn('no-index-pass'),
+      w2: reportOn('no-index-pass'),
     },
     ['w1', 'w2'],
   );
@@ -196,8 +218,8 @@ test('a write whose indexing has not started is pending, and says the content ma
 test('a workspace whose indexing failed says why, and outranks every other check', async () => {
   let result = await check(
     {
-      w1: reportOn('w1', 'errors', { data: [finding(`${NOTES}a.gts`)] }),
-      w2: reportOn('w2', 'index-failed', { failure: 'the job was rejected' }),
+      w1: reportOn('errors', { data: [finding(`${NOTES}a.gts`)] }),
+      w2: reportOn('index-failed', { failure: 'the job was rejected' }),
     },
     ['w1', 'w2'],
   );
@@ -209,10 +231,11 @@ test('a workspace whose indexing failed says why, and outranks every other check
   ]);
 });
 
-test("a realm that doesn't report on one write can't check it", async () => {
-  let result = await check({ w1: { data: [finding(`${NOTES}a.gts`)] } }, [
-    'w1',
-  ]);
+test("a realm that doesn't report on a write can't check it", async () => {
+  let result = await check(
+    { data: [finding(`${NOTES}a.gts`)], meta: {} } as JsonApiDocument,
+    ['w1'],
+  );
   assert.equal(result.checks, 'unavailable');
   assert.equal(result.next, CHECK_NEXT.unavailable);
   assert.equal(
@@ -223,7 +246,7 @@ test("a realm that doesn't report on one write can't check it", async () => {
 });
 
 test('a write whose indexing went past what one check follows, with no errors in that part, is incomplete', async () => {
-  let result = await check({ w1: reportOn('w1', 'incomplete') }, ['w1']);
+  let result = await check({ w1: reportOn('incomplete') }, ['w1']);
   assert.deepEqual(result, {
     indexed: false,
     checks: 'incomplete',
@@ -231,15 +254,12 @@ test('a write whose indexing went past what one check follows, with no errors in
     writes: [{ writeId: 'w1', checks: 'incomplete' }],
   });
   let several = await check(
-    { w1: reportOn('w1', 'incomplete'), w2: reportOn('w2', 'clean') },
+    { w1: reportOn('incomplete'), w2: reportOn('clean') },
     ['w1', 'w2'],
   );
   assert.equal(several.checks, 'incomplete', 'it outranks clean');
   assert.equal(several.next, CHECK_NEXT_MANY.incomplete);
-  let unreported = await check(
-    { w1: reportOn('w1', 'incomplete'), w2: { data: [] } },
-    ['w1', 'w2'],
-  );
+  let unreported = await check({ w1: reportOn('incomplete') }, ['w1', 'w2']);
   assert.equal(
     unreported.checks,
     'unavailable',
@@ -250,7 +270,7 @@ test('a write whose indexing went past what one check follows, with no errors in
 test('errors found in the part one check follows are listed, and say more may follow', async () => {
   let card = finding(`${NOTES}Person/1.json`);
   let result = await check(
-    { w1: reportOn('w1', 'errors', { data: [card], complete: false }) },
+    { w1: reportOn('errors', { data: [card], complete: false }) },
     ['w1'],
   );
   assert.deepEqual(result, {
@@ -262,8 +282,8 @@ test('errors found in the part one check follows are listed, and say more may fo
   });
   let followed = await check(
     {
-      w1: reportOn('w1', 'errors', { data: [card] }),
-      w2: reportOn('w2', 'incomplete'),
+      w1: reportOn('errors', { data: [card] }),
+      w2: reportOn('incomplete'),
     },
     ['w1', 'w2'],
   );
@@ -281,7 +301,7 @@ test("a refusal is the check's answer, a caller who can't read the workspace's e
     { refused: 'forbidden', message: 'not yours to read' },
   ] as RealmRefusal[]) {
     let result = await checkWrites(
-      realm({ w1: reportOn('w1', 'clean'), w2: refusal }),
+      realm(refusal),
       READER,
       { workspace: NOTES, writeIds: ['w1', 'w2'] },
       { budgetMs: CHECK_BUDGET_MS },
@@ -292,18 +312,41 @@ test("a refusal is the check's answer, a caller who can't read the workspace's e
 
 test('stops waiting for a realm that answers after the budget, and says pending', async () => {
   let started = Date.now();
-  let result = await check(
-    { w1: reportOn('w1', 'clean'), w2: NEVER() },
-    ['w1', 'w2'],
-    50,
-  );
+  let result = await check(NEVER(), ['w1', 'w2'], 50);
   assert.ok(Date.now() - started < 1000);
   assert.equal(result.checks, 'pending');
   assert.equal(result.next, CHECK_NEXT_MANY.pending);
   assert.deepEqual(result.writes, [
-    { writeId: 'w1', checks: 'ok' },
+    { writeId: 'w1', checks: 'pending' },
     { writeId: 'w2', checks: 'pending' },
   ]);
+});
+
+test('one call answers each write by its own report, whatever order the realm lists them in', async () => {
+  let broken = finding(`${NOTES}Person/1.json`);
+  let result = await check(
+    {
+      w4: reportOn('no-index-pass'),
+      w3: reportOn('pending'),
+      w2: reportOn('errors', { data: [broken] }),
+      w1: reportOn('clean'),
+      w5: reportOn('incomplete'),
+    },
+    ['w1', 'w2', 'w3', 'w4', 'w5'],
+  );
+  assert.deepEqual(result, {
+    indexed: false,
+    checks: 'errors',
+    errors: [broken],
+    next: CHECK_NEXT_MANY.errors,
+    writes: [
+      { writeId: 'w1', checks: 'ok' },
+      { writeId: 'w2', checks: 'errors' },
+      { writeId: 'w3', checks: 'pending' },
+      { writeId: 'w4', checks: 'pending', cause: 'not-started' },
+      { writeId: 'w5', checks: 'incomplete' },
+    ],
+  });
 });
 
 // --- boxel_check -----------------------------------------------------------
@@ -346,9 +389,9 @@ test('checks the writes in the workspace named, and answers the worst with every
     { workspace: NOTES, writeIds: ['w1', 'w2', 'w3'] },
     realm(
       {
-        w1: reportOn('w1', 'clean'),
-        w2: reportOn('w2', 'errors', { data: [broken] }),
-        w3: reportOn('w3', 'clean'),
+        w1: reportOn('clean'),
+        w2: reportOn('errors', { data: [broken] }),
+        w3: reportOn('clean'),
       },
       asked,
     ),
@@ -356,11 +399,7 @@ test('checks the writes in the workspace named, and answers the worst with every
   );
   assert.deepEqual(
     asked.map(({ realm, touchedBy }) => [touchedBy, realm]),
-    [
-      ['w1', NOTES],
-      ['w2', NOTES],
-      ['w3', NOTES],
-    ],
+    [[['w1', 'w2', 'w3'], NOTES]],
   );
   let answer = {
     indexed: true,
@@ -393,7 +432,7 @@ test('records that the budget ran out when a write is still pending after it, bu
   let ranOut: McpCallReport = {};
   await callTool(
     { workspace: NOTES, writeIds: ['w1', 'w2'] },
-    realm({ w1: reportOn('w1', 'pending'), w2: reportOn('w2', 'clean') }),
+    realm({ w1: reportOn('pending'), w2: reportOn('clean') }),
     ranOut,
   );
   assert.equal(ranOut.write?.checks, 'pending');
@@ -401,7 +440,7 @@ test('records that the budget ran out when a write is still pending after it, bu
   let notStarted: McpCallReport = {};
   await callTool(
     { workspace: NOTES, writeIds: ['w1'] },
-    realm({ w1: reportOn('w1', 'no-index-pass') }),
+    realm({ w1: reportOn('no-index-pass') }),
     notStarted,
   );
   assert.equal(notStarted.write?.checks, 'pending');
@@ -412,7 +451,7 @@ test('records that the budget ran out when a write is still pending after it, bu
 test('words pending for several writes', async () => {
   let result = await callTool(
     { workspace: NOTES, writeIds: ['w1', 'w2'] },
-    realm({ w1: reportOn('w1', 'pending'), w2: reportOn('w2', 'clean') }),
+    realm({ w1: reportOn('pending'), w2: reportOn('clean') }),
   );
   assert.equal(
     result.structuredContent?.next,
@@ -425,7 +464,7 @@ test('cuts a list of errors over the size limit short, and marks it truncated', 
   let report: McpCallReport = {};
   let whole = await callTool(
     { workspace: NOTES, writeIds: ['w1'] },
-    realm({ w1: reportOn('w1', 'errors', { data: errors }) }),
+    realm({ w1: reportOn('errors', { data: errors }) }),
   );
   let first = {
     ...whole.structuredContent,
@@ -434,7 +473,7 @@ test('cuts a list of errors over the size limit short, and marks it truncated', 
   };
   let result = await callTool(
     { workspace: NOTES, writeIds: ['w1'] },
-    realm({ w1: reportOn('w1', 'errors', { data: errors }) }),
+    realm({ w1: reportOn('errors', { data: errors }) }),
     report,
     Buffer.byteLength(JSON.stringify(first), 'utf8'),
   );
@@ -445,7 +484,7 @@ test('cuts a list of errors over the size limit short, and marks it truncated', 
 test('a write with no indexing in the workspace named says to check the workspace it went to', async () => {
   let result = await callTool(
     { workspace: NOTES, writeIds: ['w1'] },
-    realm({ w1: reportOn('w1', 'no-index-pass') }),
+    realm({ w1: reportOn('no-index-pass') }),
   );
   assert.equal(result.structuredContent?.checks, 'pending');
   assert.match(
@@ -471,11 +510,7 @@ test('refuses arguments it does not take', async () => {
     { workspace: NOTES, writeIds: ['w1'], paths: ['a.gts'] },
   ]) {
     let report: McpCallReport = {};
-    let result = await callTool(
-      args,
-      realm({ w1: reportOn('w1', 'clean') }),
-      report,
-    );
+    let result = await callTool(args, realm({ w1: reportOn('clean') }), report);
     assert.equal(result.isError, true, JSON.stringify(args));
     assert.equal(report.refused, 'invalid-input', JSON.stringify(args));
   }
@@ -489,7 +524,7 @@ test("passes a workspace's refusal on as an error result, with the realm's code"
     let report: McpCallReport = {};
     let result = await callTool(
       { workspace: NOTES, writeIds: ['w1'] },
-      realm({ w1: refusal }),
+      realm(refusal),
       report,
     );
     assert.equal(result.isError, true);

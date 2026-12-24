@@ -9,7 +9,10 @@ import type { CrossRealmReader } from '../realm-index-query-engine.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { OperationSourceResult } from '../card-operations/types.ts';
 import type { ResolvedCodeRef } from '../code-ref.ts';
-import type { CachedDefinitionEntryResult } from '../definition-lookup.ts';
+import type {
+  CachedDefinitionEntryResult,
+  DefinitionCacheEntry,
+} from '../definition-lookup.ts';
 import type {
   AutomationRunCall,
   FileRef,
@@ -26,6 +29,7 @@ import type { RunOverlayEntry } from '../run-overlay.ts';
 import type {
   LooseSingleCardDocument,
   ModuleDefinitionResult,
+  RealmPermissions,
 } from '../index.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall, ProcedureFailure } from './contract.ts';
@@ -68,6 +72,22 @@ import type {
   RunOperationsInput,
 } from './procedures/run-operations.ts';
 import type { AtomicWrite, AtomicWritten } from './procedures/atomic-write.ts';
+import type {
+  AutomationRunListInput,
+  AutomationStatusInput,
+} from './procedures/automation-views.ts';
+import type {
+  RunCommitCheckOutcome,
+  RunCommitOutcome,
+} from './procedures/run-commit.ts';
+import type { FollowAutomationKeyApprovalsRequest } from './procedures/follow-automation-key-approvals.ts';
+import type { RunAdmissionAnswer } from '../automation-admission-route.ts';
+import type { AutomationListAnswer } from '../automation-list.ts';
+import type { AutomationReaderListDocument } from '../automation-reader-list.ts';
+import type { AutomationRunListAnswer } from '../automation-run-list.ts';
+import type { RunLogLine } from '../automation-run-log.ts';
+import type { AutomationStatusAnswer } from '../automation-status.ts';
+import type { AutomationWebhooksAnswer } from '../automation-webhooks.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -206,13 +226,13 @@ export interface RealmProcedureHost {
   drainForIndexReport(
     wait: IndexReportWait,
   ): Promise<{ indexPending: boolean }>;
-  // How the indexing of the write a client request id names went, waiting up
-  // to `waitMs` for it to finish (see `awaitWriteIndexed`). It reads the jobs
-  // table, so it answers the same on every replica.
-  writeIndexOutcome(
-    clientRequestId: string,
+  // How the indexing of the writes client request ids name went, in their
+  // order, waiting up to `waitMs` for it to finish (see `awaitWritesIndexed`).
+  // It reads the jobs table, so it answers the same on every replica.
+  writeIndexOutcomes(
+    clientRequestIds: string[],
     waitMs: number,
-  ): Promise<WriteIndexOutcome>;
+  ): Promise<WriteIndexOutcome[]>;
   // The realm's index rows that failed to index or carry a finding, and its
   // renderings whose transient render failures used up their retries, each
   // ordered by type and URL. Given `urls` (spelled as `boxel_index.url`),
@@ -251,9 +271,50 @@ export interface RealmProcedureHost {
     runId: string,
     viewer: string,
   ): Promise<LooseSingleCardDocument | undefined>;
-  // Whether the user's sessions were revoked after a session issued at
-  // `issuedAt` (epoch seconds) was minted.
-  sessionRevoked(user: string, issuedAt: number): Promise<boolean>;
+  // The automation views' answers for `viewer`, who is looking (see
+  // `automationViewer`): an automation card's status (`answerAutomationStatus`),
+  // the realm's automations (`answerAutomationList`), the automations in
+  // other realms that read it (`answerAutomationReaderList`), an
+  // automation's runs (`answerAutomationRunList`), and the webhooks an
+  // automation may name (`answerAutomationWebhooks`). Each tells a viewer
+  // who isn't a direct writer of the realm only that.
+  automationStatus(
+    query: AutomationStatusInput & { viewer: string | undefined },
+  ): Promise<AutomationStatusAnswer>;
+  automationList(viewer: string | undefined): Promise<AutomationListAnswer>;
+  automationReaderList(
+    viewer: string | undefined,
+  ): Promise<{ status: 200; document: AutomationReaderListDocument }>;
+  automationRunList(
+    query: AutomationRunListInput & { viewer: string | undefined },
+  ): Promise<AutomationRunListAnswer>;
+  automationWebhooks(
+    viewer: string | undefined,
+  ): Promise<AutomationWebhooksAnswer>;
+  // Appends a run's script lines to its log, none of them carrying any of
+  // `secrets`, and reports the run's change where they record a milestone or
+  // a task. Answers how many it stored and dropped.
+  appendScriptRunLog(
+    run: AutomationRunCall,
+    lines: RunLogLine[],
+    secrets: string[],
+  ): Promise<{ stored: number; dropped: number }>;
+  // Checks each operation the run's automation declares as the run's
+  // identity (see `Realm.admitRunOperations`).
+  admitRunOperations(run: AutomationRunCall): Promise<RunAdmissionAnswer>;
+  // Commits the run's overlay in this realm, and logs on the run what the
+  // commit did (see `Realm.commitRunOverlay`). A commit that fails while
+  // writing is thrown.
+  commitRunOverlay(run: AutomationRunCall): Promise<RunCommitOutcome>;
+  // Whether this realm would commit the run's files now, writing and
+  // claiming nothing (see `Realm.checkRunCommit`).
+  checkRunCommit(run: AutomationRunCall): Promise<RunCommitCheckOutcome>;
+  // Starts the follow of the automations' key approvals a worker's index
+  // pass asks for: those it touched, or, after a from-scratch pass
+  // (`undefined`), every one. It settles on its own.
+  startKeyApprovalFollow(
+    touched: FollowAutomationKeyApprovalsRequest | undefined,
+  ): void;
   // A type's entry in the realm's definition cache, read without rendering
   // anything: found, or why not (`CachedDefinitionEntryResult`).
   cachedDefinitionEntry(
@@ -265,6 +326,17 @@ export interface RealmProcedureHost {
   // isn't built in time or the lookup failed transiently, and
   // `FilterRefersToNonexistentTypeError` where there is no such type.
   definitionEntry(codeRef: ResolvedCodeRef): Promise<ModuleDefinitionResult>;
+  // A module's whole entry in the realm's definition cache, every export it
+  // defines, read without rendering anything. Undefined when the cache
+  // doesn't hold the module yet.
+  cachedModuleDefinitions(
+    module: string,
+  ): Promise<DefinitionCacheEntry | undefined>;
+  // A module's whole entry, read through the cache as a request reads it: a
+  // miss renders the module, bounded by the request deadline, and throws
+  // `definition-not-ready` as `definitionEntry` does. Undefined where no such
+  // module exists.
+  moduleDefinitions(module: string): Promise<DefinitionCacheEntry | undefined>;
   // The operation core a capability check's pairs are decided on: a run's
   // sees what it staged, as its batch does.
   capabilityCore(run: AutomationRunCall | undefined): OperationCore;
@@ -300,6 +372,20 @@ export interface RealmProcedureHost {
   // Lints and autofixes a module's source under its file name, as the
   // realm's lint job does, or as the adapter's `lintStub` does in a test.
   lint(args: Required<LintArgs>): Promise<LintResult>;
+  // The realm's permission rows, as the database holds them.
+  realmPermissions(): Promise<RealmPermissions>;
+  // Whether any user the permissions name administers the realm (see
+  // `isRealmAdministrator`).
+  hasAdministrator(permissions: RealmPermissions): boolean;
+  // Writes a change to the realm's permission rows, `current` being the rows
+  // it was judged against, and tells whom it concerns: the realm's peers drop
+  // what they derived from the rows, the realm's event room loses a user whose
+  // grant was revoked or invites one newly named, and every affected user
+  // hears their set of realms changed.
+  writePermissions(
+    patch: RealmPermissions,
+    current: RealmPermissions,
+  ): Promise<void>;
   // The prerendered formats a read rooted at the card serves data-only, as
   // its type's `read` declares them.
   unshareableFormatsOf(url: URL): Promise<PrerenderedHtmlFormat[]>;

@@ -688,6 +688,151 @@ const translates: Record<string, Translates> = {
       { songs: [{ tags: null }, { tags: ['a', 'b'] }] },
     ],
   },
+  'the length of a string, of a list and of an optional chain': {
+    source: `function() {
+      return [this.name.length, this.tags.length, this.owner?.name.length, this.tags.filter((t) => t.length > 1).length];
+    }`,
+    bxl: '[js_length(.name), js_length(.tags), js_length(.owner.name), js_length(if .tags == null then null else [.tags[] as $t | if js_lt(1; js_length($t)) then $t else empty end] end)]',
+    inputs: [
+      {
+        name: 'Zo\u00eb \u{1F600}',
+        tags: ['a', 'bc'],
+        owner: { name: 'Sample' },
+      },
+      { name: '', tags: [], owner: null },
+    ],
+  },
+  "a length that isn't a string's or a list's": {
+    source: `function() {
+      const { length: size } = this.box;
+      const { length } = this.tags;
+      return [size, length, this.box.length * 2, this.count.length ?? 'none', this.crate.length.unit];
+    }`,
+    bxl: '(js_length(.box)) as $size | (js_length(.tags)) as $length | [$size, $length, js_mul(js_length(.box); 2), ((js_length(.count)) as $value | if $value == null then "none" else $value end), (js_length(.crate)).unit]',
+    inputs: [
+      {
+        box: { length: 4 },
+        tags: ['a'],
+        count: 5,
+        crate: { length: { unit: 'cm' } },
+      },
+      { box: { length: null }, tags: [], count: true, crate: { length: {} } },
+    ],
+  },
+  'a guard on the length of a list': {
+    source: `function() {
+      if (!this.items?.length) return 'No items';
+      return this.items.length === 1 ? '1 item' : \`\${this.items.length} items\`;
+    }`,
+    bxl: 'if (js_truthy(js_length(.items)) | not) then "No items" else if (js_length(.items) == 1) then "1 item" else "\\(js_string(js_length(.items))) items" end end',
+    inputs: [{ items: [] }, { items: null }, { items: [1] }, { items: [1, 2] }],
+  },
+  'a trimmed title with a fallback': {
+    source: `function() {
+      return this.title?.trim() || 'Untitled';
+    }`,
+    bxl: '((js_trim(.title)) as $value | if js_truthy($value) then $value else "Untitled" end)',
+    inputs: [{ title: '  Sample\u00a0\n' }, { title: '   ' }, { title: null }],
+  },
+  'slice, on a string and on a list, from each end': {
+    source: `function() {
+      return [this.v.slice(), this.v.slice(1), this.v.slice(-2), this.v.slice(0, -1), this.v.slice(this.from, 2), this.v.slice(1, undefined), this.v.slice(1.9, 99)];
+    }`,
+    bxl: '[js_slice(.v; 0), js_slice(.v; 1), js_slice(.v; -2), js_slice(.v; 0; -1), js_slice(.v; .from; 2), js_slice(.v; 1), js_slice(.v; 1.9; 99)]',
+    inputs: [
+      { v: 'a\u{1F600}bc', from: null },
+      { v: ['a', 'b', 'c'], from: -2 },
+      { v: '', from: 1 },
+      { v: [], from: 0 },
+    ],
+  },
+  'a slice, then a list method, and one end from a length': {
+    source: `function() {
+      return this.tags?.slice(0, 2).map((t) => t.toUpperCase()).join(', ') ?? this.name.slice(0, this.name.length - 1);
+    }`,
+    bxl: '((((js_slice(.tags; 0; 2)) as $list | if $list == null then null else js_join([$list[] as $t | js_upper($t)]; ", ") end)) as $value | if $value == null then js_slice(.name; 0; js_sub(js_length(.name); 1)) else $value end)',
+    inputs: [
+      { tags: ['a', 'b', 'c'], name: 'Sample' },
+      { tags: null, name: 'Sample' },
+    ],
+  },
+  'substring, which swaps its ends and has no negative one': {
+    source: `function() {
+      return [this.v.substring(3), this.v.substring(3, 1), this.v.substring(-2, 2), this.v.substring(this.from, undefined)];
+    }`,
+    bxl: '[js_substring(.v; 3), js_substring(.v; 3; 1), js_substring(.v; -2; 2), js_substring(.v; .from)]',
+    inputs: [
+      { v: 'Sample', from: 2 },
+      { v: 'ab', from: null },
+    ],
+  },
+  'initials from split names, in upper and lower case': {
+    source: `function() {
+      const parts = (this.name ?? '').trim().split(' ');
+      return \`\${parts.map((p) => p[0]?.toUpperCase() ?? '').join('')} \${this.name?.toLowerCase() ?? ''}\`;
+    }`,
+    bxl: '(js_split(js_trim(if .name == null then "" else .name end); " ")) as $parts | "\\(js_join([$parts[] as $p | ((js_upper(js_index($p; 0))) as $value | if $value == null then "" else $value end)]; "")) \\(js_string(((js_lower(.name)) as $value_2 | if $value_2 == null then "" else $value_2 end)))"',
+    inputs: [{ name: ' Sample Stra\u00dfe ' }, { name: '' }, { name: null }],
+  },
+  'split with a limit, and into characters': {
+    source: `function() {
+      return [this.path.split('/', 2), this.path.split(''), this.path.split('/', undefined), this.path.split('/', -1)];
+    }`,
+    bxl: '[js_split(.path; "/"; 2), js_split(.path; ""), js_split(.path; "/"), js_split(.path; "/"; -1)]',
+    inputs: [{ path: 'a/b/c' }, { path: '' }, { path: '\u{1F600}' }],
+  },
+  'includes, on a string and on a list': {
+    source: `function() {
+      return [this.v.includes('b'), this.v.includes(this.search), this.v.includes('a', 1), !this.v.includes('z'), this.w?.includes('a') ? 'in' : 'out'];
+    }`,
+    bxl: '[js_includes(.v; "b"), js_includes(.v; .search), js_includes(.v; "a"; 1), (js_truthy(js_includes(.v; "z")) | not), if js_truthy(js_includes(.w; "a")) then "in" else "out" end]',
+    inputs: [
+      { v: 'abc', search: 5, w: 'cat' },
+      { v: 'a5', search: 5, w: ['cat'] },
+      { v: ['a', 'b', '5'], search: 5, w: ['a'] },
+      { v: ['ab', 5, NaN], search: NaN, w: null },
+      { v: [5], search: [5], w: [] },
+    ],
+  },
+  'startsWith and endsWith, with and without a position': {
+    source: `function() {
+      return [this.v.startsWith('ab'), this.v.startsWith('b', 1), this.v.endsWith('bc'), this.v.endsWith('ab', 2), this.v.endsWith('bc', undefined), \`\${String(this.v).startsWith('a')}\`];
+    }`,
+    bxl: '[js_starts_with(.v; "ab"), js_starts_with(.v; "b"; 1), js_ends_with(.v; "bc"), js_ends_with(.v; "ab"; 2), js_ends_with(.v; "bc"), "\\(js_string(js_starts_with(js_string(.v); "a")))"]',
+    inputs: [{ v: 'abc' }, { v: 'bc' }, { v: '' }],
+  },
+  'padStart, with and without a fill': {
+    source: `function() {
+      return [String(this.n).padStart(3, '0'), String(this.n).padStart(3), String(this.n).padStart(-1, 'x'), String(this.n).padStart(7, 'ab'), String(this.n).padStart(3, '')];
+    }`,
+    bxl: '[js_pad_start(js_string(.n); 3; "0"), js_pad_start(js_string(.n); 3), js_pad_start(js_string(.n); -1; "x"), js_pad_start(js_string(.n); 7; "ab"), js_pad_start(js_string(.n); 3; "")]',
+    inputs: [{ n: 7 }, { n: 1234 }, { n: null }],
+  },
+  'replace with a string, which replaces the first and reads $ patterns': {
+    source: `function() {
+      return [this.v.replace('-', ' '), this.v.replace('b', '[$&$$]'), this.v.replace('.', this.w), this.v.replace('', '>')];
+    }`,
+    bxl: '[js_replace(.v; "-"; " "), js_replace(.v; "b"; "[\\u0024&\\u0024\\u0024]"), js_replace(.v; "."; .w), js_replace(.v; ""; ">")]',
+    inputs: [
+      { v: 'a-b-c', w: 'x' },
+      { v: 'a.b.c', w: null },
+      { v: '', w: 1 },
+    ],
+  },
+  'an optional chain that skips every string method after it': {
+    source: `function() {
+      return this.owner?.email.trim().split('@')[0].slice(0, 3).padStart(5, '.') ?? 'none';
+    }`,
+    bxl: '((js_pad_start(js_slice(js_index(js_split(js_trim(.owner.email); "@"); 0); 0; 3); 5; ".")) as $value | if $value == null then "none" else $value end)',
+    inputs: [{ owner: { email: ' sample@example.com ' } }, { owner: null }],
+  },
+  'arguments past the last parameter': {
+    source: `function() {
+      return this.v.trim(1) + this.v.toUpperCase(this.w) + this.v.slice(0, 1, 2);
+    }`,
+    bxl: 'js_add(js_add(js_trim(.v); js_upper(.v)); js_slice(.v; 0; 1))',
+    inputs: [{ v: ' ab ', w: 'x' }],
+  },
   'TypeScript casts and logging': {
     source: `function(this: Note) {
       console.log('computing');
@@ -699,6 +844,171 @@ const translates: Record<string, Translates> = {
     inputs: [
       { author: { cardInfo: { title: 'Sample Author' } } },
       { author: null },
+    ],
+  },
+  'a try whose block cannot throw, whatever its catch returns': {
+    source: `function(this: Model) {
+      try {
+        const name = this.model?.name ?? this.name ?? 'Unnamed Model';
+        if (this.short) {
+          return name;
+        }
+      } catch (e) {
+        console.error('Model: no title', e);
+        return [e.message];
+      }
+      return (this.model?.tags ?? []).map((t) => t?.name).join(', ');
+    }`,
+    bxl: '(((if .model.name == null then .name else .model.name end) as $value | if $value == null then "Unnamed Model" else $value end)) as $name | if js_truthy(.short) then $name else js_join([(if .model.tags == null then [] else .model.tags end)[] as $t | $t.name]; ", ") end',
+    inputs: [
+      { model: { name: 'M', tags: [{ name: 'a' }, null] }, short: true },
+      { model: { name: 'M', tags: [{ name: 'a' }, null] }, short: false },
+      { model: null, name: null, short: 1 },
+      { model: null, name: null, short: 0 },
+    ],
+  },
+  // Joining text and comparing take a bigint beside anything.
+  'a try whose block works on a bigint without throwing': {
+    source: `function() {
+      try {
+        if (this.count > 1) return this.count + ' items';
+        return \`\${Number(this.count)} of \${-this.count}\`;
+      } catch {
+        return 'None';
+      }
+    }`,
+    bxl: 'if js_lt(1; .count) then js_add(.count; " items") else "\\(js_string(js_number(.count))) of \\(js_string(js_neg(.count)))" end',
+    inputs: [{ count: 3n }, { count: 1n }, { count: 2 }, { count: null }],
+  },
+  'a try whose string methods are called on text, at positions that are not bigints':
+    {
+      source: `function() {
+        try {
+          return (this.name ?? 'None').trim().slice(0, -1).padStart(4, this.fill ?? '-');
+        } catch {
+          return 0;
+        }
+      }`,
+      bxl: 'js_pad_start(js_slice(js_trim(if .name == null then "None" else .name end); 0; -1); 4; if .fill == null then "-" else .fill end)',
+      inputs: [
+        { name: ' abc ', fill: '*' },
+        { name: 'abcdefg', fill: 1n },
+        { name: null, fill: null },
+      ],
+    },
+  'a read after a try, which its catch does not cover': {
+    source:
+      "function() { try { if (this.a) return this.a; } catch { return 'x'; } return 'b' + this.b.c; }",
+    bxl: 'if js_truthy(.a) then .a else js_add("b"; .b.c) end',
+    inputs: [
+      { a: 1, b: null },
+      { a: 0, b: { c: 2 } },
+    ],
+  },
+  'a try in a switch case and in a callback': {
+    source:
+      "function() { switch (this.k) { case 'a': try { return this.xs?.map((x) => { try { return x?.n; } catch { return 0; } }); } catch { return []; } case 'b': return 'B'; } return 'C'; }",
+    bxl: 'if .k == "a" then if .xs == null then null else [.xs[] as $x | $x.n] end else if .k == "b" then "B" else "C" end end',
+    inputs: [
+      { k: 'a', xs: [{ n: 1 }, null] },
+      { k: 'a', xs: null },
+      { k: 'b' },
+      { k: 'c' },
+    ],
+  },
+  '=== between two values that are always primitives': {
+    source: `function() {
+      const name = String(this.name);
+      return [
+        this.a + this.b === this.c * 2,
+        Number(this.a) !== Math.round(this.c),
+        name === \`${'${this.first}'} x\`,
+        (this.a > 1) === !this.c,
+        (this.flag ? 'on' : 0) === this.a - 1,
+        this.xs?.join('-') === this.ys?.join('-'),
+        -this.a === -this.b,
+      ];
+    }`,
+    bxl: '(js_string(.name)) as $name | [js_eq(js_add(.a; .b); js_mul(.c; 2)), (js_eq(js_number(.a); js_round(.c)) | not), js_eq($name; "\\(js_string(.first)) x"), js_eq(js_lt(1; .a); (js_truthy(.c) | not)), js_eq(if js_truthy(.flag) then "on" else 0 end; js_sub(.a; 1)), js_eq(if .xs == null then null else js_join(.xs; "-") end; if .ys == null then null else js_join(.ys; "-") end), js_eq(js_neg(.a); js_neg(.b))]',
+    inputs: [
+      {
+        a: 1,
+        b: 3,
+        c: 2,
+        name: 'A x',
+        first: 'A',
+        flag: false,
+        xs: [1, 2],
+        ys: ['1', '2'],
+      },
+      { a: 0, b: -0, c: 0, name: 0, first: 0, flag: true, xs: null, ys: null },
+      {
+        a: 'x',
+        b: 'y',
+        c: 'z',
+        name: null,
+        first: null,
+        flag: 1,
+        xs: [],
+        ys: null,
+      },
+      {
+        a: '1',
+        b: 3,
+        c: 6.5,
+        name: '1 x',
+        first: 1,
+        flag: '',
+        xs: [null],
+        ys: [],
+      },
+    ],
+  },
+  '=== between the results of string methods': {
+    source: `function() {
+      return [
+        this.a?.trim().toLowerCase() === this.b?.trim().toLowerCase(),
+        this.a?.startsWith('x') !== this.b?.includes('x'),
+        this.a?.replace('x', this.b).toUpperCase() === this.b?.substring(1).padStart(3),
+      ];
+    }`,
+    bxl: '[js_eq(js_lower(js_trim(.a)); js_lower(js_trim(.b))), (js_eq(js_starts_with(.a; "x"); js_includes(.b; "x")) | not), js_eq(js_upper(js_replace(.a; "x"; .b)); js_pad_start(js_substring(.b; 1); 3))]',
+    inputs: [
+      { a: ' Xy', b: 'xY ' },
+      { a: 'x', b: 'ax' },
+      { a: 'x', b: '1  X' },
+      { a: null, b: null },
+      { a: 'x', b: null },
+    ],
+  },
+  "a callback's index compared with another": {
+    source:
+      'function() { return this.xs.map((x, i) => this.xs.filter((y, j) => i !== j && i === j + 1)); }',
+    bxl: 'if .xs == null then null else [(.xs | to_entries[]) as {key: $i, value: $x} | if .xs == null then null else [(.xs | to_entries[]) as {key: $j, value: $y} | if ((js_eq($i; $j) | not) and js_eq($i; js_add($j; 1))) then $y else empty end] end] end',
+    inputs: [{ xs: ['a', 'b', 'c'] }],
+  },
+  'a switch over true, and one over two values that are always primitives': {
+    source: `function() {
+      switch (true) {
+        case this.n > 10: return 'high';
+        case this.special: return 'special';
+      }
+      switch (this.n % 3) {
+        case this.m % 3: return 'same';
+        case 1:
+        case Number(this.k): return 'one or k';
+        default: return 'other';
+      }
+    }`,
+    bxl: 'if true == js_lt(10; .n) then "high" else if true == .special then "special" else (js_mod(.n; 3)) as $value | if js_eq($value; js_mod(.m; 3)) then "same" else if $value == 1 or js_eq($value; js_number(.k)) then "one or k" else "other" end end end end',
+    inputs: [
+      { n: 11, special: true, m: 0, k: 0 },
+      { n: 5, special: true, m: 0, k: 0 },
+      { n: 5, special: 1, m: 2, k: 0 },
+      { n: 4, special: null, m: 2, k: 0 },
+      { n: 3, special: false, m: 2, k: '0' },
+      { n: 5, special: false, m: 0, k: 0 },
+      { n: 'x', special: false, m: 'x', k: 'x' },
     ],
   },
 };
@@ -728,8 +1038,8 @@ const rejects: Record<
     at: 'this.index',
   },
   'builtin-property': {
-    source: 'function() { return this.items?.length ?? 0; }',
-    at: 'length',
+    source: 'function() { return this.items?.constructor; }',
+    at: 'constructor',
   },
   'method-call': {
     source: 'function() { return this.price.toFixed(2); }',
@@ -818,8 +1128,8 @@ const rejects: Record<
   },
   'try-catch': {
     source:
-      "function() { try { return this.name; } catch (e) { return 'Untitled'; } }",
-    at: "try { return this.name; } catch (e) { return 'Untitled'; }",
+      "function() { try { return 'By ' + this.author.name; } catch (e) { return 'Unsigned'; } }",
+    at: "try { return 'By ' + this.author.name; } catch (e) { return 'Unsigned'; }",
   },
   throw: {
     source: "function() { throw 'unset'; }",
@@ -873,6 +1183,97 @@ const rejects: Record<
   },
 };
 
+// Bodies whose `catch` returns something for an input that makes the
+// JavaScript throw. A translation has no `try`, so it gives `null` there: row
+// parity's `fallback-null`, which allows `null` for a fallback that is text.
+// `caught` holds those inputs with what the JavaScript gives, and `inputs` the
+// ones where nothing throws and the two agree.
+const nullsFallback: Record<
+  string,
+  Translates & { caught: [input: Record<string, unknown>, fallback: unknown][] }
+> = {
+  'a property of an empty link': {
+    source: `function(this: Invoice) {
+      try {
+        return this.customer.address.city;
+      } catch (e) {
+        return 'No city';
+      }
+    }`,
+    bxl: '.customer.address.city',
+    inputs: [{ customer: { address: { city: 'Example City' } } }],
+    caught: [
+      [{ customer: null }, 'No city'],
+      [{ customer: { address: null } }, 'No city'],
+    ],
+  },
+  'the branch, operand, item or list that decides the result': {
+    source: `function() {
+      try {
+        if (this.kind === 'link') return this.link?.target.name;
+        if (this.kind === 'and') return this.link.on && this.link.name;
+        if (this.kind === 'item') return this.items[0].name;
+        return this.items.map((i) => i?.name).join('/');
+      } catch (e) {
+        console.error('No label', e);
+        return 'Error: ' + (e ? 'failed' : 'none');
+      }
+    }`,
+    bxl: 'if (.kind == "link") then .link.target.name else if (.kind == "and") then if js_truthy(.link.on) then .link.name else .link.on end else if (.kind == "item") then (js_index(.items; 0)).name else if .items == null then null else js_join([.items[] as $i | $i.name]; "/") end end end end',
+    inputs: [
+      { kind: 'link', link: null },
+      { kind: 'link', link: { target: { name: 'T' } } },
+      { kind: 'and', link: { on: 0, name: 'L' } },
+      { kind: 'and', link: { on: true, name: 'L' } },
+      { kind: 'item', items: [{ name: 'I' }] },
+      { kind: 'list', items: [{ name: 'I' }, null, { name: 'J' }] },
+    ],
+    caught: [
+      [{ kind: 'link', link: { target: null } }, 'Error: failed'],
+      [{ kind: 'and', link: null }, 'Error: failed'],
+      [{ kind: 'item', items: null }, 'Error: failed'],
+      [{ kind: 'item', items: [] }, 'Error: failed'],
+      [{ kind: 'list', items: null }, 'Error: failed'],
+    ],
+  },
+  'a string method or a length whose result is returned': {
+    source: `function() {
+      try {
+        if (this.kind === 'length') return this.name.length;
+        if (this.kind === 'has') return this.name.includes('b');
+        return this.name.trim().split(',')[1].toUpperCase();
+      } catch {
+        return 'None';
+      }
+    }`,
+    bxl: 'if (.kind == "length") then js_length(.name) else if (.kind == "has") then js_includes(.name; "b") else js_upper(js_index(js_split(js_trim(.name); ","); 1)) end end',
+    inputs: [
+      { kind: 'length', name: 'ab' },
+      { kind: 'has', name: 'ab' },
+      { kind: 'part', name: ' a,b ' },
+    ],
+    caught: [
+      [{ kind: 'length', name: null }, 'None'],
+      [{ kind: 'has', name: null }, 'None'],
+      [{ kind: 'part', name: null }, 'None'],
+      [{ kind: 'part', name: 'a' }, 'None'],
+    ],
+  },
+  'a catch that returns null, which the translation gives exactly': {
+    source: 'function() { try { return this.a.b; } catch { return null; } }',
+    bxl: '.a.b',
+    inputs: [{ a: { b: 1 } }],
+    caught: [[{ a: null }, null]],
+  },
+};
+
+// An input as JSON, which has no bigint.
+function describeInput(input: Record<string, unknown>) {
+  return JSON.stringify(input, (_key, value) =>
+    typeof value === 'bigint' ? `${value}n` : value,
+  );
+}
+
 // Runs the authored TypeScript body as JavaScript with `this` bound to the
 // card's fields, and a `console` that prints nothing.
 function runJavaScript(source: string, input: Record<string, unknown>) {
@@ -882,7 +1283,7 @@ function runJavaScript(source: string, input: Record<string, unknown>) {
   let fn = new Function(
     'console',
     `return ${stripTypeScriptTypes(expression)};`,
-  )({ log() {} });
+  )({ log() {}, error() {} });
   return fn.call(structuredClone(input));
 }
 
@@ -1312,15 +1713,33 @@ const rejectsHelpers: Record<
   "a helper it can't express, with the helper's reasons once": {
     modules: {
       card: "import { slug } from './text'; const twice = (s) => slug(s) + slug(s);",
-      text: 'export function slug(s) { return s.trim() + TAIL; } const TAIL = 1;',
+      text: 'export function slug(s) { return s.normalize() + TAIL; } const TAIL = 1;',
     },
     source:
-      'function () { return this.a.length + twice(this.b) + slug(this.c) + Date.now(); }',
+      'function () { return this.a.constructor + twice(this.b) + slug(this.c) + Date.now(); }',
     reasons: [
-      ['builtin-property', 'length'],
-      ['method-call', 's.trim()', 'text slug'],
+      ['builtin-property', 'constructor'],
+      ['method-call', 's.normalize()', 'text slug'],
       ['free-variable', 'TAIL', 'text slug'],
       ['reads-clock', 'Date.now()'],
+    ],
+  },
+  'a helper called in a try, whose own reads can throw': {
+    modules: {
+      card: "const full = (p) => p.first + '!'; const safe = (p) => { try { return p.first; } catch { return 'x'; } };",
+    },
+    source:
+      "function () { try { return full(this.a); } catch { return safe(this.a) + '!'; } }",
+    reasons: [
+      [
+        'try-catch',
+        "try { return full(this.a); } catch { return safe(this.a) + '!'; }",
+      ],
+      [
+        'try-catch',
+        "try { return p.first; } catch { return 'x'; }",
+        'card safe',
+      ],
     ],
   },
   'helpers that call each other': {
@@ -1377,10 +1796,11 @@ const rejectsHelpers: Record<
   'arguments that may be null, or are rejected already, for a default': {
     modules: { card: "const show = (s = '-') => s;" },
     source:
-      'function () { return show(this.xs.map((x) => x)[0]) + show(this.a.length); }',
+      'function () { return show(this.xs.map((x) => x)[0]) + show(this.a.length) + show(this.a.constructor); }',
     reasons: [
       ['nullable-argument', 'this.xs.map((x) => x)[0]'],
-      ['builtin-property', 'length'],
+      ['nullable-argument', 'this.a.length'],
+      ['builtin-property', 'constructor'],
     ],
   },
   "names of JavaScript globals that are the module's own": {
@@ -1479,7 +1899,7 @@ for (let [name, fixture] of Object.entries(translatesHelpers)) {
       assert.deepEqual(
         normalize(runWithHelpers(result, input)),
         normalize(await runInModule(modules, source, input)),
-        `the JavaScript's value for ${JSON.stringify(input)}`,
+        `the JavaScript's value for ${describeInput(input)}`,
       );
     }
   };
@@ -1583,16 +2003,19 @@ tests['reads a helper below a template at its place in the authored source'] =
   async (assert) => {
     let modules = {
       card: `const Icon = <template><svg>{{@é}}</svg></template>;
-        const tidy = (s) => s.trim();`,
+        const tidy = (s) => s.normalize();`,
     };
     let source = 'function () { return tidy(this.a); }';
     assert.deepEqual(
       describeReasons(await translateIn(modules, source), source, modules),
-      [['method-call', 's.trim()', 'card tidy']],
+      [['method-call', 's.normalize()', 'card tidy']],
     );
   };
 
-for (let [name, fixture] of Object.entries(translates)) {
+for (let [name, fixture] of Object.entries({
+  ...translates,
+  ...nullsFallback,
+})) {
   tests[`translates ${name}`] = async (assert) => {
     let result = translateComputeVia(fixture.source);
     if (result.status !== 'translated') {
@@ -1606,15 +2029,32 @@ for (let [name, fixture] of Object.entries(translates)) {
       if (typeof expected === 'number' && Number.isNaN(expected)) {
         assert.true(
           Number.isNaN(actual),
-          `NaN, as the JavaScript gives, for ${JSON.stringify(input)}`,
+          `NaN, as the JavaScript gives, for ${describeInput(input)}`,
         );
       } else {
         assert.deepEqual(
           actual,
           expected,
-          `the JavaScript's value for ${JSON.stringify(input)}`,
+          `the JavaScript's value for ${describeInput(input)}`,
         );
       }
+    }
+  };
+}
+
+for (let [name, { caught, ...fixture }] of Object.entries(nullsFallback)) {
+  tests[`gives null for a catch's fallback: ${name}`] = async (assert) => {
+    for (let [input, fallback] of caught) {
+      assert.deepEqual(
+        normalize(runJavaScript(fixture.source, input)),
+        fallback,
+        `the catch's value for ${describeInput(input)}`,
+      );
+      assert.strictEqual(
+        runTranslation(fixture.bxl, input),
+        null,
+        `null for ${describeInput(input)}`,
+      );
     }
   };
 }
@@ -1746,6 +2186,60 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
       ['nullable-separator', 'none'],
     ],
   },
+  'an argument that may be undefined, where a method has a default': {
+    source:
+      "function() { return this.a.slice(0, this.n) + this.a.substring(1, this.n) + this.a.split(this.s) + this.a.split(',', this.n) + this.a.endsWith('x', this.n) + this.a.padStart(3, this.s) + this.a.slice(0, null); }",
+    reasons: [
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.s'],
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.n'],
+      ['nullable-argument', 'this.s'],
+      ['nullable-argument', 'null'],
+    ],
+  },
+  'split on undefined, which gives the whole string': {
+    source:
+      'function() { return [this.a.split(undefined), this.a.split(undefined, undefined)]; }',
+    reasons: [
+      ['nullable-argument', 'undefined'],
+      ['nullable-argument', 'undefined'],
+    ],
+  },
+  'includes looking for null or undefined, which a list tells apart': {
+    source:
+      'function() { return this.a.includes(null) || this.a.includes(undefined); }',
+    reasons: [
+      ['strict-nullish-equality', 'this.a.includes(null)'],
+      ['strict-nullish-equality', 'this.a.includes(undefined)'],
+    ],
+  },
+  'a method without an argument it needs': {
+    source:
+      "function() { return [this.a.includes(), this.a.split(), this.a.replace('x')]; }",
+    reasons: [
+      ['method-call', 'this.a.includes()'],
+      ['method-call', 'this.a.split()'],
+      ['method-call', "this.a.replace('x')"],
+    ],
+  },
+  'a regular expression or a function given to a string method': {
+    source:
+      "function() { return this.a.replace(/x/g, '') + this.a.split(/,/) + this.a.replace('x', (m) => m); }",
+    reasons: [
+      ['regex-literal', '/x/g'],
+      ['regex-literal', '/,/'],
+      ['callback', '(m) => m'],
+    ],
+  },
+  'an optional call of a string method, and the length of the card': {
+    source: 'function() { return this.a.trim?.() + this.length; }',
+    reasons: [
+      ['method-call', 'this.a.trim?.()'],
+      ['this-escape', 'this.length'],
+    ],
+  },
   'a function the body declares': {
     source: 'function() { return twice(this.a); function twice(n) {} }',
     reasons: [['helper-call', 'twice(this.a)']],
@@ -1756,6 +2250,193 @@ const mustReject: Record<string, { source: string; reasons: string[][] }> = {
     reasons: [
       ['method-call', 'seen.push(x)'],
       ['mutation', 'seen[0] = x'],
+    ],
+  },
+  'a comparison where one side may be an object, or null rather than undefined':
+    {
+      source:
+        'function() { return [this.a + 1 === this.b, [this.a] === [this.a], (this.a ? this.a + 1 : null) === this.xs?.join(), this.xs[0] === String(this.a)]; }',
+      reasons: [
+        ['equality-without-literal', 'this.a + 1 === this.b'],
+        ['equality-without-literal', '[this.a] === [this.a]'],
+        [
+          'equality-without-literal',
+          '(this.a ? this.a + 1 : null) === this.xs?.join()',
+        ],
+        ['equality-without-literal', 'this.xs[0] === String(this.a)'],
+      ],
+    },
+  'a switch over null, or over a value that may be an object': {
+    source:
+      'function() { switch (null) { case this.a: return 1; case 1: return 2; } switch (undefined) { case helper(): return 3; } switch (this.a) { case this.b + 1: return 4; } }',
+    reasons: [
+      ['strict-nullish-equality', 'this.a'],
+      ['strict-nullish-equality', '1'],
+      ['helper-call', 'helper()'],
+      ['strict-nullish-equality', 'helper()'],
+      ['equality-without-literal', 'this.b + 1'],
+    ],
+  },
+  'a try with a read that is null in BXL and goes on to another value': {
+    source: `function() {
+      if (this.k === 1) { try { return 'Hi ' + this.a.b; } catch { return 'x'; } }
+      if (this.k === 2) { try { return this.a.b ?? 'y'; } catch { return 'x'; } }
+      if (this.k === 3) { try { const { b } = this.a; return b; } catch { return 'x'; } }
+      if (this.k === 4) { try { if (this.a.b) return 1; } catch { return 'x'; } }
+      if (this.k === 5) { try { return this.a?.b.c + 1; } catch { return 'x'; } }
+      if (this.k === 6) { try { return this.xs?.map((x) => x.n); } catch { return 'x'; } }
+      try { console.log(this.xs.join()); return 'z'; } catch { return 'x'; }
+    }`,
+    reasons: [
+      ['try-catch', "try { return 'Hi ' + this.a.b; } catch { return 'x'; }"],
+      ['try-catch', "try { return this.a.b ?? 'y'; } catch { return 'x'; }"],
+      [
+        'try-catch',
+        "try { const { b } = this.a; return b; } catch { return 'x'; }",
+      ],
+      ['try-catch', "try { if (this.a.b) return 1; } catch { return 'x'; }"],
+      ['try-catch', "try { return this.a?.b.c + 1; } catch { return 'x'; }"],
+      [
+        'try-catch',
+        "try { return this.xs?.map((x) => x.n); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { console.log(this.xs.join()); return 'z'; } catch { return 'x'; }",
+      ],
+    ],
+  },
+  // JavaScript throws at each of these for a bigint, and BXL only where the
+  // formula evaluates it, which a dropped statement or argument never is.
+  'a try with arithmetic, which throws for a bigint beside a number': {
+    source: `function() {
+      if (this.k === 1) { try { Math.round(this.n); return 'ok'; } catch { return 'x'; } }
+      if (this.k === 2) { try { console.log(this.n - 1); return 'ok'; } catch { return 'x'; } }
+      if (this.k === 3) { try { return Math.round(1, this.n * 2); } catch { return 'x'; } }
+      if (this.k === 4) { try { return this.xs?.join(',', this.n / 2); } catch { return 'x'; } }
+      if (this.k === 5) { try { return this.n + this.m; } catch { return 'x'; } }
+      if (this.k === 6) { try { return Math.max(this.n, 0); } catch { return 0; } }
+      try { return (this.xs ?? []).map((x) => x % 2); } catch { return []; }
+    }`,
+    reasons: [
+      [
+        'try-catch',
+        "try { Math.round(this.n); return 'ok'; } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { console.log(this.n - 1); return 'ok'; } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return Math.round(1, this.n * 2); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return this.xs?.join(',', this.n / 2); } catch { return 'x'; }",
+      ],
+      ['try-catch', "try { return this.n + this.m; } catch { return 'x'; }"],
+      ['try-catch', 'try { return Math.max(this.n, 0); } catch { return 0; }'],
+      [
+        'try-catch',
+        'try { return (this.xs ?? []).map((x) => x % 2); } catch { return []; }',
+      ],
+    ],
+  },
+  'a try with a string method on null whose result goes on to another value': {
+    source: `function() {
+      if (this.k === 1) { try { return 'Hi ' + this.a.trim(); } catch { return 'x'; } }
+      if (this.k === 2) { try { if (this.a.includes('b')) return 'y'; } catch { return 'x'; } }
+      try { return this.a.length === 0; } catch { return 'x'; }
+    }`,
+    reasons: [
+      [
+        'try-catch',
+        "try { return 'Hi ' + this.a.trim(); } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { if (this.a.includes('b')) return 'y'; } catch { return 'x'; }",
+      ],
+      [
+        'try-catch',
+        "try { return this.a.length === 0; } catch { return 'x'; }",
+      ],
+    ],
+  },
+  "a try with a string method's position or length, which throws for a bigint":
+    {
+      source: `function() {
+      if (this.k === 1) { try { return this.a?.slice(this.n ?? 0); } catch { return 'x'; } }
+      if (this.k === 2) { try { return this.a?.substring(0, this.n ?? 0); } catch { return 'x'; } }
+      if (this.k === 3) { try { return this.a?.split(',', this.n ?? 0); } catch { return 'x'; } }
+      if (this.k === 4) { try { return this.a?.padStart(this.n); } catch { return 'x'; } }
+      if (this.k === 5) { try { return this.a?.includes('b', this.n); } catch { return 'x'; } }
+      if (this.k === 6) { try { return this.a?.startsWith('b', this.n); } catch { return 'x'; } }
+      try { return this.a?.endsWith('b', this.n ?? 0); } catch { return 'x'; }
+    }`,
+      reasons: [
+        [
+          'try-catch',
+          "try { return this.a?.slice(this.n ?? 0); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.substring(0, this.n ?? 0); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.split(',', this.n ?? 0); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.padStart(this.n); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.includes('b', this.n); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.startsWith('b', this.n); } catch { return 'x'; }",
+        ],
+        [
+          'try-catch',
+          "try { return this.a?.endsWith('b', this.n ?? 0); } catch { return 'x'; }",
+        ],
+      ],
+    },
+  '=== with a slice, a split or a length, which may be a list or an object': {
+    source:
+      'function() { return [this.a?.slice(1) === String(this.b), this.a?.split(1) === String(this.b), this.a?.length === Number(this.b)]; }',
+    reasons: [
+      ['equality-without-literal', 'this.a?.slice(1) === String(this.b)'],
+      ['equality-without-literal', 'this.a?.split(1) === String(this.b)'],
+      ['equality-without-literal', 'this.a?.length === Number(this.b)'],
+    ],
+  },
+  'a try that can throw, whose fallback is not text or whose result is not the field':
+    {
+      source:
+        "function() { if (this.k) { try { return this.a.b; } catch { return 0; } } return this.xs.map((x) => { try { return x.n; } catch { return 'x'; } }); }",
+      reasons: [
+        ['try-catch', 'try { return this.a.b; } catch { return 0; }'],
+        ['try-catch', "try { return x.n; } catch { return 'x'; }"],
+      ],
+    },
+  'a catch that does more than return a value, or a finally': {
+    source:
+      'function() { if (this.a) { try { return 1; } catch {} } if (this.b) { try { return 1; } catch { if (this.c) return 2; return 3; } } try { return 1; } catch { return 2; } finally { this.d; } }',
+    reasons: [
+      ['try-catch', 'try { return 1; } catch {}'],
+      [
+        'try-catch',
+        'try { return 1; } catch { if (this.c) return 2; return 3; }',
+      ],
+      [
+        'try-catch',
+        'try { return 1; } catch { return 2; } finally { this.d; }',
+      ],
     ],
   },
   'an async callback, a default and a list pattern': {
@@ -1792,8 +2473,11 @@ const reportsEveryReason: Record<
     ],
   },
   'inside a builtin property read': {
-    source: 'function() { return this.items.filter((i) => i.ok).length; }',
-    reasons: [['builtin-property', 'length']],
+    source: 'function() { return find(this.items).constructor; }',
+    reasons: [
+      ['helper-call', 'find(this.items)'],
+      ['builtin-property', 'constructor'],
+    ],
   },
   'inside a list method and its callback': {
     source:
@@ -1820,10 +2504,10 @@ const reportsEveryReason: Record<
     ],
   },
   'inside an array literal': {
-    source: 'function() { return [helper(this.a), this.b.trim()]; }',
+    source: 'function() { return [helper(this.a), this.b.normalize()]; }',
     reasons: [
       ['helper-call', 'helper(this.a)'],
-      ['method-call', 'this.b.trim()'],
+      ['method-call', 'this.b.normalize()'],
     ],
   },
   "inside a loop, whose own variable and break aren't reasons": {
@@ -1840,24 +2524,24 @@ const reportsEveryReason: Record<
   },
   'inside a try': {
     source:
-      'function() { try { return parse(this.a); } catch (e) { return e.message; } }',
+      'function() { try { return parse(this.a.b); } catch (e) { return e.message; } }',
     reasons: [
       [
         'try-catch',
-        'try { return parse(this.a); } catch (e) { return e.message; }',
+        'try { return parse(this.a.b); } catch (e) { return e.message; }',
       ],
-      ['helper-call', 'parse(this.a)'],
+      ['helper-call', 'parse(this.a.b)'],
     ],
   },
   "with a loop's and a catch's destructured names bound": {
     source:
-      'function() { let t = 0; for (const [k, v] of this.m) { t += v; } try { return t; } catch ({ message, ...rest }) { return rest; } }',
+      'function() { let t = 0; for (const [k, v] of this.m) { t += v; } try { return t + this.a.b; } catch ({ message, ...rest }) { return rest; } }',
     reasons: [
       ['loop', 'for (const [k, v] of this.m) { t += v; }'],
       ['mutation', 't += v'],
       [
         'try-catch',
-        'try { return t; } catch ({ message, ...rest }) { return rest; }',
+        'try { return t + this.a.b; } catch ({ message, ...rest }) { return rest; }',
       ],
     ],
   },
@@ -1889,7 +2573,7 @@ for (let [name, { source, reasons }] of Object.entries(mustReject)) {
 tests['a rejected body reports every reason it holds'] = async (assert) => {
   let source = `computeVia (this: Invoice) {
     const rate = TAX_RATE;
-    return roundCurrency(this.subtotal * rate) + this.items.length;
+    return roundCurrency(this.subtotal * rate) + this.items.at(0);
   }`;
   let result = translateComputeVia(source);
   assert.strictEqual(result.status, 'rejected');
@@ -1902,7 +2586,7 @@ tests['a rejected body reports every reason it holds'] = async (assert) => {
       [
         ['free-variable', 'TAX_RATE'],
         ['helper-call', 'roundCurrency(this.subtotal * rate)'],
-        ['builtin-property', 'length'],
+        ['method-call', 'this.items.at(0)'],
       ],
       'each reason, with a span into the source as given, a method included',
     );
