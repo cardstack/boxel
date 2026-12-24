@@ -113,8 +113,11 @@ const PROPAGATION_TIMEOUT_MS = 60 * 60_000;
  * The poll downloads the tarball with `npm pack` because the registry can
  * list a version while its tarball still answers 404, which would fail the
  * install that follows. `--prefer-online` makes every attempt ask the
- * registry: npm 11.8 otherwise reuses the version list an earlier attempt
- * cached, for up to five minutes.
+ * registry: some npm versions otherwise reuse the version list an earlier
+ * attempt cached, for up to five minutes.
+ *
+ * Any npm failure is retried, so a network error or a registry outage during
+ * the wait doesn't fail a release that worked.
  *
  * This only does something useful for a CONCRETE version: `npm pack
  * pkg@1.2.3` errors until that exact version exists, so the poll actually
