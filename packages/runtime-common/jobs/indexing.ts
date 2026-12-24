@@ -596,12 +596,15 @@ export async function awaitRealmIndexSettled(
 //   message, never its stack.
 // - `indexed`: every one finished, and `urls` is every index row they
 //   rewrote, spelled as `boxel_index.url` (a card keeps its `.json`, a module
-//   its extension). `writers` is who the write was made by, as its caller
-//   entry records it, so a caller can tell its own write from another's.
-//   They are Matrix user ids, so an answer that carries them to anyone but
-//   their owner is held to ADR 011. `complete` is false when the jobs went
+//   its extension). `complete` is false when the jobs went
 //   past `WRITE_INDEX_JOBS_LIMIT`: only the first ones were followed, so
 //   `urls` is what they rewrote, and the jobs left out may not have finished.
+//
+// Every outcome but `no-index-pass` carries `writers`: who the write was made
+// by, as its caller entries record it, so a caller can tell its own write
+// from another's. A caller who wasn't signed in is recorded as `null`. They
+// are Matrix user ids, so an answer that carries them to anyone but their
+// owner is held to ADR 011.
 //
 // A write to a realm's ignore rules (`.gitignore`, `.boxelignore`) also
 // starts a from-scratch index pass, which carries no caller, so it is not
@@ -609,13 +612,18 @@ export async function awaitRealmIndexSettled(
 // incremental pass lands.
 export type WriteIndexOutcome =
   | { kind: 'no-index-pass' }
-  | { kind: 'pending'; jobIds: number[] }
-  | { kind: 'index-failed'; jobId: number; message: string }
+  | { kind: 'pending'; jobIds: number[]; writers: (string | null)[] }
+  | {
+      kind: 'index-failed';
+      jobId: number;
+      message: string;
+      writers: (string | null)[];
+    }
   | {
       kind: 'indexed';
       jobIds: number[];
       urls: string[];
-      writers: string[];
+      writers: (string | null)[];
       complete: boolean;
     };
 
@@ -657,11 +665,14 @@ interface WriteIndexJobRow {
 //
 // Every job is looked up within the realm's index lane family, so one realm
 // never reads another's.
+//
+// With `untilQueued`, it answers as soon as a job carries the id, without
+// waiting for the write's indexing to finish.
 export async function awaitWriteIndexed(
   dbAdapter: DBAdapter,
   realmURL: string,
   clientRequestId: string,
-  opts: { timeoutMs: number; pollIntervalMs?: number },
+  opts: AwaitWritesIndexedOptions,
 ): Promise<WriteIndexOutcome> {
   let [outcome] = await awaitWritesIndexed(
     dbAdapter,
@@ -676,12 +687,14 @@ export async function awaitWriteIndexed(
 // write's outcome, in the order `clientRequestIds` names them. A write whose
 // indexing settles keeps that answer while the wait goes on for the others,
 // and one waiter serves them all, so a finished job costs one re-check of the
-// writes still pending rather than one wake per write.
+// writes still pending rather than one wake per write. With `untilQueued`,
+// it answers once a job carries each id, or the grace for one to be queued
+// runs out, without waiting for any write's indexing to finish.
 export async function awaitWritesIndexed(
   dbAdapter: DBAdapter,
   realmURL: string,
   clientRequestIds: readonly string[],
-  opts: { timeoutMs: number; pollIntervalMs?: number },
+  opts: AwaitWritesIndexedOptions,
 ): Promise<WriteIndexOutcome[]> {
   if (dbAdapter.kind !== 'pg') {
     return clientRequestIds.map(() => ({ kind: 'no-index-pass' }));
@@ -725,7 +738,10 @@ export async function awaitWritesIndexed(
     );
     await reread('no-index-pass');
   }
-  if (!outcomes.some((outcome) => outcome.kind === 'pending')) {
+  if (
+    opts.untilQueued ||
+    !outcomes.some((outcome) => outcome.kind === 'pending')
+  ) {
     return outcomes;
   }
 
@@ -744,6 +760,12 @@ export async function awaitWritesIndexed(
     },
   );
   return outcomes;
+}
+
+interface AwaitWritesIndexedOptions {
+  timeoutMs: number;
+  pollIntervalMs?: number;
+  untilQueued?: true;
 }
 
 // The realm's index jobs that carry any of the writes' client request ids
@@ -864,25 +886,28 @@ async function readWriteIndexOutcomes(
     if (walk.seen.size === 0) {
       return { kind: 'no-index-pass' };
     }
-    if (walk.failed) {
-      return { kind: 'index-failed', ...walk.failed };
-    }
-    if (walk.pending.length > 0) {
-      return { kind: 'pending', jobIds: walk.pending };
-    }
-    let writers = new Set<string>();
+    // A caller who wasn't signed in is kept as `null`, so a write one of them
+    // also sent is never taken for anyone's own.
+    let writerSet = new Set<string | null>();
     for (let row of carriers) {
       for (let caller of callersOf(row)) {
-        if (caller.clientRequestId === clientRequestId && caller.initiatedBy) {
-          writers.add(caller.initiatedBy);
+        if (caller.clientRequestId === clientRequestId) {
+          writerSet.add(caller.initiatedBy ?? null);
         }
       }
+    }
+    let writers = [...writerSet].sort();
+    if (walk.failed) {
+      return { kind: 'index-failed', ...walk.failed, writers };
+    }
+    if (walk.pending.length > 0) {
+      return { kind: 'pending', jobIds: walk.pending, writers };
     }
     return {
       kind: 'indexed',
       jobIds: walk.jobIds,
       urls: [...walk.urls].sort(),
-      writers: [...writers].sort(),
+      writers,
       complete: walk.complete,
     };
   });

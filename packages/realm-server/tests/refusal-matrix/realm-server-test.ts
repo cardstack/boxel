@@ -38,6 +38,7 @@ import { testOAuthSecureOriginURL } from '../helpers/oauth-provider.ts';
 import {
   prepareCredentials,
   REALM_KINDS,
+  realmURLOf,
   Recording,
   runMatrix,
   setupMatrixServer,
@@ -113,6 +114,15 @@ const SERVER_PROBES: ServerProbe[] = [
     contentType: SupportedMimeType.JSON,
     body: 'not json',
   },
+  // The routes an OAuth scope maps that Clear admits a user to, at read and
+  // at write.
+  {
+    label: 'GET /_user-display-name (read)',
+    lands: 'GET /_user-display-name',
+    method: 'GET',
+    path: '/_user-display-name',
+    accept: SupportedMimeType.JSONAPI,
+  },
   {
     label: 'PATCH /_user-realms (write)',
     lands: 'PATCH /_user-realms',
@@ -142,12 +152,12 @@ const SERVER_PROBES: ServerProbe[] = [
   },
   // The sample of the routes a user's own token reaches behind
   // `jwtMiddleware` alone, with a write scope over OAuth. A body that is no
-  // JSON is refused before any realm is named.
+  // JSON is refused before any command runs.
   {
-    label: 'DELETE /_delete-realm (write)',
-    lands: 'DELETE /_delete-realm',
-    method: 'DELETE',
-    path: '/_delete-realm',
+    label: 'POST /_run-command (write)',
+    lands: 'POST /_run-command',
+    method: 'POST',
+    path: '/_run-command',
     accept: SupportedMimeType.JSONAPI,
     contentType: SupportedMimeType.JSON,
     body: 'not json',
@@ -424,6 +434,38 @@ const SERVER_PROBES: ServerProbe[] = [
     lands: `GET ${OAUTH_INTERACTION_PATH}/:uid/finish`,
     method: 'GET',
     path: `${OAUTH_INTERACTION_PATH}/nope/finish?ticket=nope`,
+  },
+  {
+    // Cleared at write for the realm's administrators alone, as unarchive,
+    // delete, publish and unpublish are. The body names the public realm,
+    // which the work refuses to archive, so an administrator is answered
+    // 422 and nothing is archived.
+    label: 'POST /_archive-realm (write, administrators)',
+    lands: 'POST /_archive-realm',
+    method: 'POST',
+    path: '/_archive-realm',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: JSON.stringify({ data: { type: 'realm', id: realmURLOf('public') } }),
+  },
+  {
+    // No OAuth scope maps it; the body names no realm.
+    label: 'POST /_unlisted-realm-path (administer)',
+    lands: 'POST /_unlisted-realm-path',
+    method: 'POST',
+    path: '/_unlisted-realm-path',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    // A user's list, which no OAuth scope maps, as `POST
+    // /_realm-event-rooms` is cleared.
+    label: 'GET /_public-realms (read, no OAuth scope maps it)',
+    lands: 'GET /_public-realms',
+    method: 'GET',
+    path: '/_public-realms',
+    accept: SupportedMimeType.JSONAPI,
   },
   {
     label: 'GET /_catalog-realms',

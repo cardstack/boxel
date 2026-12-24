@@ -381,6 +381,15 @@ export interface RouteOptions {
   // A caller who isn't signed in is told to authenticate as the ACL tells
   // them. Only a route that consumes the ACL's outcome can take this.
   admitsOnlyModuleWriters?: true;
+  // Of the verified users the realm ACL refused, the route serves only the
+  // report on a write of their own: the indexing errors route, which a
+  // policy-only contributor asks how a write they made indexed. Clear admits
+  // them as it admits them to any route that consumes the ACL's outcome, and
+  // the route refuses everything else they ask with the ACL's own refusal,
+  // since only it can tell whose write a report is on. A caller who isn't
+  // signed in is told to authenticate as the ACL tells them. Only a route that
+  // consumes the ACL's outcome can take this.
+  admitsOnlyOwnWriteReports?: true;
   // Clear vouches for the session the call presents, even where the realm
   // ACL let it through without checking it (a public read): it records the
   // session's user as the call's principal (`Clearance.principal`) unless the
@@ -440,6 +449,7 @@ export interface Route {
   headAsksRead?: RouteOptions['headAsksRead'];
   settlesWriteLane?: true;
   admitsOnlyModuleWriters?: true;
+  admitsOnlyOwnWriteReports?: true;
   vouchesSession?: true;
   admitsOnlyRuns?: AdmitsOnlyRuns;
 }
@@ -462,6 +472,7 @@ export interface RouteDescription {
   headAsksRead?: RouteOptions['headAsksRead'];
   settlesWriteLane?: true;
   admitsOnlyModuleWriters?: true;
+  admitsOnlyOwnWriteReports?: true;
   vouchesSession?: true;
   admitsOnlyRuns?: AdmitsOnlyRuns;
 }
@@ -485,6 +496,9 @@ export function routeFlagsOf(posture: RouteOptions) {
     ...(posture.settlesWriteLane ? { settlesWriteLane: true as const } : {}),
     ...(posture.admitsOnlyModuleWriters
       ? { admitsOnlyModuleWriters: true as const }
+      : {}),
+    ...(posture.admitsOnlyOwnWriteReports
+      ? { admitsOnlyOwnWriteReports: true as const }
       : {}),
     ...(posture.vouchesSession ? { vouchesSession: true as const } : {}),
     ...(posture.admitsOnlyRuns
@@ -643,6 +657,11 @@ export class Router {
         `${method} ${path} admits only module writers, which needs a route that consumes the ACL's outcome`,
       );
     }
+    if (posture.admitsOnlyOwnWriteReports && !posture.consumesCoarseOutcome) {
+      throw new Error(
+        `${method} ${path} admits only reports on a caller's own writes, which needs a route that consumes the ACL's outcome`,
+      );
+    }
     let routeFamily = this.#routeTable.get(mimeType);
     if (!routeFamily) {
       routeFamily = new Map();
@@ -694,6 +713,9 @@ export class Router {
               : {}),
             ...(route.admitsOnlyModuleWriters
               ? { admitsOnlyModuleWriters: route.admitsOnlyModuleWriters }
+              : {}),
+            ...(route.admitsOnlyOwnWriteReports
+              ? { admitsOnlyOwnWriteReports: route.admitsOnlyOwnWriteReports }
               : {}),
             ...(route.vouchesSession
               ? { vouchesSession: route.vouchesSession }
