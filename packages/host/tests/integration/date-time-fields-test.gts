@@ -42,6 +42,14 @@ import { renderCard } from '../helpers/render-component';
 import { setupRenderingTest } from '../helpers/setup';
 import { TEST_CLOCK_INSTANT } from '../helpers/test-clock';
 
+function openOptions() {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(
+      "[role='listbox'] [data-test-pretui-select-option]",
+    ),
+  );
+}
+
 module('Integration | date-time fields', function (hooks) {
   setupRenderingTest(hooks);
   setupBaseRealm(hooks);
@@ -560,11 +568,7 @@ module('Integration | date-time fields', function (hooks) {
     }
     let pick = async (select: string, label: string) => {
       await click(`${select} [data-test-pretui-select-trigger]`);
-      let option = Array.from(
-        document.querySelectorAll<HTMLElement>(
-          "[role='listbox'] [data-test-pretui-select-option]",
-        ),
-      ).find((o) => o.textContent?.trim() === label);
+      let option = openOptions().find((o) => o.textContent?.trim() === label);
       await click(option!);
     };
     let card = new Birthday({
@@ -582,6 +586,48 @@ module('Integration | date-time fields', function (hooks) {
     assert.dom('[data-test-birthday-output]').hasText('July 4');
     assert.strictEqual(card.birthday.month, 7);
     assert.strictEqual(card.birthday.day, 4);
+  });
+
+  test('edit mode interactions: a quarter stored outside the listed years shows its year', async function (assert) {
+    provideConsumeContext(PermissionsContextName, { canWrite: true });
+    class Report extends CardDef {
+      @field period = contains(QuarterField);
+      static edit = class Edit extends Component<typeof this> {
+        <template><@fields.period /></template>
+      };
+    }
+    let card = new Report({
+      period: new QuarterField({ quarter: 2, year: 2010 }),
+    });
+    await renderCard(getLoader(), card, 'edit');
+    let trigger =
+      '[data-test-quarter-year-select] [data-test-pretui-select-trigger]';
+    assert.dom(trigger).hasTextContaining('2010');
+
+    await click(trigger);
+    let options = openOptions();
+    assert.strictEqual(options.length, 11, 'the ten years and the stored one');
+    assert.dom(options[0]).hasText('2010', 'the list is in year order');
+
+    let currentYear = new Date(TEST_CLOCK_INSTANT).getFullYear();
+    await click(
+      options.find((o) => o.textContent?.trim() === String(currentYear))!,
+    );
+    assert.dom(trigger).hasTextContaining(String(currentYear));
+    assert.strictEqual(card.period.year, currentYear);
+    assert.strictEqual(card.period.quarter, 2, 'the quarter is unchanged');
+
+    await click(trigger);
+    await click(openOptions().find((o) => o.textContent?.trim() === '2010')!);
+    assert.strictEqual(card.period.year, 2010, '2010 can be picked again');
+
+    card = new Report({ period: new QuarterField({ quarter: 2, year: 2040 }) });
+    await renderCard(getLoader(), card, 'edit');
+    await click(trigger);
+    options = openOptions();
+    assert
+      .dom(options[options.length - 1])
+      .hasText('2040', 'a year after the list comes last');
   });
 
   test('presentation content reflects configuration', async function (assert) {
