@@ -1115,6 +1115,29 @@ module('Pretui | command palette | noun, match, trigger', function (hooks) {
     );
   });
 
+  test('a drag from the query to the backdrop keeps the palette open', async function (assert) {
+    let state = new MenuState();
+    let closed = 0;
+    let onClose = () => closed++;
+    await render(
+      <template>
+        <CommandPalette
+          @items={{state.items}}
+          @open={{true}}
+          @onClose={{onClose}}
+        />
+      </template>,
+    );
+    let palette = '[data-test-pretui-command-palette]';
+    await triggerEvent(`${palette} input`, 'pointerdown');
+    await triggerEvent(palette, 'click');
+    assert.strictEqual(closed, 0, 'the drag is not a dismissal');
+
+    await triggerEvent(palette, 'pointerdown');
+    await click(palette);
+    assert.strictEqual(closed, 1, 'a backdrop click is');
+  });
+
   test('@triggerLabel renders a button that opens the palette', async function (assert) {
     let opened = 0;
     let none: never[] = [];

@@ -216,8 +216,6 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
       );
     });
 
-    // The focus trap returns focus after a timeout that settled() doesn't
-    // track, so this waits for it.
     test('deleting a row moves focus to the row that takes its place', async function (assert) {
       await visitDashboard(assert, 1);
       // A row still loading shows a placeholder in place of its tile.
@@ -243,10 +241,6 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
       await waitFor(`[data-test-delete-modal="${deletedURL}"]`);
       await click('[data-test-confirm-delete-button]');
 
-      await waitUntil(
-        () => document.activeElement?.closest('[data-test-workspace-list]'),
-        { timeoutMessage: 'focus never returned to a workspace' },
-      );
       assert
         .dom(`[data-test-workspace="${deleted}"]`)
         .doesNotExist('the deleted workspace has left the rows');

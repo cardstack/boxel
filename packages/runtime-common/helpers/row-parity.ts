@@ -1,14 +1,13 @@
-import type { SerializedError } from '../error.ts';
 import {
   compareFileResults,
   compareIndexResults,
+  describeDifference,
+  errorKind,
   type AllowedDifferenceCode,
   type BrowserIndexResult,
-  type ComparedCardError,
   type ComparedFileResult,
   type CompareIndexResultsOptions,
   type IndexResultComparison,
-  type IndexResultDifference,
   type NodeIndexResultFacts,
 } from '../index-runner/compare-index-results.ts';
 import type { IndexVisitOutput } from '../index-runner/index-visit-producer.ts';
@@ -93,19 +92,10 @@ export function assertRowParity(
     message: [
       `row parity: ${verdict}` +
         (unexpected.length ? ', with allowed differences not expected' : ''),
-      ...differences.map(describe),
+      ...differences.map((d) => `  ${describeDifference(d)}`),
     ].join('\n'),
   });
   return { verdict, differences };
-}
-
-function describe(d: IndexResultDifference): string {
-  return (
-    `  ${d.row === 'file' ? 'file row ' : ''}${d.column} ${d.path || '(whole column)'}` +
-    (d.url ? ` ${d.url}` : '') +
-    (d.code ? ` [${d.code}]` : '') +
-    (d.nullVersusAbsent ? ' (null versus absent)' : '')
-  );
 }
 
 // The card result a producer's output becomes, in the shape the comparison
@@ -158,29 +148,4 @@ function comparedFile(
     displayNames: extract.displayNames ?? null,
     deps: extract.deps,
   };
-}
-
-// An error's kind is its type, its status and the typed marker, if any, that
-// says how it failed. Its message may differ between producers, apart from
-// the one a render gets when its stack overflows, which is how today's render
-// fails on a computed cycle.
-function errorKind(
-  type: string,
-  error: SerializedError,
-): ComparedCardError['error'] {
-  let code =
-    (
-      [
-        'renderTimeout',
-        'rendererCrashed',
-        'gatewayFailure',
-        'visitRequestFailure',
-      ] as const
-    ).find((marker) => error[marker]) ??
-    (error.message?.includes('Maximum call stack size exceeded')
-      ? 'stack-overflow'
-      : undefined);
-  return code
-    ? { type, status: error.status, code }
-    : { type, status: error.status };
 }
