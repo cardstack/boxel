@@ -272,6 +272,9 @@ export function reportFailure(
 // The target of a call that names nothing but its caller.
 export const callerTarget = (): Target => ({ kind: 'caller' });
 
+// The target of a service's call, which is about the server itself.
+export const serverTarget = (): Target => ({ kind: 'server' });
+
 // The target of a call that names one realm, read by `extract` from the
 // query or the body: a realm URL, normalised to its registered form (no
 // query or fragment, one trailing slash). A value that is no realm URL is

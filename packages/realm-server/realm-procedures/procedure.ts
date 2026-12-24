@@ -7,6 +7,8 @@ import type { AutomationRunCallRefusal } from '@cardstack/runtime-common';
 import type {
   AnonymousRequester,
   RunRequester,
+  ServiceName,
+  ServiceRequester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { SecureSessionClient } from '../lib/secure-session.ts';
@@ -43,12 +45,14 @@ export type ServerProcedure<
 
 // Who a realm-server route admits at all: a user; a user or a caller who
 // presented no credential, judged by the target's `*` row; an automation
-// run, as the person it acts as; or a user or a run.
+// run, as the person it acts as; a user or a run; or the one service the
+// posture names (`ServerPosture.service`).
 export type ServerCallers =
   | 'user'
   | 'user-or-anonymous'
   | 'run'
-  | 'user-or-run';
+  | 'user-or-run'
+  | 'service';
 
 // The requester a route that admits `C` runs its work for, which Clear
 // guarantees.
@@ -57,6 +61,7 @@ export type AdmittedRequester<C extends ServerCallers> = {
   'user-or-anonymous': UserRequester | AnonymousRequester;
   run: RunRequester;
   'user-or-run': UserRequester | RunRequester;
+  service: ServiceRequester;
 }[C];
 
 // A call to a realm-server procedure: the shared `ProcedureCall` whose target
@@ -68,6 +73,9 @@ export type ServerCall<I> = ProcedureCall<I, Target>;
 export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // Who may call at all (`ServerCallers`).
   callers: C;
+  // For a route that admits a service: which one, and for an operator, the
+  // family of operator endpoints its token must name.
+  service?: { name: ServiceName; scope?: string };
   // The call reaches no realm, so the OAuth ceiling, which holds a caller to
   // what its scopes let it do in a realm, has nothing to hold it to: the
   // Boxel API's route map, which the controller checks before Clear, is what
