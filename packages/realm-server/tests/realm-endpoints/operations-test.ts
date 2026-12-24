@@ -13,6 +13,7 @@ import {
   baseRef,
   BOXEL_OPERATIONS_EXT,
   codeRefFromInternalKey,
+  Deferred,
   rri,
   SupportedMimeType,
   userInitiatedPriority,
@@ -30,6 +31,7 @@ import {
   mapIncrementalDoneResult,
 } from '@cardstack/runtime-common/jobs/indexing';
 import { APP_BOXEL_REALM_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
+import { STAGING_WAIT_RETRY_AFTER_SECONDS } from '@cardstack/runtime-common/card-operations';
 import type {
   IncrementalIndexEventContent,
   RealmEventContent,
@@ -1889,6 +1891,85 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             .set('Accept', SupportedMimeType.CardJson);
           assert.strictEqual(read.status, 404, `${id} is gone from the index`);
         }
+      });
+    });
+
+    module('wait for earlier module passes', function (hooks) {
+      // A module pass held in flight: the staging gate is shadowed on the
+      // updater with a promise the test settles, since a real pass ends as
+      // fast as the worker runs it.
+      let held: Deferred<void>;
+      let limitBefore: string | undefined;
+
+      hooks.beforeEach(function () {
+        held = new Deferred<void>();
+        (realm.realmIndexUpdater as any).incrementalIndexingAffectingStaging =
+          () => held.promise;
+        limitBefore = process.env.STAGING_WAIT_LIMIT_MS;
+        process.env.STAGING_WAIT_LIMIT_MS = '300';
+      });
+
+      hooks.afterEach(async function () {
+        held.fulfill();
+        delete (realm.realmIndexUpdater as any)
+          .incrementalIndexingAffectingStaging;
+        if (limitBefore === undefined) {
+          delete process.env.STAGING_WAIT_LIMIT_MS;
+        } else {
+          process.env.STAGING_WAIT_LIMIT_MS = limitBefore;
+        }
+        await realm.incrementalIndexing();
+      });
+
+      test('a write that meets a pass longer than the limit is refused with nothing written, and succeeds once the pass ends', async function (assert) {
+        let body = envelope(
+          invoke('create', {
+            data: {
+              lid: 'held-back',
+              type: 'card',
+              attributes: { firstName: 'Held' },
+              meta: { adoptsFrom: PERSON },
+            },
+          }),
+        );
+        let jobsBefore = await indexJobIds();
+
+        let refused = await post(body);
+
+        assert.strictEqual(refused.status, 503, 'HTTP 503 status');
+        assert.strictEqual(
+          refused.body.errors[0].code,
+          'staging-wait-timeout',
+          'the refusal names the wait',
+        );
+        assert.strictEqual(
+          refused.headers['retry-after'],
+          String(STAGING_WAIT_RETRY_AFTER_SECONDS),
+          'it says when to retry',
+        );
+        assert.false(
+          existsSync(realmFile('Person/held-back.json')),
+          'no card was written',
+        );
+        assert.deepEqual(
+          await indexJobIds(),
+          jobsBefore,
+          'no index job was enqueued',
+        );
+
+        held.fulfill();
+        let accepted = await post(body);
+
+        assert.strictEqual(
+          accepted.status,
+          200,
+          `HTTP 200 status — ${JSON.stringify(accepted.body)}`,
+        );
+        assert.strictEqual(
+          storedCard('Person/held-back.json').data.attributes?.firstName,
+          'Held',
+          'the retried write landed',
+        );
       });
     });
 

@@ -315,6 +315,8 @@ export {
   WriteLockTimeoutError,
   WRITE_LOCK_RETRY_AFTER_SECONDS,
   isWriteLockTimeout,
+  StagingWaitTimeoutError,
+  STAGING_WAIT_RETRY_AFTER_SECONDS,
 } from './types.ts';
 export {
   buildCallApiRequest,

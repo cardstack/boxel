@@ -1957,6 +1957,11 @@ export type OperationErrorCode =
   // was done, and nothing the caller sent is wrong. Carries a 503 with
   // `Retry-After`, and `meta.retryAfterSeconds`.
   | 'write-lock-timeout'
+  // A write that waited longer than the realm allows for indexing already in
+  // flight over a changed module or the realm's config document, which it
+  // waits for before staging. Nothing was written, and nothing the caller sent
+  // is wrong. Carries a 503 with `Retry-After`, and `meta.retryAfterSeconds`.
+  | 'staging-wait-timeout'
   // A `callApi` whose request carries a credential slot that no binding fills:
   // none was approved for the operation in this realm (for the caller, for a
   // `{{userKey}}` slot), or the key or grant it named was removed. Nothing was
@@ -2139,6 +2144,28 @@ export class WriteLockTimeoutError extends OperationFailure {
 
 export function isWriteLockTimeout(err: unknown): err is OperationFailure {
   return isOperationFailure(err) && err.error.code === 'write-lock-timeout';
+}
+
+// How long a writer turned away by `StagingWaitTimeoutError` is told to wait
+// before it tries again. The pass it gave up on has already run past the
+// limit, so an immediate retry would most likely wait on the same pass.
+export const STAGING_WAIT_RETRY_AFTER_SECONDS = 5;
+
+// A writer that spent its whole limit waiting for indexing already in flight
+// that can move what it stages (see `StagingWaitLimit`). Every such wait comes
+// before the write's first byte, so nothing was written; every HTTP write
+// surface answers it as a 503 with `Retry-After`.
+export class StagingWaitTimeoutError extends OperationFailure {
+  constructor(limitMs: number) {
+    super({
+      status: 503,
+      code: 'staging-wait-timeout',
+      title: 'Indexing in progress',
+      detail: `this write waited longer than ${limitMs} ms for indexing of changed modules already in progress; nothing was written; retry shortly`,
+      meta: { retryAfterSeconds: STAGING_WAIT_RETRY_AFTER_SECONDS },
+    });
+    this.name = 'StagingWaitTimeoutError';
+  }
 }
 
 // A refusal as a caller the realm ACL would not let read the realm is told it.

@@ -37,7 +37,10 @@ import {
 } from './executors.ts';
 import { isSplicedSource, type SplicedSource } from '../spliced-content.ts';
 import { emitOperationPerf } from './telemetry.ts';
-import { withLocksAfterDrain } from '../drain-before-locks.ts';
+import {
+  StagingWaitLimit,
+  withLocksAfterDrain,
+} from '../drain-before-locks.ts';
 import {
   OperationFailure,
   isOperationFailure,
@@ -233,6 +236,10 @@ export interface BatchCore {
       // a slow write — so the commit marks them on the caller's timeline
       // rather than leaving the caller one bucket it cannot read.
       stageCursor?: StageCursor;
+      // The batch's limit on waiting for indexing in flight before staging,
+      // which the commit's own gate draws on too. See
+      // `CommitBatchOptions.stagingWaitLimitMs`.
+      stagingWaitLimit?: StagingWaitLimit;
       // Called once the commit's bytes are durable and before it indexes
       // them, so a caller holding write locks over those files can end its
       // critical section at the boundary the locks are actually for.
@@ -367,8 +374,14 @@ export interface CommitBatchOptions {
   // HTTP bounds it, so a stalled pool costs them a pending generation rather
   // than a write that never answers. It bounds only the batch's own pass: the
   // drain ahead of staging is what the batch's serialization resolves
-  // against.
+  // against, and has a limit of its own (`stagingWaitLimitMs`).
   indexWaitBudgetMs?: number;
+  // The longest a batch that waits for indexing spends, in all, on the drain
+  // ahead of staging, in milliseconds. Past it the batch is refused with
+  // `staging-wait-timeout`, a 503 with `Retry-After`, having written nothing:
+  // every drain, the commit's own gate included, comes before its first byte.
+  // Absent, it waits for as long as the passes it drains take.
+  stagingWaitLimitMs?: number;
   // When false, the batch is written and indexed as usual but announces
   // nothing to the realm's subscribers. For writers replacing a realm's
   // content out of band, whose subscribers pick it up on their next load
@@ -595,6 +608,15 @@ export async function commitBatch(
             : undefined,
         )
       : undefined;
+  // One limit for every wait below, the commit's own gate included.
+  let stagingWaitLimit =
+    drains && opts.stagingWaitLimitMs !== undefined
+      ? new StagingWaitLimit(opts.stagingWaitLimitMs)
+      : undefined;
+  let waitFor = (pending: Promise<void>) =>
+    timed('drain', () =>
+      stagingWaitLimit ? stagingWaitLimit.wait(pending) : pending,
+    );
   return await withLocksAfterDrain({
     drain,
     lock: (fn) => core.withWriteLocks(lockPaths(entries, paths, lids), fn),
@@ -602,13 +624,13 @@ export async function commitBatch(
     // needs is told apart from one waiting on indexing — from the handler the
     // two are otherwise indistinguishable.
     onLocked: (waitedMs) => timings?.add('lock', waitedMs),
-    onDrain: (pending) => timed('drain', () => pending),
+    onDrain: waitFor,
     run: async (releaseLocks) => {
       // What the re-check left: nothing, unless a pass kept registering
       // between the drain and the locks for every turn the writer was given.
       let pending = drain();
       if (pending) {
-        await timed('drain', () => pending);
+        await waitFor(pending);
       }
       // After the drain, so the state a precondition reads is the realm as this
       // batch is about to change it, and before staging, so a refusal costs
@@ -658,6 +680,7 @@ export async function commitBatch(
           opts,
           cursor,
           releaseLocks,
+          stagingWaitLimit,
         );
       } finally {
         cursor?.mark('commit');
@@ -2475,6 +2498,9 @@ async function commitStaged(
   // and reads nothing off them: the results are assembled from what this batch
   // staged and what the commit returned.
   releaseLocks: () => void,
+  // What is left of the batch's limit on waiting before staging, for the
+  // commit's own gate (`CommitBatchOptions.stagingWaitLimitMs`).
+  stagingWaitLimit?: StagingWaitLimit,
 ): Promise<BatchEntryResult[]> {
   // One entry per file, in batch order. Two entries may name one card, and
   // the second built on the first rather than racing it — it merged over the
@@ -2681,6 +2707,7 @@ async function commitStaged(
       ...(opts.automationRun ? { automationRun: opts.automationRun } : {}),
       ...(opts.policyAudit ? { policyAudit: opts.policyAudit } : {}),
       ...(stageCursor ? { stageCursor } : {}),
+      ...(stagingWaitLimit ? { stagingWaitLimit } : {}),
       onDurable: releaseLocks,
     },
   );
