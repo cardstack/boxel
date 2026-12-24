@@ -163,7 +163,8 @@ contentVersion }]`), in one `/_operations` batch made through
   `deleteCard`, and any other version (a card's `contentVersion`, `fetch`'s
   `metadata.etag`) removes the file with `deleteFile`, both of which carry out
   the `delete` a card's type declares. A retry whose first attempt landed is
-  refused `version-conflict` or `not-found`, so it is safe.
+  refused `version-conflict` or `not-found`, so it is safe. An `etag` of `*`
+  is refused, since the realm reads it as "whatever is there".
 
 ## Writes
 

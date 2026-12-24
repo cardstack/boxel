@@ -41,7 +41,7 @@ export const DELETE_RETRY_NEXT: Partial<
   'not-found':
     "Check the path with `boxel_list_files`. If you were retrying, your earlier attempt removed it; don't delete it again.",
   'version-conflict':
-    "It changed since you read it: read it again before deciding to delete it. If you were retrying, your earlier attempt removed it; don't delete it again.",
+    "It changed since you read it: read it again before deciding to delete it. If you were retrying, your earlier attempt may have removed it; don't delete it again.",
 };
 
 interface DeleteInput {
@@ -60,7 +60,7 @@ export const deleteTool: McpTool = {
       'Rules:',
       '- One path per call. The removal is final: there is no undo, so delete only what the user asked to remove.',
       "- `etag` is the version you read: `boxel_read_card`'s `etag` or `contentVersion` for a card, or `fetch`'s `metadata.etag` for any file. What changed since is refused `version-conflict`, and nothing is removed: read it again.",
-      '- The answer says what was removed (`saved[].path`) apart from `checks`: how indexing went, including cards that used what you removed. Follow `next`; fix `errors` at most three rounds, then show the user.',
+      '- The answer says what was removed (`saved[].path`) apart from `checks`: how indexing went, including cards that used a definition you removed. Follow `next`; fix `errors` at most three rounds, then show the user.',
       '- Safe to retry: a retry after the removal landed is refused `version-conflict` or `not-found`, and removes nothing more.',
       'Folders and whole workspaces are not removed here. Read `boxel_docs` topic `boxel-mcp` before the first write.',
     ].join('\n'),
@@ -136,7 +136,7 @@ async function deleteOne<C extends McpCaller>(
     'document' in read &&
     !read.file &&
     read.etag !== undefined &&
-    read.etag === etag
+    sameValidator(read.etag, etag)
       ? read
       : undefined;
   return await saveThenCheck(context, caller, report, {
@@ -148,9 +148,11 @@ async function deleteOne<C extends McpCaller>(
         // The call has been answered as having written nothing, so it
         // removes nothing.
         return {
-          refused: 'unavailable',
-          message: 'The call ran out of time before anything was written.',
-          next: 'Nothing was written; call the tool again.',
+          nothingWritten: {
+            refused: 'unavailable',
+            message: 'The call ran out of time before anything was written.',
+            next: 'Nothing was written; call the tool again.',
+          },
         };
       }
       let removed: string | undefined;
@@ -185,9 +187,22 @@ async function deleteOne<C extends McpCaller>(
 
 // A refusal of the removal with what to do next, where the realm says
 // nothing more, for the refusals a retry whose first attempt landed meets.
+// Not `refusalWithNext`: the write core words the refusal through that
+// itself, and would put `UNKNOWN_NEXT` before an `unavailable` one twice.
 function withRetryNext(refusal: RealmRefusal): RealmRefusal {
   let next = refusal.next ?? DELETE_RETRY_NEXT[refusal.refused];
   return next ? { ...refusal, next } : refusal;
+}
+
+// Whether two validators name the same version, as the realm compares them:
+// quotes and a `W/` prefix aside.
+function sameValidator(a: string, b: string): boolean {
+  let bare = (value: string) =>
+    value
+      .trim()
+      .replace(/^W\//, '')
+      .replace(/^"(.*)"$/, '$1');
+  return bare(a) === bare(b);
 }
 
 function inputOf(args: Record<string, unknown>): DeleteInput | RealmRefusal {
@@ -207,6 +222,15 @@ function inputOf(args: Record<string, unknown>): DeleteInput | RealmRefusal {
   }
   if (typeof etag !== 'string' || etag === '') {
     return invalid('etag must be the version you read.');
+  }
+  // The realm reads `*` as "whatever is there", which would remove the file
+  // without checking that it is the one the model read.
+  if (etag.split(',').some((token) => token.trim() === '*')) {
+    return {
+      refused: 'invalid-input',
+      message: '`*` is not a version; etag must be the version you read.',
+      next: 'Read the card or file, then call the tool again with the etag that read gave.',
+    };
   }
   return { workspace, path, etag };
 }

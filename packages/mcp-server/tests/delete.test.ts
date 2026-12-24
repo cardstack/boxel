@@ -97,7 +97,11 @@ function workspace(
       if (path === undefined || !path.endsWith('.json')) {
         return { refused: 'not-found', message: `no card at ${input.url}` };
       }
-      if (input.ifMatch !== cardEtagOf(files[path])) {
+      // Quotes aside, as the realm compares.
+      if (
+        input.ifMatch?.replace(/"/g, '') !==
+        cardEtagOf(files[path]).replace(/"/g, '')
+      ) {
         return { refused: 'version-conflict', message: 'stale If-Match' };
       }
       calls.push({ route: 'card', input });
@@ -334,4 +338,30 @@ test('an argument it does not take is refused', async () => {
   );
   assert.equal(answer.refused, 'invalid-input');
   assert.match(answer.message, /paths/);
+});
+
+test("a card's etag sent without its quotes still removes the card through deleteCard", async () => {
+  let pets = workspace({ 'Pet/rex.json': REX });
+  let { result } = await remove(
+    { path: 'Pet/rex', etag: cardEtagOf(REX).replace(/"/g, '') },
+    pets.realmAccess,
+  );
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(
+    pets.calls.map(({ route }) => route),
+    ['card'],
+  );
+});
+
+test('an etag of * is refused before anything is sent, since the realm would check nothing', async () => {
+  for (let etag of ['*', ' * ', 'v1, *']) {
+    let pets = workspace({ 'Pet/rex.json': REX });
+    let { answer, report } = await remove(
+      { path: 'Pet/rex.json', etag },
+      pets.realmAccess,
+    );
+    assert.equal(answer.refused, 'invalid-input', etag);
+    assert.equal(report.writeId, undefined, etag);
+    assert.equal(pets.files['Pet/rex.json'], REX, etag);
+  }
 });
