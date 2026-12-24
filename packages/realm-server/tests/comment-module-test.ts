@@ -94,7 +94,7 @@ async function run(source: string): Promise<string> {
   return (await runCodemod({ 'card.gts': source }))['card.gts'];
 }
 
-const COMMENT = /\/\* @boxel-codemod[^]*?\*\//g;
+const COMMENT = /\/\* @boxel-codemod\s[^]*?\*\//g;
 
 // The source with each codemod comment cut down to its codes.
 function brief(source: string): string {
@@ -258,6 +258,59 @@ export class Visit extends CardDef {
       await run(edited.replace('Math.random()', "'x'")),
       await run(card("'x'")),
     );
+  });
+
+  test("leaves the author's comments that look like its own", async function (assert) {
+    let source = `// @boxel-codemod
+/* See the @boxel-codemod note. */
+${IMPORTS}
+/* @boxel-codemods */
+export class Visit extends CardDef {
+  /** @boxel-codemod */
+  @field a = contains(StringField, { computeVia: () => Date.now() });
+}
+`;
+    let output = await run(source);
+    assert.strictEqual(
+      brief(output),
+      source.replace('  @field', '  /* reads-clock */\n  @field'),
+    );
+    assert.strictEqual(await commentModule(await moduleOf(output), []), source);
+  });
+
+  test('keeps to its own member, below the directive of the one before', async function (assert) {
+    let source = `${IMPORTS}
+export class Visit extends CardDef {
+  // eslint-disable-next-line no-restricted-globals
+  @field a = contains(StringField);
+  // @ts-expect-error this type is wrong
+  // because upstream is untyped
+  @field b = contains(StringField, { computeVia: () => Date.now() });
+  @field c = contains(StringField); // eslint-disable-line no-foo
+  // Its own.
+  @field d = contains(StringField, { computeVia: () => Date.now() });
+}
+`;
+    let output = await run(source);
+    assert.strictEqual(
+      brief(output),
+      source
+        .replace('  // @ts', '  /* reads-clock */\n  // @ts')
+        .replace('  @field d', '  /* reads-clock */\n  @field d'),
+    );
+    assert.strictEqual(await run(output), output);
+  });
+
+  test('gives a comment that shares its last line with the code a line of its own', async function (assert) {
+    let source = `${IMPORTS}
+export class Visit extends CardDef {
+  @field a = contains(StringField, { computeVia: () => Date.now() });
+}
+`;
+    let output = await run(source);
+    let joined = output.replace('*/\n  @field', '*/ @field');
+    assert.notStrictEqual(joined, output);
+    assert.strictEqual(await run(joined), output);
   });
 
   test('stays clear of a directive to a tool, and keeps the line endings', async function (assert) {

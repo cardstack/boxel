@@ -44,25 +44,36 @@ export async function commentModule(
   if (ir.parseError) {
     return source;
   }
-  let { program } = await parseProgram(source);
-  // A template's own comments aren't among these.
-  let comments = (program.parent as t.File).comments ?? [];
-  let old = comments.filter(isCodemodComment);
+  let old = (await commentsAndProgram(source)).comments
+    .filter(isCodemodComment)
+    .map((comment) => withSpaceAfter(source, comment));
+  // The new ones are placed in the source without the old, so a comment that a
+  // formatter or an author moved has no say in where its replacement goes.
+  let output = applyEdits(
+    source,
+    old.map((span) => ({ span, text: '' })),
+  );
+  let moved = (offset: number) =>
+    old.reduce(
+      (to, { start, end }) => (end <= offset ? to - (end - start) : to),
+      offset,
+    );
+  let { program, comments } = await commentsAndProgram(output);
   let newline = source.includes('\r\n') ? '\r\n' : '\n';
   let codesAt = new Map<number, Set<ReasonCode>>();
   for (let { code, span } of [...reasons].sort(
     (a, b) => a.span.start - b.span.start || a.span.end - b.span.end,
   )) {
-    let start = startOf(program, span);
+    let start = startOf(program, {
+      start: moved(span.start),
+      end: moved(span.end),
+    });
     codesAt.set(start, (codesAt.get(start) ?? new Set()).add(code));
   }
-  let edits: Edit[] = old.map((comment) => ({
-    span: withSpaceAfter(source, comment),
-    text: '',
-  }));
+  let edits: Edit[] = [];
   for (let [start, codes] of codesAt) {
-    let at = aboveDirectives(source, comments, start);
-    let indent = /(?:^|\n)([ \t]*)$/.exec(source.slice(0, at))?.[1];
+    let at = aboveDirectives(output, comments, start);
+    let indent = /(?:^|\n)([ \t]*)$/.exec(output.slice(0, at))?.[1];
     let text = commentFor([...codes], indent ?? '', newline);
     edits.push({
       span: { start: at, end: at },
@@ -70,7 +81,13 @@ export async function commentModule(
       text: text + (indent === undefined ? ' ' : newline + indent),
     });
   }
-  return applyEdits(source, edits);
+  return applyEdits(output, edits);
+}
+
+// A template's own comments aren't among these.
+async function commentsAndProgram(source: string) {
+  let { program } = await parseProgram(source);
+  return { program, comments: (program.parent as t.File).comments ?? [] };
 }
 
 function isCodemodComment({ type, value }: t.Comment): boolean {
@@ -129,25 +146,25 @@ function classesIn(statement: t.Statement): t.Class[] {
 
 // Above the comments right over the code that tell a tool about its next
 // line, such as `// eslint-disable-next-line`, which a comment in between
-// would take from the code.
+// would take from the code. A directive may go on into more `//` lines.
 function aboveDirectives(
   source: string,
   comments: t.Comment[],
   start: number,
 ): number {
-  // Up to here, only directives and the comments an earlier run left.
+  // Up to here, only directives and `//` lines.
   let edge = start;
   for (let comment of comments.filter(({ end }) => end! <= start).reverse()) {
-    let isOld = isCodemodComment(comment);
+    let isDirective = TOOL_DIRECTIVE.test(comment.value);
     if (
-      !(isOld || TOOL_DIRECTIVE.test(comment.value)) ||
+      !(isDirective || comment.type === 'CommentLine') ||
       !/^\s*$/.test(source.slice(comment.end!, edge)) ||
       !/(?:^|\n)[ \t]*$/.test(source.slice(0, comment.start!))
     ) {
       break;
     }
     edge = comment.start!;
-    if (!isOld) {
+    if (isDirective) {
       start = edge;
     }
   }

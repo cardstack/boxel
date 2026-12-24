@@ -35,7 +35,7 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
   'bxl-interpolation':
     "This formula is built from JavaScript values, with `${…}` or `+`. Write the values into the formula. To share one between formulas, put it in a BXL helper. BXL's own `\\(…)` is fine.",
   'bxl-string-form':
-    "This formula is a plain string, is kept in a constant, or uses the older `expression` or `expr`. Write it here as a tagged literal: bxl`…`, bxl(fx`…`) or bxl(jq`…`). Lint's autofix makes this change.",
+    "This formula is a plain string, is kept in a constant, or uses the older `expression` or `expr`. Write it here as a tagged literal: bxl`…`, bxl(fx`…`) or bxl(jq`…`). From rollout stage 2 on, lint's autofix changes a string written in the call.",
   'with-not-literal':
     'This formula gets its helpers from something other than a plain object of helpers. Name each one in `bxl.with({ … })`: a helper imported by name, or one this module exports above the class.',
   'options-not-literal':
@@ -53,11 +53,11 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
   'non-literal-serializer':
     "This serializer's name is computed. Write it as a string literal.",
   'operation-form':
-    "Part of this operation's declaration comes from a call, a spread, an import or another expression. Write the value out, or take it as a parameter with `params(…)`.",
+    "This operation isn't a static property, or part of its declaration comes from a call, a spread, an import or another expression. Declare it as `@operation static name = { … }`. Write each value out, take it as a parameter with `params(…)`, or keep it in a constant above the class.",
   'platform-name-not-static':
     "This code gives one of the card API's functions another name, passes it on, wraps it or reaches it with a computed key. Call the function itself wherever it is needed. To shorten its name, rename it in the import.",
   'bxl-options':
-    "This formula has an option other than `as`, or an `as` that names a class it can't use. Remove every option but `as`, and export the field definition that `as` names.",
+    "This formula has an option other than `as`, or an `as` that names a class it can't use. Remove every option but `as`, and export the field definition that `as` names. Before you remove `schema`, change each quoted field name to PascalCase, as in `TaxRate`, or it becomes text.",
   'non-realm-definition':
     "This code uses a class from a package or another site as a parent or a field type. Copy the definition into a realm and import it from there, or use one of the base realm's.",
   'unknown-serializer':
@@ -73,11 +73,11 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
   'recursive-helper':
     "This helper calls itself, directly or through another, and a BXL helper can't. Go over a list or a `range` with `map` or `reduce` instead.",
   'unknown-helper':
-    "This formula calls a function that is neither one of BXL's nor passed to it, which fails in the browser too. Add the helper to `bxl.with({ … })`. If the name is a field, write it with a dot, as in `.price`.",
+    "This formula calls a function that isn't one of BXL's or passed to it, or gives one the wrong number of arguments, which fails in the browser too. Correct the call, or add the helper to `bxl.with({ … })`. If the name is a field, write it with a dot, as in `.price`.",
   'with-key-mismatch':
     "This formula passes a helper under a name that isn't its `def`'s, which fails in the browser too. Use the `def`'s name as the key, and call the helper by it.",
   'derive-call-banned':
-    'This formula calls a function that reads the time, a random value or something outside the card, which fails in the browser too. Store the date and work out an age in the template that shows it. For a random value, set a field when the card is created and read that.',
+    'This formula calls a function that reads the time, a random value or something outside the card, or one such as `error` or `debug`, which fails in the browser too. Store the date and work out an age in the template that shows it. For a random value, set a field when the card is created and read that. In place of `error`, return `null`.',
   'derive-context-banned':
     'This formula reads who is making a request, or the card before and after a change, which fails in the browser too. Save the value in a field and read that field.',
   'derive-try-banned':
@@ -105,13 +105,13 @@ const TRANSLATOR_MESSAGES: Record<
   'parse-error':
     "This computed field's function can't be read outside its class, as when it calls a private method. Write the value as a BXL formula.",
   'not-a-function':
-    'This computed field names a function or a value defined elsewhere. Write the BXL formula itself here.',
+    "This computed field's value isn't a function or a whole formula: it names something defined elsewhere, or is an `fx` or `jq` literal alone. Write the formula itself here, with its `bxl`, as in ``bxl(jq`.price * 2`)``.",
   'async-or-generator':
     'This code is async or a generator, and a computed field has to have its value at once. Write it as a BXL formula over fields the card stores.',
   'has-parameters':
     "This computed field's function declares parameters, and it is called with none. Remove them, and read the card's fields in a BXL formula.",
   'this-escape':
-    'This code uses the card itself, not just its fields: it passes `this` on, or calls something on it. Write a BXL formula that names each field it needs.',
+    "This code uses `this` for more than reading a field by name: it passes `this` on, looks up a name it works out, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs.",
   'computed-member':
     'This code looks a property up by a name it works out. Write a BXL formula that names each field, or that chooses between the values with `if`.',
   'builtin-property':
@@ -164,7 +164,7 @@ const TRANSLATOR_MESSAGES: Record<
     "This code changes a variable, a property or a list in a way the codemod can't translate. A formula can't change a value: build the new one with `map` or `reduce`.",
   loop: "This code has a loop the codemod can't translate. Go over the list in a BXL formula with `map`, `select` or `reduce`.",
   'try-catch':
-    "This code uses `try` in a way the codemod can't translate. An error in a formula gives an empty field, so leave the `try` out, and use `//` where the field needs a default.",
+    "This code uses `try` in a way the codemod can't translate. In a formula, put `?` after the part that can fail, and give a default with `//`, as in `(.raw | tonumber?) // 0`.",
   throw:
     "This code throws an error, and a formula can't. Return null for a value that can't be worked out.",
   destructuring:
