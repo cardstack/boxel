@@ -57,6 +57,8 @@ type Group = (typeof GROUPS)[number];
 
 const SOURCE_FILE = /\.(gts|gjs|ts|js|css)$/;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+// The most entries Caddy lists by default. It doesn't say when it stops there.
+const MAX_LISTED_ENTRIES = 10_000;
 
 // Whether a walk reads this realm-relative path: the walk skips dot
 // directories and node_modules, and reads only source files.
@@ -273,8 +275,9 @@ interface Realm {
   walked: boolean;
   // directories the file browser wouldn't list
   unlistable: number;
-  // a directory or file the walk couldn't read, or a file it skipped or
-  // couldn't analyze, so a module missing from `files` may still be there
+  // a directory or file the walk couldn't read, a directory listing that may
+  // be cut off, or a file it skipped or couldn't analyze, so a module missing
+  // from `files` may still be there
   incomplete: boolean;
 }
 
@@ -452,6 +455,9 @@ async function walkRemote(
     return;
   }
   realm.walked = true;
+  if (entries.length >= MAX_LISTED_ENTRIES) {
+    realm.incomplete = true;
+  }
   let work: Promise<void>[] = [];
   for (let entry of entries) {
     let name = entry.name.replace(/\/$/, '');
@@ -626,7 +632,7 @@ function report(inventory: Inventory, coverage: string[][]): string {
   let withFiles = options['catalog-files'];
   out.push('# boxel-ui usage in realm code', '');
   out.push(
-    "Each cell is `modules (realms)`. User realms include the submissions realm; catalog is catalog and legacy-catalog. A module counts what its file or its cached compiled form shows; the compiled form has no type-only imports. `, n stale` says how many of a cell's modules come only from a cached module whose file is gone from a realm the walk read in full: most likely deleted or renamed, so a count made only of those is likely stale. A file content-tag can't split counts its cached module, most likely compiled from an earlier version of it, when that shows boxel-ui use; otherwise it counts its boxel-ui import statements, each value import as a runtime one since its uses can't be read, and its knobs.",
+    "Each cell is `modules (realms)`. User realms include the submissions realm; catalog is catalog and legacy-catalog. A module counts what its file or its cached compiled form shows; the compiled form has no type-only imports. `, n stale` says how many of a cell's modules come only from a cached module whose file is gone from a realm the walk read in full: most likely deleted or renamed, so a count made only of those is likely stale. A file content-tag can't split counts its boxel-ui imports, each value import as a runtime one since its uses can't be read, and its knobs, along with what its cached module shows, most likely compiled from an earlier version of it. In such a file a knob set or read in a JS comment counts too, the arguments it passes are read only from its cached module, and some `import('…')`s are missed, such as one after a `//` on the same line.",
     '',
   );
   out.push('## Coverage', '', table(['', ...GROUPS], coverage), '');
@@ -1239,8 +1245,8 @@ async function main() {
       '…whose file shows uses its cached module lacks',
       '…whose cached module shows uses its file lacks',
       'modules that failed to parse',
-      "…files content-tag couldn't split, read from their cached module",
-      "…files content-tag couldn't split, read from their boxel-ui imports and knobs",
+      "…files content-tag couldn't split, read with their cached module",
+      "…files content-tag couldn't split, read from their boxel-ui imports and knobs alone",
       'modules using boxel-ui',
       'realms using boxel-ui',
     ].map((label) => [label, { user: 0, published: 0, catalog: 0 }]),
@@ -1278,11 +1284,15 @@ async function main() {
           }
         }
       } else if (file.importsOnly && usesBoxelUi(usage)) {
-        // most likely compiled from an earlier version of the file, which
-        // content-tag could split
-        modules.set(path, { ...usage, parseFailed: true, importsOnly: true });
+        // The cached module was most likely compiled from an earlier version
+        // of the file, which content-tag could split, so its hash is the one
+        // that can match a copy's.
+        modules.set(path, {
+          ...mergeUsage(file, usage),
+          contentHash: usage.contentHash,
+        });
         bump(
-          "…files content-tag couldn't split, read from their cached module",
+          "…files content-tag couldn't split, read with their cached module",
           realm.group,
         );
       } else if (
@@ -1316,7 +1326,7 @@ async function main() {
         usesBoxelUi(file)
       ) {
         bump(
-          "…files content-tag couldn't split, read from their boxel-ui imports and knobs",
+          "…files content-tag couldn't split, read from their boxel-ui imports and knobs alone",
           realm.group,
         );
       }

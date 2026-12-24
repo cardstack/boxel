@@ -132,8 +132,9 @@ test('a stream without its completion marker stops the run', () => {
 });
 
 // The read-only file browser: a directory's JSON listing (`null` when it's
-// empty, its index.html when it has one), a file's text, or a 404.
-function fileBrowser(root: string): Promise<Server> {
+// empty, its index.html when it has one), a file's text, or a 404. `extra`
+// more entries, which aren't source files, are added to each listing.
+function fileBrowser(root: string, extra = 0): Promise<Server> {
   let server = createServer((request, response) => {
     let path = join(
       root,
@@ -151,6 +152,9 @@ function fileBrowser(root: string): Promise<Server> {
         is_dir: e.isDirectory(),
         size: e.isDirectory() ? 0 : statSync(join(path, e.name)).size,
       }));
+      for (let i = 0; i < extra; i++) {
+        entries.push({ name: `extra-${i}.json`, is_dir: false, size: 1 });
+      }
       response.end(JSON.stringify(entries.length ? entries : null));
     } else {
       response.end(readFileSync(path));
@@ -382,10 +386,47 @@ test('a cached module whose file is gone from a fully walked realm counts as lik
   }
 });
 
-test("a file content-tag can't split counts its cached module, or else its boxel-ui imports", async () => {
+test('a listing long enough to be cut off marks nothing stale', async () => {
+  let root = join(dir, 'efs-cut-off');
+  write(join(root, 'realms', 'example-user', 'one', 'card.gts'), button);
+  // with card.gts, one entry short of the limit, then at it
+  for (let [extra, stale] of [
+    [9_998, { staleModules: 1 }],
+    [9_999, {}],
+  ] as const) {
+    let server = await fileBrowser(root, extra);
+    try {
+      let { port } = server.address() as { port: number };
+      let result = await measureAsync([
+        '--json',
+        '--fs-url',
+        `http://127.0.0.1:${port}`,
+        '--registry',
+        stream(`registry-cut-off-${extra}`, registry.slice(0, 1)),
+        '--cache',
+        stream(`cache-cut-off-${extra}`, [
+          [
+            'https://r.test/example-user/one/',
+            'https://r.test/example-user/one/unlisted.gts',
+            pill,
+          ],
+        ]),
+      ]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(
+        JSON.parse(result.stdout).user.export['components#Pill'],
+        { runtime: { modules: 1, ...stale, realms: 1 } },
+      );
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test("a file content-tag can't split counts its boxel-ui imports and knobs along with its cached module", async () => {
   let root = join(dir, 'efs-unsplittable');
   let broken = (name: string) =>
-    `import { ${name} } from '@cardstack/boxel-ui/components';\nexport const x = <template><${name} /></template`;
+    `import { ${name} } from '@cardstack/boxel-ui/components';\nexport const x = <template><${name} style='--boxel-pill-gap: 1px' /></template`;
   write(
     join(root, 'realms', 'example-user', 'one', 'cached.gts'),
     broken('Button'),
@@ -428,20 +469,24 @@ test("a file content-tag can't split counts its cached module, or else its boxel
     let report = JSON.parse(result.stdout);
     assert.deepEqual(report.user.export, {
       'components#BoxelInput': { runtime: { modules: 1, realms: 1 } },
+      'components#Button': { runtime: { modules: 1, realms: 1 } },
       'components#Pill': { runtime: { modules: 1, realms: 1 } },
       'components#Tooltip': { runtime: { modules: 1, realms: 1 } },
+    });
+    assert.deepEqual(report.user.knob, {
+      '--boxel-pill-gap': { set: { modules: 3, realms: 1 } },
     });
     let coverage = coverageOf(report);
     assert.equal(coverage['modules that failed to parse'], '3 0 0');
     assert.equal(
       coverage[
-        "…files content-tag couldn't split, read from their cached module"
+        "…files content-tag couldn't split, read with their cached module"
       ],
       '1 0 0',
     );
     assert.equal(
       coverage[
-        "…files content-tag couldn't split, read from their boxel-ui imports and knobs"
+        "…files content-tag couldn't split, read from their boxel-ui imports and knobs alone"
       ],
       '2 0 0',
     );
