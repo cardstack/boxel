@@ -1,13 +1,24 @@
 import { FieldDef, Component, field, contains } from '../card-api';
 import StringField from '../string';
 import { action } from '@ember/object';
+import { parse } from 'date-fns';
 import CalendarEventIcon from '@cardstack/boxel-icons/calendar-event';
+import { nowDate } from '../helpers/clock';
 import { fieldLabel } from '../helpers/field-label';
 import { formatDateTime } from '@cardstack/boxel-ui/helpers';
 import { not } from '@cardstack/pretui/helpers';
 import { Field } from '@cardstack/pretui/components/field';
 import { Input } from '@cardstack/pretui/components/input';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
+
+// Parsed in local time, the zone formatDateTime formats in: `new Date('2026-09-01')`
+// is UTC midnight, which is still August in timezones behind UTC.
+function formatMonthYear(value: string) {
+  return formatDateTime(parse(value, 'yyyy-MM', nowDate()), {
+    kind: 'monthYear',
+    fallback: value,
+  });
+}
 
 class MonthYearFieldEdit extends Component<typeof MonthYearField> {
   // The form labels the field with an element that names no control, so the
@@ -59,15 +70,7 @@ export default class MonthYearField extends FieldDef {
       const value = this.args.model?.value;
       if (!value) return 'No month-year set';
 
-      try {
-        const date = new Date(value + '-01');
-        return formatDateTime(date, {
-          kind: 'monthYear',
-          fallback: value,
-        });
-      } catch {
-        return value;
-      }
+      return formatMonthYear(value);
     }
 
     <template>
@@ -96,15 +99,7 @@ export default class MonthYearField extends FieldDef {
       const value = this.args.model?.value;
       if (!value) return 'No month-year';
 
-      try {
-        const date = new Date(value + '-01');
-        return formatDateTime(date, {
-          kind: 'monthYear',
-          fallback: value,
-        });
-      } catch {
-        return value;
-      }
+      return formatMonthYear(value);
     }
 
     <template>
