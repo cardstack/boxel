@@ -1,4 +1,4 @@
-import { visit, waitUntil } from '@ember/test-helpers';
+import { visit, waitFor, waitUntil } from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 
@@ -212,15 +212,16 @@ module('Acceptance | pdf file def', function (hooks) {
     let { status } = await capturePrerenderResult('innerHTML');
     assert.strictEqual(status, 'ready', 'render completed');
 
-    let viewer = document.querySelector(
-      '[data-prerender] [data-test-pdf-viewer]',
-    ) as HTMLObjectElement | null;
-    assert.ok(viewer, 'the native PDF viewer is mounted');
-    assert.strictEqual(
-      viewer?.getAttribute('type'),
-      'application/pdf',
-      'the viewer requests the PDF content type',
-    );
+    // The viewer mounts once it has fetched the document, which can finish
+    // after the render is ready.
+    await waitFor('[data-prerender] [data-test-pdf-viewer]');
+    assert
+      .dom('[data-prerender] [data-test-pdf-viewer]')
+      .hasAttribute(
+        'type',
+        'application/pdf',
+        'the viewer requests the PDF content type',
+      );
   });
 
   test('indexing stores document metadata and file meta uses it', async function (assert) {

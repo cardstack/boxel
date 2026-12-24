@@ -1,7 +1,5 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
-import { bool, or } from '@cardstack/pretui/helpers';
-
 import { LoadingIndicator } from '@cardstack/boxel-ui/components';
 
 import { CheckMark, IconPencilCrossedOut } from '@cardstack/boxel-ui/icons';
@@ -96,18 +94,15 @@ const CodeSubmodeEditorIndicator: TemplateOnlyComponent<Signature> = <template>
         Cannot edit in read-only space
       </span>
     </div>
+  {{else if @errorMessage}}
+    <div class='indicator indicator-error visible' data-test-save-error='true'>
+      <span class='indicator-msg'>
+        {{@errorMessage}}
+      </span>
+    </div>
   {{else}}
-    <div
-      class='indicator
-        {{if @errorMessage "indicator-error" "indicator-saving"}}
-        {{if (or @isSaving (bool @errorMessage)) "visible"}}'
-      data-test-save-error={{if @errorMessage 'true'}}
-    >
-      {{#if @errorMessage}}
-        <span class='indicator-msg'>
-          {{@errorMessage}}
-        </span>
-      {{else if @isSaving}}
+    <div class='indicator indicator-saving {{if @isSaving "visible"}}'>
+      {{#if @isSaving}}
         <span class='indicator-msg'>
           Now Saving
         </span>
