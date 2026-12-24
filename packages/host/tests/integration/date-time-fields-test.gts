@@ -616,6 +616,18 @@ module('Integration | date-time fields', function (hooks) {
     assert.dom(trigger).hasTextContaining(String(currentYear));
     assert.strictEqual(card.period.year, currentYear);
     assert.strictEqual(card.period.quarter, 2, 'the quarter is unchanged');
+
+    await click(trigger);
+    await click(openOptions().find((o) => o.textContent?.trim() === '2010')!);
+    assert.strictEqual(card.period.year, 2010, '2010 can be picked again');
+
+    card = new Report({ period: new QuarterField({ quarter: 2, year: 2040 }) });
+    await renderCard(getLoader(), card, 'edit');
+    await click(trigger);
+    options = openOptions();
+    assert
+      .dom(options[options.length - 1])
+      .hasText('2040', 'a year after the list comes last');
   });
 
   test('presentation content reflects configuration', async function (assert) {

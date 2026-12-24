@@ -21,6 +21,7 @@ const QUARTER_OPTIONS: SelectOption[] = [
 class QuarterFieldEdit extends Component<typeof QuarterField> {
   @tracked quarter = 1;
   @tracked year = 2024;
+  private openedYear = this.args.model?.year;
 
   constructor(owner: any, args: any) {
     super(owner, args);
@@ -42,14 +43,17 @@ class QuarterFieldEdit extends Component<typeof QuarterField> {
     return String(this.year);
   }
 
-  // A stored year outside the listed years is still offered, so it shows.
+  // The year the editor opened with and the current one are always offered, so
+  // a year outside the list shows and can be picked again.
   get yearOptions(): SelectOption[] {
     const currentYear = nowDate().getFullYear();
     let years = Array.from({ length: 10 }, (_, i) => currentYear - 4 + i);
-    if (!years.includes(this.year)) {
-      years.push(this.year);
-      years.sort((a, b) => a - b);
+    for (let year of [this.openedYear, this.year]) {
+      if (year && !years.includes(year)) {
+        years.push(year);
+      }
     }
+    years.sort((a, b) => a - b);
     return years.map((year) => ({ value: String(year), label: String(year) }));
   }
 
