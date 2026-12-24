@@ -471,9 +471,16 @@ function credentialRefusal(
   // Code the caller chose may run in a render only under a tab token, which
   // holds it to the grant (ADR 021 §1.5). A route with no tab-token path
   // refuses every credential with a ceiling, before the ceiling is asked:
-  // more scope wouldn't admit it, so the caller is told what would.
+  // more scope wouldn't admit it, so the caller is told what would. A route
+  // that mints tab tokens admits an OAuth access token's caller, whose grant
+  // they are minted from, and refuses the rest.
+  let mintsTabTokens =
+    posture.rendersCallersCode === 'under-tab-tokens' &&
+    via === 'oauth' &&
+    requester.oauth?.grant !== undefined;
   if (
     posture.rendersCallersCode &&
+    !mintsTabTokens &&
     (requester.oauth !== undefined || limits.ceiling !== undefined)
   ) {
     return refusal(

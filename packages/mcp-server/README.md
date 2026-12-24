@@ -87,7 +87,10 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   write, with what to do `next`. Each write is asked about through
   `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
-  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on. With
+  `deep`, it also loads up to five of the modules the writes' indexing
+  rewrote through `prerenderModule`, each `ok`, `error` or `unavailable`; the
+  render holds read-only tab tokens the caller's grant bounds (ADR 021 §1.5).
 
 ## Docs and instructions
 

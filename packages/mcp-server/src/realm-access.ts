@@ -412,8 +412,8 @@ export interface CaptureResult {
 }
 
 // `/_prerender-module`: load the module at `url` in a render of the realm
-// that holds it, and answer whether it evaluates. An OAuth caller is refused
-// `render-credential-unavailable` (ADR 021 §1.5).
+// that holds it, and answer whether it evaluates. An OAuth caller's render
+// holds read-only tab tokens its grant bounds (ADR 021 §1.5).
 export interface PrerenderModuleInput {
   url: string;
 }

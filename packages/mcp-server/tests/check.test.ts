@@ -20,6 +20,8 @@ import {
   CHECK_NEXT,
   CHECK_NEXT_MANY,
   CHECK_NEXT_PARTIAL,
+  DEEP_NEXT_ERRORS,
+  MAX_DEEP_MODULES,
   MAX_WRITE_WAIT_MS,
   WAIT_MARGIN_MS,
   checkWrites,
@@ -42,7 +44,12 @@ function finding(url: string, type = 'indexing-error'): JsonApiResource {
 function reportOn(
   touchedBy: string,
   outcome: string,
-  extra: { data?: JsonApiResource[]; failure?: string; complete?: false } = {},
+  extra: {
+    data?: JsonApiResource[];
+    failure?: string;
+    complete?: false;
+    indexedURLs?: string[];
+  } = {},
 ): JsonApiDocument {
   return {
     data: extra.data ?? [],
@@ -53,6 +60,7 @@ function reportOn(
         outcome,
         ...(extra.failure ? { failure: extra.failure } : {}),
         ...(extra.complete === false ? { complete: false } : {}),
+        ...(extra.indexedURLs ? { indexedURLs: extra.indexedURLs } : {}),
       },
     },
   };
@@ -439,7 +447,7 @@ test('refuses arguments it does not take', async () => {
       workspace: NOTES,
       writeIds: Array.from({ length: 21 }, (_, n) => `w${n}`),
     },
-    { workspace: NOTES, writeIds: ['w1'], deep: true },
+    { workspace: NOTES, writeIds: ['w1'], deep: 'yes' },
     { workspace: NOTES, writeIds: ['w1'], paths: ['a.gts'] },
   ]) {
     let report: McpCallReport = {};
@@ -477,5 +485,167 @@ test('a call past the time limit is answered pending, not as a failure', () => {
     indexed: false,
     checks: 'pending',
     next: "Saved. Call `boxel_check` again with the same writeIds; don't write again.",
+  });
+});
+
+// A realm that reports on writes as `realm` does and loads modules as the
+// module check does: by URL, each answer given, and remembers what it loaded.
+function realmWithModules(
+  answers: Record<string, Answer>,
+  modules: Record<string, Answer>,
+  loaded: string[] = [],
+): RealmAccess {
+  return realmAccessWith({
+    async indexingErrors(input) {
+      return answers[input.touchedBy ?? '']!;
+    },
+    async prerenderModule({ url }) {
+      loaded.push(url);
+      let answer = modules[url];
+      if (!answer) {
+        throw new Error(`no answer for ${url}`);
+      }
+      return answer;
+    },
+  });
+}
+
+function moduleResult(url: string, error?: string): JsonApiDocument {
+  return {
+    data: {
+      type: 'prerender-module-result',
+      id: url,
+      attributes: error
+        ? {
+            id: url,
+            status: 'error',
+            error: { type: 'module-error', error: { message: error } },
+          }
+        : { id: url, status: 'ready', definitions: {} },
+    },
+  } as unknown as JsonApiDocument;
+}
+
+test('with deep, loads each module the writes indexed, once, and only modules', async () => {
+  let person = `${NOTES}person.gts`;
+  let pet = `${NOTES}pet.gts`;
+  let util = `${NOTES}lib/util.ts`;
+  let loaded: string[] = [];
+  let result = await checkWrites(
+    realmWithModules(
+      {
+        w1: reportOn('w1', 'clean', {
+          indexedURLs: [person, `${NOTES}Person/1.json`, util],
+        }),
+        w2: reportOn('w2', 'errors', {
+          data: [finding(`${NOTES}Pet/1.json`)],
+          indexedURLs: [pet, person],
+        }),
+      },
+      {
+        [person]: moduleResult(person),
+        [pet]: moduleResult(pet, 'Pet is not defined'),
+        [util]: { refused: 'rate-limited', message: 'too many module renders' },
+      },
+      loaded,
+    ),
+    READER,
+    { workspace: NOTES, writeIds: ['w1', 'w2'] },
+    { budgetMs: CHECK_BUDGET_MS, deep: true },
+  );
+  assert.ok(!('refused' in result));
+  assert.deepEqual(loaded.sort(), [person, pet, util].sort());
+  assert.deepEqual(result.deep, {
+    modules: [
+      { module: person, status: 'ok' },
+      {
+        module: util,
+        status: 'unavailable',
+        message: 'too many module renders',
+      },
+      { module: pet, status: 'error', message: 'Pet is not defined' },
+    ],
+  });
+  assert.equal(
+    result.checks,
+    'errors',
+    'deep leaves the writes checks as they were',
+  );
+  assert.equal(result.next, CHECK_NEXT_MANY.errors + DEEP_NEXT_ERRORS);
+});
+
+test('without deep, loads no module', async () => {
+  let person = `${NOTES}person.gts`;
+  let loaded: string[] = [];
+  let result = await checkWrites(
+    realmWithModules(
+      { w1: reportOn('w1', 'clean', { indexedURLs: [person] }) },
+      { [person]: moduleResult(person) },
+      loaded,
+    ),
+    READER,
+    { workspace: NOTES, writeIds: ['w1'] },
+    { budgetMs: CHECK_BUDGET_MS },
+  );
+  assert.deepEqual(loaded, []);
+  assert.ok(!('refused' in result) && result.deep === undefined);
+});
+
+test(`with deep, loads at most ${MAX_DEEP_MODULES} modules and counts the rest`, async () => {
+  let urls = Array.from(
+    { length: MAX_DEEP_MODULES + 2 },
+    (_, n) => `${NOTES}m${n}.gts`,
+  );
+  let loaded: string[] = [];
+  let result = await checkWrites(
+    realmWithModules(
+      { w1: reportOn('w1', 'clean', { indexedURLs: urls }) },
+      Object.fromEntries(urls.map((url) => [url, moduleResult(url)])),
+      loaded,
+    ),
+    READER,
+    { workspace: NOTES, writeIds: ['w1'] },
+    { budgetMs: CHECK_BUDGET_MS, deep: true },
+  );
+  assert.equal(loaded.length, MAX_DEEP_MODULES);
+  assert.ok(!('refused' in result));
+  assert.equal(result.deep?.modules.length, MAX_DEEP_MODULES);
+  assert.equal(result.deep?.skipped, 2);
+  assert.equal(result.next, CHECK_NEXT.ok, 'nothing failed to load');
+});
+
+test("with deep, a module that doesn't load within the budget is unavailable", async () => {
+  let person = `${NOTES}person.gts`;
+  let result = await checkWrites(
+    realmWithModules(
+      { w1: reportOn('w1', 'clean', { indexedURLs: [person] }) },
+      { [person]: NEVER() },
+    ),
+    READER,
+    { workspace: NOTES, writeIds: ['w1'] },
+    { budgetMs: 50, deep: true },
+  );
+  assert.ok(!('refused' in result));
+  assert.deepEqual(result.deep?.modules, [
+    {
+      module: person,
+      status: 'unavailable',
+      message: "It didn't load within the check's time.",
+    },
+  ]);
+});
+
+test('the tool answers deep when asked for it', async () => {
+  let person = `${NOTES}person.gts`;
+  let result = await callTool(
+    { workspace: NOTES, writeIds: ['w1'], deep: true },
+    realmWithModules(
+      { w1: reportOn('w1', 'clean', { indexedURLs: [person] }) },
+      { [person]: moduleResult(person) },
+    ),
+  );
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(result.structuredContent?.deep, {
+    modules: [{ module: person, status: 'ok' }],
   });
 });

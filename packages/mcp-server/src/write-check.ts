@@ -50,6 +50,25 @@ export interface CheckedWrite {
   complete?: false;
 }
 
+// One module a deep check loaded, or didn't:
+// - `ok`: it evaluated.
+// - `error`: it threw while loading; `message` says what.
+// - `unavailable`: it couldn't be loaded this time (the renderer was busy,
+//   the connection's rate ran out, or the check's time did); `message` says
+//   why.
+export interface ModuleCheck {
+  module: string;
+  status: 'ok' | 'error' | 'unavailable';
+  message?: string;
+}
+
+// What a deep check found: each module it loaded, and how many more modules
+// the writes' indexing rewrote than one check loads.
+export interface DeepCheck {
+  modules: ModuleCheck[];
+  skipped?: number;
+}
+
 export interface WriteCheck {
   // Every write's indexing finished, so `checks` is `ok` or `errors`, and was
   // followed all the way.
@@ -63,7 +82,14 @@ export interface WriteCheck {
   // What the model does next, for the worst check.
   next: string;
   writes: CheckedWrite[];
+  // With `deep`: the modules among the rows the writes' indexing rewrote,
+  // loaded through the renderer.
+  deep?: DeepCheck;
 }
+
+// The rows a write's indexing rewrote (`indexedURLs`), kept apart from the
+// answer, so a deep check knows which modules to load.
+type CheckedWithRows = WriteCheck & { rows?: string[] };
 
 type NextKey = CheckResult | CheckCause;
 
@@ -123,14 +149,28 @@ export const CHECK_NEXT_MANY: Record<NextKey, string> = {
 export const MAX_WRITE_WAIT_MS = 50_000;
 export const WAIT_MARGIN_MS = 1_000;
 
+// Added to `next` when a deep check found a module that failed to load.
+export const DEEP_NEXT_ERRORS =
+  ' A module in `deep` failed to load: re-read it and fix it as you would ' +
+  'an indexing error.';
+
+// The most modules one deep check loads, each a render the connection's
+// module-render rate counts.
+export const MAX_DEEP_MODULES = 5;
+
+// The files a deep check loads: the realm's modules, by extension.
+const MODULE_EXTENSION = /\.(gts|gjs|ts|js)$/;
+
 // The writes `writeIds` made to `workspace`, checked within `budgetMs`: a
-// write not indexed by then is `pending`. A refusal of the check, `forbidden` included, is the answer
+// write not indexed by then is `pending`. With `deep`, each module among the
+// rows the writes' indexing rewrote is then loaded within what is left of the
+// budget. A refusal of the check, `forbidden` included, is the answer
 // (ADR 057 §1.2).
 export async function checkWrites<C extends McpCaller>(
   access: RealmAccess<C>,
   caller: C,
   { workspace, writeIds }: { workspace: string; writeIds: readonly string[] },
-  { budgetMs }: { budgetMs: number },
+  { budgetMs, deep = false }: { budgetMs: number; deep?: boolean },
 ): Promise<WriteCheck | RealmRefusal> {
   let deadline = Date.now() + budgetMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -147,10 +187,88 @@ export async function checkWrites<C extends McpCaller>(
     if (refusal) {
       return refusal;
     }
-    return combinedChecks(checked as WriteCheck[]);
+    let checks = checked as CheckedWithRows[];
+    let combined = combinedChecks(checks);
+    if (!deep) {
+      return combined;
+    }
+    let modules = [
+      ...new Set(
+        checks.flatMap((check) =>
+          (check.rows ?? []).filter((url) =>
+            MODULE_EXTENSION.test(new URL(url).pathname),
+          ),
+        ),
+      ),
+    ];
+    let loaded = await loadModules(
+      access,
+      caller,
+      modules.slice(0, MAX_DEEP_MODULES),
+      stopped,
+    );
+    let skipped = modules.length - loaded.length;
+    return {
+      ...combined,
+      next:
+        combined.next +
+        (loaded.some((module) => module.status === 'error')
+          ? DEEP_NEXT_ERRORS
+          : ''),
+      deep: { modules: loaded, ...(skipped > 0 ? { skipped } : {}) },
+    };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Each of `modules` loaded through the renderer, at once. A load the check's
+// budget ran out on is `unavailable`.
+async function loadModules<C extends McpCaller>(
+  access: RealmAccess<C>,
+  caller: C,
+  modules: readonly string[],
+  stopped: Promise<typeof STOPPED>,
+): Promise<ModuleCheck[]> {
+  return await Promise.all(
+    modules.map(async (module): Promise<ModuleCheck> => {
+      let answer = await Promise.race([
+        access.prerenderModule({ url: module }, caller),
+        stopped,
+      ]);
+      if (answer === STOPPED) {
+        return {
+          module,
+          status: 'unavailable',
+          message: "It didn't load within the check's time.",
+        };
+      }
+      if (isRealmRefusal(answer)) {
+        return {
+          module,
+          status: 'unavailable',
+          message: answer.message,
+        };
+      }
+      let attributes = (
+        answer.data as { attributes?: Record<string, unknown> } | undefined
+      )?.attributes;
+      if (attributes?.status === 'ready') {
+        return { module, status: 'ok' };
+      }
+      let error = attributes?.error as
+        | { error?: { message?: unknown } }
+        | undefined;
+      return {
+        module,
+        status: 'error',
+        message:
+          typeof error?.error?.message === 'string'
+            ? error.error.message
+            : 'The module failed to load.',
+      };
+    }),
+  );
 }
 
 // Several checks as one: every write, the worst check with its `next`, and
@@ -198,6 +316,7 @@ interface WriteReport {
   outcome?: unknown;
   failure?: unknown;
   complete?: unknown;
+  indexedURLs?: unknown;
 }
 
 async function checkOne<C extends McpCaller>(
@@ -207,7 +326,7 @@ async function checkOne<C extends McpCaller>(
   writeId: string,
   deadline: number,
   stopped: Promise<typeof STOPPED>,
-): Promise<WriteCheck | RealmRefusal> {
+): Promise<CheckedWithRows | RealmRefusal> {
   let waitMs = Math.max(
     0,
     Math.min(
@@ -243,19 +362,25 @@ async function checkOne<C extends McpCaller>(
     return answer;
   }
   let report = answer.meta?.write as WriteReport | undefined;
+  let rows = Array.isArray(report?.indexedURLs)
+    ? report.indexedURLs.filter((url): url is string => typeof url === 'string')
+    : [];
   switch (report?.outcome) {
     case 'clean':
-      return one({ checks: 'ok' });
+      return { ...one({ checks: 'ok' }), rows };
     case 'errors':
-      return one(
-        {
-          checks: 'errors',
-          ...(report.complete === false ? { complete: false as const } : {}),
-        },
-        Array.isArray(answer.data) ? answer.data : [],
-      );
+      return {
+        ...one(
+          {
+            checks: 'errors',
+            ...(report.complete === false ? { complete: false as const } : {}),
+          },
+          Array.isArray(answer.data) ? answer.data : [],
+        ),
+        rows,
+      };
     case 'incomplete':
-      return one({ checks: 'incomplete' });
+      return { ...one({ checks: 'incomplete' }), rows };
     case 'pending':
       return one({ checks: 'pending' });
     case 'no-index-pass':

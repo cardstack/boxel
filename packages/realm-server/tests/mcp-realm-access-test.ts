@@ -79,6 +79,9 @@ import {
 } from '../lib/oauth-provider/registry.ts';
 import { resourcePath } from '../lib/oauth-provider/resource.ts';
 import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
+import { renderSessionOf } from '../prerender/affinity.ts';
+import { sessionsGoInMemory } from '../prerender/render-runner.ts';
 import {
   admitSearch,
   getSearchInFlight,
@@ -648,19 +651,28 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(notAURL.refused, 'invalid-input');
   });
 
-  // A module check runs code the caller chose under the user's permissions,
-  // which only a tab token could hold to the grant (ADR 021 §1.5): Clear
-  // refuses every `/mcp` caller before the prerenderer is asked, whatever the
-  // connection's scopes.
-  test('refuses a module check for a read or a write connection, without rendering', async function (assert) {
+  // A module check runs code the caller chose, so an `/mcp` caller's render
+  // holds only tab tokens its grant bounds (ADR 021 §1.5): read-only
+  // `module-check` tokens naming `/mcp`, whatever the connection's scopes,
+  // handed to the tab in memory and keyed to an affinity of their own.
+  test('renders a module check for a read or a write connection under read-only tab tokens its grant bounds', async function (assert) {
     await registerReadRealm(db);
-    let rendered: string[] = [];
+    let rendered: { url: string; auth: string }[] = [];
     let access = inProcessRealmAccess({
       ...mcpHost(db, readRealm),
       prerenderer: {
         async prerenderModule(args) {
-          rendered.push(args.url);
-          throw new Error('a refused module check never renders');
+          rendered.push({ url: args.url, auth: args.auth });
+          return {
+            id: args.url,
+            status: 'ready',
+            nonce: '1',
+            isShimmed: false,
+            lastModified: 0,
+            createdAt: 0,
+            deps: [],
+            definitions: {},
+          };
         },
         async prerenderVisit() {
           throw new Error('not used by a module check');
@@ -670,24 +682,50 @@ module(basename(import.meta.filename), function (hooks) {
         },
       },
     });
+    let url = `${READ_REALM}person.gts`;
     for (let scopes of [['boxel:read'], ['boxel:read', 'boxel:write']]) {
-      let refusal = refusalIn(
-        await access.prerenderModule(
-          { url: `${READ_REALM}person.gts` },
-          callerOf(READ_REALM_READER, scopes),
-        ),
-      );
+      rendered = [];
+      let caller = callerOf(READ_REALM_WRITER, scopes);
+      let answer = await access.prerenderModule({ url }, caller);
+      assert.false(isRealmRefusal(answer), JSON.stringify(answer));
       assert.strictEqual(
-        refusal.refused,
-        'render-credential-unavailable',
-        scopes.join(' '),
+        (answer as { data: { id: string } }).data.id,
+        url,
+        'answers the module check',
       );
-      assert.true(
-        refusal.message.includes('render'),
-        `the refusal says why: ${refusal.message}`,
-      );
+      assert.strictEqual(rendered.length, 1, 'renders once');
+      let [{ auth }] = rendered;
+      assert.deepEqual(renderSessionOf(auth), {
+        kind: 'oauth-tab',
+        user: READ_REALM_WRITER,
+        grant: caller.oauthCaller.grantId,
+      });
+      assert.true(sessionsGoInMemory(auth), 'the tab holds them in memory');
+      let sessions = JSON.parse(auth) as Record<string, string>;
+      assert.true(READ_REALM in sessions, 'a token for the module’s realm');
+      for (let [realm, token] of Object.entries(sessions)) {
+        let verified = verifyOAuthTabToken(token, realmSecretSeed, 'unused');
+        if (!verified.ok) {
+          throw new Error(`${realm}'s tab token didn't verify`);
+        }
+        assert.strictEqual(verified.context.purpose, 'module-check', realm);
+        assert.strictEqual(verified.context.resource, MCP.id, realm);
+        assert.strictEqual(
+          verified.context.grantId,
+          caller.oauthCaller.grantId,
+          realm,
+        );
+        let claimed = (
+          JSON.parse(
+            Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8'),
+          ) as { permissions: string[] }
+        ).permissions;
+        assert.false(
+          claimed.includes('write'),
+          `${scopes.join(' ')}: ${realm}'s token claims no write: ${claimed}`,
+        );
+      }
     }
-    assert.deepEqual(rendered, [], 'the prerenderer is never asked');
   });
 
   // The procedure refuses a caller whose credential can't list, and the

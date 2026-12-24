@@ -486,6 +486,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     matrixServerName: args.matrixClient.serverName,
     federatedRealms: federatedRealms(args),
     createPrerenderAuth,
+    createOAuthTabAuth,
     reportRunChange: realmServerRunChangeReporter({
       ...args,
       background: true,

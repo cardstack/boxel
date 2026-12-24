@@ -64,6 +64,7 @@ import {
   installSearchRequestObserverPatch,
   installThrottledRAFPatch,
 } from './helpers/prerender-page-patches.ts';
+import { buildCreateOAuthTabAuth } from '../lib/oauth-tab-token.ts';
 
 class TestSemaphore {
   #available: number;
@@ -959,6 +960,7 @@ module(basename(import.meta.filename), function () {
               }
               return JSON.stringify(sessions);
             },
+            createOAuthTabAuth: buildCreateOAuthTabAuth(realmSecretSeed),
           },
           prerenderModuleCodec,
         ),

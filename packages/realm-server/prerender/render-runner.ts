@@ -188,11 +188,11 @@ export function renderActorFor(auth: string): string | null {
     : null;
 }
 
-// Whether a capture's tab is handed its sessions in the page's memory rather
-// than in localStorage: an automation run's token (ADR 026 §1.2), and an
-// OAuth app's tab tokens, which reach code the app chose. Anything a tab
-// keeps in storage its BrowserContext's other tabs can read. A command's tab
-// always takes its sessions in memory (`runCommandAttempt`).
+// Whether a capture's or module check's tab is handed its sessions in the
+// page's memory rather than in localStorage: an automation run's token (ADR
+// 026 §1.2), and an OAuth app's tab tokens, which reach code the app chose.
+// Anything a tab keeps in storage its BrowserContext's other tabs can read. A
+// command's tab always takes its sessions in memory (`runCommandAttempt`).
 export function sessionsGoInMemory(auth: string): boolean {
   let kind = renderSessionOf(auth).kind;
   return kind === 'run' || kind === 'oauth-tab';
@@ -1518,14 +1518,23 @@ export class RenderRunner {
       // inside the try so `finally { release() }` frees the tab slot
       // if the caller aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
+      // An OAuth app's module check holds tab tokens, which go to the tab in
+      // memory only, as a capture's do.
+      let sessionsInMemory = sessionsGoInMemory(auth);
       await abortable(signal, () =>
         page.evaluate(
-          (sessionAuth, actor, sessionsGlobal) => {
-            localStorage.setItem('boxel-session', sessionAuth);
-            delete (globalThis as any)[sessionsGlobal];
+          (sessionAuth, inMemory, actor, sessionsGlobal) => {
+            if (inMemory) {
+              localStorage.removeItem('boxel-session');
+              (globalThis as any)[sessionsGlobal] = JSON.parse(sessionAuth);
+            } else {
+              localStorage.setItem('boxel-session', sessionAuth);
+              delete (globalThis as any)[sessionsGlobal];
+            }
             (globalThis as any).__boxelRenderActor = actor;
           },
           auth,
+          sessionsInMemory,
           renderActorFor(auth),
           inMemorySessionsGlobal,
         ),

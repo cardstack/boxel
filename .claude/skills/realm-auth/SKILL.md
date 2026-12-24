@@ -118,14 +118,15 @@ read, never through the user's own rows or a policy. Every other realm-server
 route refuses it on its signature, so a command's tab can't exchange a session
 at `/_realm-auth` or act as its user elsewhere.
 
-A **tab token** is what the prerender tab of a command or capture an OAuth app
-starts holds in place of the user's sessions (ADR 021 §1.5;
+A **tab token** is what the prerender tab of a command, capture or module check
+an OAuth app starts holds in place of the user's sessions (ADR 021 §1.5;
 `packages/runtime-common/oauth-tab-token.ts` and
 `packages/realm-server/lib/oauth-tab-token.ts`). `/_run-command` mints one
 for the command's realm and for each realm its caller names in `realms`, the
 same realms an ordinary command's sessions cover (`prepareRunCommand`); the
-worker's capture task mints one per realm the user's sessions would have
-covered. Each names the user, the OAuth grant and the OAuth resource the grant
+worker's capture task, and the module check (`prerenderModule`) for an `/mcp`
+caller, mint one per realm the user's sessions would have covered
+(`fetchRenderPermissions`). Each names the user, the OAuth grant and the OAuth resource the grant
 was checked against (the Boxel API, or `/mcp` for a connector's), never the
 access token. A token naming no resource is the Boxel API's. Its
 `permissions` claim is only what the host reads; a realm reads the user's
@@ -136,7 +137,7 @@ grant id, against the resource the token names), and judge the call as the
 same `oauthCaller` an access token gives, on that resource's route map and
 ceiling (`RealmOAuthResource.tabResources` in a realm, `BoxelApi.tabResources`
 on the realm server): route map, scope ceiling (held to `read` for a
-capture's), §1.6 guard. `/mcp`'s scopes map what a tab reads (realm reads and
+capture's or a module check's: only `run-command` may write), §1.6 guard. `/mcp`'s scopes map what a tab reads (realm reads and
 the federated reads), which only its tab tokens reach. One a realm can't admit
 (another server's, another realm's, expired, naming a resource the realm has
 no map for, or whose grant is gone or doesn't hold that resource) is judged
@@ -145,7 +146,7 @@ on a realm anyone may read, refused elsewhere. A tab reads the base realm on
 another server that way. `jwtMiddleware` admits a command's tab token on the
 routes that spend AI credits (`admitsCommandTabTokens`: `/_request-forward` and
 `/_openrouter/chat/completions`), the same way, where the grant must hold
-`boxel:spend-credit`; a capture's is refused there. Every other realm-server
+`boxel:spend-credit`; a capture's or a module check's is refused there. Every other realm-server
 route refuses it on its signature, so a tab can't reach `_realm-auth`,
 `_server-session` or a key route. Like an access token, it is
 never asked about `isSessionRevoked`: disconnecting the app or revoking the
