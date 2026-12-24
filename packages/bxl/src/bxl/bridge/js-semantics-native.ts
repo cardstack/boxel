@@ -2,7 +2,8 @@
  * The JavaScript-semantics builtins: `js_truthy`, `js_string`, `js_add`,
  * `js_round`, `js_number`, the arithmetic operators `js_neg`, `js_sub`,
  * `js_mul`, `js_div` and `js_mod`, the comparisons `js_lt` and `js_le`,
- * `js_index` for a numeric index, and `js_join` for `Array.prototype.join`.
+ * `js_index` for a numeric index, `js_length` for `.length`, and `js_join`,
+ * `js_slice`, `js_includes` and the string methods.
  *
  * They exist for computed fields translated from JavaScript `computeVia`
  * bodies. A translation has to give the value the JavaScript did, and BXL's
@@ -53,9 +54,32 @@
  *   element and the separator converted as `js_string` does and `null`
  *   elements as empty strings. A `v` that isn't an array has no `join` in
  *   JavaScript, so it throws.
+ * - `js_length(v)`: `v.length`. A string gives its UTF-16 length and an array
+ *   its number of elements. An object gives its own `length` field, and
+ *   anything else has none, so it is `null`.
+ * - `js_slice(v; start)`, `js_slice(v; start; end)`, `js_includes(v; search)`
+ *   and `js_includes(v; search; from)`: the methods strings and arrays both
+ *   have, by the kind of `v`. JavaScript looks for an object in an array by
+ *   identity, which BXL doesn't keep, so `js_includes` refuses to look for
+ *   one in an array that holds any. It also refuses to look for `null` in an
+ *   array that holds one, since the `null` may stand for an omitted field,
+ *   whose `undefined` JavaScript wouldn't find there.
+ * - `js_trim(v)`, `js_upper(v)`, `js_lower(v)`, `js_substring(v; start; end)`,
+ *   `js_split(v; separator; limit)`, `js_starts_with(v; search; position)`,
+ *   `js_ends_with(v; search; end)`, `js_pad_start(v; length; fill)` and
+ *   `js_replace(v; search; replacement)`: `trim`, `toUpperCase`,
+ *   `toLowerCase`, `substring`, `split`, `startsWith`, `endsWith`, `padStart`
+ *   and `replace` on a string. The last argument may be left out, except
+ *   `js_replace`'s. A search is always text, never a regular expression.
  * - `js_lt(a; b)` and `js_le(a; b)`: `a < b` and `a <= b`. Two strings
  *   compare by UTF-16 code unit; otherwise both sides convert to numbers,
  *   and a `NaN` on either side makes both `false`. `a > b` is `js_lt(b; a)`.
+ *
+ * A method converts its arguments as JavaScript does and then calls
+ * JavaScript's own. Called on `null` it gives `null`, as optional chaining
+ * does. A value of any other kind without the method throws. A `null` argument
+ * is JavaScript's `null`, never one left out: `js_slice(v; 0; null)` is empty,
+ * as `v.slice(0, null)` is.
  *
  * The operators and comparisons convert each side to a primitive as
  * JavaScript does and then apply JavaScript's own operator, so its numeric,
@@ -81,15 +105,29 @@ import {
   wrapBareNativeFilters,
 } from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
 import { JqEvaluateError } from '../../jqtools/errors.ts';
+import {
+  chargeAllocation,
+  chargeCaseMapping,
+  chargeWork,
+  sizeOfString,
+  sizeOfStringArray,
+} from '../../jqtools/evaluate/runtimeState.ts';
+import { countSplitPieces } from '../../jqtools/evaluate/utils/utils.ts';
 
 // By brand rather than `instanceof`, so a Date from another realm counts.
 function isDate(value: unknown): value is Date {
   return Object.prototype.toString.call(value) === '[object Date]';
 }
 
-/** Array.prototype.join: null and undefined elements print as "". */
+/**
+ * Array.prototype.join: null and undefined elements print as "". The result
+ * is charged against the allocation limit each time its length doubles, so a
+ * long separator repeated over a long array stops at the limit instead of
+ * growing past what a string can hold.
+ */
 function jsJoin(values: unknown[], separator: string): string {
   let out = '';
+  let nextCharge = 64 * 1024;
   for (let index = 0; index < values.length; index++) {
     if (index > 0) {
       out += separator;
@@ -97,6 +135,10 @@ function jsJoin(values: unknown[], separator: string): string {
     const element = values[index];
     if (element !== null && element !== undefined) {
       out += jsString(element);
+    }
+    if (out.length >= nextCharge) {
+      chargeAllocation(sizeOfString(out.length));
+      nextCharge = out.length * 2;
     }
   }
   return out;
@@ -159,7 +201,175 @@ function jsOperator(
   }
 }
 
+// The string methods with a builtin, some of which an array has too, and how
+// each converts its arguments. The arguments past `required` may be left out,
+// and each number of arguments is a builtin of its own.
+const METHODS: Record<
+  string,
+  {
+    method: string;
+    args?: ((value: unknown) => unknown)[];
+    required?: number;
+    // How to convert the arguments when the value is an array. Without it, an
+    // array doesn't have the method.
+    arrayArgs?: ((value: unknown, array: unknown[]) => unknown)[];
+    // Charges for what the method builds from a string, before it runs, when
+    // the result can be larger than the string and its arguments.
+    charge?: (text: string, ...converted: any[]) => void;
+  }
+> = {
+  js_trim: { method: 'trim' },
+  js_upper: { method: 'toUpperCase', charge: chargeCaseMapping },
+  js_lower: { method: 'toLowerCase', charge: chargeCaseMapping },
+  js_slice: {
+    method: 'slice',
+    args: [jsNumber, jsNumber],
+    required: 1,
+    arrayArgs: [jsNumber, jsNumber],
+  },
+  js_substring: {
+    method: 'substring',
+    args: [jsNumber, jsNumber],
+    required: 1,
+  },
+  js_split: {
+    method: 'split',
+    args: [jsString, jsNumber],
+    required: 1,
+    charge: (text, separator: string, limit?: number) =>
+      chargeAllocation(
+        sizeOfStringArray(
+          Math.min(
+            countSplitPieces(text, separator),
+            limit === undefined ? Infinity : limit >>> 0,
+          ),
+          text.length,
+        ),
+      ),
+  },
+  js_includes: {
+    method: 'includes',
+    args: [jsString, jsNumber],
+    required: 1,
+    arrayArgs: [searchable, jsNumber],
+  },
+  js_starts_with: {
+    method: 'startsWith',
+    args: [jsString, jsNumber],
+    required: 1,
+  },
+  js_ends_with: {
+    method: 'endsWith',
+    args: [jsString, jsNumber],
+    required: 1,
+  },
+  js_pad_start: {
+    method: 'padStart',
+    args: [jsNumber, jsString],
+    required: 1,
+    charge: (text, length: number, fill?: string) => {
+      if (length > text.length && fill !== '') {
+        chargeAllocation(sizeOfString(length));
+      }
+    },
+  },
+  js_replace: {
+    method: 'replace',
+    args: [jsString, jsString],
+    required: 2,
+    charge: (text, search: string, replacement: string) =>
+      chargeAllocation(sizeOfString(replacedLength(text, search, replacement))),
+  },
+};
+
+/**
+ * The length of `text.replace(search, replacement)`. A replacement can hold
+ * any number of `$&`, `` $` `` and `$'`, each standing for part of `text`.
+ */
+function replacedLength(
+  text: string,
+  search: string,
+  replacement: string,
+): number {
+  const at = text.indexOf(search);
+  if (at === -1) return text.length;
+  const patterns: Record<string, number> = {
+    $: 1,
+    '&': search.length,
+    '`': at,
+    "'": text.length - at - search.length,
+  };
+  let length = text.length - search.length + replacement.length;
+  for (
+    let i = replacement.indexOf('$');
+    i !== -1;
+    i = replacement.indexOf('$', i + 2)
+  ) {
+    const inserted = patterns[replacement[i + 1]];
+    if (inserted !== undefined) length += inserted - 2;
+  }
+  return length;
+}
+
+function isObject(value: unknown): boolean {
+  return value !== null && typeof value === 'object';
+}
+
+/** A value to look for in an array. No object equals a primitive. */
+function searchable(value: unknown, array: unknown[]): unknown {
+  if (isObject(value) && array.some(isObject)) {
+    throw new JqEvaluateError(
+      'JavaScript looks for an object in an array by identity, which BXL ' +
+        "doesn't keep",
+    );
+  }
+  if (value === null && array.includes(null)) {
+    throw new JqEvaluateError(
+      'JavaScript tells `undefined` from `null` in an array, which BXL ' +
+        "doesn't",
+    );
+  }
+  return value;
+}
+
+function methodFilters(): Record<string, BareNativeFilter> {
+  const filters: Record<string, BareNativeFilter> = {};
+  for (const [
+    name,
+    { method, args = [], required = 0, arrayArgs, charge },
+  ] of Object.entries(METHODS)) {
+    for (let count = required; count <= args.length; count++) {
+      filters[`${name}/${count + 1}`] = function* (_input, value, ...given) {
+        if (value == null) {
+          yield null;
+          return;
+        }
+        let converted: unknown[];
+        if (typeof value === 'string') {
+          converted = given.map((arg, i) => args[i](arg));
+          charge?.(value, ...converted);
+        } else if (arrayArgs && Array.isArray(value)) {
+          chargeWork(value.length);
+          converted = given.map((arg, i) => arrayArgs[i](arg, value));
+        } else {
+          throw new JqEvaluateError(
+            `${name} takes a string${arrayArgs ? ' or an array' : ''}`,
+          );
+        }
+        try {
+          yield (value as any)[method](...converted);
+        } catch (error) {
+          // Padding past the longest string JavaScript holds.
+          throw new JqEvaluateError((error as Error).message);
+        }
+      };
+    }
+  }
+  return filters;
+}
+
 const bareNativeFilters: Record<string, BareNativeFilter> = {
+  ...methodFilters(),
   *'js_truthy/1'(_input, value) {
     yield Boolean(value);
   },
@@ -236,6 +446,12 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield Object.hasOwn(target, index as number)
       ? (target[index as number] ?? null)
       : null;
+  },
+  *'js_length/1'(_input, value) {
+    // Only an own property is read, as in `js_index`, so a primitive that
+    // isn't a string gives `null`.
+    const target = value == null ? {} : Object(value);
+    yield Object.hasOwn(target, 'length') ? (target.length ?? null) : null;
   },
   *'js_join/2'(_input, value, separator) {
     if (!Array.isArray(value)) {

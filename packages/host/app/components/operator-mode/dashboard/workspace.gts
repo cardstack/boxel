@@ -540,8 +540,9 @@ export default class Workspace extends Component<Signature> {
           </div>
         {{/unless}}
       </div>
-      {{! Sent out of the workspace so a size container around it can't trap
-          these fixed-position modals. }}
+      {{! Sent out of the workspace list: an open modal dialog whose
+          ancestor moves leaves the top layer, and the list re-sorts
+          whenever a workspace in it updates. }}
       {{#if this.workspace.showDeleteModal}}
         <ToElsewhere
           @named='modal-elsewhere'

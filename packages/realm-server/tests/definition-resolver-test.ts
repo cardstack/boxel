@@ -1,8 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
-import { fileURLToPath } from 'url';
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { readdirSync } from 'fs';
 import { JSDOM } from 'jsdom';
 import {
   baseRealmRRI,
@@ -14,27 +13,23 @@ import {
   type FieldDefinition,
   type ModuleDefinitionResult,
 } from '@cardstack/runtime-common';
-import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
 import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
 import type {
   PlatformIconSpecifier,
   RejectReason,
   ResolvedDefinition,
-  ResolverContext,
 } from '@cardstack/runtime-common/definition-resolver/types';
 import { internFieldDefinitions } from '@cardstack/runtime-common/intern-field-definitions';
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import type { ModuleIR } from '@cardstack/runtime-common/module-ir/types';
 import type { PgAdapter } from '@cardstack/postgres';
+import {
+  REPO_REALMS,
+  contextFor,
+  repoModule,
+} from './helpers/definition-resolver.ts';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 import { setupPermissionedRealmCached } from './helpers/index.ts';
-
-const packages = fileURLToPath(new URL('../..', import.meta.url));
-// Realms whose authored source is in this repository.
-const REPO_REALMS = {
-  '@cardstack/base/': join(packages, 'base'),
-  '@cardstack/pretui/': join(packages, 'pretui'),
-};
 
 // Every module under `dir`, relative to it. A recursive `readdirSync` would
 // follow the symlinks in `node_modules` without end.
@@ -50,57 +45,6 @@ function sourceFiles(dir: string, under = ''): string[] {
       return /\.g?ts$/.test(path) && !path.endsWith('.d.ts') ? [path] : [];
     },
   );
-}
-
-const repoModules = new Map<string, Promise<ModuleIR | 'missing'>>();
-
-function repoModule(identifier: string): Promise<ModuleIR | 'missing'> {
-  let pending = repoModules.get(identifier);
-  if (!pending) {
-    pending = (async () => {
-      for (let [prefix, dir] of Object.entries(REPO_REALMS)) {
-        for (let extension of ['.gts', '.ts']) {
-          let path = join(dir, identifier.slice(prefix.length) + extension);
-          if (identifier.startsWith(prefix) && existsSync(path)) {
-            return await parseModuleIR(
-              identifier + extension,
-              readFileSync(path, 'utf8'),
-            );
-          }
-        }
-      }
-      return 'missing' as const;
-    })();
-    repoModules.set(identifier, pending);
-  }
-  return pending;
-}
-
-const lowerOperations =
-  lowerOperationDeclarations as ResolverContext['lowerOperations'];
-
-// The resolver's view of a realm holding `files`, beside the base realm.
-function contextFor(
-  realmURL: string,
-  files: Record<string, string>,
-): ResolverContext {
-  return {
-    async lookupModuleIR(identifier) {
-      if (identifier.startsWith(realmURL)) {
-        let file = Object.keys(files).find(
-          (name) => trimExecutableExtension(realmURL + name) === identifier,
-        );
-        return file
-          ? await parseModuleIR(realmURL + file, files[file])
-          : 'missing';
-      }
-      return identifier.startsWith('@cardstack/')
-        ? await repoModule(identifier)
-        : 'non-realm';
-    },
-    lookupIconModuleIR: lookupPlatformIconModuleIR,
-    lowerOperations,
-  };
 }
 
 async function resolveFile(
@@ -1103,10 +1047,14 @@ export class Clean extends CardDef {
         ],
       );
       let child = await resolveOne(files, 'a.gts', 'Child');
+      let parentRef = { module: rri(`${REALM}a`), name: 'Parent' };
       assert.deepEqual(
         reasonsOf(child).map(({ code, field, at }) => [code, field, at]),
-        [['js-compute', 'total', { module: rri(`${REALM}a`), name: 'Parent' }]],
-        'what the child declares again is out of reach',
+        [
+          ['non-literal-display-name', undefined, parentRef],
+          ['js-compute', 'total', parentRef],
+        ],
+        'what the child declares again is out of reach, but for a display name',
       );
       assert.true(fieldOf(child, 'total').isComputed);
       let mixed = await resolveOne(files, 'a.gts', 'Mixed');
@@ -1166,7 +1114,7 @@ export class Order extends CardDef {
       );
     });
 
-    test('rejects for a marker over two members until both are declared again', async function (assert) {
+    test('rejects for a marker over a display name and an icon whatever is declared again', async function (assert) {
       let files = {
         'a.gts': `
 ${CARD_API}
@@ -1186,7 +1134,11 @@ export class Both extends Tone { static displayName = 'Both'; static icon = Icon
         );
       assert.deepEqual(await codes('Named'), ['non-literal-display-name']);
       assert.deepEqual(await codes('Drawn'), ['non-literal-display-name']);
-      assert.deepEqual(await codes('Both'), []);
+      assert.deepEqual(
+        await codes('Both'),
+        ['non-literal-display-name'],
+        "`displayNames` still holds the ancestor's",
+      );
     });
 
     test('gives an error for what cannot be built, and still builds the rest', async function (assert) {
@@ -1754,6 +1706,8 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
             }
             let {
               extends: _extends,
+              displayNames: _displayNames,
+              serializerName: _serializerName,
               icon: _icon,
               route: _route,
               translation: _translation,

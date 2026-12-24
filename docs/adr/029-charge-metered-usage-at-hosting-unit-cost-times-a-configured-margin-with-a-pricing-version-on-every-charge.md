@@ -1,6 +1,8 @@
 ---
 status: accepted
-superseded-by: 067
+superseded-by:
+  - 067
+  - 072
 date: 2026-11-10
 scope:
   - packages/billing/**

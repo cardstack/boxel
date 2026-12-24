@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers the per-card time and memory budget the worker's BXL evaluation pool enforces on the indexer's evaluations (`bxl-time-budget`, `bxl-memory-budget`) with the pool's `boxel:node-index` telemetry. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment. Also covers the codemod core (`convertModule`), with what it edits in a module, what it never touches, and its read-back check.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -95,6 +95,87 @@ overflowed at about 52. The stack-overflow conversion catches what gets past
 the limit. Raising the default, or adding stack frames per call, means
 measuring again in a fresh process. Every runtime-limit error, the converted stack overflow included, is
 uncatchable by `try`, or a program could swallow the limit meant to stop it.
+
+### The runtime limits meter time, work and memory on the calling thread
+
+BXL runs on the thread that calls it, in the browser and in the realm
+server's request handlers alike (ADR 064 §1.4), so the evaluator stops a
+runaway itself. `src/jqtools/evaluate/runtimeState.ts` holds the limits and
+their defaults:
+
+| Limit           | Default    | What it bounds                                                                                           |
+| --------------- | ---------- | -------------------------------------------------------------------------------------------------------- |
+| `maxMillis`     | 250 ms     | Elapsed time, checked every 1,024 steps, on every large value, and after each global regex search        |
+| `maxSteps`      | 250,000    | Evaluator steps, plus the work builtins charge through `chargeWork` (8 units per step, about 50 ns each) |
+| `maxAllocation` | 64,000,000 | The estimated size of any one value, written out in full                                                 |
+
+- **Charge before allocating.** A builtin whose output can dwarf its inputs
+  (`*` on strings, `split`, `explode`, `REPT`, `ROMAN`, the padded radix
+  conversions, writes past an array's end, `js_join`, `js_split`,
+  `js_pad_start`, `js_replace`) calls
+  `chargeAllocation` with the output's size before it builds it. Charging
+  after would let one call allocate gigabytes and crash the process before
+  the check runs. `chargeCreated` checks values the evaluator produced, by
+  `sizeOfValue`, which counts a part shared twice as two parts, so a value
+  built by doubling a reference is charged at the size `tojson` would see.
+- **Charge case mapping.** A builtin that calls `toUpperCase` or
+  `toLowerCase` on an argument calls `chargeCaseMapping` first: on text that
+  isn't ASCII either one is slow and can make the text longer.
+- **Charge loops inside one builtin.** A builtin that loops over its input,
+  or over a count its arguments give, calls `chargeWork` so it spends the
+  step budget in proportion: deep comparison, `indices`, the Excel
+  combinatorics, and the jstat routines (`bridge/jstat-metering.ts`). A
+  native sort calls `chargeSort` first, for about n·log2(n) comparisons;
+  array subtraction and `contains` charge a unit per comparison they may
+  make. Before any native builtin runs, the evaluator charges a unit per 64
+  characters of each string of 4,096 characters or more it's given
+  (`chargeStringScan`), so a builtin that scans a long string in one step
+  can't run 1,024 steps between two reads of the clock.
+- **Regex runs on re2js** (`utils/regex.ts`), which matches in linear time,
+  so a match is charged before it runs at
+  `ceil((length + 1) × programSize / 4)` units, and the clock is checked
+  after each search of a global match, which can scan past its match. RE2 has no backreferences
+  or lookahead; a pattern that uses them is an evaluation error.
+- **There's no heap limit, on purpose.** V8 holds garbage until it
+  collects, so a limit on heap growth failed ordinary formulas at random on a
+  busy heap. A run can still hold many values under `maxAllocation` by
+  binding them in a recursion, so every value of 256 KB or more checks the
+  clock when it's charged, and a run holds at most what it can build in
+  `maxMillis`. That grows with CPU speed: about 360 MB on a Linux machine
+  and 700 to 950 MB on an Apple M1 Max in the fastest case measured. The
+  fuzz suite's recursion attack holds at most 160 MB of strings even if it
+  finishes, so it passes in a 512 MB heap on any machine.
+- **A lazy card view counts as one slot.** Sizing a value never walks a view
+  from `materializeCardInput` (`LAZY_VIEW_TARGET`): its fields are read on
+  demand, some computed, and walking them would run fields the formula never
+  reads, and fail on one that throws.
+- **Regex compilation is charged too.** `estimateProgramSize` reads a
+  pattern's text, counted repeats multiplying, and refuses one over 20,000
+  instructions before re2js compiles it; re2js's own limit is 1.4 million,
+  seconds and gigabytes. The cache holds at most 50,000 instructions in all.
+  `toRe2Syntax` makes `\s`, `\S`, `.`, `[]` and `[^]` match what JavaScript's
+  would, inside a class too; `^` and `$` under `m` still meet only at `\n`,
+  `i` folds case by Unicode's rules, and a `.` inside a pattern's own
+  `(?s:...)` group still excludes line terminators.
+- **Formats are charged before they run** (`applyFormat.ts`), for the most
+  characters they can write per character read and the time they take per
+  character: `@uri` writes up to nine. JSON encoding (`tojson`, `tostring`,
+  `@json`, `@text`) calls `chargeJsonEncoding`, which measures the output
+  exactly, escapes included, when six times the value's characters could
+  pass `maxAllocation`.
+- **The fuzz suite is the check.** `tests/unit/runtime-budget-fuzz-cli.ts`
+  runs every registered native builtin with hostile arguments, generated
+  programs, and a fixed list of attacks, in a child process with a 512 MB
+  heap, and fails on a crash, a hang, a case slower than 1 s, or an engine
+  error such as "Invalid string length", which means a builtin built a value
+  it never charged for. A new builtin that allocates or loops in proportion
+  to its arguments needs a charge, or this suite fails. Reproduce a failure
+  with `BXL_FUZZ_SEED` and `BXL_FUZZ_ONLY`.
+- **jq-defined loops are slow, and 250 ms shows it.** `gsub`, `range/3` and
+  `repeat` run through jq definitions at 20 to 40 µs per iteration, so a
+  `gsub` with about 800 matches, or a `range/3` of about 5,000 steps, can
+  take longer than the default `maxMillis`. Tests that check such loops for
+  depth or correctness pass a larger `maxMillis`.
 
 ## The builtin registry
 
@@ -678,15 +759,15 @@ one of a pool of worker threads (`bxl-evaluation-thread.ts`) with a per-card
 budget; the host can supply `createInlineBxlEvaluator`, or later a web-worker
 version.
 
-**The budget covers what the runtime limits can't.** The runtime limits above
-meter the streaming evaluator's loops, so an infinite `until` already ends in
-a step-limit error that blanks one field and costs nothing else. They don't
-meter the compiled scalar route, regular expressions, formula preparation or
-allocation, and nothing on one thread can stop synchronous code on it. Two
-formulas that escape every limit, and that the pool's tests use:
+**The pool is a second layer over the runtime limits.** The runtime limits
+above stop a runaway formula on its own thread; the pool also bounds a card's
+total time across its fields, and a heap that the memos of a long pass fill
+rather than one formula. Its tests reach its own budgets by passing
+`runtimeLimits` that switch BXL's off (`UNMETERED` in
+`bxl-evaluation-pool-test.ts`), with formulas such as:
 
 ```
-"aaaa…a!" | test("^(a+)+$")                   catastrophic backtracking: each extra `a` doubles the time
+any(range(1e18); . < 0)                       runs for longer than any test, in about 20 MB
 reduce range(0; 40) as $i ([0]; . + .)        40 steps, terabytes of array
 ```
 
@@ -713,7 +794,7 @@ So the pool enforces its own budget, by terminating the thread:
   card awaits that slot. When one read rejects and fails its card while
   another is in flight, the pool still forwards the second answer; dropping
   it would leave the next card awaiting it until its budget ran out.
-- **A formula run that outlasts BXL's own `maxMillis`** (2 s per run by
+- **A formula run that outlasts BXL's own `maxMillis`** (250 ms per run by
   default) also answers `bxl-time-budget`, without costing the thread. The
   pass rejects for it rather than keeping a `null`, as above, and
   `isBxlClockLimit` finds it down the `cause` chain by name, since the error
@@ -758,9 +839,9 @@ So the pool enforces its own budget, by terminating the thread:
   clone arrives as a `messageerror` (the pool's backstop stops the thread and
   rejects the card), and one just shallower arrives whole and overflows
   `JSON.stringify` on the worker's thread.
-- **The pool never passes `runtimeLimits`.** Explicit limits force every
-  formula onto the streaming route (see above), which would slow every card
-  to bound a few; the thread budget bounds them instead.
+- **The worker's pool passes no `runtimeLimits`.** Explicit limits force
+  every formula onto the streaming route (see above), which would slow every
+  card. The option exists for the pool's tests.
 - **The codes are stable.** `bxl-time-budget` and `bxl-memory-budget` are
   what the card's evaluation fails with, and what telemetry and the card's
   error row carry. Rename one only with every reader of it.
@@ -889,11 +970,15 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_truthy/1`, `js_string/1`, `js_add/2`, `js_round/1`, `js_number/1`,
 `js_neg/1`, `js_sub/2`, `js_mul/2`, `js_div/2`, `js_mod/2`, `js_lt/2`,
 `js_le/2`, `js_floor/1`, `js_ceil/1`, `js_abs/1`, `js_pow/2`, `js_max/2`,
-`js_min/2`, `js_index/2` and `js_join/2`. They reproduce JavaScript's
+`js_min/2`, `js_index/2`, `js_join/2`, `js_length/1`, and the methods in its
+`METHODS` table: `js_trim/1`, `js_upper/1`, `js_lower/1`, `js_slice/2,3`,
+`js_substring/2,3`, `js_split/2,3`, `js_includes/2,3`, `js_starts_with/2,3`,
+`js_ends_with/2,3`, `js_pad_start/2,3` and `js_replace/3`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<` and `<=`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
-and `min`, `v[n]` on a string, array or object, and an array's
-`join(separator)`, coercions included, for the translator that turns
+and `min`, `v[n]` on a string, array or object, an array's
+`join(separator)`, `.length`, and the string methods they are named for,
+coercions included, for the translator that turns
 JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
 exactly these places. jq truthiness makes `0` and `""` true, `tostring`
 prints an array as JSON, `+` refuses a number and a string, Excel's `ROUND`
@@ -919,6 +1004,21 @@ to call them.
   `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body of nothing but
   paths and calls to them stays on the compiled scalar path. An `if`, a
   template literal or a list method sends the body to the streaming evaluator.
+- **A method converts its arguments and calls JavaScript's own.** Add one as a
+  row in `METHODS`, which makes a builtin for each number of arguments it
+  takes. `null` gives `null`, as optional chaining does, and any other value
+  without the method throws. An argument left out is a lower arity, never a
+  `null`: `js_slice(v; 0; null)` is empty, as `v.slice(0, null)` is. So the
+  translator rejects an argument that may be `null` where JavaScript has a
+  default for `undefined`.
+- **`js_slice` and `js_includes` take a string or an array,** because the
+  translator doesn't know a value's type. `js_includes` refuses to look for an
+  object in an array that holds one, which JavaScript does by identity.
+  `js_length` of an object is its own `length` field.
+- **A builtin that reads less than all of an argument has a case in
+  `analysis/reads.ts`.** Any other is taken to read its arguments whole, and a
+  list of cards read whole taints the field when their type has a query field.
+  `js_length`, `js_slice` and `js_includes` have one.
 - `js_string` and `js_join` walk arrays element by element instead of calling
   `String()` or `join` on them, so the Date refusal reaches a Date nested in
   an array. `String([date])` would quietly give the host-zone string, and a coverage
@@ -983,6 +1083,49 @@ the card. A list callback therefore binds its item with
 where jq replaces `.`, with the accumulator, so inside its body a card field
 reads through `$card`, bound before the `reduce`. A new form that changes `.`
 needs the same treatment, or its card reads silently read something else.
+
+## The codemod core
+
+`convertModule` in `packages/runtime-common/codemod/convert-module.ts` takes
+one module's IR and authored source and gives back the source with each
+JavaScript `computeVia` the translator can express written as
+``bxl(jq`…`)``. It calls the same `HelperTranslator` as everything else that
+translates, so what it writes is what the shadow measured. It reads and
+writes no files.
+
+- **It finds bodies from the module IR.** Each field whose `computeVia` is a
+  `js-compute` marker is one, and the marker's span is the text it replaces.
+  A method's span includes its key, so `computeVia() { … }` becomes
+  ``computeVia: bxl(jq`…`)``. A comment inside a body moves ahead of the
+  formula, except a directive such as `@ts-expect-error` or `eslint-disable`,
+  which is about the JavaScript.
+- **Otherwise it edits only imports.** It reuses the module's bindings of
+  `bxl` and `jq`, aliased or through a namespace, and otherwise adds them to
+  the module's `@cardstack/bxl` import or writes a new one, as `bxl2` or `jq2`
+  when the name is taken, or when a class expression that holds a converted
+  field has it as its own name. It removes an imported name, types included, when
+  only converted bodies used it. A name that appears anywhere in a template
+  counts as used, and one with a comment beside it in the import list stays, as
+  does a whole import with a comment in it or after it on its line.
+- **It never touches anything else:** other comments, formatting, templates,
+  methods, JavaScript helpers, or a `computeVia` it can't convert. It doesn't
+  run a formatter.
+- **It converts field by field.** `left` lists each field that is still
+  JavaScript, and `why`: `rejected`, with the translator's reasons;
+  `calls-helpers`, for a body that needs BXL helpers; `read-back-failed`; or
+  `module-unchanged`.
+- **It reads its output back.** The result is parsed again, and each converted
+  field must hold exactly the formula the translator gave. If one doesn't, it
+  returns the authored source: that field is `read-back-failed` and the others
+  it would have converted are `module-unchanged`. A `read-back-failed` is a bug
+  in the codemod or the parser, never in the card.
+- **A second run changes nothing,** since a converted field is no longer a
+  `js-compute` marker. A `HelperTranslator` keeps the modules it reads, so use
+  a new one after writing a module.
+
+Its tests (`realm-server/tests/convert-module-test.ts`) need no stack. One of
+them compiles and loads a module before and after conversion, as the browser
+does, and compares what its fields compute.
 
 ## Key files
 

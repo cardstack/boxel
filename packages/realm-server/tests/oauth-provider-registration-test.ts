@@ -224,6 +224,32 @@ module(basename(import.meta.filename), function () {
       ]);
     });
 
+    test('a client keeps only the grant types the provider serves, and one asking for none of them is refused', async function (assert) {
+      let response = await server.register({
+        ...loopbackClient,
+        grant_types: [
+          'authorization_code',
+          'refresh_token',
+          'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          'urn:ietf:params:oauth:grant-type:device_code',
+        ],
+      });
+      assert.strictEqual(response.status, 201, JSON.stringify(response.body));
+      let stored = await server.storedClient(response.body.client_id);
+      assert.deepEqual(stored?.grant_types, [
+        'authorization_code',
+        'refresh_token',
+      ]);
+
+      let refused = await server.register({
+        ...loopbackClient,
+        grant_types: ['urn:ietf:params:oauth:grant-type:device_code'],
+      });
+      assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
+      assert.strictEqual(refused.body.error, 'invalid_client_metadata');
+      assert.strictEqual(await server.storedClientCount(), 1, 'one stored');
+    });
+
     test('the scopes a client names are kept only where the provider offers them', async function (assert) {
       let response = await server.register({
         ...loopbackClient,

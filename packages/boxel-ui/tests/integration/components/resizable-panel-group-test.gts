@@ -3,7 +3,7 @@ import type { Orientation } from '@cardstack/boxel-ui/components/resizable-panel
 import { not } from '@cardstack/boxel-ui/helpers';
 import { htmlSafe } from '@ember/template';
 import type { RenderingTestContext } from '@ember/test-helpers';
-import { doubleClick, find, render } from '@ember/test-helpers';
+import { clearRender, doubleClick, find, render } from '@ember/test-helpers';
 import { triggerEvent } from '@ember/test-helpers';
 import { tracked } from '@glimmer/tracking';
 import { setupRenderingTest } from 'ember-qunit';
@@ -880,6 +880,128 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
           orientation: orientationProperties.orientation,
           panelSizesInPixels: ['150px', '150px'],
         });
+      });
+
+      test<MyTestContext>(`a touch drag on the handle isn't taken as a pan, and the panels still scroll, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        let containerSize = 300 + RESIZE_HANDLE_WIDTH;
+        this.renderController.containerStyle = `
+          ${orientationProperties.dimension}: ${containerSize}px;
+        `;
+
+        await renderResizablePanelGroup(this.renderController);
+        let handle = find('[data-boxel-panel-resize-handle-id]')!;
+        assert.strictEqual(getComputedStyle(handle).touchAction, 'none');
+        for (let panel of document.querySelectorAll(
+          '[data-test-panel-index]',
+        )) {
+          assert.strictEqual(getComputedStyle(panel).touchAction, 'auto');
+        }
+
+        await moveResizePanelHandle({
+          panelIndex: 0,
+          orientation: orientationProperties.orientation,
+          moveDelta: -10,
+          pointerType: 'touch',
+        });
+        assertPanels({
+          assert,
+          orientation: orientationProperties.orientation,
+          panelSizesInPixels: ['150px', '150px'],
+        });
+      });
+
+      test<MyTestContext>(`a touch press beside the handle, inside its hit margin, isn't taken as a pan, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        let containerSize = 300 + RESIZE_HANDLE_WIDTH;
+        this.renderController.containerStyle = `
+          ${orientationProperties.dimension}: ${containerSize}px;
+        `;
+
+        await renderResizablePanelGroup(this.renderController);
+        let handleRect = find(
+          '[data-boxel-panel-resize-handle-id]',
+        )!.getBoundingClientRect();
+        let panel = find('[data-test-panel-index="0"]')!;
+        // 3px before the handle, inside the 5px margin a fine pointer gets
+        let point =
+          orientationProperties.orientation === 'horizontal'
+            ? { clientX: handleRect.x - 3, clientY: handleRect.y + 10 }
+            : { clientX: handleRect.x + 10, clientY: handleRect.y - 3 };
+        let touchMove = (fingers = 1) => {
+          let touches = Array.from(
+            { length: fingers },
+            (_, identifier) =>
+              new Touch({ identifier, target: panel, ...point }),
+          );
+          let event = new TouchEvent('touchmove', {
+            bubbles: true,
+            cancelable: true,
+            touches,
+          });
+          panel.dispatchEvent(event);
+          return event.defaultPrevented;
+        };
+
+        await triggerEvent(panel, 'pointerdown', {
+          ...point,
+          pointerType: 'touch',
+        });
+        assert.true(touchMove(), 'a touchmove while the handle is held');
+        assert.false(touchMove(2), 'a pinch while the handle is held');
+
+        await triggerEvent(panel, 'pointerup', { pointerType: 'touch' });
+        await waitForRerender();
+        assert.false(touchMove(), 'a touchmove with no handle held');
+      });
+
+      test<MyTestContext>(`the touchmove listener is in place before a press and gone once the last handle unregisters, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        // Safari treats a touchmove listener added during a touch as passive
+        let { body } = document;
+        let { addEventListener, removeEventListener } = body;
+        let added: EventListenerOrEventListenerObject[] = [];
+        let removed: EventListenerOrEventListenerObject[] = [];
+        body.addEventListener = function (
+          type: string,
+          listener: EventListenerOrEventListenerObject,
+          options?: boolean | AddEventListenerOptions,
+        ) {
+          if (type === 'touchmove') {
+            added.push(listener);
+          }
+          addEventListener.call(this, type, listener, options);
+        };
+        body.removeEventListener = function (
+          type: string,
+          listener: EventListenerOrEventListenerObject,
+          options?: boolean | EventListenerOptions,
+        ) {
+          if (type === 'touchmove' && added.includes(listener)) {
+            removed.push(listener);
+          }
+          removeEventListener.call(this, type, listener, options);
+        };
+        try {
+          await renderResizablePanelGroup(this.renderController);
+          assert.strictEqual(
+            added.length,
+            1,
+            'added when the handle registers',
+          );
+
+          await triggerEvent('[data-test-resize-handle]', 'pointerdown', {
+            pointerType: 'touch',
+          });
+          await triggerEvent('[data-test-resize-handle]', 'pointerup', {
+            pointerType: 'touch',
+          });
+          assert.strictEqual(added.length, 1, 'not added again by a press');
+          assert.strictEqual(removed.length, 0, 'not removed by a press');
+
+          await clearRender();
+          assert.deepEqual(removed, added, 'removed with the last handle');
+        } finally {
+          body.addEventListener = addEventListener;
+          body.removeEventListener = removeEventListener;
+        }
       });
 
       test<MyTestContext>(`a drag that pulls a collapsed panel out and back keeps the size it had before it collapsed, in ${orientationProperties.orientation} orientation`, async function (assert) {

@@ -23,6 +23,7 @@ import {
   isCardInstance,
   isFileDefInstance,
   isResolvedCodeRef,
+  resolveAdoptsFrom,
   rri,
   cardDefFormats,
   fileDefFormats,
@@ -49,6 +50,7 @@ import type OperatorModeStateService from '@cardstack/host/services/operator-mod
 import type RealmService from '@cardstack/host/services/realm';
 import type ToolService from '@cardstack/host/services/tool-service';
 import type WorkspacePinsService from '@cardstack/host/services/workspace-pins';
+import UpdateCodePathWithSelectionTool from '@cardstack/host/tools/update-code-path-with-selection';
 
 import FormatChooser from '../code-submode/format-chooser';
 
@@ -134,16 +136,14 @@ export default class PreviewPanel extends Component<Signature> {
     }
   };
 
-  private editTemplate = () => {
-    const type = identifyCard(this.args.card.constructor as any);
-    if (type && isResolvedCodeRef(type)) {
-      // `identifyCard` reports a module in canonical form, which for a
-      // mapped realm is a prefix identifier rather than a URL — parsing it
-      // here would throw. `updateCodePath` resolves an identifier itself.
-      const gtsFile = type.module.endsWith('.gts')
-        ? type.module
-        : `${type.module}.gts`;
-      this.operatorModeStateService.updateCodePath(rri(gtsFile));
+  private editTemplate = async () => {
+    const codeRef = identifyCard(this.args.card.constructor as any);
+    if (codeRef && isResolvedCodeRef(codeRef)) {
+      // The tool also clears the module's saved cursor, which would otherwise
+      // select the declaration it was left in.
+      await new UpdateCodePathWithSelectionTool(
+        this.toolService.toolContext,
+      ).execute({ codeRef });
     }
   };
 
@@ -170,6 +170,9 @@ export default class PreviewPanel extends Component<Signature> {
         canReadHistory: this.cardId
           ? this.operatorModeStateService.canReadCardHistory(rri(this.cardId))
           : false,
+        canOpenInCodeMode: this.operatorModeStateService.codeSubmodeOffered(
+          resolveAdoptsFrom(this.args.card as CardDef)?.module,
+        ),
         cardCrudFunctions: {},
         menuContext: 'code-mode-preview',
         toolContext: this.toolService.toolContext,

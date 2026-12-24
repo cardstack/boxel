@@ -35,6 +35,7 @@ async function call(
         data: { id: entry.href, meta: { version: `v${index + 2}` } },
       })),
       writeId: input.writeId,
+      realm: PETS,
     }),
   }: {
     write?: (input: RunOperationsInput) => Outcome<OperationsResults>;
