@@ -284,6 +284,18 @@ export default class Card extends Route {
         // Signed in: the next signed-out arrival is a new one, which
         // redirects, as after <SecureSignIn>'s own sign-in.
         clearRedirectGuard();
+        if (confirmed && cardPath) {
+          // The switch signed the old account out while the confirmation page
+          // was up, which put an empty workspace in the URL beside the link's
+          // card, so the new session opened the workspace chooser. Open the
+          // card the link named instead.
+          let queryParams = { cardPath, operatorModeState: undefined };
+          if (params.path) {
+            this.router.transitionTo('index', params.path, { queryParams });
+          } else {
+            this.router.transitionTo('index-root', { queryParams });
+          }
+        }
         return;
       } catch (e) {
         this.didMatrixServiceStart = didStart;
