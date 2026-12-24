@@ -70,6 +70,34 @@ export interface SavedFile {
   contentVersion?: string;
   // The path the call asked for, where the realm chose the path itself.
   requested?: string;
+  // The fields sent for this card that its type doesn't declare, which the
+  // realm left out of what it saved: attributes by path (`address.stret`),
+  // relationships by field.
+  droppedAttributes?: string[];
+  droppedRelationships?: string[];
+}
+
+// The dropped fields an `/_operations` write result reports in its `meta`, as
+// a saved card carries them.
+export function droppedFieldsOf(
+  meta: unknown,
+): Pick<SavedFile, 'droppedAttributes' | 'droppedRelationships'> {
+  let names = (value: unknown) =>
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((name) => typeof name === 'string')
+      ? (value as string[])
+      : undefined;
+  let record =
+    typeof meta === 'object' && meta !== null
+      ? (meta as Record<string, unknown>)
+      : {};
+  let droppedAttributes = names(record.droppedAttributes);
+  let droppedRelationships = names(record.droppedRelationships);
+  return {
+    ...(droppedAttributes ? { droppedAttributes } : {}),
+    ...(droppedRelationships ? { droppedRelationships } : {}),
+  };
 }
 
 export interface WriteRequest {
@@ -113,6 +141,14 @@ export const RETRY_NEXT: Partial<Record<RealmRefusal['refused'], string>> = {
   'version-conflict':
     'Re-read; if you were retrying, your earlier attempt may have landed.',
 };
+
+// What the model is told, ahead of how the check went, when the realm left out
+// fields a saved card's type doesn't declare.
+export const DROPPED_NEXT =
+  "Some fields weren't saved because the card's type doesn't declare them " +
+  '(`droppedAttributes` and `droppedRelationships` on each card). Read ' +
+  '`boxel_card_schema` for the type, then set the right fields with ' +
+  '`boxel_update_cards`.';
 
 // What the model is told when the write may or may not have been saved (ADR
 // 070 §1.5).
@@ -216,6 +252,11 @@ export async function saveThenCheck<C extends McpCaller>(
   } else {
     let { indexed, checks, next, errors } = checked;
     check = { indexed, checks, next, ...(errors ? { errors } : {}) };
+  }
+  if (
+    saved.some((file) => file.droppedAttributes || file.droppedRelationships)
+  ) {
+    check.next = `${DROPPED_NEXT} ${check.next}`;
   }
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.

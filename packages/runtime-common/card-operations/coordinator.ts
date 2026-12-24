@@ -1,4 +1,5 @@
 import { isStagedFile } from '../staged-file.ts';
+import type { DroppedField } from '../file-serializer.ts';
 import { RESOURCE_ALREADY_EXISTS_TITLE } from '../constants.ts';
 import {
   computeContentHash,
@@ -258,6 +259,7 @@ export interface BatchCore {
   serializeCard(
     doc: LooseSingleCardDocument,
     relativeTo: URL,
+    onDropped?: (dropped: DroppedField) => void,
   ): Promise<LooseSingleCardDocument>;
   codeRefKey(codeRef: CodeRef, relativeTo: URL): string;
   resolveModuleId(
@@ -2845,6 +2847,12 @@ async function commitStaged(
         changed: baseHashes[index] !== written.contentHash,
         ...(opts.reportStoredContent
           ? { storedContent: primaryContent(change) }
+          : {}),
+        ...(change.droppedAttributes
+          ? { droppedAttributes: change.droppedAttributes }
+          : {}),
+        ...(change.droppedRelationships
+          ? { droppedRelationships: change.droppedRelationships }
           : {}),
         ...(change.diagnostics ? { diagnostics: change.diagnostics } : {}),
         // Compared against the fingerprint the file carried before the commit,

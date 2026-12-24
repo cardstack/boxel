@@ -64,6 +64,7 @@ import {
   type OperationOutcome,
 } from './telemetry.ts';
 import type { LooseSingleCardDocument } from '../index.ts';
+import type { DroppedField } from '../file-serializer.ts';
 import { rri, type RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { OperationTemplate } from './types.ts';
 import type { CreateLanding } from './gate.ts';
@@ -417,6 +418,13 @@ export interface StagedChange {
   // them, which is the half of "a link points at something" that no single
   // entry can see.
   links?: string[];
+  // The attributes and relationships the entry's card was sent that its type
+  // doesn't declare, so the serializer left them out of what this stores (see
+  // `DroppedField`). Reported on a create and an update, each list only when
+  // it names something, so a caller learns of a misspelled field from the
+  // write itself.
+  droppedAttributes?: string[];
+  droppedRelationships?: string[];
   // What running this entry read and how long it took, for the entries that
   // run a program. Reported back on the result so a caller can see which layer
   // answered each of its program's reads without going to the logs.
@@ -483,10 +491,12 @@ export interface StagingContext {
   // defects.
   realmConfig(): Promise<Record<string, JsonValue>>;
   // A card document serialized for storage: the bytes the file holds, with
-  // every field resolved against the type's definition.
+  // every field resolved against the type's definition. `onDropped` is told of
+  // each field left out because the type doesn't declare it.
   serializeCard(
     doc: LooseSingleCardDocument,
     relativeTo: URL,
+    onDropped?: (dropped: DroppedField) => void,
   ): Promise<LooseSingleCardDocument>;
   // A code ref's canonical key, for comparing two refs that name the same
   // type through different spellings.
@@ -545,10 +555,11 @@ export async function stageCreate(
   }
   let identity = createIdentity(entry, primary, ctx.paths, ctx.lids);
   promoteStagedLinks(primary, ctx);
+  let dropped = droppedFields();
   let writes: StagedWrite[] = [
     {
       path: identity.path,
-      content: await serializeForStorage(primary, identity, ctx),
+      content: await serializeForStorage(primary, identity, ctx, dropped.add),
     },
   ];
   let sideLoadMints = new Map<LocalPath, string>();
@@ -586,6 +597,7 @@ export async function stageCreate(
     id: identity.id,
     ...(lid ? { lid } : {}),
     primaryPath: identity.path,
+    ...dropped.reported(),
   };
 }
 
@@ -932,6 +944,10 @@ export async function stageUpdate(
   }
 
   let writes: StagedWrite[] = [];
+  // Only what the patch sent. The merged card can also hold fields stored
+  // before its type stopped declaring them, which serializing leaves out too;
+  // the caller didn't send those, so they aren't theirs to fix.
+  let dropped = droppedFields(patch);
   if (
     included.length === 0 &&
     !entry.reserialize &&
@@ -962,6 +978,7 @@ export async function stageUpdate(
         primary,
         { id: url.href, path: sourcePath },
         ctx,
+        dropped.add,
       ),
     });
     for (let resource of included) {
@@ -986,6 +1003,7 @@ export async function stageUpdate(
     mints: [],
     id: url.href,
     primaryPath: sourcePath,
+    ...dropped.reported(),
   };
 }
 
@@ -2588,6 +2606,54 @@ function promoteStagedLinks(resource: CardResource, ctx: StagingContext): void {
 // Serialization
 // ---------------------------------------------------------------------------
 
+// Collects the fields a serialization drops for the staged change to report.
+// Given what the caller sent (an update's patch), it keeps only the fields
+// found there, by the same path the serializer names them by.
+function droppedFields(sent?: CardResource) {
+  let attributes = new Set<string>();
+  let relationships = new Set<string>();
+  let wasSent = ({ kind, path }: DroppedField): boolean => {
+    if (!sent) {
+      return true;
+    }
+    if (kind === 'relationship') {
+      return Object.keys(sent.relationships ?? {}).some(
+        (key) => key === path || key.replace(/\.\d+$/, '') === path,
+      );
+    }
+    let value: unknown = sent.attributes;
+    for (let segment of path.split('.')) {
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        !Object.hasOwn(value, segment)
+      ) {
+        return false;
+      }
+      value = (value as Record<string, unknown>)[segment];
+    }
+    return true;
+  };
+  return {
+    add: (dropped: DroppedField) => {
+      if (wasSent(dropped)) {
+        (dropped.kind === 'attribute' ? attributes : relationships).add(
+          dropped.path,
+        );
+      }
+    },
+    reported: (): Pick<
+      StagedChange,
+      'droppedAttributes' | 'droppedRelationships'
+    > => ({
+      ...(attributes.size > 0 ? { droppedAttributes: [...attributes] } : {}),
+      ...(relationships.size > 0
+        ? { droppedRelationships: [...relationships] }
+        : {}),
+    }),
+  };
+}
+
 // The bytes a card's file holds. The realm stamps its own URL on the resource
 // before serializing, the same way it does for every card it stores, and the
 // serializer resolves each field against the type's definition.
@@ -2603,6 +2669,7 @@ async function serializeForStorage(
   resource: CardResource,
   identity: StagedIdentity,
   ctx: StagingContext,
+  onDropped?: (dropped: DroppedField) => void,
 ): Promise<string> {
   let fileURL = ctx.paths.fileURL(identity.path);
   let serialized: LooseSingleCardDocument;
@@ -2610,6 +2677,7 @@ async function serializeForStorage(
     serialized = await ctx.serializeCard(
       { data: merge(resource, { meta: { realmURL: ctx.realmURL } }) },
       fileURL,
+      onDropped,
     );
   } catch (err: unknown) {
     let message = err instanceof Error ? err.message : String(err);

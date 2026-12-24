@@ -24,18 +24,33 @@ import {
   portableReference,
 } from './url.ts';
 
+// A field the caller sent that the card's type doesn't declare, which the
+// serializer leaves out of what it stores. An attribute is named by its path,
+// a nested field with dots and a list item with its index (`addresses.1.stret`).
+// A relationship is named by its key without the index of a link in a list,
+// so a field of many links is named once however many links it carries.
+export interface DroppedField {
+  kind: 'attribute' | 'relationship';
+  path: string;
+}
+
 export default async function serialize({
   doc,
   definition,
   relativeTo,
   definitionLookup,
   virtualNetwork,
+  onDropped,
 }: {
   doc: LooseSingleCardDocument;
   definition: Definition;
   relativeTo: URL;
   definitionLookup: DefinitionLookup;
   virtualNetwork: VirtualNetwork;
+  // Told of each field left out because the type doesn't declare it. A
+  // computed field is left out too, and isn't told of: its value comes from
+  // the card, so sending one is not a mistake in what the caller meant to save.
+  onDropped?: (dropped: DroppedField) => void;
 }): Promise<LooseSingleCardDocument> {
   // `meta.realmURL` is a `RealmIdentifier`, so it may be a registered prefix
   // rather than a URL. Resolve it through the VirtualNetwork this function is
@@ -95,6 +110,7 @@ export default async function serialize({
       codeRefOpts: metaCodeRefOpts,
       definitionLookup,
       virtualNetwork,
+      onDropped,
     });
   }
 
@@ -107,9 +123,14 @@ export default async function serialize({
       realmURL,
       definitionLookup,
       virtualNetwork,
+      onDropped,
     });
+    // `result` starts as a copy of the document, so a card none of whose
+    // relationships the type declares would otherwise keep them as sent.
     if (processedRelationships) {
       result.data.relationships = processedRelationships;
+    } else {
+      delete result.data.relationships;
     }
   }
 
@@ -177,6 +198,8 @@ async function processAttributes({
   codeRefOpts,
   definitionLookup,
   virtualNetwork,
+  onDropped,
+  path = '',
 }: {
   attributes: Record<string, any>;
   definition: Definition;
@@ -192,13 +215,21 @@ async function processAttributes({
   };
   definitionLookup: DefinitionLookup;
   virtualNetwork: VirtualNetwork;
+  onDropped?: (dropped: DroppedField) => void;
+  // Where these attributes sit in the card, ending in `.`, for naming a
+  // dropped one.
+  path?: string;
 }): Promise<Record<string, any>> {
   const result: Record<string, any> = {};
 
   for (const [fieldName, fieldValue] of Object.entries(attributes)) {
     const fieldDefinition = getImmediateFieldDef(definition, fieldName);
 
-    if (!fieldDefinition || fieldDefinition.isComputed) {
+    if (!fieldDefinition) {
+      onDropped?.({ kind: 'attribute', path: `${path}${fieldName}` });
+      continue;
+    }
+    if (fieldDefinition.isComputed) {
       continue;
     }
 
@@ -257,6 +288,8 @@ async function processAttributes({
               codeRefOpts,
               definitionLookup,
               virtualNetwork,
+              onDropped,
+              path: `${path}${fieldName}.${index}.`,
             });
           }),
         );
@@ -290,6 +323,8 @@ async function processAttributes({
         codeRefOpts,
         definitionLookup,
         virtualNetwork,
+        onDropped,
+        path: `${path}${fieldName}.`,
       });
     }
   }
@@ -414,6 +449,7 @@ async function processRelationships({
   realmURL,
   definitionLookup,
   virtualNetwork,
+  onDropped,
 }: {
   relationships: NonNullable<CardResource['relationships']>;
   definition: Definition;
@@ -422,6 +458,7 @@ async function processRelationships({
   realmURL?: URL;
   definitionLookup: DefinitionLookup;
   virtualNetwork: VirtualNetwork;
+  onDropped?: (dropped: DroppedField) => void;
 }): Promise<NonNullable<CardResource['relationships']> | undefined> {
   const result: NonNullable<CardResource['relationships']> = {};
 
@@ -515,7 +552,14 @@ async function processRelationships({
       continue;
     }
 
-    if (!fieldDefinition || fieldDefinition.isComputed) {
+    if (!fieldDefinition) {
+      onDropped?.({
+        kind: 'relationship',
+        path: relationshipKey.replace(/\.\d+$/, ''),
+      });
+      continue;
+    }
+    if (fieldDefinition.isComputed) {
       continue;
     }
 
