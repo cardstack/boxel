@@ -10,6 +10,7 @@ The wrapper every control needs: a label bound to the control by id, and a **res
 @icon?         an icon drawn before the label, aria-hidden
 @labelTag?     'label' (default) | 'span'
 @reserveMessage?  true (default) | false — keep no line for a message
+@announceErrors?  announce the error when it appears or changes
 <:default as |controlId messageId labelId|>
 Element: HTMLDivElement
 ```
@@ -50,7 +51,7 @@ Gaps, and they matter:
 - **Controls without a `@controlId` arg cannot be associated.** Wrapping a `RadioGroup` or `Slider` in a `Field` produces a visible label pointing at nothing — `for` references an id that no element has. That is worse than no label, because it looks correct in review.
 - No `aria-required` and no required marker.
 
-What a `@status` does: it renders inside a `role="status"` region that is on the page from the first render, so its first message is announced and not only its later changes. The hint and the error sit outside that region and never announce on their own.
+What a `@status` does: it renders inside a `role="status"` region that is on the page from the first render, so its first message is announced and not only its later changes. The hint sits outside that region and never announces. The error also sits outside it and stays silent, unless the caller passes `@announceErrors`, which moves it into the region and keeps the region on the page even with `@reserveMessage={{false}}`. Base's number and big integer editors pass it, since they check each entry as it is typed, against a few fixed messages. Text that changes with each keystroke must not be announced.
 
 Use **FormField** for anything validated. Field is right for a labeled control on a settings panel, not for a form that reports errors.
 

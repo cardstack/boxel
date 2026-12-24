@@ -72,6 +72,8 @@ export default class EmailField extends StringField {
         }
         .icon {
           flex: none;
+          width: var(--entity-display-icon-size, var(--boxel-icon-sm));
+          height: var(--entity-display-icon-size, var(--boxel-icon-sm));
           color: var(--muted-foreground);
         }
         a {

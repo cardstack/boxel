@@ -87,6 +87,9 @@ module('Integration | text-input-validator', function (hooks) {
       .dom('[data-test-field="someBigInt"] [data-test-pretui-field-message]')
       .hasText('Enter a whole number, such as 42.');
     assert
+      .dom('[data-test-field="someBigInt"] [role="status"]')
+      .hasText('Enter a whole number, such as 42.', 'the error is announced');
+    assert
       .dom('[data-test-field="someBigInt"] input[aria-invalid="true"]')
       .exists();
   });
@@ -114,7 +117,7 @@ module('Integration | text-input-validator', function (hooks) {
       .hasText('');
     assert
       .dom('[data-test-field="anotherBigInt"] [data-test-pretui-field-message]')
-      .doesNotExist();
+      .hasNoText();
     assert
       .dom('[data-test-field="anotherBigInt"] input[aria-invalid="true"]')
       .doesNotExist();
@@ -153,7 +156,7 @@ module('Integration | text-input-validator', function (hooks) {
     assert.dom('[data-test-field="someBigInt"] input').hasValue('333');
     assert
       .dom('[data-test-field="someBigInt"] [data-test-pretui-field-message]')
-      .doesNotExist();
+      .hasNoText();
     assert
       .dom('[data-test-field="someBigInt"] input[aria-invalid="true"]')
       .doesNotExist();
@@ -200,7 +203,7 @@ module('Integration | text-input-validator', function (hooks) {
     await fillIn('[data-test-field="someNumber"] [data-test-number-input]', '');
     assert
       .dom('[data-test-field="someNumber"] [data-test-pretui-field-message]')
-      .doesNotExist();
+      .hasNoText();
     assert
       .dom('[data-test-field="someNumber"] [data-test-number-input]')
       .hasNoValue();
@@ -212,6 +215,9 @@ module('Integration | text-input-validator', function (hooks) {
     assert
       .dom('[data-test-field="someNumber"] [data-test-pretui-field-message]')
       .hasText('Input must be a valid number.');
+    assert
+      .dom('[data-test-field="someNumber"] [role="status"]')
+      .hasText('Input must be a valid number.', 'the error is announced');
 
     await fillIn(
       '[data-test-field="someNumber"] [data-test-number-input]',
@@ -219,7 +225,7 @@ module('Integration | text-input-validator', function (hooks) {
     );
     assert
       .dom('[data-test-field="someNumber"] [data-test-pretui-field-message]')
-      .doesNotExist();
+      .hasNoText();
 
     await fillIn(
       '[data-test-field="someNumber"] [data-test-number-input]',
@@ -234,17 +240,17 @@ module('Integration | text-input-validator', function (hooks) {
     );
     assert
       .dom('[data-test-field="someNumber"] [data-test-pretui-field-message]')
-      .doesNotExist();
+      .hasNoText();
     await fillIn('[data-test-field="someNumber"] [data-test-number-input]', '');
     assert
       .dom('[data-test-field="someNumber"] [data-test-pretui-field-message]')
-      .doesNotExist();
+      .hasNoText();
     await fillIn(
       '[data-test-field="someNumber"] [data-test-number-input]',
       '1',
     );
     assert
       .dom('[data-test-field="someNumber"] [data-test-pretui-field-message]')
-      .doesNotExist();
+      .hasNoText();
   });
 });

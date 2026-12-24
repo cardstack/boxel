@@ -3,7 +3,8 @@
 // No assertion touches a computed style: the component's own `<style scoped>`
 // is inert in this harness.
 import { module, test } from 'qunit';
-import { render } from '@ember/test-helpers';
+import { render, settled } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Field } from './field';
@@ -105,6 +106,31 @@ module('Pretui | components/field', function (hooks) {
       </template>,
     );
     assert.dom('[data-test-pretui-field-message]').includesText('Required', 'an error still shows');
+    assert.dom('[data-test-pretui-field-status]').hasNoText('an error stays out of the live region without @announceErrors');
+  });
+
+  test('with @announceErrors, an error lands in a live region that was already there', async function (assert) {
+    class State {
+      @tracked error: string | undefined;
+    }
+    let state = new State();
+    await render(
+      <template>
+        <Field @reserveMessage={{false}} @announceErrors={{true}} @error={{state.error}} as |controlId|>
+          <input id={{controlId}} />
+        </Field>
+      </template>,
+    );
+    let region = document.querySelector('[data-test-pretui-field-status]');
+    assert.dom(region).hasAttribute('role', 'status').hasNoText('the region waits, empty');
+    assert.dom('[data-test-pretui-field-message]').hasAttribute('data-idle', 'true', 'its line takes no space');
+
+    state.error = 'Required';
+    await settled();
+    assert.strictEqual(document.querySelector('[data-test-pretui-field-status]'), region, 'the same element carries the error');
+    assert.dom(region).includesText('Required');
+    assert.dom('[data-test-pretui-field-message]').doesNotHaveAttribute('data-idle');
+    assert.dom('[data-test-pretui-field-message]').hasText(/^\s*Required\s*$/, 'the error shows once');
   });
 
   test('horizontal with no label gives the control the whole row', async function (assert) {

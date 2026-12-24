@@ -227,6 +227,7 @@ export default class NumberField extends BaseNumberField {
     <template>
       <Field
         @error={{this.textInputValidator.errorMessage}}
+        @announceErrors={{true}}
         @reserveMessage={{false}}
         class='number-field-edit'
         as |controlId describedBy|
