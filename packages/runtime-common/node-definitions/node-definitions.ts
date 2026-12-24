@@ -16,6 +16,9 @@ import {
   type DefinitionBuilder,
   type DefinitionBuildRequest,
   type DefinitionBuildResult,
+  type DefinitionCacheEntry,
+  type DefinitionLookup,
+  type PopulateDefinitionCacheEntryArgs,
   type Reader,
   type RealmIdentifier,
   type RealmResourceIdentifier,
@@ -351,12 +354,27 @@ class NodeDefinitionBuilder implements DefinitionBuilder {
 }
 
 export interface NodeDefinitionsBuilt {
-  // Entries read or built, and how many of them hold an error.
-  entries: number;
+  // The modules whose entries were read or built, and how many of the entries
+  // hold an error.
+  modules: string[];
   errors: number;
   // Modules whose entry couldn't be stored, on a second try as well.
   failed: number;
 }
+
+// A module's entry in the definition cache, and which module it is.
+export interface ModuleEntry {
+  // The realm that holds the module.
+  realmURL: string;
+  // The module's URL without its extension, as the cache spells it.
+  moduleURL: string;
+  entry: DefinitionCacheEntry;
+}
+
+type PopulateOptions = Pick<
+  PopulateDefinitionCacheEntryArgs,
+  'notBefore' | 'persistErrors' | 'priority'
+> & { lookup?: DefinitionLookup };
 
 // The definitions the Node indexer builds: `builder = 'node'` entries in the
 // `modules` table, beside those a prerender tab builds, which every reader
@@ -399,7 +417,7 @@ export class NodeDefinitions {
     }: { beforeEach?: () => boolean; notBefore?: number } = {},
   ): Promise<NodeDefinitionsBuilt> {
     this.#modules.startRun();
-    let built: NodeDefinitionsBuilt = { entries: 0, errors: 0, failed: 0 };
+    let built: NodeDefinitionsBuilt = { modules: [], errors: 0, failed: 0 };
     let given = new Set(moduleURLs);
     let seen = new Set(moduleURLs.map((url) => this.#modules.depFor(url)));
     let retried = new Set<string>();
@@ -417,14 +435,7 @@ export class NodeDefinitions {
           built.failed++;
           continue;
         }
-        let entry = await this.lookup.populateDefinitionCacheEntry({
-          moduleURL,
-          realmURL: realm.realmURL,
-          resolvedRealmURL: realm.realmURL,
-          cacheScope: realm.cacheScope,
-          cacheUserId: realm.cacheUserId,
-          prerenderUserId: realm.ownerUserId,
-          persistErrors: true,
+        let entry = await this.#populate(moduleURL, realm, {
           notBefore: given.has(moduleURL) ? notBefore : undefined,
         });
         if (!entry) {
@@ -434,7 +445,7 @@ export class NodeDefinitions {
           }
           throw new Error('it was invalidated while it was being built');
         }
-        built.entries++;
+        built.modules.push(moduleURL);
         if (entry.error) {
           built.errors++;
         }
@@ -459,6 +470,43 @@ export class NodeDefinitions {
       }
     }
     return built;
+  }
+
+  get indexerVersion(): string {
+    return this.#args.indexerVersion;
+  }
+
+  // A module's entry, read or built under the key of the realm that holds it.
+  // `lookup` is where to look when not among the Node entries. Undefined when
+  // no realm here holds the module, when it is gone, or when its build was
+  // discarded or left no entry.
+  async entryOf(
+    moduleURL: string,
+    options: PopulateOptions = {},
+  ): Promise<ModuleEntry | undefined> {
+    let realm = await this.#modules.owningRealm(moduleURL);
+    let dep = this.#modules.depFor(moduleURL);
+    let entry = realm && (await this.#populate(moduleURL, realm, options));
+    return realm && dep && entry
+      ? { realmURL: realm.realmURL, moduleURL: dep, entry }
+      : undefined;
+  }
+
+  async #populate(
+    moduleURL: string,
+    { realmURL, ownerUserId, cacheScope, cacheUserId }: OwningRealm,
+    { lookup = this.lookup, persistErrors = true, ...options }: PopulateOptions,
+  ): Promise<DefinitionCacheEntry | undefined> {
+    return await lookup.populateDefinitionCacheEntry({
+      moduleURL,
+      realmURL,
+      resolvedRealmURL: realmURL,
+      cacheScope,
+      cacheUserId,
+      prerenderUserId: ownerUserId,
+      persistErrors,
+      ...options,
+    });
   }
 
   // Deletes a realm's entries that code no longer running built. Nothing

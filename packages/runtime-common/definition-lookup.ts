@@ -457,6 +457,9 @@ export interface DefinitionLookupOptions {
   readScope?: DefinitionReadScope;
 }
 
+// Which failed builds a populate leaves out of the cache.
+type SkipErrorPersist = 'none' | 'unfinished' | 'all';
+
 type LoadDefinitionCacheEntryArgs = {
   moduleURL: string;
   realmURL: string;
@@ -465,7 +468,7 @@ type LoadDefinitionCacheEntryArgs = {
   cacheUserId: string;
   prerenderUserId: string;
   priority?: number;
-  skipErrorPersist?: boolean;
+  skipErrorPersist?: SkipErrorPersist;
   notBefore?: number;
 };
 
@@ -512,8 +515,11 @@ export interface PopulateDefinitionCacheEntryArgs {
   prerenderUserId: string;
   priority?: number;
   // Stores a failed build as an error entry, as an on-demand lookup does. Off
-  // for a speculative populate, whose errors no reader asked for.
-  persistErrors?: boolean;
+  // for a speculative populate, whose errors no reader asked for. `finished`
+  // stores only an error a build ran to the end to find. One that didn't
+  // finish, such as a render timeout, says nothing about the module, and a
+  // reader whose own build could finish would be answered with it.
+  persistErrors?: boolean | 'finished';
   // Builds the module again when its entry was created before this time.
   notBefore?: number;
 }
@@ -921,7 +927,12 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       // error persistence here; if a module is genuinely needed and
       // genuinely errors, the on-demand lookup during the visit phase
       // re-derives and caches the error.
-      skipErrorPersist: !persistErrors,
+      skipErrorPersist:
+        persistErrors === 'finished'
+          ? 'unfinished'
+          : persistErrors
+            ? 'none'
+            : 'all',
     });
   }
 
@@ -1020,7 +1031,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       cacheUserId: string;
       prerenderUserId: string;
       priority?: number;
-      skipErrorPersist?: boolean;
+      skipErrorPersist?: SkipErrorPersist;
     },
     coordinator: PopulateCoordinator,
   ): Promise<DefinitionCacheEntry | undefined> {
@@ -1080,7 +1091,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     cacheUserId,
     prerenderUserId,
     priority,
-    skipErrorPersist,
+    skipErrorPersist = 'none',
     notBefore = 0,
   }: LoadDefinitionCacheEntryArgs): Promise<DefinitionCacheEntry | undefined> {
     let isRecent = (entry: DefinitionCacheEntry) =>
@@ -1131,7 +1142,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       }
       if (!prerenderMissLogged) {
         keyLog.debug(
-          `MISS source=${skipErrorPersist ? 'pre-warm' : 'on-demand'} ${fmtKey(moduleURL, cacheScope, cacheUserId, resolvedRealmURL)}`,
+          `MISS source=${skipErrorPersist === 'all' ? 'pre-warm' : 'on-demand'} ${fmtKey(moduleURL, cacheScope, cacheUserId, resolvedRealmURL)}`,
         );
         prerenderMissLogged = true;
       }
@@ -1147,12 +1158,16 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       ) {
         continue;
       }
-      if (skipErrorPersist && response.status === 'error') {
-        // Speculative pre-warm: don't leave error state behind for a
-        // module that failed to prerender. Returning here without
-        // persisting reverts to the same outcome as a pre-warm miss —
-        // the visit phase re-derives and caches the error if the module
-        // is genuinely needed.
+      if (
+        response.status === 'error' &&
+        (skipErrorPersist === 'all' ||
+          (skipErrorPersist === 'unfinished' &&
+            isTransientModuleFailure(response.error)))
+      ) {
+        // No reader asked for this build, so leave no error state behind
+        // for a module that failed to prerender. Returning here without
+        // persisting is the same outcome as a miss: whoever genuinely
+        // needs the module re-derives and caches the error.
         return undefined;
       }
       if (this.generationChanged(resolvedRealmURL, moduleURL, startSnapshot)) {
