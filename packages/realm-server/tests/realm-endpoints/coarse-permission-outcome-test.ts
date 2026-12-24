@@ -590,6 +590,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             headAsksRead,
             settlesWriteLane,
             admitsOnlyModuleWriters,
+            admitsOnlyOwnWriteReports,
             vouchesSession,
             admitsOnlyRuns,
           }) => ({
@@ -608,6 +609,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             ...(headAsksRead ? { headAsksRead } : {}),
             ...(settlesWriteLane ? { settlesWriteLane } : {}),
             ...(admitsOnlyModuleWriters ? { admitsOnlyModuleWriters } : {}),
+            ...(admitsOnlyOwnWriteReports ? { admitsOnlyOwnWriteReports } : {}),
             ...(vouchesSession ? { vouchesSession } : {}),
             ...(admitsOnlyRuns ? { admitsOnlyRuns } : {}),
           }),
@@ -1258,6 +1260,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
           `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_lint`,
+          `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
           `GET ${SupportedMimeType.JSON} /_automations-reading`,
@@ -1270,7 +1273,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        "the consumer set is the card+json read and writes, the card+source read and the fallback file serve of a file's bytes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes, the lint, the automation routes and the hashed stylesheet serve",
+        "the consumer set is the card+json read and writes, the card+source read and the fallback file serve of a file's bytes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes, the lint, the indexing errors report, the automation routes and the hashed stylesheet serve",
       );
       let nonConsumers = testRealm
         .routeDescriptions()
@@ -1311,7 +1314,6 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.JSONAPI} /_dependencies`,
           `GET ${SupportedMimeType.CardDependencies} /_card-dependencies`,
           `GET ${SupportedMimeType.JSONAPI} /_publishability`,
-          `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
           `GET ${SupportedMimeType.JSONAPI} /_definition`,
           `GET ${SupportedMimeType.JSONAPI} /_module-definitions`,
           `QUERY ${SupportedMimeType.JSON} /_sign-capture-urls`,
@@ -1383,6 +1385,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.JSONAPI} /_operations`,
           `GET ${SupportedMimeType.RealmInfo} /_info`,
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+          `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
           `GET ${SupportedMimeType.JSON} /_host-routes`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
@@ -1396,7 +1399,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the host routes and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
+        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the report on one write, the host routes and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
       );
       assert.deepEqual(
         testRealm
@@ -1965,6 +1968,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             route.path !== '/_info' &&
             route.path !== '/_host-routes' &&
             route.path !== '/_lint' &&
+            route.path !== '/_indexing-errors' &&
             !AUTOMATION_ROUTES.includes(route.path) &&
             route.path !== AUTOMATION_RUN_CARD_ROUTE &&
             route.path !== '/_scoped-css/*',
