@@ -53,6 +53,8 @@ module('Pretui | components/tool-change-table', function (hooks) {
     await click('[data-test-pretui-tool-change-pick="B"]');
     assert.dom('[data-test-pretui-tool-change-pick="A"]').isChecked();
     assert.dom('[data-test-pretui-tool-change-pick="B"]').isNotChecked();
+    await click('[data-test-pretui-tool-change-table-all]');
+    assert.dom('[data-test-pretui-tool-change-table-all]').isNotChecked('the header box too');
   });
 
   test('a pick the owner takes stays', async function (assert) {
@@ -69,5 +71,10 @@ module('Pretui | components/tool-change-table', function (hooks) {
     assert.dom('[data-test-pretui-tool-change-pick="A"]').isChecked();
     await click('[data-test-pretui-tool-change-pick="A"]');
     assert.dom('[data-test-pretui-tool-change-pick="A"]').isNotChecked();
+    await click('[data-test-pretui-tool-change-table-all]');
+    assert.dom('[data-test-pretui-tool-change-table-all]').isChecked('the header box too');
+    assert.dom('[data-test-pretui-tool-change-pick="A"]').isChecked();
+    await click('[data-test-pretui-tool-change-table-all]');
+    assert.dom('[data-test-pretui-tool-change-table-all]').isNotChecked();
   });
 });

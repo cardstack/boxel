@@ -70,8 +70,12 @@ export class AgentQuestion extends Component<AgentQuestionSignature> {
   get picked(): string | undefined {
     return this.args.answered ?? this.localPicked;
   }
-  /** the choice picked but not yet confirmed (with @confirm) */
-  @tracked selected?: AgentChoice;
+  /** what the choice picked but not yet confirmed (with @confirm) reports:
+   * its value, so the pick outlives a replaced `@choices` */
+  @tracked private selectedValue?: string;
+  get selected(): AgentChoice | undefined {
+    return this.args.choices?.find(this.isSelected);
+  }
   /** the settled answer as words: a choice's label, not its value */
   get pickedLabel(): string | undefined {
     let picked = this.picked;
@@ -95,13 +99,14 @@ export class AgentQuestion extends Component<AgentQuestionSignature> {
       ? `Use ${choice.label}`
       : `Choose ${choice.label}`;
   }
-  isSelected = (choice: AgentChoice) => this.selected === choice;
+  isSelected = (choice: AgentChoice) =>
+    choiceValue(choice) === this.selectedValue;
   pick = (choice: AgentChoice) => {
     if (this.args.readonly || this.args.pending) {
       return;
     }
     if (this.args.confirm) {
-      this.selected = choice;
+      this.selectedValue = choiceValue(choice);
       return;
     }
     this.settle(choiceValue(choice));

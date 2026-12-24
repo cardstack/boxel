@@ -121,4 +121,32 @@ module('Pretui | components/agent-question', function (hooks) {
     assert.strictEqual(choices()[1], focused, 'not the other choice with its label');
     assert.strictEqual(choices().length, 3, 'each still draws a button');
   });
+
+  test('a pick waiting on @confirm outlives a replaced @choices, until its choice is gone', async function (assert) {
+    const TEAS: AgentChoice[] = [{ label: 'Oolong', value: 'tea-1' }, { label: 'Puer', value: 'tea-2' }];
+    class State {
+      @tracked choices = TEAS;
+    }
+    let state = new State();
+    let seen: string[] = [];
+    const record = (a: string) => seen.push(a);
+    await render(<template><AgentQuestion @question='Which tea?' @choices={{state.choices}} @confirm={{true}} @onAnswer={{record}} /></template>);
+    await click('[data-test-pretui-agent-choice="Puer"]');
+
+    state.choices = TEAS.map((choice) => ({ ...choice }));
+    await settled();
+    assert.dom('[data-test-pretui-agent-choice="Puer"]').hasAttribute('aria-pressed', 'true', 'the same choices in new objects');
+    assert.dom('[data-test-pretui-agent-choice="Oolong"]').hasAttribute('aria-pressed', 'false');
+
+    state.choices = [TEAS[0]!];
+    await settled();
+    assert.dom('[data-test-pretui-agent-confirm]').isDisabled('the picked choice is gone');
+    assert.dom('[data-test-pretui-agent-confirm]').hasText('Pick one');
+
+    state.choices = [TEAS[0]!, { ...TEAS[1]!, label: 'Aged Puer' }];
+    await settled();
+    assert.dom('[data-test-pretui-agent-confirm]').hasText('Choose Aged Puer', 'the pick shows its new label');
+    await click('[data-test-pretui-agent-confirm]');
+    assert.deepEqual(seen, ['tea-2']);
+  });
 });

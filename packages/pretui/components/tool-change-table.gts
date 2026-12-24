@@ -94,10 +94,14 @@ export class ToolChangeTable extends Component<ToolChangeTableSignature> {
     box.checked = this.isSelected(row);
   };
   toggleAll = (event: Event) => {
-    let on = (event.target as HTMLInputElement).checked;
+    let box = event.target as HTMLInputElement;
     this.args.onSelectionChange?.(
-      on ? this.args.rows.filter((r) => !r.skipped).map((r) => r.card) : [],
+      box.checked
+        ? this.args.rows.filter((r) => !r.skipped).map((r) => r.card)
+        : [],
     );
+    // controlled, as in toggleRow
+    box.checked = this.allSelected;
   };
   <template>
     <div
