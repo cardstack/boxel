@@ -439,10 +439,7 @@ export default class Workspace extends Component<Signature> {
                     <span>{{this.workspace.updatedAtLabel}}</span>
                   {{/if}}
                   {{#if this.workspace.createdAtLabel}}
-                    <span class='menu-footer-row'>
-                      <span class='menu-footer-label'>Created</span>
-                      <span>{{this.workspace.createdAtLabel}}</span>
-                    </span>
+                    <span>Created {{this.workspace.createdAtLabel}}</span>
                   {{/if}}
                 </span>
               {{/if}}
@@ -1323,14 +1320,6 @@ export default class Workspace extends Component<Signature> {
       }
       .menu-footer:not(:first-child) {
         margin-block-start: var(--boxel-sp-xs);
-      }
-      .menu-footer-row {
-        display: flex;
-        align-items: center;
-        gap: var(--boxel-sp-6xs);
-      }
-      .menu-footer-label {
-        font-weight: 600;
       }
     </style>
   </template>
