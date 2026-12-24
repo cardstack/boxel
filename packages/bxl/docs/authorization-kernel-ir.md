@@ -502,7 +502,10 @@ A computed field can't call `auth_check`: the `authorization` library is off
 by default, and
 [`as` is the only option](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#bxl-options)
 a formula in a card definition takes. A getter can hold any JavaScript, so a
-card can calculate preview evidence there, with the `program` above:
+card can calculate preview evidence there, with the `program` above and the
+`model` and `tuples` of the [first complete example](#first-complete-example).
+`party` and `document` hold `type:id` identifiers, such as `user:alice` and
+`document:budget`:
 
 ```ts
 export class AccessPreview extends CardDef {
@@ -512,7 +515,7 @@ export class AccessPreview extends CardDef {
   get mayView() {
     let request = {
       subject: this.party,
-      relation: 'viewer',
+      relation: 'can_read',
       object: this.document,
     };
     return program.run({ model, tuples, request }).outputs[0];

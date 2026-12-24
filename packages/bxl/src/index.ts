@@ -1021,10 +1021,9 @@ function objectMemoKey(value: unknown): object | null {
  * binding inside `@field decorator { computeVia: bxl(...) }`).
  *
  * `input` may be:
- * - a plain string — readable BXL syntax, compiled before evaluation.
  * - `` jq`…` `` — plain jq; readable-syntax compilation is skipped.
- * - `` fx`…` `` — Excel-like readable BXL; identical to a plain
- *   string today, explicit at the call site for cross-tag clarity.
+ * - `` fx`…` `` — Excel-like readable BXL, compiled before evaluation.
+ * - a plain string — compiled as `fx` is. A card definition can't use one.
  *
  * Beyond plain `evaluateBxl`, the factory adds six behaviors that
  * Boxel realms need:
@@ -1064,8 +1063,8 @@ function objectMemoKey(value: unknown): object | null {
  * that reaches it at runtime throws; BXL's own `\(…)` interpolation is
  * kept verbatim. Use the call form for `jq` or `{ as }`.
  *
- * Aliased as {@link expression} and {@link expr} — pick whichever
- * reads best at the call site.
+ * {@link expression} and {@link expr} are older aliases, which a card
+ * definition can't use.
  */
 export function bxl(
   strings: TemplateStringsArray,

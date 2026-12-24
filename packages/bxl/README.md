@@ -348,9 +348,10 @@ Same string language everywhere. Each slot in the object is a plain string; the 
 ### Using BXL inside Boxel
 
 In Boxel realms, import the compute factory and syntax tags from the
-platform module — the host serves `@cardstack/bxl` to card code, and a realm
-that carries its own uploaded bundle imports that bundle by relative path
-instead — then write the formula as the field's `computeVia`:
+platform module, `@cardstack/bxl`, which the host serves to card code. A card
+definition can't use a copy imported from anywhere else
+([platform names](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#platform-names)). Then write the formula as the
+field's `computeVia`:
 
 ```ts
 import { bxl, jq } from '@cardstack/bxl';
@@ -1174,7 +1175,7 @@ class HospitalPatient extends CardDef {
 | Readable BXL that needs `{ as }`      | ``bxl(fx`…`, { as: … })`` | The tag takes no options. `fx` compiles the same source the same way.                                      |
 | Pure jq with no PascalCase            | ``bxl(jq`…`)``            | Skips the readable-syntax compile step when the compute function is constructed.                           |
 
-All three keep BXL's `\(…)` interpolation as written. A regular JavaScript string silently drops its backslash.
+All three keep BXL's `\(…)` interpolation as written. A regular JavaScript string silently drops its backslash. Inside `\(…)`, write a field's path, as in `\(.firstName)`: PascalCase names don't resolve there.
 
 Other authoring helpers worth knowing:
 

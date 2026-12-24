@@ -42,9 +42,9 @@ card-facing entry:
 import { bxl, fx, jq } from '@cardstack/bxl';
 ```
 
-A realm that carries its own uploaded bundle imports that bundle by
-relative path instead (`from '../bxl'`); everything below applies the
-same either way.
+A card definition can't use a copy imported from anywhere else, such as a
+bundle uploaded to the realm: see
+[platform names](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#platform-names).
 
 `bxl` returns a function shaped for `computeVia`. It validates the source against
 the `derive` execution profile when it is constructed, so non-deterministic
@@ -140,6 +140,8 @@ Watch for:
 
 - **Quoted names**: `"Tax Rate"` is text, not the field, because a card
   definition gives the compiler no `schema`. Write `TaxRate`.
+- **PascalCase inside `\(…)`**: names don't resolve there. Write the
+  path, as in `"\(.firstName) \(.lastName)"`.
 - **Excel `IF` vs jq `if`**: BXL's compiler is case-sensitive at
   the dispatch boundary. `IF(cond; t; f)` is the Excel function;
   `if cond then … end` is the jq construct. Don't mix them in one
@@ -238,7 +240,7 @@ Both compile fine; the PascalCase fallback runs label-by-label.
 
 | Source has…                             | `` bxl`…` `` or ``bxl(fx`…`)`` |  ``bxl(jq`…`)``  |
 | --------------------------------------- | :----------------------------: | :--------------: |
-| `\(…)` interpolation                    |               ✓                |        ✓         |
+| `\(.path)` interpolation                |               ✓                |        ✓         |
 | PascalCase bare identifier (`Severity`) |               ✓                | ✗ (not resolved) |
 | Excel comma call (`ROUND(.x, 2)`)       |               ✓                | ✗ (`;` instead)  |
 | Pure jq pipe (`.x \| length`)           |               ✓                |        ✓         |
