@@ -5,7 +5,7 @@ import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { htmlSafe } from '@ember/template';
 import { guidFor } from '@ember/object/internals';
-import { OwnedTimers, TypeaheadBuffer, ownsTimers, typeaheadIndex } from '../focus';
+import { OwnedTimers, TypeaheadBuffer, listenDocumentCapture, ownsTimers, typeaheadIndex } from '../focus';
 import { Popup } from './popup';
 import type { SelectOption } from './select';
 import { Caret } from '../internal/caret';
@@ -93,6 +93,16 @@ export class MultiSelect extends Component<MultiSelectSignature> {
   hover = (index: number) => {
     this.hi = index;
   };
+  // The open list owns Escape: it closes before an overlay or the card around
+  // it can act on the key.
+  closeOnEscape = (e: Event) => {
+    if ((e as KeyboardEvent).key !== 'Escape') {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    this.close();
+  };
   onKey = (e: Event) => {
     let ev = e as KeyboardEvent;
     let opts = this.args.options;
@@ -122,8 +132,6 @@ export class MultiSelect extends Component<MultiSelectSignature> {
       if (o) {
         this.toggleValue(o);
       }
-    } else if (ev.key === 'Escape') {
-      this.close();
     } else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       let prefix = this.typeahead.push(ev.key);
       let next = typeaheadIndex(
@@ -185,6 +193,7 @@ export class MultiSelect extends Component<MultiSelectSignature> {
             id={{this.listboxId}}
             role='listbox'
             aria-multiselectable='true'
+            {{listenDocumentCapture 'keydown' this.closeOnEscape}}
           >
             <div class='pretui-listbox-hl' style={{this.highlightStyle}}></div>
             {{#each @options as |option index|}}

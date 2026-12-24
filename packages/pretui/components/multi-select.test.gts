@@ -154,11 +154,23 @@ module('Pretui | components/multi-select', function (hooks) {
     assert.strictEqual(document.querySelector('.pretui-ms-count')?.textContent, '1 selected', 'the count is announced');
   });
 
-  test('Escape closes the list', async function (assert) {
+  test('Escape closes the open list and goes no further; closed, it reaches the page', async function (assert) {
+    let reached = 0;
+    let count = () => reached++;
     await render(<template><MultiSelect @options={{TEAS}} /></template>);
+    trigger().focus();
     await click(trigger());
-    await triggerKeyEvent(trigger(), 'keydown', 'Escape');
-    assert.false(isOpen());
+    document.addEventListener('keydown', count);
+    try {
+      await triggerKeyEvent(trigger(), 'keydown', 'Escape');
+      assert.false(isOpen());
+      assert.strictEqual(reached, 0, 'the key stops at the list');
+      assert.strictEqual(document.activeElement, trigger(), 'focus stays on the trigger');
+      await triggerKeyEvent(trigger(), 'keydown', 'Escape');
+      assert.strictEqual(reached, 1, 'with the list closed the key reaches the page');
+    } finally {
+      document.removeEventListener('keydown', count);
+    }
   });
 
   test('the arrow highlight stops at both ends of the list', async function (assert) {

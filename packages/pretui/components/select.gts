@@ -9,6 +9,7 @@ import { schedule } from '@ember/runloop';
 import SearchIcon from '@cardstack/boxel-icons/search';
 // eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { BoxelSelect } from '@cardstack/boxel-ui/components';
+import { listenDocumentCapture } from '../focus';
 import { emit, firstDefined } from '../pretui-primitives';
 import { POPUPS_IN_PLACE } from '../internal/overlay';
 import { ignoredByPasswordManagers } from '../password-managers';
@@ -229,6 +230,17 @@ class SelectSearch extends Component<SelectSearchSignature> {
     return () => cancelAnimationFrame(frame);
   });
 
+  // The open list owns Escape: it closes before an overlay or the card around
+  // it can act on the key. Closing puts focus back on the trigger.
+  closeOnEscape = (e: Event) => {
+    if ((e as KeyboardEvent).key !== 'Escape') {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    this.args.select.actions.close(e);
+  };
+
   handleInput = (e: Event) => {
     this.args.onInput(e);
   };
@@ -251,7 +263,12 @@ class SelectSearch extends Component<SelectSearchSignature> {
   });
 
   <template>
-    <span class='pretui-selectlist-scope' hidden {{this.fitList}}></span>
+    <span
+      class='pretui-selectlist-scope'
+      hidden
+      {{this.fitList}}
+      {{listenDocumentCapture 'keydown' this.closeOnEscape}}
+    ></span>
     {{#if @searchEnabled}}
       <div
         class='ember-power-select-search pretui-selectsearch'
