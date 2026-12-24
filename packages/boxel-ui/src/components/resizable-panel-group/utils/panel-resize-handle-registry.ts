@@ -195,8 +195,8 @@ function recalculateIntersectingHandles({
   registeredResizeHandlers.forEach((data) => {
     const { element: dragHandleElement, hitAreaMargins } = data;
 
-    const dragHandleRect = dragHandleElement.getBoundingClientRect();
-    const { bottom, left, right, top } = dragHandleRect;
+    const { bottom, left, right, top } =
+      dragHandleElement.getBoundingClientRect();
 
     const margin = isCoarsePointer
       ? hitAreaMargins.coarse
@@ -213,40 +213,21 @@ function recalculateIntersectingHandles({
       // We listen for pointers events at the root in order to support hit area margins
       // (determining when the pointer is close enough to an element to be considered a 'hit')
       // Clicking on an element 'above' a handle (e.g. a modal) should prevent a hit though
-      // so at this point we need to compare stacking order of a potentially intersecting drag handle,
-      // and the element that was actually clicked/touched
+      // so a press that lands outside the handle only counts if nothing covers the handle there
       if (
         targetElement !== null &&
         dragHandleElement !== targetElement &&
         !dragHandleElement.contains(targetElement) &&
         !targetElement.contains(dragHandleElement)
       ) {
-        // If the target is above the drag handle, then we also need to confirm they overlap
-        // If they are beside each other (e.g. a panel and its drag handle) then the handle is still interactive
-        //
-        // It's not enough to compare only the target
-        // The target might be a small element inside of a larger container
-        // (For example, a SPAN or a DIV inside of a larger modal dialog)
-        let currentElement: HTMLElement | null = targetElement;
-        let didIntersect = false;
-        while (currentElement) {
-          if (currentElement.contains(dragHandleElement)) {
-            break;
-          } else if (
-            intersects(
-              currentElement.getBoundingClientRect(),
-              dragHandleRect,
-              true,
-            )
-          ) {
-            didIntersect = true;
-            break;
-          }
+        // Hit-test the handle's nearest point: an element's rect includes the part its panel clips.
+        // 1px in from the edges, since a point on the far edge is outside the handle.
+        const topElement = dragHandleElement.ownerDocument.elementFromPoint(
+          Math.max(left + 1, Math.min(x, right - 1)),
+          Math.max(top + 1, Math.min(y, bottom - 1)),
+        );
 
-          currentElement = currentElement.parentElement;
-        }
-
-        if (didIntersect) {
+        if (topElement !== null && !dragHandleElement.contains(topElement)) {
           return;
         }
       }
@@ -355,35 +336,6 @@ function updateResizeHandlerStates(
 
     setResizeHandlerState(action, isActive, event);
   });
-}
-
-interface Rectangle {
-  height: number;
-  width: number;
-  x: number;
-  y: number;
-}
-
-function intersects(
-  rectOne: Rectangle,
-  rectTwo: Rectangle,
-  strict: boolean,
-): boolean {
-  if (strict) {
-    return (
-      rectOne.x < rectTwo.x + rectTwo.width &&
-      rectOne.x + rectOne.width > rectTwo.x &&
-      rectOne.y < rectTwo.y + rectTwo.height &&
-      rectOne.y + rectOne.height > rectTwo.y
-    );
-  } else {
-    return (
-      rectOne.x <= rectTwo.x + rectTwo.width &&
-      rectOne.x + rectOne.width >= rectTwo.x &&
-      rectOne.y <= rectTwo.y + rectTwo.height &&
-      rectOne.y + rectOne.height >= rectTwo.y
-    );
-  }
 }
 
 function getInputType(): 'coarse' | 'fine' | undefined {

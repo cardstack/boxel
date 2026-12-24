@@ -265,6 +265,105 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
         await waitForRerender();
       }
 
+      async function renderCoverScene({
+        overflow = 'auto',
+        hasPopup = false,
+        modalInset,
+      }: {
+        hasPopup?: boolean;
+        modalInset?: string;
+        overflow?: string;
+      }) {
+        // Hiding the scrollbar leaves the row, not the scroller, beside the handle
+        let scrollerStyle = htmlSafe(
+          `display: flow-root; height: 100%; overflow: ${overflow}; scrollbar-width: none`,
+        );
+        // Reaches past its panel on every side, as a half-scrolled row does
+        let rowStyle = htmlSafe('width: 600px; height: 600px; margin: -100px');
+        let popupStyle = htmlSafe(
+          'position: absolute; inset: 50px; z-index: 1',
+        );
+        let modalStyle = htmlSafe(
+          `position: absolute; inset: ${modalInset}; z-index: 1`,
+        );
+        await render(
+          <template>
+            {{! template-lint-disable no-inline-styles }}
+            <div style='position: relative; width: 300px; height: 300px'>
+              <ResizablePanelGroup
+                @orientation={{orientationProperties.orientation}}
+                as |ResizablePanel ResizeHandle|
+              >
+                <ResizablePanel @defaultSize={{50}}>
+                  <div style={{scrollerStyle}}>
+                    <div style={{rowStyle}} data-test-row='0'>
+                      {{#if hasPopup}}
+                        <div style={{popupStyle}} data-test-popup></div>
+                      {{/if}}
+                    </div>
+                  </div>
+                </ResizablePanel>
+                <ResizeHandle />
+                <ResizablePanel @defaultSize={{50}}>
+                  <div style={{scrollerStyle}}>
+                    <div style={{rowStyle}} data-test-row='1'></div>
+                  </div>
+                </ResizablePanel>
+              </ResizablePanelGroup>
+              {{#if modalInset}}
+                <div style={{modalStyle}} data-test-modal></div>
+              {{/if}}
+            </div>
+          </template>,
+        );
+        await waitForRerender();
+      }
+
+      // Presses 3px beside the handle, on whatever is there, and drags it 50px
+      // back. Returns about how far the handle went, in the scene's own pixels.
+      async function dragBesideHandle({
+        side,
+        pressOn,
+      }: {
+        pressOn: string;
+        side: number;
+      }) {
+        let isHorizontal = orientationProperties.orientation === 'horizontal';
+        let handle = find('[data-boxel-panel-resize-handle-id]') as HTMLElement;
+        handle.scrollIntoView({ block: 'center', inline: 'center' });
+        let handleRect = handle.getBoundingClientRect();
+        // The test container is scaled down
+        let scale = handleRect.width / handle.offsetWidth;
+        let start = isHorizontal ? handleRect.left : handleRect.top;
+        let end = isHorizontal ? handleRect.right : handleRect.bottom;
+        let press = side === 0 ? start - 3 : end + 3;
+        let point = (along: number) =>
+          isHorizontal
+            ? {
+                clientX: along,
+                clientY: handleRect.top + handleRect.height / 2,
+              }
+            : {
+                clientX: handleRect.left + handleRect.width / 2,
+                clientY: along,
+              };
+        let { clientX, clientY } = point(press);
+        let target = document.elementFromPoint(clientX, clientY)!;
+        if (!target.matches(pressOn)) {
+          throw new Error(`the press isn't on ${pressOn}`);
+        }
+
+        await triggerEvent(target, 'pointerdown', point(press));
+        await triggerEvent(target, 'pointermove', point(press - 50 * scale));
+        await triggerEvent(target, 'pointerup', point(press - 50 * scale));
+        await waitForRerender();
+
+        let after = handle.getBoundingClientRect();
+        return Math.round(
+          ((isHorizontal ? after.left : after.top) - start) / scale,
+        );
+      }
+
       test<MyTestContext>(`it can lay out panels with a defined defaultSize and ${orientationProperties.orientation} orientation`, async function (assert) {
         let containerSize = 300 + RESIZE_HANDLE_WIDTH;
         this.renderController.containerStyle = `
@@ -951,6 +1050,55 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
         await triggerEvent(panel, 'pointerup', { pointerType: 'touch' });
         await waitForRerender();
         assert.false(touchMove(), 'a touchmove with no handle held');
+      });
+
+      [
+        { name: 'before the handle', side: 0, overflow: 'auto' },
+        { name: 'before the handle', side: 0, overflow: 'hidden' },
+        { name: 'before the handle', side: 0, overflow: 'clip' },
+        { name: 'after the handle', side: 1, overflow: 'auto' },
+      ].forEach(({ name, side, overflow }) => {
+        test<MyTestContext>(`a press beside the handle on a row its panel clips with overflow ${overflow} resizes, ${name}, in ${orientationProperties.orientation} orientation`, async function (assert) {
+          await renderCoverScene({ overflow });
+          let moved = await dragBesideHandle({
+            side,
+            pressOn: '[data-test-row]',
+          });
+          assert.true(moved < -40, `the handle moved ${moved}px`);
+        });
+      });
+
+      test<MyTestContext>(`a press on a modal over the handle doesn't resize, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        await renderCoverScene({ modalInset: '0' });
+        let moved = await dragBesideHandle({
+          side: 0,
+          pressOn: '[data-test-modal]',
+        });
+        assert.strictEqual(moved, 0);
+      });
+
+      test<MyTestContext>(`a press on a popup that escapes its row's clip and covers the handle doesn't resize, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        await renderCoverScene({ hasPopup: true });
+        let moved = await dragBesideHandle({
+          side: 0,
+          pressOn: '[data-test-popup]',
+        });
+        assert.strictEqual(moved, 0);
+      });
+
+      test<MyTestContext>(`a press on a modal that stops short of the handle resizes, in ${orientationProperties.orientation} orientation`, async function (assert) {
+        // The handle starts at 146px, so this modal ends 2px before it
+        await renderCoverScene({
+          modalInset:
+            orientationProperties.orientation === 'horizontal'
+              ? '0 156px 0 0'
+              : '0 0 156px 0',
+        });
+        let moved = await dragBesideHandle({
+          side: 0,
+          pressOn: '[data-test-modal]',
+        });
+        assert.true(moved < -40, `the handle moved ${moved}px`);
       });
 
       test<MyTestContext>(`the touchmove listener is in place before a press and gone once the last handle unregisters, in ${orientationProperties.orientation} orientation`, async function (assert) {
