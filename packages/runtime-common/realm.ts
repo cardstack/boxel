@@ -3256,9 +3256,12 @@ function cardSerializationRefusal(
       `Resource ${url.href} uses ${err.codeRef.name} from "${err.codeRef.module}", whose definition could not be read just now; retry shortly.${left}`,
       { status: 503, title: DEFINITION_NOT_READY_TITLE },
     );
+    // `modulesWritten` tells a client that resends a write the realm turned
+    // away for now that this one is not such a write: part of it landed.
     error.meta = {
       code: DEFINITION_NOT_READY_CODE,
       retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS,
+      ...(modulesWritten ? { modulesWritten: true } : {}),
     };
     return error;
   }

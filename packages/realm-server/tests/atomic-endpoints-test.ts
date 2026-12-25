@@ -2259,6 +2259,11 @@ module(basename(import.meta.filename), function () {
             let [error] = response.body.errors;
             assert.strictEqual(error.meta?.code, DEFINITION_NOT_READY_CODE);
             assert.strictEqual(
+              error.meta?.modulesWritten,
+              undefined,
+              'and does not say part of it was written',
+            );
+            assert.strictEqual(
               error.detail.split(' ')[1],
               `${testRealmHref}Person/not-ready.json`,
               `the detail names the card that was refused: ${error.detail}`,
@@ -2270,6 +2275,91 @@ module(basename(import.meta.filename), function () {
                 `${path} is not written`,
               );
             }
+          } finally {
+            stub.restore();
+          }
+        });
+
+        test('a card whose definition is not ready, in a batch whose modules were written, says so in its refusal', async function (assert) {
+          // A client that resends a write the realm turned away for now reads
+          // `meta.modulesWritten` to tell this refusal from one that wrote
+          // nothing.
+          let original =
+            CachingDefinitionLookup.prototype.lookupDefinitionForRealm;
+          let stub = sinon
+            .stub(CachingDefinitionLookup.prototype, 'lookupDefinitionForRealm')
+            .callsFake(async function (
+              this: CachingDefinitionLookup,
+              codeRef,
+              realm,
+              opts,
+            ) {
+              if (codeRef.name === 'Person') {
+                throw new FilterRefersToNonexistentTypeError(codeRef, {
+                  transient: true,
+                });
+              }
+              return await original.call(this, codeRef, realm, opts);
+            });
+          try {
+            let doc = {
+              'atomic:operations': [
+                {
+                  op: 'add',
+                  href: 'written-first.gts',
+                  data: {
+                    type: 'source',
+                    attributes: {
+                      content: `
+                        import { CardDef } from "@cardstack/base/card-api";
+                        export class WrittenFirst extends CardDef {}
+                      `,
+                    },
+                    meta: {},
+                  },
+                },
+                {
+                  op: 'add',
+                  href: 'Person/not-ready-after-module.json',
+                  data: {
+                    type: 'card',
+                    attributes: { firstName: 'Not Ready' },
+                    meta: {
+                      adoptsFrom: { module: '../person', name: 'Person' },
+                    },
+                  },
+                },
+              ],
+            };
+            let response = await request
+              .post('/_atomic')
+              .set('Accept', SupportedMimeType.JSONAPI)
+              .set(
+                'Authorization',
+                `Bearer ${createJWT(testRealm, 'user', ['read', 'write'])}`,
+              )
+              .send(JSON.stringify(doc));
+            assert.strictEqual(response.status, 503, response.text);
+            let [error] = response.body.errors;
+            assert.strictEqual(error.meta?.code, DEFINITION_NOT_READY_CODE);
+            assert.true(
+              error.meta?.modulesWritten,
+              'the refusal says part of the batch was written',
+            );
+            assert.strictEqual(
+              (await readDiskSnapshot(testRealmAdapter, 'written-first.gts'))
+                .kind,
+              'present',
+              'the module is written',
+            );
+            assert.deepEqual(
+              await readDiskSnapshot(
+                testRealmAdapter,
+                'Person/not-ready-after-module.json',
+              ),
+              { kind: 'absent' },
+              'the card is not',
+            );
           } finally {
             stub.restore();
           }

@@ -5290,7 +5290,7 @@ module('Integration | Store', function (hooks) {
   test('a save the realm turns away for now is sent again after the interval it names', async function (assert) {
     // The realm turns a write away this way when it wrote nothing, such as a
     // save that waited past its limit for a module pass already in progress.
-    // It holds the first save for that whole limit, which is longer than the
+    // It holds each save for that whole limit, which is longer than the
     // window retries must start in; the clock moves on by that much here.
     await writePerson('Person/save-turned-away.json', 'Before');
     let url = `${testRealmURL}Person/save-turned-away`;
@@ -5298,15 +5298,15 @@ module('Integration | Store', function (hooks) {
     let routePath = `${new URL(testRealmURL).pathname}Person/save-turned-away`;
     let turnedAway = 0;
     let realNow = Date.now;
+    let heldMs = 0;
     registerRealmServerRoute({
       path: routePath,
       handler: async (req) => {
         if (req.method !== 'PATCH' || turnedAway >= 2) {
           return null;
         }
-        if (turnedAway === 0) {
-          Date.now = () => realNow() + 31_000;
-        }
+        heldMs += 31_000;
+        Date.now = () => realNow() + heldMs;
         turnedAway++;
         return new Response(
           JSON.stringify({
@@ -5339,6 +5339,60 @@ module('Integration | Store', function (hooks) {
       JSON.parse(file!.content as string).data.attributes.name,
       'After',
       'and the edit landed',
+    );
+  });
+
+  test('an atomic write the realm turned away after writing part of it is not sent again', async function (assert) {
+    // The realm answers this way when a batch's modules landed and its cards
+    // were refused; sending it again could overwrite a module changed since.
+    let routePath = `${new URL(testRealmURL).pathname}_atomic`;
+    let sent = 0;
+    registerRealmServerRoute({
+      path: routePath,
+      handler: async (req) => {
+        if (req.method !== 'POST') {
+          return null;
+        }
+        sent++;
+        return new Response(
+          JSON.stringify({
+            errors: [
+              {
+                status: 503,
+                title: 'Definition not ready',
+                meta: { retryAfterSeconds: 0, modulesWritten: true },
+              },
+            ],
+          }),
+          {
+            status: 503,
+            headers: { 'content-type': 'application/json', 'Retry-After': '0' },
+          },
+        );
+      },
+    });
+    let answer: any;
+    try {
+      answer = await getService('card-service').executeAtomicOperations(
+        [
+          {
+            op: 'add',
+            href: './partly-written.gts',
+            data: {
+              type: 'source',
+              attributes: { content: 'export const x = 1;' },
+            },
+          } as any,
+        ],
+        new URL(testRealmURL),
+      );
+    } finally {
+      unregisterRealmServerRoute(routePath);
+    }
+    assert.strictEqual(sent, 1, 'the batch was sent once');
+    assert.true(
+      answer?.errors?.[0]?.meta?.modulesWritten,
+      'and the caller got the refusal that says part of it was written',
     );
   });
 
