@@ -241,7 +241,6 @@ const changeCardType: Scenario = {
     let path = petPath(BISCUIT.name);
     let source = evidence.snapshot.files['pet.gts'] ?? '';
     let indexed = evidence.snapshot.cards[path];
-    let { visits: _visits, ...rest } = BISCUIT;
     return [
       finding(
         'field-added',
@@ -251,7 +250,7 @@ const changeCardType: Scenario = {
       finding(
         'nickname-set',
         holds(authored(evidence.snapshot.files, path), {
-          ...rest,
+          ...BISCUIT,
           nickname: 'Bis',
         }) && indexed?.attributes.nickname === 'Bis',
         `Biscuit's file: ${JSON.stringify(authored(evidence.snapshot.files, path))}; indexed nickname: ${JSON.stringify(indexed?.attributes.nickname)}`,

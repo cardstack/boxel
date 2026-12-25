@@ -12,6 +12,7 @@ import {
   REX,
   petCard,
   petFiles,
+  type PetData,
 } from '../scenarios/pets.ts';
 import type {
   Finding,
@@ -365,6 +366,26 @@ test('update-card passes one new visit on Biscuit, and fails a duplicate visit o
       ),
     ),
     ['nothing-else-changed'],
+  );
+});
+
+test('change-card-type fails a nickname that cost Biscuit her visits', () => {
+  let { check: checkChange } = scenarioNamed('change-card-type');
+  let source = `import { contains, field, CardDef } from 'https://cardstack.com/base/card-api';
+import StringField from 'https://cardstack.com/base/string';
+export class Pet extends CardDef {
+  @field nickname = contains(StringField);
+}
+`;
+  let withNickname = (pet: PetData) =>
+    afterUpdate({
+      'pet.gts': source,
+      'Pet/biscuit.json': petCard({ ...pet, nickname: 'Bis' } as PetData),
+    });
+  assert.deepEqual(failed(checkChange(withNickname(BISCUIT))), []);
+  assert.deepEqual(
+    failed(checkChange(withNickname({ ...BISCUIT, visits: [] }))),
+    ['nickname-set'],
   );
 });
 
