@@ -26,6 +26,9 @@ import { motion } from 'glimmer-motion';
 
 import { cn } from '@cardstack/boxel-ui/helpers';
 
+import ENV from '@cardstack/host/config/environment';
+
+import type DesktopNotificationsService from '@cardstack/host/services/desktop-notifications';
 import { pressing } from '@cardstack/host/services/notifications';
 import type NotificationsService from '@cardstack/host/services/notifications';
 import type {
@@ -78,9 +81,15 @@ const GroupMark: TemplateOnlyComponent<{ Args: { name: string } }> = <template>
 
 export default class NotificationPanel extends Component<Signature> {
   @service declare private notifications: NotificationsService;
+  @service('desktop-notifications')
+  declare private desktop: DesktopNotificationsService;
+
   @tracked private showsSearch = false;
   @tracked private showsUpdates = false;
   @tracked private showsAllUpdates = false;
+  // Set once the user has turned desktop banners on from here, so the
+  // browser's answer is confirmed.
+  @tracked private hasAskedForBanners = false;
   private get title() {
     let { tab, items } = this.notifications;
     if (tab !== 'needs') {
@@ -207,7 +216,38 @@ export default class NotificationPanel extends Component<Signature> {
       ...(notifications.hasApprovals
         ? [{ label: 'Approvals come back tomorrow', disabled: true }]
         : []),
+      ...(this.canAskForBanners
+        ? [
+            '---' as const,
+            { label: 'Turn on desktop banners', onSelect: this.askForBanners },
+          ]
+        : []),
     ];
+  }
+
+  private get canAskForBanners() {
+    return (
+      ENV.featureFlags?.oneToastArea && this.desktop.permission === 'default'
+    );
+  }
+
+  private askForBanners = async () => {
+    await this.desktop.enable();
+    this.hasAskedForBanners = true;
+  };
+
+  private get bannersAnswer() {
+    if (!this.hasAskedForBanners) {
+      return undefined;
+    }
+    switch (this.desktop.permission) {
+      case 'granted':
+        return 'Desktop banners are on for this browser.';
+      case 'denied':
+        return 'This browser blocks notifications from Boxel. Allow them in its site settings.';
+      default:
+        return undefined;
+    }
   }
 
   // Undoing a clear is with the rest of what is resolved, not over the panel.
@@ -299,7 +339,7 @@ export default class NotificationPanel extends Component<Signature> {
           (target) =>
             target === element ||
             (target instanceof Element &&
-              target.matches('[data-notification-bell]')),
+              target.matches('[data-notification-bell], [data-toast-area]')),
         );
     // Text selected from the panel outward ends in a click outside it.
     let startedInside = false;
@@ -395,6 +435,11 @@ export default class NotificationPanel extends Component<Signature> {
       {{#if this.notifications.isOffline}}
         <p class='say' role='status' data-test-notifications-offline>
           Offline. Showing what arrived before.
+        </p>
+      {{/if}}
+      {{#if this.bannersAnswer}}
+        <p class='say' role='status' data-test-notifications-banners>
+          {{this.bannersAnswer}}
         </p>
       {{/if}}
       {{#if this.isSearching}}
@@ -495,7 +540,7 @@ export default class NotificationPanel extends Component<Signature> {
       .panel {
         display: flex;
         flex-direction: column;
-        width: var(--notification-panel-width);
+        width: var(--host-notification-panel-width);
         max-width: calc(100% - 1.5rem);
         box-sizing: border-box;
         overflow: hidden;

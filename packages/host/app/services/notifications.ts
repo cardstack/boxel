@@ -8,6 +8,7 @@ import { restartableTask } from 'ember-concurrency';
 import { now as currentTime } from '@cardstack/runtime-common';
 import {
   NOTIFICATIONS_PATH,
+  type NotificationEntry,
   type NotificationEvent,
   type NotificationThread,
 } from '@cardstack/runtime-common/notifications';
@@ -18,6 +19,7 @@ import { followNotifications } from '../lib/notification-stream';
 import { pageURL } from '../lib/secure-sign-in';
 import { secureWindowURL } from '../lib/secure-window';
 
+import type DesktopNotificationsService from './desktop-notifications';
 import type OperatorModeStateService from './operator-mode-state-service';
 import type RealmServerService from './realm-server';
 import type SecureWindowService from './secure-window';
@@ -47,6 +49,13 @@ export const factsOf = ({ data }: NotificationThread) =>
 export interface NotificationItem {
   id: string;
   threads: NotificationThread[];
+}
+
+/** A notification that shows itself (`components/toast-area.gts`). */
+export interface NotificationToast {
+  // Of the question it asks, so threads that ask the same share one.
+  id: string;
+  thread: NotificationThread;
 }
 
 // Long enough to read how a decision ended.
@@ -86,6 +95,8 @@ export default class NotificationsService
   implements SessionParticipant
 {
   @service declare private operatorModeStateService: OperatorModeStateService;
+  @service('desktop-notifications')
+  declare private desktop: DesktopNotificationsService;
   @service declare private realmServer: RealmServerService;
   @service declare private secureWindow: SecureWindowService;
   @service declare private session: SessionService;
@@ -110,6 +121,14 @@ export default class NotificationsService
   // Decisions settled while the panel showed them. Each stays where it was for
   // a moment, sorted as it was then, so the user sees how it ended.
   @tracked private settled: ReadonlyMap<string, NotificationThread> = new Map();
+
+  /** Urgent first, then newest. */
+  @tracked toasts: readonly NotificationToast[] = [];
+
+  // The last entry of each thread this tab has heard of. A list says what is
+  // there, not what is new, so nothing in one alerts.
+  #heard = new Map<string, number>();
+  #hasList = false;
 
   // Which session was asked for, so an answer that arrives after it ended
   // isn't shown to whoever signs in next.
@@ -143,6 +162,11 @@ export default class NotificationsService
   resetState() {
     this.#generation++;
     this.#following?.abort();
+    for (let { id } of this.threads.values()) {
+      this.dismissAlerts(id);
+    }
+    this.#heard.clear();
+    this.#hasList = false;
     this.loadTask.cancelAll();
     this.threads = new Map();
     this.settled = new Map();
@@ -172,7 +196,7 @@ export default class NotificationsService
       on: {
         ready: load,
         missed: load,
-        changed: ({ thread }: NotificationEvent) => this.receive(thread),
+        changed: (event) => this.hear(event),
         lost: () => (this.isOffline = true),
         notServed: () => (this.isServed = false),
       },
@@ -187,6 +211,7 @@ export default class NotificationsService
     this.now = currentTime();
     this.showTab('needs');
     this.isOpen = true;
+    this.toasts = [];
   };
 
   close = () => {
@@ -276,6 +301,15 @@ export default class NotificationsService
       return open.length ? { ...item, threads: open } : item;
     });
   }
+
+  /** The thread with the others that ask the same question. */
+  itemOf = (thread: NotificationThread): NotificationItem => {
+    let id = questionOf(thread);
+    let threads = this.newestFirst.filter(
+      (one) => this.isDecision(one) && questionOf(one) === id,
+    );
+    return { id, threads: threads.length ? threads : [thread] };
+  };
 
   /** How many rows they take: what the user sees, so what is counted. */
   rowsIn = (threads: NotificationThread[]): number =>
@@ -528,6 +562,7 @@ export default class NotificationsService
       this.secureWindow.open(pageURL('keys').href);
       return;
     }
+    this.dismissToast(questionOf(thread));
     if (targetCard) {
       this.operatorModeStateService.openCardInInteractMode(targetCard);
     } else {
@@ -546,6 +581,7 @@ export default class NotificationsService
       (thread) => factsOf(thread).automation ?? [],
     );
     if (automations.length === 0) {
+      this.secureWindow.open(pageURL('keys').href);
       return;
     }
     threads.forEach(this.markRead);
@@ -572,6 +608,109 @@ export default class NotificationsService
     );
   };
 
+  // ---- alerting
+
+  dismissToast = (id: string) => {
+    this.toasts = this.toasts.filter((toast) => toast.id !== id);
+  };
+
+  private dismissAlerts(id: string) {
+    if (this.toasts.some(({ thread }) => thread.id === id)) {
+      this.toasts = this.toasts.filter(({ thread }) => thread.id !== id);
+    }
+    if (this.isAlerting) {
+      this.desktop.close(id);
+    }
+  }
+
+  private get isAlerting(): boolean {
+    return Boolean(ENV.featureFlags?.oneToastArea);
+  }
+
+  private mayAlert(thread: NotificationThread): boolean {
+    return this.isDecision(thread) && thread.unread;
+  }
+
+  private hear({ thread, entry }: NotificationEvent) {
+    let before = this.threads.get(thread.id);
+    let isNews =
+      this.#hasList && entry && entry.seq > (this.#heard.get(thread.id) ?? 0);
+    this.receive(thread);
+    if (isNews && this.isAlerting) {
+      void this.alert(thread, entry!, before);
+    }
+  }
+
+  // A toast in a tab that is on screen, a banner when no tab is.
+  private async alert(
+    thread: NotificationThread,
+    entry: Pick<NotificationEntry, 'kind' | 'alertReason'>,
+    before: NotificationThread | undefined,
+  ) {
+    let isWorthIt =
+      ['error', 'approval', 'mention'].includes(entry.kind) ||
+      (entry.kind === 'alert' && entry.alertReason === 'budget-warning');
+    if (!isWorthIt || !this.mayAlert(thread)) {
+      return;
+    }
+    // What holds something up until it is answered.
+    let isPressing = thread.level === 'urgent' || entry.kind === 'approval';
+    if (!this.desktop.isTabVisible) {
+      if (await this.desktop.isAnyTabVisible()) {
+        return;
+      }
+      // Read, settled or added to while the other tabs were asked.
+      let held = this.threads.get(thread.id);
+      if (held?.lastSeq !== thread.lastSeq || !this.mayAlert(held)) {
+        return;
+      }
+      if (this.desktop.permission === 'granted') {
+        await this.desktop.show({
+          key: thread.id,
+          rev: thread.rev,
+          title: thread.title,
+          body: thread.detail ?? '',
+          again:
+            !before ||
+            this.isResolved(before) ||
+            LEVEL_RANK[thread.level] > LEVEL_RANK[before.level],
+          onClick: () => this.show(thread.id),
+        });
+        return;
+      }
+      // With no banner to show, what is pressing waits here for the user.
+      if (!isPressing) {
+        return;
+      }
+    }
+    if (this.isOpen) {
+      return;
+    }
+    let id = questionOf(thread);
+    // Urgent ones first, so what came after can't push one out of sight.
+    this.toasts = [
+      { id, thread },
+      ...this.toasts.filter((toast) => toast.id !== id),
+    ].sort(
+      (a, b) =>
+        Number(b.thread.level === 'urgent') -
+        Number(a.thread.level === 'urgent'),
+    );
+  }
+
+  /** Opens the panel at one thread. */
+  private show(id: string) {
+    this.now = currentTime();
+    this.showTab('needs');
+    this.isOpen = true;
+    this.toasts = [];
+    let thread = this.threads.get(id);
+    if (thread) {
+      this.pickedId = questionOf(thread);
+      this.markRead(thread);
+    }
+  }
+
   // ---- keeping up
 
   // As `change`, for many. What is cleared leaves at once, rather than each
@@ -594,6 +733,9 @@ export default class NotificationsService
       this.settled = settled;
     };
     set(shown);
+    for (let { id } of shown) {
+      this.dismissAlerts(id);
+    }
     try {
       let { threads } = await this.ask<{ threads: NotificationThread[] }>(
         `/${path}`,
@@ -677,10 +819,17 @@ export default class NotificationsService
     }
     this.settled = settled;
     this.threads = new Map(this.threads).set(thread.id, thread);
+    if (!this.mayAlert(thread)) {
+      this.dismissAlerts(thread.id);
+    }
   }
 
   private receive(...arrived: NotificationThread[]) {
     for (let thread of arrived) {
+      this.#heard.set(
+        thread.id,
+        Math.max(thread.lastSeq, this.#heard.get(thread.id) ?? 0),
+      );
       let held = this.threads.get(thread.id);
       if (!held || held.rev < thread.rev) {
         this.put(thread);
@@ -756,6 +905,7 @@ export default class NotificationsService
       let known = new Set(threads.map((thread) => thread.id));
       this.threads = new Map([...this.threads].filter(([id]) => known.has(id)));
       this.receive(...threads);
+      this.#hasList = true;
     } catch (e) {
       if (generation === this.#generation) {
         this.isOffline = true;

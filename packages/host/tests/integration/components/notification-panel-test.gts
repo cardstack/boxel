@@ -14,11 +14,16 @@ import type { NotificationThread } from '@cardstack/runtime-common/notifications
 
 import NotificationBell from '@cardstack/host/components/operator-mode/notifications/bell';
 import NotificationPanel from '@cardstack/host/components/operator-mode/notifications/panel';
+import ToastArea from '@cardstack/host/components/toast-area';
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
+import type { Banner } from '@cardstack/host/services/desktop-notifications';
 import type NotificationsService from '@cardstack/host/services/notifications';
 
 import { setupFeatureFlag } from '../../helpers/feature-flags';
 import { setupRenderingTest } from '../../helpers/setup';
 import { TEST_CLOCK_INSTANT } from '../../helpers/test-clock';
+
+import type { ToastStore } from '@cardstack/pretui/components/toaster';
 
 // The instant the suite pins the app's clock to.
 const NOW = TEST_CLOCK_INSTANT;
@@ -71,7 +76,10 @@ module('Integration | notification panel', function (hooks) {
   setupFeatureFlag(hooks, 'notificationBell');
 
   let held: Map<string, NotificationThread>;
-  let push: (thread: NotificationThread) => Promise<void>;
+  let push: (
+    thread: NotificationThread,
+    entry?: { kind: string; alertReason?: string },
+  ) => Promise<void>;
   // Says anything on the stream, or, with nothing, ends it.
   let say: (event?: string, data?: object) => Promise<void>;
   let timesListed: number;
@@ -83,6 +91,15 @@ module('Integration | notification panel', function (hooks) {
   // Threads that got a new entry just before the user cleared them.
   let changedMeanwhile: string[];
   let service: NotificationsService;
+  let feedback: ToastStore;
+  let restored: string[];
+  let desktop: {
+    permission: NotificationPermission;
+    isTabVisible: boolean;
+    isAnotherTabVisible: boolean;
+    banners: Banner[];
+    closed: string[];
+  };
   hooks.beforeEach(function () {
     held = new Map([KEY, UPDATE].map((thread) => [thread.id, thread]));
     opened = [];
@@ -105,9 +122,12 @@ module('Integration | notification panel', function (hooks) {
       await new Promise((resolve) => setTimeout(resolve));
       await settled();
     };
-    push = async (thread) => {
+    push = async (thread, entry) => {
       held.set(thread.id, thread);
-      await say('changed', { thread });
+      await say('changed', {
+        thread,
+        entry: entry && { seq: thread.lastSeq, ...entry },
+      });
     };
 
     // The realm server's side: what `/_live/notifications` answers.
@@ -215,6 +235,36 @@ module('Integration | notification panel', function (hooks) {
       'service:operator-mode-state-service',
       OperatorModeState,
     );
+    desktop = {
+      permission: 'granted',
+      isTabVisible: true,
+      isAnotherTabVisible: false,
+      banners: [],
+      closed: [],
+    };
+    // What the browser and its other tabs answer.
+    class Desktop extends Service {
+      get permission() {
+        return desktop.permission;
+      }
+      get isTabVisible() {
+        return desktop.isTabVisible;
+      }
+      async isAnyTabVisible() {
+        return desktop.isTabVisible || desktop.isAnotherTabVisible;
+      }
+      async show(banner: Banner) {
+        desktop.banners.push(banner);
+      }
+      close(key: string) {
+        desktop.closed.push(key);
+      }
+    }
+    this.owner.register('service:desktop-notifications', Desktop);
+    restored = [];
+    feedback = (
+      this.owner.lookup('service:action-failures') as ActionFailuresService
+    ).toasts;
     service = this.owner.lookup(
       'service:notifications',
     ) as NotificationsService;
@@ -226,6 +276,7 @@ module('Integration | notification panel', function (hooks) {
       <template>
         {{#if service.isOn}}<NotificationBell />{{/if}}
         {{#if service.isOpen}}<NotificationPanel />{{/if}}
+        <ToastArea />
         <button type='button' data-test-elsewhere>Elsewhere</button>
       </template>,
     );
@@ -791,5 +842,200 @@ module('Integration | notification panel', function (hooks) {
     await triggerKeyEvent('[data-test-notification-open]', 'keydown', 'Escape');
     assert.dom('[data-test-notification-panel]').doesNotExist();
     assert.dom('[data-test-notification-bell]').isFocused();
+  });
+
+  module('toasts and banners', function (hooks) {
+    setupFeatureFlag(hooks, 'oneToastArea');
+    const WARNING = { kind: 'alert', alertReason: 'budget-warning' };
+    const OVER: NotificationThread = {
+      ...KEY,
+      level: 'urgent',
+      title: 'Team writing key is over budget',
+      lastSeq: 3,
+      rev: 3,
+    };
+    let toast = '[data-test-notification-toast="key"]';
+
+    test('what is already there when the session starts is not news', async function (assert) {
+      await renderClosed();
+      await push(KEY, WARNING);
+      assert.dom('[data-test-notification-toast]').doesNotExist();
+      assert.deepEqual(desktop.banners, []);
+    });
+
+    test('in a tab on screen it is a toast, which urgent news replaces in place', async function (assert) {
+      await renderClosed();
+      await push({ ...KEY, lastSeq: 2, rev: 2 }, WARNING);
+      assert.dom(toast).includesText('near its limit');
+      await push(OVER, WARNING);
+      assert.dom('[data-test-notification-toast]').exists({ count: 1 });
+      assert.dom(toast).includesText('over budget');
+      assert.deepEqual(desktop.banners, []);
+
+      await click('[data-test-pretui-toast-dismiss]');
+      assert.dom(toast).doesNotExist();
+      assert
+        .dom('[data-test-notification-count="urgent"]')
+        .exists('closing a toast settles nothing');
+    });
+
+    test('later toasts can’t push an urgent one out of sight', async function (assert) {
+      await renderClosed();
+      await push(OVER, WARNING);
+      for (let id of ['a', 'b']) {
+        await push(
+          { ...KEY, id, title: `Mention ${id}`, kind: 'mention' },
+          { kind: 'mention' },
+        );
+      }
+      assert.dom('[data-test-notification-toast]').exists({ count: 2 });
+      assert.dom(toast).exists();
+      assert.dom('[data-test-toasts-more]').hasText('1 more');
+    });
+
+    test('a toast goes when the problem does', async function (assert) {
+      await renderClosed();
+      await push(OVER, WARNING);
+      await push(
+        { ...OVER, status: 'resolved', level: 'info', rev: 4 },
+        { kind: 'done' },
+      );
+      assert.dom(toast).doesNotExist();
+      assert.true(desktop.closed.includes('key'), 'and so does its banner');
+    });
+
+    test('feedback on what the user did shares the place, and unsaved edits never wait', async function (assert) {
+      await renderClosed();
+      await push(OVER, WARNING);
+      for (let id of ['a', 'b']) {
+        await push(
+          { ...KEY, id, title: id, level: 'urgent' },
+          { kind: 'error' },
+        );
+      }
+      feedback.show({ id: 'saved', title: 'Copied', tone: 'success' });
+      feedback.show({ id: 'failed', title: 'Delete failed', tone: 'danger' });
+      for (let file of ['one', 'two', 'three']) {
+        feedback.show({
+          id: `discarded-edits:${file}`,
+          title: `Boxel discarded your edits to ${file}`,
+          duration: 0,
+          actionLabel: 'Restore edits',
+          onAction: () => restored.push(file),
+        });
+      }
+      await settled();
+      let titles = () =>
+        [...document.querySelectorAll('[data-test-pretui-toast-item]')].map(
+          (item) => item.textContent!.trim().split(/\s+/).slice(0, 5).join(' '),
+        );
+      assert.deepEqual(
+        titles(),
+        Array(3).fill('Boxel discarded your edits to'),
+      );
+      assert.dom('[data-test-toasts-more]').hasText('5 more');
+      while (document.querySelector('[data-test-pretui-toast-action]')) {
+        await click('[data-test-pretui-toast-action]');
+      }
+      assert.deepEqual(restored.sort(), ['one', 'three', 'two']);
+      assert
+        .dom('[data-test-pretui-toast-item]:first-child')
+        .includesText('b', 'then what stopped, the newest first');
+      assert.dom('[data-test-notification-count]').hasText('3');
+    });
+
+    test('with the panel open only feedback shows, and dismissing it leaves the panel open', async function (assert) {
+      await renderClosed();
+      await click('[data-test-notification-bell]');
+      await push(OVER, WARNING);
+      feedback.show({ id: 'failed', title: 'Delete failed', tone: 'danger' });
+      await settled();
+      assert.dom('[data-test-pretui-toast-item]').exists({ count: 1 });
+      await click('[data-test-pretui-toast-dismiss]');
+      assert.dom('[data-test-pretui-toast-item]').doesNotExist();
+      assert.dom('[data-test-notification-panel]').exists();
+    });
+
+    test('what a list brings is not news, though it is new to this tab', async function (assert) {
+      await renderClosed();
+      held.set('late', { ...OVER, id: 'late' });
+      await say('missed');
+      assert.dom('[data-test-notification-count]').hasText('2');
+      assert.dom('[data-test-pretui-toast-item]').doesNotExist();
+    });
+
+    test('approvals that ask the same thing are one toast', async function (assert) {
+      await renderClosed();
+      for (let id of ['a', 'b', 'c']) {
+        await push(
+          { ...KEY, id, source: id, kind: 'approval', data: { question: 'q' } },
+          { kind: 'approval' },
+        );
+      }
+      assert.dom('[data-test-notification-toast]').exists({ count: 1 });
+      assert
+        .dom('[data-test-notification-toast]')
+        .includesText('3 automations are waiting for your key');
+      assert.dom('[data-test-toasts-more]').doesNotExist();
+    });
+
+    test('nothing pops up over the open panel, or for what needs no one', async function (assert) {
+      await renderClosed();
+      await push({ ...UPDATE, lastSeq: 2, rev: 2 }, WARNING);
+      await push({ ...KEY, lastSeq: 2, rev: 2 }, { kind: 'log' });
+      await push(
+        { ...KEY, lastSeq: 3, rev: 3, snoozedUntil: NOW + HOUR },
+        WARNING,
+      );
+      assert.dom('[data-test-notification-toast]').doesNotExist();
+      await click('[data-test-notification-bell]');
+      await push({ ...OVER, lastSeq: 4, rev: 4 }, WARNING);
+      await click('[data-test-notification-bell]');
+      assert.dom('[data-test-notification-toast]').doesNotExist();
+    });
+
+    test('with every tab hidden it is a banner, which alerts again only when things get worse', async function (assert) {
+      desktop.isTabVisible = false;
+      await renderClosed();
+      await push({ ...KEY, lastSeq: 2, rev: 2 }, WARNING);
+      await push(OVER, WARNING);
+      await push({ ...OVER, lastSeq: 4, rev: 4 }, WARNING);
+      assert.deepEqual(
+        desktop.banners.map(({ key, title, again }) => ({ key, title, again })),
+        [
+          { key: 'key', title: KEY.title, again: false },
+          { key: 'key', title: OVER.title, again: true },
+          { key: 'key', title: OVER.title, again: false },
+        ],
+      );
+      assert.dom('[data-test-notification-toast]').doesNotExist();
+
+      desktop.banners[2]!.onClick();
+      await settled();
+      assert
+        .dom('[data-test-notification="key"] [data-test-notification-toggle]')
+        .hasAria('expanded', 'true', 'a click opens the panel at the thread');
+      assert.false(held.get('key')!.unread);
+    });
+
+    test('a hidden tab leaves it to the one on screen', async function (assert) {
+      desktop.isTabVisible = false;
+      desktop.isAnotherTabVisible = true;
+      await renderClosed();
+      await push(OVER, WARNING);
+      assert.deepEqual(desktop.banners, []);
+      assert.dom('[data-test-notification-toast]').doesNotExist();
+    });
+
+    test('without banners, only what is urgent waits for the user’s return', async function (assert) {
+      desktop.isTabVisible = false;
+      desktop.permission = 'denied';
+      await renderClosed();
+      await push({ ...KEY, lastSeq: 2, rev: 2 }, WARNING);
+      assert.dom(toast).doesNotExist();
+      await push(OVER, WARNING);
+      assert.dom(toast).includesText('over budget');
+      assert.deepEqual(desktop.banners, []);
+    });
   });
 });

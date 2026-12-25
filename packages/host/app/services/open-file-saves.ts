@@ -257,12 +257,20 @@ export default class OpenFileSavesService extends Service {
   }
 }
 
+const DISCARDED = 'discarded-edits:';
+const REFUSED = 'refused-save:';
+
 function restoreToastId(id: RealmResourceIdentifier) {
-  return `discarded-edits:${id}`;
+  return `${DISCARDED}${id}`;
 }
 
 function toastId(id: RealmResourceIdentifier) {
-  return `refused-save:${id}`;
+  return `${REFUSED}${id}`;
+}
+
+/** Whether a toast is about edits that exist nowhere but in this tab. */
+export function isAboutUnsavedEdits(toastId: string): boolean {
+  return toastId.startsWith(DISCARDED) || toastId.startsWith(REFUSED);
 }
 
 declare module '@ember/service' {

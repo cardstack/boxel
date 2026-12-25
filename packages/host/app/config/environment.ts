@@ -70,6 +70,9 @@ export default config as {
     boxelConnect?: boolean;
     // The bell and its panel (`services/notifications.ts`).
     notificationBell?: boolean;
+    // One place for every toast, and desktop banners
+    // (`components/toast-area.gts`).
+    oneToastArea?: boolean;
   };
   publishedRealmDomainOverrides: string;
   publishedRealmBoxelSpaceDomain: string;

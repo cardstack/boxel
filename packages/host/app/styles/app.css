@@ -37,6 +37,7 @@
     var(--boxel-light) 20%,
     transparent
   );
+  --host-notification-panel-width: 23.1875rem;
   /* Something waits for the user. */
   --host-waiting: #a3e635;
 

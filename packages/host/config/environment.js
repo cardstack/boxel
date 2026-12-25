@@ -241,6 +241,10 @@ module.exports = function (environment) {
       // against one without it, no bell shows. Set NOTIFICATION_BELL=true to
       // turn it on in a local build.
       notificationBell: process.env.NOTIFICATION_BELL === 'true',
+      // One place for every toast, the assistant's replaced by a dot on its
+      // button, and desktop banners for notifications. Set
+      // ONE_TOAST_AREA=true to turn it on in a local build.
+      oneToastArea: process.env.ONE_TOAST_AREA === 'true',
     },
   };
 

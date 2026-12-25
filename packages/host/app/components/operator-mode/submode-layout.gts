@@ -324,6 +324,28 @@ export default class SubmodeLayout extends Component<Signature> {
   // The toast's "View in chat" can't open a panel while the assistant is
   // hidden. Each submode mounts its own toast, so a reply that arrives in host
   // submode is still toasted after leaving it, while unread and recent.
+  private get hasOneToastArea(): boolean {
+    return Boolean(ENV.featureFlags?.oneToastArea);
+  }
+
+  // The assistant's toast says it where there is one.
+  private get hasUnseenReply(): boolean {
+    return (
+      this.hasOneToastArea &&
+      !this.aiAssistantPanelService.isOpen &&
+      Boolean(this.aiAssistantPanelService.unseenReply)
+    );
+  }
+
+  // A reply that waits is in one of the sessions, so that one opens.
+  private openAssistant = () => {
+    if (this.hasUnseenReply) {
+      this.aiAssistantPanelService.openUnseenReply();
+    } else {
+      this.aiAssistantPanelService.openPanel();
+    }
+  };
+
   private get isAiAssistantToastHidden() {
     return (
       this.aiAssistantPanelService.isOpen ||
@@ -738,20 +760,23 @@ export default class SubmodeLayout extends Component<Signature> {
             @onFilterChange={{this.expandSearchOnFilterChange}}
           />
         {{/if}}
-        <AiAssistantToast
-          @hide={{this.isAiAssistantToastHidden}}
-          @onViewInChatClick={{this.aiAssistantPanelService.openPanel}}
-        />
+        {{#unless this.hasOneToastArea}}
+          <AiAssistantToast
+            @hide={{this.isAiAssistantToastHidden}}
+            @onViewInChatClick={{this.aiAssistantPanelService.openPanel}}
+          />
+        {{/unless}}
         {{#unless this.aiAssistantPanelService.isAiAssistantHidden}}
           <AiAssistantButton
             class='chat-btn'
             @isActive={{this.aiAssistantPanelService.isOpen}}
+            @hasUnseenReply={{this.hasUnseenReply}}
             {{on
               'click'
               (if
                 this.aiAssistantPanelService.isOpen
                 this.aiAssistantPanelService.closePanel
-                this.aiAssistantPanelService.openPanel
+                this.openAssistant
               )
             }}
           />
@@ -857,7 +882,6 @@ export default class SubmodeLayout extends Component<Signature> {
         --submode-bar-item-border-radius: var(--boxel-border-radius);
         --boxel-icon-button-width: var(--container-button-size);
         --boxel-icon-button-height: var(--container-button-size);
-        --notification-panel-width: 23.1875rem;
         /* a stack card's header and the gap under it */
         --notification-clearance: 3.25rem;
         position: relative;
@@ -1005,7 +1029,7 @@ export default class SubmodeLayout extends Component<Signature> {
       /* Everything the main panel shows ends where the notifications begin. */
       .makes-room-for-notifications {
         --notification-room: calc(
-          var(--notification-panel-width) + var(--operator-mode-spacing)
+          var(--host-notification-panel-width) + var(--operator-mode-spacing)
         );
       }
       .makes-room-for-notifications .workspace-overlay {
