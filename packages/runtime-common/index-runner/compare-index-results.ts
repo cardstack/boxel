@@ -1,3 +1,4 @@
+import type { SerializedError } from '../error.ts';
 import type { BrokenLinkSummary } from '../index.ts';
 import {
   isPrefixForm,
@@ -55,7 +56,7 @@ export type AllowedDifferenceCode =
   // compound field, or an index past the end of a list. The two coerce it
   // differently: `price + tax` is `NaN`, stored as `null`, where BXL gives
   // `price`, and a template literal prints "undefined" where BXL prints
-  // "null". BXL has no `undefined`, and adding one would change the value
+  // "null", or "NaN" where BXL prints a number. BXL has no `undefined`, and adding one would change the value
   // model every formula sees.
   | 'undefined-read'
   // A link in the serialized document that both results point at the same card,
@@ -110,6 +111,16 @@ export interface IndexResultDifference {
   // tells the two apart, but it is still a mismatch: it means a producer took
   // a stored field from somewhere other than the file.
   nullVersusAbsent?: true;
+}
+
+// A difference as text: where it is and its code, never a value.
+export function describeDifference(d: IndexResultDifference): string {
+  return (
+    `${d.row === 'file' ? 'file row ' : ''}${d.column} ${d.path || '(whole column)'}` +
+    (d.url ? ` ${d.url}` : '') +
+    (d.code ? ` [${d.code}]` : '') +
+    (d.nullVersusAbsent ? ' (null versus absent)' : '')
+  );
 }
 
 export interface IndexResultComparison {
@@ -448,6 +459,31 @@ function verdictFor(differences: IndexResultDifference[]): IndexResultVerdict {
   return differences.some((d) => !d.code) ? 'mismatch' : 'match';
 }
 
+// An error's kind is its type, its status and the typed marker, if any, that
+// says how it failed. Its message may differ between producers, apart from
+// the one a render gets when its stack overflows, which is how today's render
+// fails on a computed cycle.
+export function errorKind(
+  type: string,
+  error: SerializedError,
+): ComparedCardError['error'] {
+  let code =
+    (
+      [
+        'renderTimeout',
+        'rendererCrashed',
+        'gatewayFailure',
+        'visitRequestFailure',
+      ] as const
+    ).find((marker) => error[marker]) ??
+    (error.message?.includes('Maximum call stack size exceeded')
+      ? 'stack-overflow'
+      : undefined);
+  return code
+    ? { type, status: error.status, code }
+    : { type, status: error.status };
+}
+
 function compareErrors(
   browser: BrowserIndexResult,
   node: (ComparedCardResult | ComparedCardError) & NodeIndexResultFacts,
@@ -624,9 +660,9 @@ function readsUndefined(allowances: FieldAllowances, field: string) {
 //   number. Only arithmetic gives `NaN`, so any other BXL value is a
 //   mismatch.
 // - JavaScript's string building printed "undefined" where BXL's printed
-//   "null", and the strings are otherwise equal. Each "undefined" may stay
-//   as it is, since the text may have held the word. A `NaN` printed into
-//   text can't be told from a wrong number, so it stays a mismatch.
+//   "null", or "NaN" where BXL's printed a number, and the strings are
+//   otherwise equal. Each may stay as it is, since the text may have held the
+//   word.
 // - JavaScript compared with `undefined`, which is always false, where BXL
 //   compared with `null` as `0`.
 //
@@ -638,13 +674,47 @@ function isUndefinedReadDivergence(browser: unknown, node: unknown): boolean {
     return typeof node === 'number';
   }
   if (typeof browser === 'string' && typeof node === 'string') {
-    let pattern = browser
-      .split('undefined')
-      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      .join('(?:undefined|null)');
-    return new RegExp(`^${pattern}$`).test(node);
+    return isUndefinedReadText(browser, node);
   }
   return browser === false && node === true;
+}
+
+// What BXL's text may hold where JavaScript's holds each word: a number as
+// `String`, `toFixed` or `toLocaleString('en-US')` prints it.
+const UNDEFINED_READ_WORDS: Record<string, RegExp[]> = {
+  undefined: [/undefined/y, /null/y],
+  NaN: [
+    /NaN/y,
+    /-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity|∞)/y,
+    /-?\d{1,3}(?:,\d{3})+(?:\.\d+)?/y,
+  ],
+};
+
+// Whether the texts are equal but for those words. It keeps every offset in
+// `node` that the browser's text so far can end at, rather than building one
+// pattern: a comma may group digits or separate numbers, so a pattern for a
+// long list of them could backtrack without end.
+function isUndefinedReadText(browser: string, node: string): boolean {
+  let offsets = new Set([0]);
+  for (let part of browser.split(/(undefined|NaN)/)) {
+    let next = new Set<number>();
+    for (let offset of offsets) {
+      if (!Object.hasOwn(UNDEFINED_READ_WORDS, part)) {
+        if (node.startsWith(part, offset)) {
+          next.add(offset + part.length);
+        }
+        continue;
+      }
+      for (let word of UNDEFINED_READ_WORDS[part]) {
+        word.lastIndex = offset;
+        if (word.test(node)) {
+          next.add(word.lastIndex);
+        }
+      }
+    }
+    offsets = next;
+  }
+  return offsets.has(node.length);
 }
 
 function hasValue(object: Record<string, unknown>, key: string): boolean {

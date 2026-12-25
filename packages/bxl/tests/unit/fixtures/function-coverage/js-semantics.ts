@@ -18,8 +18,14 @@
  * as `undefined` reaches a translated body as `null`. A `Date` is in its own
  * cases below, because its JavaScript string form depends on the host time
  * zone and the helpers refuse it.
+ *
+ * The runner sweeps host time zones, so a date case that read the host's
+ * would fail under one of them.
  */
 import type { CoverageCase, Expectation } from './case.ts';
+
+// A fixed instant, so the cases agree under every zone the runner sweeps.
+const date = new Date('2026-12-21T15:30:00.5Z');
 
 const coercionValues: unknown[] = [
   '',
@@ -135,6 +141,64 @@ const mathFunctions: [string, (value: any) => unknown][] = [
   ['js_floor', (value) => Math.floor(value)],
   ['js_ceil', (value) => Math.ceil(value)],
   ['js_abs', (value) => Math.abs(value)],
+  ['js_trunc', (value) => Math.trunc(value)],
+  ['js_is_nan', (value) => isNaN(value)],
+  ['js_is_finite', (value) => isFinite(value)],
+  ['js_parse_float', (value) => parseFloat(value)],
+  ['js_number_is_nan', (value) => Number.isNaN(value)],
+  ['js_number_is_finite', (value) => Number.isFinite(value)],
+];
+
+// What `new Date(value)` takes that is the same instant under every zone:
+// numbers past either end of the range, fractions and conversions, and each
+// form of zoned text, some naming no day there is.
+const dateInputs: unknown[] = [
+  0,
+  -1.9,
+  1797866999999.9,
+  8.64e15,
+  8.64e15 + 1,
+  NaN,
+  Infinity,
+  null,
+  true,
+  [],
+  {},
+  '',
+  'soon',
+  '2026',
+  '2026-12',
+  '2026-12-21',
+  '2024-02-29',
+  '0000-02-29',
+  '2026-04-30',
+  '2026-04-32',
+  '2026-04-00',
+  '2026-13-01',
+  '2026-00-31',
+  '+002026-12-21',
+  '-000001-01-01',
+  '2026-12-21T15:30Z',
+  '2026-12-21T24:00:00Z',
+  '2026-12-21T25:00Z',
+  '2026-12-21T23:59:59Z',
+  '2026-12-21T15:30:00.123456789Z',
+  '2026-12-21T23:30:00-05:30',
+  ['2026-12-21'],
+  date,
+  new Date(NaN),
+];
+const dateMethods: [string, (value: Date) => unknown][] = [
+  ['js_get_time', (value) => value.getTime()],
+  ['js_to_iso_string', (value) => value.toISOString()],
+  ['js_get_utc_full_year', (value) => value.getUTCFullYear()],
+  ['js_get_utc_month', (value) => value.getUTCMonth()],
+  ['js_get_utc_date', (value) => value.getUTCDate()],
+  ['js_get_utc_day', (value) => value.getUTCDay()],
+  ['js_get_utc_hours', (value) => value.getUTCHours()],
+  ['js_get_utc_minutes', (value) => value.getUTCMinutes()],
+  ['js_get_utc_seconds', (value) => value.getUTCSeconds()],
+  ['js_get_utc_milliseconds', (value) => value.getUTCMilliseconds()],
 ];
 const binaryOperators: [string, (a: any, b: any) => unknown][] = [
   ['js_pow', (a, b) => Math.pow(a, b)],
@@ -148,6 +212,159 @@ const binaryOperators: [string, (a: any, b: any) => unknown][] = [
   ['js_le', (a, b) => a <= b],
 ];
 
+const isObject = (value: unknown) =>
+  value !== null && typeof value === 'object';
+
+// The string methods, with arguments that JavaScript reads from the end,
+// swaps, truncates, converts or takes as a pattern. A method an array has too
+// also runs on the arrays.
+const methodStrings: unknown[] = [
+  '',
+  ' a b\u00a0\n',
+  'abcabc',
+  'a\u{1F600}b',
+  'Stra\u00dfe \u0130',
+  'null,5,',
+];
+const methodArrays: unknown[] = [
+  [],
+  ['a', 'b', 'a'],
+  [5, '5', null, NaN, -0, true, 10n],
+  [[1], { a: 1 }],
+];
+// Lists to sort by what they hold: text that converts from other kinds, equal
+// elements, and strings whose order differs between code units and a locale.
+const sortLists: unknown[][] = [
+  ...(methodArrays as unknown[][]),
+  [10, 9, 1, 100, -1],
+  ['b', 'B', 'a', '\u00e9', 'f', '\u{1F600}', '\uffff', '', 'a'],
+  [true, null, 'n', 'o', { a: 1 }, [2, 1], [2, 0]],
+  [3n, 20n, 1n],
+  ['only'],
+];
+const rows = (keys: unknown[][]) => keys.map((key, id) => ({ id, key }));
+const sortRows: { id: number; key: unknown[] }[][] = [
+  rows([
+    [2, 'b'],
+    [1, 'b'],
+    [2, 'a'],
+    [null, 'c'],
+    ['1', 'B'],
+    ['x', 'a'],
+  ]),
+  rows([
+    ['10', 'e'],
+    ['9', '\u00e9'],
+    [NaN, 'f'],
+    [true, 'E'],
+    [[5], 'e'],
+  ]),
+  rows([
+    [1, 'z'],
+    [1, 'y'],
+    [1, 'z'],
+    [0, 'x'],
+  ]),
+  rows([
+    [2n, 'a'],
+    [1n, 'b'],
+  ]),
+  rows([
+    [2n, 'a'],
+    [1, 'b'],
+  ]),
+  rows([
+    [1, 'a'],
+    [2, 5],
+  ]),
+  rows([[1, null]]),
+  // Long enough that JavaScript's sort merges runs.
+  rows(
+    Array.from({ length: 100 }, (_, i) => [(i * 37) % 10, `k${(i * 7) % 3}`]),
+  ),
+  [],
+];
+const lessThan = (a: any, b: any) => (a < b ? -1 : a > b ? 1 : 0);
+const sortOrders: [string, (a: any[], b: any[]) => any][] = [
+  ['a - b || b - a', ([a, c], [b, d]) => a - b || d - c],
+  ['b - a || a < b', ([a, c], [b, d]) => b - a || lessThan(c, d)],
+  ['a < b || b < a', ([a, c], [b, d]) => lessThan(a, b) || lessThan(d, c)],
+  [
+    'a - b || a.localeCompare(b)',
+    ([a, c], [b, d]) => a - b || c.localeCompare(d, 'en-US'),
+  ],
+  [
+    'b - a || b.localeCompare(a)',
+    ([a, c], [b, d]) => b - a || d.localeCompare(c, 'en-US'),
+  ],
+];
+const positions: unknown[] = [0, 1, -2, 1.9, 99, NaN, Infinity, null, '1', []];
+const texts: unknown[] = ['', 'a', 'b', ',', 'null', '$&', '$$', 5, null, [5]];
+const stringMethods: {
+  name: string;
+  method: string;
+  args?: unknown[][];
+  onArrays?: boolean;
+}[] = [
+  { name: 'js_trim', method: 'trim' },
+  { name: 'js_upper', method: 'toUpperCase' },
+  { name: 'js_lower', method: 'toLowerCase' },
+  {
+    name: 'js_slice',
+    method: 'slice',
+    args: [positions, positions],
+    onArrays: true,
+  },
+  { name: 'js_substring', method: 'substring', args: [positions, positions] },
+  { name: 'js_split', method: 'split', args: [texts, [0, 2, -1, null]] },
+  {
+    name: 'js_includes',
+    method: 'includes',
+    args: [
+      ['', 'a', 5, '5', NaN, 0, null, true, 10n],
+      [0, 1, -1, null],
+    ],
+    onArrays: true,
+  },
+  {
+    name: 'js_index_of',
+    method: 'indexOf',
+    args: [
+      ['', 'a', 'b', 5, '5', NaN, 0, null, true, 10n],
+      [0, 1, -1, 99, null],
+    ],
+    onArrays: true,
+  },
+  {
+    name: 'js_starts_with',
+    method: 'startsWith',
+    args: [texts, [0, 1, -1, null]],
+  },
+  {
+    name: 'js_ends_with',
+    method: 'endsWith',
+    args: [texts, [0, 1, 99, null]],
+  },
+  {
+    name: 'js_pad_start',
+    method: 'padStart',
+    args: [
+      [0, 8, 9.9, -1, NaN, null, '8'],
+      ['', '0', 'ab', 5, null],
+    ],
+  },
+  { name: 'js_replace', method: 'replace', args: [texts, texts] },
+];
+
+/** Every choice of one value from each list. */
+function choices(lists: unknown[][]): unknown[][] {
+  return lists.reduce<unknown[][]>(
+    (chosen, list) =>
+      chosen.flatMap((values) => list.map((value) => [...values, value])),
+    [[]],
+  );
+}
+
 /** What running `operation` in JavaScript gives: its value, or its error. */
 function javaScriptGives(operation: () => unknown): Expectation {
   try {
@@ -160,8 +377,16 @@ function javaScriptGives(operation: () => unknown): Expectation {
   }
 }
 
-// A fixed instant, so the cases agree under every zone the runner sweeps.
-const date = new Date('2026-12-21T15:30:00.5Z');
+/**
+ * `javaScriptGives` for a sort. A key that has no `localeCompare` is refused in
+ * BXL's words, since JavaScript names the variable it was called on.
+ */
+function sortGives(operation: () => unknown): Expectation {
+  const gives = javaScriptGives(operation);
+  return 'throws' in gives && /localeCompare/.test(String(gives.throws))
+    ? { throws: /localeCompare is called on a string/ }
+    : gives;
+}
 
 export const jsSemanticsCases: CoverageCase[] = [
   ...coercionValues.map(
@@ -312,15 +537,44 @@ export const jsSemanticsCases: CoverageCase[] = [
       }),
     ),
   ),
-  ...['constructor', '0', 1.5, -1].map(
-    (index): CoverageCase => ({
-      covers: 'js_index/2',
-      // Only a non-negative integer indexes, so no key reaches a prototype.
-      source: 'js_index(.value; .index)',
-      input: { value: { constructor: 'own', '0': 'zero' }, index },
-      throws: /js_index takes a non-negative integer index/,
-    }),
+  ...[
+    { constructor: 'own', '0': 'zero', '1.5': 'half', true: 'yes', null: 'no' },
+    ['first', 'second'],
+    'Sample',
+  ].flatMap((value) =>
+    ['constructor', '0', '00', 'length', '', 0, -0, 1.5, -1, NaN, true, null]
+      .concat([10n, ['0'], [], {}] as any[])
+      // The keys only a prototype holds are below.
+      .filter(
+        (key) => key !== 'constructor' || Object.hasOwn(Object(value), key),
+      )
+      .map(
+        (key): CoverageCase => ({
+          covers: 'js_index/2',
+          source: 'js_index(.value; .key)',
+          input: { value, key },
+          expected: (value as any)[key as any] ?? null,
+        }),
+      ),
   ),
+  ...['toString', 'constructor', '__proto__'].flatMap((key) =>
+    [{}, [], 'Sample', 5].map(
+      (value): CoverageCase => ({
+        covers: 'js_index/2',
+        // Only a property of the value's own is read, where JavaScript goes
+        // on to its prototype.
+        source: 'js_index(.value; .key)',
+        input: { value, key },
+        expected: null,
+      }),
+    ),
+  ),
+  {
+    covers: 'js_index/2',
+    source: 'js_index(.value; .key)',
+    input: { value: {}, key: date },
+    throws: /host time zone/,
+  },
   ...[
     [],
     ['a'],
@@ -338,6 +592,102 @@ export const jsSemanticsCases: CoverageCase[] = [
       }),
     ),
   ),
+  ...[...methodArrays, ...methodStrings].map(
+    (value): CoverageCase => ({
+      covers: 'js_spread/1',
+      source: 'js_spread(.value)',
+      input: { value },
+      expected: [...(value as any)],
+    }),
+  ),
+  ...[null, 5, true, { '0': 'a' }, date].map(
+    (value): CoverageCase => ({
+      covers: 'js_spread/1',
+      source: 'js_spread(.value)',
+      input: { value },
+      // JavaScript throws too: none of these can be spread.
+      throws: /js_spread takes a list or a string/,
+    }),
+  ),
+  ...[
+    [],
+    [1, [2, [3, [4, []]]], null, 'ab', { a: [1] }],
+    [[[[]]], [[null]]],
+  ].flatMap((value) =>
+    [0, 1, 1.9, 2, -1, Infinity, NaN, null, '2'].map(
+      (depth): CoverageCase => ({
+        covers: 'js_flat/2',
+        source: 'js_flat(.value; .depth)',
+        input: { value, depth },
+        ...javaScriptGives(() => (value as any[]).flat(depth as any)),
+      }),
+    ),
+  ),
+  ...sortLists.map(
+    (value): CoverageCase => ({
+      covers: 'js_sort/1',
+      source: 'js_sort(.value)',
+      input: { value },
+      expected: [...value].sort(),
+    }),
+  ),
+  ...sortOrders.flatMap(([order, compare]) =>
+    sortRows.map(
+      (value): CoverageCase => ({
+        covers: 'js_sort/3',
+        source: 'js_sort(.value; [.value[] as $row | $row.key]; .order)',
+        input: { value, order },
+        ...sortGives(() => [...value].sort((a, b) => compare(a.key, b.key))),
+      }),
+    ),
+  ),
+  {
+    covers: 'js_sort/3',
+    // A Date compares as its epoch milliseconds.
+    source: 'js_sort(.value; [.value[] | [.]]; "b - a")',
+    input: { value: [new Date(0), date] },
+    expected: [date, new Date(0)],
+  },
+  {
+    covers: 'js_sort/1',
+    // JavaScript compares dates as host-zone text.
+    source: 'js_sort(.value)',
+    input: { value: [date, date] },
+    throws: /host time zone/,
+  },
+  ...['a - c', '', 'constructor'].map(
+    (order): CoverageCase => ({
+      covers: 'js_sort/3',
+      source: 'js_sort([1, 2]; [[1], [2]]; .order)',
+      input: { order },
+      throws: /js_sort has no order/,
+    }),
+  ),
+  ...['[[1]]', '[1, 2]', '[[1, 1], [2, 2]]', '1'].map(
+    (keys): CoverageCase => ({
+      covers: 'js_sort/3',
+      source: `js_sort([1, 2]; ${keys}; "a - b")`,
+      input: {},
+      throws: /js_sort takes a list of keys for each element/,
+    }),
+  ),
+  ...(
+    [
+      ['js_flat/2', 'js_flat(.value; 1)'],
+      ['js_sort/1', 'js_sort(.value)'],
+      ['js_sort/3', 'js_sort(.value; []; "a - b")'],
+    ] as const
+  ).flatMap(([covers, source]): CoverageCase[] => [
+    // Optional chaining skips the method.
+    { covers, source, input: { value: null }, expected: null },
+    // None of these has the method to call in JavaScript.
+    ...['ab', 5, { a: 1 }].map((value) => ({
+      covers,
+      source,
+      input: { value },
+      throws: /takes an array/,
+    })),
+  ]),
   ...[null, 'ab', { '0': 'a' }].map(
     (value): CoverageCase => ({
       covers: 'js_join/2',
@@ -354,6 +704,285 @@ export const jsSemanticsCases: CoverageCase[] = [
     input: { value: ['a', date] },
     throws: /host time zone/,
   },
+  ...arithmeticOperands.flatMap((left) =>
+    arithmeticOperands.map(
+      (right): CoverageCase => ({
+        covers: 'js_eq/2',
+        source: 'js_eq(.left; .right)',
+        input: { left, right },
+        ...(isObject(left) && isObject(right)
+          ? { throws: /js_eq cannot compare two objects/ }
+          : { expected: left === right }),
+      }),
+    ),
+  ),
+  {
+    covers: 'js_eq/2',
+    // A date is an object to JavaScript, whatever text it holds.
+    source: 'js_eq(.date; .text)',
+    input: { date, text: date.toISOString() },
+    expected: false,
+  },
+  ...stringMethods.flatMap(({ name, method, args = [], onArrays }) =>
+    // Only `replace` needs its last argument.
+    (args.length === 0 || name === 'js_replace'
+      ? [args]
+      : [args.slice(0, 1), args]
+    ).flatMap((lists) => {
+      const covers = `${name}/${lists.length + 1}`;
+      const params = lists.map((_, i) => `; .args[${i}]`).join('');
+      const source = `${name}(.value${params})`;
+      return [
+        ...[...methodStrings, ...(onArrays ? methodArrays : [])].flatMap(
+          (value) =>
+            choices(lists).map(
+              (given): CoverageCase => ({
+                covers,
+                source,
+                input: { value, args: given },
+                // A `null` to look for may have been `undefined`, which
+                // JavaScript wouldn't find in a list that holds `null`.
+                ...((name === 'js_includes' || name === 'js_index_of') &&
+                given[0] === null &&
+                Array.isArray(value) &&
+                value.includes(null)
+                  ? { throws: /`undefined` from `null`/ }
+                  : javaScriptGives(() => (value as any)[method](...given))),
+              }),
+            ),
+        ),
+        // Optional chaining skips the method.
+        {
+          covers,
+          source,
+          input: { value: null, args: lists.map(() => 1) },
+          expected: null,
+        },
+        // None of these has the method to call in JavaScript.
+        ...[5, true, { a: 1 }, date, ...(onArrays ? [] : [['a']])].map(
+          (value): CoverageCase => ({
+            covers,
+            source,
+            input: { value, args: lists.map(() => 1) },
+            throws: new RegExp(`${name} takes a string`),
+          }),
+        ),
+      ];
+    }),
+  ),
+  ...[
+    ...methodStrings,
+    ...methodArrays,
+    { length: 4 },
+    { length: null },
+    { length: { unit: 'cm' } },
+    { a: 1 },
+    5,
+    true,
+    10n,
+    date,
+    null,
+  ].map(
+    (value): CoverageCase => ({
+      covers: 'js_length/1',
+      source: 'js_length(.value)',
+      input: { value },
+      expected: (value as any)?.length ?? null,
+    }),
+  ),
+  {
+    covers: 'js_includes/2',
+    // JavaScript finds an object by identity, which is gone from the input.
+    source: 'js_includes(.value; .search)',
+    input: { value: [1, { a: 1 }], search: { a: 1 } },
+    throws: /by identity/,
+  },
+  {
+    covers: 'js_includes/2',
+    // An object equals no primitive, so no identity is needed.
+    source: 'js_includes(.value; .search)',
+    input: { value: ['5'], search: ['5'] },
+    expected: ['5'].includes(['5'] as any),
+  },
+  {
+    covers: 'js_split/2',
+    // A date's string form depends on the host zone, as an argument as well.
+    source: 'js_split(.value; .separator)',
+    input: { value: 'a', separator: date },
+    throws: /host time zone/,
+  },
+  {
+    covers: 'js_pad_start/2',
+    // Stops at the runtime limit, before the text is built.
+    source: 'js_pad_start("a"; 1e10)',
+    input: {},
+    throws: /allocation runtime limit/,
+  },
+  ...['12.5kg', ' .5', '1e3x', '-Infinityx', '0x10', '1_000', '$5'].map(
+    (value): CoverageCase => ({
+      covers: 'js_parse_float/1',
+      source: 'js_parse_float(.value)',
+      input: { value },
+      ...javaScriptGives(() => parseFloat(value)),
+    }),
+  ),
+  ...[1.005, -0.5, 2.5, 1e21, 123.456, -0, NaN, Infinity].flatMap((value) =>
+    [0, 2, 1.9, 100, 101, -1, NaN, null, '3', 1n].map(
+      (digits): CoverageCase => ({
+        covers: 'js_to_fixed/2',
+        source: 'js_to_fixed(.value; .digits)',
+        input: { value, digits },
+        ...javaScriptGives(() => value.toFixed(digits as number)),
+      }),
+    ),
+  ),
+  ...[
+    0,
+    -0,
+    1234567.8915,
+    -1200,
+    1e21,
+    NaN,
+    -Infinity,
+    12345678901n,
+    '1234.5',
+  ].map(
+    (value): CoverageCase => ({
+      covers: 'js_to_locale_string/1',
+      source: 'js_to_locale_string(.value)',
+      input: { value },
+      ...javaScriptGives(() => (value as number).toLocaleString('en-US')),
+    }),
+  ),
+  ...dateInputs.map(
+    (value): CoverageCase => ({
+      covers: 'js_date/1',
+      // Through its time, which tells two dates apart. `js_get_time` throws
+      // for anything but a date.
+      source: 'js_get_time(js_date(.value))',
+      input: { value },
+      ...javaScriptGives(() => new Date(value as string).getTime()),
+    }),
+  ),
+  {
+    covers: 'js_date/1',
+    // The value is a `Date`, as the JavaScript's is.
+    source: 'js_date(.value)',
+    input: { value: '2026-12-21T15:30:00.5Z' },
+    expected: date,
+  },
+  {
+    covers: 'js_date/1',
+    source: 'js_date(.value)',
+    input: { value: 1n },
+    ...javaScriptGives(() => new Date(1n as any)),
+  },
+  ...[
+    '2026-12-21T15:30',
+    '2026-12-21 15:30',
+    'Dec 21, 2026',
+    ' 2026-12-21',
+    '-000000-01-01',
+    '1',
+  ].map(
+    (value): CoverageCase => ({
+      covers: 'js_date/1',
+      // JavaScript reads each of these in the host's zone.
+      source: 'js_date(.value)',
+      input: { value },
+      throws: /host time zone/,
+    }),
+  ),
+  ...[
+    '2026-02-30',
+    '2026-02-29',
+    '1900-02-29',
+    '2026-04-31',
+    '2026-04-31T09:00Z',
+    '2026-12-21T09:00:60Z',
+    '2026-12-21T24:00:00.001Z',
+  ].map(
+    (value): CoverageCase => ({
+      covers: 'js_date/1',
+      // V8 and JavaScriptCore read each of these differently.
+      source: 'js_date(.value)',
+      input: { value },
+      throws: /engines/,
+    }),
+  ),
+  ...[
+    [2026],
+    [2026, 12, 0],
+    [26, 0, 1, 1, 1, 1, 1.9, 5],
+    [null, '3'],
+    [NaN, 1],
+    [2026, 1n],
+  ].map(
+    (parts): CoverageCase => ({
+      covers: 'js_date_utc/1',
+      source: 'js_date_utc(.parts)',
+      input: { parts },
+      ...javaScriptGives(() => Date.UTC(...(parts as [number]))),
+    }),
+  ),
+  {
+    covers: 'js_date_utc/1',
+    source: 'js_date_utc(2026)',
+    input: {},
+    throws: /js_date_utc takes a list/,
+  },
+  ...dateMethods.flatMap(([name, method]) => [
+    ...[date, new Date('-000001-02-03T04:05:06.007Z'), new Date(NaN)].map(
+      (value): CoverageCase => ({
+        covers: `${name}/1`,
+        source: `${name}(.value)`,
+        input: { value },
+        ...javaScriptGives(() => method(value)),
+      }),
+    ),
+    ...['2026-12-21', 5, {}].map(
+      (value): CoverageCase => ({
+        covers: `${name}/1`,
+        // None of these has the method to call in JavaScript.
+        source: `${name}(.value)`,
+        input: { value },
+        throws: new RegExp(`${name} takes a date`),
+      }),
+    ),
+  ]),
+  ...[true, {}, date].flatMap((value) =>
+    [
+      ['js_to_fixed/2', 'js_to_fixed(.value; 2)'],
+      ['js_to_locale_string/1', 'js_to_locale_string(.value)'],
+    ].map(
+      ([covers, source]): CoverageCase => ({
+        covers,
+        source,
+        input: { value },
+        throws: /takes a number/,
+      }),
+    ),
+  ),
+  {
+    covers: 'js_to_fixed/2',
+    source: 'js_to_fixed("5"; 2)',
+    input: {},
+    throws: /takes a number/,
+  },
+  // Optional chaining skips the method.
+  ...[
+    'js_to_fixed(.value; 2)',
+    'js_to_locale_string(.value)',
+    ...dateMethods.map(([name]) => `${name}(.value)`),
+  ].map((source): CoverageCase => {
+    const [name] = source.split('(');
+    return {
+      covers: `${name}/${name === 'js_to_fixed' ? 2 : 1}`,
+      source,
+      input: { value: null },
+      expected: null,
+    };
+  }),
   {
     covers: 'js_sub/2',
     // Two dates subtract as their epoch milliseconds, as JavaScript does.

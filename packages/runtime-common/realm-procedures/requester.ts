@@ -51,6 +51,7 @@ export type Requester =
   | AnonymousRequester
   | RealmInternalRequester
   | CaptureRequester
+  | WorkerRequester
   | ServiceRequester;
 
 // How a user's credential came in. A realm session, including the realm's
@@ -233,6 +234,13 @@ export interface RealmInternalRequester {
   credential?: UserRequester | UnidentifiedRequester;
 }
 
+// A worker job's call to the realm server, whose signature the realm server
+// verified under the secret it shares with its workers. The platform makes it
+// on its own behalf, so it names no user. No realm is ever called by one.
+export interface WorkerRequester {
+  kind: 'worker';
+}
+
 // A capture-URL token (`?token=` on a `_capture/` GET), which authorizes
 // exactly that one GET without an Authorization header, beside whoever the
 // rest of the call's credential identifies. Identify checks only what the
@@ -258,8 +266,8 @@ type VerifiedTimes = { iat: number; exp: number };
 // A service calling the realm server with a credential of its own, which the
 // service's own Identify verified: an operator with an operator token for one
 // family of operator endpoints, the monitor with the monitoring token, the
-// deploy with the realm server's secret seed, the worker manager with a
-// worker request's signature, Stripe with a webhook delivery's signature,
+// deploy with the realm server's secret seed, Stripe with a webhook
+// delivery's signature,
 // ai-bot with its delegation signature, or the homeserver's modules with the
 // Matrix module secret.
 // No user stands behind it, so it reaches no realm: the realm server's Clear
@@ -276,13 +284,7 @@ export type ServiceRequester =
     }
   | {
       kind: 'service';
-      service:
-        | 'monitoring'
-        | 'deploy'
-        | 'worker'
-        | 'stripe'
-        | 'ai-bot'
-        | 'homeserver';
+      service: 'monitoring' | 'deploy' | 'stripe' | 'ai-bot' | 'homeserver';
     };
 
 export type ServiceName = ServiceRequester['service'];

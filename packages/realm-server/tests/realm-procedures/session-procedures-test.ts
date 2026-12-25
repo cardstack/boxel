@@ -699,7 +699,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       let realm = 'http://127.0.0.1:4444/delegated-refusals/';
       await insertPermissions(db, new URL(realm), { [reader]: ['read'] });
       for (let requester of [
-        { kind: 'service', service: 'worker' } as ServiceRequester,
+        { kind: 'service', service: 'monitoring' } as ServiceRequester,
         operatorFor('diagnostic-render'),
         sessionOf(reader),
       ]) {

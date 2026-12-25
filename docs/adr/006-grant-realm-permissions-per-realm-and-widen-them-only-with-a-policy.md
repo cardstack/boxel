@@ -21,8 +21,11 @@ scope:
   - packages/realm-server/handlers/handle-upsert-realm-user-permission.ts
   - packages/realm-server/handlers/handle-remove-realm-user-permission.ts
   - packages/realm-server/handlers/handle-delete-realm.ts
+  - packages/realm-server/realm-procedures/procedures/delete-realm.ts
   - packages/realm-server/handlers/handle-publish-realm.ts
+  - packages/realm-server/realm-procedures/procedures/publish-realm.ts
   - packages/realm-server/handlers/handle-unpublish-realm.ts
+  - packages/realm-server/realm-procedures/procedures/unpublish-realm.ts
   - packages/realm-server/handlers/handle-unlisted-realm-path.ts
   - packages/realm-server/handlers/archive-realm-utils.ts
   - packages/realm-server/handlers/handle-archived-realms.ts

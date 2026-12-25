@@ -350,7 +350,8 @@ export function isTransientModuleError(error: ErrorEntry | undefined): boolean {
 // A module error that records the prerender failing to finish, however many
 // times in a row: a render timeout (its `renderTimeout` marker, or the title a
 // row stored before the marker existed), a renderer that exited mid-render
-// (its `rendererCrashed` marker), or a 502/503/504 from the prerender
+// (its `rendererCrashed` marker), a fetch that failed at the network layer
+// (its `gatewayFailure` marker), or a 502/503/504 from the prerender
 // path. Those statuses are read bare because nothing stamps a marker for them
 // on a module row. A module whose own load answers one of them is read the
 // same way, and the limit keeps that to a few quick re-renders.
@@ -359,6 +360,7 @@ function isTransientModuleFailure(error: ErrorEntry | undefined): boolean {
   return (
     error?.error?.renderTimeout === true ||
     error?.error?.rendererCrashed === true ||
+    error?.error?.gatewayFailure === true ||
     error?.error?.title === RENDER_TIMEOUT_TITLE ||
     status === 502 ||
     status === 503 ||
@@ -564,6 +566,11 @@ export interface DefinitionLookup {
   lookupCachedDefinitionEntry(
     codeRef: ResolvedCodeRef,
   ): Promise<CachedDefinitionEntryResult>;
+  // A module's whole cache entry, every export it defines, read without
+  // rendering anything. Undefined when the cache doesn't hold the module yet.
+  lookupCachedModuleEntry(
+    moduleURL: string,
+  ): Promise<DefinitionCacheEntry | undefined>;
   invalidate(
     moduleURL: string,
     opts?: DefinitionDropOptions,
@@ -837,6 +844,37 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       }
     }
     return { status: 'not-cached' };
+  }
+
+  async lookupCachedModuleEntry(
+    moduleURL: string,
+    contextOpts?: LookupContext,
+  ): Promise<DefinitionCacheEntry | undefined> {
+    let canonicalModuleURL = canonicalURL(
+      moduleURL,
+      undefined,
+      this.#virtualNetwork,
+    );
+    let context = await this.buildLookupContext(
+      canonicalModuleURL,
+      contextOpts,
+    );
+    if (!context) {
+      return undefined;
+    }
+    let { cacheUserId, cacheScope, resolvedRealmURL } = context;
+    for (let candidateURL of this.populationCandidates(canonicalModuleURL)) {
+      let cached = await this.readFromDatabaseCache(
+        candidateURL,
+        cacheScope,
+        cacheUserId,
+        resolvedRealmURL,
+      );
+      if (cached) {
+        return cached;
+      }
+    }
+    return undefined;
   }
 
   async getCachedDefinitions(
@@ -2763,6 +2801,14 @@ class RealmScopedDefinitionLookup implements DefinitionLookup {
     codeRef: ResolvedCodeRef,
   ): Promise<CachedDefinitionEntryResult> {
     return await this.#inner.lookupCachedDefinitionEntry(codeRef, {
+      requestingRealm: this.#realm,
+    });
+  }
+
+  async lookupCachedModuleEntry(
+    moduleURL: string,
+  ): Promise<DefinitionCacheEntry | undefined> {
+    return await this.#inner.lookupCachedModuleEntry(moduleURL, {
       requestingRealm: this.#realm,
     });
   }

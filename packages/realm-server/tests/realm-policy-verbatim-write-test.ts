@@ -1093,6 +1093,276 @@ export class Flyer extends CardDef {}
     });
   });
 
+  // A caller the policy judges is served the report on a write of their own,
+  // keeping only what is on paths their policy lets them read, and is refused
+  // every other report as the realm ACL refuses them.
+  module('/_indexing-errors', function (hooks) {
+    const MEMO = { module: `${EDUCATION}memo`, name: 'Memo' };
+    const MEMO_MODULE = `
+      import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+      import StringField from "@cardstack/base/string";
+      export class Memo extends CardDef {
+        @field body = contains(StringField);
+        // Searchable, so indexing loads it and records a broken target.
+        @field related = linksTo(() => Memo, { searchable: true });
+      }
+    `;
+    // A board of a type no grant reaches, which uses the memo module.
+    const BOARD_MODULE = `
+      import { field, linksTo, CardDef } from "@cardstack/base/card-api";
+      import { Memo } from "./memo";
+      export class MemoBoard extends CardDef {
+        @field memo = linksTo(() => Memo);
+      }
+    `;
+    // A memo module whose class no longer exists: every card that uses it
+    // fails to index.
+    const BROKEN_MEMO_MODULE = `
+      import { CardDef } from "@cardstack/base/card-api";
+      export class SomethingElse extends CardDef {}
+    `;
+    // Memos are written and read, and the memo module's source is written
+    // and read, but nothing else is.
+    const CHECK_RULES: Rule[] = [
+      {
+        targetType: MEMO,
+        grants: [
+          { operation: 'create' },
+          { operation: 'update' },
+          { operation: 'read' },
+          { operation: 'readSource' },
+        ],
+      },
+      {
+        targetType: GTS_FILE_DEF,
+        grants: [
+          { operation: 'update', paths: ['memo.gts'] },
+          { operation: 'readSource', paths: ['memo.gts'] },
+        ],
+      },
+    ];
+
+    hooks.beforeEach(async function () {
+      await org.write('policies/checks.json', policyCard(CHECK_RULES));
+      await org.indexing();
+      await education.write('memo.gts', MEMO_MODULE);
+      await education.write('memo-board.gts', BOARD_MODULE);
+      await education.write(
+        'memos/m0.json',
+        card({ module: '../memo', name: 'Memo' }, { body: 'Hello' }),
+      );
+      await education.write(
+        'boards/board1.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            relationships: { memo: { links: { self: '../memos/m0' } } },
+            meta: {
+              adoptsFrom: { module: '../memo-board', name: 'MemoBoard' },
+            },
+          },
+        }),
+      );
+      await education.indexing();
+      await pointAt('policies/checks');
+    });
+
+    function write(localPath: string, auth: string, text: string, id: string) {
+      return writeSource(localPath, auth, text).set(
+        'X-Boxel-Client-Request-Id',
+        id,
+      );
+    }
+
+    // The report on one write, on a list of writes (`touchedBy` repeated),
+    // or on the whole realm.
+    function report(auth: string | undefined, touchedBy?: string | string[]) {
+      let ids = touchedBy === undefined ? [] : [touchedBy].flat();
+      let call = request
+        .get(
+          `${path('_indexing-errors')}${ids
+            .map(
+              (id, index) =>
+                `${index === 0 ? '?' : '&'}touchedBy=${encodeURIComponent(id)}`,
+            )
+            .join('')}`,
+        )
+        .set('Accept', SupportedMimeType.JSONAPI);
+      return auth ? call.set('Authorization', auth) : call;
+    }
+
+    type Report = {
+      data: { type: string; attributes: { url: string } }[];
+      meta: {
+        transientRenderRetriesExhausted: number;
+        write: {
+          outcome: string;
+          indexedURLs?: string[];
+          withheld?: number;
+        };
+        writes?: Report['meta']['write'][];
+      };
+    };
+
+    test('a policy-only writer checks its own card write, as a reader of the realm sees it', async function (assert) {
+      let memo = JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { body: 'Points nowhere' },
+          relationships: { related: { links: { self: './missing' } } },
+          meta: { adoptsFrom: { module: '../memo', name: 'Memo' } },
+        },
+      });
+      // A verbatim write is judged as the card's update, so it rewrites a
+      // memo that is there.
+      let written = await write(
+        'memos/m0.json',
+        AUTH.teacher(),
+        memo,
+        'teacher-card',
+      );
+      assert.strictEqual(written.status, 204, status(written));
+      let response = await report(AUTH.teacher(), 'teacher-card');
+      assert.strictEqual(response.status, 200, status(response));
+      let body = response.body as Report;
+      assert.strictEqual(body.meta.write.outcome, 'errors');
+      assert.deepEqual(
+        [
+          ...new Set(
+            body.data.map(
+              ({ type, attributes }) => `${type} ${attributes.url}`,
+            ),
+          ),
+        ],
+        [`broken-link ${EDUCATION}memos/m0.json`],
+        'the broken link the write left is reported',
+      );
+      let reader = await report(AUTH.reader(), 'teacher-card');
+      assert.deepEqual(
+        body,
+        reader.body,
+        'nothing is withheld: the writer may read every path it reports on',
+      );
+    });
+
+    test('a policy-only writer checks its own module write, and the cards it broke are withheld and counted', async function (assert) {
+      let written = await write(
+        'memo.gts',
+        AUTH.teacher(),
+        BROKEN_MEMO_MODULE,
+        'teacher-module',
+      );
+      assert.strictEqual(written.status, 204, status(written));
+      let reader = await report(AUTH.reader(), 'teacher-module');
+      assert.strictEqual(reader.status, 200, status(reader));
+      let whole = reader.body as Report;
+      let found = whole.data.map(({ attributes }) => attributes.url);
+      assert.ok(
+        found.includes(`${EDUCATION}memos/m0.json`),
+        `the memo fails with the module it uses: ${JSON.stringify(found)}`,
+      );
+      assert.ok(
+        found.some((url) => url.startsWith(`${EDUCATION}boards/`)),
+        `and so does the board: ${JSON.stringify(found)}`,
+      );
+
+      let response = await report(AUTH.teacher(), 'teacher-module');
+      assert.strictEqual(response.status, 200, status(response));
+      let body = response.body as Report;
+      assert.strictEqual(
+        body.meta.write.outcome,
+        'errors',
+        'the write still reads as having errors',
+      );
+      // A card that fails to index names a type the policy can't match, so
+      // the writer may not read it, though the memo was theirs to read before.
+      assert.deepEqual(body.data, [], 'no finding is on a path they may read');
+      assert.strictEqual(body.meta.write.withheld, whole.data.length);
+      assert.deepEqual(
+        body.meta.write.indexedURLs,
+        whole.meta.write.indexedURLs!.filter(
+          (url) => url === `${EDUCATION}memo.gts`,
+        ),
+        'only the module they may read is named',
+      );
+      let listed = await report(AUTH.teacher(), [
+        'teacher-module',
+        'teacher-module',
+      ]);
+      assert.strictEqual(listed.status, 200, status(listed));
+      assert.deepEqual(
+        listed.body.data,
+        [],
+        'the list form shows no finding off their paths either',
+      );
+      assert.deepEqual(
+        listed.body.meta.writes,
+        [{ ...body.meta.write, touchedBy: 'teacher-module' }],
+        'and counts what it withholds for each write',
+      );
+    });
+
+    test('the report on another user’s write, or on the whole realm, is refused as the realm ACL refuses', async function (assert) {
+      let written = await write(
+        'memos/m2.json',
+        AUTH.admin(),
+        card({ module: '../memo', name: 'Memo' }, { body: 'From the admin' }),
+        'admin-card',
+      );
+      assert.strictEqual(written.status, 204, status(written));
+      let others = await report(AUTH.teacher(), 'admin-card');
+      assert.strictEqual(others.status, 403, status(others));
+      let whole = await report(AUTH.teacher());
+      assert.strictEqual(whole.status, 403, status(whole));
+      assert.deepEqual(
+        others.body,
+        whole.body,
+        'the refusal the whole realm’s report gets',
+      );
+      let own = await write(
+        'memos/m0.json',
+        AUTH.teacher(),
+        card({ module: '../memo', name: 'Memo' }, { body: 'Their own' }),
+        'teacher-own',
+      );
+      assert.strictEqual(own.status, 204, status(own));
+      let mixed = await report(AUTH.teacher(), ['teacher-own', 'admin-card']);
+      assert.strictEqual(
+        mixed.status,
+        403,
+        `a list naming another’s write is refused whole: ${status(mixed)}`,
+      );
+      assert.deepEqual(mixed.body, whole.body);
+      let reused = await write(
+        'memos/m0.json',
+        AUTH.teacher(),
+        card({ module: '../memo', name: 'Memo' }, { body: 'Same id' }),
+        'admin-card',
+      );
+      assert.strictEqual(reused.status, 204, status(reused));
+      let shared = await report(AUTH.teacher(), 'admin-card');
+      assert.strictEqual(
+        shared.status,
+        403,
+        `a write id the writer shares with another’s write is not theirs: ${status(shared)}`,
+      );
+      for (let touchedBy of [undefined, 'admin-card']) {
+        let anonymous = await report(undefined, touchedBy);
+        assert.strictEqual(
+          anonymous.status,
+          401,
+          `a caller who isn’t signed in is told to authenticate: ${status(anonymous)}`,
+        );
+      }
+      let reader = await report(AUTH.reader());
+      assert.strictEqual(
+        reader.status,
+        200,
+        `a reader is served the whole realm’s report: ${status(reader)}`,
+      );
+    });
+  });
+
   module('the write lock', function () {
     test('a predicate the gate admitted is judged again against the card the lock finds', async function (assert) {
       betweenGateAndLock(() =>

@@ -55,21 +55,30 @@ function workspace(
   let writes: WriteSourceInput[] = [];
   let lints: LintInput[] = [];
   let realmAccess: RealmAccess = realmAccessWith({
-    async readFile({ url }) {
+    async readFile({ url, maxBytes }) {
       let path = url.slice(NOTES.length);
       if (files[path] === undefined && files[`${path}.gts`] !== undefined) {
         path = `${path}.gts`;
         url = `${NOTES}${path}`;
       }
       let content = files[path];
-      return content === undefined
-        ? { refused: 'not-found', message: `no file at ${url}` }
-        : {
-            url,
-            content,
-            contentType: 'text/plain',
-            version: versionOf(content),
-          };
+      if (content === undefined) {
+        return { refused: 'not-found', message: `no file at ${url}` };
+      }
+      let read = {
+        url,
+        content,
+        contentType: 'text/plain',
+        version: versionOf(content),
+      };
+      // Cut at `maxBytes`, as the realm cuts a read (these files are ASCII).
+      return maxBytes !== undefined && content.length > maxBytes
+        ? {
+            ...read,
+            content: content.slice(0, maxBytes),
+            truncated: true as const,
+          }
+        : read;
     },
     async lint(input) {
       lints.push(input);
@@ -92,7 +101,10 @@ function workspace(
       return {
         data: findings,
         meta: {
-          write: { touchedBy, outcome: findings.length ? 'errors' : 'clean' },
+          writes: [touchedBy ?? []].flat().map((id) => ({
+            touchedBy: id,
+            outcome: findings.length ? 'errors' : 'clean',
+          })),
         },
       };
     },
@@ -577,6 +589,45 @@ test('a name the realm resolves to another file is refused, naming that file, an
   assert.match(answer.next, /"person\.gts"/);
   assert.equal(notes.writes.length, 0);
   assert.deepEqual(Object.keys(notes.files), ['person.gts']);
+});
+
+test('a file far longer than a result holds is edited whole, past the end of the first page', async () => {
+  let middle = 'x'.repeat(DEFAULT_LIMITS.resultBytes * 3);
+  let long = `// first\n${middle}\nexport const last = 1;\n`;
+  let notes = workspace({ 'long.md': long });
+  let { answer } = await edit(
+    {
+      path: 'long.md',
+      etag: versionOf(long),
+      edits: [
+        { oldText: 'last = 1', newText: 'last = 2' },
+        { oldText: '// first\n', newText: '// the first line\n' },
+      ],
+    },
+    notes.realmAccess,
+  );
+  assert.equal(answer.refused, undefined, JSON.stringify(answer));
+  assert.equal(
+    notes.files['long.md'],
+    `// the first line\n${middle}\nexport const last = 2;\n`,
+    'both ends are edited, and nothing between them is lost',
+  );
+});
+
+test('a file longer than the tool can read whole is refused, and nothing is written', async () => {
+  let huge = 'a'.repeat(DEFAULT_LIMITS.writeBytes.file + 1);
+  let notes = workspace({ 'huge.md': huge });
+  let { answer } = await edit(
+    {
+      path: 'huge.md',
+      etag: versionOf(huge),
+      edits: [{ oldText: 'aa', newText: 'b' }],
+    },
+    notes.realmAccess,
+  );
+  assert.equal(answer.refused, 'invalid-input');
+  assert.match(answer.message, /longer than this tool can read whole/);
+  assert.equal(notes.writes.length, 0);
 });
 
 test('a call already answered as timed out by the time it would save writes nothing', async () => {

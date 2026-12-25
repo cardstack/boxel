@@ -222,10 +222,14 @@ export function isCardError(read: CardRead): read is CardError {
 // to reach the read itself, since a tool that cut the result afterwards would
 // already have had the whole file read and encoded for it. An access may
 // take less than `maxBytes`, and takes some bound when it is left out: the
-// realm server's reads stop at what a result can hold (`readBytesWithin`).
+// realm server's reads stop at what a result can hold (`readBytesWithin`)
+// when it is left out, and at the largest text file a write holds when it is
+// set. `offset`, a whole number, is where in the file the read starts, in
+// bytes, so a file longer than one read is read in pages.
 export interface ReadFileInput {
   url: string;
   maxBytes?: number;
+  offset?: number;
 }
 
 // What source `GET` answers: the file's stored bytes, as text where they are
@@ -235,11 +239,16 @@ export interface ReadFileInput {
 // file read, which a name with no extension resolves to as the route
 // redirects it.
 //
-// A file longer than the read's `maxBytes` is `truncated`: `content` holds
-// its first `maxBytes` bytes, cut back to a whole character where they are
-// text, and `size` is the file's full length where the realm knows it without
-// reading the rest. A truncated read carries no `version`, since it holds
-// only part of the file and is no base for a write.
+// A read from `offset` that stops short of the file's end is `truncated`:
+// `content` holds `maxBytes` bytes from `offset`, cut back to a whole
+// character at its end where they are text. A read that stops short or starts
+// past 0 gives `size`, the file's full length, where the realm knows it. An
+// `offset` inside a character of a text file is refused as `invalid-input`.
+// `version` is always the whole file's, never the part read: an edit names it
+// and changes the whole file by exact text, and a write of the part read
+// alone is no edit any tool makes. A read that stops short or starts past 0
+// may carry none: the realm gives the version it recorded, and hashes the
+// file itself only where it held all of it.
 export interface SourceFile {
   url: string;
   content: string;
@@ -250,9 +259,17 @@ export interface SourceFile {
   size?: number;
 }
 
-// Directory `GET`, by the directory's URL (ending in `/`).
+// Directory `GET`, by the directory's URL (ending in `/`). `page` answers
+// `size` entries of the sorted listing from entry `number * size`, and the
+// answer's `meta.total` counts the whole listing. `omitDates` leaves out each
+// file's dates. `omitNames` leaves out the entries of those names, a file's
+// or a folder's (without its trailing `/`), before the listing is counted
+// and paged.
 export interface ListDirectoryInput {
   url: string;
+  page?: { number: number; size: number };
+  omitDates?: boolean;
+  omitNames?: readonly string[];
 }
 
 // `GET <realm>/_definition`: a card, field or file type's definition, by its
@@ -508,18 +525,27 @@ export interface GrantedPathsAnswer {
 // (a write's client request id) narrows it to what that write's indexing
 // rewrote, its dependents included, waiting on it for at most `waitMs` (0 to
 // 50 000; 10 000 when absent). The answer then carries `meta.write`:
-// `{ touchedBy, outcome, indexedURLs?, complete?, failure? }`, where
+// `{ touchedBy, outcome, indexedURLs?, complete?, failure?, withheld? }`, where
 // `outcome` is `clean`, `errors` (the findings are in `data`), `incomplete`
 // (the write's indexing took more jobs than one report follows, with no
 // finding in the part it followed; `complete: false` marks such a partial
 // report, `errors` included), `pending` (not indexed within the wait),
 // `index-failed` (`failure` says why) or `no-index-pass`
 // (no indexing carries that id: the write changed nothing, or the id names no
-// write of this workspace). `waitMs` without `touchedBy`, or out of range, is
-// refused `invalid-input`.
+// write of this workspace). For a caller a realm policy admits, the report is
+// only on writes of their own, and `withheld` counts the findings on files
+// their policy doesn't let them read, which `data` leaves out. `waitMs`
+// without `touchedBy`, or out of range, is refused `invalid-input`.
+// `touchedBy` as a list (1 to 20 distinct ids) reports on each of those
+// writes within one wait: the answer carries `meta.writes`, one such report
+// per distinct id in the list's order, and `data` lists each finding on what
+// any of them rewrote once. A list that is empty, longer, or names an empty
+// id is refused `invalid-input`, and for a caller a realm policy admits, a
+// list with any write not theirs alone is refused as the realm ACL refuses
+// them.
 export interface IndexingErrorsInput {
   realm: string;
-  touchedBy?: string;
+  touchedBy?: string | string[];
   waitMs?: number;
 }
 
@@ -563,8 +589,8 @@ export interface CaptureResult {
 }
 
 // `/_prerender-module`: load the module at `url` in a render of the realm
-// that holds it, and answer whether it evaluates. An OAuth caller is refused
-// `render-credential-unavailable` (ADR 021 §1.5).
+// that holds it, and answer whether it evaluates. An OAuth caller's render
+// holds read-only tab tokens its grant bounds (ADR 021 §1.5).
 export interface PrerenderModuleInput {
   url: string;
 }

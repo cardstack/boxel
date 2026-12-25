@@ -33,6 +33,65 @@ export class SessionUserNotFoundError extends Error {
   }
 }
 
+// What a session request's body asks for: the Matrix OpenID token, the
+// homeserver that issued it (undefined for the paired homeserver), and
+// whether the caller asked for an extended lifetime.
+export interface SessionRequest {
+  openIdToken: string;
+  matrixServerName: string | undefined;
+  extendedLifetime: boolean;
+}
+
+// A session request's body, read: what it asks for, or the 400 message for a
+// body that asks for nothing a session can be minted from. The message is
+// itself JSON, `{"errors":[…]}`, which is how both servers' session routes
+// word it.
+export function parseSessionRequest(
+  body: string,
+): SessionRequest | { malformed: string } {
+  let malformed = (error: string) => ({
+    malformed: JSON.stringify({ errors: [error] }),
+  });
+  let json;
+  try {
+    json = JSON.parse(body);
+  } catch (e) {
+    return malformed(`Request body is not valid JSON`);
+  }
+  let { access_token, matrix_server_name, lifetime } = json as {
+    access_token?: string;
+    matrix_server_name?: unknown;
+    lifetime?: string;
+  };
+  if (!access_token) {
+    return malformed(`Request body missing 'access_token' property`);
+  }
+  if (lifetime != null && lifetime !== 'extended') {
+    return malformed(
+      `'lifetime' must be omitted or "extended" (got "${lifetime}")`,
+    );
+  }
+  // The homeserver that issued the token, as a Matrix OpenID token response
+  // names it. A client that sends none is a user of the paired homeserver.
+  if (
+    matrix_server_name != null &&
+    (typeof matrix_server_name !== 'string' ||
+      !isMatrixServerName(matrix_server_name))
+  ) {
+    return malformed(`'matrix_server_name' must be a Matrix server name`);
+  }
+  return {
+    openIdToken: access_token,
+    matrixServerName: matrix_server_name ?? undefined,
+    extendedLifetime: lifetime === 'extended',
+  };
+}
+
+// The 400 message for an OpenID token its homeserver doesn't vouch for.
+export const UNVERIFIED_OPENID_TOKEN = JSON.stringify({
+  errors: [`Unable to verify OpenID token`],
+});
+
 // What exchanging a Matrix OpenID token for a session answers: the session's
 // token, or why none was minted. A body that isn't JSON or that names no
 // token, a lifetime or server name that isn't one, and a token the issuing

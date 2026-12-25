@@ -86,6 +86,8 @@ function describeRequester(requester: Requester): string {
       return `capture beside ${describeRequester(requester.presented)}`;
     case 'service':
       return `the ${requester.service} service`;
+    case 'worker':
+      return 'worker';
     default: {
       let unknown: never = requester;
       throw new Error(`unknown requester ${JSON.stringify(unknown)}`);
