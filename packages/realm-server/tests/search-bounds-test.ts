@@ -52,9 +52,17 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a non-positive page.size is clamped, not left unbounded', function (assert) {
-      for (let bad of [-1, 0]) {
-        let bounded = applySearchPageBound({ page: { size: bad } } as Query);
+    test('zero requests counts without any rows', function (assert) {
+      for (let bound of [applySearchPageBound, applyServerSearchPageBound]) {
+        assert.strictEqual(bound({ page: { size: 0 } } as Query).page?.size, 0);
+      }
+    });
+
+    test('invalid page sizes are clamped', function (assert) {
+      for (let bad of [-1, null, false, ' ']) {
+        let bounded = applySearchPageBound({
+          page: { size: bad },
+        } as unknown as Query);
         assert.strictEqual(
           bounded.page?.size,
           MAX_SEARCH_PAGE_SIZE,
@@ -151,7 +159,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test('a page whose size cannot bound anything falls back to the default', function (assert) {
-      for (let bad of [undefined, null, 0, -1, 'lots']) {
+      for (let bad of [undefined, null, false, '', '  ', -1, 'lots']) {
         let bounded = applyServerSearchPageBound({
           page: { size: bad },
         } as unknown as Query);

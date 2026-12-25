@@ -5,7 +5,9 @@ import {
   buildSearchErrorResponse,
   DURING_PRERENDER_HEADER,
   emptySearchEntryDocument,
+  executeFederatedCardMetaFacetsPostgres,
   ifNoneMatchMatches,
+  isCardMetaFacetKey,
   isCodeRef,
   logger,
   markPolicyScoped,
@@ -199,11 +201,10 @@ export default function handleSearch(opts: {
         urls.map((url) => {
           let mount = mounts.get(url);
           if (!mount) {
-            mount = resolveRealmsForFederatedRequest(
-              reconciler,
-              [url],
-              opts,
-            ).then(([realm]) => realm);
+            mount = resolveRealmsForFederatedRequest(reconciler, [url], {
+              ...opts,
+              ...(urls.length > 1 ? { mountTimeoutMs: 2500 } : {}),
+            }).then(([realm]) => realm);
             mounts.set(url, mount);
           }
           return mount;
@@ -885,6 +886,87 @@ export default function handleSearch(opts: {
         let working = realmList.filter(
           (realm) => access.readable.has(realm) || access.scoped.has(realm),
         );
+
+        // Batched multi-realm federated `card_meta` fast path.
+        // When searching >1 directly-readable realms on Postgres with no card
+        // filter, `scope: 'cards'`, and only `card_meta` facets (`_realm`,
+        // `_cardType`, `primaryType`), execute ONE `realm_url = ANY($1)`
+        // Index-Only Scan instead of N per-realm facet/count round-trips.
+        let canBatchFederatedCardMetaFacets =
+          dbAdapter.kind === 'pg' &&
+          working.length > 1 &&
+          scopedQueries.size === 0 &&
+          access.failed.size === 0 &&
+          unread.length === 0 &&
+          !parsed.itemQuery.filter &&
+          !parsed.cardUrls?.length &&
+          parsed.scope === 'cards' &&
+          Array.isArray(parsed.itemQuery.facets) &&
+          parsed.itemQuery.facets.length > 0 &&
+          parsed.itemQuery.facets.every(
+            (f) => isCardMetaFacetKey(f.by) && !f.stats && !f.ranges?.length,
+          );
+        let federatedIncludeErrors = Boolean(parsed.fieldset.html);
+        let federatedErrorState: 'index' | 'effective' = parsed.fieldset.html
+          ? 'effective'
+          : 'index';
+
+        if (
+          canBatchFederatedCardMetaFacets &&
+          parsed.itemQuery.page?.size === 0
+        ) {
+          let batched = await executeFederatedCardMetaFacetsPostgres(
+            dbAdapter,
+            working,
+            parsed.itemQuery.facets!,
+            federatedIncludeErrors,
+            federatedErrorState,
+          );
+          let wireFacets: Record<
+            string,
+            {
+              value: string | number | boolean | null;
+              count: number;
+              label?: string;
+            }[]
+          > = {};
+          for (let f of batched.facets) {
+            wireFacets[f.by] = f.buckets;
+          }
+          let doc = markPolicyScoped(
+            {
+              data: [],
+              meta: {
+                page: { total: batched.total },
+                realmTotals: batched.realmTotals,
+                facets: wireFacets as any,
+              },
+            },
+            scopedRealms,
+          );
+          signal?.throwIfAborted();
+          resultCount = 0;
+          resultIncomplete = false;
+          resultTotal = batched.total;
+          let stringify = async () => JSON.stringify(doc);
+          return timings
+            ? await timings.time('stringify', stringify)
+            : stringify();
+        }
+
+        let batchedFacetsPromise = canBatchFederatedCardMetaFacets
+          ? executeFederatedCardMetaFacetsPostgres(
+              dbAdapter,
+              working,
+              parsed.itemQuery.facets!,
+              federatedIncludeErrors,
+              federatedErrorState,
+            )
+          : undefined;
+        let queryForRealms = canBatchFederatedCardMetaFacets
+          ? { ...parsed, itemQuery: { ...parsed.itemQuery, facets: undefined } }
+          : parsed;
+
         let resolveRealms = () => mountRealms(working, { consumingRealm });
         let workingInstances = timings
           ? await timings.time('resolveRealms', resolveRealms)
@@ -893,22 +975,39 @@ export default function handleSearch(opts: {
           unread.length === 0
             ? workingInstances
             : realmInstancesFor(realmList, working, workingInstances, access);
-        let merged = await searchEntryRealms(
-          realmInstances,
-          parsed,
-          {
-            ...runSearchOpts,
-            ...(signal ? { signal } : {}),
-          },
-          scopedQueries.size === 0
-            ? undefined
-            : queryForRealmInstance(
-                realmInstances,
-                realmList,
-                scopedQueries,
-                parsed,
-              ),
-        );
+        let [merged, batchedFacets] = await Promise.all([
+          searchEntryRealms(
+            realmInstances,
+            queryForRealms,
+            {
+              ...runSearchOpts,
+              ...(signal ? { signal } : {}),
+            },
+            scopedQueries.size === 0
+              ? undefined
+              : queryForRealmInstance(
+                  realmInstances,
+                  realmList,
+                  scopedQueries,
+                  queryForRealms,
+                ),
+          ),
+          batchedFacetsPromise,
+        ]);
+        if (batchedFacets) {
+          let wireFacets: Record<
+            string,
+            {
+              value: string | number | boolean | null;
+              count: number;
+              label?: string;
+            }[]
+          > = {};
+          for (let f of batchedFacets.facets) {
+            wireFacets[f.by] = f.buckets;
+          }
+          merged.meta.facets = wireFacets as any;
+        }
         let doc = markPolicyScoped(merged, scopedRealms);
         // If the budget already fired, skip stringifying a document we're about
         // to discard (the time-budget race has already resolved with the 408).

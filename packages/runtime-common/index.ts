@@ -2913,3 +2913,8 @@ export * from './automation-run-telemetry.ts';
 export * from './ai-batches.ts';
 export * from './automation-files.ts';
 export * from './automation-storage-charge.ts';
+export * from './query-engine/query-plan-guard.ts';
+export {
+  executeFederatedCardMetaFacetsPostgres,
+  isCardMetaFacetKey,
+} from './query-engine/facets-card-meta.ts';

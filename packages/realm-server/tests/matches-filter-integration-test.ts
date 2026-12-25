@@ -561,9 +561,9 @@ module(basename(import.meta.filename), function () {
         dbAdapter.execute = originalExecute;
       }
 
-      let guard = `ph.markdown IS NOT NULL AND to_tsvector('english', markdown_search_text(ph.markdown))`;
+      let guard = `ph_m.markdown_tsv IS NOT NULL AND ph_m.markdown_tsv @@ websearch_to_tsquery('english',`;
       let matchesSql = executed.filter((sql) =>
-        sql.includes('markdown_search_text(ph.markdown)'),
+        sql.includes('ph_m.markdown_tsv'),
       );
       assert.ok(
         matchesSql.length > 0,

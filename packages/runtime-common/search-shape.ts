@@ -479,6 +479,12 @@ export function describeSortShape(sort: Sort | undefined): string | null {
   // a different query.
   return sort
     .map((expression) => {
+      if ('expression' in expression) {
+        return `expr:${expression.direction ?? 'desc'}`;
+      }
+      if ('blend' in expression) {
+        return `blend:${expression.method ?? 'rrf'}`;
+      }
       let anchor = (expression as { on?: CodeRef }).on;
       let prefix = anchor ? `${describeCodeRef(anchor)}:` : '';
       return `${prefix}${expression.by}:${expression.direction ?? 'asc'}`;

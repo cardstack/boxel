@@ -707,12 +707,18 @@ function boundPageSize(
     // No page at all: apply the mandatory default so the result set is bounded.
     return { ...query, page: { size: effectiveDefault } } as Query;
   }
-  let size = Number((page as { size?: unknown }).size);
-  if (!Number.isFinite(size) || size < 1) {
-    // A page object with a missing / non-numeric / non-positive size can't
+  let rawSize = (page as { size?: unknown }).size;
+  let size =
+    typeof rawSize === 'number' ||
+    (typeof rawSize === 'string' && rawSize.trim() !== '')
+      ? Number(rawSize)
+      : NaN;
+  if (!Number.isFinite(size) || size < 0) {
+    // A page object with a missing / non-numeric / negative size can't
     // bound the result set — and would compile to `LIMIT undefined` / a
     // negative limit — so treat it like an absent page and clamp to the
-    // default rather than let it through unbounded.
+    // default rather than let it through unbounded. `size === 0` is valid
+    // for count-only / facet-only queries (`LIMIT 0`).
     return { ...query, page: { ...page, size: effectiveDefault } } as Query;
   }
   if (size > max) {

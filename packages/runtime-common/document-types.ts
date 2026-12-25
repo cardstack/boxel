@@ -66,6 +66,8 @@ export type EntryIncludedResource =
   | CardResource<Saved>
   | FileMetaResource;
 
+import type { FacetResult } from './query.ts';
+
 export interface EntryCollectionDocument {
   data: EntryResource[];
   included?: EntryIncludedResource[];
@@ -79,6 +81,7 @@ export interface EntryCollectionDocument {
       // `page.total` can't tell a consumer how many rows one realm holds past
       // its page, which is what paging a single realm's results needs.
       realmTotals?: Record<string, number>;
+      facets?: FacetResult[];
       // The realms whose rows here are the only ones of theirs the result may
       // hold, because the server decided them by more than the caller's query:
       // the caller does not read the realm outright, so what they see of it is

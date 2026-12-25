@@ -6,6 +6,7 @@ import {
   type CodeRef,
   type Diagnostics,
   type ResolvedCodeRef,
+  type PgPrimitive,
   baseCardRef,
   internalKeyFor,
   isResolvedCodeRef,
@@ -37,11 +38,58 @@ import {
   jsonContainsQuery,
   tableValuedFunctionsPlaceholder,
   query,
+  expressionToSql,
   dbExpression,
   isDbExpression,
   sortDirection,
 } from './expression.ts';
-import type { RangeOperator, RangeFilterValue } from './query.ts';
+import type {
+  RangeOperator,
+  RangeFilterValue,
+  ExpressionFilter,
+  FacetResult,
+  HasFieldFilter,
+  LinksFilter,
+  TextFilter,
+  PatternFilter,
+  WithinFilter,
+  NearFilter,
+  LogLinesFilter,
+} from './query.ts';
+import {
+  isCardMetaRoutingDisabled,
+  tryRewriteSqlToCardMetaWithValues,
+} from './query-engine/narrow-meta-rewrite.ts';
+import { tryExecuteNarrowSearchPostgres } from './query-engine/narrow-search-plan.ts';
+import { recordQueryPlanObservation } from './query-engine/query-plan-guard.ts';
+import {
+  CAPPED_TOTAL_LIMIT,
+  executeFacetsPostgres,
+} from './query-engine/facets-card-meta.ts';
+import {
+  executeAlgebraicPlanPostgres,
+  executeLogLetBindingPostgres,
+  isAlgebraicPlanQuery,
+  resolveLetBindings,
+} from './query-engine/plan-operators.ts';
+import {
+  executeLogQueryPostgres,
+  type LogQueryPayload,
+  type LogQueryResult,
+} from './query-engine/log-query-pg.ts';
+import { compileBxlObjectFilter } from './query-engine/bxl-object-filter.ts';
+import {
+  compileHasFieldCondition,
+  compileLinksCondition,
+} from './query-engine/object-navigation-sql.ts';
+import {
+  compileLogLinesCondition,
+  compileNearCondition,
+  compilePatternCondition,
+  compileTextCondition,
+  compileWithinCondition,
+  createLetVectorRef,
+} from './query-engine/retrieval-operators.ts';
 import {
   type Query,
   type Filter,
@@ -402,6 +450,7 @@ export interface QueryResultsMeta {
   page: {
     total: number;
   };
+  facets?: FacetResult[];
   // The result set omits rows nobody counted, so `page.total` covers less than
   // the query asked about and is a floor rather than the match count. Two
   // things leave a result set that way: a realm the query fanned out to did not
@@ -508,6 +557,28 @@ export class IndexQueryEngine {
   }
 
   async #query(expression: Expression) {
+    if (this.#dbAdapter.kind === 'pg' && !isCardMetaRoutingDisabled()) {
+      let sql = await expressionToSql(this.#dbAdapter.kind, expression);
+      let rewritten = tryRewriteSqlToCardMetaWithValues(sql.text, sql.values);
+      let effectiveSql = rewritten ? rewritten.text : sql.text;
+      let effectiveValues = rewritten
+        ? (rewritten.values as PgPrimitive[])
+        : sql.values;
+      let t0 = performance.now();
+      let rows = await this.#dbAdapter.execute(effectiveSql, {
+        coerceTypes,
+        bind: effectiveValues,
+      });
+      recordQueryPlanObservation({
+        kind: /^\s*SELECT\s+COUNT\s*\(/i.test(effectiveSql)
+          ? 'count'
+          : 'search',
+        sql: effectiveSql,
+        durationMs: performance.now() - t0,
+        rowCount: rows.length,
+      });
+      return rows;
+    }
     return await query(this.#dbAdapter, expression, coerceTypes);
   }
 
@@ -1194,7 +1265,7 @@ export class IndexQueryEngine {
   // loader that we should be using.
   private async _search(
     realmURL: URL,
-    { filter, sort, page }: Query,
+    rawQuery: Query,
     opts: QueryOptions,
     selectClauseExpression: CardExpression,
     entryType: 'instance' | 'file' | 'all' = 'instance',
@@ -1209,21 +1280,205 @@ export class IndexQueryEngine {
     // its raw live serialization as `pristine_doc_fallback` and its HTML as
     // `html`.
     conditionalLiveDoc = false,
+    skipCount = false,
   ): Promise<{
     meta: QueryResultsMeta;
     results: Partial<IndexRowWithHtml>[];
   }> {
     try {
+      // Collect field paths referenced strictly as `near` vector inputs per
+      // `let` binding (`near: "$x.embedding"` or `near: { vector: "$x.a.b" }`)
+      // so single-row Postgres `one: true` bindings can pass an unforgeable
+      // in-SQL `LetVectorRef` without bouncing floats through Node.
+      let nearLetFieldPathsByBinding = new Map<string, Set<string>>();
+      let nonNearLetFieldPathsByBinding = new Map<string, Set<string>>();
+      if (rawQuery.let && this.#dbAdapter.kind === 'pg') {
+        let scanLetRefs = (node: unknown, inNear = false): void => {
+          if (typeof node === 'string' && node.startsWith('$')) {
+            let dot = node.indexOf('.');
+            if (dot > 1) {
+              let head = node.slice(0, dot);
+              let fp = node.slice(dot + 1);
+              let targetMap = inNear
+                ? nearLetFieldPathsByBinding
+                : nonNearLetFieldPathsByBinding;
+              let set = targetMap.get(head);
+              if (!set) {
+                set = new Set<string>();
+                targetMap.set(head, set);
+              }
+              set.add(fp);
+            }
+            return;
+          }
+          if (Array.isArray(node)) {
+            for (let item of node) scanLetRefs(item, inNear);
+            return;
+          }
+          if (node && typeof node === 'object') {
+            for (let [k, v] of Object.entries(
+              node as Record<string, unknown>,
+            )) {
+              scanLetRefs(v, inNear || k === 'near');
+            }
+          }
+        };
+        scanLetRefs(rawQuery.filter);
+        scanLetRefs(rawQuery.sort);
+      }
+
+      let setNestedIfNull = (
+        doc: Record<string, unknown>,
+        dottedPath: string,
+        val: unknown,
+      ): void => {
+        let segs = dottedPath.split('.').filter(Boolean);
+        if (
+          segs.length === 0 ||
+          segs.some(
+            (s) =>
+              s === '__proto__' || s === 'constructor' || s === 'prototype',
+          )
+        ) {
+          return;
+        }
+        let cur: Record<string, unknown> = doc;
+        for (let i = 0; i < segs.length - 1; i++) {
+          let seg = segs[i];
+          let next = cur[seg];
+          if (next == null) {
+            let fresh: Record<string, unknown> = {};
+            cur[seg] = fresh;
+            cur = fresh;
+          } else if (typeof next === 'object' && !Array.isArray(next)) {
+            let copy = { ...(next as Record<string, unknown>) };
+            cur[seg] = copy;
+            cur = copy;
+          } else {
+            return;
+          }
+        }
+        let leaf = segs[segs.length - 1];
+        if (cur[leaf] == null) {
+          cur[leaf] = val;
+        }
+      };
+
+      let resolvedQuery = rawQuery.let
+        ? await resolveLetBindings(
+            rawQuery,
+            async (bindingQuery, bindingName) => {
+              let bq = bindingQuery as Query & {
+                log?: string;
+                logs?: string[] | { under: string };
+              };
+              if (bq.log !== undefined || bq.logs !== undefined) {
+                if (this.#dbAdapter.kind !== 'pg') {
+                  return [];
+                }
+                return await executeLogLetBindingPostgres(
+                  this.#dbAdapter,
+                  realmURL,
+                  bq,
+                );
+              }
+              let sub = await this._search(
+                realmURL,
+                bindingQuery,
+                opts,
+                ['SELECT i.url AS url, ANY_VALUE(i.search_doc) AS search_doc'],
+                entryType,
+                'index',
+                false,
+                true,
+              );
+              let rows = sub.results as Array<{
+                url: string;
+                search_doc?: Record<string, unknown>;
+              }>;
+              let isOneBinding = Boolean(
+                bindingName && rawQuery.let?.[bindingName]?.one === true,
+              );
+              if (
+                this.#dbAdapter.kind === 'pg' &&
+                rows.length === 1 &&
+                isOneBinding
+              ) {
+                let first = rows[0];
+                let nearPaths = bindingName
+                  ? nearLetFieldPathsByBinding.get(bindingName)
+                  : undefined;
+                let nonNearPaths = bindingName
+                  ? nonNearLetFieldPathsByBinding.get(bindingName)
+                  : undefined;
+                let inlineOnlyPaths = nearPaths
+                  ? [...nearPaths].filter((fp) => !nonNearPaths?.has(fp))
+                  : [];
+                if (inlineOnlyPaths.length > 0 && !nonNearPaths?.size) {
+                  let mergedDoc: Record<string, unknown> = {
+                    ...(first.search_doc ?? {}),
+                  };
+                  for (let fp of inlineOnlyPaths) {
+                    // Stripped vector fields appear as `null` (or absent) in
+                    // `search_doc` while their actual vector lives in
+                    // `card_embeddings`; bind an unforgeable `LetVectorRef`.
+                    setNestedIfNull(
+                      mergedDoc,
+                      fp,
+                      createLetVectorRef({
+                        realmUrl: realmURL.href,
+                        url: first.url,
+                        fieldPath: fp,
+                      }),
+                    );
+                  }
+                  first.search_doc = mergedDoc;
+                } else {
+                  let embRows = (await this.#dbAdapter.execute(
+                    `SELECT field_path, vec FROM card_embeddings WHERE realm_url = $1 AND url = $2 AND type = 'instance'`,
+                    { bind: [realmURL.href, first.url] },
+                  )) as Array<{ field_path: string; vec: number[] }>;
+                  if (embRows.length > 0) {
+                    let mergedDoc: Record<string, unknown> = {
+                      ...(first.search_doc ?? {}),
+                    };
+                    for (let er of embRows) {
+                      if (er.field_path && !er.field_path.includes('[')) {
+                        setNestedIfNull(mergedDoc, er.field_path, er.vec);
+                      }
+                    }
+                    first.search_doc = mergedDoc;
+                  }
+                }
+              }
+              return rows;
+            },
+          )
+        : rawQuery;
+      let { filter, sort, page, facets } = resolvedQuery;
       let conditions: CardExpression[] = [
         ['i.realm_url = ', param(realmURL.href)],
-        ['i.is_deleted = FALSE OR i.is_deleted IS NULL'],
+        this.#dbAdapter.kind === 'pg'
+          ? ['i.is_deleted IS NOT TRUE']
+          : ['i.is_deleted = FALSE OR i.is_deleted IS NULL'],
       ];
 
       // "not errored" spans both error channels (index + current render error),
       // matching the single-kind branches below — so a file row with a current
       // render error is excluded from the mixed scope too. An instance row in
       // a data-only search checks the index channel alone.
-      let notErrored: CardExpression = [`NOT ${effectiveHasError()}`];
+      //
+      // On Postgres, express the render-error exclusion directly as a
+      // `NOT EXISTS` anti-join against `prerendered_html_errored_idx` (instead
+      // of referencing an outer `LEFT JOIN prerendered_html AS ph`). This keeps
+      // `WHERE` self-contained so `count`, `facets`, `card_meta`, and late-
+      // materialized plans never drag an outer `prerendered_html` join.
+      let notErrored: CardExpression =
+        this.#dbAdapter.kind === 'pg' && opts.pendingStagingId === undefined
+          ? [
+              `(NOT ${INDEX_HAS_ERROR} AND NOT EXISTS (SELECT 1 FROM ${prerenderedTableFromOpts(opts)} AS ph_err WHERE ph_err.realm_url = i.realm_url AND ph_err.url = i.url AND ph_err.type = i.type AND ph_err.error_doc IS NOT NULL AND ph_err.generation >= i.generation AND NOT ${ungatedRenderErrorSQL('ph_err')}))`,
+            ]
+          : [`NOT ${effectiveHasError()}`];
       let instanceNotErrored: CardExpression =
         instanceErrorState === 'index'
           ? [`NOT ${INDEX_HAS_ERROR}`]
@@ -1285,6 +1540,7 @@ export class IndexQueryEngine {
             'positive',
             realmURL,
             skipRenderErrorsInMatches,
+            Boolean(opts.pendingStagingId),
           ),
         );
       }
@@ -1296,7 +1552,9 @@ export class IndexQueryEngine {
       // `_matchRelevance`, so every existing `matches` caller pays nothing. When
       // present it rides the projection as an aggregated, aliased column that the
       // ORDER BY (below) references — see `matchRelevanceExpression`.
-      let sortsByMatchRelevance = (sort ?? []).some(isMatchRelevanceSort);
+      let sortsByMatchRelevance = (sort ?? []).some(
+        (s) => 'by' in s && isMatchRelevanceSort(s),
+      );
       let relevanceColumn: CardExpression = [];
       if (sortsByMatchRelevance) {
         // `assertQuery` already rejects this on the wire surfaces (as an
@@ -1314,6 +1572,152 @@ export class IndexQueryEngine {
         ];
       }
 
+      let isCappedRequest = page?.total === 'capped';
+      let runFacets = async (): Promise<FacetResult[] | undefined> => {
+        if (!facets?.length || this.#dbAdapter.kind !== 'pg') {
+          return undefined;
+        }
+        let fromWhereExpr = await this.makeExpression([
+          `FROM ${tableFromOpts(opts)} AS i ${prerenderedJoin(
+            opts,
+          )} ${tableValuedFunctionsPlaceholder}`,
+          'WHERE',
+          ...everyCondition,
+        ]);
+        let sql = await expressionToSql('pg', fromWhereExpr);
+        return await executeFacetsPostgres(
+          this.#dbAdapter,
+          facets,
+          sql.text,
+          sql.values,
+          realmURL.href,
+          resolvedQuery.filter,
+          Boolean(opts.includeErrors),
+          instanceErrorState,
+          Boolean(opts.cardUrls?.length),
+          entryType,
+        );
+      };
+
+      if (
+        this.#dbAdapter.kind === 'pg' &&
+        isAlgebraicPlanQuery(resolvedQuery)
+      ) {
+        let whereCheck = await expressionToSql(
+          'pg',
+          await this.makeExpression(['WHERE', ...everyCondition]),
+        );
+        let needsPhInWhere = /\bph\./.test(whereCheck.text);
+        let fromWhereExpr = await this.makeExpression([
+          `FROM ${tableFromOpts(opts)} AS i ${needsPhInWhere ? prerenderedJoin(opts) : ''} ${tableValuedFunctionsPlaceholder}`,
+          'WHERE',
+          ...everyCondition,
+        ]);
+        let sql = await expressionToSql('pg', fromWhereExpr);
+        let [planRes, facetResults] = await Promise.all([
+          executeAlgebraicPlanPostgres(
+            this.#dbAdapter,
+            `m.url, m.type, m.has_error, m.pristine_doc, m.error_doc, m.generation, m.search_doc, m.types, m.last_modified, m.resource_created_at, ${PRERENDERED_HTML_SELECTS}`,
+            sql.text,
+            sql.values,
+            resolvedQuery,
+            prerenderedTableFromOpts(opts),
+            realmURL.href,
+            Boolean(opts.includeErrors),
+            tableFromOpts(opts),
+            instanceErrorState,
+            Boolean(opts.cardUrls?.length),
+            entryType,
+          ),
+          runFacets(),
+        ]);
+        let isCapped = isCappedRequest && planRes.total > CAPPED_TOTAL_LIMIT;
+        let total = isCapped ? CAPPED_TOTAL_LIMIT : planRes.total;
+        return {
+          results: planRes.rows,
+          meta: {
+            page: { total, ...(isCapped ? { isCapped: true } : {}) },
+            ...(facetResults ? { facets: facetResults } : {}),
+          },
+        };
+      }
+
+      // Narrow Top-N late materialization (`card_meta` + `boxel_index_values`).
+      // For standard paginated Postgres searches whose filter rewrites to `card_meta`
+      // or lowers into a `boxel_index_values` Index-Only CTE, and whose sort is
+      // default, native `card_meta`, or a single `boxel_index_values` scalar field,
+      // pick the winning page + exact `COUNT(*) OVER ()` from the narrow indexes
+      // and PK-join `boxel_index` / `prerendered_html` only for winning rows.
+      let cachedFacetsPromise: Promise<FacetResult[] | undefined> | undefined;
+      let runFacetsOnce = () => (cachedFacetsPromise ??= runFacets());
+      if (
+        this.#dbAdapter.kind === 'pg' &&
+        !skipCount &&
+        opts.pendingStagingId === undefined &&
+        relevanceColumn.length === 0 &&
+        page?.size !== undefined &&
+        selectClauseExpression.length === 1 &&
+        typeof selectClauseExpression[0] === 'string'
+      ) {
+        let fromWhereExpr = await this.makeExpression([
+          `FROM ${tableFromOpts(opts)} AS i ${tableValuedFunctionsPlaceholder}`,
+          'WHERE',
+          ...everyCondition,
+        ]);
+        let fromWhereSql = await expressionToSql('pg', fromWhereExpr);
+        let [narrowRes, narrowFacets] = await Promise.all([
+          tryExecuteNarrowSearchPostgres({
+            dbAdapter: this.#dbAdapter,
+            coerceTypes,
+            selectSql: selectClauseExpression[0],
+            fromAndWhereSql: fromWhereSql.text,
+            baseValues: fromWhereSql.values,
+            sort,
+            filter: entryType !== 'file' ? filter : undefined,
+            entryType,
+            includeErrors: Boolean(opts.includeErrors),
+            instanceErrorState,
+            hasCardUrls: Boolean(opts.cardUrls?.length),
+            conditionalLiveDoc,
+            pageSize: page.size,
+            pageNumber: page.number ?? 0,
+            realmUrl: realmURL.href,
+            sourceTable: tableFromOpts(opts),
+            prerenderedTable: prerenderedTableFromOpts(opts),
+            isCappedRequest,
+            cappedTotalLimit: CAPPED_TOTAL_LIMIT,
+          }),
+          runFacetsOnce(),
+        ]);
+        if (narrowRes) {
+          let isCapped =
+            isCappedRequest && narrowRes.total > CAPPED_TOTAL_LIMIT;
+          let total = isCapped ? CAPPED_TOTAL_LIMIT : narrowRes.total;
+          return {
+            results: narrowRes.rows,
+            meta: {
+              page: { total, ...(isCapped ? { isCapped: true } : {}) },
+              ...(narrowFacets ? { facets: narrowFacets } : {}),
+            },
+          };
+        }
+      }
+
+      // On Postgres, fuse `total` into the main search query via
+      // `COUNT(*) OVER ()` so we never scan `boxel_index` twice for the same
+      // WHERE clause. Skip fusion for capped requests (which short-circuit
+      // counting at `CAPPED_TOTAL_LIMIT + 1`), `skipCount`, `totalFromShortPage`,
+      // or zero-size pages (`page.size === 0`).
+      let fuseCountInPg =
+        this.#dbAdapter.kind === 'pg' &&
+        !skipCount &&
+        !opts.totalFromShortPage &&
+        !isCappedRequest &&
+        (page?.size === undefined || page.size > 0);
+      let fusedCountCol: CardExpression = fuseCountInPg
+        ? [', COUNT(*) OVER ()::int AS _boxel_total']
+        : [];
+
       let query: CardExpression;
       if (conditionalLiveDoc) {
         // Outer-wrap the grouped projection so the conditional `pristine_doc`
@@ -1326,6 +1730,7 @@ export class IndexQueryEngine {
         query = [
           'SELECT sub.*,',
           'CASE WHEN sub.html IS NULL THEN sub.pristine_doc_fallback END as pristine_doc',
+          ...fusedCountCol,
           'FROM (',
           ...selectClauseExpression,
           ...relevanceColumn,
@@ -1344,6 +1749,7 @@ export class IndexQueryEngine {
         query = [
           ...selectClauseExpression,
           ...relevanceColumn,
+          ...fusedCountCol,
           `FROM ${tableFromOpts(opts)} AS i ${prerenderedJoin(
             opts,
           )} ${tableValuedFunctionsPlaceholder}`,
@@ -1354,42 +1760,114 @@ export class IndexQueryEngine {
           ...limitClause,
         ];
       }
-      // Count over the same tables as the data query (via `opts`) so `total`
-      // stays consistent with the result set — including in WIP mode and for a
-      // `matches` predicate, which is shared with the data query through
-      // `everyCondition` and references `ph.markdown`. Count distinct
-      // `(url, type)` pairs to match the `GROUP BY i.url, i.type` grouping — a
-      // dual-indexed card `.json` contributes both its `instance` and `file`
-      // row. Expressed as a `COUNT(*)` over a `DISTINCT` subquery because
-      // SQLite's `COUNT(DISTINCT …)` takes only a single expression.
-      let queryCount = [
-        'SELECT COUNT(*) AS total FROM (',
-        'SELECT DISTINCT i.url, i.type',
-        `FROM ${tableFromOpts(opts)} AS i ${prerenderedJoin(
-          opts,
-        )} ${tableValuedFunctionsPlaceholder}`,
-        'WHERE',
-        ...everyCondition,
-        ') AS distinct_entries',
-      ];
 
-      if (opts.totalFromShortPage) {
+      let buildQueryCount = async (): Promise<CardExpression> => {
+        // Count over the same tables as the data query (via `opts`) so `total`
+        // stays consistent with the result set — including in WIP mode and for a
+        // `matches` predicate, which is shared with the data query through
+        // `everyCondition` and references `ph.markdown`. Count distinct
+        // `(url, type)` pairs to match the `GROUP BY i.url, i.type` grouping — a
+        // dual-indexed card `.json` contributes both its `instance` and `file`
+        // row. Expressed as a `COUNT(*)` over a `DISTINCT` subquery because
+        // SQLite's `COUNT(DISTINCT …)` takes only a single expression.
+        let countNeedsPh =
+          this.#dbAdapter.kind === 'pg' &&
+          /\bph\./.test(
+            (
+              await expressionToSql(
+                'pg',
+                await this.makeExpression(['WHERE', ...everyCondition]),
+              )
+            ).text,
+          );
+        return [
+          'SELECT COUNT(*) AS total FROM (',
+          'SELECT DISTINCT i.url, i.type',
+          `FROM ${tableFromOpts(opts)} AS i ${countNeedsPh || this.#dbAdapter.kind !== 'pg' ? prerenderedJoin(opts) : ''} ${tableValuedFunctionsPlaceholder}`,
+          'WHERE',
+          ...everyCondition,
+          ...(isCappedRequest ? [`LIMIT ${CAPPED_TOTAL_LIMIT + 1}`] : []),
+          ') AS distinct_entries',
+        ];
+      };
+
+      if (skipCount) {
         let results = await this.#queryCards(query, opts.timings);
-        let total =
-          (page ? totalOfShortPage(page, results.length) : results.length) ??
-          Number((await this.#queryCards(queryCount, opts.timings))[0].total);
-        return { results, meta: { page: { total } } };
+        return {
+          results,
+          meta: {
+            page: { total: results.length },
+          },
+        };
       }
 
-      let [results, totalResults] = await Promise.all([
+      if (fuseCountInPg) {
+        let [results, facetResults] = await Promise.all([
+          this.#queryCards(query, opts.timings),
+          runFacetsOnce(),
+        ]);
+        let rawTotal: number;
+        if (results.length > 0) {
+          rawTotal = Number(
+            (results[0] as Record<string, unknown>)._boxel_total ?? 0,
+          );
+          for (let r of results) {
+            delete (r as Record<string, unknown>)._boxel_total;
+          }
+        } else if ((page?.number ?? 0) > 0) {
+          rawTotal = Number(
+            (await this.#queryCards(await buildQueryCount(), opts.timings))[0]
+              .total,
+          );
+        } else {
+          rawTotal = 0;
+        }
+        return {
+          results,
+          meta: {
+            page: { total: rawTotal },
+            ...(facetResults ? { facets: facetResults } : {}),
+          },
+        };
+      }
+
+      if (opts.totalFromShortPage) {
+        let [results, facetResults] = await Promise.all([
+          this.#queryCards(query, opts.timings),
+          runFacetsOnce(),
+        ]);
+        let rawTotal =
+          (page ? totalOfShortPage(page, results.length) : results.length) ??
+          Number(
+            (await this.#queryCards(await buildQueryCount(), opts.timings))[0]
+              .total,
+          );
+        let isCapped = isCappedRequest && rawTotal > CAPPED_TOTAL_LIMIT;
+        let total = isCapped ? CAPPED_TOTAL_LIMIT : rawTotal;
+        return {
+          results,
+          meta: {
+            page: { total, ...(isCapped ? { isCapped: true } : {}) },
+            ...(facetResults ? { facets: facetResults } : {}),
+          },
+        };
+      }
+
+      let queryCount = await buildQueryCount();
+      let [results, totalResults, facetResults] = await Promise.all([
         this.#queryCards(query, opts.timings),
         this.#queryCards(queryCount, opts.timings),
+        runFacetsOnce(),
       ]);
 
+      let rawTotal = Number(totalResults[0].total);
+      let isCapped = isCappedRequest && rawTotal > CAPPED_TOTAL_LIMIT;
+      let total = isCapped ? CAPPED_TOTAL_LIMIT : rawTotal;
       return {
         results,
         meta: {
-          page: { total: Number(totalResults[0].total) },
+          page: { total, ...(isCapped ? { isCapped: true } : {}) },
+          ...(facetResults ? { facets: facetResults } : {}),
         },
       };
     } catch (error) {
@@ -1418,7 +1896,7 @@ export class IndexQueryEngine {
   // fixing the data-only projection; `searchEntries` picks one per fieldset.
   async search(
     realmURL: URL,
-    { filter, sort, page }: Query,
+    query: Query,
     opts: QueryOptions,
     projection: SearchProjection,
     // 'all' searches both `instance` and `file` rows in one query (kind is
@@ -1499,18 +1977,25 @@ export class IndexQueryEngine {
 
     return (await this.#inReadScope(opts)._search(
       realmURL,
-      { filter, sort, page },
+      query,
       opts,
       selectClauseExpression,
       entryType,
       projection.kind === 'dataOnly' ? 'index' : 'effective',
     )) as {
-      meta: QueryResultsMeta;
+      meta: QueryResultsMeta & { facets?: FacetResult[] };
       results: (Partial<IndexRowWithHtml> & {
         html?: string | null;
         used_render_type?: string | null;
       })[];
     };
+  }
+
+  async searchLogEntries(
+    realmURL: URL,
+    payload: LogQueryPayload,
+  ): Promise<LogQueryResult> {
+    return await executeLogQueryPostgres(this.#dbAdapter, realmURL, payload);
   }
 
   async searchCards(
@@ -1571,28 +2056,32 @@ export class IndexQueryEngine {
     return [
       'ORDER BY',
       ...separatedByCommas([
-        ...sort.map((s) =>
-          // `_matchRelevance` is the aggregated relevance column projected by
-          // the SELECT (see `_search`); reference the alias directly and default
-          // to `desc` (best match first). Everything else sorts on a column.
-          isMatchRelevanceSort(s)
-            ? [
-                `"${MATCH_RELEVANCE_SORT_KEY}"`,
-                sortDirection(s.direction ?? 'desc'),
-                'NULLS LAST',
-              ]
-            : [
-                // intentionally not using field arity here--not sure what it
-                // means to sort via a plural field
-                'ANY_VALUE(',
-                'on' in s
-                  ? fieldQuery(s.by, s.on, false, 'sort')
-                  : this.generalFieldSortColumn(s.by),
-                ')',
-                sortDirection(s.direction),
-                'NULLS LAST',
-              ],
-        ),
+        ...sort
+          .filter((s): s is Extract<Sort[number], { by: string }> => 'by' in s)
+          .map((s) =>
+            // `_matchRelevance` is the aggregated relevance column projected by
+            // the SELECT (see `_search`); reference the alias directly and default
+            // to `desc` (best match first). Everything else sorts on a column.
+            isMatchRelevanceSort(s)
+              ? [
+                  `"${MATCH_RELEVANCE_SORT_KEY}"`,
+                  sortDirection(s.direction ?? 'desc'),
+                  'NULLS LAST',
+                ]
+              : [
+                  // intentionally not using field arity here--not sure what it
+                  // means to sort via a plural field
+                  'ANY_VALUE(',
+                  'on' in s
+                    ? fieldQuery(s.by, s.on, false, 'sort')
+                    : this.generalFieldSortColumn(s.by),
+                  ')',
+                  sortDirection(s.direction),
+                  (s as { missing?: 'first' | 'last' }).missing === 'first'
+                    ? 'NULLS FIRST'
+                    : 'NULLS LAST',
+                ],
+          ),
         // `url` then `type` are the final sort keys for deterministic results
         // (the two rows of a dual-indexed card `.json` share a url).
         ['i.url COLLATE "POSIX"'],
@@ -1622,6 +2111,9 @@ export class IndexQueryEngine {
     let innerSortColumns: CardExpression = [];
     let outerKeys: CardExpression[] = [];
     sort.forEach((s, i) => {
+      if (!('by' in s)) {
+        return;
+      }
       // `_matchRelevance` is already projected by the inner SELECT (see
       // `_search`), so it rides through `sub.*` — reference it in the outer
       // ORDER BY directly, with no inner `_sort_i` alias, defaulting to `desc`.
@@ -1641,7 +2133,13 @@ export class IndexQueryEngine {
           : this.generalFieldSortColumn(s.by),
         `) AS ${alias}`,
       );
-      outerKeys.push([alias, sortDirection(s.direction), 'NULLS LAST']);
+      outerKeys.push([
+        alias,
+        sortDirection(s.direction),
+        (s as { missing?: 'first' | 'last' }).missing === 'first'
+          ? 'NULLS FIRST'
+          : 'NULLS LAST',
+      ]);
     });
     // `url` then `type` are the final tiebreakers, matching `orderExpression`
     // for deterministic results (a dual-indexed card `.json`'s two rows share
@@ -1704,13 +2202,29 @@ export class IndexQueryEngine {
     polarity: FilterPolarity,
     realmURL: URL,
     skipRenderErrorsInMatches: boolean,
+    isStagedRead = false,
+    activeTypeKeys: ReadonlySet<string> = new Set(),
+    inDisjunction = false,
   ): CardExpression {
     let typeRef = (filter as { type?: CodeRef }).type;
     let onProp = 'on' in filter ? filter.on : undefined;
     let on = onProp ?? typeRef ?? onRef;
-    let typeConditionRef = onProp ?? typeRef;
+    let rawTypeConditionRef = onProp ?? typeRef;
+    let rawTypeKey = rawTypeConditionRef
+      ? internalKeyFor(rawTypeConditionRef, undefined, this.#virtualNetwork)
+      : undefined;
+    // Duplicate `types @> [X]` predicates inside an AND cause Postgres to
+    // multiply the type selectivity by itself and severely underestimate the
+    // type-index row count, abandoning selective `search_doc` GIN indexes.
+    // Skip re-emitting a type condition already enforced by an enclosing AND.
+    let alreadyEnforced =
+      rawTypeKey !== undefined && activeTypeKeys.has(rawTypeKey);
+    let typeConditionRef = alreadyEnforced ? undefined : rawTypeConditionRef;
 
     if (typeRef && Object.keys(filter).length === 1) {
+      if (alreadyEnforced) {
+        return inDisjunction ? ['true'] : [];
+      }
       return this.typeCondition(typeRef);
     }
 
@@ -1734,7 +2248,7 @@ export class IndexQueryEngine {
     if ('eq' in filter) {
       return this.eqCondition(filter, on, typeConditionRef, polarity);
     } else if ('in' in filter) {
-      return this.inCondition(filter, on, typeConditionRef);
+      return this.inCondition(filter, on, typeConditionRef, polarity);
     } else if ('contains' in filter) {
       return this.containsCondition(filter, on, typeConditionRef);
     } else if ('not' in filter) {
@@ -1745,6 +2259,7 @@ export class IndexQueryEngine {
         polarity,
         realmURL,
         skipRenderErrorsInMatches,
+        isStagedRead,
       );
     } else if ('range' in filter) {
       return this.rangeCondition(filter, on, typeConditionRef);
@@ -1754,26 +2269,145 @@ export class IndexQueryEngine {
         on,
         typeConditionRef,
         skipRenderErrorsInMatches,
+        realmURL,
+        isStagedRead,
       );
     } else if ('paths' in filter) {
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         pathsCondition(filter.paths, realmURL),
       ]);
-    } else if ('every' in filter) {
+    } else if ('hasField' in filter) {
+      if (this.#dbAdapter.kind !== 'pg') {
+        throw new InvalidQueryError(
+          'hasField filter requires PostgreSQL adapter',
+        );
+      }
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
-        ...filter.every.map((i) =>
-          this.filterCondition(
-            i,
-            on,
-            polarity,
-            realmURL,
-            skipRenderErrorsInMatches,
-          ),
-        ),
+        compileHasFieldCondition(filter as HasFieldFilter, {
+          virtualNetwork: this.#virtualNetwork,
+        }),
+      ]);
+    } else if ('links' in filter) {
+      if (this.#dbAdapter.kind !== 'pg') {
+        throw new InvalidQueryError('links filter requires PostgreSQL adapter');
+      }
+      return every([
+        ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
+        compileLinksCondition(filter as LinksFilter, {
+          virtualNetwork: this.#virtualNetwork,
+          realmURL,
+        }),
+      ]);
+    } else if ('text' in filter) {
+      if (this.#dbAdapter.kind !== 'pg') {
+        throw new InvalidQueryError('text filter requires PostgreSQL adapter');
+      }
+      return every([
+        ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
+        compileTextCondition(filter as TextFilter),
+      ]);
+    } else if ('pattern' in filter) {
+      if (this.#dbAdapter.kind !== 'pg') {
+        throw new InvalidQueryError(
+          'pattern filter requires PostgreSQL adapter',
+        );
+      }
+      return every([
+        ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
+        compilePatternCondition(filter as PatternFilter),
+      ]);
+    } else if ('within' in filter) {
+      if (this.#dbAdapter.kind !== 'pg') {
+        throw new InvalidQueryError(
+          'within filter requires PostgreSQL adapter',
+        );
+      }
+      return every([
+        ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
+        compileWithinCondition(filter as WithinFilter),
+      ]);
+    } else if ('near' in filter) {
+      if (this.#dbAdapter.kind !== 'pg') {
+        throw new InvalidQueryError('near filter requires PostgreSQL adapter');
+      }
+      return every([
+        ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
+        compileNearCondition(filter as NearFilter),
+      ]);
+    } else if ('logLines' in filter) {
+      if (this.#dbAdapter.kind !== 'pg') {
+        throw new InvalidQueryError(
+          'logLines filter requires PostgreSQL adapter',
+        );
+      }
+      return every([
+        ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
+        compileLogLinesCondition(filter as LogLinesFilter),
+      ]);
+    } else if ('expression' in filter || '$bxl' in filter) {
+      if (this.#dbAdapter.kind !== 'pg') {
+        throw new InvalidQueryError(
+          'BXL expression filter requires PostgreSQL adapter',
+        );
+      }
+      let exprFilter = filter as ExpressionFilter;
+      let exprSource =
+        '$bxl' in exprFilter && exprFilter.$bxl !== undefined
+          ? { $bxl: exprFilter.$bxl }
+          : exprFilter.expression!;
+      return every([
+        ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
+        compileBxlObjectFilter(exprSource, {
+          types: exprFilter.types,
+          includePrerelease: exprFilter.includePrerelease,
+          virtualNetwork: this.#virtualNetwork,
+          attributeStorage:
+            this.#dbAdapter.kind === 'pg' &&
+            !isStagedRead &&
+            process.env.BOXEL_DISABLE_VALUE_STORE !== '1'
+              ? 'value_store'
+              : 'search_doc',
+        }),
+      ]);
+    } else if ('every' in filter) {
+      let seenInEvery = new Set(activeTypeKeys);
+      if (rawTypeKey !== undefined) {
+        seenInEvery.add(rawTypeKey);
+      }
+      let childExpressions: CardExpression[] = [];
+      for (let child of filter.every) {
+        let compiled = this.filterCondition(
+          child,
+          on,
+          polarity,
+          realmURL,
+          skipRenderErrorsInMatches,
+          isStagedRead,
+          seenInEvery,
+        );
+        if (compiled.length > 0) {
+          childExpressions.push(compiled);
+        }
+        let childTypeRef =
+          ('on' in child ? child.on : undefined) ??
+          (child as { type?: CodeRef }).type;
+        if (childTypeRef) {
+          seenInEvery.add(
+            internalKeyFor(childTypeRef, undefined, this.#virtualNetwork),
+          );
+        }
+      }
+      return every([
+        ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
+        ...childExpressions,
       ]);
     } else if ('any' in filter) {
+      let branchActiveTypeKeys =
+        rawTypeKey !== undefined
+          ? new Set([...activeTypeKeys, rawTypeKey])
+          : activeTypeKeys;
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         any([
@@ -1784,12 +2418,18 @@ export class IndexQueryEngine {
               polarity,
               realmURL,
               skipRenderErrorsInMatches,
+              isStagedRead,
+              branchActiveTypeKeys,
+              true,
             ),
           ),
         ]),
       ]);
     } else {
       if (isCardTypeFilter(filter)) {
+        if (alreadyEnforced) {
+          return inDisjunction ? ['true'] : [];
+        }
         return this.typeCondition(filter.type);
       }
       assertNever(filter);
@@ -1949,12 +2589,18 @@ export class IndexQueryEngine {
     filter: InFilter,
     on: CodeRef,
     typeConditionRef?: CodeRef,
+    polarity: FilterPolarity = 'positive',
   ): CardExpression {
     let typeRef = typeConditionRef;
     return every([
       ...(typeRef ? [this.typeCondition(typeRef)] : []),
       ...Object.entries(filter.in).map(([key, values]) => {
-        return this.fieldInFilter(key, values as JSONTypes.Value[], on);
+        return this.fieldInFilter(
+          key,
+          values as JSONTypes.Value[],
+          on,
+          polarity,
+        );
       }),
     ]);
   }
@@ -1980,6 +2626,7 @@ export class IndexQueryEngine {
     polarity: FilterPolarity,
     realmURL: URL,
     skipRenderErrorsInMatches: boolean,
+    isStagedRead = false,
   ): CardExpression {
     let typeRef = typeConditionRef;
     return every([
@@ -1993,6 +2640,7 @@ export class IndexQueryEngine {
             flipPolarity(polarity),
             realmURL,
             skipRenderErrorsInMatches,
+            isStagedRead,
           ),
         ),
       ],
@@ -2052,7 +2700,7 @@ export class IndexQueryEngine {
       );
     });
     let pgRank: Expression = [
-      `ts_rank_cd(to_tsvector('english', markdown_search_text(ph.markdown)), `,
+      `ts_rank_cd(COALESCE(ph.markdown_tsv, to_tsvector('english', markdown_search_text(ph.markdown))), `,
       ...pgTsQuery,
       `, 32)`,
     ];
@@ -2099,28 +2747,28 @@ export class IndexQueryEngine {
     _on: CodeRef,
     typeConditionRef: CodeRef | undefined,
     skipRenderErrors: boolean,
+    realmURL: URL,
+    isStagedRead = false,
   ): CardExpression {
     let typeRef = typeConditionRef;
+    let prerenderedTable = isStagedRead
+      ? 'prerendered_html_pending'
+      : 'prerendered_html';
     let predicate: CardExpression =
       filter.matches.trim() === ''
         ? ['FALSE']
         : [
             dbExpression({
               pg: [
-                // The leading `ph.markdown IS NOT NULL` is a null-rejecting
-                // guard, not a behavior change: `markdown_search_text` coalesces
-                // null markdown to '' and a non-empty query never matches an
-                // empty tsvector, so absent-markdown rows are already excluded.
-                // But because that coalesce hides the null-rejection from the
-                // planner, without this guard it cannot reduce the LEFT JOIN to
-                // prerendered_html, drives the query from boxel_index, and
-                // recomputes every row's tsvector at query time instead of using
-                // the markdown GIN index. The explicit guard restores the
-                // reduction so the index is used, and stays correct under `not`
-                // and `any` (an absent row still can't match a positive term).
-                `ph.markdown IS NOT NULL AND to_tsvector('english', markdown_search_text(ph.markdown)) @@ websearch_to_tsquery('english',`,
+                // Uncorrelated semi-join against `prerendered_html_markdown_tsv_idx`:
+                // Postgres evaluates the GIN index once into a hashed SubPlan,
+                // avoiding both full outer `LEFT JOIN` scans under `any`/`not`
+                // and unnecessary `prerendered_html` joins in `WHERE`.
+                `(i.url, i.realm_url, i.type) IN (SELECT ph_m.url, ph_m.realm_url, ph_m.type FROM ${prerenderedTable} AS ph_m WHERE ph_m.realm_url =`,
+                param(realmURL.href),
+                `AND ph_m.markdown_tsv IS NOT NULL AND ph_m.markdown_tsv @@ websearch_to_tsquery('english',`,
                 param(filter.matches),
-                `)`,
+                `))`,
               ],
               sqlite: [
                 `LOWER(coalesce(ph.markdown, '')) LIKE LOWER(`,
@@ -2225,15 +2873,28 @@ export class IndexQueryEngine {
     key: string,
     values: JSONTypes.Value[],
     onRef: CodeRef,
+    polarity: FilterPolarity = 'positive',
   ): CardExpression {
     if (values.length === 0) {
       // Empty set matches nothing
       return ['false'];
     }
-    let nonNullValues = this.expandReferenceFilterValues(
+    let rawNonNullValues = this.expandReferenceFilterValues(
       key,
       values.filter((v) => v !== null),
     );
+    // Deduplicate `in` values so repeated entries don't emit duplicate GIN
+    // `search_doc @>` OR-branches or push a small distinct set past the
+    // `<= 16` GIN threshold.
+    let seenValues = new Set<string>();
+    let nonNullValues: JSONTypes.Value[] = [];
+    for (let v of rawNonNullValues) {
+      let k = typeof v === 'string' ? `s:${v}` : `j:${JSON.stringify(v)}`;
+      if (!seenValues.has(k)) {
+        seenValues.add(k);
+        nonNullValues.push(v);
+      }
+    }
     let hasNull = values.some((v) => v === null);
 
     let conditions: CardExpression[] = [];
@@ -2247,14 +2908,34 @@ export class IndexQueryEngine {
         }
         inList.push(fieldValue(key, [param(v)], onRef, 'filter'));
       });
-      conditions.push([
-        fieldArity({
-          type: onRef,
-          path: key,
-          value: [query, 'IN', '(', ...inList, ')'],
-          errorHint: 'filter',
-        }),
-      ]);
+      if (polarity === 'positive' && nonNullValues.length <= 16) {
+        let ginOr =
+          nonNullValues.length === 1
+            ? [jsonContainsQuery(key, onRef, [param(nonNullValues[0])])]
+            : any(
+                nonNullValues.map((v) => [
+                  jsonContainsQuery(key, onRef, [param(v)]),
+                ]),
+              );
+        conditions.push([
+          fieldArity({
+            type: onRef,
+            path: key,
+            value: ginOr,
+            pluralValue: [query, 'IN', '(', ...inList, ')'],
+            errorHint: 'filter',
+          }),
+        ]);
+      } else {
+        conditions.push([
+          fieldArity({
+            type: onRef,
+            path: key,
+            value: [query, 'IN', '(', ...inList, ')'],
+            errorHint: 'filter',
+          }),
+        ]);
+      }
     }
 
     if (hasNull) {
@@ -2316,7 +2997,9 @@ export class IndexQueryEngine {
     let cardExpressions: CardExpression[] = [];
     Object.entries(filterValue).forEach(([operator, value]) => {
       if (value == null) {
-        throw new Error(`'null' is not a permitted value in a 'range' filter`);
+        throw new InvalidQueryError(
+          `'null' is not a permitted value in a 'range' filter`,
+        );
       }
       let v = fieldValue(key, [param(value)], onRef, 'filter');
       cardExpressions.push([
