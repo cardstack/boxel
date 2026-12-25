@@ -29,33 +29,35 @@ export function isRetryableUnavailable(err: unknown): boolean {
   );
 }
 
-// How a read the realm turned away for now (a 503 with `Retry-After`) is
+// How a request the realm turned away for now (a 503 with `Retry-After`) is
 // tried again: after the interval the realm names, capped at five seconds, at
 // most three times, and only while the retry would start within thirty
 // seconds of the first send. Each try is a new request the realm may hold
-// until its own deadline before turning it away again, so a read it keeps
+// until its own deadline before turning it away again, so a request it keeps
 // turning away surfaces its refusal within those thirty seconds plus one such
-// hold.
-export const MAX_UNAVAILABLE_READ_RETRIES = 3;
+// hold. A write is tried again on the same terms: the realm answers a write
+// this way only when it wrote nothing, such as one that waited too long for
+// indexing already in progress or for another writer's locks.
+export const MAX_UNAVAILABLE_RETRIES = 3;
 export const MAX_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
-export const UNAVAILABLE_READ_RETRY_WINDOW_MS = 30_000;
+export const UNAVAILABLE_RETRY_WINDOW_MS = 30_000;
 
-// The wait before trying again a read the realm turned away for now, given
+// The wait before trying again a request the realm turned away for now, given
 // the `Retry-After` it answered with, the retries already sent, and the time
-// since the first send. Undefined when the read is not to be tried again.
-export function unavailableReadRetryDelayMs(
+// since the first send. Undefined when the request is not to be tried again.
+export function unavailableRetryDelayMs(
   retryAfter: string | null,
   retriesSent: number,
   elapsedMs: number,
 ): number | undefined {
-  if (retryAfter === null || retriesSent >= MAX_UNAVAILABLE_READ_RETRIES) {
+  if (retryAfter === null || retriesSent >= MAX_UNAVAILABLE_RETRIES) {
     return undefined;
   }
   let delayMs = retryAfterDelayMs(
     retryAfter,
     MAX_UNAVAILABLE_RETRY_AFTER_SECONDS,
   );
-  return elapsedMs + delayMs <= UNAVAILABLE_READ_RETRY_WINDOW_MS
+  return elapsedMs + delayMs <= UNAVAILABLE_RETRY_WINDOW_MS
     ? delayMs
     : undefined;
 }
