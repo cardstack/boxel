@@ -11,6 +11,7 @@ import {
 import '@cardstack/runtime-common/tasks/indexer';
 import {
   awaitWriteIndexed,
+  awaitWritesIndexed,
   indexingConcurrencyGroup,
   makeIncrementalArgsWithCallerMetadata,
   WRITE_ENQUEUE_GRACE_MS,
@@ -168,7 +169,21 @@ module(basename(import.meta.filename), function (hooks) {
     let pending = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
       timeoutMs: 50,
     });
-    assert.deepEqual(pending, { kind: 'pending', jobIds: [jobId] });
+    assert.deepEqual(
+      pending,
+      { kind: 'pending', jobIds: [jobId], writers: ['@writer:localhost'] },
+      'a pending write names its writer, as an indexed one does',
+    );
+    let queuedAt = Date.now();
+    let queued = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 20_000,
+      untilQueued: true,
+    });
+    assert.strictEqual(queued.kind, 'pending', 'asked only until it is queued');
+    assert.ok(
+      Date.now() - queuedAt < 1_000,
+      'a queued job answers at once, without waiting on its indexing',
+    );
 
     let started = Date.now();
     let waiting = awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
@@ -226,6 +241,99 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
+  test('a writer who was not signed in is recorded as null, beside the others', async function (assert) {
+    let jobId = await seedJob(dbAdapter, {
+      callers: [
+        { clientRequestId: 'this-write', initiatedBy: '@writer:localhost' },
+        { clientRequestId: 'this-write' },
+      ],
+    });
+    let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 0,
+    });
+    assert.deepEqual(outcome, {
+      kind: 'pending',
+      jobIds: [jobId],
+      writers: ['@writer:localhost', null],
+    });
+  });
+
+  test('several writes are each answered in one wait, in the order named, and the last to settle ends it', async function (assert) {
+    let done = await seedJob(dbAdapter, {
+      status: 'resolved',
+      callers: [{ clientRequestId: 'done-write' }],
+      result: indexed([`${realmURL}done.json`]),
+    });
+    let rejected = await seedJob(dbAdapter, {
+      status: 'rejected',
+      callers: [{ clientRequestId: 'failed-write' }],
+      result: { status: 500, message: 'the pass broke' },
+    });
+    let later = await seedJob(dbAdapter, {
+      callers: [{ clientRequestId: 'later-write' }],
+    });
+    let started = Date.now();
+    let waiting = awaitWritesIndexed(
+      dbAdapter,
+      realmURL,
+      ['later-write', 'no-such-write', 'done-write', 'failed-write'],
+      { timeoutMs: 20_000 },
+    );
+    setTimeout(() => {
+      void finish(dbAdapter, later, 'resolved', indexed([`${realmURL}b.json`]));
+    }, 200);
+    assert.deepEqual(await waiting, [
+      {
+        kind: 'indexed',
+        jobIds: [later],
+        urls: [`${realmURL}b.json`],
+        writers: [null],
+        complete: true,
+      },
+      { kind: 'no-index-pass' },
+      {
+        kind: 'indexed',
+        jobIds: [done],
+        urls: [`${realmURL}done.json`],
+        writers: [null],
+        complete: true,
+      },
+      {
+        kind: 'index-failed',
+        jobId: rejected,
+        message: 'the pass broke',
+        writers: [null],
+      },
+    ]);
+    assert.ok(
+      Date.now() - started < 10_000,
+      'the wait ended once every write had settled, well before its limit',
+    );
+
+    let still = await seedJob(dbAdapter, {
+      callers: [{ clientRequestId: 'still-write' }],
+    });
+    assert.deepEqual(
+      await awaitWritesIndexed(
+        dbAdapter,
+        realmURL,
+        ['done-write', 'still-write'],
+        { timeoutMs: 300 },
+      ),
+      [
+        {
+          kind: 'indexed',
+          jobIds: [done],
+          urls: [`${realmURL}done.json`],
+          writers: [null],
+          complete: true,
+        },
+        { kind: 'pending', jobIds: [still], writers: [null] },
+      ],
+      'a write still indexing when the wait runs out is pending beside the settled ones',
+    );
+  });
+
   test('a job that handed its work off counts as the job it handed it to', async function (assert) {
     let to = await seedJob(dbAdapter, {
       callers: [{ clientRequestId: 'this-write' }],
@@ -240,7 +348,11 @@ module(basename(import.meta.filename), function (hooks) {
     let pending = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
       timeoutMs: 0,
     });
-    assert.deepEqual(pending, { kind: 'pending', jobIds: [to] });
+    assert.deepEqual(pending, {
+      kind: 'pending',
+      jobIds: [to],
+      writers: [null],
+    });
 
     await finish(dbAdapter, to, 'resolved', indexed([`${realmURL}a.json`]));
     let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
@@ -250,7 +362,7 @@ module(basename(import.meta.filename), function (hooks) {
       kind: 'indexed',
       jobIds: [to],
       urls: [`${realmURL}a.json`],
-      writers: [],
+      writers: [null],
       complete: true,
     });
   });
@@ -272,7 +384,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.deepEqual(
       pending,
-      { kind: 'pending', jobIds: [dependents, followUp] },
+      { kind: 'pending', jobIds: [dependents, followUp], writers: [null] },
       'the write is pending while the jobs it left work to are',
     );
 
@@ -295,7 +407,7 @@ module(basename(import.meta.filename), function (hooks) {
       kind: 'indexed',
       jobIds: [jobId, dependents, followUp],
       urls: [`${realmURL}a.json`, `${realmURL}d.json`, `${realmURL}f.json`],
-      writers: [],
+      writers: [null],
       complete: true,
     });
   });
@@ -334,7 +446,7 @@ module(basename(import.meta.filename), function (hooks) {
           .slice(0, 16)
           .map((_, index) => `${realmURL}${index}.json`)
           .sort(),
-        writers: [],
+        writers: [null],
         complete: false,
       },
       'the first 16 jobs are followed, and the answer says the rest were left out',
@@ -381,6 +493,7 @@ module(basename(import.meta.filename), function (hooks) {
       kind: 'index-failed',
       jobId: dependents,
       message: 'Job abandoned after 2 attempts',
+      writers: [null],
     });
   });
 
@@ -393,7 +506,10 @@ module(basename(import.meta.filename), function (hooks) {
       await query(['SET LOCAL enable_seqscan = off']);
       let rows = await query([
         'EXPLAIN (FORMAT JSON)',
-        ...(writeIndexCarriersQuery(realmURL, 'this-write') as Expression),
+        ...(writeIndexCarriersQuery(realmURL, [
+          'this-write',
+          'that-write',
+        ]) as Expression),
       ]);
       await query(['COMMIT']);
       return JSON.stringify(rows);

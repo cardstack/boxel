@@ -1922,9 +1922,10 @@ module(basename(import.meta.filename), function () {
     });
 
     // A lookup over a module whose prerender answers per `outcome()`: a render
-    // timeout, an ordinary module error, or the definition.
+    // timeout, a fetch dropped by the network, an ordinary module error, or the
+    // definition.
     function lookupOver(
-      outcome: () => 'timeout' | 'error' | 'ok',
+      outcome: () => 'timeout' | 'dropped' | 'error' | 'ok',
       onPrerender: () => void,
     ) {
       let prerenderer: Prerenderer = {
@@ -1954,6 +1955,9 @@ module(basename(import.meta.filename), function () {
                     message: 'module threw while loading',
                     status: 500,
                     title: 'Module error',
+                    ...(kind === 'dropped'
+                      ? { message: 'Failed to fetch', gatewayFailure: true }
+                      : {}),
                   }),
               deps: [],
               additionalErrors: null,
@@ -2040,6 +2044,29 @@ module(basename(import.meta.filename), function () {
       let definition = await lookup.lookupDefinition(ref);
       assert.strictEqual(definition.displayName, 'Flaky');
       assert.strictEqual(calls, 3, 'rendered again after the error TTL');
+    });
+
+    test('a module whose fetch the network dropped is rendered again after the retry interval', async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+      let moduleURL = `${realmURL}flaky.gts`;
+      let ref = { module: rri(moduleURL), name: 'Flaky' };
+      let kind: 'dropped' | 'ok' = 'dropped';
+      let lookup = lookupOver(
+        () => kind,
+        () => {},
+      );
+
+      await assert.rejects(
+        lookup.lookupDefinition(ref),
+        (e: any) => isTransientDefinitionLookupError(e),
+        'the lookup does not report the type as nonexistent',
+      );
+      // Older than the 5 s a refused caller is told to wait, younger than the
+      // 30 s error TTL.
+      await ageModuleRow(moduleURL, 6_000);
+      kind = 'ok';
+      let definition = await lookup.lookupDefinition(ref);
+      assert.strictEqual(definition.displayName, 'Flaky');
     });
 
     test('a module whose renders keep timing out stops being transient past the limit', async function (assert) {

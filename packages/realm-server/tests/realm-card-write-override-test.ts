@@ -640,6 +640,11 @@ module(basename(import.meta.filename), function (hooks) {
           { body: 'Saved', status: 'posted', stamp: 'updated' },
           `${writer.name}: the type’s update changed the memo`,
         );
+        assert.strictEqual(
+          updated.get('etag'),
+          undefined,
+          `${writer.name}: no validator, since the file doesn’t hold the bytes sent`,
+        );
 
         let removed = await removeSource(`${mine}.json`, auth);
         assert.strictEqual(removed.status, 204, status(removed));

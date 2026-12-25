@@ -9,6 +9,7 @@ import BusyMessage from '@cardstack/secure-origin/components/busy-message.gts';
 import { restartableTask } from 'ember-concurrency';
 import window from 'ember-window-mock';
 
+import ConfirmSignIn from '@cardstack/host/components/matrix/confirm-sign-in';
 import {
   extractMatrixErrorMessage,
   isMatrixError,
@@ -16,6 +17,9 @@ import {
 import { resetPasswordParamsFrom } from '@cardstack/host/lib/reset-password-link';
 import {
   clearRedirectGuard,
+  currentAppPage,
+  SIGN_IN_AS_PARAM,
+  signInAsAccount,
   framing,
   landsOnWorkspaceChooser,
   noteRedirect,
@@ -29,6 +33,8 @@ import {
   consumeLoginTokenFromUrl,
   peekLoginToken,
 } from '@cardstack/host/utils/login-token';
+
+import type { LoginResponse } from 'matrix-js-sdk';
 
 type State =
   // Sent, or about to be sent, to the secure origin to sign in.
@@ -45,6 +51,9 @@ type State =
   | 'signing-in'
   // The login token wouldn't redeem.
   | 'failed'
+  // A login token the app didn't ask for, as `boxel browse` hands over,
+  // redeemed and waiting for the user to agree to the account it names.
+  | 'confirming'
   // Ending the session on the secure origin as well, after signing out here.
   | 'signing-out'
   // A password reset link that landed on the app, on its way to the secure
@@ -59,34 +68,42 @@ type State =
 // the token, before any card is loaded, and boots the session.
 export default class SecureSignIn extends Component {
   <template>
-    <AuthContainer>
-      <div class='centered' data-test-secure-sign-in-landing={{this.state}}>
-        {{#if this.isBusy}}
-          <BusyMessage
-            @title={{this.busyTitle}}
-            data-test-secure-sign-in-status
-          />
-        {{else}}
-          <h1 class='title' data-test-secure-sign-in-status>
-            {{this.title}}
-          </h1>
-          {{#if this.message}}
-            <p class='message' data-test-secure-sign-in-message>
-              {{this.message}}
-            </p>
+    {{#if this.pendingAuth}}
+      <ConfirmSignIn
+        @account={{this.pendingAuth.user_id}}
+        @onConfirm={{this.confirm}}
+        @onCancel={{this.decline}}
+      />
+    {{else}}
+      <AuthContainer>
+        <div class='centered' data-test-secure-sign-in-landing={{this.state}}>
+          {{#if this.isBusy}}
+            <BusyMessage
+              @title={{this.busyTitle}}
+              data-test-secure-sign-in-status
+            />
+          {{else}}
+            <h1 class='title' data-test-secure-sign-in-status>
+              {{this.title}}
+            </h1>
+            {{#if this.message}}
+              <p class='message' data-test-secure-sign-in-message>
+                {{this.message}}
+              </p>
+            {{/if}}
+            <Button
+              @href={{this.buttonURL}}
+              @variant='primary'
+              @size='l'
+              class='sign-in-button'
+              target={{if this.framed '_blank'}}
+              rel={{if this.framed 'noopener noreferrer'}}
+              data-test-secure-sign-in-button
+            >Sign in to Boxel</Button>
           {{/if}}
-          <Button
-            @href={{this.signInURL}}
-            @variant='primary'
-            @size='l'
-            class='sign-in-button'
-            target={{if this.framed '_blank'}}
-            rel={{if this.framed 'noopener noreferrer'}}
-            data-test-secure-sign-in-button
-          >Sign in to Boxel</Button>
-        {{/if}}
-      </div>
-    </AuthContainer>
+        </div>
+      </AuthContainer>
+    {{/if}}
 
     <style scoped>
       .centered {
@@ -118,8 +135,36 @@ export default class SecureSignIn extends Component {
 
   @tracked private state: State = 'redirecting';
   @tracked private error: string | undefined;
+  @tracked private pendingAuth: LoginResponse | undefined;
   private framed = framing.isFramed();
-  private signInURL = secureSignInURL();
+  // Made only once the page offers to sign in, after any token in the
+  // address is read: making it starts a sign-in, whose nonce replaces the one
+  // a token coming back now must match.
+  @tracked private signInURL: string | undefined;
+  private signInStarted = false;
+
+  private startSignIn(): string {
+    if (!this.signInStarted) {
+      this.signInStarted = true;
+      this.signInURL = secureSignInURL();
+    }
+    return this.signInURL!;
+  }
+
+  // A frame's link opens this app page in a tab of its own, which starts the
+  // sign-in itself, so the nonce it keeps is in the tab the sign-in comes
+  // back to. The account the page asks for goes with it.
+  private get buttonURL() {
+    if (!this.framed) {
+      return this.signInURL;
+    }
+    let url = new URL(currentAppPage());
+    let user = signInAsAccount();
+    if (user) {
+      url.searchParams.set(SIGN_IN_AS_PARAM, user);
+    }
+    return url.href;
+  }
 
   constructor(owner: Owner, args: object) {
     super(owner, args);
@@ -149,13 +194,14 @@ export default class SecureSignIn extends Component {
       this.state = 'framed';
       return;
     }
+    let signInURL = this.startSignIn();
     if (redirectedRecently()) {
       this.state = 'incomplete';
       return;
     }
     this.state = 'redirecting';
     noteRedirect();
-    window.location.replace(this.signInURL);
+    window.location.replace(signInURL);
   }
 
   private get isBusy() {
@@ -203,6 +249,44 @@ export default class SecureSignIn extends Component {
       this.redirect();
       return;
     }
+    if (handoff.unsolicited) {
+      try {
+        this.pendingAuth = await this.matrixService.redeemLoginToken(handoff);
+        this.state = 'confirming';
+      } catch (e) {
+        this.fail(e);
+      }
+      return;
+    }
+    let auth: LoginResponse;
+    try {
+      auth = await this.matrixService.loginWithSsoToken(handoff);
+    } catch (e) {
+      this.fail(e);
+      return;
+    }
+    await this.signIn.perform(auth);
+  });
+
+  private confirm = () => {
+    if (this.pendingAuth) {
+      this.signIn.perform(this.pendingAuth);
+    }
+  };
+
+  // Turning the account down ends the session redeemed to name it, and goes
+  // on to sign in as usual. The confirmation page stays up, busy, until the
+  // session is ended.
+  private decline = async () => {
+    let auth = this.pendingAuth;
+    if (auth) {
+      await this.matrixService.discardLogin(auth);
+    }
+    this.redirect();
+    this.pendingAuth = undefined;
+  };
+
+  private signIn = restartableTask(async (auth: LoginResponse) => {
     // The session's first screen paints as soon as the session is up, before
     // the index route opens the workspace chooser, so a page the route will
     // open it on shows it from that first screen.
@@ -210,7 +294,6 @@ export default class SecureSignIn extends Component {
       this.operatorModeStateService.showWorkspaceChooserBeforeBoot();
     }
     try {
-      let auth = await this.matrixService.loginWithSsoToken(handoff);
       await this.matrixService.start({ auth, refreshRoutes: true });
       // `start()` handles a failure after the Matrix login by signing out
       // again rather than throwing, so only a session that is up counts.
@@ -219,20 +302,27 @@ export default class SecureSignIn extends Component {
       }
       // Only now is the next signed-out arrival a new one, which redirects.
       clearRedirectGuard();
-    } catch (e: any) {
-      if (
-        isMatrixError(e) &&
-        e.httpStatus === 403 &&
-        e.errcode === 'M_FORBIDDEN'
-      ) {
-        this.error =
-          'This sign-in link has expired or was already used. Sign in again.';
-      } else if (isMatrixError(e)) {
-        this.error = `Sign-in failed. ${extractMatrixErrorMessage(e)}`;
-      } else {
-        this.error = `Sign-in failed: ${e.message}`;
-      }
-      this.state = 'failed';
+    } catch (e) {
+      this.fail(e);
+    } finally {
+      this.pendingAuth = undefined;
     }
   });
+
+  private fail(e: any) {
+    if (
+      isMatrixError(e) &&
+      e.httpStatus === 403 &&
+      e.errcode === 'M_FORBIDDEN'
+    ) {
+      this.error =
+        'This sign-in link has expired or was already used. Sign in again.';
+    } else if (isMatrixError(e)) {
+      this.error = `Sign-in failed. ${extractMatrixErrorMessage(e)}`;
+    } else {
+      this.error = `Sign-in failed: ${e.message}`;
+    }
+    this.startSignIn();
+    this.state = 'failed';
+  }
 }

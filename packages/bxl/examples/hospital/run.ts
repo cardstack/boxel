@@ -27,15 +27,13 @@ let pass = 0;
 let fail = 0;
 
 for (const ex of hospitalExpressions) {
-  // Two equivalent ways to evaluate. Realms use `expression(...)` /
-  // `bxl(...)` because the factory binds `this` and adds the
-  // Excel-error catch + materialize behaviors. Tools and CLIs that
-  // already have the input in hand can call `evaluateBxl(...)` more
-  // directly.
+  // Two equivalent ways to evaluate. The factory binds `this` and adds
+  // the Excel-error catch + materialize behaviors, as the `bxl` tag in a
+  // card definition does. Tools and CLIs that already have the input in
+  // hand can call `evaluateBxl(...)` more directly.
   //
-  // We use the factory here so the example matches what a .gts file
-  // would write — `compute.call(patient)` instead of
-  // `evaluateBxl(source, patient)`.
+  // This uses the factory, so `compute.call(patient)` evaluates a formula
+  // the way a card's field does.
   const compute = expression(ex.source as never, { schema: hospitalSchema });
   const actual = compute.call(patient as object);
 

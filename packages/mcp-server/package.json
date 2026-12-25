@@ -19,10 +19,12 @@
     "concurrently": "catalog:",
     "eslint": "catalog:",
     "pg": "catalog:",
+    "prettier": "catalog:",
     "typescript": "catalog:"
   },
   "scripts": {
     "test": "NODE_NO_WARNINGS=1 node --test 'tests/**/*.test.ts' 'harness/tests/**/*.test.ts'",
+    "build:plugin": "NODE_NO_WARNINGS=1 node scripts/build-plugin.ts",
     "harness": "NODE_NO_WARNINGS=1 node harness/cli.ts",
     "lint": "concurrently \"pnpm:lint:*(!fix)\" --names \"lint:\"",
     "lint:fix": "concurrently \"pnpm:lint:*:fix\" --names \"fix:\"",

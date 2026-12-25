@@ -1,10 +1,12 @@
 // Entry point of the lint thread. On start the thread loads every engine,
 // posting `{ engineStage }` as each step completes and `{ ready }` once all
-// are loaded. The worker process sends one `{ id, source, filename }` request
-// at a time and gets back `{ id, result }`, or `{ id, error }` when the
+// are loaded. The worker process sends a `{ id, source, filename, helperNames }`
+// request for each lint and gets back `{ id, result }`, or `{ id, error }` when the
 // engines threw. While a lint runs, the thread posts `{ id, pass }` as each of
 // its passes completes.
 import { parentPort } from 'node:worker_threads';
+
+import type { ImportedHelperNames } from '../definition-resolver/helper-names.ts';
 
 import {
   lintOne,
@@ -17,6 +19,7 @@ export interface LintThreadRequest {
   id: number;
   source: string;
   filename: string;
+  helperNames?: ImportedHelperNames;
 }
 
 // A step of the thread's start: when it completed (epoch ms), and the CPU time
@@ -57,13 +60,18 @@ let enginesLoaded = loadEngines((stage) => {
 
 parentPort?.on(
   'message',
-  async ({ id, source, filename }: LintThreadRequest) => {
+  async ({ id, source, filename, helperNames }: LintThreadRequest) => {
     let response: LintThreadResponse;
     try {
       await enginesLoaded;
       response = {
         id,
-        result: await lintOne(source, filename, (pass) => post({ id, pass })),
+        result: await lintOne(
+          source,
+          filename,
+          (pass) => post({ id, pass }),
+          helperNames,
+        ),
       };
     } catch (e) {
       response = {

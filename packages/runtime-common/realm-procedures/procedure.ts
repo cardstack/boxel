@@ -59,7 +59,7 @@ import type { SearchEntryFieldset } from '../search-entry.ts';
 import type { Refusal } from './refusal.ts';
 import type { WriteIndexOutcome } from '../jobs/indexing.ts';
 import type { RequestTimings } from '../request-timings.ts';
-import type { LintArgs, LintResult } from '../tasks/lint.ts';
+import type { LintResult } from '../tasks/lint.ts';
 import type {
   CardCreateDocument,
   CardWritten,
@@ -72,6 +72,24 @@ import type {
   RunOperationsInput,
 } from './procedures/run-operations.ts';
 import type { AtomicWrite, AtomicWritten } from './procedures/atomic-write.ts';
+import type { SessionGrant } from './procedures/create-session.ts';
+import type { CaptureURLTokenClaims } from '../capture-url-token.ts';
+import type {
+  AutomationRunListInput,
+  AutomationStatusInput,
+} from './procedures/automation-views.ts';
+import type {
+  RunCommitCheckOutcome,
+  RunCommitOutcome,
+} from './procedures/run-commit.ts';
+import type { FollowAutomationKeyApprovalsRequest } from './procedures/follow-automation-key-approvals.ts';
+import type { RunAdmissionAnswer } from '../automation-admission-route.ts';
+import type { AutomationListAnswer } from '../automation-list.ts';
+import type { AutomationReaderListDocument } from '../automation-reader-list.ts';
+import type { AutomationRunListAnswer } from '../automation-run-list.ts';
+import type { RunLogLine } from '../automation-run-log.ts';
+import type { AutomationStatusAnswer } from '../automation-status.ts';
+import type { AutomationWebhooksAnswer } from '../automation-webhooks.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -150,6 +168,33 @@ export interface RealmProcedureHost {
   ): Promise<ConnectionState | undefined>;
   // Renews the connection a connect session names (see `renewConnection`).
   renewConnectionOf(claims: ConnectSessionClaims): Promise<RenewalOutcome>;
+  // Signs the realm's own Matrix client in, where its access token is no
+  // longer valid.
+  ensureMatrixLogin(): Promise<void>;
+  // The Matrix user a homeserver says an OpenID token vouches for, asked
+  // through the federation endpoint, or undefined where it vouches for no
+  // one. A token with no homeserver named is the paired homeserver's.
+  verifyOpenIdToken(
+    openIdToken: string,
+    matrixServerName: string | undefined,
+  ): Promise<string | undefined>;
+  // The session room of a user signing in to this realm, made where they have
+  // none, or none for the realm's own Matrix user, who has no room with
+  // itself. A user with no Boxel account on this realm server has no room,
+  // and the message says so.
+  sessionRoomOf(
+    user: string,
+  ): Promise<{ room: string | undefined } | { noAccount: string }>;
+  // A session in this realm for a user, signed as the realm signs its
+  // sessions, carrying the user's permissions read from the realm's rows.
+  mintSession(grant: SessionGrant): Promise<string>;
+  // The user a capture-URL token minted for this call binds: the reader the
+  // call vouches for, whom a capture on the URL is drawn as and served to, or
+  // undefined where it vouches for no one.
+  captureSigner(clearance: Clearance): Promise<string | undefined>;
+  // A capture-URL token for the claims, signed under the capture family's
+  // own key (see `captureURLTokenSecret`).
+  signCaptureToken(claims: CaptureURLTokenClaims): string;
   // Waits, scoped to the requester and bounded, on the incremental indexing
   // their own writes started, so a read sees what they just wrote (see
   // `Realm.drainRequestersOwnIndexing`). `anonymous` is a caller that
@@ -210,13 +255,15 @@ export interface RealmProcedureHost {
   drainForIndexReport(
     wait: IndexReportWait,
   ): Promise<{ indexPending: boolean }>;
-  // How the indexing of the write a client request id names went, waiting up
-  // to `waitMs` for it to finish (see `awaitWriteIndexed`). It reads the jobs
-  // table, so it answers the same on every replica.
-  writeIndexOutcome(
-    clientRequestId: string,
+  // How the indexing of the writes client request ids name went, in their
+  // order, waiting up to `waitMs` for it to finish, or with `untilQueued`
+  // only for their index jobs to be queued (see `awaitWritesIndexed`). It
+  // reads the jobs table, so it answers the same on every replica.
+  writeIndexOutcomes(
+    clientRequestIds: string[],
     waitMs: number,
-  ): Promise<WriteIndexOutcome>;
+    opts?: { untilQueued?: true },
+  ): Promise<WriteIndexOutcome[]>;
   // The realm's index rows that failed to index or carry a finding, and its
   // renderings whose transient render failures used up their retries, each
   // ordered by type and URL. Given `urls` (spelled as `boxel_index.url`),
@@ -255,9 +302,50 @@ export interface RealmProcedureHost {
     runId: string,
     viewer: string,
   ): Promise<LooseSingleCardDocument | undefined>;
-  // Whether the user's sessions were revoked after a session issued at
-  // `issuedAt` (epoch seconds) was minted.
-  sessionRevoked(user: string, issuedAt: number): Promise<boolean>;
+  // The automation views' answers for `viewer`, who is looking (see
+  // `automationViewer`): an automation card's status (`answerAutomationStatus`),
+  // the realm's automations (`answerAutomationList`), the automations in
+  // other realms that read it (`answerAutomationReaderList`), an
+  // automation's runs (`answerAutomationRunList`), and the webhooks an
+  // automation may name (`answerAutomationWebhooks`). Each tells a viewer
+  // who isn't a direct writer of the realm only that.
+  automationStatus(
+    query: AutomationStatusInput & { viewer: string | undefined },
+  ): Promise<AutomationStatusAnswer>;
+  automationList(viewer: string | undefined): Promise<AutomationListAnswer>;
+  automationReaderList(
+    viewer: string | undefined,
+  ): Promise<{ status: 200; document: AutomationReaderListDocument }>;
+  automationRunList(
+    query: AutomationRunListInput & { viewer: string | undefined },
+  ): Promise<AutomationRunListAnswer>;
+  automationWebhooks(
+    viewer: string | undefined,
+  ): Promise<AutomationWebhooksAnswer>;
+  // Appends a run's script lines to its log, none of them carrying any of
+  // `secrets`, and reports the run's change where they record a milestone or
+  // a task. Answers how many it stored and dropped.
+  appendScriptRunLog(
+    run: AutomationRunCall,
+    lines: RunLogLine[],
+    secrets: string[],
+  ): Promise<{ stored: number; dropped: number }>;
+  // Checks each operation the run's automation declares as the run's
+  // identity (see `Realm.admitRunOperations`).
+  admitRunOperations(run: AutomationRunCall): Promise<RunAdmissionAnswer>;
+  // Commits the run's overlay in this realm, and logs on the run what the
+  // commit did (see `Realm.commitRunOverlay`). A commit that fails while
+  // writing is thrown.
+  commitRunOverlay(run: AutomationRunCall): Promise<RunCommitOutcome>;
+  // Whether this realm would commit the run's files now, writing and
+  // claiming nothing (see `Realm.checkRunCommit`).
+  checkRunCommit(run: AutomationRunCall): Promise<RunCommitCheckOutcome>;
+  // Starts the follow of the automations' key approvals a worker's index
+  // pass asks for: those it touched, or, after a from-scratch pass
+  // (`undefined`), every one. It settles on its own.
+  startKeyApprovalFollow(
+    touched: FollowAutomationKeyApprovalsRequest | undefined,
+  ): void;
   // A type's entry in the realm's definition cache, read without rendering
   // anything: found, or why not (`CachedDefinitionEntryResult`).
   cachedDefinitionEntry(
@@ -313,8 +401,14 @@ export interface RealmProcedureHost {
   // instance for the URL.
   cardDependencies(url: URL): Promise<string[]>;
   // Lints and autofixes a module's source under its file name, as the
-  // realm's lint job does, or as the adapter's `lintStub` does in a test.
-  lint(args: Required<LintArgs>): Promise<LintResult>;
+  // realm's lint job does, or as the adapter's `lintStub` does in a test. The
+  // modules it imports are read as `readAs` may read them
+  // (`LintArgs.imports`), and not at all without it.
+  lint(args: {
+    source: string;
+    filename: string;
+    readAs?: string;
+  }): Promise<LintResult>;
   // The realm's permission rows, as the database holds them.
   realmPermissions(): Promise<RealmPermissions>;
   // Whether any user the permissions name administers the realm (see
@@ -472,6 +566,17 @@ export interface RealmProcedureHost {
     clearance: Clearance,
     write: AtomicWrite,
   ): Promise<AtomicWritten | Refusal>;
+  // Cancels the realm's indexing jobs that are running, or every one of them,
+  // running or waiting to run.
+  cancelIndexingJobs(which: 'running' | 'all'): Promise<void>;
+  // Queues a reindex of the realm at the priority of a user's request, and
+  // returns once the job is queued. `clearLastModified` forgets when each
+  // file was last indexed, so every file is re-indexed.
+  queueReindex(opts: { clearLastModified: boolean }): Promise<void>;
+  // Re-indexes the URLs, each in the realm, as if each had been written,
+  // with what depends on them, attributed to `initiatedBy`, and tells the
+  // realm's subscribers what the pass invalidated.
+  invalidateIndex(urls: URL[], initiatedBy: string | null): Promise<void>;
 }
 
 // An index row as a dependency report reads it.

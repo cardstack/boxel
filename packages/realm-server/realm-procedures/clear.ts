@@ -29,7 +29,8 @@
 //    by the controller, and not here.
 // 5. The target: nothing to judge for the caller; for a realm, its ACL
 //    (the caller's own row, `*`, and `users` for a user with an account),
-//    the realm's administrators for `administer`, its direct writers for a
+//    the realm's administrators for `administer` or where the posture asks
+//    for them at another level (`asAdministrator`), its direct writers for a
 //    call made in a person's name; for several realms, which the caller
 //    reads, which it reaches only through their policy, and which serve it
 //    nothing (`clearRealms`). For a caller who presented no credential on a
@@ -148,6 +149,12 @@ export async function clear<C extends ServerCallers>(
   if (target.kind === 'server') {
     throw new Error(
       `the realm server's Clear does not clear a ${target.kind} target (${descriptor.name})`,
+    );
+  }
+
+  if (posture.asAdministrator && target.kind !== 'realm') {
+    throw new Error(
+      `${descriptor.name} asks for administrators, which are judged only for a realm target`,
     );
   }
 
@@ -476,9 +483,16 @@ function credentialRefusal(
   // Code the caller chose may run in a render only under a tab token, which
   // holds it to the grant (ADR 021 §1.5). A route with no tab-token path
   // refuses every credential with a ceiling, before the ceiling is asked:
-  // more scope wouldn't admit it, so the caller is told what would.
+  // more scope wouldn't admit it, so the caller is told what would. A route
+  // that mints tab tokens admits an OAuth access token's caller, whose grant
+  // they are minted from, and refuses the rest.
+  let mintsTabTokens =
+    posture.rendersCallersCode === 'under-tab-tokens' &&
+    via === 'oauth' &&
+    requester.oauth?.grant !== undefined;
   if (
     posture.rendersCallersCode &&
+    !mintsTabTokens &&
     (requester.oauth !== undefined || limits.ceiling !== undefined)
   ) {
     return refusal(
@@ -578,10 +592,15 @@ async function judgeRealm(
       )
     : [...(rows['*'] ?? [])];
 
+  // A route that asks for the realm's administrators at `read` or `write`
+  // (`asAdministrator`) admits the callers `administer` does. The archived
+  // seal still applies at the route's own level: only `administer` passes it
+  // (ADR 056 §1.5).
+  let administers = level === 'administer' || posture.asAdministrator === true;
   let allowed: boolean;
   if (requester.kind === 'worker') {
     allowed = true;
-  } else if (level === 'administer') {
+  } else if (level === 'administer' || posture.asAdministrator) {
     allowed =
       !!user &&
       isRealmAdministrator(
@@ -605,14 +624,15 @@ async function judgeRealm(
     if (!user) {
       return refusal(
         requester,
-        level === 'administer' ? 'final' : 'unauthenticated',
+        administers ? 'final' : 'unauthenticated',
         { code: 'authentication-required' },
-        `Authorization required for realm ${target.realm}`,
+        posture.messages?.unauthenticated?.(target.realm) ??
+          `Authorization required for realm ${target.realm}`,
       );
     }
     return refusal(
       requester,
-      level === 'administer' ? 'final' : 'insufficient',
+      administers ? 'final' : 'insufficient',
       { code: 'forbidden' },
       posture.messages?.forbidden?.(user, target.realm) ??
         `${user} does not have enough permission to ${level} ${target.realm}`,
