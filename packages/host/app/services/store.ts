@@ -790,9 +790,22 @@ export default class StoreService extends Service implements StoreInterface {
     this.store = this.createCardStore();
   }
 
+  // A read still out was asked for by the identity this empties, so its entry
+  // goes too: a caller that adopted it would be handed an instance of the
+  // superseded code, or one nothing puts back into the emptied store. The read
+  // itself asks again when it finds itself superseded; see `#isSuperseded`.
   #resetIdentityInPlace() {
     this.#identityEpoch++;
     this.store.reset();
+    this.inflightGetCards = new Map();
+    this.inflightGetFileMeta = new Map();
+  }
+
+  // Whether the store was emptied in place since a read began. One whose store
+  // was replaced outright, as at the end of a session, has nobody left to
+  // answer, so it isn't asked again.
+  #isSuperseded(identityMap: CardStore, identityEpoch: number): boolean {
+    return this.store === identityMap && this.#identityEpoch !== identityEpoch;
   }
 
   refreshReferencesForCodeChange(
@@ -4345,6 +4358,23 @@ export default class StoreService extends Service implements StoreInterface {
     let deferred: Deferred<T | CardErrorJSONAPI> | undefined;
     let buildingFromSource: string | undefined;
     let id = asURL(idOrDoc, this.network.virtualNetwork);
+    let identityMap = this.store;
+    let identityEpoch = this.#identityEpoch;
+    // What the store holds for this card now, from whichever read of the
+    // current identity gets there first.
+    let readAgain = async () => {
+      let current = await this.getCardInstance<T>({
+        idOrDoc,
+        relativeTo,
+        opts: { ...opts, noCache: undefined },
+      });
+      deferred?.fulfill(current);
+      return current;
+    };
+    let mustReadAgain = () =>
+      typeof idOrDoc === 'string' &&
+      !isLocalId(idOrDoc) &&
+      this.#isSuperseded(identityMap, identityEpoch);
     // A read that reports the index's state answers a different question
     // from every other read of the card, so it neither shares their in-flight
     // read nor offers its own to them.
@@ -4529,6 +4559,9 @@ export default class StoreService extends Service implements StoreInterface {
         doc.data.id!, // normalized above to a URL/RRI by isResolvableInstanceId
         opts?.dependencyTrackingContext,
       );
+      if (mustReadAgain()) {
+        return await readAgain();
+      }
       // in case the url is an alias for the id (like index card without the
       // "/index") we also add this
       this.store.setCard(url, instance);
@@ -4542,8 +4575,15 @@ export default class StoreService extends Service implements StoreInterface {
         this.setIdentityContext(instance);
         await this.startAutoSaving(instance);
       }
+      if (mustReadAgain()) {
+        return await readAgain();
+      }
       return instance as T;
     } catch (error: any) {
+      if (mustReadAgain()) {
+        // The error may be the superseded code's own.
+        return await readAgain();
+      }
       let errorResponse = processCardError(id, error);
       let cardError = errorResponse.errors[0];
       // A card this tab is already running outranks the realm's report that it
@@ -4634,6 +4674,8 @@ export default class StoreService extends Service implements StoreInterface {
     if (!id) {
       throw new Error('file-meta reads require a URL id');
     }
+    let identityMap = this.store;
+    let identityEpoch = this.#identityEpoch;
     let working = this.inflightGetFileMeta.get(id);
     if (working) {
       return working as Promise<T | CardErrorJSONAPI>;
@@ -4675,6 +4717,14 @@ export default class StoreService extends Service implements StoreInterface {
           dependencyTrackingContext: opts?.dependencyTrackingContext,
         },
       );
+      if (this.#isSuperseded(identityMap, identityEpoch)) {
+        let current = await this.getFileMetaInstance<T>({
+          idOrDoc,
+          opts: { ...opts, noCache: undefined },
+        });
+        deferred.fulfill(current);
+        return current;
+      }
       this.setIdentityContext(fileInstance as unknown as FileDef, 'file-meta');
       // The realm may serve the doc id in canonical prefix form (e.g.
       // `@cardstack/skills/...`) while the caller asked by URL. Register the
