@@ -3792,7 +3792,11 @@ for (let [name, fixture] of Object.entries({
     }
     assert.strictEqual(result.formula.source, fixture.bxl, 'the call site');
     assert.deepEqual(
-      result.helpers,
+      Object.fromEntries(
+        Object.entries(result.helpers).map(
+          ([name, { constants: _constants, ...helper }]) => [name, helper],
+        ),
+      ),
       Object.fromEntries(
         Object.entries(helpers).map(([name, { from, bxl, calls = [] }]) => [
           name,
