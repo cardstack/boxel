@@ -1,0 +1,19 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "Access and limits",
+      "summary": "Who can see a notification, what one may say, and how much a request may ask for.",
+      "group": "How it works",
+      "body": "Notification titles and details can reveal what someone is working on, so every thread is private to a single user.\n\n| Capability               | Who is allowed                                                                       |\n| ------------------------ | ------------------------------------------------------------------------------------ |\n| Read or update a thread  | Only the thread's owner, authenticated with a realm server token                     |\n| Check if a thread exists | Only the thread's owner; any other user receives a 404 identical to a missing thread |\n| Create a thread          | Only code running inside the realm server                                            |\n| Read the card            | Only the thread's owner, who can't change it              |\n| Approve use of a key     | Only the key's owner, inside the secure window                                       |\n\n## Allowed thread content\n\nThreads may include a key name, workspace name, hostname, and card URL, and must never contain a key's secret value.\n\n## Key approval isolation\n\nThe notification panel renders inside the main Boxel app, which also runs cards written by other users. Placing key approval controls directly in the panel would allow a malicious card to spoof that interface. For that reason, **Review** and **Share a key** open the secure window, which runs on its own origin and renders the approval details itself. A person always approves key usage in the secure window; no rule or model can approve a key on your behalf.\n\n## Operational limits\n\n| Limit                                    | Value    |\n| ---------------------------------------- | -------- |\n| Maximum threads in one clear or restore  | 1,000    |\n| Maximum snooze duration                  | 1 year   |\n| Maximum body size for single-thread POST | 1 KB     |\n| Maximum body size for clear or restore   | 128 KB   |\n",
+      "samples": [],
+      "pictures": []
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../notification-lab/page",
+        "name": "NotificationLabPage"
+      }
+    }
+  }
+}

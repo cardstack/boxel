@@ -1,0 +1,76 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "summary": "How Boxel tells you what needs you, with pictures of the real thing and buttons that send samples."
+    },
+    "relationships": {
+      "pages.0": {
+        "links": {
+          "self": "../NotificationLabPage/overview"
+        }
+      },
+      "pages.1": {
+        "links": {
+          "self": "../NotificationLabPage/where-it-goes"
+        }
+      },
+      "pages.2": {
+        "links": {
+          "self": "../NotificationLabPage/actions"
+        }
+      },
+      "pages.3": {
+        "links": {
+          "self": "../NotificationLabPage/toasts-and-banners"
+        }
+      },
+      "pages.4": {
+        "links": {
+          "self": "../NotificationLabPage/sending"
+        }
+      },
+      "pages.5": {
+        "links": {
+          "self": "../NotificationLabPage/adding-a-kind"
+        }
+      },
+      "pages.6": {
+        "links": {
+          "self": "../NotificationLabPage/http-api"
+        }
+      },
+      "pages.7": {
+        "links": {
+          "self": "../NotificationLabPage/thread"
+        }
+      },
+      "pages.8": {
+        "links": {
+          "self": "../NotificationLabPage/architecture"
+        }
+      },
+      "pages.9": {
+        "links": {
+          "self": "../NotificationLabPage/access-and-limits"
+        }
+      },
+      "pages.10": {
+        "links": {
+          "self": "../NotificationLabPage/setup"
+        }
+      },
+      "pages.11": {
+        "links": {
+          "self": "../NotificationLabPage/try-the-panel"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../notification-lab",
+        "name": "NotificationLab"
+      }
+    }
+  }
+}

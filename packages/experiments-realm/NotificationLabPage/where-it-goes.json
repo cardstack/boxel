@@ -1,0 +1,31 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "Where a notification goes",
+      "summary": "How a notification gets its group in the panel and its place in the bell’s number.",
+      "group": "Start here",
+      "body": "Senders do not choose badge colors, panel sections, or alert behavior directly. Instead, Boxel calculates where each notification appears from four properties on the thread and its latest entry: `kind`, `status`, `priority`, and the entry's `eventKind`. The buttons on this page send one of each to your own panel.\n\n## Notification levels\n\nBoxel computes a thread's **level** from its `status` and `priority` whenever the thread is read:\n\n| Level     | Code value  | Condition                                                | Behavior in the UI                                                                             |\n| --------- | ----------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |\n| Update    | `info`      | `status` is anything other than `needs-attention`        | Listed in the updates section at the bottom of the panel; unread ones show a dot on the bell |\n| Needs you | `needs-you` | `status` is `needs-attention`                            | Shown as its own row and adds 1 to the bell's number                                    |\n| Urgent    | `urgent`    | `status` is `needs-attention` and `priority` is `urgent` | Shown in the top group; the bell's number turns red and gains a warning sign                      |\n\n## Groups\n\nRows that need you are divided into three groups:\n\n1. **Stopped**: All threads at the `urgent` level.\n2. **Waiting for your OK**: Threads with `kind` set to `approval`.\n3. **Worth a look**: Remaining threads at the `needs-you` level, displayed as compact single-line rows.\n\nWithin each group, threads are ordered with the most recently updated item first.\n\n## Grouping into one row\n\nMultiple threads can collapse into a single row in two cases:\n\n- **Matching approval questions:** Approval threads that carry the same `data.question` value share one row (for example, several automations requesting permission to use the same key for identical calls). Reviewing that row handles all of them together.\n- **Repeated alerts for the same target:** Threads that share the same `source`, `title`, and target card combine into one row that displays how many times the issue occurred. Approvals and mentions are never merged this way.\n\nThe badge number counts visible rows rather than underlying threads, so the count on the bell always matches the panel.\n",
+      "samples": ["urgent", "approval", "needs-you", "update"],
+      "pictures": [
+        {
+          "alt": "The notifications panel open beside a workspace, with a stopped key, an approval, a key near its limit and one folded update.",
+          "caption": "The panel beside a workspace, with a row in each group."
+        }
+      ]
+    },
+    "relationships": {
+      "pictures.0.image": {
+        "links": {
+          "self": "../notification-lab/pictures/panel.png"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../notification-lab/page",
+        "name": "NotificationLabPage"
+      }
+    }
+  }
+}

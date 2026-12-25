@@ -1,0 +1,31 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "Thread data model",
+      "summary": "What a thread holds, the two logs it is worked out from, and the rules it keeps.",
+      "group": "How it works",
+      "body": "A notification **thread** belongs to a single user and is uniquely identified by its `threadKey` (for example, `key-limit:share:<id>:day:<resetsAt>`). Appending with an existing `threadKey` adds a new entry to that thread, while appending with a new `threadKey` creates a new thread. Send the first sample, then make it worse and settle it, to watch one thread change.\n\n## Thread and entry fields\n\n| Field                        | Purpose                                                                                                      |\n| ---------------------------- | ------------------------------------------------------------------------------------------------------------ |\n| `title`, `detail`, `source`  | Display text for the row and the name of the feature or resource it refers to                                |\n| `kind`, `status`, `priority` | Inputs used to determine routing, grouping, and alerting                                                     |\n| `level`                      | Derived from `status` and `priority` whenever the thread is read; never stored directly                      |\n| `targetCard`, `action`       | Destination for **Open** and any specialized action button                                                   |\n| `expiresAt`                  | Timestamp after which the thread reads as resolved without requiring a manual close                          |\n| `lastSeq`, `readSeq`         | Sequence number of the latest entry and the latest entry the user has seen; unread means `lastSeq > readSeq` |\n| `snoozedUntil`               | Timestamp until which the thread remains hidden                                                              |\n| `resolvedAt`, `resolution`   | Timestamp and label recording when and how the thread ended                                                  |\n| `canUndo`                    | True when the user settled the thread and no new entry has arrived since                                     |\n| `rev`                        | Monotonically increasing revision number used by tabs to discard stale updates                               |\n\n## Two logs\n\nA thread is what its two logs add up to. An **entry** in `events.jsonl` is something that happened: its kind, a label, and what it changed. A **receipt** in `receipts.jsonl` is something you did: read, snooze, wake, resolve, dismiss, or undo. Lines are only ever added, and each carries the next `rev`.\n\nThe realm server applies a new line with the same code that replays the logs, `applyEntry` and `applyReceipt` in `packages/runtime-common/notifications.ts`, so the working copy and a rebuild can't disagree.\n\n## Store invariants\n\nThe store enforces six rules on every write:\n\n- **Idempotent deduplication.** Appending a `dedupeKey` that already exists on the thread writes nothing and publishes no event.\n- **Escalation wakes snoozed threads.** If a new entry raises a thread's level, any active snooze is cleared immediately.\n- **Monotonic read marks.** `readSeq` only moves forward, so a delayed read receipt from another device cannot mark a thread unread.\n- **User settlements mark themselves read.** Resolving or dismissing a thread adds a receipt and advances `readSeq` in the same step, so your own action does not look like unread news.\n- **Open approvals cannot be dismissed or resolved.** Attempting to resolve or dismiss an unresolved approval returns a 409 error.\n- **Sequence-checked batch clear.** Clearing multiple threads only settles threads whose `lastSeq` still matches the sequence number the client saw.\n",
+      "samples": ["needs-you", "worse", "settle"],
+      "pictures": [
+        {
+          "alt": "A Notification card open in the app: its title, status, detail and the list of what happened.",
+          "caption": "The same thread as a card in the notifications realm."
+        }
+      ]
+    },
+    "relationships": {
+      "pictures.0.image": {
+        "links": {
+          "self": "../notification-lab/pictures/card.png"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../notification-lab/page",
+        "name": "NotificationLabPage"
+      }
+    }
+  }
+}
