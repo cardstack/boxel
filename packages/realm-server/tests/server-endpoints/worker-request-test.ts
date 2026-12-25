@@ -40,6 +40,7 @@ function signedPost(
     signature?: string;
     omitTimestamp?: boolean;
     omitSignature?: boolean;
+    contentType?: string;
   } = {},
 ) {
   let timestamp = String(opts.timestamp ?? Date.now());
@@ -48,7 +49,7 @@ function signedPost(
     workerRequestSignature(opts.secret ?? realmSecretSeed, timestamp, rawBody);
   let req = request
     .post('/_worker-request')
-    .set('Content-Type', 'application/json');
+    .set('Content-Type', opts.contentType ?? 'application/json');
   if (!opts.omitTimestamp) {
     req = req.set(WORKER_REQUEST_TIMESTAMP_HEADER, timestamp);
   }
@@ -261,6 +262,24 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         }),
       );
       assert.strictEqual(response.status, 404, 'HTTP 404');
+    });
+
+    test('reads a signed body sent as octet-stream once, for the signature and the work alike', async function (assert) {
+      let response = await signedPost(
+        serverRequest,
+        broadcastBody({
+          eventName: 'index',
+          indexType: 'incremental',
+          invalidations: [],
+          realmURL: 'http://127.0.0.1:9999/does-not-exist/',
+        }),
+        { contentType: 'application/octet-stream' },
+      );
+      assert.strictEqual(
+        response.status,
+        404,
+        'the work parsed the body the signature was checked over',
+      );
     });
 
     test('returns 400 for an unknown worker request type', async function (assert) {

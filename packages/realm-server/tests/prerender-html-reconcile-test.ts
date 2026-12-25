@@ -19,6 +19,7 @@ import {
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
   STALE_SHELL_FAILURE_RETRY_CAP,
   findPrerenderHtmlRejectionStreaks,
+  findStalePrerenderedHtmlRows,
   getQueueJobCoalesceHandler,
   insert,
   insertPermissions,
@@ -295,6 +296,139 @@ module(basename(import.meta.filename), function (hooks) {
       result,
       { realmsRepaired: 1, urlsEnqueued: 1, realmsInBackoff: 0 },
       'the absent row was repaired',
+    );
+  });
+
+  // The two tables are the largest in the schema, so the stale-rows reads
+  // must read the indexes migration `add-prerender-reconcile-indexes` built
+  // for them, whose predicates are the reads' own text. Sequential scans are
+  // switched off because the tables here are small enough for one to win.
+  test('the stale-rows reads use their indexes', async function (assert) {
+    let plans: string[] = [];
+    let explaining = Object.create(dbAdapter, {
+      withTransaction: {
+        value: (
+          fn: (
+            querier: (expression: Expression) => Promise<unknown>,
+          ) => unknown,
+          options: unknown,
+        ) =>
+          dbAdapter.withTransaction(
+            async (txQuerier) =>
+              await fn(async (expression) => {
+                if (String(expression[0]).startsWith('SET LOCAL')) {
+                  return await txQuerier(expression);
+                }
+                await txQuerier(['SET LOCAL enable_seqscan = off']);
+                plans.push(
+                  JSON.stringify(
+                    await txQuerier([
+                      'EXPLAIN (FORMAT JSON)',
+                      ...expression,
+                    ] as Expression),
+                  ),
+                );
+                return [];
+              }),
+            options as Parameters<PgAdapter['withTransaction']>[1],
+          ),
+      },
+    }) as PgAdapter;
+
+    await findStalePrerenderedHtmlRows(explaining);
+
+    let [behind, retries] = plans;
+    assert.ok(
+      behind?.includes('"boxel_index_live_generation_index"'),
+      'the generation comparison reads the live index rows from their index',
+    );
+    assert.ok(
+      behind?.includes('"prerendered_html_generation_index"'),
+      'the generation comparison reads the renderings from their index',
+    );
+    assert.ok(
+      retries?.includes('"prerendered_html_retry_lanes_index"'),
+      'the retry lanes read the renderings that carry a marker',
+    );
+  });
+
+  // The retry-lane read only sees renderings inside its index's predicate, so
+  // each condition of that predicate is checked here on a rendering carrying
+  // only it: one that dropped out of the predicate would still use the index,
+  // but its lane would stop retrying.
+  test('every retry-lane marker brings its rendering back to the sweep', async function (assert) {
+    const realmURL = 'http://example.com/markers/';
+    let markers: Record<
+      string,
+      {
+        errorDoc?: Record<string, unknown>;
+        diagnostics?: Record<string, unknown>;
+      }
+    > = {
+      'render-timeout': {
+        errorDoc: { message: 'timed out', renderTimeout: true },
+      },
+      'renderer-crashed': {
+        errorDoc: { message: 'crashed', rendererCrashed: true },
+      },
+      'visit-request-failure': {
+        errorDoc: {
+          message: 'aborted',
+          visitRequestFailure: true,
+          consecutiveVisitFailures: 1,
+        },
+      },
+      'gateway-error': {
+        errorDoc: { message: 'bad gateway', gatewayFailure: true },
+      },
+      'session-expired': {
+        errorDoc: { message: 'expired', sessionExpired: true },
+      },
+      'legacy-timeout-title': {
+        errorDoc: { title: 'Render timeout', message: 'timed out' },
+      },
+      'legacy-timeout-message': {
+        errorDoc: { message: 'Render timed-out after 30000 ms' },
+      },
+      'legacy-session-expiry': {
+        errorDoc: { status: 401, message: 'Refused: Token expired' },
+      },
+      'capture-errors': {
+        diagnostics: {
+          captureErrors: [{ name: 'hero', consecutiveFailures: 1 }],
+          captureFailureRenders: 1,
+        },
+      },
+      'stale-shell': {
+        diagnostics: { staleShellFailure: [{}], staleShellFailureRenders: 1 },
+      },
+      'gateway-withheld': {
+        diagnostics: { gatewayFailure: [{}], gatewayFailureRenders: 1 },
+      },
+      // A deterministic render error is the recorded outcome, not a retry.
+      control: { errorDoc: { message: 'the card threw' } },
+    };
+    for (let [name, { errorDoc, diagnostics }] of Object.entries(markers)) {
+      let url = `${realmURL}${name}.json`;
+      await seedIndexRow({ url, realmURL, generation: 5 });
+      await seedPrerenderedHtmlRow({
+        url,
+        realmURL,
+        generation: 5,
+        errorDoc,
+        diagnostics,
+        renderedMinutesAgo: 60,
+      });
+    }
+
+    let found = (await findStalePrerenderedHtmlRows(dbAdapter))
+      .map(({ url }) => url.slice(realmURL.length, -'.json'.length))
+      .sort();
+    assert.deepEqual(
+      found,
+      Object.keys(markers)
+        .filter((name) => name !== 'control')
+        .sort(),
     );
   });
 
