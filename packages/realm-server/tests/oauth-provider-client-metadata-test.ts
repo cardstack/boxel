@@ -73,9 +73,10 @@ const REAL_DOCUMENTS = JSON.parse(
     join(import.meta.dirname, 'oauth-client-metadata-documents.json'),
     'utf8',
   ),
-) as Record<'claude-code' | 'claude-ai' | 'codex', RealDocument>;
+) as Record<'claude-code' | 'claude-ai' | 'chatgpt' | 'codex', RealDocument>;
 const CLAUDE_CODE = REAL_DOCUMENTS['claude-code'].document;
 const CLAUDE_AI = REAL_DOCUMENTS['claude-ai'].document;
+const CHATGPT = REAL_DOCUMENTS.chatgpt.document;
 const CODEX = REAL_DOCUMENTS.codex.document;
 
 const AUTHORIZATION = '/_oauth-provider/auth';
@@ -254,6 +255,20 @@ module(basename(import.meta.filename), function () {
       ]);
     });
 
+    test('a document that prefers another token endpoint method but supports none is a public client', function (assert) {
+      let metadata: Record<string, unknown> = { ...CHATGPT };
+      documents.validate(undefined, 'boxel_checks', undefined, metadata);
+      assert.deepEqual(metadata, {
+        client_id: CHATGPT.client_id,
+        client_name: 'ChatGPT',
+        redirect_uris: CHATGPT.redirect_uris,
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+        application_type: 'web',
+      });
+    });
+
     test('a document is held to the rules a registration meets', function (assert) {
       let cases: [string, Record<string, unknown>][] = [
         [
@@ -282,6 +297,14 @@ module(basename(import.meta.filename), function () {
           {
             redirect_uris: ['http://127.0.0.1/callback'],
             token_endpoint_auth_method: 'client_secret_basic',
+          },
+        ],
+        [
+          'a token endpoint method other than none, without none among those it supports',
+          {
+            redirect_uris: ['http://127.0.0.1/callback'],
+            token_endpoint_auth_method: 'private_key_jwt',
+            token_endpoint_auth_methods_supported: ['private_key_jwt'],
           },
         ],
         [
@@ -657,6 +680,7 @@ module(basename(import.meta.filename), function () {
         }
         documentServer.serve(CLAUDE_CODE);
         documentServer.serve(CLAUDE_AI);
+        documentServer.serve(CHATGPT);
         documentServer.serve(CODEX);
         // The stub is on loopback, which the outbound guard refuses but for
         // its development allowlist.
@@ -686,9 +710,13 @@ module(basename(import.meta.filename), function () {
     function authorize(
       clientId: string,
       redirectURI: string,
-      { caller = CALLER }: { caller?: string } = {},
+      {
+        caller = CALLER,
+        params = {},
+      }: { caller?: string; params?: Record<string, string> } = {},
     ) {
       let query = new URLSearchParams({
+        ...params,
         client_id: clientId,
         response_type: 'code',
         redirect_uri: redirectURI,
@@ -871,6 +899,23 @@ module(basename(import.meta.filename), function () {
           'https://claude.ai/api/mcp/auth_callback',
         ),
         'claude.ai',
+      );
+    });
+
+    test("ChatGPT's document is accepted, and its request with ui_locales starts an interaction", async function (assert) {
+      assert.strictEqual(
+        CHATGPT.token_endpoint_auth_method,
+        'private_key_jwt',
+        'the document prefers private_key_jwt',
+      );
+      assertStarted(
+        assert,
+        await authorize(
+          CHATGPT.client_id,
+          'https://chatgpt.com/connector_platform_oauth_redirect',
+          { params: { ui_locales: 'en-US' } },
+        ),
+        'chatgpt',
       );
     });
 

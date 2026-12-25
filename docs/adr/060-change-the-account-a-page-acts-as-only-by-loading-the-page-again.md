@@ -35,10 +35,14 @@ account's credential.
 
 The app MUST redeem the incoming credential before it signs the outgoing
 account out, so a credential that fails leaves the outgoing account signed
-in. It MUST then sign out the outgoing account's Matrix device and forget its
-realm session tokens before it boots the incoming account. Unsaved edits
-SHOULD be sent before the page leaves for the secure origin, within the time
-limit sign-out uses.
+in. It MUST then send the request that signs out the outgoing account's Matrix
+device, and forget its realm session tokens, before it boots the incoming
+account. The boot MUST NOT wait for that request's answer, and the request MUST
+be able to finish after the page goes away. If the request fails while the page
+is open, the app MUST report the failure to client telemetry once the incoming
+account is up, unless the outgoing session had already ended. If that account
+doesn't boot, the failure MAY go unreported. Unsaved edits SHOULD be sent before
+the page leaves for the secure origin, within the time limit sign-out uses.
 
 ### 1.3. Other tabs
 
@@ -61,6 +65,11 @@ admin account to every card the test account had open. The old account's
 modules, timers, listeners and patched globals also stayed alive in the new
 session; signing out resets the app's services but can't unload code that
 has run. Only a page load separates two accounts [1].
+
+Signing the outgoing device out can take the Matrix server many seconds when
+its database is slow, and nothing in the incoming account's boot depends on
+the answer. The request goes out before the boot, rather than after it, so a
+boot that fails can't stop it from being sent.
 
 A page load costs about what opening a new tab does. The cards that were open
 come back from the URL's operator mode state, so a switch lands on the same
