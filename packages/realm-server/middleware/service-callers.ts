@@ -7,8 +7,9 @@
 // `operatorAuthorization` (`middleware/index.ts`).
 //
 // Two services sign the body of their request, so their Identify reads the
-// body to check the signature; the codec reads it again from the request's
-// cached body (`fetchRequestFromContext`).
+// body with `readRequestText`, which keeps it on the context whatever its
+// content type, to check the signature; the codec's `fetchRequestFromContext`
+// then reads that kept body rather than the consumed stream.
 
 import type Koa from 'koa';
 import { logger, type DBAdapter } from '@cardstack/runtime-common';
@@ -25,6 +26,7 @@ import { retrieveUserSessionClaim } from '../utils/jwt.ts';
 import { isAuthorizedToViewMonitoring } from '../utils/monitoring.ts';
 import {
   fetchRequestFromContext,
+  readRequestText,
   sendResponseForUnauthorizedRequest,
   setContextResponse,
   setRequester,
@@ -78,12 +80,11 @@ export function workerRequestAuthorization(
   realmSecretSeed: string,
 ): Middleware {
   let guard: Middleware = async (ctxt, next) => {
-    let request = await fetchRequestFromContext(ctxt);
     let auth = verifyWorkerRequest({
       secret: realmSecretSeed,
       timestamp: ctxt.get(WORKER_REQUEST_TIMESTAMP_HEADER),
       signature: ctxt.get(WORKER_REQUEST_SIGNATURE_HEADER),
-      rawBody: await request.text(),
+      rawBody: await readRequestText(ctxt),
       now: Date.now(),
     });
     if (!auth.ok) {
@@ -102,6 +103,7 @@ export function workerRequestAuthorization(
 // with the billing package's own 400.
 export function stripeAuthorization(): Middleware {
   let guard: Middleware = async (ctxt, next) => {
+    await readRequestText(ctxt);
     let refused = await refusedStripeDelivery(
       await fetchRequestFromContext(ctxt),
     );
