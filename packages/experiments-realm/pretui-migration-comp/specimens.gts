@@ -165,12 +165,13 @@ export const ComponentSpecimen: TemplateOnlyComponent<ComponentSpecimenSignature
   <template>
     <article class='specimen' data-comp-component={{@label}} ...attributes>
       <h3>{{@label}}</h3>
-      <div class='side'>
-        <span class='source'>boxel-ui
-          {{if @from @from '(no equivalent)'}}</span>
-        <div class='states'>{{yield to='before'}}</div>
-      </div>
-      <div class='side'>
+      {{#if (has-block 'before')}}
+        <div class='side'>
+          <span class='source'>boxel-ui {{@from}}</span>
+          <div class='states'>{{yield to='before'}}</div>
+        </div>
+      {{/if}}
+      <div class='side' data-only={{unless (has-block 'before') 'true'}}>
         <span class='source'>{{@to}}</span>
         <div class='states'>{{yield to='after'}}</div>
       </div>
@@ -195,6 +196,9 @@ export const ComponentSpecimen: TemplateOnlyComponent<ComponentSpecimenSignature
         align-content: start;
         gap: var(--boxel-sp-xs);
       }
+      .side[data-only] {
+        grid-column: 2 / -1;
+      }
       .source {
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-xs);
@@ -209,6 +213,9 @@ export const ComponentSpecimen: TemplateOnlyComponent<ComponentSpecimenSignature
       @container comp (width < 44rem) {
         .specimen {
           grid-template-columns: minmax(0, 1fr);
+        }
+        .side[data-only] {
+          grid-column: auto;
         }
       }
     </style>

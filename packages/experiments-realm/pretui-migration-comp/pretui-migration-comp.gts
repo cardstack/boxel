@@ -1,4 +1,4 @@
-import { fn, get } from '@ember/helper';
+import { fn, get, hash } from '@ember/helper';
 import { on } from '@ember/modifier';
 
 import {
@@ -6,8 +6,10 @@ import {
   Component,
   StringField,
   contains,
+  containsMany,
   field,
   linksTo,
+  linksToMany,
   type Format,
 } from '@cardstack/base/card-api';
 import AddressField from '@cardstack/base/address';
@@ -41,6 +43,7 @@ import DateTimeField from '@cardstack/base/datetime';
 import EmailField from '@cardstack/base/email';
 import enumField from '@cardstack/base/enum';
 import EthereumAddressField from '@cardstack/base/ethereum-address';
+import { DefaultFormatsProvider } from '@cardstack/base/field-component';
 import { SocialMediaLink } from '@cardstack/base/join-the-community';
 import MarkdownField from '@cardstack/base/markdown';
 import NumberField from '@cardstack/base/number';
@@ -70,9 +73,10 @@ import { FittedCard } from '@cardstack/boxel-ui/components';
 import LayersIcon from '@cardstack/boxel-icons/layers';
 
 import { Button } from '@cardstack/pretui/components/button';
-import { not, or } from '@cardstack/pretui/helpers';
+import { eq, not, or } from '@cardstack/pretui/helpers';
 
 import { ComponentSpecimens } from './component-specimens';
+import { PretuiOnlySpecimens } from './pretui-only-specimens';
 import { CompSection, FieldSpecimen } from './specimens';
 
 const RoastField = enumField(StringField, {
@@ -89,7 +93,7 @@ interface FieldEntry {
   formats: Format[];
   wide?: boolean;
   editOnDemand?: boolean;
-  // A linked card. Its views read the card, so they can't draw an empty link.
+  // For a link whose card's own views can't draw an empty link.
   linked?: boolean;
 }
 
@@ -306,12 +310,29 @@ const FIELD_SECTIONS: FieldSection[] = [
       },
     ],
   },
+  {
+    id: 'lists',
+    title: 'Lists and links',
+    fields: [
+      { name: 'flavors', label: 'List of values', formats: ALL },
+      {
+        name: 'warehousePhones',
+        label: 'List of fields',
+        formats: ALL,
+        wide: true,
+      },
+      { name: 'guide', label: 'Linked card', formats: ALL, wide: true },
+      { name: 'references', label: 'Linked cards', formats: ALL, wide: true },
+    ],
+  },
 ];
 
 const COMPONENTS_SECTION = { id: 'components', title: 'Components' };
+const PRETUI_ONLY_SECTION = { id: 'pretui-only', title: 'More components' };
 const SECTION_LINKS = [
   ...FIELD_SECTIONS.map(({ id, title }) => ({ id, title })),
   COMPONENTS_SECTION,
+  PRETUI_ONLY_SECTION,
 ];
 
 class Isolated extends Component<typeof PretuiMigrationComp> {
@@ -359,7 +380,17 @@ class Isolated extends Component<typeof PretuiMigrationComp> {
                 as |format|
               >
                 {{#if (or (not entry.linked) (get @model entry.name))}}
-                  <FieldView @format={{format}} />
+                  {{#if (eq format 'edit')}}
+                    {{! A list draws its items in the default format, so the
+                        default has to be edit for them to show their editors. }}
+                    <DefaultFormatsProvider
+                      @value={{hash cardDef='fitted' fieldDef='edit'}}
+                    >
+                      <FieldView @format={{format}} />
+                    </DefaultFormatsProvider>
+                  {{else}}
+                    <FieldView @format={{format}} />
+                  {{/if}}
                 {{else}}
                   No card linked
                 {{/if}}
@@ -375,6 +406,14 @@ class Isolated extends Component<typeof PretuiMigrationComp> {
         @note='Each boxel-ui component comes first, then its replacement. The main example of each control shares its value across both sides.'
       >
         <ComponentSpecimens />
+      </CompSection>
+
+      <CompSection
+        @sectionId={{PRETUI_ONLY_SECTION.id}}
+        @title={{PRETUI_ONLY_SECTION.title}}
+        @note='These show the Pret UI version only.'
+      >
+        <PretuiOnlySpecimens />
       </CompSection>
     </article>
     <style scoped>
@@ -591,6 +630,11 @@ export class PretuiMigrationComp extends CardDef {
   @field tool = contains(ToolField);
   @field skillReference = contains(SkillReference);
   @field searchResult = linksTo(() => SearchCardsResult);
+
+  @field flavors = containsMany(StringField);
+  @field warehousePhones = containsMany(ContactPhoneNumber);
+  @field guide = linksTo(() => CardDef);
+  @field references = linksToMany(() => CardDef);
 
   static isolated = Isolated;
   static embedded = Embedded;

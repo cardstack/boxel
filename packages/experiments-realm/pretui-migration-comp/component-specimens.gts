@@ -39,7 +39,6 @@ import { TabbedHeader, ViewSelector } from '@cardstack/boxel-ui/components';
 import { MenuDivider, MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import { Button } from '@cardstack/pretui/components/button';
-import { ButtonGroup } from '@cardstack/pretui/components/button-group';
 import { Checkbox } from '@cardstack/pretui/components/checkbox';
 import { Dialog } from '@cardstack/pretui/components/dialog';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
@@ -316,20 +315,6 @@ export class ComponentSpecimens extends GlimmerComponent {
             @size='l'
           >Large</Button>
         </div>
-      </:after>
-    </ComponentSpecimen>
-
-    <ComponentSpecimen @label='Button group' @to='Pret UI ButtonGroup'>
-      <:after>
-        <ButtonGroup
-          @label='Order actions'
-          @tone='neutral'
-          @appearance='outlined'
-        >
-          <Button>Receive</Button>
-          <Button>Split</Button>
-          <Button>Cancel</Button>
-        </ButtonGroup>
       </:after>
     </ComponentSpecimen>
 

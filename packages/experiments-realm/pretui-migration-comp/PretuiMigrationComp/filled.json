@@ -262,7 +262,24 @@
         "inclusionMode": "essential",
         "contentSummary": "How to grade a cupping table and write the notes up.",
         "alternateTitle": null
-      }
+      },
+      "flavors": ["Bergamot", "Peach", "Honey"],
+      "warehousePhones": [
+        {
+          "phoneNumber": "+12125550142",
+          "type": {
+            "index": 2,
+            "label": "Work"
+          }
+        },
+        {
+          "phoneNumber": "+12125550187",
+          "type": {
+            "index": 2,
+            "label": "Work"
+          }
+        }
+      ]
     },
     "relationships": {
       "searchResult": {
@@ -278,6 +295,21 @@
       "namedImage.image": {
         "links": {
           "self": "../../ImageDefPlayground/mango.png"
+        }
+      },
+      "guide": {
+        "links": {
+          "self": "../sample-skill"
+        }
+      },
+      "references.0": {
+        "links": {
+          "self": "../sample-skill"
+        }
+      },
+      "references.1": {
+        "links": {
+          "self": "../sample-search-result"
         }
       }
     },
