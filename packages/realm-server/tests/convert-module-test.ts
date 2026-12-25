@@ -60,9 +60,11 @@ function whyLeft(left: LeftField[], source: string) {
       ? field.reasons.map(
           ({ code, span }) => `${code}: ${source.slice(span.start, span.end)}`,
         )
-      : 'modules' in field
-        ? field.modules
-        : []),
+      : field.why === 'module-not-writable'
+        ? field.functions.map(({ module, name }) => `${name} in ${module}`)
+        : 'modules' in field
+          ? field.modules
+          : []),
   ]);
 }
 
@@ -649,6 +651,7 @@ export class Fee extends FieldDef {}`,
         as: { kind: 'local', name: 'StringField' },
       },
       helpers: {},
+      constants: [],
     });
     let [result] = await convertModules(
       [await moduleOf(source)],
@@ -684,6 +687,7 @@ export class Fee extends FieldDef {}`,
           source: body.includes('this.n') ? formula : '.m',
         },
         helpers: {},
+        constants: [],
       });
       let [result] = await convertModules(
         [await moduleOf(source)],
@@ -1287,7 +1291,7 @@ export class Sample extends CardDef {
         './price': `import { RATES } from './tables';
 import { jq } from '@cardstack/bxl';
 export const priced = (kind, n) => (RATES[kind] ?? 1) * n;
-// The BXL form of priced, for computed fields. Change both together.
+// The BXL form of priced, for computed fields. Change both together. It holds the values of RATES.
 export const helper_priced = jq\`def helper_priced($kind; $n): {"a": 2} as $RATES | js_mul(((js_index($RATES; $kind)) as $value | if $value == null then 1 else $value end); $n);\`;
 `,
       },
@@ -1298,7 +1302,7 @@ export const helper_priced = jq\`def helper_priced($kind; $n): {"a": 2} as $RATE
     });
   });
 
-  test("leaves a field that needs a helper added to a realm it can't write", async function (assert) {
+  test("leaves a field that needs a helper added to a module it can't write", async function (assert) {
     let source = `${HEAD}import { twice } from 'https://other.example/math';
 import { half } from './half';
 export class Sample extends CardDef {
@@ -1326,13 +1330,13 @@ export const Theme = () => Sample;
           'https://other.example/theme': theme,
         }),
         realmOf,
-        (realm) => realm === REALM,
+        (url) => realmOf(url) === REALM,
       );
       return whyLeft(left, source);
     };
     let cycle = ['Sample.b', 'import-cycle', `${REALM}half`];
     assert.deepEqual(await leftWith(twice), [
-      ['Sample.a', 'realm-not-writable', math],
+      ['Sample.a', 'module-not-writable', `twice in ${math}`],
       cycle,
     ]);
     assert.deepEqual(

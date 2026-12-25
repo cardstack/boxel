@@ -20,7 +20,13 @@ import LayoutGroup from 'glimmer-motion/layout-group';
 import motion from 'glimmer-motion/motion';
 import Presence from 'glimmer-motion/presence';
 import { setupMotion } from 'glimmer-motion/test-support';
-import { motionValue, type PanInfo, transformValue } from 'motion-dom';
+import {
+  frameData,
+  motionValue,
+  type PanInfo,
+  time,
+  transformValue,
+} from 'motion-dom';
 import { module, test } from 'qunit';
 
 import { captureEl, createRef, scrollWindowTo } from '../../helpers/capture-el';
@@ -204,14 +210,19 @@ module('Integration | motion | cypress | Drag Momentum', function (hooks) {
     trigger(D, 'pointerdown', 25, 900);
     await wait(300); // Simulate holding before flick
     trigger(D, 'pointermove', 25, 895);
-    await wait(50);
+    await nextFrame();
+    // Motion divides the flick's distance by the time since the last pointer
+    // sample, so a stalled frame before the release would read as a slow drag.
+    // Pinning Motion's clock and releasing in the same task makes the flick
+    // 100px in 50ms on any machine.
+    time.set(frameData.timestamp + 50);
     trigger(D, 'pointermove', 25, 800);
-    await wait(50);
     trigger(D, 'pointerup');
-    await wait(500);
     await should(assert, (a) => {
       const { top } = rect();
-      a.true(top < -200, `top ${top}`);
+      // 2000px/s coasts about 1600px. Measured from the pointerdown, the same
+      // flick is under 300px/s and coasts less than 250px.
+      a.true(top < -1000, `top ${top}`);
     });
   });
 

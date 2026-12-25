@@ -31,6 +31,7 @@ export * from './automation-tick.ts';
 export * from './automation-reconcile.ts';
 export * from './ai-batch-settle.ts';
 export * from './indexer.ts';
+export * from './job-queue-cleanup.ts';
 export * from './media-cache-gc.ts';
 export * from './oauth-provider-cleanup.ts';
 export * from './scoped-css-gc.ts';

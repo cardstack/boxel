@@ -111,6 +111,7 @@ export class FormulaResolver {
     this.#graph = graph;
     this.#translator = new HelperTranslator(
       (specifier, from) => graph.importedModule(specifier, from),
+      [],
       asTrackedBxl,
     );
   }

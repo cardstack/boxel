@@ -6394,6 +6394,9 @@ export class Batch {
   // each be forgotten at the next write, and the row would get more attempts
   // than the cap allows. The dead retries are read from the jobs table, so only
   // on Postgres and only for a run within the cap, the one a retry continues.
+  // A run whose failing job the queue has since deleted is past its retries,
+  // as the sweep reads it (`transientFailureJobGoneSQL`), so an attempt now
+  // starts a new run rather than continuing one counted without them.
   async #priorTransientRun(
     table: 'boxel_index' | 'prerendered_html',
     prior: PriorTransientAttempt | undefined,
@@ -6409,9 +6412,19 @@ export class Batch {
     ) {
       return undefined;
     }
+    let failingJobId = prior.diagnostics?.transientRenderFailureJobId;
+    if (this.#dbAdapter.kind === 'pg' && failingJobId != null) {
+      let [failingJob] = await query(this.#dbAdapter, [
+        'SELECT 1 AS found FROM jobs WHERE id =',
+        param(failingJobId),
+      ]);
+      if (!failingJob) {
+        return undefined;
+      }
+    }
     if (
       this.#dbAdapter.kind === 'pg' &&
-      prior.diagnostics?.transientRenderFailureJobId != null &&
+      failingJobId != null &&
       failedRenders >= 1 &&
       failedRenders <= TRANSIENT_RENDER_FAILURE_RETRY_CAP
     ) {

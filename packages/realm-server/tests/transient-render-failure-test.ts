@@ -398,6 +398,47 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('retries that died stay spent once the queue has deleted their jobs', async function (assert) {
+    await fixture.htmlPass(timesOut('n2'));
+    for (let i = 0; i < TRANSIENT_RENDER_FAILURE_RETRY_CAP; i++) {
+      await fixture.repairDied('n2', 0);
+    }
+    assert.deepEqual(
+      await fixture.transientSweepFinds(),
+      [],
+      'the failure and the dead repairs spend the retries',
+    );
+
+    // A month on, the job-queue cleanup has deleted the failing pass's job
+    // and the repairs, the only record that they ran.
+    await fixture.adapter.execute(
+      `DELETE FROM jobs WHERE job_type = 'prerender_html'`,
+    );
+    assert.deepEqual(
+      await fixture.transientSweepFinds(),
+      [],
+      'the row is not retried again',
+    );
+  });
+
+  test('a failure after the queue has deleted the failing job starts a new run', async function (assert) {
+    await fixture.htmlPass(timesOut('n2'));
+    // The job-queue cleanup has deleted the pass that recorded the failure.
+    await fixture.adapter.execute(
+      `DELETE FROM jobs WHERE job_type = 'prerender_html'`,
+    );
+    // Ages the row past its backoff, where a later failure would otherwise
+    // continue its run.
+    await fixture.transientSweepFinds();
+
+    await fixture.htmlPass(timesOut('n2'));
+    assert.strictEqual(
+      (await fixture.htmlRow('n2')).diagnostics?.transientRenderFailureRenders,
+      1,
+      'a new run, with retries of its own',
+    );
+  });
+
   test('a retry that fails after retries that died carries them in its run', async function (assert) {
     await fixture.htmlPass(timesOut('n2'));
     await fixture.repairDied('n2', 0);
