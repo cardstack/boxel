@@ -468,6 +468,11 @@ export class Worker {
         this.#queue.register(`media-cache-gc`, Tasks['mediaCacheGc'](taskArgs)),
       'scoped-css-gc': () =>
         this.#queue.register(`scoped-css-gc`, Tasks['scopedCssGc'](taskArgs)),
+      'job-queue-cleanup': () =>
+        this.#queue.register(
+          `job-queue-cleanup`,
+          Tasks['jobQueueCleanup'](taskArgs),
+        ),
       'oauth-provider-cleanup': () =>
         this.#queue.register(
           `oauth-provider-cleanup`,
