@@ -83,6 +83,8 @@ module('Integration | notification panel', function (hooks) {
   // Says anything on the stream, or, with nothing, ends it.
   let say: (event?: string, data?: object) => Promise<void>;
   let timesListed: number;
+  // What holds back the list the realm server has already read.
+  let listHeldBack: Promise<void> | undefined;
   let isUnreachable: boolean;
   let opened: string[];
   // Where the panel led to in the app.
@@ -105,6 +107,7 @@ module('Integration | notification panel', function (hooks) {
     opened = [];
     visited = [];
     timesListed = 0;
+    listHeldBack = undefined;
     isUnreachable = false;
     originals = new Map();
     changedMeanwhile = [];
@@ -181,7 +184,9 @@ module('Integration | notification panel', function (hooks) {
           .split('/');
         if (!id) {
           timesListed++;
-          return Response.json({ threads: [...held.values()] });
+          let threads = [...held.values()];
+          await listHeldBack;
+          return Response.json({ threads });
         }
         let thread = held.get(id)!;
         let body = JSON.parse(init.body as string);
@@ -853,6 +858,22 @@ module('Integration | notification panel', function (hooks) {
       assert
         .dom('[data-test-notification="late"]')
         .doesNotExist('what the realm server no longer has is gone');
+    });
+
+    test('what arrives while the list is on its way stays', async function (assert) {
+      await show();
+      let before = timesListed;
+      let send: () => void;
+      listHeldBack = new Promise((resolve) => (send = resolve));
+      let telling = say('missed');
+      await waitUntil(() => timesListed > before);
+      let telling2 = push({ ...KEY, id: 'new', title: 'Came meanwhile' });
+      await waitUntil(() =>
+        document.querySelector('[data-test-notification="new"]'),
+      );
+      send!();
+      await Promise.all([telling, telling2]);
+      assert.dom('[data-test-notification="new"]').exists();
     });
 
     test('a break says so, and what was there stays until it is back', async function (assert) {

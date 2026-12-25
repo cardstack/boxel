@@ -128,6 +128,8 @@ export default class NotificationsService
   // The last entry of each thread this tab has heard of. A list says what is
   // there, not what is new, so nothing in one alerts.
   #heard = new Map<string, number>();
+  // Those heard of while a list is on its way, which it may not have yet.
+  #arrived = new Set<string>();
   #hasList = false;
 
   // Which session was asked for, so an answer that arrives after it ended
@@ -826,6 +828,7 @@ export default class NotificationsService
 
   private receive(...arrived: NotificationThread[]) {
     for (let thread of arrived) {
+      this.#arrived.add(thread.id);
       this.#heard.set(
         thread.id,
         Math.max(thread.lastSeq, this.#heard.get(thread.id) ?? 0),
@@ -896,13 +899,17 @@ export default class NotificationsService
 
   private loadTask = restartableTask(async () => {
     let generation = this.#generation;
+    this.#arrived.clear();
     try {
       let { threads } = await this.ask<{ threads: NotificationThread[] }>('');
       if (generation !== this.#generation) {
         return;
       }
       this.isOffline = false;
-      let known = new Set(threads.map((thread) => thread.id));
+      let known = new Set([
+        ...this.#arrived,
+        ...threads.map((thread) => thread.id),
+      ]);
       this.threads = new Map([...this.threads].filter(([id]) => known.has(id)));
       this.receive(...threads);
       this.#hasList = true;
