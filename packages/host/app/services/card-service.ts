@@ -397,6 +397,11 @@ export default class CardService extends Service {
   // Only a body that can be sent twice is: a stream is read by the first send.
   // A render tab does not wait, for the reason a read does not (see
   // `#readWithRetries`).
+  //
+  // The retry window opens when the realm first turns the write away, not
+  // when it was first sent: the realm holds a write for up to its staging
+  // wait limit before turning it away, which already uses up a window that
+  // opened at the first send.
   async #writeWithRetries(
     url: string | URL,
     init: RequestInit,
@@ -405,16 +410,17 @@ export default class CardService extends Service {
     let inRender =
       (globalThis as unknown as { __boxelRenderContext?: boolean })
         .__boxelRenderContext === true;
-    let firstSentAt = Date.now();
+    let firstTurnedAwayAt: number | undefined;
     for (let retriesSent = 0; ; retriesSent++) {
       let response = await this.network.authedFetch(url, init);
       if (!resendable || inRender || response.status !== 503) {
         return response;
       }
+      firstTurnedAwayAt ??= Date.now();
       let delayMs = unavailableRetryDelayMs(
         response.headers.get('Retry-After'),
         retriesSent,
-        Date.now() - firstSentAt,
+        Date.now() - firstTurnedAwayAt,
       );
       if (delayMs === undefined) {
         return response;

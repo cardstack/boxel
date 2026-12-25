@@ -37,7 +37,9 @@ export function isRetryableUnavailable(err: unknown): boolean {
 // turning away surfaces its refusal within those thirty seconds plus one such
 // hold. A write is tried again on the same terms: the realm answers a write
 // this way only when it wrote nothing, such as one that waited too long for
-// indexing already in progress or for another writer's locks.
+// indexing already in progress or for another writer's locks. Because that
+// wait can itself last thirty seconds, a write's window counts from the first
+// time the realm turned it away rather than from the first send.
 export const MAX_UNAVAILABLE_RETRIES = 3;
 export const MAX_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 export const UNAVAILABLE_RETRY_WINDOW_MS = 30_000;

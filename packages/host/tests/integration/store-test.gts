@@ -5290,16 +5290,22 @@ module('Integration | Store', function (hooks) {
   test('a save the realm turns away for now is sent again after the interval it names', async function (assert) {
     // The realm turns a write away this way when it wrote nothing, such as a
     // save that waited past its limit for a module pass already in progress.
+    // It holds the first save for that whole limit, which is longer than the
+    // window retries must start in; the clock moves on by that much here.
     await writePerson('Person/save-turned-away.json', 'Before');
     let url = `${testRealmURL}Person/save-turned-away`;
     let card = (await storeService.get(url)) as CardDef;
     let routePath = `${new URL(testRealmURL).pathname}Person/save-turned-away`;
     let turnedAway = 0;
+    let realNow = Date.now;
     registerRealmServerRoute({
       path: routePath,
       handler: async (req) => {
         if (req.method !== 'PATCH' || turnedAway >= 2) {
           return null;
+        }
+        if (turnedAway === 0) {
+          Date.now = () => realNow() + 31_000;
         }
         turnedAway++;
         return new Response(
@@ -5318,6 +5324,7 @@ module('Integration | Store', function (hooks) {
       storeService.save(url);
       await settled();
     } finally {
+      Date.now = realNow;
       unregisterRealmServerRoute(routePath);
     }
 
