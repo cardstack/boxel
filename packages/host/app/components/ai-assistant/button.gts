@@ -17,7 +17,11 @@ const AiAssistantButton: TemplateOnlyComponent<Signature> = <template>
     ...attributes
   >
     {{#if @hasUnseenReply}}
-      <span class='dot' data-test-ai-assistant-unseen-reply></span>
+      <span
+        class='dot'
+        data-assistant-unseen-reply
+        data-test-ai-assistant-unseen-reply
+      ></span>
       <span class='boxel-sr-only'>A reply is waiting</span>
     {{/if}}
   </button>

@@ -53,6 +53,8 @@ const nearLimit: Sample = {
   alertReason: 'budget-warning',
   label: 'Close to its limit',
   status: 'needs-attention',
+  // A thread keeps what an entry leaves out, and this one may have been urgent.
+  priority: 'normal',
   action: 'adjust-key-limit',
 };
 

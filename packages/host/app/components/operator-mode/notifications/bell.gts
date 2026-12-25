@@ -100,14 +100,24 @@ export default class NotificationBell extends Component<Signature> {
         font: 600 var(--boxel-font-sm);
         cursor: pointer;
       }
-      .bell:hover {
-        background-color: var(--boxel-dark-hover, rgb(255 255 255 / 10%));
+      /* Over the black, which would otherwise show the page through. */
+      .bell:hover:not(.is-open) {
+        background-color: color-mix(
+          in oklch,
+          var(--boxel-light) 14%,
+          var(--boxel-dark)
+        );
       }
       /* As the Boxel button at the other end of the bar, open over the
          dashboard. */
       .bell.is-open {
         background-color: var(--boxel-highlight);
         color: var(--boxel-dark);
+      }
+      /* A click focuses it, which would take the rim away. */
+      .bell:focus:not(:focus-visible) {
+        outline: var(--submode-bar-item-outline);
+        outline-offset: 0;
       }
       .bell:focus-visible {
         outline: 2px solid currentColor;

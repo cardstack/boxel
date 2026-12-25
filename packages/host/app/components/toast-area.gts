@@ -225,7 +225,7 @@ export default class ToastArea extends Component<Signature> {
         position: static;
         width: 100%;
         padding: 0;
-        --boxel-sp: var(--step-8);
+        --boxel-sp: var(--step-12);
         --boxel-border-radius: 0.75rem;
       }
       .words {

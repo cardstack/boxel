@@ -14,7 +14,7 @@ import X from '@cardstack/boxel-icons/x';
 
 import { Button } from '@cardstack/pretui/components/button';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
-import { eq } from '@cardstack/pretui/helpers';
+import { eq, not } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import { motion } from 'glimmer-motion';
 
@@ -262,6 +262,7 @@ export default class NotificationRow extends Component<Signature> {
       class={{cn
         'row'
         is-open=this.isOpen
+        is-toast=(not @canToggle)
         is-new=this.isUnread
         is-quiet=@isQuiet
         has-mark=this.showsMark
@@ -380,6 +381,26 @@ export default class NotificationRow extends Component<Signature> {
       }
       .row.is-open {
         background-color: var(--muted);
+      }
+      /* The toast is the face, so the row has none, and its text begins at the
+         toast's own edge. */
+      .row.is-toast {
+        flex: 1;
+        min-width: 0;
+        background: none;
+      }
+      .is-toast .head {
+        min-height: 0;
+        padding: 0 0 var(--step-8);
+      }
+      /* Under the toast's X, which is only as tall as the title. */
+      .is-toast .body {
+        margin-right: calc(-1 * var(--pretui-button-h, 1.75rem));
+        padding-right: 0;
+        padding-bottom: 0;
+      }
+      .is-toast.has-mark .body {
+        padding-left: 1.75rem;
       }
       .head {
         display: flex;
