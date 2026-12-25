@@ -282,6 +282,7 @@ export async function lintOne(
   const messages: LintMessage[] = [];
   let working = source;
   let modified = false;
+  let eslintMessages: Linter.LintMessage[] = [];
 
   if (ESLINT_EXTENSIONS.has(ext)) {
     // 1. ESLint autofix — dedup imports, inject missing card-api imports,
@@ -307,18 +308,7 @@ export async function lintOne(
       working = settled.output;
       modified = true;
     }
-    for (const m of settled.messages) {
-      messages.push({
-        ruleId: m.ruleId ?? null,
-        severity: (m.severity === 2 ? 2 : 1) as 1 | 2,
-        message: m.message,
-        line: m.line ?? 1,
-        column: m.column ?? 1,
-        endLine: m.endLine,
-        endColumn: m.endColumn,
-        source: 'eslint',
-      });
-    }
+    eslintMessages = settled.messages;
   }
 
   if (TEMPLATE_LINT_EXTENSIONS.has(ext)) {
@@ -330,6 +320,14 @@ export async function lintOne(
     if (typeof output === 'string' && output !== working) {
       working = output;
       modified = true;
+      // The fixes can move the code ESLint reported on, so its messages are
+      // collected again from the source this lint returns.
+      if (eslintMessages.length > 0) {
+        const moved = await runESLint(working, filename, helperNames);
+        onPass('eslint-settle');
+        working = moved.output ?? working;
+        eslintMessages = moved.messages;
+      }
     }
     for (const m of tlMessages) {
       messages.push({
@@ -344,6 +342,19 @@ export async function lintOne(
       });
     }
   }
+
+  messages.unshift(
+    ...eslintMessages.map((m) => ({
+      ruleId: m.ruleId ?? null,
+      severity: (m.severity === 2 ? 2 : 1) as 1 | 2,
+      message: m.message,
+      line: m.line ?? 1,
+      column: m.column ?? 1,
+      endLine: m.endLine,
+      endColumn: m.endColumn,
+      source: 'eslint' as const,
+    })),
+  );
 
   const passed = !messages.some((m) => m.severity === 2);
   return {
