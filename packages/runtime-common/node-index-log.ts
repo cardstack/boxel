@@ -5,9 +5,11 @@
 // carry URLs, counts, reason codes and timings, never field values.
 //
 // Stage 1 emits one event per `shadow_index` job that succeeds
-// (`shadow-job`). The
-// `node-index-diagnosis` skill reads this channel.
+// (`shadow-job`), and one per definition a job checks (`definition-verdict`).
+// The `node-index-diagnosis` skill reads this channel.
 import { logger } from './log.ts';
+import type { DefinitionCheck } from './node-definitions/compare-definitions.ts';
+import type { Translation } from './definition-resolver/types.ts';
 
 export const NODE_INDEX_CHANNEL = 'boxel:node-index';
 
@@ -40,9 +42,36 @@ export interface ShadowJobEvent {
   definitionErrors?: number;
   definitionsFailed?: number;
   definitionsMs?: number;
+  // How many definitions the job gave each verdict, how many modules it
+  // couldn't compare, and how long comparing took, tab builds included.
+  definitionMatches?: number;
+  definitionMismatches?: number;
+  definitionRejections?: number;
+  definitionsUnchecked?: number;
+  parityMs?: number;
 }
 
-export type NodeIndexEvent = ShadowJobEvent;
+export interface DefinitionVerdictEvent {
+  event: 'definition-verdict';
+  // The realm that holds the definition's module, which can differ from the
+  // job's.
+  realmURL: string;
+  jobId: number | null;
+  // The module's URL without its extension, and the export.
+  module: string;
+  name: string;
+  verdict: DefinitionCheck['verdict'];
+  reasons: DefinitionCheck['reasons'];
+  // Null when the Node builder has no such definition.
+  translation: Translation['status'] | null;
+  // The first differences, each a reason code and a path, and how many there
+  // are in all.
+  differences: string[];
+  differenceCount: number;
+  indexerVersion: string;
+}
+
+export type NodeIndexEvent = ShadowJobEvent | DefinitionVerdictEvent;
 
 // Created lazily, as in capture-perf.ts: a module-scope `logger()` can race
 // the circular import that installs the log-definitions factory.

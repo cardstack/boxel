@@ -74,6 +74,7 @@ const SINGLE_OUTPUT_BARE_NATIVE_FILTERS = new Set([
   'js_mod/2',
   'js_mul/2',
   'js_neg/1',
+  'js_null/0',
   'js_number/1',
   'js_number_is_finite/1',
   'js_number_is_nan/1',

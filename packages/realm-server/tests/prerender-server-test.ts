@@ -628,6 +628,59 @@ module(basename(import.meta.filename), function () {
       assert.ok(res.body.meta?.pool?.pageId, 'has pool.pageId');
     });
 
+    test('a module prerender that asks for a separate tab leaves the realm its own', async function (assert) {
+      let auth = testCreatePrerenderAuth(
+        testUserId,
+        { [realmURL.href]: ['read', 'write', 'realm-owner'] },
+        { realmAuthority: true },
+      );
+      let pageOf = async (attributes: Record<string, unknown> = {}) => {
+        let res = await request
+          .post('/prerender-module')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .send({
+            data: {
+              type: 'prerender-module-request',
+              attributes: {
+                url: `${realmURL.href}pet.gts`,
+                auth,
+                realm: realmURL.href,
+                affinityType: 'realm',
+                affinityValue: realmURL.href,
+                ...attributes,
+              },
+            },
+          });
+        assert.strictEqual(res.body.data.attributes.status, 'ready');
+        return res.body.meta.pool.pageId as string;
+      };
+      let separate = {
+        separateTab: true,
+        renderOptions: { clearCache: true },
+      };
+
+      let own = await pageOf();
+      let other = await pageOf(separate);
+      assert.notStrictEqual(other, own, 'it renders in another tab');
+      assert.strictEqual(await pageOf(), own, 'the realm keeps its tab');
+      assert.strictEqual(
+        await pageOf(separate),
+        other,
+        'the separate tab serves the next render that asks for one',
+      );
+      assert.strictEqual(
+        prerenderer.getVacancySnapshot()[
+          toAffinityKey({
+            affinityType: 'realm',
+            affinityValue: realmURL.href,
+          })
+        ]?.tabCount,
+        1,
+        'the separate tab is not reported as one the realm can use',
+      );
+    });
+
     module('run-command', function () {
       test('it handles run-command request', async function (assert) {
         let permissions = {

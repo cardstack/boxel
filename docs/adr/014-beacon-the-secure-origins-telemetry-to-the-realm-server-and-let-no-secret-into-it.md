@@ -12,6 +12,8 @@ scope:
   - packages/secure-origin/tests/helpers/telemetry-secrets.ts
   - packages/secure-origin/tests/integration/telemetry-test.gts
   - packages/realm-server/handlers/handle-client-telemetry.ts
+  - packages/realm-server/realm-procedures/procedures/client-telemetry.ts
+  - packages/realm-server/middleware/service-callers.ts
   - packages/realm-server/routes.ts
 ---
 

@@ -27,6 +27,7 @@ import {
   unwrapMaterializedCardInput,
 } from './card-input.ts';
 import type { NativeRuntimeLimits } from '../../jqtools/evaluate/runtimeState.ts';
+import type { UndefinedReads } from '../../jqtools/evaluate/undefinedReads.ts';
 import {
   recordRuntimeOutput,
   HaltSignal,
@@ -55,6 +56,12 @@ export interface NativeDialectRun {
 
 export interface PreparedNativeRunOptions {
   runtimeLimits?: NativeRuntimeLimits;
+  /**
+   * Follows the `null`s that stand for JavaScript's `undefined` through the
+   * run. For a formula translated from JavaScript; the run takes the streaming
+   * evaluator, as only it carries more than a value from step to step.
+   */
+  undefinedReads?: UndefinedReads;
 }
 
 export interface PreparedNativeJq {
@@ -185,9 +192,11 @@ function runParsedNativeProgram(
   input: unknown,
   registry: ResolvedBuiltinRegistry,
   runtimeLimits?: NativeRuntimeLimits,
+  undefinedReads?: UndefinedReads,
 ): NativeDialectRun {
   const outputs: unknown[] = [];
-  const compiledScalar = runtimeLimits ? undefined : parsed.compiledScalar;
+  const compiledScalar =
+    runtimeLimits || undefinedReads ? undefined : parsed.compiledScalar;
   // Lazy card-input views only descend from a wrapped input, so plain
   // inputs (the general-purpose entry points) skip the output walk.
   const unwrapOutputs = isMaterializedCardInput(input);
@@ -196,7 +205,7 @@ function runParsedNativeProgram(
     const runtime = withRuntimeDiagnostics(() => {
       const values = compiledScalar
         ? [compiledScalar(input)]
-        : evaluateWithRegistry(parsed.ast, [input], registry);
+        : evaluateWithRegistry(parsed.ast, [input], registry, undefinedReads);
       for (const value of values) {
         // Outputs shed the lazy card-input view before anything sees
         // them — output accounting must cost what the caller receives,
@@ -838,6 +847,7 @@ export function prepareNativeJqExpression(
         input,
         registry,
         runOptions.runtimeLimits ?? options.runtimeLimits,
+        runOptions.undefinedReads,
       );
     },
   };
@@ -879,6 +889,7 @@ export function prepareParsedNativeJq(
         input,
         registry,
         runOptions.runtimeLimits ?? options.runtimeLimits,
+        runOptions.undefinedReads,
       );
     },
   };
@@ -906,6 +917,7 @@ export async function prepareNativeJqAsync(
         input,
         registry,
         runOptions.runtimeLimits ?? options.runtimeLimits,
+        runOptions.undefinedReads,
       );
     },
   };

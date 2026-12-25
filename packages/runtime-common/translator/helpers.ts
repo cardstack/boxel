@@ -13,6 +13,7 @@ import {
   type ConstantValue,
 } from './constants.ts';
 import {
+  asBxl,
   inSourceOrder,
   translateBody,
   translateHelper,
@@ -58,6 +59,7 @@ export type LookupModule = (
 // instance serves every body of a realm, as long as no module changes.
 export class HelperTranslator {
   #lookupModule: LookupModule;
+  #write: (code: string) => string;
   #reading = new Map<string, Promise<HelperModule>>();
   // The modules read, by URL.
   #modules = new Map<string, HelperModule>();
@@ -72,10 +74,17 @@ export class HelperTranslator {
   // the code reading it starts with.
   #changes = new WeakMap<t.Node, ModulePlace[]>();
 
-  constructor(lookupModule: LookupModule, others: ModuleSource[] = []) {
+  // `write` gives the sources of the formulas and helpers from a translation's
+  // code: `asBxl`, or `asTrackedBxl` when they are only to be evaluated.
+  constructor(
+    lookupModule: LookupModule,
+    others: ModuleSource[] = [],
+    write: (code: string) => string = asBxl,
+  ) {
     this.#lookupModule = lookupModule;
     this.#others = others;
     this.#otherImports = others.length === 0 ? [] : undefined;
+    this.#write = write;
   }
 
   // `source` is the text of a `computeVia` value written in `module`. Without
@@ -290,7 +299,7 @@ export class HelperTranslator {
         // before the function was last edited, keeps its name.
         let isAnothers = () => {
           let written = home.written.get(helper.name);
-          return written !== undefined && written !== translated.code;
+          return written !== undefined && written !== asBxl(translated.code);
         };
         while (
           needs.size === 0 &&
@@ -376,7 +385,7 @@ export class HelperTranslator {
             defined: { module, name },
             function: local,
             mode: 'jq',
-            source: translated.code,
+            source: this.#write(translated.code),
             calls: [],
             constants: translated.constants,
           };
@@ -390,7 +399,7 @@ export class HelperTranslator {
       status: 'translated',
       formula: {
         mode: 'jq',
-        source: body.code,
+        source: this.#write(body.code),
         ...(body.as ? { as: body.as } : {}),
       },
       helpers,

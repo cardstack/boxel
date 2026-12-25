@@ -1,6 +1,7 @@
 import { SupportedMimeType } from '@cardstack/runtime-common';
 import type { ServiceRequester } from '@cardstack/runtime-common/realm-procedures/requester';
-import { HOMESERVER, setContextResponse } from '../middleware/index.ts';
+import { setContextResponse } from '../middleware/index.ts';
+import { HOMESERVER } from '../middleware/service-callers.ts';
 import { type ServeCodec, serverTarget } from '../realm-procedures/http.ts';
 import type {
   CheckInviteInput,
@@ -9,7 +10,7 @@ import type {
 import { invalidInput } from '../realm-procedures/work-refusals.ts';
 
 // What `GET /_invite-check` answers while no Matrix module secret is
-// configured, before Identify (`identifyHomeserver`) can recognize anyone.
+// configured, before Identify (`homeserverAuthorization`) can recognize anyone.
 export const INVITE_CHECK_UNCONFIGURED =
   'Invite check endpoint is not configured';
 

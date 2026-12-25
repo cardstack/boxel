@@ -39,17 +39,27 @@ import { visitorAccess } from './realm-procedures/procedures/visitor-access.ts';
 import { connectPreview } from './realm-procedures/procedures/connect-preview.ts';
 import { connectCode } from './realm-procedures/procedures/connect-code.ts';
 import {
-  handleDataKeyReseal,
-  handleDataKeyStatus,
+  dataKeyResealCodec,
+  dataKeyStatusCodec,
 } from './handlers/handle-data-keys.ts';
 import {
-  handleAddSystemKey,
-  handleDeleteSystemKey,
-  handleListSystemKeys,
-  handleReplaceSystemKey,
-  handleSetSystemKeyResponseCap,
-  handleShowSystemKey,
+  readDataKeyStatus,
+  startReseal,
+} from './realm-procedures/procedures/data-keys.ts';
+import {
+  addSystemKeyCodec,
+  listSystemKeysCodec,
+  showSystemKeyCodec,
+  systemKeyChangeCodec,
 } from './handlers/handle-system-keys.ts';
+import {
+  addSystemKey,
+  deleteSystemKey,
+  listSystemKeys,
+  replaceSystemKey,
+  setSystemKeyResponseCap,
+  showSystemKey,
+} from './realm-procedures/procedures/system-keys.ts';
 import {
   handleDeletePlatformSecret,
   handleListPlatformSecrets,
@@ -65,7 +75,8 @@ import {
   listPublicRealms,
 } from './realm-procedures/procedures/realm-lists.ts';
 import { fetchUserCodec } from './handlers/handle-fetch-user.ts';
-import handleStripeWebhookRequest from './handlers/handle-stripe-webhook.ts';
+import { stripeWebhookCodec } from './handlers/handle-stripe-webhook.ts';
+import { applyStripeEvent } from './realm-procedures/procedures/stripe-webhook.ts';
 import handlePublishRealm from './handlers/handle-publish-realm.ts';
 import handlePublishProgress from './handlers/handle-publish-progress.ts';
 import handleUnpublishRealm from './handlers/handle-unpublish-realm.ts';
@@ -82,7 +93,6 @@ import { listArchivedRealms } from './realm-procedures/procedures/archived-realm
 import {
   healthCheck,
   identifiesAnyone,
-  identifyHomeserver,
   jwtMiddleware as userTokenMiddleware,
   notARun,
   runTokenMiddleware,
@@ -92,9 +102,29 @@ import {
 import type Koa from 'koa';
 import { checksItself } from './lib/route-guards.ts';
 import { createUserCodec } from './handlers/handle-create-user.ts';
-import handleClientTelemetry from './handlers/handle-client-telemetry.ts';
-import handleQueueStatusRequest from './handlers/handle-queue-status.ts';
-import handleSkillValidation from './handlers/handle-skill-validation.ts';
+import { clientTelemetryCodec } from './handlers/handle-client-telemetry.ts';
+import { recordClientTelemetry } from './realm-procedures/procedures/client-telemetry.ts';
+import { queueStatusCodec } from './handlers/handle-queue-status.ts';
+import { readQueueStatus } from './realm-procedures/procedures/queue-status.ts';
+import { skillValidationCodec } from './handlers/handle-skill-validation.ts';
+import {
+  skillValidations,
+  validateSkills,
+} from './realm-procedures/procedures/validate-skills.ts';
+import {
+  hostAppShellCodec,
+  onlyForHostAppPage,
+} from './handlers/handle-standby.ts';
+import { readHostAppShell } from './realm-procedures/procedures/host-app-shell.ts';
+import type { ServeIndexHandlers } from './handlers/serve-index.ts';
+import {
+  deployAuthorization,
+  homeserverAuthorization,
+  identifiesTelemetrySender,
+  monitoringAuthorization,
+  stripeAuthorization,
+  workerRequestAuthorization,
+} from './middleware/service-callers.ts';
 import handleReindex from './handlers/handle-reindex.ts';
 import handleFullReindex from './handlers/handle-full-reindex.ts';
 import handleRemoveJob from './handlers/handle-remove-job.ts';
@@ -135,7 +165,8 @@ import {
 } from './lib/openrouter-batches.ts';
 import { RUN_JOURNAL_PATH } from '@cardstack/runtime-common/automation-run-journal';
 import handleOpenRouterPassthrough from './handlers/handle-openrouter-passthrough.ts';
-import handlePostDeployment from './handlers/handle-post-deployment.ts';
+import { postDeploymentCodec } from './handlers/handle-post-deployment.ts';
+import { runPostDeployment } from './realm-procedures/procedures/post-deployment.ts';
 import { handleCheckBoxelDomainAvailabilityRequest } from './handlers/handle-check-boxel-domain-availability.ts';
 import handleRealmAuth from './handlers/handle-realm-auth.ts';
 import { realmEventRoomsCodec } from './handlers/handle-realm-event-rooms.ts';
@@ -146,7 +177,11 @@ import {
   connectCodeCodec,
   connectPreviewCodec,
 } from './handlers/handle-connect.ts';
-import handleWorkerRequest from './handlers/handle-worker-request.ts';
+import {
+  rewritesRealmFiles,
+  workerRequestCodec,
+} from './handlers/handle-worker-request.ts';
+import { runWorkerRequest } from './realm-procedures/procedures/worker-request.ts';
 import handleGetBoxelClaimedDomainRequest from './handlers/handle-get-boxel-claimed-domain.ts';
 import handleClaimBoxelDomainRequest from './handlers/handle-claim-boxel-domain.ts';
 import handleDeleteBoxelClaimedDomainRequest from './handlers/handle-delete-boxel-claimed-domain.ts';
@@ -250,9 +285,10 @@ import {
   handleRenewSecureSession,
   handlePasswordChange,
   handlePasswordSignIn,
-  handleSecureOriginInfo,
+  secureOriginInfoCodec,
   resumePasswordChangeDeviceSweeps,
 } from './handlers/handle-secure-session.ts';
+import { readSecureOriginInfo } from './realm-procedures/procedures/secure-origin-info.ts';
 import { SignInLimiter } from './lib/sign-in-limiter.ts';
 import { SECURE_SESSION_TTL_SECONDS } from './lib/secure-session.ts';
 import { PREFIX_REALMS_ENDPOINT } from '@cardstack/runtime-common/prefix-realm-network';
@@ -411,6 +447,7 @@ export type CreateRoutesArgs = {
   // `account-unverifiable`.
   automationAccountStanding?: (user: string) => Promise<AccountStanding>;
   serveHostApp: (ctxt: Koa.Context, next: Koa.Next) => Promise<any>;
+  hostAppShell: ServeIndexHandlers['hostAppShell'];
   serveIndex: (ctxt: Koa.Context, next: Koa.Next) => Promise<any>;
   serveFromRealm: (ctxt: Koa.Context, next: Koa.Next) => Promise<any>;
   sendEvent: (
@@ -510,6 +547,8 @@ export function createRoutes(args: CreateRoutesArgs) {
     federatedRealms: federatedRealms(args),
     createPrerenderAuth,
     createOAuthTabAuth,
+    telemetryRateLimitStore: new DBRateLimitStore(args.dbAdapter),
+    skillValidations: skillValidations(args),
     reportRunChange: realmServerRunChangeReporter({
       ...args,
       background: true,
@@ -545,10 +584,14 @@ export function createRoutes(args: CreateRoutesArgs) {
     args.serveHostApp,
     args.serveFromRealm,
   );
+  // A prerender tab's first load, which boots the host app before it has
+  // anything to render: the host app's page, from its procedure. A request
+  // for anything but the page is the realm's to serve.
   router.get(
     '/_standby',
     checksItself('no credential', healthCheck),
-    args.serveHostApp,
+    identifiesAnyone(),
+    onlyForHostAppPage(serve(readHostAppShell, server, hostAppShellCodec)),
     args.serveFromRealm,
   );
   router.post(
@@ -581,14 +624,16 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.get(
     '/_queue-status',
-    checksItself('monitoring token', handleQueueStatusRequest(args)),
+    monitoringAuthorization(args.realmServerSecretSeed),
+    serve(readQueueStatus, server, queueStatusCodec),
   );
   // Monitoring endpoint validating that every skill's command codeRefs
-  // resolve in the deployed host. Self-authenticated with the monitoring
-  // token, same as /_queue-status.
+  // resolve in the deployed host. Only the monitor reaches it, as
+  // /_queue-status.
   router.get(
     '/_skill-validation',
-    checksItself('monitoring token', handleSkillValidation(args)),
+    monitoringAuthorization(args.realmServerSecretSeed),
+    serve(validateSkills, server, skillValidationCodec),
   );
   router.post(
     '/_run-command',
@@ -604,7 +649,8 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.post(
     '/_stripe-webhook',
-    checksItself('Stripe signature', handleStripeWebhookRequest(args)),
+    stripeAuthorization(),
+    serve(applyStripeEvent, server, stripeWebhookCodec),
   );
   router.post(
     '/_stripe-session',
@@ -638,7 +684,8 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.get(
     '/_secure-origin',
-    checksItself('no credential', handleSecureOriginInfo(args)),
+    identifiesAnyone(),
+    serve(readSecureOriginInfo, server, secureOriginInfoCodec),
   );
   router.post(
     SECURE_SESSION_PATH,
@@ -993,19 +1040,13 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   // Batched client performance beacons. The host sends its server session
   // token as `Authorization: Bearer <token>`, and the secure origin's pages
-  // their window's own session once they have one. The handler authenticates
-  // the session itself, since a beacon without one is accepted too (rate
-  // limited, and attributed to nobody).
+  // their window's own session once they have one. A beacon without one is
+  // accepted too (rate limited, and attributed to nobody), so its Identify
+  // never refuses one for its credential.
   router.post(
     '/_client-telemetry',
-    checksItself(
-      'optional session',
-      handleClientTelemetry({
-        realmSecretSeed: args.realmSecretSeed,
-        dbAdapter: args.dbAdapter,
-        rateLimitStore: new DBRateLimitStore(args.dbAdapter),
-      }),
-    ),
+    identifiesTelemetrySender(args),
+    serve(recordClientTelemetry, server, clientTelemetryCodec),
   );
   router.post(
     OPENROUTER_PASSTHROUGH_PATH,
@@ -1156,12 +1197,12 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_data-keys',
     operatorAuthorization(args.realmSecretSeed, 'data-keys', args.serverURL),
-    handleDataKeyStatus(args),
+    serve(readDataKeyStatus, server, dataKeyStatusCodec),
   );
   router.post(
     '/_data-keys/reseal',
     operatorAuthorization(args.realmSecretSeed, 'data-keys', args.serverURL),
-    handleDataKeyReseal(args),
+    serve(startReseal, server, dataKeyResealCodec),
   );
 
   // System keys: the platform's own vendor keys that `_request-forward`
@@ -1175,32 +1216,32 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_system-keys',
     systemKeysAuthorization,
-    handleListSystemKeys(args),
+    serve(listSystemKeys, server, listSystemKeysCodec),
   );
   router.post(
     '/_system-keys',
     systemKeysAuthorization,
-    handleAddSystemKey(args),
+    serve(addSystemKey, server, addSystemKeyCodec),
   );
   router.get(
     '/_system-keys/:id',
     systemKeysAuthorization,
-    handleShowSystemKey(args),
+    serve(showSystemKey, server, showSystemKeyCodec),
   );
   router.patch(
     '/_system-keys/:id',
     systemKeysAuthorization,
-    handleReplaceSystemKey(args),
+    serve(replaceSystemKey, server, systemKeyChangeCodec),
   );
   router.delete(
     '/_system-keys/:id',
     systemKeysAuthorization,
-    handleDeleteSystemKey(args),
+    serve(deleteSystemKey, server, systemKeyChangeCodec),
   );
   router.put(
     '/_system-keys/:id/response-size-cap',
     systemKeysAuthorization,
-    handleSetSystemKeyResponseCap(args),
+    serve(setSystemKeyResponseCap, server, systemKeyChangeCodec),
   );
   // The OAuth clients Boxel registers itself, which connect mode offers
   // everyone. The same operator token as system keys reaches these.
@@ -1316,11 +1357,12 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.post(
     '/_post-deployment',
-    checksItself('realm server secret seed', handlePostDeployment(args)),
+    deployAuthorization(args.realmServerSecretSeed),
+    serve(runPostDeployment, server, postDeploymentCodec),
   );
   router.get(
     '/_invite-check',
-    identifyHomeserver(args.matrixModuleSecret, INVITE_CHECK_UNCONFIGURED),
+    homeserverAuthorization(args.matrixModuleSecret, INVITE_CHECK_UNCONFIGURED),
     serve(checkInvite, server, inviteCheckCodec),
   );
   // Authenticated inside the handler by the Synapse module secret, which also
@@ -1345,12 +1387,14 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_delegate-session',
     checksItself('ai-bot delegation signature', handleDelegateSession(args)),
   );
-  // Handles a request from a worker container, dispatched on its `type`.
-  // Shared-secret authenticated (HMAC over body + timestamp), same as
-  // /_delegate-session — auth is inside the handler.
+  // Handles a request from a worker container, which signs with the secret it
+  // shares with the realm server, dispatched on its `type`. Shared-secret authenticated (HMAC over body +
+  // timestamp), which `workerRequestAuthorization` checks.
   router.post(
     '/_worker-request',
-    checksItself('worker request signature', handleWorkerRequest(server)),
+    workerRequestAuthorization(args.realmSecretSeed),
+    rewritesRealmFiles(server),
+    serve(runWorkerRequest, server, workerRequestCodec),
   );
   router.get(
     '/_check-boxel-domain-availability',

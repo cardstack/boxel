@@ -18,7 +18,10 @@ import {
   INVITE_CHECK_UNCONFIGURED,
   inviteCheckCodec,
 } from '../handlers/handle-invite-check.ts';
-import { HOMESERVER, identifyHomeserver } from '../middleware/index.ts';
+import {
+  HOMESERVER,
+  homeserverAuthorization,
+} from '../middleware/service-callers.ts';
 import { serve } from '../realm-procedures/http.ts';
 import { checkInvite } from '../realm-procedures/procedures/invite-check.ts';
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
@@ -156,7 +159,7 @@ module(basename(import.meta.filename), function () {
       let router = new Router();
       router.get(
         '/_invite-check',
-        identifyHomeserver(configuredSecret, INVITE_CHECK_UNCONFIGURED),
+        homeserverAuthorization(configuredSecret, INVITE_CHECK_UNCONFIGURED),
         serve(
           checkInvite,
           { ...clearedDepsFor(dbAdapter, SERVER), matrixClient },
