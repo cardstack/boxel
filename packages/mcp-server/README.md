@@ -175,10 +175,12 @@ contentVersion }]`), in one `/_operations` batch made through
   `contentVersion` removes its `.json` with `deleteFile`, and any other
   version (`fetch`'s `metadata.etag`) removes the file at the path with
   `deleteFile`. Both carry out the `delete` a card's type declares, which may
-  keep the card. A read refused `unavailable` is answered as it is. A text
-  file `fetch` cut has no `etag`, so it can't be removed here. A retry whose first attempt landed is
-  refused `version-conflict` or `not-found`, so it is safe. An `etag` of `*`
-  is refused, since the realm reads it as "whatever is there".
+  keep the card. A read refused `unavailable` is answered as it is. `fetch`
+  can give a file it cut no `etag`, when the realm recorded no version for it:
+  a card is then removed by `boxel_read_card`'s, and any other file can't be
+  removed here. A retry whose first attempt landed is refused
+  `version-conflict` or `not-found`, so it is safe. An `etag` of `*` is
+  refused, since the realm reads it as "whatever is there".
 
 ## Writes
 
