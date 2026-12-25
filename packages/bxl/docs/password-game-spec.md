@@ -85,8 +85,7 @@ A deterministic set of values that satisfies every rule. Used by:
 Each rule has:
 
 - a plain-English description (what the UI shows),
-- a BXL expression (what runs through `expression('...')` in the
-  `.gts`),
+- a BXL expression (what the `` bxl`…` `` tag holds in the `.gts`),
 - a tag list for which BXL feature it exercises.
 
 | #   | Rule                                                                         | BXL expression                                                                                                               | Features                                                          |
@@ -135,7 +134,7 @@ Each rule has:
 
 - At render time, the card evaluates every rule's boolean computed
   field. These live on `PasswordGameForm` as `rule1Pass` through
-  `rule26Pass` (`BooleanField`, `computeVia: expression('...')`).
+  `rule26Pass` (`BooleanField`, `` computeVia: bxl`…` ``).
 - The UI walks them in order. It shows:
   - all rules up to and including the first failing one, _plus_ all
     already-passed rules before it, and

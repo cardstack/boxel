@@ -23,6 +23,11 @@ const TITLE = 'Search cards';
 
 export const searchCardsTool: McpTool = {
   scope: 'boxel:read',
+  replaces: ['cards.search', 'entries.search'],
+  differs:
+    'Takes the same card query, in your workspaces or in the realms you name, the catalog included. ' +
+    `A page holds ${DEFAULT_CARDS_PAGE_SIZE} cards unless \`size\` says otherwise, at most ${MAX_CARDS_PAGE_SIZE}, and over several realms each realm's count is in \`realmTotals\`. ` +
+    'It finds cards, Specs included: to find a Spec in the catalog, name the catalog in `realms` and filter by the Spec type with `matches`, sorted by `_matchRelevance`. For files, use `search`.',
   definition: {
     name: SEARCH_CARDS_TOOL_NAME,
     title: TITLE,

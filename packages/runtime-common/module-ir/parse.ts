@@ -11,6 +11,7 @@ import {
 import { baseRealmAliasURL } from '../realm-prefixes.ts';
 import { readHelperLiteral, type HelperLiteral } from './formula.ts';
 import { liftIcon, readIcon } from './icons.ts';
+import { readLoads } from './loads.ts';
 import { readClassMembers } from './members.ts';
 import { PlatformNames } from './platform-names.ts';
 import {
@@ -41,10 +42,10 @@ import type {
 // order, every object is built with its keys in a fixed order, and nothing
 // outside `moduleURL` and `source` is read.
 //
-// It reads imports, exports, each class's header and members (fields with
-// their options and formulas, operations, primitives and serializer names,
-// serialization hook overrides), bindings built by `enumField`, exported BXL
-// helpers, and the markup of template-literal icons.
+// It reads imports, exports, the modules the module loads, each class's header
+// and members (fields with their options and formulas, operations, primitives
+// and serializer names, serialization hook overrides), bindings built by
+// `enumField`, exported BXL helpers, and the markup of template-literal icons.
 export async function parseModuleIR(
   moduleURL: string,
   source: string,
@@ -68,8 +69,11 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
   let file: t.File;
   let program: NodePath<t.Program>;
   let templates: Templates = new Map();
+  let js = source;
   try {
-    let js = hasTemplates(source) ? blankTemplates(source, templates) : source;
+    if (hasTemplates(source)) {
+      js = blankTemplates(source, templates);
+    }
     file = babelParse(js, {
       ...getBabelOptions(),
       tokens: false,
@@ -87,6 +91,7 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
       contentHash,
       imports: [],
       exports: [],
+      loads: [],
       classes: [],
       helpers: [],
       icons: {},
@@ -104,6 +109,11 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
     contentHash,
     imports: reader.imports,
     exports: reader.exports,
+    // Blanking changes the text of every template.
+    loads: readLoads(program, {
+      any: js !== source,
+      expression: [...templates.values()].some((t) => t.expression),
+    }),
     classes: reader.classes,
     helpers: reader.helpers,
     icons: reader.icons,
@@ -113,9 +123,9 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
   };
 }
 
-// The contents of each template in expression position, by the offset its
-// `<template>` starts at.
-type Templates = Map<number, string>;
+// The contents of each template, and whether it is in expression position
+// rather than a class body, by the offset its `<template>` starts at.
+type Templates = Map<number, { contents: string; expression: boolean }>;
 
 // Replaces each `<template>` with JavaScript of exactly the same UTF-16
 // length, so Babel can parse the module and every offset it reports is an
@@ -124,9 +134,8 @@ type Templates = Map<number, string>;
 // before it, so a template after a statement with no semicolon still starts a
 // statement of its own, as it does for content-tag. One in a class body
 // becomes an empty static block. Line breaks are kept, so line numbers in a
-// parse error stay right too. Each expression template is added to
-// `templates`.
-export function blankTemplates(source: string, templates: Templates): string {
+// parse error stay right too. Each template is added to `templates`.
+function blankTemplates(source: string, templates: Templates): string {
   // content-tag's offsets come out short when the source starts with a byte
   // order mark, so it parses the source without one and the offsets are
   // moved back.
@@ -139,9 +148,10 @@ export function blankTemplates(source: string, templates: Templates): string {
     let end = template.range.endUtf16Codepoint + bom;
     let [open, close] =
       template.type === 'class-member' ? ['static{', '}'] : ['void`', '`'];
-    if (template.type === 'expression') {
-      templates.set(start, template.contents);
-    }
+    templates.set(start, {
+      contents: template.contents,
+      expression: template.type === 'expression',
+    });
     let filler = source
       .slice(start + open.length, end - close.length)
       .replace(/[^\r\n]/g, ' ');
@@ -149,6 +159,27 @@ export function blankTemplates(source: string, templates: Templates): string {
     offset = end;
   }
   return output + source.slice(offset);
+}
+
+// The program of a module that parses, with its scope tracked. Every offset in
+// it is an offset into the authored source. `templates` holds the contents of
+// each template, which the program doesn't have.
+export async function parseProgram(
+  source: string,
+): Promise<{ program: NodePath<t.Program>; templates: string[] }> {
+  let js = source;
+  let templates: Templates = new Map();
+  if (source.includes('<template')) {
+    await loadContentTag();
+    js = blankTemplates(source, templates);
+  }
+  let program = programPath(
+    babelParse(js, { ...getBabelOptions(), tokens: false }),
+  );
+  return {
+    program,
+    templates: [...templates.values()].map((t) => t.contents),
+  };
 }
 
 // The parse error a syntax error from Babel or content-tag gives, or undefined
@@ -375,7 +406,7 @@ class ModuleReader {
   #templateOf(expression: t.Node): string | undefined {
     return expression.type === 'UnaryExpression' &&
       expression.operator === 'void'
-      ? this.#templates.get(expression.start!)
+      ? this.#templates.get(expression.start!)?.contents
       : undefined;
   }
 

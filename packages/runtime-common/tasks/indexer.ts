@@ -4,14 +4,16 @@ import {
   jobIdentity,
   notifyAllFileChanges,
   notifyRealmIndexUpdated,
-  FOLLOW_AUTOMATION_KEY_APPROVALS_PATH,
-  type FollowAutomationKeyApprovalsRequest,
   incrementalCompletionThatFits,
   userIdFromUsername,
   fetchUserPermissions,
   realmPolicyCardNamed,
   type RealmPermissions,
 } from '../index.ts';
+import {
+  FOLLOW_AUTOMATION_KEY_APPROVALS_PATH,
+  type FollowAutomationKeyApprovalsRequest,
+} from '../realm-procedures/procedures/follow-automation-key-approvals.ts';
 import { notePubliclyReadablePrerenderPolicyFingerprint } from '../publicly-readable-prerender.ts';
 import {
   addExplicitParens,

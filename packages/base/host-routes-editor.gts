@@ -5055,14 +5055,15 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             <div class='field-row'>
               <span class='form-label'>Old address</span>
               <div class='form-value'>
-                <Checkbox
-                  @checked={{this.isAlias}}
-                  @disabled={{this.readOnly}}
-                  @onCheckedChange={{this.toggleAlias}}
-                  @label="Redirect to the card's main address"
-                  class='checkbox-row'
-                  data-test-route-alias
-                />
+                <div class='checkbox-row'>
+                  <Checkbox
+                    @checked={{this.isAlias}}
+                    @disabled={{this.readOnly}}
+                    @onCheckedChange={{this.toggleAlias}}
+                    @label="Redirect to the card's main address"
+                    data-test-route-alias
+                  />
+                </div>
                 <span class='hint'>Turn this on for an address that you replaced
                   with a new one. Links to the old address keep working.</span>
               </div>

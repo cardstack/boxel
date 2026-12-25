@@ -50,6 +50,17 @@ jobs:
       - name: Check docs/ holds only linked docs and ADRs
         run: node scripts/check-docs-dir.mts
 
+      - name: Check reindex requests are named so the deploy acts on them
+        # Finding a reused name takes main's full history, without file
+        # contents. --shallow-since would miss names: it cuts main's history at
+        # the first merge of a branch older than the date.
+        if: ${{ !cancelled() }}
+        run: |
+          git fetch --no-tags --filter=blob:none --unshallow \
+            origin +refs/heads/main:refs/remotes/origin/main "$(git rev-parse HEAD)"
+          node scripts/check-reindex-requests.mts
+          node --test scripts/check-reindex-requests.test.mts
+
       - name: Check agent skill frontmatter parses
         # A SKILL.md whose frontmatter fails to parse is skipped by every agent
         # harness that reads it, so the skill silently disappears from the

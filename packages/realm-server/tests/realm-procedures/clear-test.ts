@@ -54,7 +54,10 @@ import {
   type ServeCodec,
 } from '../../realm-procedures/http.ts';
 import { setRequester } from '../../middleware/index.ts';
-import { requesterFromRunToken } from '../../realm-procedures/requester.ts';
+import {
+  anonymousRequester,
+  requesterFromRunToken,
+} from '../../realm-procedures/requester.ts';
 import { setupDB } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
@@ -216,12 +219,12 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
-    test('only a route for a service, naming it, clears the server as a target', async function (assert) {
+    test('only a route for a service, naming it, or for worker jobs clears the server as a target', async function (assert) {
       await assert.rejects(
         clearFor(session(person('a')), descriptor('read', 'server'), {
           kind: 'server',
         }),
-        /only a service is cleared for/,
+        /only a service or a worker job for it/,
         'a route for users',
       );
       await assert.rejects(
@@ -232,7 +235,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
             service: { name: 'monitoring' },
           }),
         ),
-        /only a service is cleared for/,
+        /a service is cleared only for the server/,
         'a service route about its caller',
       );
       await assert.rejects(
@@ -290,7 +293,8 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         service: { name: 'deploy' },
       });
       for (let requester of [
-        { kind: 'service', service: 'worker' },
+        { kind: 'worker' },
+        { kind: 'service', service: 'monitoring' },
         operator('system-keys'),
         session(person('a')),
         { kind: 'anonymous' },
@@ -366,6 +370,92 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         refusal.message,
         `Authorization required for realm ${closed.realm}`,
       );
+    });
+  });
+
+  module('1. a worker job', function () {
+    const WORKER_ROUTE = { callers: 'worker', refuseArchived: true } as const;
+
+    test('is refused by every route that does not name it', async function (assert) {
+      for (let callers of [
+        'user',
+        'user-or-anonymous',
+        'run',
+        'user-or-run',
+      ] as const) {
+        let refusal = await refused(
+          { kind: 'worker' },
+          descriptor('write', 'caller', { callers }),
+        );
+        assert.strictEqual(refusal.kind, 'unauthenticated', callers);
+      }
+    });
+
+    test('a route for worker jobs refuses everyone else, whatever they may do in the realm', async function (assert) {
+      let owner = person('owner');
+      let target = await realm({
+        '*': ['read', 'write'],
+        [owner]: ['read', 'write', 'realm-owner'],
+      });
+      for (let requester of [
+        session(owner),
+        { kind: 'anonymous' },
+        { kind: 'unidentified' },
+        { kind: 'realm-internal' },
+      ] as Requester[]) {
+        let refusal = await refused(
+          requester,
+          descriptor('write', 'realm', WORKER_ROUTE),
+          target,
+        );
+        assert.notStrictEqual(
+          refusal.reason.code,
+          'archived',
+          `${requester.kind}: ${refusal.message}`,
+        );
+      }
+    });
+
+    test('is cleared to write a realm whose ACL names nobody, as no user', async function (assert) {
+      let clearance = await cleared_(
+        { kind: 'worker' },
+        descriptor('write', 'realm', WORKER_ROUTE),
+        await realm({}),
+      );
+      assert.deepEqual(clearance.requester, { kind: 'worker' });
+      assert.strictEqual(clearance.effectiveUser, undefined);
+    });
+
+    test('is cleared about the server by a route for worker jobs, which refuses a service', async function (assert) {
+      let d = descriptor('write', 'server', { callers: 'worker' });
+      let clearance = await cleared_({ kind: 'worker' }, d, {
+        kind: 'server',
+      });
+      assert.deepEqual(clearance.requester, { kind: 'worker' });
+      assert.deepEqual(clearance.subject, { kind: 'server' });
+      for (let requester of [
+        { kind: 'service', service: 'deploy' },
+        session(person('a')),
+        { kind: 'anonymous' },
+      ] as Requester[]) {
+        let refusal = await refused(requester, d, { kind: 'server' });
+        assert.strictEqual(
+          refusal.kind,
+          'unauthenticated',
+          JSON.stringify(requester),
+        );
+      }
+    });
+
+    test('is refused by the archived seal', async function (assert) {
+      let target = await realm({}, { archived: true });
+      let refusal = await refused(
+        { kind: 'worker' },
+        descriptor('write', 'realm', WORKER_ROUTE),
+        target,
+      );
+      assert.deepEqual(refusal.reason, { code: 'archived' });
+      assert.strictEqual(refusal.message, `${target.realm} is archived`);
     });
   });
 
@@ -554,6 +644,73 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.deepEqual(realmSubject(clearance).actions, ['read']);
       let stranger = await refused(session(person('stranger')), d, target);
       assert.deepEqual(stranger.reason, { code: 'forbidden' });
+    });
+
+    // A route that renders an OAuth caller under tab tokens minted from its
+    // grant admits that caller, held to its ceiling like any other, and still
+    // refuses every other credential with a ceiling.
+    test('a route that mints tab tokens admits an OAuth access token with its grant, and refuses the rest', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read', 'write'] });
+      let d = descriptor('read', 'realm', {
+        rendersCallersCode: 'under-tab-tokens',
+      });
+      let withGrant = (requester: Requester) =>
+        ({
+          ...(requester as UserRequester),
+          oauth: {
+            ...(requester as UserRequester).oauth!,
+            grant: { id: 'grant-1', userId: user },
+          },
+        }) as Requester;
+      let clearance = await cleared_(
+        withGrant(oauth(user, ['boxel:read'], 'read')),
+        d,
+        target,
+      );
+      assert.deepEqual(realmSubject(clearance).actions, ['read', 'write']);
+      let atCeiling = await refused(
+        withGrant(oauth(user, ['boxel:spend-credit'])),
+        d,
+        target,
+      );
+      assert.deepEqual(
+        atCeiling.reason.code,
+        'ceiling-exceeded',
+        'a token with no realm scope meets the ceiling',
+      );
+      for (let [label, requester] of [
+        ['a token without its grant', oauth(user, ['boxel:read'], 'read')],
+        [
+          'a tab token',
+          {
+            ...(withGrant(
+              oauth(user, ['boxel:read'], 'read'),
+            ) as UserRequester),
+            via: 'tab',
+          } as Requester,
+        ],
+        [
+          'a connect session',
+          session(user, {
+            via: 'connect',
+            limits: { ceiling: 'write', boundRealm: target.realm },
+          }),
+        ],
+      ] as const) {
+        let refusal = await refused(requester, d, target);
+        assert.deepEqual(
+          refusal.reason,
+          { code: 'render-credential-unavailable' },
+          `${label}: refused for the render`,
+        );
+      }
+      let own = await cleared_(session(user), d, target);
+      assert.deepEqual(
+        realmSubject(own).actions,
+        ['read', 'write'],
+        'the user’s own session is admitted as before',
+      );
     });
 
     test('a route that renders no caller’s code admits a token its ceiling reaches', async function (assert) {
@@ -1053,6 +1210,66 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(
         refusal.message,
         `${user} does not have enough permission to delete this realm`,
+      );
+    });
+
+    test('a route that asks for administrators at read or write holds an OAuth caller to that level, and admits only administrators', async function (assert) {
+      let user = person('a');
+      let own = await realm({ [user]: ['read', 'write'] });
+      let shared = await realm({ users: ['read', 'write'], [user]: ['read'] });
+      await getOrCreateUser(db, user);
+      let posture = {
+        asAdministrator: true as const,
+        messages: {
+          forbidden: (caller: string) =>
+            `${caller} does not have enough permission to manage the host URLs of this realm`,
+        },
+      };
+      let read = descriptor('read', 'realm', posture);
+      let write = descriptor('write', 'realm', posture);
+
+      // `administer` refuses every OAuth caller; these don't.
+      await cleared_(oauth(user, ['boxel:read'], 'read'), read, own);
+      await cleared_(oauth(user, ['boxel:write'], 'write'), write, own);
+      let reader = await refused(
+        oauth(user, ['boxel:read'], 'read'),
+        write,
+        own,
+      );
+      assert.deepEqual(reader.reason, {
+        code: 'ceiling-exceeded',
+        scope: ['boxel:read', 'boxel:write'],
+      });
+
+      // Writing through the realm's `users` row doesn't administer it.
+      for (let d of [read, write]) {
+        let refusal = await refused(session(user), d, shared);
+        assert.strictEqual(refusal.kind, 'final');
+        assert.deepEqual(refusal.reason, { code: 'forbidden' });
+        assert.strictEqual(
+          refusal.message,
+          `${user} does not have enough permission to manage the host URLs of this realm`,
+        );
+      }
+    });
+
+    test('a caller with no credential is refused in the route’s words', async function (assert) {
+      let target = await realm({ [person('owner')]: ['read', 'write'] });
+      let refusal = await refused(
+        anonymousRequester(),
+        descriptor('read', 'realm', {
+          callers: 'user-or-anonymous',
+          messages: {
+            unauthenticated: (realmURL) =>
+              `Authorization required for realm: ${realmURL}`,
+          },
+        }),
+        target,
+      );
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(
+        refusal.message,
+        `Authorization required for realm: ${target.realm}`,
       );
     });
 

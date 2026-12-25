@@ -2,7 +2,8 @@
 //
 // Run with `boxel test`; deployment leaves `*.test.gts` off the realm.
 import { module, test } from 'qunit';
-import { render, click } from '@ember/test-helpers';
+import { render, click, settled, triggerKeyEvent } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { CardPills, type CardPillItem } from './card-pills';
 
@@ -70,5 +71,52 @@ module('Pretui | components/card-pills', function (hooks) {
     } finally {
       document.removeEventListener('keydown', onDoc);
     }
+  });
+
+  test('focus and the tab stop stay on their pill when @cards is replaced', async function (assert) {
+    class State {
+      @tracked cards = CARDS;
+    }
+    let state = new State();
+    await render(<template><CardPills @cards={{state.cards}} /></template>);
+    let pills = () => Array.from(document.querySelectorAll('[data-test-pretui-card-pill]')) as HTMLElement[];
+    let stops = () => pills().filter((pill) => pill.tabIndex === 0);
+    let focused = pills()[0]!;
+    focused.focus();
+
+    state.cards = CARDS.map((card) => ({ ...card, sub: 'New' }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the same cards in new objects');
+    assert.dom(focused).includesText('New', 'which shows its new line');
+
+    state.cards = [{ id: 'z', title: 'Zelkova' }, { id: 'y', title: 'Yew' }, ...CARDS];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'cards added before it');
+    assert.deepEqual(stops(), [focused], 'it is still the one tab stop');
+    await triggerKeyEvent(focused, 'keydown', 'ArrowRight');
+    assert.dom(document.activeElement).hasText(/Birch/, 'and the arrows move on from it');
+
+    state.cards = [{ id: 'z', title: 'Zelkova' }];
+    await settled();
+    assert.deepEqual(stops(), pills(), 'with its card gone, a card that is left takes the tab stop');
+  });
+
+  test('cards with no id are told apart by title, and repeated ones each keep a pill the arrows reach', async function (assert) {
+    class State {
+      @tracked cards: CardPillItem[] = [{ title: 'Alder' }, { title: 'Birch' }];
+    }
+    let state = new State();
+    await render(<template><CardPills @cards={{state.cards}} /></template>);
+    let pills = () => Array.from(document.querySelectorAll('[data-test-pretui-card-pill]')) as HTMLElement[];
+    let birch = pills()[1]!;
+    birch.focus();
+    state.cards = [{ title: 'Cedar' }, { title: 'Alder' }, { title: 'Birch' }, { title: 'Birch' }, { title: 'Dogwood' }];
+    await settled();
+    assert.strictEqual(document.activeElement, birch);
+    assert.strictEqual(pills()[2], birch);
+    await triggerKeyEvent(birch, 'keydown', 'ArrowRight');
+    assert.strictEqual(document.activeElement, pills()[3]);
+    await triggerKeyEvent(pills()[3]!, 'keydown', 'ArrowRight');
+    assert.strictEqual(document.activeElement, pills()[4]);
   });
 });

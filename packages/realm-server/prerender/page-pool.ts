@@ -325,10 +325,10 @@ export class StandbyCreationTimeoutError extends Error {}
 export class StandbyCreationAbandonedError extends Error {}
 
 // Chrome reconfigures its certificate-verifier service shortly after the
-// browser launches. Asset fetches that are in flight during that window are
-// cancelled with net::ERR_CERT_VERIFIER_CHANGED. It is a transient
-// startup-only condition: a context created once the verifier has settled
-// loads cleanly. Treated as a retryable standby-not-ready signal.
+// browser launches, and sometimes later. Fetches that are in flight during that
+// window are cancelled with net::ERR_CERT_VERIFIER_CHANGED. It is a transient
+// condition: a context created once the verifier has settled loads cleanly.
+// Treated as a retryable standby-not-ready signal.
 const CERT_VERIFIER_CHANGED = /ERR_CERT_VERIFIER_CHANGED/;
 
 // Strict positive-integer env-var parser used by the dynamic-pool

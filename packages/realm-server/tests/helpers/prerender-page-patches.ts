@@ -1,5 +1,6 @@
 import { Realm as RuntimeRealm } from '@cardstack/runtime-common';
 import type { RequestListener } from 'http';
+import type { HTTPRequest } from 'puppeteer';
 import { PagePool } from '../../prerender/page-pool.ts';
 import type { RealmHttpServer } from '../../server.ts';
 
@@ -250,7 +251,7 @@ export function installFlakyRealmFetchPatch(
   // The test realm's plain HTTP server.
   server: RealmHttpServer,
   opts: {
-    matcher: (url: string) => boolean;
+    matcher: (url: string, method: string) => boolean;
     failuresBeforeSuccess: number;
     status?: number;
     dropConnection?: boolean;
@@ -279,7 +280,7 @@ export function installFlakyRealmFetchPatch(
     if (
       req.method !== 'OPTIONS' &&
       remainingFailures > 0 &&
-      opts.matcher(url)
+      opts.matcher(url, req.method ?? 'GET')
     ) {
       remainingFailures--;
       failuresInjected++;
@@ -357,6 +358,64 @@ export function installHeldRealmResponsePatch(
       for (let original of originalListeners) {
         server.on('request', original);
       }
+    },
+  };
+}
+
+/**
+ * Fail every request a render's tab makes to URLs ending in `pathSuffix` at
+ * the network layer, which the page sees as `TypeError: Failed to fetch`. For
+ * a request that goes to a server the test doesn't run, such as the stack's
+ * realm server; `installFlakyRealmFetchPatch` covers the test's own realm.
+ * It uses Chrome's URL blocking, not request interception, which can abort
+ * unrelated requests.
+ */
+export function installBlockedRequestPatch(pathSuffix: string): {
+  failedRequests: () => string[];
+  restore: () => Promise<void>;
+} {
+  let originalGetPage = PagePool.prototype.getPage;
+  let failed: string[] = [];
+  let unblocks = new Map<object, () => Promise<void>>();
+
+  PagePool.prototype.getPage = async function (
+    this: PagePool,
+    ...args: Parameters<PagePool['getPage']>
+  ) {
+    let pageInfo = await originalGetPage.apply(this, args);
+    let { page } = pageInfo;
+    if (!unblocks.has(page)) {
+      let onRequestFailed = (request: HTTPRequest) => {
+        if (request.url().endsWith(pathSuffix)) {
+          failed.push(request.url());
+        }
+      };
+      let client = await page.createCDPSession();
+      await client.send('Network.enable');
+      await client.send('Network.setBlockedURLs', {
+        urls: [`*${pathSuffix}`],
+      });
+      page.on('requestfailed', onRequestFailed);
+      unblocks.set(page, async () => {
+        page.off('requestfailed', onRequestFailed);
+        await client.detach();
+      });
+    }
+    return pageInfo;
+  };
+
+  return {
+    failedRequests: () => [...failed],
+    restore: async () => {
+      PagePool.prototype.getPage = originalGetPage;
+      for (let unblock of unblocks.values()) {
+        try {
+          await unblock();
+        } catch {
+          // best effort cleanup: the page may already be gone
+        }
+      }
+      unblocks.clear();
     },
   };
 }

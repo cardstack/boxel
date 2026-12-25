@@ -11,6 +11,7 @@ scope:
   - packages/realm-historian/**
   - packages/realm-server/handlers/create-realm.ts
   - packages/realm-server/handlers/handle-delete-realm.ts
+  - packages/realm-server/realm-procedures/procedures/delete-realm.ts
   - packages/realm-server/scripts/scan-deployed-realms.sh
   - packages/realm-server/scripts/start-staging.sh
   - packages/realm-server/scripts/start-production.sh

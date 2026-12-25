@@ -17,6 +17,9 @@ versions may change syntax behavior until `1.0.0`.
   the dotted field paths it reads, directly or through its helpers'
   parameters, the helpers it reaches, and its violations with stable codes,
   without running anything. `BXL_FORMULA_VIOLATION_CODES` lists every code.
+  A violation has the `name` it is about and its `span` in the source when
+  they can be told. `unreadHelpers` names helpers whose source the caller
+  lacks, and leaves out the violations they could explain.
 
 - **`bxl.with({ … })` and imported helpers.** A helper is an exported `fx`
   or `jq` literal holding one `def`, and `bxl.with({ netOf })` returns the
@@ -113,8 +116,9 @@ versions may change syntax behavior until `1.0.0`.
   `a * b`, `a / b`, `a % b`, `a < b` and `a <= b` as JavaScript does, and
   `js_floor(v)`, `js_ceil(v)`, `js_abs(v)`, `js_pow(a, b)`, `js_max(a, b)`
   and `js_min(a, b)`, which give the `Math` functions of those names and
-  refuse a bigint as they do, and `js_index(v, n)`, which gives `v[n]`, a
-  string's character included, where jq refuses to index a string. jq's operators differ there: `null * 2` and
+  refuse a bigint as they do, and `js_index(v, key)`, which gives `v[key]` for
+  a property of the value's own, a string's character included, where jq
+  refuses to index a string or to read a key of another type. jq's operators differ there: `null * 2` and
   `null - 1` fail where JavaScript reads `null` as `0`, `"3" * 2` repeats
   the string, `%` truncates to integers, a zero divisor fails where JavaScript gives `Infinity` or `NaN`,
   and `<` orders `null` below every number. Each converts its operands as
@@ -125,6 +129,40 @@ versions may change syntax behavior until `1.0.0`.
   `v.join(separator)` as JavaScript does: each element converts as
   `js_string` converts it and a `null` element prints as nothing. A `v` that
   isn't a list throws, as does a date inside one.
+
+- **`js_eq(a, b)` for translated computed fields.** It gives `a === b` as
+  JavaScript does, so two equal bigints are equal, which jq's `==` never finds
+  them. Comparing two lists, objects or dates throws, since JavaScript compares
+  those by identity.
+
+- **`js_length` and the string methods for translated computed fields.**
+  `js_length`, `js_slice`, `js_includes`, `js_trim`, `js_upper`, `js_lower`,
+  `js_substring`, `js_split`, `js_starts_with`, `js_ends_with`,
+  `js_pad_start` and `js_replace` give what `.length` and the JavaScript
+  methods give, negative and missing arguments included. `js_slice` and
+  `js_includes` work on strings and lists. Each gives `null` for `null`, as
+  optional chaining does.
+
+- **Number and date builtins for translated computed fields.** `js_trunc`,
+  `js_parse_float`, `js_is_nan`, `js_is_finite`, `js_number_is_nan` and
+  `js_number_is_finite` give what `Math.trunc`, `parseFloat`, the global
+  `isNaN` and `isFinite`, `Number.isNaN` and `Number.isFinite` give.
+  `js_to_fixed(v, digits)` is `toFixed`, and `js_to_locale_string(v)` is
+  `toLocaleString('en-US')` on a number. `js_date(v)` is `new Date(v)` and
+  gives a `Date`, `js_date_utc([year, month, …])` is `Date.UTC`, and
+  `js_get_time`, `js_to_iso_string` and `js_get_utc_full_year`, `_month`,
+  `_date`, `_day`, `_hours`, `_minutes`, `_seconds` and `_milliseconds` are the
+  methods of those names on a date. None reads the host's time zone or locale:
+  `js_date` throws on text that JavaScript would read in the host's zone, such
+  as `2026-12-21T15:30`.
+
+- **List builtins for translated computed fields.** `js_spread(v)` gives
+  `[...v]`, a string's characters included, `js_flat(v, depth)` gives
+  `v.flat(depth)` and `js_index_of(v, x)` gives `v.indexOf(x)` on a string or
+  a list. `js_sort(v)` sorts by text as `v.sort()` does, and
+  `js_sort(v; keys; order)` sorts by a list of keys for each element, in an
+  order such as `"b - a || a.localeCompare(b)"`. `localeCompare` always uses
+  the `en-US` collation.
 
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
@@ -206,6 +244,21 @@ versions may change syntax behavior until `1.0.0`.
   reads as no links.
 
 ### Fixed
+
+- A mutation program runs on a card whose source holds `null` for an item of
+  a list of compound values. The item reads as an object with no values, as a
+  `null` compound field does, and stays `null` in the source unless the program
+  writes to it or replaces the list. Planning used to fail with
+  `card-source-contained-item-shape`. Writing a member of a compound field or
+  list item stored as `null` makes it an object, as it does for an absent
+  field, where it used to fail with `card-source-path-missing`.
+
+- `append`, `prepend` and `insert_at` create a list the card's source holds
+  no value or `null` for, along with any compound field around it that isn't
+  stored either. They used to fail with `card-source-collection-shape`,
+  though the program reads such a list as empty and `+=` could already write
+  to it. `reorder_by` with an empty order leaves such a list as it is, where
+  it used to fail the same way.
 
 - A `def`'s filter parameter shadows a builtin of the same name in its body,
   as in jq: `def clampMin(val; floor): …` reads the argument `floor`, where

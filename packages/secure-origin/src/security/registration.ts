@@ -28,6 +28,11 @@ export const EMAIL_POLL_INTERVAL_MS = 1000;
 export const NO_NETWORK_ERROR = 'Could not connect to server';
 export const REGISTRATION_CLOSED =
   'Registration is not open right now. Please try again later.';
+export const INVALID_EMAIL =
+  'Enter a valid email address, such as name@example.com';
+// For a refusal `usernameError` has no rule for, such as a username too long.
+export const USERNAME_REFUSED =
+  'Username is not allowed. Try a shorter or different one.';
 
 const REGISTRATION_TOKEN = 'm.login.registration_token';
 const EMAIL_IDENTITY = 'm.login.email.identity';
@@ -80,14 +85,15 @@ export function registrationErrorText(error: unknown): string {
     return 'Registration has been disabled';
   }
   if (text.includes('Unable to parse email address')) {
-    return 'Email address is invalid';
+    return INVALID_EMAIL;
   }
   return text;
 }
 
 // Why a username can't be registered, before the server is asked whether it
 // is taken: one that could collide with the realm server's API, or with
-// realms' own users.
+// realms' own users, or one the Matrix server allows nobody. Letter case
+// doesn't matter: the Matrix server registers a username in lowercase.
 export function usernameError(username: string): string | undefined {
   if (!username) {
     return 'Username is missing';
@@ -95,8 +101,14 @@ export function usernameError(username: string): string | undefined {
   if (username.startsWith('_')) {
     return 'Username cannot start with an underscore';
   }
-  if (username.startsWith('realm/')) {
+  if (/^realm\//i.test(username)) {
     return 'Username cannot start with "realm/"';
+  }
+  if (!/^[a-z0-9._=/+-]+$/i.test(username)) {
+    return 'Username can only contain letters a–z, numbers and . _ - = / +, with no spaces';
+  }
+  if (/^\d+$/.test(username)) {
+    return 'Username cannot be only numbers. Add a letter.';
   }
   return undefined;
 }
@@ -165,6 +177,9 @@ export class Registration {
           field: 'email',
           error: 'Email address is already attached to a Boxel account',
         };
+      }
+      if (registrationErrorText(e) === INVALID_EMAIL) {
+        return { step: 'form', field: 'email', error: INVALID_EMAIL };
       }
       return formError(e);
     }
@@ -275,6 +290,9 @@ export class Registration {
             field: 'username',
             error: 'Username is already taken',
           };
+        }
+        if (error.errcode === 'M_INVALID_USERNAME') {
+          return { step: 'form', field: 'username', error: USERNAME_REFUSED };
         }
         return formError(error);
       }
