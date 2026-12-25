@@ -357,6 +357,8 @@ export default class CardService extends Service {
       if (delayMs === undefined) {
         return response;
       }
+      // The request limiter holds a slot until a response's body ends.
+      await response.body?.cancel();
       await timeout(delayMs);
     }
   }
@@ -434,6 +436,8 @@ export default class CardService extends Service {
       if (delayMs === undefined) {
         return response;
       }
+      // The request limiter holds a slot until a response's body ends.
+      await response.body?.cancel();
       await timeout(delayMs);
       waitedMs += delayMs;
     }
