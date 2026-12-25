@@ -495,6 +495,23 @@ test('the runner map covers every tool and every runner call it replaces', () =>
   }
 });
 
+test('the boxel-mcp skill lists no runner call as having no tool when a tool replaces it', () => {
+  let text = readFileSync(join(OWN_SKILLS_DIR, 'boxel-mcp/SKILL.md'), 'utf8');
+  let section =
+    /^### Runner calls with no tool\n([\s\S]*?)(?=^#|(?![\s\S]))/m.exec(
+      text,
+    )?.[1];
+  assert.ok(section, 'the skill has a "Runner calls with no tool" section');
+  for (let tool of MCP_TOOLS) {
+    for (let call of tool.replaces ?? []) {
+      assert.ok(
+        !section.includes(`\`realm.${call}\``),
+        `${tool.definition.name} does realm.${call}`,
+      );
+    }
+  }
+});
+
 test('every tool that writes points to topic boxel-mcp', () => {
   for (let tool of MCP_TOOLS) {
     if (tool.definition.annotations?.readOnlyHint !== true) {

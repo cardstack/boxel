@@ -57,6 +57,11 @@ interface DeleteInput {
 
 export const deleteTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['fs.delete'],
+  differs:
+    "Removes one card or file a call, by its path. Unlike the runner, it needs the `etag` you read (`boxel_read_card`'s `etag` or `contentVersion`, or `fetch`'s `metadata.etag`), and what changed since is refused `version-conflict`. " +
+    'The app asks the user before a script deletes; here, delete only what the user asked to remove. ' +
+    'The answer says what was `saved` apart from `checks`, how indexing went.',
   definition: {
     name: DELETE_TOOL_NAME,
     title: 'Delete a card or file',
@@ -64,7 +69,7 @@ export const deleteTool: McpTool = {
       'Removes one card or file from a workspace, such as a card (`Pet/rex`), a card definition (.gts) or an image.',
       'Rules:',
       '- One path per call. The removal is final: there is no undo, so delete only what the user asked to remove.',
-      "- `etag` is the version you read: `boxel_read_card`'s `etag` or `contentVersion` for a card, or `fetch`'s `metadata.etag` for any file. What changed since is refused `version-conflict`, and nothing is removed: read it again. A text file `fetch` cut (`metadata.truncated`) comes with no etag, so it can't be removed here: tell the user to remove it in Boxel.",
+      "- `etag` is the version you read: `boxel_read_card`'s `etag` or `contentVersion` for a card, or `fetch`'s `metadata.etag` for any file. What changed since is refused `version-conflict`, and nothing is removed: read it again.",
       '- The answer says what was removed (`saved[].path`) apart from `checks`: how indexing went, including cards that used a definition you removed. Follow `next`; fix `errors` at most three rounds, then show the user.',
       '- A card type may define its own delete, such as marking the card withdrawn, which keeps the card: read the card again to see.',
       '- Safe to retry: a retry after the removal landed is refused `version-conflict` or `not-found`, and removes nothing more.',
