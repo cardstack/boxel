@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import Koa from 'koa';
 import Router from '@koa/router';
 import supertest from 'supertest';
+import type { PgAdapter } from '@cardstack/postgres';
 import { VirtualNetwork } from '@cardstack/runtime-common';
 import {
   NOTIFICATIONS_PATH,
@@ -16,6 +17,10 @@ import {
   Notifications,
   readNotificationsEnabled,
 } from '../lib/notifications/index.ts';
+import {
+  DEMO_SAMPLES,
+  readNotificationDemo,
+} from '../lib/notifications/demo.ts';
 import { createJWT } from '../utils/jwt.ts';
 import { closeServer, realmSecretSeed, setupDB } from './helpers/index.ts';
 
@@ -26,9 +31,11 @@ const DAY = 24 * 60 * 60 * 1000;
 module(basename(import.meta.filename), function (hooks) {
   let notifications: Notifications;
   let server: http.Server;
+  let db: PgAdapter;
 
   setupDB(hooks, {
     beforeEach: async (dbAdapter) => {
+      db = dbAdapter;
       notifications = new Notifications({
         dbAdapter,
         realmsRootPath: '/nowhere',
@@ -190,5 +197,104 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false(readNotificationsEnabled({}));
     assert.false(readNotificationsEnabled({ NOTIFICATIONS_ENABLED: '1' }));
     assert.true(readNotificationsEnabled({ NOTIFICATIONS_ENABLED: 'true' }));
+  });
+
+  module('the demo', function () {
+    const demo = (sample: string, user = MAYA) =>
+      post('/_demo', { sample }, user);
+
+    test('isn’t there unless the server was started with it', async function (assert) {
+      assert.false(notifications.sendsDemos);
+      let { status } = await demo('urgent');
+      assert.strictEqual(status, 404);
+      assert.deepEqual(await notifications.list(MAYA), []);
+    });
+
+    test('a server that isn’t on this machine has none, whatever it is started with', function (assert) {
+      let has = (url: string, value?: string) =>
+        readNotificationDemo(new URL(url), { NOTIFICATION_DEMO: value });
+      assert.true(has('https://localhost:4201/', 'true'));
+      assert.true(has('https://realm-server.mine.localhost/', 'true'));
+      assert.false(has('https://localhost:4201/'));
+      assert.false(has('https://localhost:4201/', 'yes'));
+      assert.false(has('https://realms.example.com/', 'true'));
+      assert.false(has('https://localhost.example.com/', 'true'));
+    });
+  });
+
+  module('with the demo on', function (hooks) {
+    let demoServer: http.Server;
+
+    hooks.beforeEach(function () {
+      let router = new Router();
+      addNotificationRoutes(router, {
+        dbAdapter: db,
+        realmSecretSeed,
+        notifications: new Notifications({
+          dbAdapter: db,
+          realmsRootPath: '/nowhere',
+          serverURL: new URL('http://127.0.0.1:4299/'),
+          realmFor: async () => undefined,
+          env: { NOTIFICATION_DEMO: 'true' },
+        }),
+        matrixServerName: 'localhost',
+        serverURL: 'http://127.0.0.1:4299/',
+        virtualNetwork: new VirtualNetwork(),
+      });
+      let app = new Koa();
+      app.use(router.routes());
+      demoServer = http.createServer(app.callback()).listen(0, '127.0.0.1');
+    });
+    hooks.afterEach(async function () {
+      await closeServer(demoServer);
+    });
+
+    const demo = (sample: unknown, user?: string) => {
+      let request = supertest(demoServer).post(`${NOTIFICATIONS_PATH}/_demo`);
+      return (user ? request.set('Authorization', as(user)) : request).send({
+        sample,
+      });
+    };
+    const threads = (user: string) => notifications.store.list(user);
+
+    test('each sample goes to the caller alone, and is cleared again', async function (assert) {
+      await demo('several').expect(401);
+      await demo('everything', MAYA).expect(400);
+      await notifications.append(MAYA, {
+        threadKey: 'real',
+        eventKind: 'error',
+        label: 'A real one',
+        status: 'needs-attention',
+      });
+      for (let sample of DEMO_SAMPLES) {
+        await demo(sample, MAYA).expect(200);
+      }
+      let mine = await threads(MAYA);
+      assert.true(mine.length > 40);
+      assert.deepEqual(
+        mine.filter((one) => one.status !== 'resolved').map((one) => one.title),
+        ['A real one'],
+        'clearing leaves what the lab didn’t make',
+      );
+      assert.deepEqual(await threads(JONAS), []);
+    });
+
+    test('its approval names no automation, so there is no key to approve', async function (assert) {
+      await demo('approval', MAYA).expect(200);
+      let [approval] = await threads(MAYA);
+      assert.strictEqual(approval.kind, 'approval');
+      assert.deepEqual(approval.data, {});
+    });
+
+    test('making it worse changes its thread, and one event told of twice is one entry', async function (assert) {
+      await demo('needs-you', MAYA).expect(200);
+      await demo('worse', MAYA).expect(200);
+      let [key, ...others] = await threads(MAYA);
+      assert.deepEqual(others, []);
+      assert.strictEqual(key.level, 'urgent');
+      assert.strictEqual(key.lastSeq, 2);
+      let { body } = await demo('twice', MAYA).expect(200);
+      assert.strictEqual(body.threads.length, 1);
+    });
   });
 });

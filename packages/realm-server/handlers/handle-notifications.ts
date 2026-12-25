@@ -26,6 +26,7 @@ import {
   followNotifications,
   listNotifications,
   restoreNotifications,
+  sendDemoNotifications,
   showNotification,
   type ChangeNotificationInput,
 } from '../realm-procedures/procedures/notifications.ts';
@@ -109,7 +110,7 @@ const changeNotificationCodec: ServeCodec<
   encode: sendResult,
 };
 
-/** Of a clear and a restore, whose procedures check the lists they name. */
+/** Of a clear, a restore and a demo, whose procedures check the lists they name. */
 const manyNotificationsCodec: ServeCodec<
   Record<string, unknown>,
   unknown,
@@ -158,6 +159,13 @@ export function addNotificationRoutes(
     signedIn,
     serve(restoreNotifications, server, manyNotificationsCodec),
   );
+  if (server.notifications?.sendsDemos) {
+    router.post(
+      `${NOTIFICATIONS_PATH}/_demo`,
+      signedIn,
+      serve(sendDemoNotifications, server, manyNotificationsCodec),
+    );
+  }
   router.get(
     `${NOTIFICATIONS_PATH}/:id`,
     signedIn,

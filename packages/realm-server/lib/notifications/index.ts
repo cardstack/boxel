@@ -7,6 +7,7 @@ import type {
 } from '@cardstack/runtime-common/notifications';
 import { setKeyApprovalNoticeFollower } from '../automation-key-approval-notices.ts';
 import { setKeyLimitFollower } from '../key-limits.ts';
+import { readNotificationDemo } from './demo.ts';
 import { NotificationFeed, type NotificationListener } from './feed.ts';
 import { KeyApprovalNotifications } from './key-approvals.ts';
 import { noteKeyLimitCrossing, noteKeyLimitsChanged } from './key-limits.ts';
@@ -38,6 +39,8 @@ export function readNotificationsEnabled(
 export class Notifications {
   readonly store: NotificationStore;
   readonly files: NotificationFiles;
+  /** Whether it sends made-up ones when asked (`demo.ts`). */
+  readonly sendsDemos: boolean;
   private readonly feed: NotificationFeed;
   private readonly keyApprovals: KeyApprovalNotifications;
   // What senders told of, one at a time: a key's warning before its limit.
@@ -46,6 +49,7 @@ export class Notifications {
   constructor({
     dbAdapter,
     clock,
+    env,
     ...where
   }: {
     dbAdapter: PgAdapter;
@@ -54,7 +58,9 @@ export class Notifications {
     realmFor: (url: URL) => Promise<Realm | undefined>;
     /** Pinned in tests (ADR 023). */
     clock?: () => number;
+    env?: Record<string, string | undefined>;
   }) {
+    this.sendsDemos = readNotificationDemo(where.serverURL, env);
     this.store = new NotificationStore(dbAdapter, { clock });
     this.files = new NotificationFiles({
       ...where,

@@ -1689,6 +1689,16 @@ export class AuthedFetchResult extends CardDef {
   @field body = contains(JsonField);
 }
 
+// Which made-up notification to send (`send-demo-notifications`).
+export class SendDemoNotificationsInput extends CardDef {
+  @field sample = contains(StringField);
+}
+
+export class SendDemoNotificationsResult extends CardDef {
+  @field ok = contains(BooleanField);
+  @field status = contains(NumberField);
+}
+
 // A request to one of the realm server's automation routes, which a direct
 // writer of the realm makes: `route` names the route (such as
 // `_automation-pause`), and the other fields are what that route takes. A

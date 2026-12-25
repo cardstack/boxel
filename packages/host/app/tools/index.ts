@@ -88,6 +88,7 @@ import * as SearchCardsToolModule from './search-cards';
 import * as SearchEntriesToolModule from './search-entries';
 import * as SearchGoogleImagesToolModule from './search-google-images';
 import * as SendAiAssistantMessageModule from './send-ai-assistant-message';
+import * as SendDemoNotificationsToolModule from './send-demo-notifications';
 import * as SendRequestViaProxyToolModule from './send-request-via-proxy';
 import * as SerializeCardToolModule from './serialize-card';
 import * as SetActiveLlmModule from './set-active-llm';
@@ -429,6 +430,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
   );
   shimHostToolModule(
     virtualNetwork,
+    'send-demo-notifications',
+    SendDemoNotificationsToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
     'send-request-via-proxy',
     SendRequestViaProxyToolModule,
   );
@@ -627,6 +633,7 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   SearchGoogleImagesToolModule.default,
   SendAiAssistantMessageModule.default,
   SendBotTriggerEventToolModule.default,
+  SendDemoNotificationsToolModule.default,
   SendRequestViaProxyToolModule.default,
   SetActiveLlmModule.default,
   SetUserSystemCardToolModule.default,

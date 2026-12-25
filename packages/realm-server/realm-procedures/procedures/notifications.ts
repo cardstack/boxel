@@ -18,6 +18,11 @@ import {
   NotificationUndecidedError,
   type Notifications,
 } from '../../lib/notifications/index.ts';
+import {
+  DEMO_SAMPLES,
+  isDemoSample,
+  sendDemo,
+} from '../../lib/notifications/demo.ts';
 import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import { conflict, invalidInput, notFound } from '../work-refusals.ts';
 
@@ -199,6 +204,34 @@ export const restoreNotifications: ServerProcedure<
       : invalidInput(
           requester,
           `"ids" lists at most ${MAX_AT_ONCE} notifications`,
+        ),
+);
+
+/**
+ * Sends the caller made-up notifications of their own. Its route is there only
+ * on a local server that was started with the setting
+ * (`lib/notifications/demo.ts`).
+ */
+export const sendDemoNotifications: ServerProcedure<
+  { sample?: unknown },
+  { threads: NotificationThread[] },
+  'user',
+  Host
+> = defineProcedure(
+  writes('sendDemoNotifications'),
+  async ({ sample }, { requester }, host) =>
+    isDemoSample(sample)
+      ? {
+          threads: await sendDemo(
+            of(host).store,
+            requester.bearer,
+            sample,
+            Date.now(),
+          ),
+        }
+      : invalidInput(
+          requester,
+          `"sample" is one of ${DEMO_SAMPLES.join(', ')}`,
         ),
 );
 
