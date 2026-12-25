@@ -34,6 +34,8 @@ const ALL_CODES = [
     ...SYNTAX_CODES,
     ...TRANSLATOR_CODES,
     'import-cycle',
+    'class-name-hidden',
+    'table-changed',
   ]),
 ];
 
@@ -88,7 +90,10 @@ async function runCodemod(files: Record<string, string>) {
         for (let { code, span, at } of field.reasons) {
           add(at?.module ?? moduleURL, { code, span });
         }
-      } else if (field.why === 'import-cycle') {
+      } else if (
+        field.why === 'import-cycle' ||
+        field.why === 'class-name-hidden'
+      ) {
         add(moduleURL, { code: field.why, span: field.span });
       }
     }

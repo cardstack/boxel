@@ -246,6 +246,53 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         ),
         /admits a service without naming it/,
       );
+      await assert.rejects(
+        clearFor(
+          { kind: 'worker' },
+          descriptor('write', 'server', {
+            callers: 'worker',
+            service: { name: 'deploy' },
+          }),
+          { kind: 'server' },
+        ),
+        /names a service, but admits worker/,
+      );
+    });
+
+    test('a call about the server asks for no session of its caller', async function (assert) {
+      for (let option of [
+        { requiresSecureSession: true },
+        { ownSessionOnly: true },
+        { asPerson: true },
+      ] as const) {
+        await assert.rejects(
+          clearFor(
+            { kind: 'service', service: 'deploy' },
+            descriptor('write', 'server', {
+              callers: 'service',
+              service: { name: 'deploy' },
+              ...option,
+            }),
+            { kind: 'server' },
+          ),
+          /whose callers have no session of their own/,
+          Object.keys(option)[0],
+        );
+      }
+    });
+
+    test('an operator route names the scope of the tokens it admits', function (assert) {
+      // @ts-expect-error an operator route must name its scope
+      let unscoped: ServerPosture['service'] = { name: 'operator' };
+      let misspelled: ServerPosture['service'] = {
+        name: 'operator',
+        // @ts-expect-error a scope is one of the operator token's scopes
+        scope: 'system-key',
+      };
+      assert.deepEqual(
+        [unscoped?.name, misspelled?.name],
+        ['operator', 'operator'],
+      );
     });
   });
 

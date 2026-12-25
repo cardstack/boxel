@@ -4,6 +4,7 @@
 // that thread's heap limit rather than the worker process's.
 
 import type { Linter } from 'eslint';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import Module from 'node:module';
 import { delimiter, extname, resolve } from 'node:path';
 
@@ -21,6 +22,15 @@ const HOST_PKG = resolve(import.meta.dirname, '..', '..', 'host');
 const HOST_ESLINT_CONFIG = resolve(HOST_PKG, 'eslint.config.mjs');
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..');
 export const LINT_ANCHOR = resolve(HOST_PKG, '__realm__');
+
+const DEFINITION_SYNTAX_RULE_ID = '@cardstack/boxel/definition-syntax';
+
+// Whether the lint running is a check of a module's definitions, which runs
+// that one rule and fixes nothing. A check and a lint share one ESLint
+// instance, because an instance keeps the last module it parsed, and the lint
+// thread's heap has no room for two large ones. The instance runs several
+// lints at once, so the mode belongs to the call.
+const checkingDefinitions = new AsyncLocalStorage<boolean>();
 
 // pnpm doesn't hoist transitive deps, so plugins host's template-lint config
 // names by string won't resolve from here. Mirror pnpm's own bin shim: add
@@ -91,6 +101,7 @@ interface LoadedESLint {
   eslint: any;
   // The plugin's, for the rule that checks what a module imports.
   withHelperNames<T>(names: ImportedHelperNames | undefined, lint: () => T): T;
+  definitionReferenceURL(code: string): string;
 }
 
 let eslintPromise: Promise<LoadedESLint> | undefined;
@@ -129,7 +140,9 @@ async function initESLint(): Promise<LoadedESLint> {
   const eslint = new ESLint({
     cwd: HOST_PKG,
     overrideConfigFile: HOST_ESLINT_CONFIG,
-    fix: true,
+    fix: () => !checkingDefinitions.getStore(),
+    ruleFilter: ({ ruleId }: { ruleId: string }) =>
+      !checkingDefinitions.getStore() || ruleId === DEFINITION_SYNTAX_RULE_ID,
     // Submission/realm files are in-memory; don't apply host's ignores to
     // them.
     ignore: false,
@@ -217,7 +230,7 @@ async function initESLint(): Promise<LoadedESLint> {
   // rather than part of the first lint pass.
   await eslint.calculateConfigForFile(resolve(LINT_ANCHOR, 'input.gts'));
   reportEngineStage('eslint-config');
-  return { eslint, withHelperNames: boxelPlugin.utils.withHelperNames };
+  return { eslint, ...boxelPlugin.utils };
 }
 
 let templateLinterPromise: Promise<any> | undefined;
@@ -282,6 +295,7 @@ export async function lintOne(
   const messages: LintMessage[] = [];
   let working = source;
   let modified = false;
+  let eslintMessages: Linter.LintMessage[] = [];
 
   if (ESLINT_EXTENSIONS.has(ext)) {
     // 1. ESLint autofix — dedup imports, inject missing card-api imports,
@@ -307,18 +321,7 @@ export async function lintOne(
       working = settled.output;
       modified = true;
     }
-    for (const m of settled.messages) {
-      messages.push({
-        ruleId: m.ruleId ?? null,
-        severity: (m.severity === 2 ? 2 : 1) as 1 | 2,
-        message: m.message,
-        line: m.line ?? 1,
-        column: m.column ?? 1,
-        endLine: m.endLine,
-        endColumn: m.endColumn,
-        source: 'eslint',
-      });
-    }
+    eslintMessages = settled.messages;
   }
 
   if (TEMPLATE_LINT_EXTENSIONS.has(ext)) {
@@ -330,6 +333,14 @@ export async function lintOne(
     if (typeof output === 'string' && output !== working) {
       working = output;
       modified = true;
+      // The fixes can move the code ESLint reported on, so its messages are
+      // collected again from the source this lint returns.
+      if (eslintMessages.length > 0) {
+        const moved = await runESLint(working, filename, helperNames);
+        onPass('eslint-settle');
+        working = moved.output ?? working;
+        eslintMessages = moved.messages;
+      }
     }
     for (const m of tlMessages) {
       messages.push({
@@ -345,12 +356,108 @@ export async function lintOne(
     }
   }
 
+  messages.unshift(...eslintMessages.map(toLintMessage));
+
   const passed = !messages.some((m) => m.severity === 2);
   return {
     passed,
     output: working,
     fixed: modified,
     messages,
+  };
+}
+
+// Checks a module's definitions in the source exactly as given: only the
+// `definition-syntax` rule runs, nothing is fixed or formatted, and lines and
+// columns are the source's own. A source that can't be parsed gets its parse
+// error, so that it isn't mistaken for one with nothing to report.
+export async function checkDefinitions(
+  source: string,
+  filename: string,
+  helperNames?: ImportedHelperNames,
+): Promise<LintResult> {
+  const messages: LintMessage[] = [];
+  if (ESLINT_EXTENSIONS.has(extname(filename).toLowerCase())) {
+    const { definitionReferenceURL } = await getESLint();
+    const found = await checkingDefinitions.run(true, () =>
+      runESLint(source, filename, helperNames),
+    );
+    for (const m of found.messages) {
+      // `ruleFilter` leaves in ESLint's complaints about the source's own
+      // directive comments, such as one that names a rule the config lacks.
+      if (m.ruleId !== DEFINITION_SYNTAX_RULE_ID && !m.fatal) {
+        continue;
+      }
+      messages.push({
+        ...toLintMessage(m),
+        ...(m.messageId
+          ? {
+              code: m.messageId,
+              url: definitionReferenceURL(m.messageId),
+              fixable: m.fix !== undefined,
+            }
+          : {}),
+      });
+    }
+    if (messages.length === 0) {
+      messages.push(...(await definitionParseErrors(source, filename)));
+    }
+  }
+  return {
+    passed: !messages.some((m) => m.severity === 2),
+    output: source,
+    fixed: false,
+    messages,
+  };
+}
+
+// Why the parser that reads definitions can't read this source, if it can't.
+// That parser rejects some sources ESLint's accepts, such as one that imports
+// a name twice, and the rule reports nothing for them: a lint's other rules, or
+// the compiler, say what is wrong.
+async function definitionParseErrors(
+  source: string,
+  filename: string,
+): Promise<LintMessage[]> {
+  const { parseModuleIR } = await import('../module-ir/parse.ts');
+  let message: string;
+  let start = 0;
+  try {
+    const { parseError } = await parseModuleIR(filename, source);
+    if (!parseError) {
+      return [];
+    }
+    message = parseError.message;
+    start = parseError.span.start;
+  } catch (e) {
+    if (!(e instanceof RangeError)) {
+      throw e;
+    }
+    message = 'the module is nested too deeply to read its definitions';
+  }
+  const before = source.slice(0, start).split(/\r\n|[\r\n\u2028\u2029]/);
+  return [
+    {
+      ruleId: null,
+      severity: 2,
+      message: `Parsing error: ${message}`,
+      line: before.length,
+      column: before[before.length - 1].length + 1,
+      source: 'eslint',
+    },
+  ];
+}
+
+function toLintMessage(m: Linter.LintMessage): LintMessage {
+  return {
+    ruleId: m.ruleId ?? null,
+    severity: (m.severity === 2 ? 2 : 1) as 1 | 2,
+    message: m.message,
+    line: m.line ?? 1,
+    column: m.column ?? 1,
+    endLine: m.endLine,
+    endColumn: m.endColumn,
+    source: 'eslint',
   };
 }
 
@@ -380,6 +487,7 @@ async function runESLint(
       messages: [
         {
           ruleId: null,
+          fatal: true,
           severity: 2,
           message: `ESLint failed to process source: ${
             e && typeof e === 'object' && 'message' in e

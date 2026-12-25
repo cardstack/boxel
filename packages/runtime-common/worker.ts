@@ -270,6 +270,10 @@ export class Worker {
   #createIndexVisitProducer: CreateIndexVisitProducer | undefined;
   // See `TaskArgs.nodeDefinitions`.
   readonly nodeDefinitions: NodeDefinitions | undefined;
+  // See `TaskArgs.definitionLookup`. It has no realm registered, so a process
+  // that builds with it outside an index pass tells it of invalidations
+  // through a `ModuleCacheInvalidationListener`.
+  readonly definitionLookup: CachingDefinitionLookup;
   #queuePublisher: QueuePublisher;
   #virtualNetwork: VirtualNetwork;
   #matrixURL: URL;
@@ -400,15 +404,15 @@ export class Worker {
     this.nodeDefinitions = createNodeDefinitions?.({
       getAuthedFetch: this.makeAuthedFetch.bind(this),
     });
+    this.definitionLookup = new CachingDefinitionLookup(
+      dbAdapter,
+      prerenderer,
+      virtualNetwork,
+      createPrerenderAuth,
+    );
   }
 
   async run() {
-    let definitionLookup = new CachingDefinitionLookup(
-      this.#dbAdapter,
-      this.#prerenderer,
-      this.#virtualNetwork,
-      this.#createPrerenderAuth,
-    );
     let taskArgs: TaskArgs = {
       getReader,
       log: this.#log,
@@ -418,7 +422,7 @@ export class Worker {
       indexWriter: this.#indexWriter,
       prerenderer: this.#prerenderer,
       createIndexVisitProducer: this.#createIndexVisitProducer,
-      definitionLookup,
+      definitionLookup: this.definitionLookup,
       nodeDefinitions: this.nodeDefinitions,
       virtualNetwork: this.#virtualNetwork,
       queuePublisher: this.#queuePublisher,
@@ -468,6 +472,11 @@ export class Worker {
         this.#queue.register(`media-cache-gc`, Tasks['mediaCacheGc'](taskArgs)),
       'scoped-css-gc': () =>
         this.#queue.register(`scoped-css-gc`, Tasks['scopedCssGc'](taskArgs)),
+      'job-queue-cleanup': () =>
+        this.#queue.register(
+          `job-queue-cleanup`,
+          Tasks['jobQueueCleanup'](taskArgs),
+        ),
       'oauth-provider-cleanup': () =>
         this.#queue.register(
           `oauth-provider-cleanup`,

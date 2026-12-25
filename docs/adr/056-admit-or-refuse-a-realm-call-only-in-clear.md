@@ -175,7 +175,7 @@ before Clear, acts for the platform and names no user. Clear MUST admit one
 only where the posture names it as the one caller, and MUST NOT ask the
 target's ACL about it; the archived seal applies to it as to any caller. A
 call about the server MUST admit nobody but the service or the worker job its
-posture names. It MUST
+posture names. Clear MUST
 NOT ask a realm's policy: a call a policy could admit reaches the realm, which
 judges it. So where a call names several realms and its posture carries the
 ones the caller can't read, Clear MUST leave a caller with no credential who

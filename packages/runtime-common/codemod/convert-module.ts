@@ -1,6 +1,6 @@
 import type { NodePath, Scope } from '@babel/traverse';
 import type * as t from '@babel/types';
-import { isEqual } from 'lodash-es';
+import { isEqual, uniqBy } from 'lodash-es';
 
 import { parseModuleIR, parseProgram } from '../module-ir/parse.ts';
 import { spanOf, unwrap } from '../module-ir/syntax.ts';
@@ -8,6 +8,7 @@ import type { FieldIR, ModuleIR, Ref, Span } from '../module-ir/types.ts';
 import { isInTemplate, setTemplateNames } from '../translator/constants.ts';
 import type { HelperTranslator, ModuleSource } from '../translator/helpers.ts';
 import type {
+  ConstantRead,
   TranslatedHelper,
   TranslatorReason,
 } from '../translator/translate.ts';
@@ -27,6 +28,8 @@ export interface ConvertedField extends ComputedFieldAt {
   as?: Ref;
   // The names of the BXL helpers it passes to `bxl.with`.
   helpers: string[];
+  // The constants the formula and those helpers hold values of.
+  constants: ConstantRead[];
 }
 
 export type LeftField = ComputedFieldAt &
@@ -45,9 +48,12 @@ export type LeftField = ComputedFieldAt &
     // it, but `bxl.with` takes a BXL one while the class is being defined,
     // which can be before its module has run.
     | { why: 'import-cycle'; modules: string[] }
-    // The formula needs helpers added to these modules, which are in realms
-    // that can't be written.
-    | { why: 'realm-not-writable'; modules: string[] }
+    // The formula needs a helper added for each of these functions, in modules
+    // that can't be written. `name` is the function's own in its module.
+    | {
+        why: 'module-not-writable';
+        functions: { module: string; name: string }[];
+      }
     // The rewritten module doesn't hold the formula the translator gave, or a
     // helper it adds.
     | { why: 'read-back-failed' }
@@ -79,12 +85,12 @@ export interface ModuleConversion {
 // Rewrites each JavaScript `computeVia` in the modules that the translator can
 // express as a BXL formula, and each JavaScript helper those formulas need as
 // an exported BXL helper beside it. Gives a conversion for each module passed
-// in, then one for each other module that needs a helper added, which can be
-// in another realm that `canWrite` holds for.
+// in, then one for each other module that needs a helper added, in this realm
+// or another, when `canWrite` holds for it.
 //
-// `translator` has to look up every module it can read, whether or not its
-// realm can be written. An import cycle through one it can't look up goes
-// unseen, and the converted card may then fail to load.
+// `translator` has to look up every module it can read, whether or not it can
+// be written. An import cycle through one it can't look up goes unseen, and
+// the converted card may then fail to load.
 //
 // It changes nothing else but the imports that needs, and a JavaScript helper
 // that only what it replaced used, which goes unless the module exports it. An
@@ -104,7 +110,7 @@ export async function convertModules(
     'translateComputeVia' | 'moduleAt' | 'specifierOf' | 'loads'
   >,
   realmOf: (moduleURL: string) => string,
-  canWrite: (realm: string) => boolean,
+  canWrite: (moduleURL: string) => boolean,
 ): Promise<ModuleConversion[]> {
   let sources = new Map(modules.map((module) => [module.ir.moduleURL, module]));
   let given = new Set(sources.keys());
@@ -132,7 +138,17 @@ export async function convertModules(
       let helpers = Object.values(result.helpers);
       let others = modulesOf(helpers).filter((other) => other !== url);
       let { source: formula, as } = result.formula;
-      let field: TranslatedField = { module: url, at, formula, helpers };
+      let constants = uniqBy(
+        [result, ...helpers].flatMap(({ constants }) => constants),
+        ({ module, name }) => JSON.stringify([module, name]),
+      );
+      let field: TranslatedField = {
+        module: url,
+        at,
+        formula,
+        helpers,
+        constants,
+      };
       if (as) {
         let { program } = await parseProgram(source);
         let name = nameOf(as, ir, classNamesAround(program, [span]));
@@ -142,14 +158,17 @@ export async function convertModules(
         }
         field.as = { ref: as, name };
       }
-      let unwritable = others.filter(
-        (other) =>
-          !given.has(other) &&
-          !canWrite(realmOf(other)) &&
-          missingHelpers(translator.moduleAt(other).ir, [field]).length > 0,
-      );
+      let unwritable = others
+        .filter((other) => !given.has(other) && !canWrite(other))
+        .flatMap((other) =>
+          missingHelpers(translator.moduleAt(other).ir, [field]),
+        );
       if (unwritable.length > 0) {
-        leave(url, { ...at, why: 'realm-not-writable', modules: unwritable });
+        let functions = unwritable.map(({ defined, function: name }) => ({
+          module: defined.module,
+          name,
+        }));
+        leave(url, { ...at, why: 'module-not-writable', functions });
         continue;
       }
       let cyclic: string[] = [];
@@ -223,11 +242,12 @@ export async function convertModules(
         moduleURL: url,
         realm: realmOf(url),
         source: rewritten.get(url)?.source ?? source,
-        converted: own.map(({ at, formula, as, helpers }) => ({
+        converted: own.map(({ at, formula, as, helpers, constants }) => ({
           ...at,
           formula,
           ...(as ? { as: as.ref } : {}),
           helpers: helpers.map(({ defined }) => defined.name),
+          constants,
         })),
         left: (left.get(url) ?? []).sort((a, b) => a.span.start - b.span.start),
         helpers: rewritten.has(url)
@@ -249,6 +269,7 @@ interface TranslatedField {
   as?: { ref: Ref; name: string };
   // Every helper it reaches.
   helpers: TranslatedHelper[];
+  constants: ConstantRead[];
 }
 
 interface Rewritten {
@@ -617,7 +638,7 @@ function helperEdits({
   );
   let gone = new Set(replaced.keys());
   let isStale = ({ value }: t.Comment) =>
-    [...replaced.keys()].some((name) => value === noteOn(name));
+    [...replaced.keys()].some((name) => value.startsWith(noteOn(name)));
   let edits: Edit[] = [];
   let moves: { statement: t.Statement; text: string; above: t.Statement }[] =
     [];
@@ -647,7 +668,15 @@ function helperEdits({
       continue;
     }
     let literal = `export const ${name} = ${jq}\`${helper.source}\`;`;
-    let noted = `//${noteOn(helper.function)}${newline}${literal}`;
+    let copied = helper.constants.map(({ name }) =>
+      name === 'default' ? 'a default export' : name,
+    );
+    let note =
+      noteOn(helper.function) +
+      (copied.length > 0
+        ? ` It holds the values of ${copied.join(', ')}.`
+        : '');
+    let noted = `//${note}${newline}${literal}`;
     if (gone.delete(helper.function)) {
       let start = lineStartAbove(source, comments, from);
       let end = pastTrailingComment(source, from.end!);
@@ -842,6 +871,7 @@ function isDirective({ value }: t.Comment): boolean {
 }
 
 // The comment above a helper whose function stays, for whoever edits either.
+// The constants the helper copies are named after it.
 function noteOn(name: string): string {
   let of = name === 'default' ? 'the default export' : name;
   return ` The BXL form of ${of}, for computed fields. Change both together.`;

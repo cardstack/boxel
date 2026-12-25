@@ -537,6 +537,7 @@ export class Prerenderer {
     auth,
     opts,
     renderOptions,
+    separateTab,
     priority,
     signal,
   }: {
@@ -547,6 +548,7 @@ export class Prerenderer {
     auth: string;
     opts?: { timeoutMs?: number; simulateTimeoutMs?: number };
     renderOptions?: RenderRouteOptions;
+    separateTab?: boolean;
     // Priority threaded from the producer side. Stamped into
     // `response.meta.diagnostics.priority` for telemetry, and honored
     // by PagePool's tab queue / per-affinity admission semaphore /
@@ -561,7 +563,12 @@ export class Prerenderer {
     if (this.#stopped) {
       throw new Error('Prerenderer has been stopped and cannot be used');
     }
-    let affinityKey = toAffinityKey({ affinityType, affinityValue, auth });
+    let affinityKey = toAffinityKey({
+      affinityType,
+      affinityValue,
+      auth,
+      separateTab,
+    });
     let activity = this.#affinityActivity.record(
       affinityKey,
       url,
@@ -616,6 +623,7 @@ export class Prerenderer {
             auth,
             opts: attemptOpts,
             renderOptions: attemptOptions,
+            separateTab,
             priority,
             signal,
             onTabAcquired: activity.markRunning,
@@ -654,6 +662,7 @@ export class Prerenderer {
               auth,
               opts: attemptOpts,
               renderOptions: attemptOptions,
+              separateTab,
               priority,
               signal,
               onTabAcquired: activity.markRunning,

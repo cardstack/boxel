@@ -1057,7 +1057,8 @@ it writes is what the shadow measured. It reads and writes no files.
   compares. Helpers that a key calls are exported as any other is, and the
   comparator itself goes or stays by the rule above.
 - **A function that stays and its helper are two copies.** A comment above the
-  helper names the function and says to change both together. Fields already
+  helper names the function and the constants whose values the helper holds,
+  and says to change them together. Fields already
   converted don't follow a later edit to the function alone, and the next run
   leaves the old helper as it is and adds `helper_<name>_2` for the fields it
   converts then.
@@ -1073,10 +1074,10 @@ it writes is what the shadow measured. It reads and writes no files.
 - **A helper's module can be another module, or in another realm.** The result
   has a conversion for every module passed in and for every other module that
   needs a helper added. `realm` is what the caller's `realmOf` gave, and
-  `needs` lists the modules to write before this one. A realm that the caller's
+  `needs` lists the modules to write before this one. A module that the caller's
   `canWrite` is false for gets no helpers, though those it has already are used.
-  The translator's lookup still has to give that realm's modules, as it does
-  every module it can read: an import cycle through a module it can't give goes
+  The translator's lookup still has to give that module, as it does every module
+  it can read: an import cycle through a module it can't give goes
   unseen, and the converted card may then fail to load.
 - **It imports a helper from the module that declares it,** never through a
   re-export, since `export { fmt } from './text'` doesn't pass `helper_fmt` on.
@@ -1094,10 +1095,10 @@ it writes is what the shadow measured. It reads and writes no files.
   convert. It doesn't run a formatter.
 - **It converts field by field.** `left` lists each field that is still
   JavaScript, and `why`: `rejected`, with the translator's reasons;
-  `realm-not-writable`, for a field that needs a helper added to a realm
-  `canWrite` is false for; `import-cycle`; `class-name-hidden`, for a
-  compound value whose class has the name of a class expression around the
-  field, so the formula can't name it; `read-back-failed`;
+  `module-not-writable`, for a field that needs a helper added to a module
+  `canWrite` is false for, with the functions that need one; `import-cycle`;
+  `class-name-hidden`, for a compound value whose class has the name of a class
+  expression around the field, so the formula can't name it; `read-back-failed`;
   `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
   failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
@@ -1127,16 +1128,18 @@ does, and compares what its fields compute.
 that are in its own source, and writes a comment above the class member, class,
 helper or other top-level statement that holds each one.
 
-- **The caller gathers the reasons,** from the resolver, the parser's markers
-  and `convertModules`' `left`, after converting. Their spans are offsets into
+- **The caller gathers the reasons,** as `convertRealm` does from the parser's
+  markers and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
   so a card rejected only for a helper elsewhere gets no comment. A field left
-  with `import-cycle` gives a reason of that name at its own span, because only
-  the card's author can move the function.
+  with `import-cycle` or `class-name-hidden` gives a reason of that name at its
+  own span, because only the card's author can move the function or rename the
+  class expression.
 - **`reason-messages.ts` holds one message for each code** the parser, the
-  resolver and the translator give, and for `import-cycle`, with the link to its
-  entry in `docs/card-definition-syntax.md`. `import-cycle` and a code only the
-  translator gives link to `js-compute`.
+  resolver and the translator give, and for `import-cycle`,
+  `class-name-hidden` and `table-changed`, with the link to its entry in
+  `docs/card-definition-syntax.md`. Those three and a code only the translator
+  gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or
   repeated, and a run with no reasons leaves none. The author's comments are
@@ -1145,6 +1148,93 @@ helper or other top-level statement that holds each one.
   apply to the line after them.
 
 Its tests are in `realm-server/tests/comment-module-test.ts`, and need no stack.
+
+### Converting a whole realm, and its report
+
+`convertRealm` in `codemod/convert-realm.ts` runs the codemod over every module
+of one realm. It takes the realm's URL, the URLs of its modules and
+`lookupModule`, which gives the module an identifier names with the realm that
+serves it. It returns the `files` that change and a `report`. It reads nothing
+but through `lookupModule` and writes nothing, so a command line, a dry run and
+a platform job can all call it.
+
+- **It converts, then comments.** It removes the comments of an earlier run,
+  converts until a round converts nothing more (one round can remove the import
+  behind another field's `import-cycle`), and comments what is left. Converting
+  the result again changes nothing.
+- **It writes only the modules it is given** and, when `canWriteRealm` says so,
+  helpers in another realm's. To leave a file of the realm alone, leave it out
+  of `modules`. A field that needs a helper added to a module it can't write is
+  `module-not-writable`, and `convertFirst` names the module and the functions.
+- **A changed file can rely on others.** `needs`, in the report's `files`, lists
+  them: those with a helper it imports, and for a field that a later round
+  converted, every file the earlier rounds changed, since one of them may have
+  lost the import that made a cycle. When a file isn't written, don't write any
+  file that needs it, or one that needs that one, and so on.
+- **It checks every module it is given for changes to a lookup table.** When
+  one imports a table and does more with it than read it, each field that reads
+  the table is left, even if the card never imports that module. The reason is
+  `table-changed`, and it and its comment are in the module that may change the
+  table, at each place that does, since that is the code to fix. The translator
+  gives those places as `changedAt` on its `free-variable`. A namespace import counts only when
+  its module's exports, re-exports included, hold the table. The check can't see
+  a change made in another realm, or in a module of this one that isn't in
+  `modules` or can't be read, unless the table is imported through that module.
+  Nor does it follow a dynamic `import(…)`, or a re-export by a module that
+  can't be read. Then the formula holds the values the table was declared
+  with, and row parity doesn't show it, since the converted field is the same
+  formula in Node and in the tab. `inlined` says which fields to check.
+- **A module it can't read stops nothing.** One nested too deeply for the
+  parser's stack, such as a sum of thousands of terms, is left alone like one
+  with a syntax error.
+- **Converting the other realm by itself may not add the helper,** since a realm
+  gets only the helpers its own fields call. To get it, convert this realm with
+  `canWriteRealm` true for the other. `files` then has the other realm's
+  modules too, each with its `realm`, and those are written first. Once the
+  helper is there, this realm converts with no such permission.
+- **It comments what module-local checks find:** the translator's reasons, the
+  parser's markers, and what `definitionProblems` finds wrong with a name or
+  inside a formula, as lint does. It doesn't run the definition resolver, so a
+  reason that takes more than one module to find, such as `non-realm-definition`
+  or a fault inside an imported helper, isn't in the report. `converted` says the codemod has nothing left to do in a
+  definition, not that the definition routes to Node.
+
+The report is plain data. `realmReportMarkdown` in `codemod/realm-report.ts`
+renders it for the realm's owner. It holds names, module URLs, codes, counts and
+hashes, never source text or a card's values, and the same modules give the same
+report byte for byte.
+
+| Field                | What it holds                                                                                                                                                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `realm`              | The realm's URL, as the caller gave it                                                                                                                                                                                                           |
+| `summary`            | Counts of `definitions` by outcome and of `fields` by outcome, and for each code in `reasons`, how many definitions have it                                                                                                                      |
+| `definitions`        | Each definition with something to convert or change: `module`, `definition` (its class's name), `outcome`, its `fields`, and the `reasons` that are in no field. One that needs nothing isn't listed                                             |
+| `outsideDefinitions` | Codes in a module's code that belong to no definition                                                                                                                                                                                            |
+| `skipped`            | The modules to convert that were left alone, with `why`: `parse-error`, with the line; `too-deep`, for one nested too deeply to parse; or `missing`, for one the reader has no file for                                                          |
+| `convertFirst`       | By realm and module, the `functions` that need a helper before the fields that call them can be converted                                                                                                                                        |
+| `unreadImports`      | Imports the codemod followed to a module it couldn't read, with the same `why`. A field that calls something from one is left with `helper-call` or `free-variable`, as if it came from a package, so check this list before applying the result |
+| `files`              | Every file read, other realms' included: `module`, `realm`, `contentHash` of the text it was read with, whether it was `listed` in `modules`, whether it `changed`, and the changed files it `needs`                                             |
+
+A definition's `outcome` is one of:
+
+- `converted`: at least one field was converted, and nothing is left.
+- `partly-converted`: at least one field was converted, and something is left.
+- `commented`: nothing was converted, and a comment in the realm says what to
+  change.
+- `not-converted`: nothing was converted, and there is no comment, because each
+  reason is in a module that wasn't to be converted or is one of the codemod's
+  own (`module-not-writable`, `read-back-failed`, `module-unchanged`,
+  `helpers-unwritten`).
+
+A field's `outcome` is `converted` or `left`, with its `reasons`, and `inlined`,
+the `module` and `name` of each constant whose value its formula or a helper it
+calls was written with. A later edit to one doesn't reach the field. A converted
+field can have reasons too, for another of its options. A reason is a `code`,
+and a `module` when it isn't in the definition's own: the module of a shared
+function that can't be translated, the one that may change a table, or the one
+that needs the helper.
+
+Its tests are in `realm-server/tests/convert-realm-test.ts`, and need no stack.
 
 ## Key files
 

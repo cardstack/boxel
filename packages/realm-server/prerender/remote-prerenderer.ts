@@ -290,7 +290,14 @@ export function createRemotePrerenderer(
   }
 
   return {
-    async prerenderModule({ realm, url, auth, renderOptions, priority }) {
+    async prerenderModule({
+      realm,
+      url,
+      auth,
+      renderOptions,
+      separateTab,
+      priority,
+    }) {
       return await requestWithRetry<ModuleRenderResponse>(
         'prerender-module',
         'prerender-module-request',
@@ -301,6 +308,7 @@ export function createRemotePrerenderer(
           url,
           auth,
           renderOptions: renderOptions ?? {},
+          ...(separateTab ? { separateTab } : {}),
           ...(priority !== undefined ? { priority } : {}),
         },
       );

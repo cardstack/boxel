@@ -103,7 +103,9 @@ export interface ToolContext<C extends McpCaller = McpCaller> {
   docs: Docs;
   // When the call's time limit passes, in milliseconds since the epoch: the
   // handler answers then whatever the tool is doing, so a tool that waits
-  // (the write core's check) waits no longer than this.
+  // (the write core's check) waits no longer than this. It moves up if the
+  // handler answers sooner by the clock, so a tool reads it from the context
+  // right before it writes, and passes the context on rather than a copy.
   deadline: number;
 }
 

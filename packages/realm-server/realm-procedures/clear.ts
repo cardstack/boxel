@@ -161,8 +161,24 @@ export async function clear<C extends ServerCallers>(
       `${descriptor.name} names a ${target.kind} target, but a service is cleared only for the server, and only a service or a worker job for it`,
     );
   }
-  if (posture.callers === 'service' && !posture.service) {
-    throw new Error(`${descriptor.name} admits a service without naming it`);
+  if ((posture.callers === 'service') !== (posture.service !== undefined)) {
+    throw new Error(
+      posture.service
+        ? `${descriptor.name} names a service, but admits ${posture.callers}`
+        : `${descriptor.name} admits a service without naming it`,
+    );
+  }
+  // A call about the server goes from step 1 straight to its clearance, so
+  // its posture can't ask for what only a user's session has.
+  if (
+    target.kind === 'server' &&
+    (posture.requiresSecureSession ||
+      posture.ownSessionOnly ||
+      posture.asPerson)
+  ) {
+    throw new Error(
+      `${descriptor.name} names a server target, whose callers have no session of their own to judge`,
+    );
   }
 
   if (posture.asAdministrator && target.kind !== 'realm') {
@@ -200,7 +216,7 @@ export async function clear<C extends ServerCallers>(
       named &&
       (caller.kind !== 'service' ||
         caller.service !== named.name ||
-        (named.scope !== undefined &&
+        (named.name === 'operator' &&
           (caller.service !== 'operator' || caller.scope !== named.scope)))
     ) {
       return callerRefusal(caller, posture);

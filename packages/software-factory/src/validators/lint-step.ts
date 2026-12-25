@@ -9,7 +9,10 @@
 
 import type { BoxelCLIClient, LintResult } from '@cardstack/boxel-cli/api';
 
-import type { ValidationStepResult } from '../factory-agent/index.ts';
+import type {
+  ValidationError,
+  ValidationStepResult,
+} from '../factory-agent/index.ts';
 import { deriveIssueSlug } from '../factory-agent/index.ts';
 
 import {
@@ -25,6 +28,14 @@ import type { ValidationStepRunner } from './validation-pipeline.ts';
 import type { ValidationRunCache } from '../validation-run-cache.ts';
 
 let log = logger('lint-validation-step');
+
+const DEFINITION_SYNTAX_RULE = '@cardstack/boxel/definition-syntax';
+
+/**
+ * The most definition warnings the agent's text lists. It gives the total, and
+ * names the files of the rest, up to this many files.
+ */
+export const MAX_DEFINITION_WARNINGS = 20;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -248,11 +259,22 @@ export class LintValidationStep implements ValidationStepRunner {
       message: `${v.file}:${v.line} [${v.rule}] ${v.message}`,
     }));
 
+    let warnings = allFileResults
+      .flatMap((fr) => fr.violations)
+      .filter(
+        (v) => v.severity === 'warning' && v.rule === DEFINITION_SYNTAX_RULE,
+      )
+      .map((v) => ({
+        file: v.file,
+        message: `${v.file}:${v.line} ${v.message}`,
+      }));
+
     return {
       step: 'lint',
       passed,
       files: lintableFiles,
       errors,
+      ...(warnings.length > 0 ? { warnings } : {}),
       details: details as unknown as Record<string, unknown>,
     };
   }
@@ -263,7 +285,11 @@ export class LintValidationStep implements ValidationStepRunner {
         | LintValidationDetails
         | undefined;
       if (details && details.filesChecked > 0) {
-        return `## Lint Validation: PASSED\n${details.filesChecked} file(s) checked, no lint errors. (LintResult: ${details.lintResultId})`;
+        return [
+          `## Lint Validation: PASSED`,
+          `${details.filesChecked} file(s) checked, no lint errors. (LintResult: ${details.lintResultId})`,
+          ...definitionWarningLines(result),
+        ].join('\n');
       }
       return '';
     }
@@ -287,6 +313,41 @@ export class LintValidationStep implements ValidationStepRunner {
       );
     }
 
+    lines.push(...definitionWarningLines(result));
+
     return lines.join('\n');
   }
+}
+
+/** Each message ends with its reason code and a link to the code's entry. */
+function definitionWarningLines({ warnings = [] }: ValidationStepResult) {
+  if (warnings.length === 0) {
+    return [];
+  }
+  let listed = warnings.slice(0, MAX_DEFINITION_WARNINGS);
+  let unlisted = warnings.slice(MAX_DEFINITION_WARNINGS);
+  return [
+    '',
+    `${warnings.length} card definition warning(s) from ${DEFINITION_SYNTAX_RULE}. They don't fail validation, but the realm server can't read these definitions without running them. Fix the ones in code you added or changed and leave the rest alone:`,
+    ...listed.map((w) => `  ${w.message}`),
+    ...(unlisted.length > 0
+      ? [
+          `  … and ${unlisted.length} more: ${countByFile(unlisted)}. run_lint({ path }) lists all of one file's warnings.`,
+        ]
+      : []),
+  ];
+}
+
+function countByFile(warnings: ValidationError[]): string {
+  let counts = new Map<string, number>();
+  for (let { file = 'unknown file' } of warnings) {
+    counts.set(file, (counts.get(file) ?? 0) + 1);
+  }
+  let files = [...counts].map(([file, count]) => `${file} (${count})`);
+  let named = files.slice(0, MAX_DEFINITION_WARNINGS);
+  let unnamed = files.length - named.length;
+  return [
+    ...named,
+    ...(unnamed > 0 ? [`and ${unnamed} more file(s)`] : []),
+  ].join(', ');
 }

@@ -32,6 +32,7 @@ import {
   prepareTestDB,
   testRealm,
 } from './helpers/index.ts';
+import { recordFinishedPass } from './helpers/transient-render-fixture.ts';
 
 // The index pass's twin of transient-render-failure-test.ts. A realm reset
 // re-indexed a JSON Lines log whose visit timed out under an overloaded
@@ -335,10 +336,11 @@ module(basename(import.meta.filename), function (hooks) {
       `SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM jobs`,
     )) as { next_id: number | string }[];
     jobCounter = Math.max(jobCounter, Number(next_id));
+    let passJobId = jobCounter++;
     let runner = new IndexRunner({
       realmURL: new URL(testRealm),
       jobInfo: {
-        jobId: jobCounter++,
+        jobId: passJobId,
         reservationId: 1,
         priority: 0,
         queueWaitMs: null,
@@ -381,6 +383,7 @@ module(basename(import.meta.filename), function (hooks) {
         operation: 'update' as const,
       })),
     });
+    await recordFinishedPass(adapter, passJobId, 'incremental-index');
   }
 
   async function row(name: string, type: 'file' | 'instance') {
@@ -410,10 +413,12 @@ module(basename(import.meta.filename), function (hooks) {
     return cards.map((c) => String(c.id));
   }
 
-  // The URLs the reconcile sweep would re-index, every index row aged past
-  // its backoff.
+  // The URLs the reconcile sweep would re-index, every index row aged a day,
+  // past its backoff.
   async function retriesDue() {
-    await adapter.execute(`UPDATE boxel_index SET indexed_at = 0`);
+    await adapter.execute(
+      `UPDATE boxel_index SET indexed_at = (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - 86400000`,
+    );
     return (await findTransientIndexRetryRows(adapter)).get(testRealm) ?? [];
   }
 
@@ -633,6 +638,22 @@ module(basename(import.meta.filename), function (hooks) {
       [],
       'the failure and three dead retries spend the retries',
     );
+  });
+
+  test('retries that died stay spent once the queue has deleted their jobs, though the row is restamped', async function (assert) {
+    await pass(logName, postName);
+    logOutcome = 'times-out';
+    await pass(logName);
+    for (let i = 0; i < TRANSIENT_RENDER_FAILURE_RETRY_CAP; i++) {
+      await retryDied(logName, 60);
+    }
+    assert.deepEqual(await retriesDue(), [], 'the retries are spent');
+
+    // A month on, the job-queue cleanup has deleted the failing pass's job and
+    // the dead retries, and a render-only pass has since moved the row's
+    // `indexed_at` (as `retriesDue` does) without an attempt.
+    await adapter.execute(`DELETE FROM jobs`);
+    assert.deepEqual(await retriesDue(), [], 'the row is not retried again');
   });
 
   test('a retry that fails after retries that died carries them in its run', async function (assert) {

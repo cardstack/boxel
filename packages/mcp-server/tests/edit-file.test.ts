@@ -398,37 +398,71 @@ test('a .json file that was already unparseable can be edited in steps', async (
   );
 });
 
-test('a card definition outside the supported syntax is saved, even when lint calls it an error', async () => {
-  let source = 'export const a = 1;\n';
-  let notes = workspace(
-    { 'person.gts': source },
-    {
-      lint: async ({ source }) => ({
-        output: source,
-        fixed: false,
-        messages: [
-          {
-            ruleId: '@cardstack/boxel/definition-syntax',
-            severity: 2,
-            message: '`computeVia` must be a BXL formula',
-            line: 1,
-            column: 1,
-          },
-        ],
-      }),
-    },
-  );
-  let { answer } = await edit(
-    {
-      path: 'person.gts',
-      etag: versionOf(source),
-      edits: [{ oldText: '1', newText: '2' }],
-    },
-    notes.realmAccess,
-  );
-  assert.equal(answer.refused, undefined);
-  assert.equal(notes.files['person.gts'], 'export const a = 2;\n');
-});
+for (let [severity, named, effect] of [
+  [1, 'warning', /still work/],
+  [2, 'error', /may not index/],
+] as const) {
+  test(`a card definition outside the supported syntax is saved, and a lint ${named} about it is answered with its line as saved`, async () => {
+    let source = 'export const a = 1;\n';
+    let notes = workspace(
+      { 'person.gts': source },
+      {
+        // Autofix added a line above, so the finding is on a line of the
+        // saved text and not of the text the edit left.
+        lint: async ({ source }) => ({
+          output: `import b from './b';\n${source}`,
+          fixed: true,
+          messages: [
+            {
+              ruleId: 'some-other-rule',
+              severity: 1,
+              message: 'a warning of another rule',
+              line: 1,
+              column: 1,
+            },
+            {
+              ruleId: '@cardstack/boxel/definition-syntax',
+              severity,
+              message: '`computeVia` must be a BXL formula',
+              line: 2,
+              column: 14,
+            },
+          ],
+        }),
+      },
+    );
+    let { answer, result } = await edit(
+      {
+        path: 'person.gts',
+        etag: versionOf(source),
+        edits: [{ oldText: '1', newText: '2' }],
+      },
+      notes.realmAccess,
+    );
+    let saved = "import b from './b';\nexport const a = 2;\n";
+    assert.equal(result.isError, undefined);
+    assert.equal(notes.files['person.gts'], saved);
+    assert.deepEqual(answer.saved, [
+      { path: 'person.gts', etag: versionOf(saved) },
+    ]);
+    assert.equal(answer.checks, 'ok');
+    assert.deepEqual(answer.lintFixed, { content: saved });
+    assert.deepEqual(answer.definitionSyntax, [
+      {
+        path: 'person.gts',
+        line: 2,
+        column: 14,
+        severity: named,
+        message: '`computeVia` must be a BXL formula',
+        rule: '@cardstack/boxel/definition-syntax',
+        source: 'export const a = 2;',
+      },
+    ]);
+    assert.equal(answer.definitionSyntaxCount, undefined);
+    assert.match(answer.next, /^Saved, but lint found/);
+    assert.match(answer.next, effect);
+  });
+}
 
 test('text autofix changed is the text saved, and comes back as lintFixed', async () => {
   let source = 'export const a = 1;\n';
