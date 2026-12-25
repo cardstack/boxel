@@ -1672,8 +1672,9 @@ export async function runIssueLoop(
       }
       // Warnings go along with the next turn when there is one anyway: the
       // agent hasn't signaled done, a sync failed, or the reviewer sent the
-      // issue back. They never cause a turn. A failed sync doesn't make them
-      // stale, because lint reads the workspace.
+      // issue back. They never cause a turn. Lint reads each file from the
+      // workspace, so after a failed sync they are current for the files the
+      // realm lists. A module that didn't reach the realm isn't among them.
       validationWarnings =
         validationResults.passed &&
         validationResults.steps.some((s) => s.warnings?.length)
