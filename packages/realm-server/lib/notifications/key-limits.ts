@@ -1,4 +1,8 @@
-import type { KeyLimitCrossing, KeyLimitsChanged } from '../key-limits.ts';
+import type {
+  KeyLimitCrossing,
+  KeyLimitsChanged,
+  LimitSubject,
+} from '../key-limits.ts';
 import type { NotificationStore } from './store.ts';
 
 // Shows key limit notices as notifications. `key_limit_notices` stays the
@@ -10,7 +14,7 @@ import type { NotificationStore } from './store.ts';
 
 const MAX_LABEL = 32;
 
-function threadPrefix(subject: { kind: string; id: string }): string {
+function threadPrefix(subject: LimitSubject): string {
   return `key-limit:${subject.kind}:${subject.id}:`;
 }
 
@@ -83,6 +87,29 @@ export async function noteKeyLimitsChanged(
       eventKind: 'done',
       label: `Limit raised to ${calls(inForce)} a ${period}`,
       detail: `It now serves ${calls(inForce)} a ${period}.`,
+      action: null,
+      status: 'resolved',
+    });
+  }
+}
+
+// A key or share that is gone has no limit to raise.
+export async function noteKeyRemoved(
+  notifications: NotificationStore,
+  subject: LimitSubject,
+): Promise<void> {
+  for (let { userId, thread } of await notifications.withKeyPrefix(
+    threadPrefix(subject),
+  )) {
+    if (thread.status === 'resolved') {
+      continue;
+    }
+    await notifications.append(userId, {
+      threadKey: thread.threadKey,
+      title: `${shortName(thread.source ?? 'Your key')} was removed`,
+      eventKind: 'done',
+      label: 'Removed',
+      detail: 'Its limit no longer applies.',
       action: null,
       status: 'resolved',
     });

@@ -83,14 +83,8 @@ export class KeyApprovalNotifications {
         workspace: names.get(notice.realm) ?? new URL(notice.realm).pathname,
       });
     }
-    for (let { userId: owner, thread } of await this.store.withKeyPrefix(
-      PREFIX,
-    )) {
-      if (
-        owner === userId &&
-        thread.status !== 'resolved' &&
-        !waiting.has(thread.threadKey)
-      ) {
+    for (let { thread } of await this.store.withKeyPrefix(PREFIX, userId)) {
+      if (thread.status !== 'resolved' && !waiting.has(thread.threadKey)) {
         await this.settle(userId, thread);
       }
     }
@@ -110,8 +104,8 @@ export class KeyApprovalNotifications {
     let hosts = [...new Set(operations.map((o) => hostOf(o.destination)))];
     let where = hosts.join(' and ');
     let question = `${notice.realm}|${asks.join('|')}`;
-    let held = (await this.store.withKeyPrefix(threadKey)).find(
-      (one) => one.userId === userId && one.thread.threadKey === threadKey,
+    let held = (await this.store.withKeyPrefix(threadKey, userId)).find(
+      (one) => one.thread.threadKey === threadKey,
     );
     // Asked already, and nothing it asks about has changed. One that closed
     // and waits again is asked again.

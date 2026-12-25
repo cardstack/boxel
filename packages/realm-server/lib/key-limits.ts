@@ -177,6 +177,7 @@ export interface KeyLimitsChanged {
 export interface KeyLimitFollower {
   crossed(crossing: KeyLimitCrossing): void;
   changed(change: KeyLimitsChanged): void;
+  removed(subject: LimitSubject): void;
 }
 
 let follower: KeyLimitFollower | undefined;
@@ -194,6 +195,12 @@ function follow(tell: (follower: KeyLimitFollower) => void): void {
   } catch (error) {
     log.warn(`could not show a key limit as a notification: ${error}`);
   }
+}
+
+// Tells the follower that a key or share was deleted. Called once that is
+// committed.
+export function followKeyRemoved(subject: LimitSubject): void {
+  follow((f) => f.removed(subject));
 }
 
 // The sends under way. A call that crosses a threshold doesn't wait for them,

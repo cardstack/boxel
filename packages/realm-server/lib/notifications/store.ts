@@ -154,14 +154,16 @@ export class NotificationStore {
     };
   }
 
-  /** The threads of every user whose key starts with `prefix`. */
+  /** The threads whose key starts with `prefix`: one user's, or everyone's. */
   async withKeyPrefix(
     prefix: string,
+    userId?: string,
   ): Promise<{ userId: string; thread: NotificationThread }[]> {
     let rows = await query(this.dbAdapter, [
       'SELECT user_id, state FROM notification_threads WHERE thread_key LIKE',
       param(`${prefix.replace(/[\\%_]/g, '\\$&')}%`),
       'AND NOT is_removed',
+      ...(userId === undefined ? [] : ['AND user_id =', param(userId)]),
     ]);
     return rows.map((row) => ({
       userId: String(row.user_id),
@@ -372,7 +374,9 @@ export class NotificationStore {
       param(JSON.stringify(state)),
       '::jsonb,',
       param(state.rev),
-      ', now()) ON CONFLICT (id) DO UPDATE SET state = excluded.state, rev = excluded.rev, unwritten_since = COALESCE(notification_threads.unwritten_since, excluded.unwritten_since)',
+      ', to_timestamp(',
+      param(this.clock() / 1000),
+      ')) ON CONFLICT (id) DO UPDATE SET state = excluded.state, rev = excluded.rev, unwritten_since = LEAST(notification_threads.unwritten_since, excluded.unwritten_since)',
     ]);
     await tx([
       'INSERT INTO notification_log (thread_id, rev, line, dedupe_key) VALUES (',
@@ -412,9 +416,13 @@ export class NotificationStore {
   // come back with the next rebuild.
   private async removeOldUpdates(userId: string): Promise<void> {
     await query(this.dbAdapter, [
-      'UPDATE notification_threads SET is_removed = true, unwritten_since = COALESCE(unwritten_since, now()) WHERE user_id =',
+      'UPDATE notification_threads SET is_removed = true, unwritten_since = LEAST(unwritten_since, to_timestamp(',
+      param(this.clock() / 1000),
+      ')) WHERE user_id =',
       param(userId),
-      `AND NOT is_removed AND state->>'neededUser' = 'false' AND (state->>'resolvedAt')::bigint <`,
+      // One whose time ran out has no `resolvedAt` in its state.
+      `AND NOT is_removed AND state->>'neededUser' = 'false'
+       AND LEAST((state->>'resolvedAt')::bigint, (state->>'expiresAt')::bigint) <`,
       param(this.clock() - KEEP_RESOLVED_UPDATES_MS),
     ]);
   }

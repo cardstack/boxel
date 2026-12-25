@@ -38,6 +38,7 @@ import { secureClientOf } from './handle-user-key-grants.ts';
 import { secretsKeyring } from '../lib/secrets-at-rest/index.ts';
 import { secureSessionClient } from '../lib/secure-session.ts';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
+import { followKeyRemoved } from '../lib/key-limits.ts';
 import {
   keysHandler,
   mayMintKeyWriteTicket,
@@ -292,6 +293,7 @@ export function handleUnshareKey(args: CreateRoutesArgs): Handler {
       user,
       shareId: ctxt.params.shareId,
     });
+    followKeyRemoved({ kind: 'share', id: ctxt.params.shareId });
     await followEndedKeyApprovals(args, affected);
     await setContextResponse(ctxt, new Response(null, { status: 204 }));
   });

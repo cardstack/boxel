@@ -49,14 +49,18 @@ export class NotificationFeed {
         this.telling = this.telling.then(() => this.tell(payload));
       },
       {
-        onReconnect: () => {
-          for (let listener of this.everyone()) {
-            listener.missed();
-          }
-        },
+        onReconnect: this.tellAllToReadAgain,
       },
     );
+    // Tabs can connect before this server hears of changes.
+    this.tellAllToReadAgain();
   }
+
+  private tellAllToReadAgain = (): void => {
+    for (let listener of this.everyone()) {
+      listener.missed();
+    }
+  };
 
   /** Follows a user's notifications until the function it answers is called. */
   follow(user: string, listener: NotificationListener): () => void {

@@ -7,7 +7,7 @@ scope:
   - packages/realm-server/realm-procedures/procedures/notifications.ts
   - packages/runtime-common/notifications.ts
   - packages/base/notification.gts
-  - packages/host/app/services/live-notifications.ts
+  - packages/host/app/services/notifications.ts
 ---
 
 # Draft. Keep each notification as a card, with Postgres as its working copy
@@ -57,7 +57,8 @@ reconnects or is told it may have missed something.
 
 Only the realm server MUST write a notifications realm: its owner may read it
 and no one may write to it. A workspace a user made at that address before MUST
-be left alone, and their notifications then stay in Postgres. A notification
+be left alone, neither written to nor read for a rebuild, since its writers
+could make notifications up. Their notifications then stay in Postgres. A notification
 MUST NOT be the authority on what it tells of. A sender keeps its own record,
 such as the key limit and key approval notices.
 
@@ -68,7 +69,8 @@ which a user could give a workspace of theirs.
 
 ### 1.6. Deleting and history
 
-An update that never needed the user is deleted 30 days after it is resolved.
+An update that never needed the user is deleted 30 days after it is resolved
+or its time ran out.
 Its files MUST go too, before its row does, or a rebuild would bring it back.
 Each grouped write is one revision of the realm by `boxel-system`.
 

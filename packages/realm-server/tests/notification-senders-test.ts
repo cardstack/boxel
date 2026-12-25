@@ -9,6 +9,7 @@ import {
 } from '../lib/automation-key-approval-notices.ts';
 import {
   chargeInteractiveCall,
+  followKeyRemoved,
   setKeyLimitFollower,
   setKeyLimitStore,
   setShareLimits,
@@ -201,6 +202,17 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual((await list(MAYA))[0].status, 'resolved');
     });
 
+    test('a share that is removed asks for nothing more', async function (assert) {
+      await call(5);
+      followKeyRemoved({ kind: 'share', id: shareId });
+      for (let user of [MAYA, JONAS]) {
+        let [gone] = await list(user);
+        assert.strictEqual(gone.status, 'resolved');
+        assert.strictEqual(gone.title, 'Team writing key was removed');
+        assert.strictEqual(gone.action, null);
+      }
+    });
+
     test('a follower that throws costs the call nothing', async function (assert) {
       setKeyLimitFollower({
         crossed: () => {
@@ -209,6 +221,7 @@ module(basename(import.meta.filename), function () {
         changed: () => {
           throw new Error('no');
         },
+        removed: () => {},
       });
       await call(5);
       await setShareLimits(db, {

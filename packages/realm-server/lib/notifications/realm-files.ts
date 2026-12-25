@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { validate as uuidValidate } from 'uuid';
 import {
   insertPermissions,
   logger,
@@ -172,33 +173,59 @@ export class NotificationFiles {
 
   /**
    * Puts back the user's threads that Postgres has lost, from their realm.
-   * One it still has is left as it is: the realm can only be behind it.
+   * One it still has is left as it is: the realm can only be behind it. A
+   * workspace of the user's own by that name says nothing about them: whoever
+   * writes to it could make notifications up.
    */
   async rebuild(userId: string): Promise<number> {
     let root = path.join(this.pathOf(userId), 'notifications');
     let ids: string[];
     try {
-      ids = await fs.readdir(root);
+      ids = (await fs.readdir(root)).filter((id) => uuidValidate(id));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return 0;
       }
       throw error;
     }
+    if (ids.length === 0 || (await this.isOwnWorkspace(userId))) {
+      return 0;
+    }
+    // Read after the folder is: one being removed loses its files first.
+    let known = new Set(
+      (
+        await query(this.deps.dbAdapter, [
+          'SELECT id FROM notification_threads WHERE user_id =',
+          param(userId),
+        ])
+      ).map((row) => String(row.id)),
+    );
     let rebuilt = 0;
-    for (let id of ids) {
-      let entries = await readLog<NotificationEntry>(
-        path.join(root, id, 'events.jsonl'),
-      );
-      let receipts = await readLog<NotificationReceipt>(
-        path.join(root, id, 'receipts.jsonl'),
-      );
-      let state = replayNotification(id, entries, receipts);
-      if (state && (await this.putBack(userId, state, entries, receipts))) {
-        rebuilt++;
+    for (let id of ids.filter((id) => !known.has(id))) {
+      try {
+        rebuilt += (await this.rebuildOne(userId, root, id)) ? 1 : 0;
+      } catch (error) {
+        log.error(`could not rebuild notification ${id}: ${error}`);
       }
     }
     return rebuilt;
+  }
+
+  private async rebuildOne(
+    userId: string,
+    root: string,
+    id: string,
+  ): Promise<boolean> {
+    let entries = await readLog<NotificationEntry>(
+      path.join(root, id, 'events.jsonl'),
+    );
+    let receipts = await readLog<NotificationReceipt>(
+      path.join(root, id, 'receipts.jsonl'),
+    );
+    let state = replayNotification(id, entries, receipts);
+    return Boolean(
+      state && (await this.putBack(userId, state, entries, receipts)),
+    );
   }
 
   private async putBack(
@@ -209,7 +236,7 @@ export class NotificationFiles {
   ): Promise<boolean> {
     return await this.deps.dbAdapter.withTransaction(async (tx) => {
       let [row] = await tx([
-        'INSERT INTO notification_threads (id, user_id, thread_key, state, rev) VALUES (',
+        'INSERT INTO notification_threads (id, user_id, thread_key, state, rev, unwritten_since) VALUES (',
         param(state.id),
         '::uuid,',
         param(userId),
@@ -219,7 +246,9 @@ export class NotificationFiles {
         param(JSON.stringify(state)),
         '::jsonb,',
         param(state.rev),
-        ') ON CONFLICT DO NOTHING RETURNING id',
+        ', to_timestamp(',
+        param(expiryOf(state)),
+        ')) ON CONFLICT DO NOTHING RETURNING id',
       ]);
       if (!row) {
         return false;
@@ -247,7 +276,9 @@ export class NotificationFiles {
       `::uuid, claimed_until = now() + interval '${CLAIM_SECONDS} seconds'
         WHERE id IN (
           SELECT id FROM notification_threads
-           WHERE unwritten_since IS NOT NULL
+           WHERE unwritten_since <= to_timestamp(`,
+      param(this.clock() / 1000),
+      `)
              AND (claimed_until IS NULL OR claimed_until < now())
            ORDER BY unwritten_since LIMIT ${BATCH} FOR UPDATE SKIP LOCKED
         ) RETURNING id, user_id, is_removed`,
@@ -260,6 +291,10 @@ export class NotificationFiles {
           ? this.remove(String(row.user_id), id)
           : this.write(String(row.user_id), id, claim));
       } catch (error) {
+        if (error instanceof OwnWorkspaceError) {
+          await this.keepInPostgres(id);
+          continue;
+        }
         // It stays claimed until the claim runs out, so a thread that can't be
         // written doesn't hold up the others.
         failed++;
@@ -267,6 +302,20 @@ export class NotificationFiles {
       }
     }
     return rows.length === BATCH && failed < BATCH;
+  }
+
+  // Its files have nowhere to go, so none are waited for.
+  private async keepInPostgres(id: string): Promise<void> {
+    await query(this.deps.dbAdapter, [
+      'DELETE FROM notification_threads WHERE is_removed AND id =',
+      param(id),
+      '::uuid',
+    ]);
+    await query(this.deps.dbAdapter, [
+      'UPDATE notification_threads SET claimed_until = NULL, unwritten_since = NULL WHERE id =',
+      param(id),
+      '::uuid',
+    ]);
   }
 
   private async write(
@@ -291,12 +340,13 @@ export class NotificationFiles {
     let entries = lines.filter((line) => 'changes' in line);
     let receipts = lines.filter((line) => !('changes' in line));
     let realm = await this.realmOf(userId);
+    let now = this.clock();
     let files = await this.changedFiles(userId, [
       [eventsPath(id), jsonl(entries)],
       [receiptsPath(id), jsonl(receipts)],
       [
         cardPath(id),
-        `${JSON.stringify(notificationCard(state, entries, this.clock()), null, 2)}\n`,
+        `${JSON.stringify(notificationCard(state, entries, now), null, 2)}\n`,
       ],
     ]);
     if (files.size > 0) {
@@ -306,13 +356,19 @@ export class NotificationFiles {
       });
     }
     // Written, unless it changed meanwhile, or the claim ran out and another
-    // server may have written something newer, which this then replaced.
+    // server may have written something newer, which this then replaced. One
+    // that will expire falls behind then, as its card still says it is open.
+    let expiry = expiryOf(state);
     await query(this.deps.dbAdapter, [
       'UPDATE notification_threads SET claimed_until = NULL, unwritten_since = CASE WHEN rev =',
       param(state.rev),
       'AND write_claim =',
       param(claim),
-      '::uuid THEN NULL ELSE COALESCE(unwritten_since, now()) END WHERE id =',
+      '::uuid THEN to_timestamp(',
+      param(expiry !== null && expiry > now / 1000 ? expiry : null),
+      ') ELSE LEAST(unwritten_since, to_timestamp(',
+      param(now / 1000),
+      ')) END WHERE id =',
       param(id),
       '::uuid',
     ]);
@@ -346,10 +402,10 @@ export class NotificationFiles {
 
   private async warnWhenOverdue(): Promise<void> {
     let [row] = await query(this.deps.dbAdapter, [
-      `SELECT EXTRACT(EPOCH FROM now() - MIN(unwritten_since)) * 1000 AS age
+      `SELECT EXTRACT(EPOCH FROM MIN(unwritten_since)) * 1000 AS since
          FROM notification_threads WHERE unwritten_since IS NOT NULL`,
     ]);
-    let age = Number(row?.age ?? 0);
+    let age = row?.since ? this.clock() - Number(row.since) : 0;
     if (age > OVERDUE_MS) {
       log.error(
         `the oldest notification change not yet in its realm is ${Math.round(age / 1000)} seconds old`,
@@ -379,20 +435,25 @@ export class NotificationFiles {
     return realm;
   }
 
+  // Whether the user made a workspace by that name before there were
+  // notifications. It is theirs to keep, and nobody writes to the server's.
+  private async isOwnWorkspace(userId: string): Promise<boolean> {
+    let rows = await query(this.deps.dbAdapter, [
+      'SELECT 1 AS taken FROM realm_user_permissions WHERE realm_url =',
+      param(notificationsRealmURL(this.deps.serverURL, userId).href),
+      'AND write = true LIMIT 1',
+    ]);
+    return rows.length > 0;
+  }
+
   // Unlike a workspace the user creates, this one isn't publishable, isn't
   // listed, and grants its owner no writing.
   private async ensureRealm(userId: string): Promise<URL> {
     let { dbAdapter, serverURL } = this.deps;
     let url = notificationsRealmURL(serverURL, userId);
     let username = getMatrixUsername(userId);
-    let [theirs] = await query(dbAdapter, [
-      'SELECT 1 AS taken FROM realm_user_permissions WHERE realm_url =',
-      param(url.href),
-      'AND write = true',
-    ]);
-    if (theirs) {
-      // Made by hand before there were notifications. Theirs to keep.
-      throw new Error('the user has a workspace of their own by that name');
+    if (await this.isOwnWorkspace(userId)) {
+      throw new OwnWorkspaceError();
     }
     let dir = this.pathOf(userId);
     await fs.mkdir(dir, { recursive: true });
@@ -430,6 +491,19 @@ export class NotificationFiles {
     });
     return url;
   }
+}
+
+class OwnWorkspaceError extends Error {
+  constructor() {
+    super('the user has a workspace of their own by that name');
+  }
+}
+
+// When a thread that is still open expires, in seconds.
+function expiryOf(state: NotificationState): number | null {
+  return state.status !== 'resolved' && state.expiresAt !== null
+    ? state.expiresAt / 1000
+    : null;
 }
 
 async function writeOnce(

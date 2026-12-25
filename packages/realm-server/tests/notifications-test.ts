@@ -249,6 +249,14 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await other.list(MAYA), await one.list(MAYA));
   });
 
+  test('a tab that connected before the server heard of changes reads again', async function (assert) {
+    let one = server();
+    let missed = 0;
+    one.follow(MAYA, { changed() {}, missed: () => missed++, ended() {} });
+    await one.start();
+    assert.strictEqual(missed, 1);
+  });
+
   module('the realm’s files', function () {
     // Threads of every kind, in every state a user can leave one.
     async function fill({ store }: Notifications) {
@@ -364,7 +372,7 @@ module(basename(import.meta.filename), function (hooks) {
       let other = server();
       await other.files.flush();
       let [{ left }] = (await dbAdapter.execute(
-        'SELECT count(*)::int AS left FROM notification_threads WHERE unwritten_since IS NOT NULL',
+        `SELECT count(*)::int AS left FROM notification_threads WHERE unwritten_since IS NOT NULL AND unwritten_since <= to_timestamp(${now / 1000})`,
       )) as { left: number }[];
       assert.strictEqual(left, 0, 'nothing is left to write');
 
@@ -415,16 +423,125 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(ids, [needed.id], 'a rebuild does not bring it back');
     });
 
-    test('a workspace the user made by that name is left alone', async function (assert) {
+    test('what Postgres lost comes back though something new came first', async function (assert) {
       let notifications = server();
-      await dbAdapter.execute(
-        `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
-         VALUES ('http://127.0.0.1:4299/maya/notifications/', '${MAYA}', true, true, true)`,
-      );
-      await notifications.append(MAYA, decision);
+      let old = (await notifications.append(MAYA, decision))!;
       await notifications.files.flush();
-      assert.false(fs.existsSync(path.join(root, 'maya')));
+      await loseDatabaseCopy();
+      let other = server();
+      let late = (await other.append(MAYA, { ...decision, threadKey: 'new' }))!;
+      assert.deepEqual(
+        (await other.list(MAYA)).map(({ id }) => id).sort(),
+        [old.id, late.id].sort(),
+      );
+    });
+
+    test('what can’t be a notification doesn’t stop the rest from coming back', async function (assert) {
+      let notifications = server();
+      let { id } = (await notifications.append(MAYA, decision))!;
+      await notifications.files.flush();
+      let folder = path.join(root, 'maya/notifications/notifications');
+      fs.writeFileSync(path.join(folder, 'a-file'), 'x');
+      fs.mkdirSync(path.join(folder, 'not-an-id'));
+      let broken = path.join(folder, '6b1f0f4e-3f5a-4c5e-9f0e-0d8f6a1b2c3d');
+      fs.mkdirSync(broken);
+      fs.writeFileSync(path.join(broken, 'events.jsonl'), '{"rev":1,');
+      await loseDatabaseCopy();
+      assert.deepEqual(
+        (await server().list(MAYA)).map((thread) => thread.id),
+        [id],
+      );
+    });
+
+    test('a card says so when its time runs out', async function (assert) {
+      let notifications = server();
+      let { id } = (await notifications.append(MAYA, {
+        ...decision,
+        expiresAt: now + HOUR,
+      }))!;
+      let status = () =>
+        JSON.parse(
+          fs.readFileSync(
+            path.join(root, 'maya/notifications/Notification', `${id}.json`),
+            'utf8',
+          ),
+        ).data.attributes.status;
+      await notifications.files.flush();
+      assert.strictEqual(status(), 'needs-attention');
+      let writes = 0;
+      beforeWrite = () => writes++;
+      await notifications.files.flush();
+      assert.strictEqual(writes, 0, 'nothing to write until then');
+      now += HOUR;
+      await notifications.files.flush();
+      assert.strictEqual(status(), 'resolved');
+
+      await loseDatabaseCopy();
+      now -= HOUR;
+      let other = server();
+      await other.list(MAYA);
+      now += HOUR;
+      fs.rmSync(path.join(root, 'maya/notifications/Notification'), {
+        recursive: true,
+      });
+      await other.files.flush();
+      assert.strictEqual(status(), 'resolved', 'also after a rebuild');
+    });
+
+    test('an old update whose time ran out goes too', async function (assert) {
+      let notifications = server();
+      await notifications.append(MAYA, { ...update, expiresAt: now + HOUR });
+      now += 30 * DAY;
       assert.strictEqual((await notifications.list(MAYA)).length, 1);
+      now += 2 * HOUR;
+      assert.deepEqual(await notifications.list(MAYA), []);
+    });
+
+    module('a workspace the user made by that name', function (hooks) {
+      hooks.beforeEach(async function () {
+        await dbAdapter.execute(
+          `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+           VALUES ('http://127.0.0.1:4299/maya/notifications/', '${MAYA}', true, true, true)`,
+        );
+      });
+
+      test('is left alone, and nothing waits to be written to it', async function (assert) {
+        let notifications = server();
+        await notifications.append(MAYA, decision);
+        await notifications.append(MAYA, { ...update, status: 'resolved' });
+        await notifications.files.flush();
+        assert.false(fs.existsSync(path.join(root, 'maya')));
+        assert.strictEqual((await notifications.list(MAYA)).length, 2);
+        now += 31 * DAY;
+        assert.strictEqual((await notifications.list(MAYA)).length, 1);
+        await notifications.files.flush();
+        assert.deepEqual(
+          await dbAdapter.execute(
+            'SELECT is_removed, unwritten_since FROM notification_threads',
+          ),
+          [{ is_removed: false, unwritten_since: null }],
+          'the old update is gone',
+        );
+      });
+
+      test('can’t make notifications up', async function (assert) {
+        let id = '6b1f0f4e-3f5a-4c5e-9f0e-0d8f6a1b2c3d';
+        let folder = path.join(root, 'maya/notifications/notifications', id);
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(
+          path.join(folder, 'events.jsonl'),
+          `${JSON.stringify({
+            rev: 1,
+            seq: 1,
+            at: now,
+            threadKey: 'made-up',
+            kind: 'alert',
+            label: 'Made up',
+            changes: { title: 'Made up', status: 'needs-attention' },
+          })}\n`,
+        );
+        assert.deepEqual(await server().list(MAYA), []);
+      });
     });
   });
 });

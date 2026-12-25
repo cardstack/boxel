@@ -10,7 +10,11 @@ import { setKeyLimitFollower } from '../key-limits.ts';
 import { readNotificationDemo } from './demo.ts';
 import { NotificationFeed, type NotificationListener } from './feed.ts';
 import { KeyApprovalNotifications } from './key-approvals.ts';
-import { noteKeyLimitCrossing, noteKeyLimitsChanged } from './key-limits.ts';
+import {
+  noteKeyLimitCrossing,
+  noteKeyLimitsChanged,
+  noteKeyRemoved,
+} from './key-limits.ts';
 import { NotificationFiles } from './realm-files.ts';
 import { NotificationStore } from './store.ts';
 
@@ -45,6 +49,8 @@ export class Notifications {
   private readonly keyApprovals: KeyApprovalNotifications;
   // What senders told of, one at a time: a key's warning before its limit.
   private noting: Promise<void> = Promise.resolve();
+  // Whose realm was checked for threads that Postgres has lost.
+  private readonly checked = new Set<string>();
 
   constructor({
     dbAdapter,
@@ -85,6 +91,8 @@ export class Notifications {
         this.note(() => noteKeyLimitCrossing(this.store, crossing)),
       changed: (change) =>
         this.note(() => noteKeyLimitsChanged(this.store, change)),
+      removed: (subject) =>
+        this.note(() => noteKeyRemoved(this.store, subject)),
     });
   }
 
@@ -117,12 +125,16 @@ export class Notifications {
 
   /**
    * Every thread of the user's, newest first, with what began to wait for them
-   * before this server was up. None at all may mean Postgres lost them, so the
-   * realm is asked first: it knows what they were told already.
+   * before this server was up. Postgres may have lost some, so the realm is asked
+   * for them the first time, and whenever there are none.
    */
   async list(userId: string): Promise<NotificationThread[]> {
-    if ((await this.store.list(userId)).length === 0) {
+    if (
+      !this.checked.has(userId) ||
+      (await this.store.list(userId)).length === 0
+    ) {
       await this.files.rebuild(userId);
+      this.checked.add(userId);
     }
     await this.keyApprovals.follow(userId);
     return await this.store.list(userId);
