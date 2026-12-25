@@ -10,8 +10,13 @@ import {
   type Realm,
   type RealmAdapter,
 } from '@cardstack/runtime-common';
+import {
+  LINT_NOT_RUN_RULE_IDS,
+  MAX_LINT_SOURCE_BYTES,
+} from '@cardstack/runtime-common/lint-headers';
 import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
+import { NOT_LINTED_RULES } from '@cardstack/mcp-server/src/lint-step';
 import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
 import {
   EXISTING_PATH_NEXT,
@@ -256,6 +261,24 @@ module(basename(import.meta.filename), function (hooks) {
     for (let path of ['pet.gts', 'broken.gts', 'Pet/mango.json']) {
       assert.strictEqual(await contentOf(path), undefined, `${path} unwritten`);
     }
+  });
+
+  test('a module too large for the realm to lint is saved as sent, and named in notLinted', async function (assert) {
+    let content = `// ${'x'.repeat(MAX_LINT_SOURCE_BYTES)}\n`;
+    let { isError, answer } = await create([{ path: 'large.ts', content }]);
+    assert.strictEqual(isError, undefined, JSON.stringify(answer));
+    assert.deepEqual(answer.saved, [{ path: 'large.ts' }]);
+    assert.deepEqual(
+      answer.notLinted?.map(({ path }: any) => path),
+      ['large.ts'],
+      JSON.stringify(answer),
+    );
+    assert.strictEqual(await contentOf('large.ts'), content);
+    assert.deepEqual(
+      [...NOT_LINTED_RULES].sort(),
+      Object.values(LINT_NOT_RUN_RULE_IDS).sort(),
+      'the tools know every rule lint names when it skips a file',
+    );
   });
 
   test('a retry of a call that landed writes nothing again: the same files change nothing, and changed ones are refused', async function (assert) {

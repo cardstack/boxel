@@ -18,6 +18,7 @@ scope:
   - packages/bxl/src/bxl/analysis/**
   - packages/bxl/src/bxl/ast/index.ts
   - packages/bxl/README.md
+  - packages/ai-assistant-evals/eval-realm/**
   - docs/card-definition-syntax.md
   - docs/computed-fields.md
   - docs/card-def-field-def-relationships.md
