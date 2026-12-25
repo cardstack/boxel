@@ -151,7 +151,8 @@ export interface EnclosingModule {
 }
 
 // One function's own translation, before the helpers it calls are joined to
-// it. `code` means something only when no reason is found here or in them.
+// it. `code` means something only when no reason is found here or in them, and
+// is BXL once `asBxl` or `asTrackedBxl` has written its `null`s.
 export interface TranslatedFunction {
   code: string;
   reasons: TranslatorReason[];
@@ -205,7 +206,7 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
     ? { status: 'rejected', reasons: reasons.sort(inSourceOrder) }
     : {
         status: 'translated',
-        formula: { mode: 'jq', source: code },
+        formula: { mode: 'jq', source: asBxl(code) },
         helpers: {},
         constants: [],
       };
@@ -418,10 +419,39 @@ type InlineFunction = t.ArrowFunctionExpression | t.FunctionExpression;
 
 type Scope = ReadonlyMap<string, Out>;
 
+// The `null` that stands for JavaScript's `undefined`.
 const NULL: Out = { code: 'null', kind: 'value', cheap: true };
 // The `null` or `undefined` a body writes, where nothing else is possible.
 const NULL_VALUE: Out = { ...NULL, among: [null] };
 const UNDEFINED: Out = { ...NULL_VALUE, unassigned: true };
+
+// Goes before a `null` that the JavaScript wrote itself. A string's own NUL
+// is always escaped, and the only other one is in an `Exit`'s token, where a
+// number follows it.
+const WRITTEN = '\0';
+const WRITTEN_NULL: Out = { ...NULL_VALUE, code: `${WRITTEN}null` };
+
+// Go around an argument whose parameter has a default of `null`, which
+// JavaScript uses for `undefined`. So a `null` there is the JavaScript's own.
+const NULL_DEFAULT_START = `${WRITTEN}(`;
+const NULL_DEFAULT_END = `${WRITTEN})`;
+
+// A translation's code as BXL.
+export function asBxl(code: string): string {
+  return code
+    .replaceAll(NULL_DEFAULT_START, '')
+    .replaceAll(NULL_DEFAULT_END, '')
+    .replaceAll(WRITTEN, '');
+}
+
+// The same, for an evaluator that follows `undefined`: a `null` the JavaScript
+// wrote is `js_null`, so any other stands for `undefined`.
+export function asTrackedBxl(code: string): string {
+  return code
+    .replaceAll(NULL_DEFAULT_START, '((')
+    .replaceAll(NULL_DEFAULT_END, ') | if . == null then js_null else . end)')
+    .replaceAll(WRITTEN_NULL.code, 'js_null');
+}
 
 // Properties every JavaScript value of some type has, so reading one isn't
 // always a field read. Only `length` translates, and not from the card itself.
@@ -1431,7 +1461,10 @@ class Translator {
       // Whether the field is then `null` or its empty value depends on what
       // threw and on what the `catch` returned.
       (canThrow && this.empty) ||
-      (canThrow && fallback.code !== 'null' && fallback.kind !== 'string')
+      (canThrow &&
+        fallback.code !== 'null' &&
+        fallback.code !== WRITTEN_NULL.code &&
+        fallback.kind !== 'string')
     ) {
       this.reject(statement, 'try-catch');
       return rest();
@@ -2523,7 +2556,7 @@ class Translator {
       case 'BooleanLiteral':
         return { code: String(node.value), kind: 'bool', cheap: true };
       case 'NullLiteral':
-        return NULL_VALUE;
+        return WRITTEN_NULL;
       case 'BigIntLiteral':
         return this.reject(node, 'unsupported-literal');
       case 'RegExpLiteral':
@@ -3224,13 +3257,15 @@ class Translator {
       // one of `null` is what BXL reads for no argument.
       let value =
         param.type === 'AssignmentPattern'
-          ? (literalValue(param.right) ??
-            this.defaultConstant(helper, param.right))
+          ? unwrap(param.right).type === 'NullLiteral'
+            ? null
+            : (literalValue(param.right) ??
+              this.defaultConstant(helper, param.right))
           : undefined;
       let fallback =
         isScalar(value) && value !== null ? primitive(value) : undefined;
       if (!arg) {
-        return fallback ?? NULL;
+        return fallback ?? (value === null ? WRITTEN_NULL : NULL);
       }
       if (fallback && !isNonNull(arg.out) && !arg.rejected) {
         // JavaScript uses the default for `undefined` and not for `null`,
@@ -3240,7 +3275,12 @@ class Translator {
         // The helper may convert it.
         this.reject(arg.node, 'computed-member');
       }
-      return arg.out;
+      return value === null && !isNonNull(arg.out)
+        ? {
+            ...arg.out,
+            code: NULL_DEFAULT_START + arg.out.code + NULL_DEFAULT_END,
+          }
+        : arg.out;
     });
     return {
       ...(values.length > 0
@@ -4855,7 +4895,7 @@ function primitive(value: string | number | boolean | null): Out {
     case 'boolean':
       return { code: String(value), kind: 'bool', cheap: true };
     default:
-      return NULL;
+      return WRITTEN_NULL;
   }
 }
 
