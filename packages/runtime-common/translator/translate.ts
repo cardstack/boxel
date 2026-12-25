@@ -62,6 +62,15 @@ export interface TranslatorReason {
   // The JavaScript helper the reason sits in, when the body reaches it
   // through a call.
   at?: { module: string; name: string };
+  // For a `free-variable` that names a table, each place that does more with
+  // the table than read it, which is why its value can't be copied.
+  changedAt?: ModulePlace[];
+}
+
+// UTF-16 offsets into the source of a module.
+export interface ModulePlace {
+  module: string;
+  span: Span;
 }
 
 export type ComputeViaTranslation =
@@ -74,8 +83,17 @@ export type ComputeViaTranslation =
       // `def` name. All of them go in `bxl.with`, which puts nothing else in
       // scope for the formula or for the helpers.
       helpers: Record<string, TranslatedHelper>;
+      // The constants the formula itself holds values of.
+      constants: ConstantRead[];
     }
   | { status: 'rejected'; reasons: TranslatorReason[] };
+
+// A constant whose value a translation was made with, so a later edit to it
+// doesn't reach the BXL. `name` is its binding in the module that declares it.
+export interface ConstantRead {
+  module: string;
+  name: string;
+}
 
 // A JavaScript helper as a BXL one: an exported `jq` literal holding a `def`.
 export interface TranslatedHelper {
@@ -89,6 +107,8 @@ export interface TranslatedHelper {
   source: string;
   // The other helpers it calls.
   calls: string[];
+  // The constants it holds values of itself.
+  constants: ConstantRead[];
 }
 
 // A function at the top level of a module, as a call to it is translated.
@@ -118,6 +138,9 @@ export interface EnclosingModule {
     node: t.Node,
     helper?: HelperFunction,
   ): ConstantValue | undefined;
+  // Where the table that an identifier names, or that is read from the
+  // namespace it names, may change, once `findConstant` has refused it.
+  changesTo(node: t.Identifier): ModulePlace[] | undefined;
   // What is known of the value a helper gives.
   returnedBy(helper: HelperFunction): Held;
   // Whether the module declares or imports a name, which hides a JavaScript
@@ -172,6 +195,7 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
     findHelper: () => undefined,
     refOf: () => undefined,
     findConstant: () => undefined,
+    changesTo: () => undefined,
     returnedBy: () => ({}),
     binds: () => false,
     enclosing: () => alone,
@@ -183,6 +207,7 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
         status: 'translated',
         formula: { mode: 'jq', source: code },
         helpers: {},
+        constants: [],
       };
 }
 
@@ -2634,8 +2659,11 @@ class Translator {
       return this.constantOut(constant, node.name);
     }
     let bound = scope.get(node.name);
-    if (bound === UNINITIALIZED || bound === MODULE_BINDING) {
+    if (bound === UNINITIALIZED) {
       return this.reject(node, 'free-variable');
+    }
+    if (bound === MODULE_BINDING) {
+      return this.freeVariable(node);
     }
     let variable = this.variableNamed(node, scope);
     if (variable) {
@@ -2658,10 +2686,19 @@ class Translator {
       case 'Infinity':
         return literal('infinite');
     }
-    return this.reject(
-      node,
-      JS_GLOBALS.has(node.name) ? 'unsupported-builtin' : 'free-variable',
-    );
+    return JS_GLOBALS.has(node.name)
+      ? this.reject(node, 'unsupported-builtin')
+      : this.freeVariable(node);
+  }
+
+  private freeVariable(node: t.Identifier): Out {
+    let changedAt = this.module.changesTo(node);
+    this.reasons.push({
+      code: 'free-variable',
+      span: this.spanOf(node),
+      ...(changedAt ? { changedAt } : {}),
+    });
+    return NULL;
   }
 
   private member(

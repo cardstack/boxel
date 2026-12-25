@@ -13,11 +13,7 @@ import {
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
 import DateTimeField from '@cardstack/base/datetime';
-import {
-  type Query,
-  type Filter,
-  rri,
-} from '@cardstack/runtime-common';
+import { type Query, type Filter, rri } from '@cardstack/runtime-common';
 
 import CardList from '@cardstack/base/components/card-list';
 

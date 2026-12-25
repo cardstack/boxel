@@ -28,7 +28,9 @@ local clone of the pinned cardstack/boxel-skills release (`boxel`,
   - `--agent openrouter` to use the opencode-OpenRouter passthrough agent.
 - `pnpm test:node` — QUnit node tests.
 - `pnpm test:playwright` — Playwright e2e tests.
-- `pnpm lint` — eslint + prettier + glint (`ember-tsc`).
+- `pnpm lint` — eslint + prettier + glint (`ember-tsc`) + ember-template-lint.
+  ESLint checks the package's own code and the card modules in `realm/` and
+  `test-fixtures/`, which each have their own `eslint.config.mjs`.
 
 ## Key files
 

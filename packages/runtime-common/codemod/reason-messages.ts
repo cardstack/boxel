@@ -11,12 +11,15 @@ type SyntaxReasonCode =
   | (typeof resolverReasons)[number]
   | BxlFormulaViolationCode;
 
-// Every code the parser, the resolver and the translator give, and the one
-// `convertModules` leaves a field with that only the card's author can fix.
+// Every code the parser, the resolver and the translator give, those
+// `convertModules` leaves a field with that only the card's author can fix,
+// and `table-changed`, for code that may change a table a field reads.
 export type ReasonCode =
   | SyntaxReasonCode
   | TranslatorReasonCode
-  | 'import-cycle';
+  | 'import-cycle'
+  | 'class-name-hidden'
+  | 'table-changed';
 
 const REFERENCE =
   'https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md';
@@ -127,6 +130,10 @@ const TRANSLATOR_MESSAGES: Record<
     'This code uses two functions of the same name from different modules, and a formula takes one helper for each name. Rename one of them.',
   'import-cycle':
     "This computed field calls a function from a module that imports this one, directly or through others. As a BXL helper it might not exist yet when this class is defined. Move the function to a module that doesn't import this one, or write the value here as a BXL formula.",
+  'class-name-hidden':
+    'This computed field builds a value of a class that has the same name as the class expression around the field, so a formula here would name the wrong one. Rename the class expression.',
+  'table-changed':
+    'This code changes a list or object that a computed field reads, or uses it in a way that could, such as returning it, or passing it to a function or a template. A formula would hold a copy that misses the change, so the field is still JavaScript. Only read the list or object here, or write the field as a BXL formula.',
   'missing-argument':
     'This code calls a function with an argument left out or `undefined`, which JavaScript can turn into `NaN` or the text `undefined`, and a formula has only null. Pass the argument, or give the parameter a default, as in `rate = 0`.',
   'missing-return':
@@ -138,7 +145,7 @@ const TRANSLATOR_MESSAGES: Record<
   'unsupported-builtin':
     "This code uses a JavaScript global the codemod can't translate. Use a BXL function that does the same in a formula.",
   'free-variable':
-    "This code reads a variable or an import the codemod can't follow, such as one from a package, a constant built by a call, or a table the module does more with than read. Write its value into the formula. To share it between formulas, put it in a BXL helper.",
+    "This code reads a variable or an import the codemod can't follow, such as one from a package or a constant built by a call. Write its value into the formula. To share it between formulas, put it in a BXL helper.",
   'unassigned-variable':
     "This code uses a variable that may have no value yet, or another undefined value. JavaScript treats undefined and null differently, and a formula has only null. Give the variable a first value, as in `let total = 0`, or give the value a fallback where it is used, as in `last ?? ''`.",
   'reads-clock':

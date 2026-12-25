@@ -1,8 +1,8 @@
-// `lint`: a module's source, linted and autofixed, as a procedure (ADR 055
-// §1.1, §1.3). The work of the lint route (`QUERY _lint`). The route serves it
-// through `Realm.serve`, and `/mcp`'s in-process access runs it through
-// `Realm.execute`, each under the clearance the realm's Clear granted the
-// call, so both give one answer for one requester (ADR 057 §1.1).
+// `lint`: a module's source, linted and autofixed, or only checked, as a
+// procedure (ADR 055 §1.1, §1.3). The work of the lint route (`QUERY _lint`).
+// The route serves it through `Realm.serve`, and `/mcp`'s in-process access
+// runs it through `Realm.execute`, each under the clearance the realm's Clear
+// granted the call, so both give one answer for one requester (ADR 057 §1.1).
 //
 // Lint reads the source it is sent, under the file name it is sent with, which
 // picks the parser and is the path its relative imports start from. Of other
@@ -12,7 +12,7 @@
 
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
-import { cleanLintFilename } from '../../lint-headers.ts';
+import { cleanLintFilename, type LintCheck } from '../../lint-headers.ts';
 import type {
   RealmDescriptor,
   RealmProcedure,
@@ -29,6 +29,8 @@ export interface LintInput {
   // control characters are dropped, whichever way the call came in, and a
   // call that names none is linted as a `.gts` module.
   filename: string | undefined;
+  // What to check the source for as it is written, in place of linting it.
+  check?: LintCheck;
 }
 
 // The file name a call that names none is linted under.
@@ -52,7 +54,7 @@ export const lint: RealmProcedure<LintInput, LintResult, Reads> =
   defineProcedure(LINT, run);
 
 async function run(
-  { source, filename }: LintInput,
+  { source, filename, check }: LintInput,
   clearance: Clearance,
   host: Reads,
 ): Promise<LintResult | Refusal> {
@@ -71,6 +73,7 @@ async function run(
   return await host.lint({
     source,
     filename: cleanLintFilename(filename) ?? DEFAULT_LINT_FILENAME,
+    ...(check ? { check } : {}),
     ...(reader ? { readAs: 'user' in reader ? reader.user : '' } : {}),
   });
 }
