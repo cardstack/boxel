@@ -87,8 +87,8 @@ export const createFilesTool: McpTool = {
       "may differ in a way the answer can't show: read it before editing " +
       'it. Card definition syntax Boxel does not support is saved all the ' +
       'same, and listed in `definitionSyntax`: fix what you wrote in at ' +
-      'most three rounds, and tell the user about the rest. A file too large ' +
-      'to lint is saved and named in `notLinted`. The files ' +
+      'most three rounds, and tell the user about the rest. A file lint ' +
+      'skipped is saved and named in `notLinted`, with why. The files ' +
       'are saved all or nothing, then checked: the answer says what was ' +
       '`saved`, whether indexing found errors in `checks`, the `writeId` ' +
       'for `boxel_check`, and what to do in `next`. Rules: only for files ' +

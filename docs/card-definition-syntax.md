@@ -29,7 +29,7 @@ Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It read
 
 A message about what a formula says points at the word at fault, or at the whole formula or helper when lint can't tell which word that is.
 
-Through Boxel's MCP connector, `boxel_create_files` and `boxel_edit_file` save the module and return these messages in the answer's `definitionSyntax`. A module lint skipped as too large is named in `notLinted` instead. `boxel_create_files` lints every file before it saves any, so it doesn't check a `bxl.with` key against a helper created in the same call.
+Through Boxel's MCP connector, `boxel_create_files` and `boxel_edit_file` save the module and return these messages in the answer's `definitionSyntax`. A module lint skipped, as too large or for want of memory, is named in `notLinted` instead, with the reason in its `message`. `boxel_create_files` lints every file before it saves any, so it doesn't check a `bxl.with` key against a helper created in the same call.
 
 Some messages depend on where lint runs, on what it can see or on what it can fix:
 
