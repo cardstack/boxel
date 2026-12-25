@@ -21,8 +21,9 @@ export interface DefinitionBuildRequest {
   // Worker-job priority of the lookup that asked for the build.
   priority?: number;
   // Has the tab drop every module it holds first, so the build evaluates each
-  // one from its current source. The next render on the tab loads its modules
-  // again too. A Node build reads the source each time either way.
+  // one from its current source. It runs in a separate tab, so an index pass
+  // or HTML render of the realm keeps the modules its own tabs hold. A Node
+  // build reads the source each time either way.
   reloadModules?: boolean;
 }
 
@@ -132,6 +133,7 @@ export class TabDefinitionBuilder implements DefinitionBuilder {
       url: moduleURL,
       auth,
       priority,
+      ...(reloadModules ? { separateTab: true } : {}),
       renderOptions: {
         loaderEpoch,
         ...(reloadModules ? { clearCache: true } : {}),

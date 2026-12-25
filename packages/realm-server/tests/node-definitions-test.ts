@@ -1337,15 +1337,25 @@ module(basename(import.meta.filename), function (hooks) {
       await runShadowJob(true, clinic, `${clinic}patient.gts`);
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
       assert.deepEqual(
-        rendered.map(({ url, renderOptions }) => ({
+        rendered.map(({ url, renderOptions, separateTab }) => ({
           url,
           clearCache: renderOptions?.clearCache,
+          separateTab,
         })),
         [
-          { url: `${clinic}patient.gts`, clearCache: undefined },
-          { url: `${clinic}patient.gts`, clearCache: true },
-          { url: `${clinic}visit.gts`, clearCache: undefined },
+          {
+            url: `${clinic}patient.gts`,
+            clearCache: undefined,
+            separateTab: undefined,
+          },
+          { url: `${clinic}patient.gts`, clearCache: true, separateTab: true },
+          {
+            url: `${clinic}visit.gts`,
+            clearCache: undefined,
+            separateTab: undefined,
+          },
         ],
+        'and only in a tab of its own',
       );
     });
 

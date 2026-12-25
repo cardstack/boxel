@@ -1515,6 +1515,10 @@ export type ModulePrerenderArgs = {
   url: string;
   auth: string;
   renderOptions?: RenderRouteOptions;
+  // Renders in a tab that serves only renders that ask for this, so that what
+  // the render does to its tab, such as `clearCache`, costs the realm's other
+  // renders nothing.
+  separateTab?: boolean;
   // Worker-job priority threaded through from the producer side.
   // Higher priority requests dequeue ahead of lower-priority pending
   // work on the prerender server (per-tab queues + per-affinity file-

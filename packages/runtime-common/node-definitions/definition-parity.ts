@@ -129,8 +129,9 @@ export async function checkDefinitionParity(
   // A tab learns of edits to the module's own realm only, so when a module
   // that reaches another realm still differs, a tab builds it once more after
   // dropping the modules it holds. So it does when the tab left no entry: an
-  // old module it holds can lack an export that a newer one imports. Dropping
-  // them slows the tab's next render, so it isn't done sooner.
+  // old module it holds can lack an export that a newer one imports. That
+  // build loads every module again, in a tab of its own, so it isn't done
+  // sooner.
   //
   // Undefined when the two Node builds don't agree, when a build left no
   // entry, or when the run ends.
