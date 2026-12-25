@@ -479,6 +479,41 @@ module(basename(import.meta.filename), function () {
     }
   });
 
+  test('a top-level type scopes ad-hoc search invocations with or without filter anchors', async function (assert) {
+    assert.deepEqual(
+      searchInvocation({ type: SCHEDULE })!.types,
+      [SCHEDULE],
+      'top-level CodeRef type without filter',
+    );
+    assert.deepEqual(
+      searchInvocation(
+        {
+          type: '$REALM/service-plan#ServicePlanSchedule',
+          filter: {
+            on: SCHEDULE,
+            any: [{ eq: { status: 'open' } }, { eq: { status: 'draft' } }],
+          },
+        },
+        [REALM],
+      )!.types,
+      [SCHEDULE, SCHEDULE],
+      'top-level $REALM shorthand and bare on anchor under root type',
+    );
+    assert.deepEqual(
+      searchInvocation({
+        type: SCHEDULE,
+        filter: { any: [{ eq: { status: 'open' } }] },
+      })!.types,
+      [SCHEDULE],
+      'root type still bounds an unanchored any filter',
+    );
+    assert.deepEqual(
+      searchInvocation({ type: 'not-a-code-ref' })!.types,
+      [],
+      'malformed top-level type fails closed',
+    );
+  });
+
   test('a type named twice is judged once', async function (assert) {
     assert.deepEqual(
       await scope(

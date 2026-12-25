@@ -424,6 +424,7 @@ module(basename(import.meta.filename), function (hooks) {
     // `withConnection` rolls back on a throw, so the pooled connection is
     // returned clean either way.
     test('has an index to walk', async function (assert) {
+      await dbAdapter.execute(`ANALYZE boxel_index`);
       let plan = await dbAdapter.withConnection(async (query) => {
         await query(['BEGIN']);
         await query(['SET LOCAL enable_seqscan = off']);
@@ -432,6 +433,7 @@ module(basename(import.meta.filename), function (hooks) {
           param(REALM),
           ` AND host_shell_generation < `,
           param(2),
+          ` ORDER BY host_shell_generation`,
         ]);
         await query(['COMMIT']);
         return JSON.stringify(rows);

@@ -20,7 +20,12 @@
 //     `hasField_existence_eq`, `hasField_where_eq`,
 //     `reverse_semijoin_eq_forward_exists`, `polymorphic_hop_target_eq`.
 
-import { type CardExpression, param } from '../expression.ts';
+import {
+  type CardExpression,
+  type Expression,
+  dbExpression,
+  param,
+} from '../expression.ts';
 import type { CodeRef } from '../index.ts';
 import { InvalidQueryError } from '../invalid-query-error.ts';
 import type { BxlExpressionSource } from '../query.ts';
@@ -1377,6 +1382,247 @@ function compileNodeSql(
   }
 }
 
+function compileTypeSpecSqlite(alias: string, spec: TypeSpec): CardExpression {
+  if (spec.types.length === 0) {
+    return ['0 = 1'];
+  }
+  let inList = (col: string, vals: string[]): CardExpression => [
+    `${col} IN (`,
+    ...vals.flatMap((t, idx) => (idx > 0 ? [',', param(t)] : [param(t)])),
+    ')',
+  ];
+  let primaryExpr = `json_extract(${alias}.types, '$[0]')`;
+  if (spec.kind === 'is') {
+    return [
+      `EXISTS (SELECT 1 FROM json_each(${alias}.types) WHERE`,
+      ...inList('value', spec.types),
+      ')',
+    ];
+  }
+  if (spec.kind === 'exact') {
+    return inList(primaryExpr, spec.types);
+  }
+  // strict extends(T): has T in types AND primary type is not in T
+  return [
+    `(EXISTS (SELECT 1 FROM json_each(${alias}.types) WHERE`,
+    ...inList('value', spec.types),
+    `) AND (`,
+    `${primaryExpr} IS NULL OR NOT (`,
+    ...inList(primaryExpr, spec.types),
+    ')))',
+  ];
+}
+
+function sqliteJsonPathExpr(
+  leaf: string,
+  fieldPathAlias?: string,
+): CardExpression {
+  if (fieldPathAlias) {
+    return [`('$.' || ${fieldPathAlias} || '.' ||`, param(leaf), ')'];
+  }
+  return [param(`$.${leaf}`)];
+}
+
+function compileSearchDocAttrCompareSqlite(
+  alias: string,
+  leaf: string,
+  op: '=' | '!=' | '<' | '<=' | '>' | '>=' | 'LIKE',
+  value: string | number | boolean,
+  counter: { n: number },
+  fieldPathAlias?: string,
+): CardExpression {
+  let docExpr = `${alias}.search_doc`;
+  let jp = sqliteJsonPathExpr(leaf, fieldPathAlias);
+  if (typeof value === 'number') {
+    let sqlOp = op === '!=' ? '<>' : op;
+    return [
+      `(CASE WHEN json_type(${docExpr},`,
+      ...jp,
+      `) IN ('integer', 'real') THEN CAST(json_extract(${docExpr},`,
+      ...jp,
+      `) AS REAL) ${sqlOp}`,
+      param(value),
+      'ELSE 0 END)',
+    ];
+  }
+  if (typeof value === 'boolean') {
+    let sqlOp = op === '!=' ? '<>' : op;
+    let boolNum = value ? 1 : 0;
+    return [
+      `(CASE WHEN json_type(${docExpr},`,
+      ...jp,
+      `) IN ('true', 'false') THEN CAST(json_extract(${docExpr},`,
+      ...jp,
+      `) AS INTEGER) ${sqlOp}`,
+      param(boolNum),
+      'ELSE 0 END)',
+    ];
+  }
+  let el = `el${++counter.n}`;
+  if (op === 'LIKE') {
+    return [
+      `(CASE WHEN json_type(${docExpr},`,
+      ...jp,
+      `) = 'array' THEN EXISTS (SELECT 1 FROM json_each(${docExpr},`,
+      ...jp,
+      `) AS ${el} WHERE LOWER(CAST(${el}.value AS TEXT)) LIKE LOWER(`,
+      param(value),
+      `) ESCAPE '\\') ELSE LOWER(COALESCE(CAST(json_extract(${docExpr},`,
+      ...jp,
+      `) AS TEXT), '')) LIKE LOWER(`,
+      param(value),
+      `) ESCAPE '\\' END)`,
+    ];
+  }
+  let sqlOp = op === '!=' ? '<>' : op;
+  return [
+    `(CASE WHEN json_type(${docExpr},`,
+    ...jp,
+    `) = 'array' THEN EXISTS (SELECT 1 FROM json_each(${docExpr},`,
+    ...jp,
+    `) AS ${el} WHERE CAST(${el}.value AS TEXT) ${sqlOp}`,
+    param(value),
+    `) ELSE COALESCE(CAST(json_extract(${docExpr},`,
+    ...jp,
+    `) AS TEXT) ${sqlOp}`,
+    param(value),
+    ', 0) END)',
+  ];
+}
+
+function compileNodeSqlSqlite(
+  node: BxlPredNode,
+  alias: string,
+  counter: { n: number },
+  fieldPathAlias?: string,
+): CardExpression {
+  switch (node.kind) {
+    case 'or':
+      return [
+        '(',
+        ...compileNodeSqlSqlite(node.left, alias, counter, fieldPathAlias),
+        'OR',
+        ...compileNodeSqlSqlite(node.right, alias, counter, fieldPathAlias),
+        ')',
+      ];
+    case 'and':
+      return [
+        '(',
+        ...compileNodeSqlSqlite(node.left, alias, counter, fieldPathAlias),
+        'AND',
+        ...compileNodeSqlSqlite(node.right, alias, counter, fieldPathAlias),
+        ')',
+      ];
+    case 'not':
+      return [
+        '(NOT (',
+        ...compileNodeSqlSqlite(node.expr, alias, counter, fieldPathAlias),
+        '))',
+      ];
+    case 'type':
+      return compileTypeSpecSqlite(alias, node.spec);
+    case 'fields': {
+      let cft = `cft${++counter.n}`;
+      let typeIn: CardExpression = [
+        `${cft}.field_type IN (`,
+        ...node.spec.types.flatMap((t, idx) =>
+          idx > 0 ? [',', param(t)] : [param(t)],
+        ),
+        ')',
+      ];
+      if (!node.where) {
+        return [
+          `EXISTS (SELECT 1 FROM card_field_types AS ${cft} WHERE ${cft}.realm_url = ${alias}.realm_url AND ${cft}.url = ${alias}.url AND ${cft}.type = ${alias}.type AND`,
+          ...typeIn,
+          ')',
+        ];
+      }
+      return [
+        `EXISTS (SELECT 1 FROM card_field_types AS ${cft} WHERE ${cft}.realm_url = ${alias}.realm_url AND ${cft}.url = ${alias}.url AND ${cft}.type = ${alias}.type AND`,
+        ...typeIn,
+        'AND',
+        ...compileNodeSqlSqlite(
+          node.where,
+          alias,
+          counter,
+          `${cft}.field_path`,
+        ),
+        ')',
+      ];
+    }
+    case 'linkSelector': {
+      let cl = `cl${++counter.n}`;
+      let tgt = `tgt${++counter.n}`;
+      let fieldPath = node.path.map(toCamelField).join('.');
+      return [
+        `EXISTS (SELECT 1 FROM card_links AS ${cl} JOIN boxel_index AS ${tgt} ON ${tgt}.realm_url = ${alias}.realm_url AND (${tgt}.url = ${cl}.dst_url OR ${tgt}.url = ${cl}.dst_url || '.json') AND (${tgt}.is_deleted = 0 OR ${tgt}.is_deleted IS NULL) WHERE ${cl}.realm_url = ${alias}.realm_url AND ${cl}.src_url = ${alias}.url AND ${cl}.src_type = ${alias}.type AND ${cl}.field_path =`,
+        param(fieldPath),
+        'AND',
+        ...compileNodeSqlSqlite(node.where, tgt, counter),
+        ')',
+      ];
+    }
+    case 'multiFieldStream': {
+      let branches = node.paths.map((p) => {
+        let fieldPath = p.map(toCamelField).join('.');
+        return compileNodeSqlSqlite(
+          node.where,
+          alias,
+          counter,
+          `'${fieldPath.replace(/'/g, "''")}'`,
+        );
+      });
+      if (branches.length === 0) return ['0 = 1'];
+      return [
+        '(',
+        ...branches.flatMap((b, idx) => (idx > 0 ? ['OR', ...b] : b)),
+        ')',
+      ];
+    }
+    case 'compare': {
+      let leaf = node.path.map(toCamelField).join('.');
+      return compileSearchDocAttrCompareSqlite(
+        alias,
+        leaf,
+        node.op,
+        node.value,
+        counter,
+        fieldPathAlias,
+      );
+    }
+    case 'in': {
+      if (node.values.length === 0) {
+        return [node.negated ? '1 = 1' : '0 = 1'];
+      }
+      let leaf = node.path.map(toCamelField).join('.');
+      let jp = sqliteJsonPathExpr(leaf, fieldPathAlias);
+      let isNum = node.values.every((v) => typeof v === 'number');
+      let extractExpr: CardExpression = isNum
+        ? [`CAST(json_extract(${alias}.search_doc,`, ...jp, `) AS REAL)`]
+        : [`CAST(json_extract(${alias}.search_doc,`, ...jp, `) AS TEXT)`];
+      let listExpr: CardExpression = node.values.flatMap((v, idx) =>
+        idx > 0 ? [',', param(v)] : [param(v)],
+      );
+      return [
+        '(',
+        ...extractExpr,
+        node.negated ? 'NOT IN (' : 'IN (',
+        ...listExpr,
+        '))',
+      ];
+    }
+    case 'isNull': {
+      let leaf = node.path.map(toCamelField).join('.');
+      let jp = sqliteJsonPathExpr(leaf, fieldPathAlias);
+      return [
+        `(json_extract(${alias}.search_doc,`,
+        ...jp,
+        `) IS ${node.negated ? 'NOT ' : ''}NULL)`,
+      ];
+    }
+  }
+}
+
 export function compileBxlObjectFilterWithMeta(
   expression: BxlExpressionSource,
   opts: CompileBxlObjectFilterOptions = {},
@@ -1393,13 +1639,21 @@ export function compileBxlObjectFilterWithMeta(
     warnings = expanded.warnings;
   }
   let ast = parseBxlObjectFilter(expression, { ...opts, expandedTypes });
+  let rootAlias = opts.rootAlias ?? 'i';
+  let pgExpr = compileNodeSql(
+    ast,
+    rootAlias,
+    { n: 0 },
+    opts.attributeStorage ?? 'value_store',
+  );
+  let sqliteExpr = compileNodeSqlSqlite(ast, rootAlias, { n: 0 });
   return {
-    expression: compileNodeSql(
-      ast,
-      opts.rootAlias ?? 'i',
-      { n: 0 },
-      opts.attributeStorage ?? 'value_store',
-    ),
+    expression: [
+      dbExpression({
+        pg: pgExpr as Expression,
+        sqlite: sqliteExpr as Expression,
+      }),
+    ],
     resolvedTypes: expandedTypes ?? {},
     warnings,
   };

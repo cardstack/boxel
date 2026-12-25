@@ -43,7 +43,12 @@
     },
     "types": ["@cardstack/local-types"]
   },
-  "include": ["../base/**/*", "./**/*"],
+  "include": [
+    "../base/**/*",
+    "../boxel-ui/src/types/ember-draggable-modifiers/**/*.d.ts",
+    "../boxel-ui/src/types/ember-focus-trap/**/*.d.ts",
+    "./**/*"
+  ],
   "exclude": [
     "../base/**/__boxel/**",
     "./realms/**",

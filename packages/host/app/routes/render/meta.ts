@@ -306,6 +306,10 @@ export default class RenderMetaRoute extends Route<Model> {
     // and A-Z sort both row types on a single key. For a card it mirrors the
     // `cardTitle` computed already present in the search doc.
     searchDoc._title = searchDoc.cardTitle;
+    let fieldTypes = fieldTypesOf(api, Klass, this.network.virtualNetwork);
+    if (Object.keys(fieldTypes).length > 0) {
+      searchDoc._fieldTypes = fieldTypes;
+    }
     let typesMs = performance.now() - typesStart;
 
     let searchDocFieldsMs = pruneTimingPaths(fieldsMs);
@@ -604,4 +608,58 @@ function normalizeDisplayName(current: typeof BaseDef): string {
     return current.name;
   }
   return name;
+}
+
+// A card's embedded structured `FieldDef` fields by dotted schema path
+// (`address`, `billingAddress`, `engine`): maps each path to the canonical
+// ancestor type chain of that field's `FieldDef` class (most specific first),
+// powering Query 2.2 `hasField` / `fields($T)` structural queries.
+function fieldTypesOf(
+  api: Awaited<ReturnType<CardService['getAPI']>>,
+  Klass: typeof BaseDef,
+  virtualNetwork: Parameters<typeof internalKeyFor>[2],
+): Record<string, string[]> {
+  let found: Record<string, string[]> = {};
+  let visit = (
+    type: typeof BaseDef,
+    path: string[],
+    depth: number,
+    seen: Set<unknown>,
+  ) => {
+    if (depth > 4) {
+      return;
+    }
+    for (let [name, field] of Object.entries(
+      api.getFields(type, { includeComputeds: true }),
+    )) {
+      if (
+        field?.fieldType !== 'contains' &&
+        field?.fieldType !== 'containsMany'
+      ) {
+        continue;
+      }
+      let fieldCard = field.card as typeof BaseDef | undefined;
+      if (
+        !fieldCard ||
+        fieldCard === api.CardInfoField ||
+        api.primitive in fieldCard ||
+        seen.has(fieldCard)
+      ) {
+        continue;
+      }
+      let chain = getTypes(fieldCard).map((t) =>
+        internalKeyFor(t, undefined, virtualNetwork),
+      );
+      if (chain.length === 0) {
+        continue;
+      }
+      let fullPath = [...path, name].join('.');
+      found[fullPath] = chain;
+      let nextSeen = new Set(seen);
+      nextSeen.add(fieldCard);
+      visit(fieldCard, [...path, name], depth + 1, nextSeen);
+    }
+  };
+  visit(Klass, [], 0, new Set([Klass]));
+  return found;
 }

@@ -2918,3 +2918,10 @@ export {
   executeFederatedCardMetaFacetsPostgres,
   isCardMetaFacetKey,
 } from './query-engine/facets-card-meta.ts';
+export {
+  boxelCosineDistance,
+  boxelRegexp,
+  boxelWordSimilarity,
+  registerBoxelSqliteFunctions,
+  type SqliteFunctionRegistrar,
+} from './query-engine/sqlite-udfs.ts';

@@ -110,18 +110,26 @@ module(basename(import.meta.filename), function (hooks) {
       }
     }
     for (let table of ['boxel_index', 'prerendered_html']) {
-      await adapter.execute(
-        `INSERT INTO ${table}
-         SELECT (jsonb_populate_record(NULL::${table}, to_jsonb(t) || jsonb_build_object(
-           'url', 'http://neighbour-' || (g % 40) || '.test/' || g || '.json',
-           'file_alias', 'http://neighbour-' || (g % 40) || '.test/' || g,
-           'realm_url', 'http://neighbour-' || (g % 40) || '.test/',
-           'deps', jsonb_build_array('http://neighbour-' || (g % 40) || '.test/' || (g % 97) || '.json',
-                                     'http://neighbour-' || (g % 40) || '.test/card')))).*
-         FROM ${table} t, generate_series(1, 20000) g
-         WHERE t.url = $1 AND t.type = 'instance'`,
-        { bind: [template] },
-      );
+      // Skip per-row sidecar triggers (card_meta / boxel_index_values / card_links)
+      // while bulk-seeding 20,000 dummy neighbor rows from other realms; this test
+      // only measures deps-graph invalidation walks on boxel_index / prerendered_html.
+      await adapter.execute(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+      try {
+        await adapter.execute(
+          `INSERT INTO ${table}
+           SELECT (jsonb_populate_record(NULL::${table}, to_jsonb(t) || jsonb_build_object(
+             'url', 'http://neighbour-' || (g % 40) || '.test/' || g || '.json',
+             'file_alias', 'http://neighbour-' || (g % 40) || '.test/' || g,
+             'realm_url', 'http://neighbour-' || (g % 40) || '.test/',
+             'deps', jsonb_build_array('http://neighbour-' || (g % 40) || '.test/' || (g % 97) || '.json',
+                                       'http://neighbour-' || (g % 40) || '.test/card')))).*
+           FROM ${table} t, generate_series(1, 20000) g
+           WHERE t.url = $1 AND t.type = 'instance'`,
+          { bind: [template] },
+        );
+      } finally {
+        await adapter.execute(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+      }
       await adapter.execute(`ANALYZE ${table}`);
     }
     if (process.env.INVALIDATION_COST_VACUUMED) {

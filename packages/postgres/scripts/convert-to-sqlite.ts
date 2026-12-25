@@ -69,6 +69,18 @@ for (let statement of cst.statements) {
   sql.push('\n);\n\n');
 }
 
+// Secondary B-tree indexes for SQLite query parity (Query 2.2 + WAL-DO)
+sql.push(`
+CREATE INDEX IF NOT EXISTS idx_boxel_index_realm_type_deleted ON boxel_index (realm_url, type, is_deleted);
+CREATE INDEX IF NOT EXISTS idx_boxel_index_realm_alias ON boxel_index (realm_url, file_alias);
+CREATE INDEX IF NOT EXISTS idx_card_meta_realm_type ON card_meta (realm_url, type, is_deleted);
+CREATE INDEX IF NOT EXISTS idx_card_field_types_lookup ON card_field_types (realm_url, field_type, field_path);
+CREATE INDEX IF NOT EXISTS idx_card_links_src ON card_links (realm_url, src_url, field_path);
+CREATE INDEX IF NOT EXISTS idx_card_links_dst ON card_links (realm_url, dst_url, field_path);
+CREATE INDEX IF NOT EXISTS idx_card_passages_card ON card_passages (realm_url, url, type, heading);
+CREATE INDEX IF NOT EXISTS idx_card_embeddings_lookup ON card_embeddings (realm_url, field_path, model, dims);
+`);
+
 let result = sql.join(' ').replace(/ +$/gm, '').trim();
 let filename = getSchemaFilename();
 let schemaFile = join(sqliteSchemaDir, filename);
@@ -98,16 +110,31 @@ function createColumns(
       switch (dataTypeName.name) {
         case 'CHARACTER':
         case 'TEXT':
+        case 'TIMESTAMP':
+        case 'TIMESTAMPTZ':
+        case 'DATE':
+        case 'UUID':
           column.push('TEXT');
           break;
         case 'JSONB':
+        case 'BYTEA':
           column.push('BLOB');
           break;
         case 'BOOLEAN':
           column.push('BOOLEAN');
           break;
         case 'INTEGER':
+        case 'BIGINT':
+        case 'SMALLINT':
+        case 'INT':
           column.push('INTEGER');
+          break;
+        case 'DOUBLE':
+        case 'REAL':
+        case 'NUMERIC':
+        case 'DECIMAL':
+        case 'FLOAT':
+          column.push('REAL');
           break;
       }
     }

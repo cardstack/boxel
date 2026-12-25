@@ -1330,6 +1330,19 @@ module('Integration | searchable search doc', function (hooks) {
   // the indexer is authoritatively searchable-driven
   // ===========================================================================
 
+  test('the indexer records a contained field’s type chain', async function (assert) {
+    let entry = await realm.realmIndexQueryEngine.instance(
+      new URL('ArticleContainsLead/cl1', testRealmURL),
+    );
+    let types = (entry as IndexedInstance).searchDoc?._fieldTypes as
+      | Record<string, string[]>
+      | undefined;
+    assert.ok(
+      types?.crew?.[0]?.endsWith('/Crew'),
+      'Crew is the most specific field type',
+    );
+  });
+
   test('authored search metadata retains aliases and zero scores', async function (assert) {
     let doc = await indexedSearchDoc(
       new URL('ParityArticle/metadata', testRealmURL).href,

@@ -11,7 +11,7 @@
 //   - `polymorphic_hop_target_eq`
 //   - `bounded_hops_rev_eq_fwd`
 
-import { type CardExpression, param } from '../expression.ts';
+import { type CardExpression, dbExpression, param } from '../expression.ts';
 import { InvalidQueryError } from '../invalid-query-error.ts';
 import { internalKeyFor, type CodeRef } from '../index.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
@@ -111,9 +111,20 @@ export function compileHasFieldCondition(
 
   if (!path && !where) {
     return [
-      'EXISTS (SELECT 1 FROM card_meta AS cm WHERE cm.realm_url = i.realm_url AND cm.url = i.url AND cm.type = i.type AND cm.is_deleted = FALSE AND cm.field_types @> ARRAY[',
-      param(fieldTypeKey),
-      ']::text[])',
+      dbExpression({
+        pg: [
+          'EXISTS (SELECT 1 FROM card_meta AS cm WHERE cm.realm_url = i.realm_url AND cm.url = i.url AND cm.type = i.type AND cm.is_deleted = FALSE AND cm.field_types @> ARRAY[',
+          param(fieldTypeKey),
+          ']::text[])',
+        ],
+        sqlite: [
+          '(EXISTS (SELECT 1 FROM card_meta AS cm WHERE cm.realm_url = i.realm_url AND cm.url = i.url AND cm.type = i.type AND cm.is_deleted = 0 AND EXISTS (SELECT 1 FROM json_each(cm.field_types) WHERE value =',
+          param(fieldTypeKey),
+          ')) OR EXISTS (SELECT 1 FROM card_field_types AS cft WHERE cft.realm_url = i.realm_url AND cft.url = i.url AND cft.type = i.type AND cft.field_type =',
+          param(fieldTypeKey),
+          '))',
+        ],
+      }),
     ];
   }
 
@@ -206,7 +217,17 @@ export function compileLinksCondition(
       expr.push('AND cl.field_path =', param(effectiveVia));
     }
     if (targetTypeKey) {
-      expr.push('AND tgt.types @> ARRAY[', param(targetTypeKey), ']::text[]');
+      expr.push(
+        'AND',
+        dbExpression({
+          pg: ['tgt.types @> ARRAY[', param(targetTypeKey), ']::text[]'],
+          sqlite: [
+            'EXISTS (SELECT 1 FROM json_each(tgt.types) WHERE value =',
+            param(targetTypeKey),
+            ')',
+          ],
+        }),
+      );
     }
     if (where) {
       if (!opts?.compileTargetWhere) {
@@ -236,7 +257,17 @@ export function compileLinksCondition(
     `WHERE r.depth < ${max}) SELECT 1 FROM reach AS r JOIN card_meta AS tgt ON tgt.realm_url = i.realm_url AND tgt.url = r.dst_url AND tgt.is_deleted = FALSE AND tgt.is_card_instance_file = FALSE WHERE r.depth >= ${min}`,
   ];
   if (targetTypeKey) {
-    expr.push('AND tgt.types @> ARRAY[', param(targetTypeKey), ']::text[]');
+    expr.push(
+      'AND',
+      dbExpression({
+        pg: ['tgt.types @> ARRAY[', param(targetTypeKey), ']::text[]'],
+        sqlite: [
+          'EXISTS (SELECT 1 FROM json_each(tgt.types) WHERE value =',
+          param(targetTypeKey),
+          ')',
+        ],
+      }),
+    );
   }
   if (where) {
     if (!opts?.compileTargetWhere) {

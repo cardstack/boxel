@@ -323,3 +323,70 @@
    realms BLOB,
    PRIMARY KEY ( id )
 );
+
+
+CREATE TABLE IF NOT EXISTS card_meta (
+  realm_url TEXT NOT NULL,
+  url TEXT NOT NULL,
+  type TEXT NOT NULL,
+  is_deleted BOOLEAN DEFAULT false NOT NULL,
+  is_card_instance_file BOOLEAN DEFAULT false NOT NULL,
+  has_error BOOLEAN DEFAULT false NOT NULL,
+  title TEXT,
+  primary_type TEXT,
+  types BLOB DEFAULT '[]',
+  field_types BLOB DEFAULT '[]',
+  search_text TEXT,
+  generation INTEGER DEFAULT 0 NOT NULL,
+  last_modified INTEGER,
+  resource_created_at INTEGER,
+  PRIMARY KEY ( realm_url, url, type )
+);
+
+CREATE TABLE IF NOT EXISTS card_field_types (
+  realm_url TEXT NOT NULL,
+  url TEXT NOT NULL,
+  type TEXT NOT NULL,
+  field_type TEXT NOT NULL,
+  field_path TEXT NOT NULL,
+  PRIMARY KEY ( realm_url, url, type, field_type, field_path )
+);
+
+CREATE TABLE IF NOT EXISTS card_links (
+  realm_url TEXT NOT NULL,
+  src_url TEXT NOT NULL,
+  src_type TEXT NOT NULL,
+  field_path TEXT NOT NULL,
+  dst_url TEXT NOT NULL,
+  PRIMARY KEY ( realm_url, src_url, src_type, field_path, dst_url )
+);
+
+CREATE TABLE IF NOT EXISTS card_passages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  realm_url TEXT NOT NULL,
+  url TEXT NOT NULL,
+  type TEXT NOT NULL,
+  heading TEXT,
+  body TEXT NOT NULL,
+  passage_index INTEGER DEFAULT 0 NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS card_embeddings (
+  realm_url TEXT NOT NULL,
+  url TEXT NOT NULL,
+  type TEXT NOT NULL,
+  field_path TEXT NOT NULL,
+  model TEXT DEFAULT 'default' NOT NULL,
+  dims INTEGER NOT NULL,
+  vec BLOB NOT NULL,
+  PRIMARY KEY ( realm_url, url, type, field_path, model )
+);
+
+CREATE INDEX IF NOT EXISTS idx_boxel_index_realm_type_deleted ON boxel_index (realm_url, type, is_deleted);
+CREATE INDEX IF NOT EXISTS idx_boxel_index_realm_alias ON boxel_index (realm_url, file_alias);
+CREATE INDEX IF NOT EXISTS idx_card_meta_realm_type ON card_meta (realm_url, type, is_deleted);
+CREATE INDEX IF NOT EXISTS idx_card_field_types_lookup ON card_field_types (realm_url, field_type, field_path);
+CREATE INDEX IF NOT EXISTS idx_card_links_src ON card_links (realm_url, src_url, field_path);
+CREATE INDEX IF NOT EXISTS idx_card_links_dst ON card_links (realm_url, dst_url, field_path);
+CREATE INDEX IF NOT EXISTS idx_card_passages_card ON card_passages (realm_url, url, type, heading);
+CREATE INDEX IF NOT EXISTS idx_card_embeddings_lookup ON card_embeddings (realm_url, field_path, model, dims);

@@ -340,7 +340,7 @@ function fieldSortExpr(
   let clean = by.replace(/^item\./, '');
   if (clean === 'lastModified') return `${alias}.last_modified`;
   if (clean === 'createdAt') return `${alias}.resource_created_at`;
-  if (clean === 'cardURL') return `${alias}.url`;
+  if (clean === 'cardURL') return `${alias}.url COLLATE "POSIX"`;
   if (clean === '_title') return `(${alias}.search_doc ->> '_title')`;
   let mapped = numColMap?.get(clean);
   if (mapped) return `${alias}.${mapped}`;
