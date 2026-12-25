@@ -15,6 +15,7 @@ import {
   lintSource,
   LINT_THREAD_START_TIMEOUT_MS,
   stopSharedLintThread,
+  type LintResult,
 } from '@cardstack/runtime-common/tasks/lint';
 import supertest from 'supertest';
 import type { Test, SuperTest } from 'supertest';
@@ -197,6 +198,33 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       [RULE, 'viaIndex', 'netOf'],
       [RULE, 'inVault', 'secretOf'],
     ]);
+  });
+
+  test('a check of the definitions as written checks a key too, at its own line', async function (assert) {
+    // Prettier would drop two of these blank lines.
+    let source = SOURCE.replace('\n\nexport class', '\n\n\n\nexport class');
+    let response = await request
+      .post('/shop/_lint?check=definitions')
+      .set('X-HTTP-Method-Override', 'QUERY')
+      .set('Accept', 'application/json')
+      .set('X-Filename', 'orders/order.gts')
+      .set('Authorization', `Bearer ${sessionOf(reader)}`)
+      .send(source);
+    assert.strictEqual(response.status, 200);
+    let { messages, stage } = JSON.parse(response.text) as LintResult;
+    assert.strictEqual(stage, 'browser-fallback');
+    let lineOf = (text: string) =>
+      source.slice(0, source.indexOf(text)).split('\n').length;
+    assert.deepEqual(
+      messages.map(({ code, line, fixable }) => ({ code, line, fixable })),
+      ['direct: netOf', 'viaIndex: reexported', 'inVault: secretOf'].map(
+        (key) => ({
+          code: 'with-key-mismatch',
+          line: lineOf(key),
+          fixable: false,
+        }),
+      ),
+    );
   });
 
   test('a helper in a realm the caller may not read is not checked', async function (assert) {
