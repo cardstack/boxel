@@ -1081,7 +1081,7 @@ jobs:
         working-directory: packages/matrix
       - name: Start test services (icons + host dist + base realm)
         run: |
-          MATRIX_REGISTRATION_SHARED_SECRET='xxxx' mise run test-services:matrix | tee -a /tmp/server.log &
+          MATRIX_REGISTRATION_SHARED_SECRET='xxxx' mise run test-services:matrix 2>&1 | tee -a /tmp/server.log &
           timeout 300 bash -c 'until curl -ksf https://localhost:4200 > /dev/null && curl -sf http://localhost:4206 > /dev/null; do sleep 2; done'
       - name: Run Playwright tests
         run: pnpm test:group ${{ matrix.shardTotal && format('{0}/{1}', matrix.shardIndex, matrix.shardTotal) || '' }}
@@ -1419,7 +1419,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/warm-test-images
       - name: Start test services (icons + host dist + realm servers)
-        run: mise run test-services:realm-server | tee -a /tmp/server.log &
+        run: mise run test-services:realm-server 2>&1 | tee -a /tmp/server.log &
       - name: create realm users
         run: pnpm register-realm-users
         working-directory: packages/matrix
@@ -1923,7 +1923,7 @@ jobs:
         working-directory: packages/matrix
       - name: Start dev stack (icons + host-dist + base realm + prerenderer)
         run: |
-          mise run test-services:matrix | tee -a /tmp/server.log &
+          mise run test-services:matrix 2>&1 | tee -a /tmp/server.log &
           # `-k` skips cert verification (the local realm-server speaks
           # HTTPS with the mkcert leaf cert). `-w '%{http_code}'` + grep
           # ensures we treat 3xx as still-not-ready instead of letting

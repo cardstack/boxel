@@ -143,13 +143,38 @@ function readMarker(dir: string): (Marker & { listHash?: string }) | undefined {
   }
 }
 
+// A stack that can't get the subset doesn't start, so a failure that can pass
+// (no connection, a rate limit, a server error) is retried after these waits.
+// Any other status, such as a 404 for a file the pin lacks, fails at once.
+const FETCH_RETRY_DELAYS_MS = [1000, 2000, 4000];
+
 async function fetchPinned(manifest: Manifest, path: string) {
   let url = `https://raw.githubusercontent.com/${manifest.repository}/${manifest.revision}/${path}`;
-  let response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`GET ${url} answered ${response.status}`);
+  for (let attempt = 0; ; attempt++) {
+    let problem: string;
+    let canPass = true;
+    try {
+      let response = await fetch(url);
+      if (response.ok) {
+        return await response.text();
+      }
+      problem = `answered ${response.status}`;
+      canPass = response.status === 429 || response.status >= 500;
+    } catch (e) {
+      // fetch reports every network error as "fetch failed" and says which one
+      // it was only in the cause.
+      let { message, cause } = e as Error;
+      problem = `failed: ${cause instanceof Error ? cause.message : message}`;
+    }
+    let delay = FETCH_RETRY_DELAYS_MS[attempt];
+    if (!canPass || delay === undefined) {
+      throw new Error(`GET ${url} ${problem}`);
+    }
+    console.warn(
+      `catalog test subset: GET ${url} ${problem}; retrying in ${delay / 1000}s`,
+    );
+    await new Promise((r) => setTimeout(r, delay));
   }
-  return await response.text();
 }
 
 async function loadContents(manifest: Manifest) {
