@@ -179,6 +179,7 @@ async function main() {
     models: options.models,
     timeoutMs: options.timeoutMs,
     keep: options.keep,
+    stopping: () => stopping,
     judge: claudeJudge(JUDGE_MODEL),
     activeHolds,
   };

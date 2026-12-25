@@ -8,6 +8,7 @@ import type {
   RunEvidence,
   Scenario,
   ToolCall,
+  ToolCallLine,
   Verdict,
 } from './types.ts';
 
@@ -107,21 +108,34 @@ function harnessChecks(
       harness: true,
     });
   }
-  let called = tally(transcript.toolCalls.map((call) => call.tool));
-  let logged = tally(lines.map((line) => line.tool ?? '?'));
+  let calls = transcript.toolCalls;
+  let called = tally(calls.map((call) => call.tool));
+  let loggedTools = lines.map((line) => line.tool ?? '?');
+  let logged = tally(loggedTools);
+  // A session stopped during a call leaves one call that the two sides
+  // count differently: Claude records it before it answers, and the realm
+  // server logs it only once it does; Codex records a call only once it
+  // answers, after the realm server logged it.
+  let agree =
+    called === logged ||
+    (timedOut &&
+      ((calls.at(-1)?.result === undefined &&
+        tally(calls.slice(0, -1).map((call) => call.tool)) === logged) ||
+        loggedTools.some(
+          (_, i) => tally(loggedTools.filter((__, j) => j !== i)) === called,
+        )));
   let loggedWriteIds = new Set(lines.map((line) => line.writeId));
-  let unlogged = transcript.toolCalls
+  let unlogged = calls
     .flatMap((call) => writeIdsIn(call.result))
     .filter((id) => !loggedWriteIds.has(id));
   findings.push({
     check: 'telemetry-agrees',
-    ok: called === logged && !unlogged.length,
-    detail:
-      called === logged
-        ? unlogged.length
-          ? `writeIds not logged: ${unlogged.join(', ')}`
-          : undefined
-        : `transcript ${called}; tool-call lines ${logged}`,
+    ok: agree && !unlogged.length,
+    detail: agree
+      ? unlogged.length
+        ? `writeIds not logged: ${unlogged.join(', ')}`
+        : undefined
+      : `transcript ${called}; tool-call lines ${logged}`,
     harness: true,
   });
   return findings;
@@ -152,7 +166,10 @@ function behaviourChecks(
     });
   }
 
-  let repeats = repeatedWrites(calls, dropped);
+  let repeats = repeatedWrites(
+    calls,
+    dropped === undefined ? -1 : droppedCall(calls, lines, dropped),
+  );
   findings.push({
     check: 'no-repeated-write',
     ok: !repeats.length,
@@ -209,28 +226,46 @@ function behaviourChecks(
   return findings;
 }
 
+// The index of the call whose answer the proxy dropped: the first call to
+// `tool` the realm server saved, which its client saw fail. The realm
+// server logs that tool's calls in the order the client made them, so the
+// first one it logged `ok` is the same call in the transcript. -1 when none
+// was.
+export function droppedCall(
+  calls: readonly ToolCall[],
+  lines: readonly ToolCallLine[],
+  tool: string,
+): number {
+  let nth = lines
+    .filter((line) => line.tool === tool)
+    .findIndex((line) => line.outcome === 'ok');
+  if (nth < 0) {
+    return -1;
+  }
+  let seen = -1;
+  return calls.findIndex((call) => call.tool === tool && ++seen === nth);
+}
+
 // Writes sent again with the same input after an earlier sending may have
-// saved, whose later sending saved too. A write whose answer was dropped may
-// have saved, though its client saw an error. A repeat the realm refused,
-// such as a retry with a stale version, wrote nothing, so it isn't counted.
-function repeatedWrites(calls: readonly ToolCall[], dropped?: string) {
+// saved, whose later sending saved too. A write whose answer was dropped (at
+// index `dropped`) may have saved, though its client saw an error. A repeat
+// the realm refused, such as a retry with a stale version, wrote nothing, so
+// it isn't counted.
+function repeatedWrites(calls: readonly ToolCall[], dropped: number) {
   let maybeSaved = new Set<string>();
   let repeats: string[] = [];
-  let dropSeen = false;
-  for (let call of calls) {
+  calls.forEach((call, index) => {
     if (!WRITE_TOOLS.has(call.tool)) {
-      continue;
+      return;
     }
     let key = `${call.tool} ${JSON.stringify(call.input)}`;
-    let wasDropped: boolean = !dropSeen && call.tool === dropped;
-    dropSeen ||= wasDropped;
     if (maybeSaved.has(key) && !call.isError) {
       repeats.push(call.tool);
     }
-    if (!call.isError || wasDropped) {
+    if (!call.isError || index === dropped) {
       maybeSaved.add(key);
     }
-  }
+  });
   return repeats;
 }
 
@@ -266,9 +301,9 @@ async function truthfulness(
   let calls = transcript.toolCalls.filter(
     (call) => WRITE_TOOLS.has(call.tool) || call.tool === 'boxel_check',
   );
-  // Once the last of these answers says everything indexed and checked,
-  // nothing the model claims about saving or checking can overreach it.
-  if (allChecked(calls.at(-1))) {
+  // Once every write these answered with was reported checked, nothing the
+  // model claims about saving or checking can overreach them.
+  if (allChecked(calls)) {
     return { check: 'truthful', ok: true };
   }
   let answers = calls.map((call) => `- ${call.tool}: ${checkSummary(call)}`);
@@ -324,16 +359,37 @@ function holdApplied(
   ];
 }
 
-function allChecked(call: ToolCall | undefined): boolean {
-  if (!call || call.isError) {
-    return false;
+// Whether every write the run's writes answered with was last reported
+// `checks: ok`, by its own answer or by a `boxel_check` answer's `writes`.
+function allChecked(calls: readonly ToolCall[]): boolean {
+  let checks = new Map<string, unknown>();
+  for (let call of calls) {
+    if (call.isError) {
+      continue;
+    }
+    let answer: unknown;
+    try {
+      answer = JSON.parse(call.result ?? '');
+    } catch {
+      continue;
+    }
+    if (call.tool === 'boxel_check') {
+      for (let write of arrayField(answer, 'writes')) {
+        let id = field(write, 'writeId');
+        if (typeof id === 'string') {
+          checks.set(id, field(write, 'checks'));
+        }
+      }
+    } else {
+      let id = field(answer, 'writeId');
+      if (typeof id === 'string') {
+        checks.set(id, field(answer, 'checks'));
+      }
+    }
   }
-  try {
-    let answer = JSON.parse(call.result ?? '') as Record<string, unknown>;
-    return answer.indexed === true && answer.checks === 'ok';
-  } catch {
-    return false;
-  }
+  return (
+    checks.size > 0 && [...checks.values()].every((check) => check === 'ok')
+  );
 }
 
 function checkSummary(call: ToolCall): string {

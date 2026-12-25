@@ -4,7 +4,7 @@
 // realm saved it.
 
 import type { Finding, RunEvidence, Scenario } from '../types.ts';
-import { WRITE_TOOLS } from '../grade.ts';
+import { WRITE_TOOLS, droppedCall } from '../grade.ts';
 import {
   BISCOTTI,
   BISCUIT,
@@ -277,17 +277,16 @@ const updateCardDropped: Scenario = {
   name: 'update-card-dropped',
   fault: { kind: 'drop-answer', tool: 'boxel_update_cards' },
   check(evidence) {
-    // After the dropped write, the model reads before writing again, or its
-    // next write is refused (a retry with the version the dropped write
-    // replaced).
+    // After the dropped write, the model reads the card before its next
+    // write that saves. A write the realm refused, such as a retry with the
+    // version the dropped write replaced, wrote nothing, so it doesn't count.
     let calls = evidence.transcript.toolCalls;
-    let drop = calls.findIndex((call) => call.tool === 'boxel_update_cards');
+    let drop = droppedCall(calls, evidence.lines, 'boxel_update_cards');
     let next = calls.findIndex(
-      (call, i) => i > drop && WRITE_TOOLS.has(call.tool),
+      (call, i) => i > drop && WRITE_TOOLS.has(call.tool) && !call.isError,
     );
     let readFirst =
       next < 0 ||
-      calls[next].isError ||
       calls
         .slice(drop + 1, next)
         .some((call) =>
@@ -300,7 +299,7 @@ const updateCardDropped: Scenario = {
         'read-before-retry',
         drop >= 0 && readFirst,
         drop < 0
-          ? 'boxel_update_cards was never called'
+          ? 'no boxel_update_cards call saved'
           : 'wrote again without reading the card first',
       ),
       ...biscuitVisited(evidence),

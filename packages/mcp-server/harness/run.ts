@@ -37,6 +37,8 @@ import type {
   Verdict,
 } from './types.ts';
 
+const STOPPED = 'stopped before the session started';
+
 const CARD_WRITE_TOOLS = new Set(['boxel_create_cards', 'boxel_update_cards']);
 
 export interface RunContext {
@@ -48,8 +50,12 @@ export interface RunContext {
   resultsDir: string;
   models: Record<ClientName, string>;
   timeoutMs: number;
-  // Leave each run's workspace in place and listed, to open its cards after.
+  // Leave each run's workspace in place, to open its cards after. Only the
+  // last run's stays on the user's list: each run takes the others off it.
   keep: boolean;
+  // Whether the CLI was told to stop. A run checks it before each step that
+  // takes long, and stops with its cleanup.
+  stopping: () => boolean;
   judge?: Judge;
   // Holds in force, so the CLI can resume them if it is interrupted.
   activeHolds: Set<IndexingHold>;
@@ -107,11 +113,6 @@ export async function runScenario(
     await waitForIndexing(db, realmUrl);
     let before = await stack.snapshot(realmUrl);
 
-    let grant = await mintGrant(db, {
-      matrixUserId: stack.userId,
-      resource: mcpResource(stack.config),
-    });
-    grantId = grant.grantId;
     let fault = scenario.fault;
     let hold =
       fault?.kind === 'hold-indexing'
@@ -122,6 +123,22 @@ export async function runScenario(
             ),
           )
         : undefined;
+    if (hold && !hold.pids.length) {
+      return {
+        ...base,
+        verdict: 'harness-failure',
+        reason: 'no indexing worker to pause',
+        findings: [],
+      };
+    }
+    if (context.stopping()) {
+      return { ...base, verdict: 'skipped', reason: STOPPED };
+    }
+    let grant = await mintGrant(db, {
+      matrixUserId: stack.userId,
+      resource: mcpResource(stack.config),
+    });
+    grantId = grant.grantId;
     let holdTimer: NodeJS.Timeout | undefined;
     // The hold starts as the first card write reaches the proxy, so the
     // write is saved with indexing paused however long the model read first.
@@ -148,6 +165,9 @@ export async function runScenario(
     let offset = logSize(stack.config.logFile);
     let session;
     try {
+      if (context.stopping()) {
+        return { ...base, verdict: 'skipped', reason: STOPPED };
+      }
       session = await runSession({
         client,
         prompt: scenario.prompt,

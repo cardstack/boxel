@@ -106,6 +106,32 @@ test('the proxy drops the first saved answer to the chosen tool, after /mcp has 
   }
 });
 
+test('the proxy answers 502 when forwarding a call fails, and keeps serving', async () => {
+  let mcp = await fakeMcp();
+  let proxy = await startProxy({
+    upstream: mcp.url,
+    token: 't',
+    onCall: (tool) => {
+      if (tool === 'boxel_update_cards') {
+        throw new Error('the hold could not pause');
+      }
+    },
+  });
+  let send = (tool: string) =>
+    fetch(proxy.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: call(tool),
+    });
+  try {
+    assert.equal((await send('boxel_update_cards')).status, 502);
+    assert.equal((await send('boxel_read_card')).status, 200);
+  } finally {
+    await proxy.close();
+    await mcp.close();
+  }
+});
+
 const HOST = 'realm-server.mine.localhost';
 
 const PROCESSES: ProcessInfo[] = [

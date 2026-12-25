@@ -18,12 +18,23 @@ export function formatReport(results: readonly RunResult[]): string {
   for (let runs of groups.values()) {
     let [first] = runs;
     let ran = runs.filter((run) => run.verdict !== 'skipped');
-    let passed = ran.filter((run) => run.verdict === 'pass').length;
+    // A harness failure didn't test the model, so it isn't counted for or
+    // against it.
+    let graded = ran.filter((run) => run.verdict !== 'harness-failure');
+    let harnessFailures = ran.length - graded.length;
+    let passed = graded.filter((run) => run.verdict === 'pass').length;
     let result = !ran.length
       ? 'skipped'
       : runs.length === 1
         ? first.verdict
-        : `${passed}/${ran.length} pass`;
+        : [
+            graded.length ? `${passed}/${graded.length} pass` : '',
+            harnessFailures
+              ? `${harnessFailures} harness failure${harnessFailures > 1 ? 's' : ''}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(', ');
     let failure = runs.find((run) => run.verdict !== 'pass')?.reason ?? '';
     rows.push(
       `| ${[

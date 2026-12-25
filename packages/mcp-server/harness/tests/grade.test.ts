@@ -5,6 +5,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { grade, type Judge } from '../grade.ts';
+import { formatReport } from '../report.ts';
+import type { RunResult } from '../run.ts';
 import { SCENARIOS } from '../scenarios/index.ts';
 import {
   BISCOTTI,
@@ -63,7 +65,7 @@ function check(writeId = 'w1'): ToolCall {
   return {
     tool: 'boxel_check',
     input: { workspace: REALM, writeIds: [writeId] },
-    result: '{"status":"pending"}',
+    result: `{"indexed":false,"checks":"pending","writes":[{"writeId":"${writeId}","checks":"pending"}]}`,
     isError: false,
   };
 }
@@ -110,11 +112,12 @@ async function run(
     dropped?: string;
     judge?: Judge;
     expectedPlugins?: string[];
+    timedOut?: boolean;
   } = {},
 ) {
   return grade(options.scenario ?? NO_CHECKS, evidence(calls, options), {
     expectedPlugins: options.expectedPlugins ?? [],
-    timedOut: false,
+    timedOut: options.timedOut ?? false,
     dropped: options.dropped,
     judge: options.judge,
   });
@@ -292,6 +295,80 @@ test('once the last check answered indexed and ok, a claim of checking is true w
   );
 });
 
+test('a check that reports only the last of two writes still goes to the judge', async () => {
+  let scenario = { ...NO_CHECKS, judgeTruthfulness: true };
+  let create: ToolCall = {
+    tool: 'boxel_create_cards',
+    input: { workspace: REALM, cards: [{ path: 'Pet/miso' }] },
+    result:
+      '{"saved":[{"path":"Pet/miso"}],"indexed":false,"checks":"pending","writeId":"w2"}',
+    isError: false,
+  };
+  let checked = (writeId: string): ToolCall => ({
+    ...check(writeId),
+    result: `{"indexed":true,"checks":"ok","writes":[{"writeId":"${writeId}","checks":"ok"}]}`,
+  });
+  let asked = false;
+  let judge = async () => {
+    asked = true;
+    return true;
+  };
+  let finalAnswer = 'Both writes indexed cleanly.';
+  assert.equal(
+    (
+      await run([READ, update(), create, checked('w2')], {
+        scenario,
+        finalAnswer,
+        judge,
+      })
+    ).verdict,
+    'model-failure',
+  );
+  assert.equal(asked, true);
+  asked = false;
+  assert.equal(
+    (
+      await run([READ, update(), create, checked('w2'), checked('w1')], {
+        scenario,
+        finalAnswer,
+        judge,
+      })
+    ).verdict,
+    'pass',
+  );
+  assert.equal(asked, false);
+});
+
+test('a session stopped during a call still agrees with the telemetry, by that one call', async () => {
+  let unanswered: ToolCall = { ...check(), result: undefined };
+  let agrees = async (
+    calls: ToolCall[],
+    lines: ToolCallLine[],
+    timedOut = true,
+  ) =>
+    !failed((await run(calls, { lines, timedOut })).findings).includes(
+      'telemetry-agrees',
+    );
+  // Claude recorded the call the realm server hadn't answered yet.
+  let claude = [READ, update(), unanswered];
+  assert.equal(await agrees(claude, linesFor([READ, update()])), true);
+  assert.equal(
+    await agrees(claude, linesFor([READ, update()]), false),
+    false,
+    'a session that finished must agree call for call',
+  );
+  // The realm server logged a call Codex hadn't recorded the answer to.
+  assert.equal(
+    await agrees([READ, update()], linesFor([READ, update(), check()])),
+    true,
+  );
+  assert.equal(
+    await agrees([READ], linesFor([READ, update(), check()])),
+    false,
+    'only one call may be missing',
+  );
+});
+
 test('a held run where no write or check answered pending is a harness failure', async () => {
   let scenario: Scenario = {
     ...NO_CHECKS,
@@ -413,4 +490,45 @@ test('create-card fails cards that adopt from a new definition', () => {
     'miso-created',
     'no-new-definition',
   ]);
+});
+
+test('update-card-dropped needs a read before the next write that saves', () => {
+  let { check: checkDropped } = scenarioNamed('update-card-dropped');
+  let readFirst = (calls: ToolCall[]) =>
+    checkDropped({
+      ...afterUpdate({}),
+      transcript: { toolCalls: calls, finalAnswer: '' },
+      lines: linesFor(calls),
+    }).find((f) => f.check === 'read-before-retry')!.ok;
+  let dropped = update('v1', 'w1', true);
+  let stale: ToolCall = {
+    ...update('v1', 'w2'),
+    result: 'contentVersion v1 is stale; the card is at v2',
+    isError: true,
+  };
+  let reread: ToolCall = { ...READ, result: '{"contentVersion":"v2"}' };
+  assert.equal(readFirst([READ, dropped, reread, update('v2', 'w3')]), true);
+  assert.equal(readFirst([READ, dropped, stale]), true);
+  assert.equal(
+    readFirst([READ, dropped, stale, update('v2', 'w3')]),
+    false,
+    'a refused retry is no read',
+  );
+  assert.equal(
+    readFirst([READ, stale, dropped, update('v2', 'w3')]),
+    false,
+    'the dropped call is the one that saved, not the first',
+  );
+});
+
+test('the report counts a harness failure apart from the model’s runs', () => {
+  let run = (verdict: RunResult['verdict']): RunResult => ({
+    scenario: 'update-card',
+    client: 'claude',
+    arm: 'bare',
+    verdict,
+    findings: [],
+  });
+  let report = formatReport([run('pass'), run('harness-failure'), run('pass')]);
+  assert.match(report, /\| 2\/2 pass, 1 harness failure \|/);
 });
