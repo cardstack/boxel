@@ -137,14 +137,24 @@ export function renderSessionOf(auth: string): RenderSession {
 // page code that can outlast the command in its tab, so a tab serves only
 // commands that hold sessions for the same realms, and code one realm's
 // command leaves behind never meets a session for a realm it wasn't given.
+//
+// A realm render that asks for a separate tab (`separateTab`) is keyed
+// `realm:<url>#separate:<session>`, so its tab serves only other renders that
+// asked for one with the same session.
 export function toAffinityKey({
   affinityType,
   affinityValue,
   auth,
-}: AffinityArgs & { auth?: string }): string {
+  separateTab,
+}: AffinityArgs & { auth?: string; separateTab?: boolean }): string {
   let key = `${affinityType}:${affinityValue}`;
   if (auth === undefined) {
     return key;
+  }
+  if (separateTab && affinityType === 'realm') {
+    let sessionKey = toAffinityKey({ affinityType, affinityValue, auth });
+    let session = sessionKey.slice(key.length + SESSION_SEPARATOR.length);
+    return `${key}${SESSION_SEPARATOR}${SEPARATE_SESSION_PREFIX}${session}`;
   }
   if (affinityType !== 'realm') {
     let session = renderSessionOf(auth);
@@ -184,6 +194,7 @@ const AUTHORITY_SESSION_PREFIX = 'authority:';
 const RUN_SESSION_PREFIX = 'run:';
 const OAUTH_TAB_SESSION_PREFIX = 'oauth:';
 const REALMS_SESSION_PREFIX = 'realms:';
+const SEPARATE_SESSION_PREFIX = 'separate:';
 
 // Names the set of realms an auth bundle holds sessions for, whatever order
 // it lists them in.
@@ -281,7 +292,8 @@ export function isUserRealmSetAffinityKey(affinityKey: string): boolean {
 
 // Whether `affinityKey` renders under realm authority: the renders a realm
 // makes of its own cards, which indexing and the HTML it serves come from.
-// A key without a session (one built without auth) counts as well.
+// A key without a session (one built without auth) counts as well. A separate
+// tab's doesn't, since the realm's other renders can't use that tab.
 export function isRealmAuthorityAffinityKey(affinityKey: string): boolean {
   let session = fromAffinityKey(affinityKey)?.session;
   return session === undefined || session.startsWith(AUTHORITY_SESSION_PREFIX);

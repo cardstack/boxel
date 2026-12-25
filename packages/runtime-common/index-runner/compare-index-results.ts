@@ -895,7 +895,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function joinKey(path: string, key: string): string {
+// Adds an object key to a JSON path.
+export function joinKey(path: string, key: string): string {
   if (/^[A-Za-z_$][\w$]*$/.test(key)) {
     return path ? `${path}.${key}` : key;
   }

@@ -459,6 +459,9 @@ export interface DefinitionLookupOptions {
   readScope?: DefinitionReadScope;
 }
 
+// Which failed builds a populate leaves out of the cache.
+type SkipErrorPersist = 'none' | 'unfinished' | 'all';
+
 type LoadDefinitionCacheEntryArgs = {
   moduleURL: string;
   realmURL: string;
@@ -467,8 +470,10 @@ type LoadDefinitionCacheEntryArgs = {
   cacheUserId: string;
   prerenderUserId: string;
   priority?: number;
-  skipErrorPersist?: boolean;
+  skipErrorPersist?: SkipErrorPersist;
   notBefore?: number;
+  reloadModules?: boolean;
+  acceptExpiredErrors?: boolean;
 };
 
 type ResolvedLookupContext = {
@@ -514,10 +519,19 @@ export interface PopulateDefinitionCacheEntryArgs {
   prerenderUserId: string;
   priority?: number;
   // Stores a failed build as an error entry, as an on-demand lookup does. Off
-  // for a speculative populate, whose errors no reader asked for.
-  persistErrors?: boolean;
+  // for a speculative populate, whose errors no reader asked for. `finished`
+  // stores only an error a build ran to the end to find. One that didn't
+  // finish, such as a render timeout, says nothing about the module, and a
+  // reader whose own build could finish would be answered with it. Nor does it
+  // store an error over an entry that has none, which readers can use.
+  persistErrors?: boolean | 'finished';
   // Builds the module again when its entry was created before this time.
   notBefore?: number;
+  // See `DefinitionBuildRequest`.
+  reloadModules?: boolean;
+  // Answers with an error entry past its lifetime instead of building the
+  // module again, unless the build that left it didn't finish.
+  acceptExpiredErrors?: boolean;
 }
 
 export interface DefinitionDropOptions {
@@ -923,7 +937,12 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       // error persistence here; if a module is genuinely needed and
       // genuinely errors, the on-demand lookup during the visit phase
       // re-derives and caches the error.
-      skipErrorPersist: !persistErrors,
+      skipErrorPersist:
+        persistErrors === 'finished'
+          ? 'unfinished'
+          : persistErrors
+            ? 'none'
+            : 'all',
     });
   }
 
@@ -1014,16 +1033,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   //     row); coordinator notifies regardless so peer waiters wake
   //     promptly. Same observable behavior as N=1 generation-mismatch.
   private async loadDefinitionCacheEntryCoordinated(
-    args: {
-      moduleURL: string;
-      realmURL: string;
-      resolvedRealmURL: string;
-      cacheScope: CacheScope;
-      cacheUserId: string;
-      prerenderUserId: string;
-      priority?: number;
-      skipErrorPersist?: boolean;
-    },
+    args: LoadDefinitionCacheEntryArgs,
     coordinator: PopulateCoordinator,
   ): Promise<DefinitionCacheEntry | undefined> {
     let coalesceKey = inFlightKey(args);
@@ -1040,7 +1050,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         args.cacheUserId,
         args.resolvedRealmURL,
       );
-      if (cached && !this.isExpiredErrorEntry(cached)) {
+      if (cached && this.isUsableEntry(cached, args)) {
         return cached;
       }
 
@@ -1082,13 +1092,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     cacheUserId,
     prerenderUserId,
     priority,
-    skipErrorPersist,
+    skipErrorPersist = 'none',
     notBefore = 0,
+    reloadModules,
+    acceptExpiredErrors,
   }: LoadDefinitionCacheEntryArgs): Promise<DefinitionCacheEntry | undefined> {
-    let isRecent = (entry: DefinitionCacheEntry) =>
-      (entry.createdAt ?? 0) >= notBefore;
     let isUsable = (entry: DefinitionCacheEntry) =>
-      isRecent(entry) && !this.isExpiredErrorEntry(entry);
+      this.isUsableEntry(entry, { notBefore, acceptExpiredErrors });
     // Real cache-effectiveness signal: a MISS is logged exactly once below,
     // only when the lookup exhausts the cache (primary + every alias/extension
     // candidate) and commits to a prerender. Per-probe DB reads are NOT logged
@@ -1133,7 +1143,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       }
       if (!prerenderMissLogged) {
         keyLog.debug(
-          `MISS source=${skipErrorPersist ? 'pre-warm' : 'on-demand'} ${fmtKey(moduleURL, cacheScope, cacheUserId, resolvedRealmURL)}`,
+          `MISS source=${skipErrorPersist === 'all' ? 'pre-warm' : 'on-demand'} ${fmtKey(moduleURL, cacheScope, cacheUserId, resolvedRealmURL)}`,
         );
         prerenderMissLogged = true;
       }
@@ -1142,6 +1152,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         realmURL,
         userId: prerenderUserId,
         priority,
+        reloadModules,
       });
       if (
         response.status === 'error' &&
@@ -1149,12 +1160,16 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       ) {
         continue;
       }
-      if (skipErrorPersist && response.status === 'error') {
-        // Speculative pre-warm: don't leave error state behind for a
-        // module that failed to prerender. Returning here without
-        // persisting reverts to the same outcome as a pre-warm miss —
-        // the visit phase re-derives and caches the error if the module
-        // is genuinely needed.
+      if (
+        response.status === 'error' &&
+        (skipErrorPersist === 'all' ||
+          (skipErrorPersist === 'unfinished' &&
+            isTransientModuleFailure(response.error)))
+      ) {
+        // No reader asked for this build, so leave no error state behind
+        // for a module that failed to prerender. Returning here without
+        // persisting is the same outcome as a miss: whoever genuinely
+        // needs the module re-derives and caches the error.
         return undefined;
       }
       if (this.generationChanged(resolvedRealmURL, moduleURL, startSnapshot)) {
@@ -1169,7 +1184,22 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           cacheUserId,
           resolvedRealmURL,
         );
-        return current && isRecent(current) ? current : undefined;
+        return current && (current.createdAt ?? 0) >= notBefore
+          ? current
+          : undefined;
+      }
+      if (response.status === 'error' && skipErrorPersist === 'unfinished') {
+        // This build can have waited long enough for a reader's to store an
+        // entry meanwhile.
+        let current = await this.readFromDatabaseCache(
+          candidateURL,
+          cacheScope,
+          cacheUserId,
+          resolvedRealmURL,
+        );
+        if (current && !current.error) {
+          return (current.createdAt ?? 0) >= notBefore ? current : undefined;
+        }
       }
       return await this.persistDefinitionCacheEntry(
         candidateURL,
@@ -1274,6 +1304,22 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     this.#definitionGeneration++;
     this.#globalGeneration += 1;
     this.#inFlight.clear();
+  }
+
+  // Whether a populate answers with a cached entry rather than building the
+  // module again.
+  private isUsableEntry(
+    entry: DefinitionCacheEntry,
+    {
+      notBefore = 0,
+      acceptExpiredErrors = false,
+    }: Pick<LoadDefinitionCacheEntryArgs, 'notBefore' | 'acceptExpiredErrors'>,
+  ): boolean {
+    return (
+      (entry.createdAt ?? 0) >= notBefore &&
+      (!this.isExpiredErrorEntry(entry) ||
+        (acceptExpiredErrors && !isTransientModuleFailure(entry.error)))
+    );
   }
 
   // Returns true if the cached entry has a top-level error and has exceeded
@@ -2361,6 +2407,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     if (errorEntry?.error.deps?.length) {
       deps = [...new Set([...deps, ...errorEntry.error.deps])];
     }
+    let createdAt = response.startedAt ?? Date.now();
     let cacheEntry: DefinitionCacheEntry = {
       definitions: response.definitions ?? {},
       deps,
@@ -2368,6 +2415,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       cacheScope,
       authUserId: cacheScope === 'public' ? undefined : userId,
       resolvedRealmURL,
+      createdAt,
     };
     await this.writeToDatabaseCache({
       moduleUrl,
@@ -2379,7 +2427,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       cacheScope,
       authUserId: cacheScope === 'public' ? '' : userId,
       diagnostics: flattenPrerenderMeta(response.meta),
-      createdAt: response.startedAt ?? Date.now(),
+      createdAt,
     });
     return cacheEntry;
   }
