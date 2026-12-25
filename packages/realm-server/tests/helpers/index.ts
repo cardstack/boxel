@@ -2716,6 +2716,7 @@ export function setupPermissionedRealms(
   // environment (via register-realm-users.ts)
   let realms: PermissionedRealmsFixtureRealm[] = [];
   let _dbAdapter: PgAdapter;
+  let _runner: QueueRunner | undefined;
   setupDB(hooks, {
     templateDatabase: dbTemplateDatabase,
     [mode]: async (
@@ -2724,6 +2725,7 @@ export function setupPermissionedRealms(
       runner: QueueRunner,
     ) => {
       _dbAdapter = dbAdapter;
+      _runner = runner;
       ({ realms } = await startPermissionedRealmsFixture(
         dbAdapter,
         publisher,
@@ -2741,6 +2743,13 @@ export function setupPermissionedRealms(
   });
 
   hooks[mode === 'beforeEach' ? 'afterEach' : 'after'](async function () {
+    // An index pass leaves its HTML rendering to a queue job, which can still
+    // be running when the test ends. The realms share one runner, so another
+    // realm's worker may be running it, reading this realm over HTTP. Let it
+    // finish while the servers are up: once they close, it retries each file it
+    // reads for about 11 seconds, and `setupDB` waits for it.
+    await _runner?.destroy();
+    _runner = undefined;
     await teardownPermissionedRealmsFixture(realms);
     realms = [];
   });
