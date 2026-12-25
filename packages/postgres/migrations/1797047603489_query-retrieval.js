@@ -89,6 +89,7 @@ exports.up = (pgm) => {
 
     CREATE INDEX IF NOT EXISTS idx_card_meta_search_tsv
       ON card_meta USING GIN (search_tsv)
+      WITH (gin_pending_list_limit = 256)
       WHERE is_deleted = FALSE;
 
     -- 2. Passages & structured log lines table
@@ -107,8 +108,14 @@ exports.up = (pgm) => {
       UNIQUE (realm_url, url, type, passage_index)
     );
 
+    ALTER TABLE card_passages SET (
+      autovacuum_vacuum_scale_factor = 0.03,
+      autovacuum_analyze_scale_factor = 0.02
+    );
+
     CREATE INDEX IF NOT EXISTS idx_card_passages_tsv
-      ON card_passages USING GIN (body_tsv);
+      ON card_passages USING GIN (body_tsv)
+      WITH (gin_pending_list_limit = 256);
 
     CREATE INDEX IF NOT EXISTS idx_card_passages_card
       ON card_passages (realm_url, url, type);
@@ -243,6 +250,14 @@ exports.up = (pgm) => {
         DELETE FROM card_embeddings
         WHERE realm_url = OLD.realm_url AND url = OLD.url AND type = OLD.type;
         RETURN OLD;
+      END IF;
+
+      IF TG_OP = 'UPDATE'
+         AND OLD.search_doc IS NOT DISTINCT FROM NEW.search_doc
+         AND OLD.relationship_deps IS NOT DISTINCT FROM NEW.relationship_deps
+         AND OLD.is_deleted IS NOT DISTINCT FROM NEW.is_deleted
+         AND OLD.has_error IS NOT DISTINCT FROM NEW.has_error THEN
+        RETURN NEW;
       END IF;
 
       -- Always clear prior derived navigation rows for this (realm, url, type)

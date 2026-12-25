@@ -21,6 +21,7 @@ exports.up = (pgm) => {
 
     CREATE INDEX IF NOT EXISTS card_meta_field_types_gin_idx
       ON card_meta USING gin (field_types)
+      WITH (gin_pending_list_limit = 256)
       WHERE is_deleted = FALSE AND type = 'instance' AND is_card_instance_file = FALSE;
 
     CREATE TABLE IF NOT EXISTS card_field_types (
@@ -30,6 +31,11 @@ exports.up = (pgm) => {
       url VARCHAR NOT NULL,
       type VARCHAR NOT NULL,
       PRIMARY KEY (realm_url, field_type, field_path, url, type)
+    );
+
+    ALTER TABLE card_field_types SET (
+      autovacuum_vacuum_scale_factor = 0.03,
+      autovacuum_analyze_scale_factor = 0.02
     );
 
     CREATE INDEX IF NOT EXISTS card_field_types_owner_idx
@@ -44,6 +50,11 @@ exports.up = (pgm) => {
       PRIMARY KEY (realm_url, src_url, src_type, field_path, dst_url)
     );
 
+    ALTER TABLE card_links SET (
+      autovacuum_vacuum_scale_factor = 0.03,
+      autovacuum_analyze_scale_factor = 0.02
+    );
+
     CREATE INDEX IF NOT EXISTS card_links_reverse_idx
       ON card_links (dst_url, field_path, realm_url, src_url, src_type);
 
@@ -56,6 +67,11 @@ exports.up = (pgm) => {
         WHERE realm_url = OLD.realm_url AND url = OLD.url AND type = OLD.type;
         RETURN OLD;
       ELSE
+        IF TG_OP = 'UPDATE'
+           AND OLD.search_doc IS NOT DISTINCT FROM NEW.search_doc
+           AND OLD.relationship_deps IS NOT DISTINCT FROM NEW.relationship_deps THEN
+          RETURN NEW;
+        END IF;
         DELETE FROM card_links
         WHERE realm_url = NEW.realm_url AND src_url = NEW.url AND src_type = NEW.type AND field_path = '';
         IF NEW.relationship_deps IS NOT NULL AND jsonb_typeof(NEW.relationship_deps) = 'array' THEN
