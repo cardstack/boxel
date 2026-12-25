@@ -1,0 +1,300 @@
+import type { ConstantRead } from '../translator/translate.ts';
+import type { LeftField } from './convert-module.ts';
+import { messageFor, type ReasonCode } from './reason-messages.ts';
+
+// Why `convertModules` left a field when nothing in the JavaScript is the
+// cause, so there is no comment to leave for its author.
+type WaitingCode = Exclude<
+  LeftField['why'],
+  'rejected' | 'import-cycle' | 'class-name-hidden'
+>;
+
+export type ReportedCode = ReasonCode | WaitingCode;
+
+export interface ReportedReason {
+  code: ReportedCode;
+  // The module the reason is in, when it isn't the definition's own: a shared
+  // function's, for `table-changed` the one that may change the table, or for
+  // `module-not-writable` and `helpers-unwritten`, the one that needs a helper
+  // added.
+  module?: string;
+}
+
+export interface FieldReport {
+  field: string;
+  // `left` when something in the field is still outside the supported syntax.
+  // A converted field can have reasons too, for its other options.
+  outcome: 'converted' | 'left';
+  reasons: ReportedReason[];
+  // The constants whose values the formula, or a helper it calls, was written
+  // with. A later edit to one doesn't reach the field.
+  inlined: ConstantRead[];
+}
+
+export type DefinitionOutcome =
+  // Nothing in it is left.
+  | 'converted'
+  | 'partly-converted'
+  // Nothing in it was converted, and a comment in the realm says what its
+  // author can change.
+  | 'commented'
+  // Nothing in it was converted, and no comment says why: every reason is in a
+  // module that wasn't to be converted or is the codemod's own.
+  | 'not-converted';
+
+export interface DefinitionReport {
+  module: string;
+  // The class's name in the module, `ClassIR.local`.
+  definition: string;
+  outcome: DefinitionOutcome;
+  // The fields that were converted or have a reason, in source order.
+  fields: FieldReport[];
+  // The reasons that are in no field, such as a computed `displayName`.
+  reasons: ReportedReason[];
+}
+
+// Why a module couldn't be read: its realm has no such file, it doesn't parse,
+// or it is nested too deeply for the parser's stack, though it may be valid.
+export type Unread =
+  | { why: 'missing' }
+  | { why: 'parse-error'; line: number }
+  | { why: 'too-deep' };
+
+// What the codemod did in one realm. It is plain data, stored and printed as
+// JSON as it is, and holds names, module URLs, codes, counts and hashes, never
+// source text or a card's values. Every list is sorted, so the same modules
+// give the same report.
+export interface RealmReport {
+  realm: string;
+  summary: {
+    definitions: Record<DefinitionOutcome, number>;
+    fields: Record<FieldReport['outcome'], number>;
+    // How many definitions have each reason.
+    reasons: Partial<Record<ReportedCode, number>>;
+  };
+  // The definitions with something to convert or change. One that is in the
+  // supported syntax already isn't here.
+  definitions: DefinitionReport[];
+  // Reasons in code that belongs to no definition.
+  outsideDefinitions: { module: string; code: ReportedCode }[];
+  // The modules to convert that were left alone, because they can't be read.
+  skipped: ({ module: string } & Unread)[];
+  // The functions that need a BXL helper before the fields that call them can
+  // be converted, in modules that couldn't be written: another realm's, or one
+  // of this realm's that wasn't to be converted.
+  convertFirst: {
+    realm: string;
+    modules: { module: string; functions: string[] }[];
+  }[];
+  // Imports the codemod followed to a realm's module that can't be read. A
+  // field that calls something from one is left, as if it came from a package.
+  unreadImports: ({ module: string; specifier: string } & Unread)[];
+  // Every file read, those of other realms included.
+  files: {
+    module: string;
+    realm: string;
+    // The hash of the text it was read with.
+    contentHash: string;
+    // Whether it was one of the modules to convert.
+    listed: boolean;
+    changed: boolean;
+    // The other changed files whose changes this one's rely on. Unless every
+    // one of them is written, and what they need too, this one must not be: it
+    // may import a helper that isn't there. Two files can need each other.
+    needs: string[];
+  }[];
+}
+
+const WAITING_MESSAGES: Record<WaitingCode, string> = {
+  'module-not-writable':
+    "These fields call a function that needs a BXL version first, in a file the codemod wasn't allowed to change.",
+  'read-back-failed':
+    "The codemod couldn't write these fields correctly, so it left their files as they were. This is a bug in the codemod.",
+  'module-unchanged':
+    "These fields can be converted, but another field in the same file couldn't be written correctly.",
+  'helpers-unwritten':
+    "These fields call a function whose file the codemod couldn't write correctly.",
+};
+
+function isWaiting(code: ReportedCode): code is WaitingCode {
+  return Object.hasOwn(WAITING_MESSAGES, code);
+}
+
+// Whether the codemod leaves a comment for a reason. `isOwn` says which modules
+// were to be converted.
+export function isCommented(
+  { code, module }: ReportedReason,
+  isOwn: (module: string) => boolean,
+): boolean {
+  return !isWaiting(code) && (module === undefined || isOwn(module));
+}
+
+// The report as Markdown, for the owner of the realm.
+export function realmReportMarkdown(report: RealmReport): string {
+  let { realm, summary, definitions } = report;
+  let own = new Set(
+    report.files.filter((f) => f.listed).map(({ module }) => module),
+  );
+  let isOwn = (module: string) => own.has(module);
+  let name = (module: string) =>
+    code(module.startsWith(realm) ? module.slice(realm.length) : module);
+
+  let toChange = new Map<ReportedCode, string[]>();
+  let waiting = new Map<ReportedCode, string[]>();
+  let add = (reason: ReportedReason, place: string) => {
+    let places = isCommented(reason, isOwn) ? toChange : waiting;
+    let because = reason.module ? `, because of ${name(reason.module)}` : '';
+    places.set(reason.code, [
+      ...(places.get(reason.code) ?? []),
+      `- ${place}${because}`,
+    ]);
+  };
+  for (let { module, definition, fields, reasons } of definitions) {
+    for (let reason of reasons) {
+      add(reason, `${code(definition)} in ${name(module)}`);
+    }
+    for (let { field, reasons } of fields) {
+      for (let reason of reasons) {
+        add(reason, `${code(`${definition}.${field}`)} in ${name(module)}`);
+      }
+    }
+  }
+  for (let { module, code } of report.outsideDefinitions) {
+    add({ code }, name(module));
+  }
+  let byReason = (places: Map<ReportedCode, string[]>) =>
+    [...places].sort(byKey).flatMap(([reason, lines]) => {
+      let { text, link } = isWaiting(reason)
+        ? { text: WAITING_MESSAGES[reason], link: undefined }
+        : messageFor(reason);
+      return [
+        `### ${reason}`,
+        link ? `${text} [Read more](${link})` : text,
+        lines.join('\n'),
+      ];
+    });
+  let converted = definitions.flatMap(({ module, definition, fields }) => {
+    let names = fields.filter(({ outcome }) => outcome === 'converted');
+    return names.length === 0
+      ? []
+      : [
+          `- ${code(definition)} in ${name(module)}: ${names
+            .map(({ field }) => code(field))
+            .join(', ')}`,
+        ];
+  });
+  let copies = new Map<string, string[]>();
+  for (let { definition, fields } of definitions) {
+    for (let { field, inlined } of fields) {
+      for (let { module, name: constant } of inlined) {
+        let from = `${code(constant)} in ${name(module)}`;
+        copies.set(from, [
+          ...(copies.get(from) ?? []),
+          code(`${definition}.${field}`),
+        ]);
+      }
+    }
+  }
+  let section = (title: string, intro: string, body: string[]) =>
+    body.length === 0 ? [] : [`## ${title}`, intro, ...body];
+  let list = (lines: string[]) => (lines.length ? [lines.join('\n')] : []);
+
+  let { definitions: counts, fields } = summary;
+  return (
+    [
+      '# BXL conversion report',
+      `Workspace: ${code(realm)}`,
+      'The codemod rewrites computed fields written in JavaScript as BXL formulas. This report lists the fields it can convert, and what is left to change by hand.',
+      [
+        '| Card and field definitions | Count |',
+        '| --- | --- |',
+        `| Converted | ${counts.converted} |`,
+        `| Partly converted | ${counts['partly-converted']} |`,
+        `| Not converted, with a comment on what to change | ${counts.commented} |`,
+        `| Not converted, for a cause outside the converted files | ${counts['not-converted']} |`,
+      ].join('\n'),
+      `Fields converted: ${fields.converted}. Fields left: ${fields.left}.`,
+      ...section(
+        'What you need to change',
+        'The codemod marks each place in the code with a comment that starts with `@boxel-codemod`.',
+        byReason(toChange),
+      ),
+      ...section(
+        'Left because of something outside the converted files',
+        'The cause is code in another workspace or in a file the codemod was told to leave alone, or the codemod itself, so no comment marks these. You can write any of them as a BXL formula yourself.',
+        byReason(waiting),
+      ),
+      ...section(
+        'Functions that need a BXL version first',
+        'Fields here call these functions.',
+        list(
+          report.convertFirst.flatMap(({ modules }) =>
+            modules.map(
+              ({ module, functions }) =>
+                `- ${functions.map(code).join(', ')} in ${name(module)}`,
+            ),
+          ),
+        ),
+      ),
+      ...section(
+        'Files left alone',
+        "The codemod couldn't read these.",
+        list(
+          report.skipped.map(
+            (skipped) => `- ${name(skipped.module)}: ${unreadText(skipped)}`,
+          ),
+        ),
+      ),
+      ...section(
+        'Imports that could not be read',
+        'A field that calls something from one of these is left as it was.',
+        list(
+          report.unreadImports.map(
+            (unread) =>
+              `- ${code(unread.specifier)} in ${name(unread.module)}: ${unreadText(unread)}`,
+          ),
+        ),
+      ),
+      ...section(
+        'What the codemod converts',
+        'These fields become BXL formulas.',
+        list(converted),
+      ),
+      ...section(
+        'Constants copied into formulas',
+        'These formulas hold the values the constants had when they were converted. If you change a constant, change them too.',
+        list(
+          [...copies]
+            .sort(byKey)
+            .map(([from, fields]) => `- ${from}: ${fields.join(', ')}`),
+        ),
+      ),
+    ].join('\n\n') + '\n'
+  );
+}
+
+function unreadText(unread: Unread): string {
+  switch (unread.why) {
+    case 'missing':
+      return 'file not found';
+    case 'parse-error':
+      return `syntax error on line ${unread.line}`;
+    case 'too-deep':
+      return 'code nested too deeply to read';
+  }
+}
+
+// Orders entries by key the same way on every machine.
+export function byKey([a]: [string, unknown], [b]: [string, unknown]): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// A code span that holds any text, backticks included.
+function code(text: string): string {
+  let runs = text.match(/`+/g) ?? [];
+  if (runs.length === 0) {
+    return `\`${text}\``;
+  }
+  let fence = '`'.repeat(Math.max(...runs.map((run) => run.length)) + 1);
+  return `${fence} ${text} ${fence}`;
+}

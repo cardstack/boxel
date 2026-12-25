@@ -162,6 +162,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: pnpm run lint
         working-directory: packages/school-example-realm
+      - name: Lint OpenRouter Realm
+        if: ${{ !cancelled() }}
+        run: pnpm run lint
+        working-directory: packages/openrouter-realm
       - name: Lint Test Realm Cards
         if: ${{ !cancelled() }}
         run: pnpm run lint

@@ -1,5 +1,5 @@
 import { getOwner } from '@ember/owner';
-import type { RenderingTestContext } from '@ember/test-helpers';
+import { waitUntil, type RenderingTestContext } from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
@@ -174,15 +174,32 @@ module('Integration | tools | summarize-session', function (hooks) {
       });
     }
 
-    await waitForRoomToBeLoaded(roomId);
+    await waitForRoomEvents(roomId, { messageCount: messages.length });
     return roomId;
   }
 
-  async function waitForRoomToBeLoaded(roomId: string) {
+  // Matrix service holds a room as soon as the room's state arrives, which can
+  // be before any of its timeline events do, and summarizing a room with no
+  // events is an error. So this waits for the events, not for the room.
+  async function waitForRoomEvents(
+    roomId: string,
+    { messageCount }: { messageCount: number },
+  ) {
     let matrixService = getService('matrix-service');
-    while (!matrixService.roomResourcesCache.has(roomId)) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    await waitUntil(
+      () => {
+        let events = matrixService.roomResources.get(roomId)?.events ?? [];
+        return (
+          events.length > 0 &&
+          events.filter((event) => event.type === 'm.room.message').length ===
+            messageCount
+        );
+      },
+      {
+        timeout: 10_000,
+        timeoutMessage: `room ${roomId} did not load its events, with ${messageCount} message(s) among them`,
+      },
+    );
   }
 
   test('successfully summarizes a conversation with project help content', async function (assert) {
@@ -254,7 +271,7 @@ module('Integration | tools | summarize-session', function (hooks) {
       sender: '@testuser:localhost',
       name: 'Empty Room',
     });
-    await waitForRoomToBeLoaded(roomId);
+    await waitForRoomEvents(roomId, { messageCount: 0 });
 
     const input = createMockSummarizeSessionInput(roomId);
     const result = await summarizeCommand.execute(input);
@@ -275,18 +292,12 @@ module('Integration | tools | summarize-session', function (hooks) {
 
     const input = createMockSummarizeSessionInput(roomId);
 
-    // The command should throw an error when the API fails
-    try {
-      await summarizeCommand.execute(input);
-      assert.ok(false, 'Command should have thrown an error');
-    } catch (error) {
-      assert.ok(error instanceof Error, 'Error should be an Error instance');
-      const errorMessage = (error as Error).message;
-      assert.true(
-        errorMessage.includes('Failed to generate summary'),
-        'Error message should indicate API failure',
-      );
-    }
+    // `rejects` reports the error it got when the message doesn't match.
+    await assert.rejects(
+      summarizeCommand.execute(input),
+      /Failed to generate summary/,
+      'Error message should indicate API failure',
+    );
   });
 
   test('handles room not found gracefully', async function (assert) {

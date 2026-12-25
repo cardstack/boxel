@@ -143,13 +143,54 @@ function readMarker(dir: string): (Marker & { listHash?: string }) | undefined {
   }
 }
 
-async function fetchPinned(manifest: Manifest, path: string) {
+// A stack that can't get the subset doesn't start, so a failure that can pass
+// (no connection, a rate limit, a server error) is retried after these waits.
+// Any other status, such as a 404 for a file the pin lacks, fails at once.
+// The files of one sync share these retries, so however many of them have
+// trouble, the sync ends well inside the time a stack has to start.
+const FETCH_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
+// Without a limit, a connection that goes quiet holds an attempt for five
+// minutes, and the attempts together outlast the time a stack has to start.
+const FETCH_TIMEOUT_MS = 30_000;
+
+async function fetchPinned(
+  manifest: Manifest,
+  path: string,
+  retryDelays: number[],
+) {
   let url = `https://raw.githubusercontent.com/${manifest.repository}/${manifest.revision}/${path}`;
-  let response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`GET ${url} answered ${response.status}`);
+  for (;;) {
+    let problem: string;
+    let canPass = true;
+    try {
+      let response = await fetch(url, {
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (response.ok) {
+        return await response.text();
+      }
+      problem = `answered ${response.status}`;
+      canPass = response.status === 429 || response.status >= 500;
+    } catch (e) {
+      // fetch reports every network error as "fetch failed" and says which one
+      // it was only in the cause. When it failed at several addresses, the
+      // cause's message is empty and only its code says what happened.
+      let { message, cause } = e as Error;
+      let reason =
+        cause instanceof Error
+          ? cause.message || (cause as NodeJS.ErrnoException).code
+          : undefined;
+      problem = `failed: ${reason || message}`;
+    }
+    let delay = retryDelays.shift();
+    if (!canPass || delay === undefined) {
+      throw new Error(`GET ${url} ${problem}`);
+    }
+    console.warn(
+      `catalog test subset: GET ${url} ${problem}; retrying in ${delay / 1000}s`,
+    );
+    await new Promise((r) => setTimeout(r, delay));
   }
-  return await response.text();
 }
 
 async function loadContents(manifest: Manifest) {
@@ -193,8 +234,9 @@ async function loadContents(manifest: Manifest) {
     }
     return { contents, source: 'pin' as const, unchanged: true };
   }
+  let retryDelays = [...FETCH_RETRY_DELAYS_MS];
   for (let { path } of manifest.files) {
-    contents.set(path, await fetchPinned(manifest, path));
+    contents.set(path, await fetchPinned(manifest, path, retryDelays));
   }
   return { contents, source: 'pin' as const };
 }

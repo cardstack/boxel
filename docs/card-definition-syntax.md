@@ -29,6 +29,8 @@ Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It read
 
 A message about what a formula says points at the word at fault, or at the whole formula or helper when lint can't tell which word that is.
 
+Through Boxel's MCP connector, `boxel_create_files` and `boxel_edit_file` save the module and return these messages in the answer's `definitionSyntax`. A module lint skipped, as too large or for want of memory, is named in `notLinted` instead, with the reason in its `message`. `boxel_create_files` lints every file before it saves any, so it doesn't check a `bxl.with` key against a helper created in the same call.
+
 Some messages depend on where lint runs, on what it can see or on what it can fix:
 
 - A formula that passes a helper from another module is checked in part, because lint doesn't read that helper's source. It reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs.

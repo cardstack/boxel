@@ -183,6 +183,8 @@ export class ContextBuilder {
     validationResults?: ValidationResults;
     /** Pre-formatted validation context string from Validator.formatForContext(). */
     validationContext?: string;
+    /** What validation warned about while every step passed. */
+    validationWarnings?: string;
     briefUrl?: string;
   }): Promise<AgentContext> {
     if (!this.issueLoader) {
@@ -207,6 +209,7 @@ export class ContextBuilder {
     darkfactoryModuleUrl?: string;
     validationResults?: ValidationResults;
     validationContext?: string;
+    validationWarnings?: string;
     briefUrl?: string;
   }): Promise<AgentContext> {
     let { issue, targetRealm, darkfactoryModuleUrl } = params;
@@ -278,6 +281,10 @@ export class ContextBuilder {
 
     if (params.validationContext) {
       context.validationContext = params.validationContext;
+    }
+
+    if (params.validationWarnings) {
+      context.validationWarnings = params.validationWarnings;
     }
 
     if (params.briefUrl) {
