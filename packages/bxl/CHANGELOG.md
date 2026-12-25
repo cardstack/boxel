@@ -67,6 +67,11 @@ versions may change syntax behavior until `1.0.0`.
   field it happened in `null` with the reason `evaluation-error`, and a
   computed field that reaches the same card and field again is `null` with
   the reason `computed-cycle`. Each result lists every linked card it read.
+  A computed field can also be a function of the host's (`LinkedNative`), and
+  a formula takes the helpers it calls and the type its `{ as }` names. A
+  compound value with a type of its own goes in as a `LinkedCompound`. For a
+  formula marked `translated`, a result says when a value JavaScript reads as
+  `undefined` reached it.
   Browser evaluation through `bxl()` is unchanged.
 
 - **Request-context builtins for card operations.** A new eager
@@ -155,6 +160,10 @@ versions may change syntax behavior until `1.0.0`.
   methods of those names on a date. None reads the host's time zone or locale:
   `js_date` throws on text that JavaScript would read in the host's zone, such
   as `2026-12-21T15:30`.
+
+- **`js_null` for translated computed fields.** It is `null`, and tells an
+  evaluation of a `translated` formula that the JavaScript wrote it, where any
+  other `null` stands for `undefined`.
 
 - **List builtins for translated computed fields.** `js_spread(v)` gives
   `[...v]`, a string's characters included, `js_flat(v, depth)` gives

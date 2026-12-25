@@ -2187,6 +2187,8 @@ export * from './commands.ts';
 export * from './realm-identifiers.ts';
 export * from './realm-prefixes.ts';
 export * from './bfm-card-references.ts';
+export * from './markdown-headings.ts';
+export * from './metadata-vocabularies.ts';
 export * from './bfm-math-render.ts';
 export * from './bfm-mermaid-render.ts';
 export * from './constants.ts';

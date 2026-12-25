@@ -298,7 +298,10 @@ export {
   type BxlFormulaViolationCode,
 } from './bxl/analysis/index.ts';
 
-export { createLinkedEvaluationPass } from './bxl/bridge/linked-cards.ts';
+export {
+  createLinkedEvaluationPass,
+  LinkedCompound,
+} from './bxl/bridge/linked-cards.ts';
 export type {
   LinkedCard,
   LinkedCardMeta,
@@ -313,6 +316,9 @@ export type {
   LinkedFieldEvaluation,
   LinkedFieldKind,
   LinkedFields,
+  LinkedFormula,
+  LinkedNative,
+  LinkedNativeContext,
   LinkedNullReason,
   LinkedStoredFields,
 } from './bxl/bridge/linked-cards.ts';
