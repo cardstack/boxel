@@ -27,6 +27,11 @@ exports.up = (pgm) => {
       num DOUBLE PRECISION
     );
 
+    ALTER TABLE boxel_index_values SET (
+      autovacuum_vacuum_scale_factor = 0.03,
+      autovacuum_analyze_scale_factor = 0.02
+    );
+
     -- If upgrading a database that already had the legacy boxel_index_values schema
     -- (with NOT NULL type_id/kind columns), relax those constraints so the slim
     -- trigger writer can maintain the table without dropping existing rows.

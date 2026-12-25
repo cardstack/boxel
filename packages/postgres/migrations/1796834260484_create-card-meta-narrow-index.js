@@ -35,6 +35,11 @@ exports.up = (pgm) => {
       PRIMARY KEY (url, realm_url, type)
     );
 
+    ALTER TABLE card_meta SET (
+      autovacuum_vacuum_scale_factor = 0.03,
+      autovacuum_analyze_scale_factor = 0.02
+    );
+
     CREATE INDEX IF NOT EXISTS card_meta_live_cover_idx
       ON card_meta (realm_url, type, is_card_instance_file, card_type, primary_type)
       INCLUDE (has_error, generation)
@@ -58,10 +63,12 @@ exports.up = (pgm) => {
 
     CREATE INDEX IF NOT EXISTS card_meta_types_gin_idx
       ON card_meta USING gin (types)
+      WITH (gin_pending_list_limit = 256)
       WHERE is_deleted = FALSE AND type = 'instance' AND is_card_instance_file = FALSE;
 
     CREATE INDEX IF NOT EXISTS card_meta_title_trgm_idx
       ON card_meta USING gin (title gin_trgm_ops)
+      WITH (gin_pending_list_limit = 256)
       WHERE is_deleted = FALSE AND type = 'instance' AND is_card_instance_file = FALSE;
 
     CREATE INDEX IF NOT EXISTS card_meta_non_instance_idx
@@ -121,7 +128,18 @@ exports.up = (pgm) => {
           title_sort = EXCLUDED.title_sort,
           last_modified = EXCLUDED.last_modified,
           resource_created_at = EXCLUDED.resource_created_at,
-          generation = EXCLUDED.generation;
+          generation = EXCLUDED.generation
+        WHERE card_meta.is_deleted IS DISTINCT FROM EXCLUDED.is_deleted
+           OR card_meta.has_error IS DISTINCT FROM EXCLUDED.has_error
+           OR card_meta.is_card_instance_file IS DISTINCT FROM EXCLUDED.is_card_instance_file
+           OR card_meta.primary_type IS DISTINCT FROM EXCLUDED.primary_type
+           OR card_meta.types IS DISTINCT FROM EXCLUDED.types
+           OR card_meta.card_type IS DISTINCT FROM EXCLUDED.card_type
+           OR card_meta.title IS DISTINCT FROM EXCLUDED.title
+           OR card_meta.title_sort IS DISTINCT FROM EXCLUDED.title_sort
+           OR card_meta.last_modified IS DISTINCT FROM EXCLUDED.last_modified
+           OR card_meta.resource_created_at IS DISTINCT FROM EXCLUDED.resource_created_at
+           OR card_meta.generation IS DISTINCT FROM EXCLUDED.generation;
         RETURN NEW;
       END IF;
     END;
