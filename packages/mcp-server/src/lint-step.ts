@@ -31,8 +31,11 @@ const DEFINITION_SYNTAX_RULE = '@cardstack/boxel/definition-syntax';
 
 // The rules a lint names when it skips a file it can't afford to lint, which
 // is no error in the file (`LINT_NOT_RUN_RULE_IDS` in runtime-common's
-// `lint-headers.ts`).
-const NOT_LINTED_RULES = ['lint-source/too-large', 'lint-source/out-of-memory'];
+// `lint-headers.ts`; the realm server's tests hold the two equal).
+export const NOT_LINTED_RULES = [
+  'lint-source/too-large',
+  'lint-source/out-of-memory',
+];
 
 // How long a write waits for its lint before refusing as
 // `lint-unavailable`, at most; a tool gives less when its call has less time
@@ -45,7 +48,8 @@ export const LINT_DEADLINE_MS = 20_000;
 export const MAX_LINT_ERRORS = 50;
 
 // The most definition-syntax findings a saved write's answer lists. More than
-// the files one call writes, so each file with a finding has one listed.
+// the files one call writes, so this count alone leaves no file without one
+// listed; the list's size limit can (`lintAnswer`).
 export const MAX_SYNTAX_FINDINGS = 25;
 
 // The most characters of a finding's source line an answer quotes.
@@ -190,7 +194,8 @@ export async function lintStep<C extends McpCaller>(
 // the bound on fixing them included (ADR 070 §1.9). The list of findings is held to a
 // quarter of the result's size limit, which leaves room for what was saved and
 // how it checked (ADR 057 §1.5). One cut short takes each file's first findings
-// before any file's later ones, and gives how many there are in all.
+// before any file's later ones, gives how many there are in all, and names in
+// `definitionSyntaxUnlisted` each file whose findings were all cut.
 export function lintAnswer(
   files: readonly Pick<Linted, 'syntax' | 'notLinted'>[],
   { resultBytes }: Pick<Limits, 'resultBytes'>,
@@ -218,6 +223,10 @@ export function lintAnswer(
       Buffer.byteLength(JSON.stringify(byRank.slice(0, count)), 'utf8') <= room,
   );
   let cut = count < all.length;
+  let listed = cut ? byRank.slice(0, count) : all;
+  let unlisted = files.flatMap(({ syntax: [first] }) =>
+    first && !listed.includes(first) ? first.path : [],
+  );
   if (cut) {
     report.truncated = true;
   }
@@ -231,11 +240,15 @@ export function lintAnswer(
       'Once `checks` is not `pending`, fix what you wrote as each `message` ' +
       'says, finding it by its `path` and `source` line, for at most three ' +
       'rounds, then show the user. Tell the user about the rest.' +
+      (unlisted.length
+        ? ' The files in `definitionSyntaxUnlisted` have findings too, but none fit here: the next edit of each lists them.'
+        : '') +
       (skipped ? ` ${skipped.next}` : ''),
     more: {
       ...skipped?.more,
-      definitionSyntax: cut ? byRank.slice(0, count) : all,
+      definitionSyntax: listed,
       ...(cut ? { definitionSyntaxCount: all.length } : {}),
+      ...(unlisted.length ? { definitionSyntaxUnlisted: unlisted } : {}),
     },
   };
 }

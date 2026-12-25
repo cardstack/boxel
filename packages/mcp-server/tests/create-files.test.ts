@@ -463,6 +463,7 @@ for (let [what, message] of [
     assert.ok(listed.length <= MAX_SYNTAX_FINDINGS);
     assert.deepEqual([...new Set(listed.map(({ path }) => path))], paths);
     assert.equal(answer.definitionSyntaxCount, 104);
+    assert.equal(answer.definitionSyntaxUnlisted, undefined);
     assert.match(answer.next, new RegExp(`${listed.length} of 104 listed`));
     assert.ok(
       Buffer.byteLength(JSON.stringify(listed), 'utf8') <=
@@ -471,6 +472,19 @@ for (let [what, message] of [
     assert.equal(report.truncated, true);
   });
 }
+
+test('a file whose only syntax finding was cut for size is still named', async () => {
+  let paths = Array.from({ length: 20 }, (_, i) => `card-${i}.gts`);
+  let { answer } = await create(
+    paths.map((path) => ({ path, content: '漢'.repeat(300) })),
+    { lint: async (input) => syntaxFindings(input, 1, 'x'.repeat(1_000)) },
+  );
+  let listed = answer.definitionSyntax.map(({ path }: any) => path);
+  assert.ok(listed.length > 0 && listed.length < paths.length);
+  assert.deepEqual([...listed, ...answer.definitionSyntaxUnlisted], paths);
+  assert.equal(answer.definitionSyntaxCount, 20);
+  assert.match(answer.next, /`definitionSyntaxUnlisted`/);
+});
 
 test('a cut list of syntax findings is still reported as cut beside index errors that all fit, and `next` covers both', async () => {
   let { answer, report } = await create(

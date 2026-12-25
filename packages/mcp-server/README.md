@@ -123,7 +123,8 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
   ([reference](../../docs/card-definition-syntax.md)) refuses nothing (ADR 066
   §1.11): the files are saved, and lint's findings come back in
   `definitionSyntax`, at most 25 of them, within a quarter of the result's
-  size limit, with `definitionSyntaxCount` where they were cut. A file lint
+  size limit, with `definitionSyntaxCount` where they were cut and
+  `definitionSyntaxUnlisted` naming each file left with none listed. A file lint
   skipped as too large, or for want of memory, is saved too and named in
   `notLinted` with the reason. Each file
   is written as autofix left it. After the save, each `.json` is read back
