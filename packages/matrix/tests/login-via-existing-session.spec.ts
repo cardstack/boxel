@@ -294,11 +294,13 @@ test.describe('login_via_existing_session', () => {
     });
 
     // The switch logs A out server-side even though A was never booted in this
-    // browser session — the tear-down is handed A's captured auth.
-    expect(
-      (await whoamiA()).status,
-      'A’s token is rejected after the switch',
-    ).toBe(401);
+    // browser session — the tear-down is handed A's captured auth. The switch
+    // doesn't wait for that logout, so it can land after B is up.
+    await expect
+      .poll(async () => (await whoamiA()).status, {
+        message: 'A’s token is rejected after the switch',
+      })
+      .toBe(401);
   });
 
   test('a ?loginToken for the account already stored asks nothing and leaves its session signed in', async ({

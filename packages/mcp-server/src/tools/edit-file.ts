@@ -51,6 +51,11 @@ interface EditInput {
 
 export const editFileTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['fs.replace'],
+  differs:
+    'Takes every edit to one file in one call, as `edits: [{ oldText, newText }]` applied in order, all or none, with the `etag` `fetch` gave: a file that changed since is refused `version-conflict`. ' +
+    'Each `oldText` must appear exactly once in the file. ' +
+    "A module is linted with autofix first, and errors autofix can't fix save nothing.",
   definition: {
     name: EDIT_FILE_TOOL_NAME,
     title: 'Edit a file',

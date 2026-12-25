@@ -57,6 +57,12 @@ export const FIXED_UNSHOWN_NEXT =
 
 export const createFilesTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['fs.writeText'],
+  differs:
+    `Creates up to ${MAX_CREATED_FILES} new files in one call, all or nothing, where a script calls \`realm.fs.writeText\` once a file. ` +
+    'Like the runner, it refuses a path that holds a file: change an existing file with `boxel_edit_file`. ' +
+    "Code files are linted and autofixed before saving, and an error autofix can't repair saves nothing. " +
+    'The answer says what was `saved` apart from `checks`, how indexing went.',
   definition: {
     name: CREATE_FILES_TOOL_NAME,
     title: 'Create files',
