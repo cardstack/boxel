@@ -13,6 +13,8 @@ export const LIST_WORKSPACES_TOOL_NAME = 'boxel_list_workspaces';
 
 export const listWorkspacesTool: McpTool = {
   scope: 'boxel:read',
+  differs:
+    "No script call lists workspaces: a script runs in the one workspace the app hands it. Call this first to get each workspace's URL and whether you may write there.",
   definition: {
     name: LIST_WORKSPACES_TOOL_NAME,
     title: 'List workspaces',

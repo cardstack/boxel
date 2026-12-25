@@ -228,6 +228,34 @@ app's own assistant, so it is neither listed, read nor searched. boxel-skills'
 `index.md` routes that assistant, so it is readable by its path but neither
 listed nor searched.
 
+## The plugin
+
+`plugin/` is the `boxel-mcp` plugin, for clients that install skills beside
+the connector, such as Claude Code and Codex. It holds the `boxel-mcp` skill
+and its two manifests, and no server entry: the connector is added by its URL.
+`.claude-plugin/plugin.json` depends on `boxel-skills` and has no `version`,
+so the plugin moves with the commit.
+
+`pnpm build:plugin` (`scripts/build-plugin.ts`) writes the generated parts:
+
+- the skill's call map, `references/runner-map.md`, from each tool's
+  `replaces` (the `realm.*` script calls it stands in for) and `differs` (how
+  it behaves differently). Every tool names `differs`; clients never see
+  either field. The rest of the skill is hand-written.
+- `.codex-plugin/plugin.json`, from the Claude manifest. Codex keys its cache
+  on `version`, so the script keeps the version the file holds: bump it by
+  hand when the skill changes.
+
+Run it after changing a tool's `replaces` or `differs`, or the Claude
+manifest, and commit what it writes. To load the plugin in Claude Code with
+the Boxel skills beside it:
+
+```sh
+pnpm --dir packages/boxel-cli fetch:skills
+claude --plugin-dir packages/mcp-server/plugin \
+  --plugin-dir packages/boxel-cli/.boxel-skills-cache/<tag>
+```
+
 ## Connect locally
 
 `boxel_docs` serves the Boxel skills only once a checkout has the pinned
