@@ -391,10 +391,13 @@ module('Integration | notification panel', function (hooks) {
     )!;
     panel.style.maxHeight = '300px';
     await click('[data-test-notification-updates-toggle]');
-    let update = document
-      .querySelector('[data-test-notification="update"]')!
-      .getBoundingClientRect();
-    assert.true(update.bottom <= panel.getBoundingClientRect().bottom);
+    // It may still be moving to its place when the click has settled.
+    let update = document.querySelector('[data-test-notification="update"]')!;
+    let isInView = () =>
+      update.getBoundingClientRect().bottom <=
+      panel.getBoundingClientRect().bottom;
+    await waitUntil(isInView, { timeoutMessage: 'the update is out of view' });
+    assert.true(isInView());
   });
 
   test('approvals that ask the same thing are one row, one count and one review', async function (assert) {
@@ -505,10 +508,15 @@ module('Integration | notification panel', function (hooks) {
     await click(
       '[data-test-notification="n12"] [data-test-notification-toggle]',
     );
-    let buttons = document
-      .querySelector('[data-test-notification-resolve]')!
-      .getBoundingClientRect();
-    assert.true(buttons.bottom <= panel.getBoundingClientRect().bottom);
+    // It may still be moving to its place when the click has settled.
+    let buttons = document.querySelector('[data-test-notification-resolve]')!;
+    let isInView = () =>
+      buttons.getBoundingClientRect().bottom <=
+      panel.getBoundingClientRect().bottom;
+    await waitUntil(isInView, {
+      timeoutMessage: 'the buttons are out of view',
+    });
+    assert.true(isInView());
   });
 
   test('what is at stake shows before a row is opened, and what can wait is one line', async function (assert) {
