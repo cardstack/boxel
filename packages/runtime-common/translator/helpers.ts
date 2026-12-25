@@ -3,7 +3,7 @@ import type * as t from '@babel/types';
 
 import { parseProgram } from '../module-ir/parse.ts';
 import { unwrap } from '../module-ir/syntax.ts';
-import type { ModuleIR } from '../module-ir/types.ts';
+import type { ModuleIR, Ref } from '../module-ir/types.ts';
 import {
   isInTemplate,
   isTableOnlyRead,
@@ -15,6 +15,7 @@ import {
   inSourceOrder,
   translateBody,
   translateHelper,
+  type ComputedFieldType,
   type ComputeViaTranslation,
   type EnclosingModule,
   type HelperFunction,
@@ -61,10 +62,12 @@ export class HelperTranslator {
     this.#lookupModule = lookupModule;
   }
 
-  // `source` is the text of a `computeVia` value written in `module`.
+  // `source` is the text of a `computeVia` value written in `module`. Without
+  // the `field` it computes, a body that builds a compound value is rejected.
   async translateComputeVia(
     source: string,
     module: ModuleSource,
+    field?: ComputedFieldType,
   ): Promise<ComputeViaTranslation> {
     let home = await this.#module(module);
     // Translating is synchronous, and only translating shows which imports a
@@ -72,7 +75,7 @@ export class HelperTranslator {
     // again once it has been.
     for (;;) {
       let missing = new Map<string, MissingImport>();
-      let result = this.#translate(source, home, missing);
+      let result = this.#translate(source, home, missing, field);
       if (missing.size === 0) {
         return result;
       }
@@ -157,6 +160,7 @@ export class HelperTranslator {
     source: string,
     home: HelperModule,
     missing: Map<string, MissingImport>,
+    field: ComputedFieldType | undefined,
   ): ComputeViaTranslation {
     let findIn = (
       module: HelperModule,
@@ -189,6 +193,7 @@ export class HelperTranslator {
       returnedBy: (helper) =>
         // A helper that calls itself is a reason of its own.
         translating.has(helper) ? {} : translationOf(helper, missing).returned,
+      refOf: (callee) => refOf(callee, module.ir),
       binds: (name) => module.bindings.has(name),
       enclosing: (helper) => findIn(this.#modules.get(helper.module)!, missing),
     });
@@ -243,7 +248,7 @@ export class HelperTranslator {
       }
       return found.translated;
     };
-    let body = translateBody(source, findIn(home, missing));
+    let body = translateBody(source, findIn(home, missing), field);
     let reached = new Map<string, HelperFunction>();
     let visited = new Set<HelperFunction>();
     let reasons: TranslatorReason[] = [];
@@ -316,7 +321,11 @@ export class HelperTranslator {
     include(body);
     return {
       status: 'translated',
-      formula: { mode: 'jq', source: body.code },
+      formula: {
+        mode: 'jq',
+        source: body.code,
+        ...(body.as ? { as: body.as } : {}),
+      },
       helpers,
     };
   }
@@ -487,6 +496,40 @@ interface Declared {
   local: string;
   // The modules it was found through, which import or re-export it.
   through: HelperModule[];
+}
+
+// The import or the module's own class that an identifier or `ns.Name` names,
+// as the IR records a reference to it.
+function refOf(node: t.Node, { imports, classes }: ModuleIR): Ref | undefined {
+  if (node.type === 'Identifier') {
+    let binding = imports.find(({ local }) => local === node.name);
+    if (binding) {
+      let { specifier, imported } = binding;
+      return imported === '*'
+        ? undefined
+        : { kind: 'import', specifier, imported };
+    }
+    return classes.some(({ local }) => local === node.name)
+      ? { kind: 'local', name: node.name }
+      : undefined;
+  }
+  if (
+    node.type === 'MemberExpression' &&
+    !node.computed &&
+    node.object.type === 'Identifier' &&
+    node.property.type === 'Identifier'
+  ) {
+    let { name } = node.object;
+    let binding = imports.find(({ local }) => local === name);
+    return binding?.imported === '*'
+      ? {
+          kind: 'namespace',
+          specifier: binding.specifier,
+          member: node.property.name,
+        }
+      : undefined;
+  }
+  return undefined;
 }
 
 interface MissingImport {

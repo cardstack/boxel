@@ -100,10 +100,13 @@ export class Checkbox extends Component<CheckboxSignature> {
     <style scoped>
       @layer PretComponent {
         /* --pretui-checkbox-gap and --pretui-checkbox-align let a caller
-           lay out a row whose label runs to several lines */
+           lay out a row whose label runs to several lines, and
+           --pretui-checkbox-justify places the box in a wider row, such as
+           centered in a table cell */
         .pretui-choice {
           display: flex;
           align-items: var(--pretui-checkbox-align, center);
+          justify-content: var(--pretui-checkbox-justify, normal);
           gap: var(--pretui-checkbox-gap, 0.5rem);
           font-size: var(--text-ui-md, var(--boxel-font-size-xs));
           cursor: pointer;
@@ -144,10 +147,15 @@ export class Checkbox extends Component<CheckboxSignature> {
               inset 0 1px 0 color-mix(in oklch, white 14%, transparent)
             );
         }
-        .pretui-checkbox:checked::before {
+        /* every state holds the same empty mark box, so the box's baseline
+           in a baseline row doesn't move as it is ticked; the states below
+           paint it and keep its height */
+        .pretui-checkbox::before {
           content: '';
           width: 0.5625rem;
           height: 0.5625rem;
+        }
+        .pretui-checkbox:checked::before {
           background: var(--primary-foreground);
           clip-path: polygon(
             15% 46%,
@@ -159,13 +167,11 @@ export class Checkbox extends Component<CheckboxSignature> {
           );
         }
         /* a mixed box shows a bar, whatever its checked state underneath; the
-           padding fills out the tick's box, so both sit alike in a baseline
-           row */
+           padding keeps the mark box's height, so it sits like the others in
+           a baseline row */
         .pretui-checkbox:indeterminate::before {
-          content: '';
           box-sizing: border-box;
           width: 0.5rem;
-          height: 0.5625rem;
           padding-block: 0.21875rem;
           background: var(--primary-foreground) content-box;
           clip-path: none;
@@ -206,8 +212,7 @@ export class Checkbox extends Component<CheckboxSignature> {
           .pretui-checkbox {
             appearance: auto;
           }
-          .pretui-checkbox:checked::before,
-          .pretui-checkbox:indeterminate::before {
+          .pretui-checkbox::before {
             content: none;
           }
         }
