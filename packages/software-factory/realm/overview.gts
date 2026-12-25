@@ -2,10 +2,10 @@ import GlimmerComponent from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 import { get } from '@ember/helper';
 
-import {
-  type CardContext,
-  type FieldsTypeFor,
-  type PartialBaseInstanceType,
+import type {
+  CardContext,
+  FieldsTypeFor,
+  PartialBaseInstanceType,
 } from '@cardstack/base/card-api';
 
 import {

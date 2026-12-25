@@ -156,30 +156,79 @@ class Isolated extends Component<typeof OpenRouterModel> {
   }
 
   get hasWebSearch(): boolean {
-    return !!this.args.model.pricing?.webSearch &&
-      parseFloat(this.args.model.pricing.webSearch) > 0;
+    return (
+      !!this.args.model.pricing?.webSearch &&
+      parseFloat(this.args.model.pricing.webSearch) > 0
+    );
   }
 
   <template>
     <article class='orm-isolated'>
       <header class='hero'>
         <div class='type-badge'>
-          <svg class='type-badge-icon' width='512' height='512' viewBox='0 0 512 512' xmlns='http://www.w3.org/2000/svg' fill='currentColor' stroke='currentColor'>
-            <g><path d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945' stroke-width='90' /><path d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z' /><path d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377' stroke-width='90' /><path d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z' /></g>
+          <svg
+            class='type-badge-icon'
+            width='512'
+            height='512'
+            viewBox='0 0 512 512'
+            xmlns='http://www.w3.org/2000/svg'
+            fill='currentColor'
+            stroke='currentColor'
+          >
+            <g><path
+                d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945'
+                stroke-width='90'
+              /><path
+                d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z'
+              /><path
+                d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377'
+                stroke-width='90'
+              /><path
+                d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z'
+              /></g>
           </svg>
           OPENROUTER MODEL
         </div>
 
-        <h1 class='hero-title'>{{if @model.name @model.name 'OpenRouter Model'}}</h1>
+        <h1 class='hero-title'>{{if
+            @model.name
+            @model.name
+            'OpenRouter Model'
+          }}</h1>
 
         {{#if @model.modelId}}
           <div class='model-id-row'>
             <code class='model-id-badge'>{{@model.modelId}}</code>
-            <button class='copy-btn' {{on 'click' (fn this.copyToClipboard @model.modelId)}} type='button'>
+            <button
+              class='copy-btn'
+              {{on 'click' (fn this.copyToClipboard @model.modelId)}}
+              type='button'
+            >
               {{#if this.copied}}
-                <svg class='icon-sm' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><polyline points='20 6 9 17 4 12'></polyline></svg>
+                <svg
+                  class='icon-sm'
+                  viewBox='0 0 24 24'
+                  fill='none'
+                  stroke='currentColor'
+                  stroke-width='2'
+                ><polyline points='20 6 9 17 4 12'></polyline></svg>
               {{else}}
-                <svg class='icon-sm' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><rect x='9' y='9' width='13' height='13' rx='2' ry='2'></rect><path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'></path></svg>
+                <svg
+                  class='icon-sm'
+                  viewBox='0 0 24 24'
+                  fill='none'
+                  stroke='currentColor'
+                  stroke-width='2'
+                ><rect
+                    x='9'
+                    y='9'
+                    width='13'
+                    height='13'
+                    rx='2'
+                    ry='2'
+                  ></rect><path
+                    d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'
+                  ></path></svg>
               {{/if}}
             </button>
           </div>
@@ -191,23 +240,35 @@ class Isolated extends Component<typeof OpenRouterModel> {
             <span class='stat-sep'>&middot;</span>
           {{/if}}
           {{#if @model.contextLength}}
-            <span class='stat-item'>{{formatNumber @model.contextLength}} context</span>
+            <span class='stat-item'>{{formatNumber @model.contextLength}}
+              context</span>
             <span class='stat-sep'>&middot;</span>
           {{/if}}
           {{#if @model.pricing.prompt}}
-            <span class='stat-item stat-pricing'>{{formatPrice @model.pricing.prompt}}/M input</span>
+            <span class='stat-item stat-pricing'>{{formatPrice
+                @model.pricing.prompt
+              }}/M input</span>
           {{/if}}
           {{#if @model.pricing.completion}}
             <span class='stat-sep'>&middot;</span>
-            <span class='stat-item stat-pricing'>{{formatPrice @model.pricing.completion}}/M output</span>
+            <span class='stat-item stat-pricing'>{{formatPrice
+                @model.pricing.completion
+              }}/M output</span>
           {{/if}}
           {{#if this.hasWebSearch}}
             <span class='stat-sep'>&middot;</span>
-            <span class='stat-item stat-pricing'>{{formatWebSearchPrice @model.pricing.webSearch}}/K web search</span>
+            <span class='stat-item stat-pricing'>{{formatWebSearchPrice
+                @model.pricing.webSearch
+              }}/K web search</span>
           {{/if}}
         </div>
 
-        {{#if (or @model.architecture.inputModalities.length @model.architecture.outputModalities.length)}}
+        {{#if
+          (or
+            @model.architecture.inputModalities.length
+            @model.architecture.outputModalities.length
+          )
+        }}
           <div class='modality-row'>
             {{#if (gt @model.architecture.inputModalities.length 0)}}
               <span class='modality-label'>Input:</span>
@@ -234,7 +295,11 @@ class Isolated extends Component<typeof OpenRouterModel> {
               {{/if}}
             </p>
             {{#if (gt @model.cardDescription.length 200)}}
-              <button class='show-more-btn' {{on 'click' this.toggleDescription}} type='button'>
+              <button
+                class='show-more-btn'
+                {{on 'click' this.toggleDescription}}
+                type='button'
+              >
                 {{if this.showFullDescription 'Show less' 'Show more'}}
               </button>
             {{/if}}
@@ -247,15 +312,25 @@ class Isolated extends Component<typeof OpenRouterModel> {
         <div class='detail-grid'>
           <div class='detail-card'>
             <div class='detail-label'>Context Window</div>
-            <div class='detail-value'>{{formatNumber @model.contextLength}}</div>
+            <div class='detail-value'>{{formatNumber
+                @model.contextLength
+              }}</div>
           </div>
           <div class='detail-card'>
             <div class='detail-label'>Modality</div>
-            <div class='detail-value'>{{if @model.architecture.modality @model.architecture.modality '\u2014'}}</div>
+            <div class='detail-value'>{{if
+                @model.architecture.modality
+                @model.architecture.modality
+                '\u2014'
+              }}</div>
           </div>
           <div class='detail-card'>
             <div class='detail-label'>Tokenizer</div>
-            <div class='detail-value'>{{if @model.architecture.tokenizer @model.architecture.tokenizer '\u2014'}}</div>
+            <div class='detail-value'>{{if
+                @model.architecture.tokenizer
+                @model.architecture.tokenizer
+                '\u2014'
+              }}</div>
           </div>
         </div>
       </section>
@@ -265,29 +340,39 @@ class Isolated extends Component<typeof OpenRouterModel> {
         <div class='pricing-grid'>
           <div class='pricing-cell'>
             <div class='pricing-label'>Input</div>
-            <div class='pricing-value'>{{formatPrice @model.pricing.prompt}}</div>
+            <div class='pricing-value'>{{formatPrice
+                @model.pricing.prompt
+              }}</div>
             <div class='pricing-unit'>per 1M tokens</div>
           </div>
           <div class='pricing-cell'>
             <div class='pricing-label'>Output</div>
-            <div class='pricing-value'>{{formatPrice @model.pricing.completion}}</div>
+            <div class='pricing-value'>{{formatPrice
+                @model.pricing.completion
+              }}</div>
             <div class='pricing-unit'>per 1M tokens</div>
           </div>
           <div class='pricing-cell'>
             <div class='pricing-label'>Request</div>
-            <div class='pricing-value'>{{formatPrice @model.pricing.request}}</div>
+            <div class='pricing-value'>{{formatPrice
+                @model.pricing.request
+              }}</div>
             <div class='pricing-unit'>per request</div>
           </div>
           {{#if this.hasWebSearch}}
             <div class='pricing-cell'>
               <div class='pricing-label'>Web Search</div>
-              <div class='pricing-value'>{{formatWebSearchPrice @model.pricing.webSearch}}</div>
+              <div class='pricing-value'>{{formatWebSearchPrice
+                  @model.pricing.webSearch
+                }}</div>
               <div class='pricing-unit'>per 1K searches</div>
             </div>
           {{else}}
             <div class='pricing-cell'>
               <div class='pricing-label'>Image</div>
-              <div class='pricing-value'>{{formatPrice @model.pricing.image}}</div>
+              <div class='pricing-value'>{{formatPrice
+                  @model.pricing.image
+                }}</div>
               <div class='pricing-unit'>per image</div>
             </div>
           {{/if}}
@@ -301,18 +386,26 @@ class Isolated extends Component<typeof OpenRouterModel> {
             {{#if @model.topProvider.contextLength}}
               <div class='detail-card'>
                 <div class='detail-label'>Max Input Tokens</div>
-                <div class='detail-value'>{{formatNumber @model.topProvider.contextLength}}</div>
+                <div class='detail-value'>{{formatNumber
+                    @model.topProvider.contextLength
+                  }}</div>
               </div>
             {{/if}}
             {{#if @model.topProvider.maxCompletionTokens}}
               <div class='detail-card'>
                 <div class='detail-label'>Max Output Tokens</div>
-                <div class='detail-value'>{{formatNumber @model.topProvider.maxCompletionTokens}}</div>
+                <div class='detail-value'>{{formatNumber
+                    @model.topProvider.maxCompletionTokens
+                  }}</div>
               </div>
             {{/if}}
             <div class='detail-card'>
               <div class='detail-label'>Moderated</div>
-              <div class='detail-value'>{{if @model.topProvider.isModerated 'Yes' 'No'}}</div>
+              <div class='detail-value'>{{if
+                  @model.topProvider.isModerated
+                  'Yes'
+                  'No'
+                }}</div>
             </div>
           </div>
         </section>
@@ -330,24 +423,50 @@ class Isolated extends Component<typeof OpenRouterModel> {
       {{/if}}
 
       {{#if @model.defaultParameters}}
-        {{#if (or @model.defaultParameters.temperature @model.defaultParameters.top_p @model.defaultParameters.max_tokens @model.defaultParameters.frequency_penalty @model.defaultParameters.presence_penalty)}}
+        {{#if
+          (or
+            @model.defaultParameters.temperature
+            @model.defaultParameters.top_p
+            @model.defaultParameters.max_tokens
+            @model.defaultParameters.frequency_penalty
+            @model.defaultParameters.presence_penalty
+          )
+        }}
           <section class='section'>
             <h2 class='section-title'>Default Parameters</h2>
             <div class='params-table'>
               {{#if @model.defaultParameters.temperature}}
-                <div class='param-row'><div class='param-name'>temperature</div><div class='param-val'>{{@model.defaultParameters.temperature}}</div></div>
+                <div class='param-row'><div
+                    class='param-name'
+                  >temperature</div><div
+                    class='param-val'
+                  >{{@model.defaultParameters.temperature}}</div></div>
               {{/if}}
               {{#if @model.defaultParameters.top_p}}
-                <div class='param-row'><div class='param-name'>top_p</div><div class='param-val'>{{@model.defaultParameters.top_p}}</div></div>
+                <div class='param-row'><div class='param-name'>top_p</div><div
+                    class='param-val'
+                  >{{@model.defaultParameters.top_p}}</div></div>
               {{/if}}
               {{#if @model.defaultParameters.max_tokens}}
-                <div class='param-row'><div class='param-name'>max_tokens</div><div class='param-val'>{{@model.defaultParameters.max_tokens}}</div></div>
+                <div class='param-row'><div
+                    class='param-name'
+                  >max_tokens</div><div
+                    class='param-val'
+                  >{{@model.defaultParameters.max_tokens}}</div></div>
               {{/if}}
               {{#if @model.defaultParameters.frequency_penalty}}
-                <div class='param-row'><div class='param-name'>frequency_penalty</div><div class='param-val'>{{@model.defaultParameters.frequency_penalty}}</div></div>
+                <div class='param-row'><div
+                    class='param-name'
+                  >frequency_penalty</div><div
+                    class='param-val'
+                  >{{@model.defaultParameters.frequency_penalty}}</div></div>
               {{/if}}
               {{#if @model.defaultParameters.presence_penalty}}
-                <div class='param-row'><div class='param-name'>presence_penalty</div><div class='param-val'>{{@model.defaultParameters.presence_penalty}}</div></div>
+                <div class='param-row'><div
+                    class='param-name'
+                  >presence_penalty</div><div
+                    class='param-val'
+                  >{{@model.defaultParameters.presence_penalty}}</div></div>
               {{/if}}
             </div>
           </section>
@@ -425,9 +544,14 @@ class Isolated extends Component<typeof OpenRouterModel> {
         align-items: center;
         transition: color 0.15s;
       }
-      .copy-btn:hover { color: var(--boxel-dark); }
+      .copy-btn:hover {
+        color: var(--boxel-dark);
+      }
 
-      .icon-sm { width: 14px; height: 14px; }
+      .icon-sm {
+        width: 14px;
+        height: 14px;
+      }
 
       /* Stats strip */
       .stats-strip {
@@ -439,9 +563,16 @@ class Isolated extends Component<typeof OpenRouterModel> {
         color: var(--boxel-400, #afafb7);
         margin-bottom: var(--boxel-sp-sm);
       }
-      .stat-item { white-space: nowrap; }
-      .stat-pricing { color: var(--boxel-dark-green, #00ac3d); font-weight: 600; }
-      .stat-sep { color: var(--boxel-300, #d1d1d1); }
+      .stat-item {
+        white-space: nowrap;
+      }
+      .stat-pricing {
+        color: var(--boxel-dark-green, #00ac3d);
+        font-weight: 600;
+      }
+      .stat-sep {
+        color: var(--boxel-300, #d1d1d1);
+      }
 
       /* Modality pills */
       .modality-row {
@@ -456,7 +587,9 @@ class Isolated extends Component<typeof OpenRouterModel> {
         font-weight: 600;
         color: var(--boxel-400);
       }
-      .modality-output { margin-left: var(--boxel-sp-xxs); }
+      .modality-output {
+        margin-left: var(--boxel-sp-xxs);
+      }
       .modality-pill {
         font-size: var(--boxel-font-size-2xs);
         font-weight: 600;
@@ -472,7 +605,9 @@ class Isolated extends Component<typeof OpenRouterModel> {
       }
 
       /* Description */
-      .description-block { margin-bottom: var(--boxel-sp-sm); }
+      .description-block {
+        margin-bottom: var(--boxel-sp-sm);
+      }
       .description-text {
         font-size: var(--boxel-font-size-sm);
         line-height: 1.6;
@@ -488,10 +623,14 @@ class Isolated extends Component<typeof OpenRouterModel> {
         cursor: pointer;
         padding: 0;
       }
-      .show-more-btn:hover { text-decoration: underline; }
+      .show-more-btn:hover {
+        text-decoration: underline;
+      }
 
       /* Sections */
-      .section { margin-bottom: var(--boxel-sp-xl); }
+      .section {
+        margin-bottom: var(--boxel-sp-xl);
+      }
       .section-title {
         font-size: var(--boxel-font-size);
         font-weight: 700;
@@ -587,7 +726,9 @@ class Isolated extends Component<typeof OpenRouterModel> {
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
         border-bottom: 1px solid var(--boxel-200);
       }
-      .param-row:last-child { border-bottom: none; }
+      .param-row:last-child {
+        border-bottom: none;
+      }
       .param-name {
         font-size: var(--boxel-font-size-sm);
         font-weight: 500;
@@ -610,12 +751,34 @@ class Embedded extends Component<typeof OpenRouterModel> {
     <div class='orm-embedded'>
       <div class='embedded-header'>
         <div class='type-badge'>
-          <svg class='badge-icon' width='512' height='512' viewBox='0 0 512 512' xmlns='http://www.w3.org/2000/svg' fill='currentColor' stroke='currentColor'>
-            <g><path d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945' stroke-width='90' /><path d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z' /><path d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377' stroke-width='90' /><path d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z' /></g>
+          <svg
+            class='badge-icon'
+            width='512'
+            height='512'
+            viewBox='0 0 512 512'
+            xmlns='http://www.w3.org/2000/svg'
+            fill='currentColor'
+            stroke='currentColor'
+          >
+            <g><path
+                d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945'
+                stroke-width='90'
+              /><path
+                d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z'
+              /><path
+                d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377'
+                stroke-width='90'
+              /><path
+                d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z'
+              /></g>
           </svg>
           OPENROUTER MODEL
         </div>
-        <h3 class='embedded-title'>{{if @model.name @model.name 'OpenRouter Model'}}</h3>
+        <h3 class='embedded-title'>{{if
+            @model.name
+            @model.name
+            'OpenRouter Model'
+          }}</h3>
         {{#if @model.modelId}}
           <div class='embedded-id'>{{@model.modelId}}</div>
         {{/if}}
@@ -633,17 +796,25 @@ class Embedded extends Component<typeof OpenRouterModel> {
           </div>
           <div class='stat-item'>
             <div class='stat-label'>Modality</div>
-            <div class='stat-value'>{{if @model.architecture.modality @model.architecture.modality '\u2014'}}</div>
+            <div class='stat-value'>{{if
+                @model.architecture.modality
+                @model.architecture.modality
+                '\u2014'
+              }}</div>
           </div>
         </div>
         <div class='stat-row'>
           <div class='stat-item'>
             <div class='stat-label'>Input</div>
-            <div class='stat-value pricing'>{{formatPrice @model.pricing.prompt}}/M</div>
+            <div class='stat-value pricing'>{{formatPrice
+                @model.pricing.prompt
+              }}/M</div>
           </div>
           <div class='stat-item'>
             <div class='stat-label'>Output</div>
-            <div class='stat-value pricing'>{{formatPrice @model.pricing.completion}}/M</div>
+            <div class='stat-value pricing'>{{formatPrice
+                @model.pricing.completion
+              }}/M</div>
           </div>
         </div>
       </div>
@@ -673,7 +844,11 @@ class Embedded extends Component<typeof OpenRouterModel> {
         color: var(--boxel-400);
         margin-bottom: var(--boxel-sp-xxs);
       }
-      .badge-icon { width: 14px; height: 14px; color: var(--boxel-dark); }
+      .badge-icon {
+        width: 14px;
+        height: 14px;
+        color: var(--boxel-dark);
+      }
       .embedded-title {
         font-size: var(--boxel-font-size);
         font-weight: 700;
@@ -723,7 +898,9 @@ class Embedded extends Component<typeof OpenRouterModel> {
         font-weight: 700;
         color: var(--boxel-dark);
       }
-      .stat-value.pricing { color: var(--boxel-dark-green, #00ac3d); }
+      .stat-value.pricing {
+        color: var(--boxel-dark-green, #00ac3d);
+      }
     </style>
   </template>
 }
@@ -735,27 +912,71 @@ class Fitted extends Component<typeof OpenRouterModel> {
     <div class='fitted-container'>
       {{! Badge format: tiny icon only }}
       <div class='badge-format'>
-        <svg class='badge-logo' width='512' height='512' viewBox='0 0 512 512' xmlns='http://www.w3.org/2000/svg' fill='currentColor' stroke='currentColor'>
-          <g><path d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945' stroke-width='90' /><path d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z' /><path d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377' stroke-width='90' /><path d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z' /></g>
+        <svg
+          class='badge-logo'
+          width='512'
+          height='512'
+          viewBox='0 0 512 512'
+          xmlns='http://www.w3.org/2000/svg'
+          fill='currentColor'
+          stroke='currentColor'
+        >
+          <g><path
+              d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945'
+              stroke-width='90'
+            /><path
+              d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z'
+            /><path
+              d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377'
+              stroke-width='90'
+            /><path
+              d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z'
+            /></g>
         </svg>
       </div>
 
       {{! Strip format: single row }}
       <div class='strip-format'>
         <div class='strip-content'>
-          <div class='strip-title'>{{if @model.name @model.name (if @model.cardTitle @model.cardTitle 'Model')}}</div>
+          <div class='strip-title'>{{if
+              @model.name
+              @model.name
+              (if @model.cardTitle @model.cardTitle 'Model')
+            }}</div>
           <div class='strip-meta'>
-            <svg class='strip-icon' width='512' height='512' viewBox='0 0 512 512' xmlns='http://www.w3.org/2000/svg' fill='currentColor' stroke='currentColor'>
-              <g><path d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945' stroke-width='90' /><path d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z' /><path d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377' stroke-width='90' /><path d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z' /></g>
+            <svg
+              class='strip-icon'
+              width='512'
+              height='512'
+              viewBox='0 0 512 512'
+              xmlns='http://www.w3.org/2000/svg'
+              fill='currentColor'
+              stroke='currentColor'
+            >
+              <g><path
+                  d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945'
+                  stroke-width='90'
+                /><path
+                  d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z'
+                /><path
+                  d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377'
+                  stroke-width='90'
+                /><path
+                  d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z'
+                /></g>
             </svg>
             {{#if @model.modelId}}
               <span class='strip-id'>{{@model.modelId}}</span>
             {{/if}}
             <span class='strip-sep'>&middot;</span>
-            <span class='strip-ctx'>{{formatContext @model.contextLength}}</span>
+            <span class='strip-ctx'>{{formatContext
+                @model.contextLength
+              }}</span>
             {{#if @model.pricing.prompt}}
               <span class='strip-sep'>&middot;</span>
-              <span class='strip-price'>{{formatPrice @model.pricing.prompt}}/{{formatPrice @model.pricing.completion}}</span>
+              <span class='strip-price'>{{formatPrice
+                  @model.pricing.prompt
+                }}/{{formatPrice @model.pricing.completion}}</span>
             {{/if}}
           </div>
         </div>
@@ -763,16 +984,39 @@ class Fitted extends Component<typeof OpenRouterModel> {
 
       {{! Tile format: compact card }}
       <div class='tile-format'>
-        <h4 class='tile-title'>{{if @model.name @model.name (if @model.cardTitle @model.cardTitle 'Model')}}</h4>
+        <h4 class='tile-title'>{{if
+            @model.name
+            @model.name
+            (if @model.cardTitle @model.cardTitle 'Model')
+          }}</h4>
         {{#if @model.modelId}}
           <div class='tile-id'>{{@model.modelId}}</div>
         {{/if}}
         <div class='tile-footer'>
-          <svg class='tile-icon' width='512' height='512' viewBox='0 0 512 512' xmlns='http://www.w3.org/2000/svg' fill='currentColor' stroke='currentColor'>
-            <g><path d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945' stroke-width='90' /><path d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z' /><path d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377' stroke-width='90' /><path d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z' /></g>
+          <svg
+            class='tile-icon'
+            width='512'
+            height='512'
+            viewBox='0 0 512 512'
+            xmlns='http://www.w3.org/2000/svg'
+            fill='currentColor'
+            stroke='currentColor'
+          >
+            <g><path
+                d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945'
+                stroke-width='90'
+              /><path
+                d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z'
+              /><path
+                d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377'
+                stroke-width='90'
+              /><path
+                d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z'
+              /></g>
           </svg>
           {{#if @model.contextLength}}
-            <span class='tile-stat'>{{formatContext @model.contextLength}} context</span>
+            <span class='tile-stat'>{{formatContext @model.contextLength}}
+              context</span>
           {{/if}}
           {{#if @model.pricing.prompt}}
             <span class='tile-sep'>&middot;</span>
@@ -780,7 +1024,8 @@ class Fitted extends Component<typeof OpenRouterModel> {
           {{/if}}
           {{#if @model.pricing.completion}}
             <span class='tile-sep'>&middot;</span>
-            <span class='tile-price'>{{formatPrice @model.pricing.completion}}/M out</span>
+            <span class='tile-price'>{{formatPrice @model.pricing.completion}}/M
+              out</span>
           {{/if}}
         </div>
       </div>
@@ -789,12 +1034,34 @@ class Fitted extends Component<typeof OpenRouterModel> {
       <div class='card-format'>
         <div class='card-header'>
           <div class='card-meta'>
-            <svg class='card-icon' width='512' height='512' viewBox='0 0 512 512' xmlns='http://www.w3.org/2000/svg' fill='currentColor' stroke='currentColor'>
-              <g><path d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945' stroke-width='90' /><path d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z' /><path d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377' stroke-width='90' /><path d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z' /></g>
+            <svg
+              class='card-icon'
+              width='512'
+              height='512'
+              viewBox='0 0 512 512'
+              xmlns='http://www.w3.org/2000/svg'
+              fill='currentColor'
+              stroke='currentColor'
+            >
+              <g><path
+                  d='M3 248.945C18 248.945 76 236 106 219C136 202 136 202 198 158C276.497 102.293 332 120.945 423 120.945'
+                  stroke-width='90'
+                /><path
+                  d='M511 121.5L357.25 210.268L357.25 32.7324L511 121.5Z'
+                /><path
+                  d='M0 249C15 249 73 261.945 103 278.945C133 295.945 133 295.945 195 339.945C273.497 395.652 329 377 420 377'
+                  stroke-width='90'
+                /><path
+                  d='M508 376.445L354.25 287.678L354.25 465.213L508 376.445Z'
+                /></g>
             </svg>
             <span class='card-type'>OPENROUTER MODEL</span>
           </div>
-          <h4 class='card-title'>{{if @model.name @model.name (if @model.cardTitle @model.cardTitle 'Model')}}</h4>
+          <h4 class='card-title'>{{if
+              @model.name
+              @model.name
+              (if @model.cardTitle @model.cardTitle 'Model')
+            }}</h4>
           {{#if @model.modelId}}
             <div class='card-id'>{{@model.modelId}}</div>
           {{/if}}
@@ -804,15 +1071,19 @@ class Fitted extends Component<typeof OpenRouterModel> {
         {{/if}}
         <div class='card-footer'>
           {{#if @model.contextLength}}
-            <span class='footer-stat'>{{formatContext @model.contextLength}} context</span>
+            <span class='footer-stat'>{{formatContext @model.contextLength}}
+              context</span>
           {{/if}}
           {{#if @model.pricing.prompt}}
             <span class='footer-sep'>&middot;</span>
-            <span class='footer-price'>{{formatPrice @model.pricing.prompt}}/M in</span>
+            <span class='footer-price'>{{formatPrice @model.pricing.prompt}}/M
+              in</span>
           {{/if}}
           {{#if @model.pricing.completion}}
             <span class='footer-sep'>&middot;</span>
-            <span class='footer-price'>{{formatPrice @model.pricing.completion}}/M out</span>
+            <span class='footer-price'>{{formatPrice
+                @model.pricing.completion
+              }}/M out</span>
           {{/if}}
         </div>
       </div>
@@ -829,7 +1100,9 @@ class Fitted extends Component<typeof OpenRouterModel> {
       }
 
       /* Hide non-default formats */
-      .badge-format, .tile-format, .card-format {
+      .badge-format,
+      .tile-format,
+      .card-format {
         display: none;
         width: 100%;
         height: 100%;
@@ -848,7 +1121,9 @@ class Fitted extends Component<typeof OpenRouterModel> {
 
       /* Badge (<=150px, <170px) */
       @container (max-width: 150px) and (max-height: 169px) {
-        .strip-format { display: none; }
+        .strip-format {
+          display: none;
+        }
         .badge-format {
           display: flex;
           align-items: center;
@@ -864,12 +1139,16 @@ class Fitted extends Component<typeof OpenRouterModel> {
 
       /* Tile (< 400px, >= 170px) — hide strip, show tile */
       @container (max-width: 399px) and (min-height: 170px) {
-        .strip-format { display: none; }
+        .strip-format {
+          display: none;
+        }
       }
 
       /* Card (>= 400px, >= 170px) — hide strip, show card */
       @container (min-width: 400px) and (min-height: 170px) {
-        .strip-format { display: none; }
+        .strip-format {
+          display: none;
+        }
       }
       .strip-content {
         display: flex;
@@ -894,7 +1173,12 @@ class Fitted extends Component<typeof OpenRouterModel> {
         color: var(--boxel-400);
         min-width: 0;
       }
-      .strip-icon { width: 12px; height: 12px; color: var(--boxel-400); flex-shrink: 0; }
+      .strip-icon {
+        width: 12px;
+        height: 12px;
+        color: var(--boxel-400);
+        flex-shrink: 0;
+      }
       .strip-id {
         font-family: var(--boxel-monospace-font-family);
         white-space: nowrap;
@@ -902,9 +1186,19 @@ class Fitted extends Component<typeof OpenRouterModel> {
         text-overflow: ellipsis;
         min-width: 0;
       }
-      .strip-sep { color: var(--boxel-300); }
-      .strip-ctx { font-weight: 600; color: var(--boxel-500); flex-shrink: 0; }
-      .strip-price { color: var(--boxel-dark-green, #00ac3d); font-weight: 600; flex-shrink: 0; }
+      .strip-sep {
+        color: var(--boxel-300);
+      }
+      .strip-ctx {
+        font-weight: 600;
+        color: var(--boxel-500);
+        flex-shrink: 0;
+      }
+      .strip-price {
+        color: var(--boxel-dark-green, #00ac3d);
+        font-weight: 600;
+        flex-shrink: 0;
+      }
 
       /* Tile (<400px, >=170px) */
       @container (max-width: 399px) and (min-height: 170px) {
@@ -942,10 +1236,26 @@ class Fitted extends Component<typeof OpenRouterModel> {
         border-top: 1px solid var(--boxel-200);
         flex-wrap: wrap;
       }
-      .tile-icon { width: 14px; height: 14px; color: var(--boxel-400); flex-shrink: 0; }
-      .tile-stat { font-size: var(--boxel-font-size-2xs); font-weight: 600; color: var(--boxel-500); }
-      .tile-sep { color: var(--boxel-300); font-size: 10px; }
-      .tile-price { font-size: var(--boxel-font-size-2xs); font-weight: 600; color: var(--boxel-dark-green, #00ac3d); }
+      .tile-icon {
+        width: 14px;
+        height: 14px;
+        color: var(--boxel-400);
+        flex-shrink: 0;
+      }
+      .tile-stat {
+        font-size: var(--boxel-font-size-2xs);
+        font-weight: 600;
+        color: var(--boxel-500);
+      }
+      .tile-sep {
+        color: var(--boxel-300);
+        font-size: 10px;
+      }
+      .tile-price {
+        font-size: var(--boxel-font-size-2xs);
+        font-weight: 600;
+        color: var(--boxel-dark-green, #00ac3d);
+      }
 
       /* Card (>=400px, >=170px) */
       @container (min-width: 400px) and (min-height: 170px) {
@@ -956,9 +1266,21 @@ class Fitted extends Component<typeof OpenRouterModel> {
           gap: var(--boxel-sp-xxs);
         }
       }
-      .card-header { display: flex; flex-direction: column; gap: 4px; }
-      .card-meta { display: flex; align-items: center; gap: 4px; }
-      .card-icon { width: 16px; height: 16px; color: var(--boxel-dark); }
+      .card-header {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .card-meta {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .card-icon {
+        width: 16px;
+        height: 16px;
+        color: var(--boxel-dark);
+      }
       .card-type {
         font-size: 10px;
         font-weight: 700;
@@ -1005,9 +1327,20 @@ class Fitted extends Component<typeof OpenRouterModel> {
         flex-wrap: wrap;
         align-items: center;
       }
-      .footer-stat { font-size: var(--boxel-font-size-xs); font-weight: 600; color: var(--boxel-500); }
-      .footer-sep { color: var(--boxel-300); font-size: var(--boxel-font-size-xs); }
-      .footer-price { font-size: var(--boxel-font-size-xs); font-weight: 600; color: var(--boxel-dark-green, #00ac3d); }
+      .footer-stat {
+        font-size: var(--boxel-font-size-xs);
+        font-weight: 600;
+        color: var(--boxel-500);
+      }
+      .footer-sep {
+        color: var(--boxel-300);
+        font-size: var(--boxel-font-size-xs);
+      }
+      .footer-price {
+        font-size: var(--boxel-font-size-xs);
+        font-weight: 600;
+        color: var(--boxel-dark-green, #00ac3d);
+      }
     </style>
   </template>
 }
@@ -1037,7 +1370,8 @@ export class OpenRouterModel extends CardDef {
     description: 'Whether this model has been removed from the OpenRouter API',
   });
   @field lastSeenInApi = contains(NumberField, {
-    description: 'Epoch seconds when this model was last seen in the API response',
+    description:
+      'Epoch seconds when this model was last seen in the API response',
   });
   @field expirationDate = contains(StringField, {
     description: 'ISO date when this model will be deactivated (nullable)',
@@ -1070,7 +1404,8 @@ export class OpenRouterModel extends CardDef {
   // one. `costTier` is the sortable 0–4 rank; `costTierLabel` is the badge text.
   @field costTier = contains(NumberField, {
     computeVia: function (this: OpenRouterModel) {
-      return modelCostTier(this.pricing?.prompt, this.pricing?.completion)?.tier;
+      return modelCostTier(this.pricing?.prompt, this.pricing?.completion)
+        ?.tier;
     },
   });
 
