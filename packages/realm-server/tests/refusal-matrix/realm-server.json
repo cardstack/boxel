@@ -3909,6 +3909,16 @@
       ],
       "telemetry": []
     },
+    "d7b64bbcc8": {
+      "status": 401,
+      "headers": "f1fd6cd519",
+      "body": "{\"errors\":[\"Token invalid\"]}",
+      "logs": [
+        "info realm:requests: <-- POST undefined <origin>/_handoff-redeem",
+        "info realm:requests: --> POST undefined <origin>/_handoff-redeem: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d7ced79b8e": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -3947,6 +3957,16 @@
         "info realm:requests: <-- GET application/vnd.api+json <origin>/_user-realms",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
         "info realm:requests: --> GET application/vnd.api+json <origin>/_user-realms: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "da913cc0ff": {
+      "status": 401,
+      "headers": "f1fd6cd519",
+      "body": "{\"errors\":[\"Missing Authorization header\"]}",
+      "logs": [
+        "info realm:requests: <-- POST undefined <origin>/_handoff-redeem",
+        "info realm:requests: --> POST undefined <origin>/_handoff-redeem: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7746,6 +7766,48 @@
         "realm's own Matrix user": "edb0955b7b",
         "render session: owner": "edb0955b7b",
         "webhook signature": "af254d125a"
+      },
+      "POST /_handoff-redeem": {
+        "assume-user: realm's own user as reader": "d7b64bbcc8",
+        "automation run token: acts as a revoked user": "d7b64bbcc8",
+        "automation run token: acts as the realm's own user": "d7b64bbcc8",
+        "automation run token: another realm": "d7b64bbcc8",
+        "automation run token: finished run": "d7b64bbcc8",
+        "automation run token: may only read this realm": "d7b64bbcc8",
+        "automation run token: this realm": "d7b64bbcc8",
+        "capture-URL token: reader": "da913cc0ff",
+        "delegated session: reader, another realm": "d7b64bbcc8",
+        "delegated session: reader, this realm": "d7b64bbcc8",
+        "delegation signature": "da913cc0ff",
+        "diagnostic session: reader": "d7b64bbcc8",
+        "failed token: JWT-shaped": "d7b64bbcc8",
+        "failed token: not a JWT": "d7b64bbcc8",
+        "Grafana secret": "d7b64bbcc8",
+        "monitoring token": "d7b64bbcc8",
+        "none": "da913cc0ff",
+        "OAuth tab token: capture": "d7b64bbcc8",
+        "OAuth tab token: run-command": "d7b64bbcc8",
+        "OAuth tab token: run-command, boxel:spend-credit": "d7b64bbcc8",
+        "OAuth token: boxel:read": "d7b64bbcc8",
+        "OAuth token: boxel:read, assuming the reader": "d7b64bbcc8",
+        "OAuth token: boxel:spend-credit": "d7b64bbcc8",
+        "OAuth token: boxel:write": "d7b64bbcc8",
+        "operator token: system-keys": "d7b64bbcc8",
+        "realm session: expired": "d7b64bbcc8",
+        "realm session: owner": "d7b64bbcc8",
+        "realm session: owner, carrying realm authority": "d7b64bbcc8",
+        "realm session: reader": "d7b64bbcc8",
+        "realm session: revoked": "d7b64bbcc8",
+        "realm session: stale permissions": "d7b64bbcc8",
+        "realm session: stranger": "d7b64bbcc8",
+        "realm session: writer": "d7b64bbcc8",
+        "realm-server session: expired": "d7b64bbcc8",
+        "realm-server session: expired over a week ago": "d7b64bbcc8",
+        "realm-server session: owner": "d7b64bbcc8",
+        "realm-server session: revoked": "d7b64bbcc8",
+        "realm's own Matrix user": "d7b64bbcc8",
+        "render session: owner": "d7b64bbcc8",
+        "webhook signature": "da913cc0ff"
       },
       "POST /_oauth-provider/reg": {
         "assume-user: realm's own user as reader": "068d63ab67",

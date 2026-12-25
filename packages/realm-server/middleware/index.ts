@@ -39,7 +39,10 @@ import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
 import { verifyRunToken } from '../lib/run-token.ts';
 import { runTokenOf } from '@cardstack/runtime-common/run-token';
 import { oauthTabTokenOf } from '@cardstack/runtime-common/oauth-tab-token';
-import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
+import type {
+  Requester,
+  ServiceRequester,
+} from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   anonymousRequester,
   requesterFromOAuthCaller,
@@ -1139,6 +1142,41 @@ export function identifiesAnyone(): (
     await next();
   };
   return tagGuard(guard, { guard: 'identifiesAnyone' });
+}
+
+// The homeserver's Boxel modules, as Identify names them.
+export const HOMESERVER: ServiceRequester = {
+  kind: 'service',
+  service: 'homeserver',
+};
+
+// Identify for a route the homeserver's Boxel modules call: a request whose
+// `Authorization: Bearer <secret>` carries the Matrix module secret is the
+// homeserver (ADR 011 §1.6). Any other request is refused here, as
+// `sharedSecretAuthorization` refuses it. Without a configured secret nothing
+// can authenticate as the homeserver, so the route is off and answers 503
+// with `unconfigured`, which the modules read as a denial.
+export function identifyHomeserver(
+  secret: string | undefined,
+  unconfigured: string,
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  let authorization = secret ? sharedSecretAuthorization(secret) : undefined;
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
+    if (!authorization) {
+      await sendResponseForError(
+        ctxt,
+        503,
+        'Service Unavailable',
+        unconfigured,
+      );
+      return;
+    }
+    await authorization(ctxt, async () => {
+      setRequester(ctxt, HOMESERVER);
+      await next();
+    });
+  };
+  return tagGuard(guard, { guard: 'identifyHomeserver' });
 }
 
 // Admits a request whose `Authorization: Bearer <token>` carries `secret`,

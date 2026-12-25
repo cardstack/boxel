@@ -373,6 +373,14 @@ const SERVER_PROBES: ServerProbe[] = [
     path: '/_invite-check',
   },
   {
+    label: 'POST /_handoff-redeem',
+    lands: 'POST /_handoff-redeem',
+    method: 'POST',
+    path: '/_handoff-redeem',
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
     label: 'POST /_worker-request',
     lands: 'POST /_worker-request',
     method: 'POST',
@@ -713,6 +721,24 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
         `${method} ${path}`,
       );
     }
+    let inviteCheck = realmServer
+      .routeFor('GET', '/_invite-check')
+      ?.guards.find(({ guard }) => guard === 'cleared')?.options;
+    assert.deepEqual(
+      {
+        level: inviteCheck?.level,
+        target: inviteCheck?.target,
+        callers: inviteCheck?.callers,
+        service: inviteCheck?.service,
+      },
+      {
+        level: 'read',
+        target: 'server',
+        callers: 'service',
+        service: { name: 'homeserver' },
+      },
+      'GET /_invite-check',
+    );
   });
 
   test('every realm-server route has a guard, and every posture a sample route', async function (assert) {

@@ -82,6 +82,7 @@ import { listArchivedRealms } from './realm-procedures/procedures/archived-realm
 import {
   healthCheck,
   identifiesAnyone,
+  identifyHomeserver,
   jwtMiddleware as userTokenMiddleware,
   notARun,
   runTokenMiddleware,
@@ -107,7 +108,11 @@ import handleUpsertRealmUserPermission from './handlers/handle-upsert-realm-user
 import handleRemoveRealmUserPermission from './handlers/handle-remove-realm-user-permission.ts';
 import handleRevokeUserSessions from './handlers/handle-revoke-user-sessions.ts';
 import handleHandoffRedeem from './handlers/handle-handoff-token.ts';
-import handleInviteCheck from './handlers/handle-invite-check.ts';
+import {
+  INVITE_CHECK_UNCONFIGURED,
+  inviteCheckCodec,
+} from './handlers/handle-invite-check.ts';
+import { checkInvite } from './realm-procedures/procedures/invite-check.ts';
 import { createStripeSessionCodec } from './handlers/handle-create-stripe-session.ts';
 import { requestForwardCodec } from './handlers/handle-request-forward.ts';
 import { requestForward } from './realm-procedures/procedures/request-forward.ts';
@@ -1313,13 +1318,13 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_post-deployment',
     checksItself('realm server secret seed', handlePostDeployment(args)),
   );
-  // Shared-secret authenticated inside the handler, which also answers 503
-  // while no secret is configured.
   router.get(
     '/_invite-check',
-    checksItself('Synapse module secret', handleInviteCheck(args)),
+    identifyHomeserver(args.matrixModuleSecret, INVITE_CHECK_UNCONFIGURED),
+    serve(checkInvite, server, inviteCheckCodec),
   );
-  // Shared-secret authenticated inside the handler, as `/_invite-check` is.
+  // Authenticated inside the handler by the Synapse module secret, which also
+  // answers 503 while no secret is configured.
   router.post(
     HANDOFF_REDEEM_PATH,
     checksItself('Synapse module secret', handleHandoffRedeem(args)),
