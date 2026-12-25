@@ -146,14 +146,20 @@ function readMarker(dir: string): (Marker & { listHash?: string }) | undefined {
 // A stack that can't get the subset doesn't start, so a failure that can pass
 // (no connection, a rate limit, a server error) is retried after these waits.
 // Any other status, such as a 404 for a file the pin lacks, fails at once.
+// The files of one sync share these retries, so however many of them have
+// trouble, the sync ends well inside the time a stack has to start.
 const FETCH_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 // Without a limit, a connection that goes quiet holds an attempt for five
 // minutes, and the attempts together outlast the time a stack has to start.
 const FETCH_TIMEOUT_MS = 30_000;
 
-async function fetchPinned(manifest: Manifest, path: string) {
+async function fetchPinned(
+  manifest: Manifest,
+  path: string,
+  retryDelays: number[],
+) {
   let url = `https://raw.githubusercontent.com/${manifest.repository}/${manifest.revision}/${path}`;
-  for (let attempt = 0; ; attempt++) {
+  for (;;) {
     let problem: string;
     let canPass = true;
     try {
@@ -176,7 +182,7 @@ async function fetchPinned(manifest: Manifest, path: string) {
           : undefined;
       problem = `failed: ${reason || message}`;
     }
-    let delay = FETCH_RETRY_DELAYS_MS[attempt];
+    let delay = retryDelays.shift();
     if (!canPass || delay === undefined) {
       throw new Error(`GET ${url} ${problem}`);
     }
@@ -228,8 +234,9 @@ async function loadContents(manifest: Manifest) {
     }
     return { contents, source: 'pin' as const, unchanged: true };
   }
+  let retryDelays = [...FETCH_RETRY_DELAYS_MS];
   for (let { path } of manifest.files) {
-    contents.set(path, await fetchPinned(manifest, path));
+    contents.set(path, await fetchPinned(manifest, path, retryDelays));
   }
   return { contents, source: 'pin' as const };
 }
