@@ -19,12 +19,10 @@ import { Button } from '@cardstack/pretui/components/button';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Menu } from '@cardstack/pretui/components/menu';
 import { SearchInput } from '@cardstack/pretui/components/search-input';
-import { eq, not } from '@cardstack/pretui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 
 import { modifier } from 'ember-modifier';
 import { motion } from 'glimmer-motion';
-
-import { cn } from '@cardstack/boxel-ui/helpers';
 
 import ENV from '@cardstack/host/config/environment';
 
@@ -95,7 +93,7 @@ export default class NotificationPanel extends Component<Signature> {
     if (tab !== 'needs') {
       return tab === 'snoozed' ? 'Snoozed' : 'Resolved';
     }
-    return this.lead ?? (items.length ? 'Alerts' : 'Nothing needs you');
+    return items.length ? 'Alerts' : 'Nothing needs you';
   }
 
   private search = (query: string) => {
@@ -140,14 +138,6 @@ export default class NotificationPanel extends Component<Signature> {
     return [...groups].map(([name, items]) => ({ name, items }));
   }
 
-  // The first group's name is the panel's own heading: the bell above already
-  // says what this is.
-  private get lead(): string | undefined {
-    return this.showsSearch || this.isFiltered
-      ? undefined
-      : this.groups[0]?.name;
-  }
-
   private get updates() {
     let { tab, updateItems } = this.notifications;
     let { length } = updateItems;
@@ -170,6 +160,15 @@ export default class NotificationPanel extends Component<Signature> {
     this.showsUpdates = !this.showsUpdates;
     this.showsAllUpdates = false;
   };
+
+  // The updates are last, so what unfolds would otherwise be below the edge.
+  private showUnfolded = modifier(
+    (element: HTMLElement, [isUnfolded]: [boolean]) => {
+      if (isUnfolded) {
+        element.scrollIntoView({ block: 'nearest' });
+      }
+    },
+  );
 
   private showAllUpdates = () => {
     this.showsAllUpdates = true;
@@ -404,10 +403,7 @@ export default class NotificationPanel extends Component<Signature> {
               data-test-notifications-back
             />
           {{/if}}
-          <h2 class={{cn is-lead=this.lead}}>
-            {{#if this.lead}}<GroupMark @name={{this.lead}} />{{/if}}
-            {{this.title}}
-          </h2>
+          <h2>{{this.title}}</h2>
           <IconButton
             @icon={{Search}}
             @size='sm'
@@ -469,14 +465,13 @@ export default class NotificationPanel extends Component<Signature> {
                 aria-label={{group.name}}
                 data-test-notification-section={{group.name}}
               >
-                {{#if (not (eq group.name this.lead))}}
-                  <h3 {{motion id=group.name role='notification-item'}}>
-                    <GroupMark @name={{group.name}} />
-                    {{group.name}}
-                  </h3>
-                {{/if}}
+                <h3 {{motion id=group.name role='notification-item'}}>
+                  <GroupMark @name={{group.name}} />
+                  {{group.name}}
+                </h3>
                 {{#each group.items key='id' as |item|}}
                   <NotificationRow
+                    class='in-group'
                     @item={{item}}
                     @canToggle={{true}}
                     @isQuiet={{isQuiet group.name}}
@@ -499,7 +494,11 @@ export default class NotificationPanel extends Component<Signature> {
               <p class='empty' data-test-notifications-empty>{{this.empty}}</p>
             {{/if}}
             {{#if this.updates}}
-              <section class='updates' data-test-notification-updates>
+              <section
+                class='updates'
+                {{this.showUnfolded this.showsUpdates}}
+                data-test-notification-updates
+              >
                 <button
                   type='button'
                   aria-expanded={{if this.showsUpdates 'true' 'false'}}
@@ -516,6 +515,7 @@ export default class NotificationPanel extends Component<Signature> {
                 </button>
                 {{#each this.updates.shown key='id' as |item|}}
                   <NotificationRow
+                    class='in-group'
                     @item={{item}}
                     @canToggle={{true}}
                     @isQuiet={{true}}
@@ -544,6 +544,8 @@ export default class NotificationPanel extends Component<Signature> {
         max-width: calc(100% - 1.5rem);
         box-sizing: border-box;
         overflow: hidden;
+        /* a group's mark and the gap after it, which its rows stand clear of */
+        --group-indent: calc(18px + var(--step-8));
       }
       .panel:focus {
         outline: none;
@@ -574,18 +576,19 @@ export default class NotificationPanel extends Component<Signature> {
         line-height: 1.25rem;
         font-weight: 600;
       }
-      h2.is-lead,
       h3 {
         display: flex;
         align-items: center;
         gap: var(--step-8);
+        padding: var(--step-4) var(--step-8);
         color: var(--ink-2);
         font-size: var(--type-ui);
         line-height: 1.25rem;
-        font-weight: 500;
+        font-weight: 600;
       }
-      h3 {
-        padding: var(--step-4) var(--step-8);
+      /* A row's words begin under its group's name. */
+      .in-group {
+        margin-left: var(--group-indent);
       }
       .say {
         padding: 0 1rem var(--step-8);
@@ -599,7 +602,7 @@ export default class NotificationPanel extends Component<Signature> {
       .list {
         display: flex;
         flex-direction: column;
-        gap: var(--step-12);
+        gap: var(--step-8);
         position: relative;
       }
       section {
@@ -607,7 +610,8 @@ export default class NotificationPanel extends Component<Signature> {
         flex-direction: column;
         gap: 1px;
       }
-      .updates {
+      /* Groups stand apart; the rows of one stand together. */
+      section + section {
         padding-top: var(--step-8);
         border-top: 1px solid var(--border);
       }
@@ -616,7 +620,7 @@ export default class NotificationPanel extends Component<Signature> {
         align-items: center;
         justify-content: space-between;
         min-height: var(--notification-row-height);
-        padding: 0 var(--step-8);
+        padding: 0 var(--step-8) 0 calc(var(--step-8) + var(--group-indent));
         border: 0;
         border-radius: var(--round-row);
         background: none;

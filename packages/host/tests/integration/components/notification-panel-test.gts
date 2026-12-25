@@ -373,6 +373,22 @@ module('Integration | notification panel', function (hooks) {
     assert.dom('[data-test-notification="key"]').exists();
   });
 
+  test('updates that unfold at the end of the list are in view', async function (assert) {
+    for (let i = 1; i <= 12; i++) {
+      held.set(`n${i}`, { ...KEY, id: `n${i}`, title: `Question ${i}` });
+    }
+    await show();
+    let panel = document.querySelector<HTMLElement>(
+      '[data-test-notification-panel]',
+    )!;
+    panel.style.maxHeight = '300px';
+    await click('[data-test-notification-updates-toggle]');
+    let update = document
+      .querySelector('[data-test-notification="update"]')!
+      .getBoundingClientRect();
+    assert.true(update.bottom <= panel.getBoundingClientRect().bottom);
+  });
+
   test('approvals that ask the same thing are one row, one count and one review', async function (assert) {
     for (let [id, title] of [
       ['a', 'Nightly digest'],
@@ -499,8 +515,9 @@ module('Integration | notification panel', function (hooks) {
     });
     await show();
     assert
-      .dom('[data-test-notification-panel] h2')
-      .hasText('Stopped', 'the first group is the heading');
+      .dom('[data-test-notification-section="Stopped"] h3')
+      .hasText('Stopped', 'each group has its own heading');
+    assert.dom('[data-test-notification-panel] h2').hasText('Alerts');
     let note = (id: string) =>
       `[data-test-notification="${id}"] [data-test-notification-note]`;
     assert.dom(note('stopped')).doesNotExist('the open row says it in full');

@@ -133,7 +133,13 @@ async function open(
 ): Promise<Page> {
   let context = await browser.createBrowserContext();
   let page = await context.newPage();
-  await page.setViewport({ width, height, deviceScaleFactor: 2, isMobile });
+  await page.setViewport({
+    width,
+    height,
+    deviceScaleFactor: 2,
+    isMobile,
+    hasTouch: isMobile,
+  });
   await page.evaluateOnNewDocument((auth) => {
     // Pages of other origins have no storage to write to.
     try {

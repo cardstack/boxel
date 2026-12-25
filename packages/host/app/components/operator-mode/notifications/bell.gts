@@ -23,8 +23,8 @@ const POP = { type: 'spring', stiffness: 520, damping: 18 } as const;
 
 /**
  * Opens and closes the notifications. It has the submode switcher's dark face,
- * and the Boxel button's while it is open. The number is how many answers are
- * wanted of the user.
+ * with a teal rim while it is open. The number is how many answers are wanted
+ * of the user.
  */
 export default class NotificationBell extends Component<Signature> {
   @service declare private notifications: NotificationsService;
@@ -101,22 +101,23 @@ export default class NotificationBell extends Component<Signature> {
         cursor: pointer;
       }
       /* Over the black, which would otherwise show the page through. */
-      .bell:hover:not(.is-open) {
+      .bell:hover {
         background-color: color-mix(
           in oklch,
           var(--boxel-light) 14%,
           var(--boxel-dark)
         );
       }
-      /* As the Boxel button at the other end of the bar, open over the
-         dashboard. */
-      .bell.is-open {
-        background-color: var(--boxel-highlight);
-        color: var(--boxel-dark);
-      }
       /* A click focuses it, which would take the rim away. */
       .bell:focus:not(:focus-visible) {
         outline: var(--submode-bar-item-outline);
+        outline-offset: 0;
+      }
+      /* Open, only the rim changes. A teal face says "half of a switch is on"
+         or "the main action", and this is one button that is neither. */
+      .bell.is-open,
+      .bell.is-open:focus:not(:focus-visible) {
+        outline: 2px solid var(--boxel-highlight);
         outline-offset: 0;
       }
       .bell:focus-visible {
@@ -130,34 +131,17 @@ export default class NotificationBell extends Component<Signature> {
         color: var(--boxel-light);
         font-variant-numeric: tabular-nums;
       }
-      .is-open .count {
-        color: inherit;
-      }
-      /* The same open or closed, so the bell keeps its width under the
-         pointer. */
       .count.is-urgent {
         padding: 0 0.375rem;
         border-radius: 0.625rem;
         background-color: var(--boxel-danger);
         color: var(--boxel-dark);
       }
-      /* Red clashes with the teal face, so on it the pill is black and only the
-         sign is red. */
-      .is-open .count.is-urgent {
-        background-color: var(--boxel-dark);
-        color: var(--boxel-light);
-      }
-      .is-open .sign {
-        color: var(--boxel-danger);
-      }
       .dot {
         width: 0.5rem;
         height: 0.5rem;
         border-radius: 50%;
         background-color: var(--boxel-light);
-      }
-      .is-open .dot {
-        background-color: currentColor;
       }
       /* On a phone an open card's own buttons share the bar: the icons stay,
          and a dot stands for the number, which the label still says. */
@@ -182,9 +166,6 @@ export default class NotificationBell extends Component<Signature> {
         }
         .count {
           background-color: var(--host-waiting);
-        }
-        .is-open .count:not(.is-urgent) {
-          background-color: var(--boxel-dark);
         }
       }
     </style>

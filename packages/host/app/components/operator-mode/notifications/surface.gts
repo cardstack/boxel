@@ -56,9 +56,9 @@ const NotificationSurface: TemplateOnlyComponent<Signature> = <template>
       line-height: var(--leading-ui);
     }
     /* a finger needs more than a pointer */
-    @media (max-width: 40rem) {
+    @media (pointer: coarse) {
       .surface {
-        --pretui-button-h: 2.75rem;
+        --pretui-button-h: 2.25rem;
         --notification-row-height: 2.75rem;
         --notification-row-padding: 0.8125rem;
       }
