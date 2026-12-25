@@ -438,14 +438,21 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
   test('the secure origin and the host app’s page are read by anyone', async function (assert) {
     for (let requester of [session(), { kind: 'anonymous' } as Requester]) {
+      let noOrigin = await run(
+        readSecureOriginInfo,
+        requester,
+        {},
+        { target: { kind: 'caller' }, host: { secureOriginURL: undefined } },
+      );
+      assert.true(isRefusal(noOrigin), 'no secure origin is refused');
+      let { kind, reason, message } = noOrigin as Refusal;
       assert.deepEqual(
-        await result(
-          readSecureOriginInfo,
-          requester,
-          {},
-          { target: { kind: 'caller' }, host: { secureOriginURL: undefined } },
-        ),
-        { noSecureOrigin: true },
+        { kind, reason, message },
+        {
+          kind: 'final',
+          reason: { code: 'not-found', id: 'secure-origin' },
+          message: 'this realm server has no secure origin',
+        },
       );
       let asked: unknown[] = [];
       let url = new URL(`${SERVER}_standby`);

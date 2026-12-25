@@ -1378,8 +1378,8 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_delegate-session',
     checksItself('ai-bot delegation signature', handleDelegateSession(args)),
   );
-  // Handles a worker-originated request bridged in through the worker manager,
-  // dispatched on its `type`. Shared-secret authenticated (HMAC over body +
+  // Handles a request from a worker container, which signs with the secret it
+  // shares with the realm server, dispatched on its `type`. Shared-secret authenticated (HMAC over body +
   // timestamp), which `workerRequestAuthorization` checks.
   router.post(
     '/_worker-request',

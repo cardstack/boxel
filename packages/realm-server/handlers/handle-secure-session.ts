@@ -560,8 +560,7 @@ export function handleEndWindowSessions({
 }
 
 // `GET /_secure-origin`: the codec `serve` runs `readSecureOriginInfo` with,
-// for anyone (`identifiesAnyone`). A server without a secure origin answers
-// 404.
+// for anyone (`identifiesAnyone`).
 export const secureOriginInfoCodec: ServeCodec<
   Record<string, never>,
   SecureOriginInfo,
@@ -570,15 +569,6 @@ export const secureOriginInfoCodec: ServeCodec<
   target: callerTarget,
   input: async () => ({}),
   async encode(ctxt, info) {
-    if ('noSecureOrigin' in info) {
-      await sendResponseForError(
-        ctxt,
-        404,
-        'Not Found',
-        'this realm server has no secure origin',
-      );
-      return;
-    }
     await sendJSON(ctxt, 200, {
       data: { type: 'secure-origin', attributes: info },
     });

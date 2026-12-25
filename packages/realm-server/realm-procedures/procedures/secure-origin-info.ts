@@ -8,6 +8,7 @@
 // Anyone may ask, signed in or not: the answer is the same for every caller.
 
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import { secureSignInConfigured } from '../../lib/secure-session.ts';
 import type { ServerClearance } from '../clearance.ts';
 import type {
@@ -25,10 +26,11 @@ type Reads = Pick<
   | 'matrixAdminPassword'
 >;
 
-export type SecureOriginInfo =
-  | { url: string; matrixServerName: string; cliAuth: boolean }
-  // This realm server runs without a secure origin.
-  | { noSecureOrigin: true };
+export type SecureOriginInfo = {
+  url: string;
+  matrixServerName: string;
+  cliAuth: boolean;
+};
 
 // The call names nothing but its caller, who may be anyone.
 export const readSecureOriginInfoDescriptor: ServerDescriptor<'user-or-anonymous'> =
@@ -48,16 +50,23 @@ export const readSecureOriginInfo: ServerProcedure<
 
 async function readSecureOriginInfoRun(
   _input: Record<string, never>,
-  _clearance: ServerClearance<AdmittedRequester<'user-or-anonymous'>>,
+  clearance: ServerClearance<AdmittedRequester<'user-or-anonymous'>>,
   {
     secureOriginURL,
     matrixClient,
     matrixAdminUsername,
     matrixAdminPassword,
   }: Reads,
-): Promise<SecureOriginInfo> {
+): Promise<SecureOriginInfo | Refusal> {
+  // A realm server may run without a secure origin.
   if (!secureOriginURL) {
-    return { noSecureOrigin: true };
+    return {
+      refusal: true,
+      kind: 'final',
+      reason: { code: 'not-found', id: 'secure-origin' },
+      requester: clearance.requester,
+      message: 'this realm server has no secure origin',
+    };
   }
   return {
     url: secureOriginURL.href,

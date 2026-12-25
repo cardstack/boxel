@@ -1,8 +1,8 @@
 // `runWorkerRequest`: a request a background job made, as a procedure. The
-// work of `POST /_worker-request`, which only the worker manager calls,
-// forwarding a typed request a worker child handed it with the worker
-// request's signature. A worker holds no matrix client, so what needs one
-// comes here. The request is dispatched on its `type`, so a
+// work of `POST /_worker-request` for its `broadcast-realm-event` type, which
+// a worker container sends through the worker manager, signed with the secret
+// it shares with the realm server. A worker holds no matrix client, so what
+// needs one comes here. The request is dispatched on its `type`, so a
 // worker-originated request adds a case here (and a manager-side forwarder)
 // without changing the transport; `broadcast-realm-event` is one.
 

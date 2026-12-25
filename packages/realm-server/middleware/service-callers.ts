@@ -70,9 +70,10 @@ export function deployAuthorization(realmServerSecretSeed: string): Middleware {
 
 const workerRequestLog = logger('realm:worker-request');
 
-// The worker manager, forwarding a request a worker made: an HMAC over the
-// body and a timestamp, under the realm secret seed
-// (`runtime-common/worker-request.ts`).
+// A worker container, which signs with the secret it shares with the realm
+// server: an HMAC over the body and a timestamp, under the realm secret seed
+// (`runtime-common/worker-request.ts`). It may send its request through the
+// worker manager or itself.
 export function workerRequestAuthorization(
   realmSecretSeed: string,
 ): Middleware {
