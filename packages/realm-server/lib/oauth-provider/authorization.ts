@@ -300,6 +300,7 @@ export function checkAuthorizationRequest(
     scopeParam === REPEATED ||
     single(query, 'redirect_uri') === REPEATED ||
     single(query, 'state') === REPEATED ||
+    single(query, 'ui_locales') === REPEATED ||
     single(query, CONFIRMATION_CODE_PARAM) === REPEATED
   ) {
     return refuse('invalid_request', 'malformed');

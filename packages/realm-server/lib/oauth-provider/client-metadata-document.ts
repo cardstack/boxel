@@ -374,8 +374,8 @@ export function clientMetadataDocuments({
     _value: unknown,
     metadata: Record<string, unknown>,
   ): void {
-    // A registered client met these checks when it registered, and is
-    // stored as they left it.
+    // The checks run once per client, for `CHECKS_PROPERTY`. A registered
+    // client met them when it registered, and is stored as they left it.
     if (
       key !== CHECKS_PROPERTY ||
       !isMetadataDocumentClientId(metadata.client_id)
