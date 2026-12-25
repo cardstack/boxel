@@ -175,10 +175,12 @@ contentVersion }]`), in one `/_operations` batch made through
   `contentVersion` removes its `.json` with `deleteFile`, and any other
   version (`fetch`'s `metadata.etag`) removes the file at the path with
   `deleteFile`. Both carry out the `delete` a card's type declares, which may
-  keep the card. A read refused `unavailable` is answered as it is. A text
-  file `fetch` cut has no `etag`, so it can't be removed here. A retry whose first attempt landed is
-  refused `version-conflict` or `not-found`, so it is safe. An `etag` of `*`
-  is refused, since the realm reads it as "whatever is there".
+  keep the card. A read refused `unavailable` is answered as it is. `fetch`
+  can give a file it cut no `etag`, when the realm recorded no version for it:
+  a card is then removed by `boxel_read_card`'s, and any other file can't be
+  removed here. A retry whose first attempt landed is refused
+  `version-conflict` or `not-found`, so it is safe. An `etag` of `*` is
+  refused, since the realm reads it as "whatever is there".
 
 ## Writes
 
@@ -227,6 +229,34 @@ A skill whose front matter says `boxel.surface: app` is written for the Boxel
 app's own assistant, so it is neither listed, read nor searched. boxel-skills'
 `index.md` routes that assistant, so it is readable by its path but neither
 listed nor searched.
+
+## The plugin
+
+`plugin/` is the `boxel-mcp` plugin, for clients that install skills beside
+the connector, such as Claude Code and Codex. It holds the `boxel-mcp` skill
+and its two manifests, and no server entry: the connector is added by its URL.
+`.claude-plugin/plugin.json` depends on `boxel-skills` and has no `version`,
+so the plugin moves with the commit.
+
+`pnpm build:plugin` (`scripts/build-plugin.ts`) writes the generated parts:
+
+- the skill's call map, `references/runner-map.md`, from each tool's
+  `replaces` (the `realm.*` script calls it stands in for) and `differs` (how
+  it behaves differently). Every tool names `differs`; clients never see
+  either field. The rest of the skill is hand-written.
+- `.codex-plugin/plugin.json`, from the Claude manifest. Codex keys its cache
+  on `version`, so the script keeps the version the file holds: bump it by
+  hand when the skill changes.
+
+Run it after changing a tool's `replaces` or `differs`, or the Claude
+manifest, and commit what it writes. To load the plugin in Claude Code with
+the Boxel skills beside it:
+
+```sh
+pnpm --dir packages/boxel-cli fetch:skills
+claude --plugin-dir packages/mcp-server/plugin \
+  --plugin-dir packages/boxel-cli/.boxel-skills-cache/<tag>
+```
 
 ## Connect locally
 

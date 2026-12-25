@@ -4,7 +4,7 @@ import { isEqual } from 'lodash-es';
 
 import { parseModuleIR, parseProgram } from '../module-ir/parse.ts';
 import { spanOf, unwrap } from '../module-ir/syntax.ts';
-import type { ModuleIR, Ref, Span } from '../module-ir/types.ts';
+import type { FieldIR, ModuleIR, Ref, Span } from '../module-ir/types.ts';
 import { isInTemplate, setTemplateNames } from '../translator/constants.ts';
 import type { HelperTranslator, ModuleSource } from '../translator/helpers.ts';
 import type {
@@ -21,8 +21,10 @@ export interface ComputedFieldAt {
 }
 
 export interface ConvertedField extends ComputedFieldAt {
-  // The formula, as the translator gave it.
+  // The formula, as the translator gave it, and the class it takes as
+  // `{ as }`.
   formula: string;
+  as?: Ref;
   // The names of the BXL helpers it passes to `bxl.with`.
   helpers: string[];
 }
@@ -35,6 +37,9 @@ export type LeftField = ComputedFieldAt &
         // of the converted module when it names none.
         reasons: TranslatorReason[];
       }
+    // A class expression around the field has the name of the class that the
+    // formula takes as `{ as }`, so the field can't name that class.
+    | { why: 'class-name-hidden' }
     // These modules declare helpers the formula needs, and loading one of them
     // loads this module. A JavaScript helper is there by the time a card calls
     // it, but `bxl.with` takes a BXL one while the class is being defined,
@@ -82,9 +87,10 @@ export interface ModuleConversion {
 // unseen, and the converted card may then fail to load.
 //
 // It changes nothing else but the imports that needs, and a JavaScript helper
-// that only what it replaced used, which goes unless the module exports it. A
-// comment inside what it replaces moves ahead of the BXL, unless it is a
-// directive to a tool about the JavaScript.
+// that only what it replaced used, which goes unless the module exports it. An
+// import that a formula names as `{ as }` stays. A comment inside what it
+// replaces moves ahead of the BXL, unless it is a directive to a tool about the
+// JavaScript.
 //
 // Each result is parsed again, and a module is left as it was unless every
 // converted field and added helper reads back as exactly the translator's.
@@ -109,11 +115,12 @@ export async function convertModules(
   for (let module of modules) {
     let { ir, source } = module;
     let url = ir.moduleURL;
-    for (let at of javaScriptFields(ir)) {
+    for (let { at, fieldIR } of javaScriptFields(ir)) {
       let { span } = at;
       let result = await translator.translateComputeVia(
         source.slice(span.start, span.end),
         module,
+        fieldIR,
       );
       if (result.status === 'rejected') {
         let reasons = result.reasons.map((reason) =>
@@ -124,8 +131,17 @@ export async function convertModules(
       }
       let helpers = Object.values(result.helpers);
       let others = modulesOf(helpers).filter((other) => other !== url);
-      let formula = result.formula.source;
-      let field = { module: url, at, formula, helpers };
+      let { source: formula, as } = result.formula;
+      let field: TranslatedField = { module: url, at, formula, helpers };
+      if (as) {
+        let { program } = await parseProgram(source);
+        let name = nameOf(as, ir, classNamesAround(program, [span]));
+        if (!name) {
+          leave(url, { ...at, why: 'class-name-hidden' });
+          continue;
+        }
+        field.as = { ref: as, name };
+      }
       let unwritable = others.filter(
         (other) =>
           !given.has(other) &&
@@ -207,9 +223,10 @@ export async function convertModules(
         moduleURL: url,
         realm: realmOf(url),
         source: rewritten.get(url)?.source ?? source,
-        converted: own.map(({ at, formula, helpers }) => ({
+        converted: own.map(({ at, formula, as, helpers }) => ({
           ...at,
           formula,
+          ...(as ? { as: as.ref } : {}),
           helpers: helpers.map(({ defined }) => defined.name),
         })),
         left: (left.get(url) ?? []).sort((a, b) => a.span.start - b.span.start),
@@ -228,6 +245,8 @@ interface TranslatedField {
   module: string;
   at: ComputedFieldAt;
   formula: string;
+  // The class it takes as `{ as }`, and how the module names it.
+  as?: { ref: Ref; name: string };
   // Every helper it reaches.
   helpers: TranslatedHelper[];
 }
@@ -238,16 +257,20 @@ interface Rewritten {
   passed: Map<TranslatedField, Record<string, Ref>>;
 }
 
-function* javaScriptFields(ir: ModuleIR): Generator<ComputedFieldAt> {
+function* javaScriptFields(
+  ir: ModuleIR,
+): Generator<{ at: ComputedFieldAt; fieldIR: FieldIR }> {
   for (let cls of ir.classes) {
-    for (let { name: field, options } of cls.fields) {
+    for (let fieldIR of cls.fields) {
+      let { name: field, options } = fieldIR;
       let { computeVia } = options;
       if (
         computeVia &&
         'kind' in computeVia &&
         computeVia.reason === 'js-compute'
       ) {
-        yield { definition: cls.local, field, span: computeVia.span };
+        let at = { definition: cls.local, field, span: computeVia.span };
+        yield { at, fieldIR };
       }
     }
   }
@@ -300,7 +323,7 @@ async function notReadBack(
 ): Promise<Set<TranslatedField> | undefined> {
   let ir = await parseModuleIR(url, source);
   let bad = fields.filter((converted) => {
-    let { at, formula } = converted;
+    let { at, formula, as } = converted;
     let computeVia = ir.classes
       .find((cls) => cls.local === at.definition)
       ?.fields.find(({ name }) => name === at.field)?.options.computeVia;
@@ -309,6 +332,7 @@ async function notReadBack(
       'mode' in computeVia &&
       computeVia.mode === 'jq' &&
       computeVia.source === formula &&
+      isEqual(computeVia.as, as?.ref) &&
       isEqual(computeVia.with, passed.get(converted))
     );
   });
@@ -367,9 +391,11 @@ async function rewrite(
     ),
     ...helpers.map(({ defined }) => defined.name),
   ]);
-  // The imports the BXL uses that the module has already, and those to add, by
-  // specifier.
-  let reused = new Set<string>();
+  // The names the BXL uses that the module has already, and the imports to
+  // add, by specifier.
+  let reused = new Set(
+    converted.flatMap(({ as }) => (as ? [as.name.split('.')[0]] : [])),
+  );
   let added = new Map<string, string[]>();
   let names = new Map<string, string>();
   let nameFor = (specifier: string, imported: string): string => {
@@ -411,7 +437,7 @@ async function rewrite(
   let methods = methodStarts(program);
   let passed = new Map<TranslatedField, Record<string, Ref>>();
   let edits: Edit[] = converted.map((field) => {
-    let { at, formula, helpers } = field;
+    let { at, formula, as, helpers } = field;
     let refs: Record<string, Ref> = {};
     let entries = helpers.map(({ defined: { module, name } }) => {
       let specifier = module === ir.moduleURL ? undefined : specifierOf(module);
@@ -433,7 +459,7 @@ async function rewrite(
       methods.has(at.span.start),
       comments,
       newline,
-      `${callee}(${jq}\`${formula}\`)`,
+      `${callee}(${jq}\`${formula}\`${as ? `, { as: ${as.name} }` : ''})`,
     );
   });
   let unused = new Set(
@@ -733,6 +759,26 @@ function pastTrailingComment(source: string, offset: number): number {
       source.slice(offset),
     );
   return offset + (trailing?.[0].length ?? 0);
+}
+
+// How the module writes a class it declares or imports. Undefined when a class
+// expression hides the name.
+function nameOf(
+  ref: Ref,
+  { imports }: ModuleIR,
+  shadowed: Set<string>,
+): string | undefined {
+  if (ref.kind === 'local') {
+    return shadowed.has(ref.name) ? undefined : ref.name;
+  }
+  let imported = ref.kind === 'namespace' ? '*' : ref.imported;
+  let local = imports.find(
+    (binding) =>
+      binding.specifier === ref.specifier &&
+      binding.imported === imported &&
+      !shadowed.has(binding.local),
+  )?.local;
+  return local && ref.kind === 'namespace' ? `${local}.${ref.member}` : local;
 }
 
 // Where each `computeVia() { … }` starts. Its span holds the key too.

@@ -35,14 +35,17 @@ export const TRANSLATOR_REASONS = {
   'unsupported-builtin':
     'A JavaScript global the translator does not map is used, such as `Math.hypot`, `parseInt` or `JSON`.',
   'free-variable':
-    'An identifier is read that is neither a local constant nor a module constant made of literals, such as a constant built by a call, a table used for more than reading it or an import from a package, or a constant is read before its declaration.',
+    'An identifier is read that is neither a local variable nor a module constant made of literals, such as a constant built by a call, a table used for more than reading it or an import from a package, or a variable is read before its declaration.',
+  'unassigned-variable':
+    'A variable that may not have been assigned yet, or another `undefined` the body gives, is converted to text or a number, put in a list, passed as the initial value of `reduce`, or returned from a callback whose value is not only tested, where JavaScript has `undefined` and BXL has `null`.',
   'reads-clock':
     'The body reads the current time (`new Date()`, `Date.now()`).',
   'reads-zone-or-locale':
     'The body reads a date in the time zone of the browser or process it runs in, or formats a value for its locale, such as `getFullYear`, `toLocaleDateString` or `new Date(year, month, day)`; the `getUTC…` methods and `toISOString` translate, and so does `toLocaleString("en-US")` on a number.',
   'reads-random': 'The body reads a random value (`Math.random()`).',
   'array-literal': 'An array literal has a hole.',
-  'object-literal': 'The body builds an object.',
+  'object-literal':
+    'The body builds an object other than the value of its field, or one that a formula cannot build, such as one with a spread or a computed key.',
   'regex-literal': 'The body uses a regular expression.',
   'unsupported-literal': 'The body uses a bigint literal.',
   'loose-equality':
@@ -53,7 +56,8 @@ export const TRANSLATOR_REASONS = {
     '`===`, `!==` or a `switch` case compares with `null` or `undefined`, or `includes` or `indexOf` looks for one, which JavaScript tells apart and BXL does not; `== null` translates.',
   'unsupported-operator':
     'An operator the translator does not map: `typeof`, `instanceof`, `in`, `void`, unary `+`, `**`, a bitwise operator or the comma operator.',
-  'new-expression': 'The body constructs an object with `new`.',
+  'new-expression':
+    'The body constructs an object with `new` other than the value of its field, or of a class other than the type its field declares.',
   callback:
     'The body defines a function other than an inline callback of a list method the translator maps, such as a nested helper.',
   'callback-reference':
@@ -65,8 +69,8 @@ export const TRANSLATOR_REASONS = {
   'nullable-separator':
     "`join` is given a separator that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `separator ?? ','` translates.",
   mutation:
-    "The body assigns to a variable or property, increments or decrements, deletes, declares a `var` inside a block, which assigns to the function's `var` of that name, or sorts in place a list it didn't just build; `[...list].sort()` translates.",
-  loop: 'The body loops, or uses `break` or `continue` anywhere but at the end of a `switch` case.',
+    "The body changes something other than a variable of its own: it assigns to a property, a constant, or a variable from inside a callback, deletes, pushes to a list something else may hold, sorts in place a list it didn't just build, or declares a `var` inside a block. `++` and `--` on a value that may not be a number count too. `[...list].sort()` translates.",
+  loop: 'The body has a loop other than `for…of` or `forEach`, or leaves one early with `return` or `break`, or uses `break` or a labeled `continue` elsewhere than at the end of a `switch` case.',
   'try-catch':
     'A `try` has a `finally` or a `catch` that does more than return a value, or its block can throw and either would not give `null` there or the `catch` returns something other than text or `null`.',
   throw: 'The body throws.',

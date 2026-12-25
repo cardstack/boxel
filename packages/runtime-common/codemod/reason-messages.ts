@@ -139,6 +139,8 @@ const TRANSLATOR_MESSAGES: Record<
     "This code uses a JavaScript global the codemod can't translate. Use a BXL function that does the same in a formula.",
   'free-variable':
     "This code reads a variable or an import the codemod can't follow, such as one from a package, a constant built by a call, or a table the module does more with than read. Write its value into the formula. To share it between formulas, put it in a BXL helper.",
+  'unassigned-variable':
+    "This code uses a variable that may have no value yet, or another undefined value. JavaScript treats undefined and null differently, and a formula has only null. Give the variable a first value, as in `let total = 0`, or give the value a fallback where it is used, as in `last ?? ''`.",
   'reads-clock':
     'This code reads the current time, but a computed field is stored when its card is indexed and keeps that value as time passes. Store the date, and move the calculation into the template that shows it.',
   'reads-zone-or-locale':
@@ -148,7 +150,7 @@ const TRANSLATOR_MESSAGES: Record<
   'array-literal':
     'This code builds a list with a gap in it, as in `[a, , b]`. Build the list in a BXL formula, with `null` in place of the gap: `[.first, null, .last]`.',
   'object-literal':
-    'This code builds an object. If the field holds a compound value, write ``bxl(jq`{ low: .a, high: .b }`, { as: RangeField })``, where `as` names its class.',
+    "This code builds an object the codemod can't translate: one that isn't the field's own value, or one with a spread, a computed key or a method. If the field holds a compound value, name each part in a formula, as in ``bxl(jq`{ low: .a, high: .b }`, { as: RangeField })``, where `as` names the field's class.",
   'regex-literal':
     'This code uses a JavaScript regular expression. Use `test` or `gsub` in a jq formula, as in ``bxl(jq`.code | gsub("[^0-9]"; "")`)``.',
   'unsupported-literal':
@@ -162,7 +164,7 @@ const TRANSLATOR_MESSAGES: Record<
   'unsupported-operator':
     "This code uses a JavaScript operator the codemod can't translate. Write the value as a BXL formula.",
   'new-expression':
-    "This code creates an object with `new`. Build the value in a BXL formula from the card's fields.",
+    "This code uses `new` in a way the codemod can't translate, such as for a class other than the field's own, or for an object the code goes on to read. If the field holds a compound value, build it in a formula, as in ``bxl(jq`{ amount: .price }`, { as: MoneyField })``, where `as` names the field's class. Otherwise work the value out from the card's fields.",
   callback:
     "This code defines a function inside the computed field. Write the function's steps in the formula, or make it a BXL helper.",
   'callback-reference':

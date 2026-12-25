@@ -557,7 +557,8 @@ has the types. That is also why `elementReads` is separate. A list there reads
 nothing more; any other field is read whole. A path the formula tests or counts
 is only in `reads`, where `''` is the card itself. One it returns is in
 `returnedReads` too, because whatever takes the result can read everything
-inside it: with `{ as }`, `materializeShape` copies its fields one by one.
+inside it: with `{ as }`, `materializeShape` copies its fields one by one,
+unless it is already an instance of that class.
 
 A computed key that could be a list (`.items[.others]`) reads the value it
 indexes whole, because `access` then searches for the list by comparing
@@ -659,6 +660,13 @@ Two rules at that boundary:
   cross-realm symbol, with `globalThis.__cardstackGetFields` as the ambient
   fallback. Keep both bridges working — the symbol is what stays correct when
   several loader universes are alive at once.
+
+`{ as: Money }` copies each object a program outputs into a new `Money`,
+field by field. A value the program read from the card rather than built comes
+back as it is when it is already an instance of the class, so a subclass keeps
+its own fields, or when its field is primitive, such as a `Date`. A primitive
+class is known by `Symbol.for('cardstack-primitive')`, the key card-api marks
+it with.
 
 Excel error sentinels thrown out of a program (`#N/A`, `#DIV/0!`, …) are caught
 at this boundary and surfaced as `null`, so a bad formula leaves a blank field
@@ -891,6 +899,10 @@ to call them.
   equal, and on two objects, which JavaScript compares by identity and `js_eq`
   refuses. The translator uses it only where neither side can be an object,
   and `==` where one side is a literal.
+- `js_spread` gives the list a `for…of` goes through. jq's `v[]` fails on a
+  string and goes through an object's values, where JavaScript goes through a
+  string's characters and refuses an object. It charges the allocation limit
+  before it splits text, since a list of characters is many times its size.
 - `js_number` is `Number()`, which converts a bigint, while the `Math`
   builtins use ECMAScript ToNumber (`jsNumber`), which refuses one as `Math`
   does. Unary `+` and `**` follow neither (`+1n` throws, `2n ** 3n` works),
@@ -1026,6 +1038,9 @@ it writes is what the shadow measured. It reads and writes no files.
   ``computeVia: bxl(jq`…`)``. A comment inside a body moves ahead of the
   formula, except a directive such as `@ts-expect-error` or `eslint-disable`,
   which is about the JavaScript.
+- **It writes a compound value's class as the module does.** A formula with an
+  `as` becomes ``bxl(jq`…`, { as: Money })``, by the class's local or
+  imported name, and that import stays.
 - **It exports a BXL helper for each JavaScript helper a formula needs,** as
   `helper_<name>` in the module that declares the function (naming is the
   translator's, see [Shared
@@ -1080,7 +1095,9 @@ it writes is what the shadow measured. It reads and writes no files.
 - **It converts field by field.** `left` lists each field that is still
   JavaScript, and `why`: `rejected`, with the translator's reasons;
   `realm-not-writable`, for a field that needs a helper added to a realm
-  `canWrite` is false for; `import-cycle`; `read-back-failed`;
+  `canWrite` is false for; `import-cycle`; `class-name-hidden`, for a
+  compound value whose class has the name of a class expression around the
+  field, so the formula can't name it; `read-back-failed`;
   `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
   failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
@@ -1089,7 +1106,8 @@ it writes is what the shadow measured. It reads and writes no files.
   class runs before the BXL helper exists and the module throws. Move the
   function to a module that doesn't import the card, and it converts.
 - **It reads its output back.** The result is parsed again, and each converted
-  field and added helper must be exactly what the translator gave. If one
+  field, with its `{ as }` class, and each added helper must be exactly what
+  the translator gave. If one
   isn't, it returns the authored source: that field is `read-back-failed` and
   the others it would have converted are `module-unchanged`. A
   `read-back-failed` is a bug in the codemod or the parser, never in the card.

@@ -11,6 +11,8 @@ The other Boxel skills teach card JSON, card queries, `.gts` definitions and the
 
 With a local checkout of the workspace, use the `boxel` CLI; without one, use the connector.
 
+Writing takes a tool that writes. When the connector's tool list has none, this connection can only read: say so to the user, and skip the sections below on writing.
+
 ## Tools
 
 | Tool                     | What it does                                                                                                                                                                                                                                                                                                                                              |
@@ -34,6 +36,28 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 | `boxel_invoke_operation` | Runs one of a card's operations by name (`card`, or `type` with `workspace` for a create or a saved search), with its params in `payload`. A read answers its `result`; a write answers what was saved and its check, as the other write tools do. Not safe to retry: read the target first.                                                              |
 | `boxel_delete`           | Removes one card or file, by its path and the `etag` you read (`boxel_read_card`'s `etag` or `contentVersion`, or `fetch`'s `metadata.etag`). Final: delete only what the user asked to remove. What changed since is refused `version-conflict`. `checks` names cards that used a definition you removed.                                                |
 
+## From scripts to tool calls
+
+[references/runner-map.md](references/runner-map.md) names the tool for each `realm.*` call and how it behaves differently. A script's habits change too:
+
+| In a script                                        | Through the connector                                                                                                                                                                                                  |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A loop that writes one card or file at a time      | One call that writes them all together, so they are saved, or refused, as one: `boxel_create_files`, `boxel_create_cards` or `boxel_update_cards`.                                                                     |
+| Read a card, change it, write it back              | Read it with `boxel_read_card`, and send its `contentVersion` with the change. If someone changed it since, the write is refused rather than overwriting them.                                                         |
+| Search inside the script that writes               | Search first, with `boxel_search_cards` or `search`, and write after you have read the results. Search can miss a card you have just written.                                                                          |
+| Read a whole file to find one part                 | Read only what you need: `boxel_read_card` for a card's fields, `boxel_card_schema` for a type's fields, `fetch` for one file. Lists and searches come in pages; `fetch` cuts a long file to fit and says `truncated`. |
+| Read a card again until it has indexed             | Read it once with the write's writeId as `afterWrite`.                                                                                                                                                                 |
+| Return a value to see it                           | Each tool call answers its own result; nothing carries over between calls but what you pass in.                                                                                                                        |
+| Work in the one workspace the app hands the script | Name the workspace or the URL in each call. `boxel_list_workspaces` lists the ones you can open, and whether you may write there.                                                                                      |
+
+### Runner calls with no tool
+
+- `realm.fs.copy`: for a text file, `fetch` it, then write it with `boxel_create_files`, unless the read was `truncated`.
+- `realm.operations.invokeBatchOperation`: nothing runs several operations all or nothing. `boxel_invoke_operation` runs one at a time; plain field changes to many cards can go in one `boxel_update_cards` call.
+- `realm.index.*`: no tool reindexes. Tell the user when a card needs indexing again.
+- `realm.ui.*`, `room.*` and `realm.ask`: these act on the Boxel app. Skip them, or ask the user in the chat.
+- Any other runner call, such as `realm.workspaces.delete`, `realm.images.generate` or `realm.automations.*`: no tool does it. Tell the user it has to be done in the Boxel app.
+
 ## Writing
 
 - A write is saved when its call returns, and answers `saved` apart from `checks`, how indexing went. Never send a saved write again.
@@ -42,6 +66,7 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 - Create cards of types that exist with `boxel_create_cards`, all in one call. Use `boxel_create_files` for `.gts` and other files, or when a new card type and its cards must be saved together.
 - Read `boxel_card_schema` for a card's type first and send only the fields it lists: an attribute or relationship the type doesn't declare isn't saved. `boxel_create_cards`, `boxel_update_cards` and `boxel_invoke_operation` name it under the card's `droppedAttributes` or `droppedRelationships`; other writes drop it without an error.
 - Create every new file of a change in one `boxel_create_files` call, put every change to one file in one `boxel_edit_file` call, and update many cards in one `boxel_update_cards` call. The skills show scripts that loop over writes; here, batch them.
+- A `.gts` change reindexes everything that depends on it: cards of that type, types that extend or use it, and their cards. Its check takes longer, and errors can appear on cards you didn't touch.
 - On `version-conflict`, re-read the cards in `stale`, reconcile your change with what they hold now, and send it again with their new `contentVersion`.
 - `.gts`, `.ts`, `.js` and `.gjs` files are linted before saving. An error autofix can't repair saves nothing.
 - A card `.json` is stored as the realm formats it, not as you sent it. Files `boxel_create_files` saved with other text than you sent, from autofix or that formatting, come back in `fixed` with the text saved and its `etag`, so edit from that text with that `etag`. One listed without them: read it before editing it.

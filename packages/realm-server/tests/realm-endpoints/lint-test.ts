@@ -2225,6 +2225,44 @@ export class MyCard${i} extends CardDef {
       }
     });
 
+    test('ESLint messages have the lines of the returned source when a template fix removes lines', async function (assert) {
+      let thread = new LintThread();
+      try {
+        let result = await lintArgs(
+          {
+            filename: 'a.gts',
+            source: `<template>
+  <button
+    type='button'
+    accesskey='s'
+    class='a-class-name-long-enough-to-wrap-this-tag'
+  >Save</button>
+</template>
+
+export function answer() {
+  let unused = 1;
+  return 42;
+}
+`,
+          },
+          thread,
+        );
+        assert.notOk(
+          result.output.includes('accesskey'),
+          'the template fix removed the attribute',
+        );
+        let lines = result.output.split('\n');
+        assert.deepEqual(
+          result.messages
+            .filter((m) => m.source === 'eslint')
+            .map((m) => [m.ruleId, lines[m.line - 1]?.trim()]),
+          [['@typescript-eslint/no-unused-vars', 'let unused = 1;']],
+        );
+      } finally {
+        await thread.terminate();
+      }
+    });
+
     test('a thread that does not load its engines in time is stopped, and the lints waiting on it fail', async function (assert) {
       let thread = new LintThread(undefined, undefined, { startTimeoutMs: 1 });
       try {
