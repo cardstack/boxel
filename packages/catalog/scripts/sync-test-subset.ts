@@ -146,7 +146,7 @@ function readMarker(dir: string): (Marker & { listHash?: string }) | undefined {
 // A stack that can't get the subset doesn't start, so a failure that can pass
 // (no connection, a rate limit, a server error) is retried after these waits.
 // Any other status, such as a 404 for a file the pin lacks, fails at once.
-const FETCH_RETRY_DELAYS_MS = [1000, 2000, 4000];
+const FETCH_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 // Without a limit, a connection that goes quiet holds an attempt for five
 // minutes, and the attempts together outlast the time a stack has to start.
 const FETCH_TIMEOUT_MS = 30_000;
