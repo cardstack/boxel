@@ -24,9 +24,10 @@
  *                       `catalog:` dependency specifiers to real ranges, which
  *                       is what `pnpm publish` ships; npm would leave them
  *                       literal and the install would fail.
- *   --source published  `npm install @cardstack/bxl@<version>` from the
- *                       registry, polling for propagation first. Checks the
- *                       artifact that actually shipped.
+ *   --source published  `npm pack @cardstack/bxl@<version>` from the registry,
+ *                       polling for propagation, then `npm install` the
+ *                       downloaded tarball. Checks the artifact that actually
+ *                       shipped.
  *
  * `npm install` — not pnpm — so dependencies land in the hoisted layout a
  * real consumer has.
@@ -110,20 +111,21 @@ const PROPAGATION_TIMEOUT_MS = 20 * 60_000;
 
 /**
  * Poll the registry until `version` can be downloaded, absorbing its
- * post-publish propagation delay.
+ * post-publish propagation delay, and return the downloaded tarball's path.
  *
  * The poll downloads the tarball with `npm pack` because the registry can list
- * a version while its tarball still answers 404, which would fail the install
- * that follows. `--prefer-online` makes every attempt ask the registry: npm 11.8
- * otherwise reuses the version list an earlier attempt cached, for up to five
- * minutes.
+ * a version while its tarball still answers 404. Installing that file, not
+ * `pkg@version`, matters too: npm would look the version up again, and the
+ * registry can answer without it. `--prefer-online` makes every attempt ask the
+ * registry: some npm versions otherwise reuse the version list an earlier
+ * attempt cached, for up to five minutes.
  *
  * Only a concrete version makes this meaningful: `npm pack pkg@1.2.3` errors
  * until that exact version exists, so the poll waits for it. A dist-tag
  * already resolves to some earlier release, so the poll would return
  * immediately and the checks could run against the *previous* artifact.
  */
-function waitForPublishedVersion(version: string, downloadDir: string): void {
+function waitForPublishedVersion(version: string, downloadDir: string): string {
   if (!CONCRETE_VERSION.test(version)) {
     console.warn(
       `WARNING: "${version}" is a dist-tag, not a concrete version. This ` +
@@ -149,10 +151,9 @@ function waitForPublishedVersion(version: string, downloadDir: string): void {
       { encoding: 'utf8' },
     );
     if (result.status === 0) {
-      console.log(
-        `downloaded ${PACKAGE_NAME}@${version} → ${result.stdout.trim()}`,
-      );
-      return;
+      const tarball = result.stdout.trim();
+      console.log(`downloaded ${PACKAGE_NAME}@${version} → ${tarball}`);
+      return join(downloadDir, tarball);
     }
     if (Date.now() > deadline) {
       throw new Error(
@@ -170,7 +171,7 @@ function waitForPublishedVersion(version: string, downloadDir: string): void {
  * workspace `node_modules`, tsconfig, or pnpm link can stand in for something
  * the tarball was supposed to provide.
  */
-function installConsumer(spec: string): string {
+function installConsumer(tarball: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'bxl-consumer-'));
   writeFileSync(
     join(dir, 'package.json'),
@@ -187,7 +188,7 @@ function installConsumer(spec: string): string {
   );
   execFileSync(
     'npm',
-    ['install', spec, '--no-audit', '--no-fund', '--loglevel', 'error'],
+    ['install', tarball, '--no-audit', '--no-fund', '--loglevel', 'error'],
     { cwd: dir, stdio: 'inherit' },
   );
   return dir;
@@ -357,15 +358,14 @@ function main(): void {
   const workDir = mkdtempSync(join(tmpdir(), 'bxl-pack-'));
   const cleanup = [workDir];
   try {
-    let spec: string;
+    let tarball: string;
     if (source === 'tarball') {
-      spec = packTarball(workDir);
+      tarball = packTarball(workDir);
     } else {
-      waitForPublishedVersion(version, workDir);
-      spec = `${PACKAGE_NAME}@${version}`;
+      tarball = waitForPublishedVersion(version, workDir);
     }
 
-    const consumerDir = installConsumer(spec);
+    const consumerDir = installConsumer(tarball);
     cleanup.push(consumerDir);
 
     runNodeCheck(consumerDir, subpaths);

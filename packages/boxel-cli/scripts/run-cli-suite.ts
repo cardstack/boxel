@@ -25,8 +25,9 @@
  *                        npm's hoisting — the layout that breaks parse.
  *                        Requires a prior `pnpm build` so dist/ and
  *                        bundled-* exist to pack.
- *   --source published  `npm install @cardstack/boxel-cli@<version>` from
- *                        the registry, polling for propagation. Verifies
+ *   --source published  `npm pack @cardstack/boxel-cli@<version>` from the
+ *                        registry, polling for propagation, then
+ *                        `npm install` the downloaded tarball. Verifies
  *                        the actual shipped artifact post-release.
  *
  * Everything after `--` is the test command run with `BOXEL_CLI_BIN` set
@@ -108,13 +109,14 @@ const PROPAGATION_TIMEOUT_MS = 60 * 60_000;
 
 /**
  * Poll the registry until `version` can be downloaded, absorbing its
- * post-publish propagation delay.
+ * post-publish propagation delay, and return the downloaded tarball's path.
  *
  * The poll downloads the tarball with `npm pack` because the registry can
- * list a version while its tarball still answers 404, which would fail the
- * install that follows. `--prefer-online` makes every attempt ask the
- * registry: some npm versions otherwise reuse the version list an earlier
- * attempt cached, for up to five minutes.
+ * list a version while its tarball still answers 404. Installing that file,
+ * not `pkg@version`, matters too: npm would look the version up again, and
+ * the registry can answer without it. `--prefer-online` makes every attempt
+ * ask the registry: some npm versions otherwise reuse the version list an
+ * earlier attempt cached, for up to five minutes.
  *
  * Any npm failure is retried, so a network error or a registry outage during
  * the wait doesn't fail a release that worked.
@@ -129,7 +131,7 @@ const PROPAGATION_TIMEOUT_MS = 60 * 60_000;
  * workflow's job outputs); a dist-tag is only for ad-hoc local runs and
  * gets a loud warning here.
  */
-function waitForPublishedVersion(version: string, downloadDir: string): void {
+function waitForPublishedVersion(version: string, downloadDir: string): string {
   if (!CONCRETE_VERSION.test(version)) {
     console.warn(
       `WARNING: "${version}" is a dist-tag, not a concrete version. This ` +
@@ -155,10 +157,9 @@ function waitForPublishedVersion(version: string, downloadDir: string): void {
       { encoding: 'utf8' },
     );
     if (result.status === 0) {
-      console.log(
-        `Downloaded ${PKG_NAME}@${version} → ${result.stdout.trim()}`,
-      );
-      return;
+      let tarball = result.stdout.trim();
+      console.log(`Downloaded ${PKG_NAME}@${version} → ${tarball}`);
+      return join(downloadDir, tarball);
     }
     if (Date.now() > deadline) {
       throw new Error(
@@ -175,10 +176,10 @@ function waitForPublishedVersion(version: string, downloadDir: string): void {
 
 /**
  * Create a clean install dir outside the monorepo and `npm install` the
- * given spec (a tarball path or a registry spec). npm — not pnpm — so
- * the CLI's dependencies land in the hoisted layout a real user gets.
+ * given tarball. npm — not pnpm — so the CLI's dependencies land in the
+ * hoisted layout a real user gets.
  */
-function npmInstall(spec: string): { installDir: string; entry: string } {
+function npmInstall(tarball: string): { installDir: string; entry: string } {
   let installDir = mkdtempSync(join(tmpdir(), 'boxel-cli-suite-'));
   // A minimal package.json so `npm install` treats this as a project
   // root and hoists deps into `installDir/node_modules`.
@@ -192,7 +193,7 @@ function npmInstall(spec: string): { installDir: string; entry: string } {
   );
   execFileSync(
     'npm',
-    ['install', spec, '--no-audit', '--no-fund', '--loglevel', 'error'],
+    ['install', tarball, '--no-audit', '--no-fund', '--loglevel', 'error'],
     { cwd: installDir, stdio: 'inherit' },
   );
   let entry = join(installDir, 'node_modules', PKG_NAME, 'dist', 'index.js');
@@ -208,15 +209,14 @@ function main(): void {
   let workDir = mkdtempSync(join(tmpdir(), 'boxel-cli-pack-'));
   let cleanupDirs = [workDir];
   try {
-    let spec: string;
+    let tarball: string;
     if (source === 'tarball') {
-      spec = packTarball(workDir);
+      tarball = packTarball(workDir);
     } else {
-      waitForPublishedVersion(version, workDir);
-      spec = `${PKG_NAME}@${version}`;
+      tarball = waitForPublishedVersion(version, workDir);
     }
 
-    let { installDir, entry } = npmInstall(spec);
+    let { installDir, entry } = npmInstall(tarball);
     cleanupDirs.push(installDir);
     console.log(
       `\nBOXEL_CLI_BIN=${entry}\nRunning: ${testCommand.join(' ')}\n`,
