@@ -122,7 +122,7 @@ jobs:
         working-directory: packages/matrix
       - name: Start dev stack (base realm + prerenderer)
         run: |
-          mise run test-services:matrix | tee -a /tmp/server.log &
+          mise run test-services:matrix 2>&1 | tee -a /tmp/server.log &
           # Realm-server and vite host both speak HTTPS+HTTP/2 only; `-k`
           # tolerates the mkcert leaf cert from infra:ensure-dev-cert.
           timeout 600 bash -c 'until curl -sk -o /dev/null -w "%{http_code}" https://localhost:4200/ | grep -qx 200 && curl -sk -o /dev/null -w "%{http_code}" -H "Accept: application/vnd.api+json" https://localhost:4201/base/_readiness-check | grep -qx 200; do sleep 2; done'
