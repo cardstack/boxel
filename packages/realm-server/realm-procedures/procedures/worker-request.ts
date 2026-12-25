@@ -33,24 +33,24 @@ export type WorkerRequest = {
   realm: string;
 };
 
-// The call is about the server, and only the worker manager makes it.
-export const runWorkerRequestDescriptor: ServerDescriptor<'service'> = {
+// The call is about the server, and only a worker job makes it.
+export const runWorkerRequestDescriptor: ServerDescriptor<'worker'> = {
   name: 'runWorkerRequest',
   level: 'write',
   target: 'server',
-  posture: { callers: 'service', service: { name: 'worker' } },
+  posture: { callers: 'worker' },
 };
 
 export const runWorkerRequest: ServerProcedure<
   WorkerRequest,
   { ok: true },
-  'service',
+  'worker',
   Reads
 > = defineProcedure(runWorkerRequestDescriptor, runWorkerRequestRun);
 
 async function runWorkerRequestRun(
   request: WorkerRequest,
-  clearance: ServerClearance<AdmittedRequester<'service'>>,
+  clearance: ServerClearance<AdmittedRequester<'worker'>>,
   { reconciler }: Reads,
 ): Promise<{ ok: true } | Refusal> {
   switch (request.type) {
@@ -69,7 +69,7 @@ async function runWorkerRequestRun(
 // realm mounted.
 async function broadcastRealmEvent(
   { event, realm: realmURL }: WorkerRequest,
-  clearance: ServerClearance<AdmittedRequester<'service'>>,
+  clearance: ServerClearance<AdmittedRequester<'worker'>>,
   reconciler: Reads['reconciler'],
 ): Promise<{ ok: true } | Refusal> {
   let realm;

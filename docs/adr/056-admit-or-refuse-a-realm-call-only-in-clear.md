@@ -66,11 +66,20 @@ non-reader's `HEAD`; the index being available; the read question for a
 `HEAD` its route answers with a read's headers; the anonymous budget; for a
 route that stages a run's write, the run acting as a direct writer (a run
 whose person the ACL declined is refused) or, for a removal, the run being one
-that may write; and the write lane of a route that asks about writes under a
-call judged as a read. A new check MUST be added inside Clear, at its place in that order, and MUST NOT
-be added to a route or an entry point. Two refusals carry out a decision Clear
+that may write; for a route only an automation run may call
+(`RouteOptions.admitsOnlyRuns`), any other caller, refused after every other
+refusal so that a caller another step refuses hears that step's refusal; the
+write lane of a route that asks about writes under a call judged as a read;
+and, last, the session of a route that reads who is looking
+(`RouteOptions.vouchesSession`), which a public read let through unchecked and
+which refuses nothing. A new check MUST be added inside Clear, at its place in that order, and MUST NOT
+be added to a route or an entry point. Three refusals carry out a decision Clear
 made at a point only the route knows, and are not admission checks: the seal
-Clear defers to a route (`Clearance.seal`), and the anonymous budget counted
+Clear defers to a route (`Clearance.seal`); the realm ACL's refusal, which a
+route that admits a caller only to the report on a write of their own
+(`RouteOptions.admitsOnlyOwnWriteReports`) hands back once it reads the
+call's input and finds it asks for anything else, since Clear sees only the
+call's target; and the anonymous budget counted
 once the call's cost is known or settled once it has run (Settle, §1.7),
 which MAY replace the answer when the budget is spent. A limit on the
 server's load or on a caller's rate across calls (search shedding, a
@@ -104,7 +113,8 @@ After Clear, a route, a handler or a dispatch MUST NOT verify a credential and
 MUST NOT run a check Clear ran. A route that needs the ACL's answer at another
 level or posture (a `HEAD` that answers a read, the capabilities check, a byte
 serve a grant may reach) MUST have Clear ask again, as a step its route options
-switch on (`RouteOptions.headAsksRead`, `RouteOptions.settlesWriteLane`), and
+switch on (`RouteOptions.headAsksRead`, `RouteOptions.settlesWriteLane`,
+`RouteOptions.vouchesSession`), and
 MUST read the answer from Clear's outcome, never ask again itself. A re-ask
 MUST decide from the requester Identify found, and MUST NOT verify its
 credential again. The policy gate judges an
@@ -126,6 +136,8 @@ answer a call that presents none, or one that does not verify, as a session that
 is `signed-out`. Each MUST act only on the connection the session names. The
 exchange of a connect code (`POST <realm>_connect-session`) is no such
 exception: its code and nonce are the procedure's input, not a credential, so
+Clear admits it for any caller. The same holds for `POST <realm>_session`: the
+Matrix OpenID token it verifies is the procedure's input, not a credential, so
 Clear admits it for any caller.
 
 ### 1.4. The OAuth ceiling is Clear's
@@ -154,12 +166,16 @@ the run is running and owned by its token's attempt, as that person, and the
 person is a direct writer of its realm (ADR 026 §1.5). Clear MUST stop a run
 it refuses because its person is no longer a direct writer, as a realm's Clear
 does, and MUST admit a run only for a call whose target is its caller. A
-service (an operator token, the monitor, the deploy, the worker manager) is
-identified by the middleware that verifies its own credential, as a
-`ServiceRequester`. Clear MUST admit a service only for a call whose target is
-the server, only on a route whose posture names that service (and, for an
-operator token, the scope it names), and MUST admit nobody else for a call
-about the server. It MUST
+service (an operator token, the monitor, the deploy, Stripe) is identified by
+the middleware that verifies its own credential, as a `ServiceRequester`.
+Clear MUST admit a service only for a call whose target is the server, and
+only on a route whose posture names that service (and, for an operator token,
+the scope it names). A worker job, whose signature the realm server verified
+before Clear, acts for the platform and names no user. Clear MUST admit one
+only where the posture names it as the one caller, and MUST NOT ask the
+target's ACL about it; the archived seal applies to it as to any caller. A
+call about the server MUST admit nobody but the service or the worker job its
+posture names. It MUST
 NOT ask a realm's policy: a call a policy could admit reaches the realm, which
 judges it. So where a call names several realms and its posture carries the
 ones the caller can't read, Clear MUST leave a caller with no credential who
@@ -169,8 +185,9 @@ policies. When none admits the caller, the work refuses them as
 place. A route reaches it through `execute`
 (`packages/realm-server/realm-procedures/server.ts`), served by `serve`.
 Before Clear, only two steps MAY answer a call: the middleware that verifies
-the credential, for a credential that fails to verify or a route the OAuth
-route map doesn't admit (ADR 021 §1.3); and the reading of the target, which
+the credential, or the worker-request route that verifies its signature, for a
+credential that fails to verify or a route the OAuth route map doesn't admit
+(ADR 021 §1.3); and the reading of the target, which
 refuses a malformed or unregistered realm as a value that `serve` answers as
 the route's own 400 or 404.
 

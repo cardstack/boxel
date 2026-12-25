@@ -11,7 +11,6 @@ scope:
   - packages/runtime-common/transpile.ts
   - packages/runtime-common/amd-transpile/**
   - packages/runtime-common/automation-admission.ts
-  - packages/runtime-common/bxl-evaluator.ts
   - packages/runtime-common/card-operations/**
   - packages/bxl/src/**
   - packages/bxl/tests/unit/runtime-budget-fuzz-cli.ts
@@ -104,8 +103,8 @@ itself, before it can stall the thread or exhaust the process's memory:
    heap, and MUST fail on a crash, a case slower than 1 s, or a value the
    engine refused to build.
 
-A host MAY add a budget of its own around BXL, such as a per-card budget in
-a thread pool, but MUST NOT depend on one to stay up.
+A host MAY add a budget of its own around BXL, such as a cap on how many
+formulas one request evaluates, but MUST NOT depend on one to stay up.
 
 ### 1.5. Work that needs user JavaScript runs in a prerender tab
 

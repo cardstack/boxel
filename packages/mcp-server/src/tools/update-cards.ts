@@ -28,6 +28,7 @@ import {
 } from '../realm-access.ts';
 import { refusedResult } from '../tool-results.ts';
 import {
+  droppedFieldsOf,
   saveThenCheck,
   writeTargets,
   writeTimedOut,
@@ -65,6 +66,11 @@ interface UpdateCardsInput {
 
 export const updateCardsTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['cards.update'],
+  differs:
+    `Updates up to ${MAX_UPDATES} cards in one call, all or none, each from the \`contentVersion\` you read it at: a card that changed since refuses the whole call \`version-conflict\`, with its new version in \`stale\`. ` +
+    'It merges as the runner does: a nested object merges, an array replaces. ' +
+    'Unlike the runner, it also sets links (`links.self`, and a list of links in full as `field.0`, `field.1`, …), so a link change needs no file edit.',
   definition: {
     name: UPDATE_CARDS_TOOL_NAME,
     title: 'Update cards',
@@ -73,7 +79,7 @@ export const updateCardsTool: McpTool = {
       'Rules:',
       "- Send every update in one call, never one call per card. Put all of one card's changes in one entry.",
       "- Each entry names the card's `path` in the workspace (as `boxel_read_card` gives it, such as `Pet/rex`) and the `contentVersion` you read it at.",
-      "- Only the fields you name change. A nested object merges into what the card holds; an array replaces the card's whole array. A card's type can't change.",
+      "- Only the fields you name change. A nested object merges into what the card holds; an array replaces the card's whole array. A card's type can't change. A field the type doesn't declare isn't saved, and the answer names it under the card's `droppedAttributes` or `droppedRelationships`.",
       '- Set a link with `{ "links": { "self": "<card URL>" } }`, and clear it with `null`.',
       '- Send a list of links in full, one key per link: `field.0`, `field.1`, and so on. They replace the whole list; `field: null` clears it.',
       '- If any card changed since you read it, nothing is saved, and the answer is refused `version-conflict` with every such card in `stale` and its current `contentVersion`. Re-read those cards, reconcile, and send the call again.',
@@ -252,14 +258,16 @@ function savedOf(
   updates: readonly CardUpdate[],
 ): SavedFile[] {
   return updates.map(({ path }, index) => {
-    let version = (
+    let meta = (
       written['atomic:results'][index] as {
         data?: { meta?: { version?: unknown } };
       }
-    )?.data?.meta?.version;
+    )?.data?.meta;
+    let version = meta?.version;
     return {
       path,
       ...(typeof version === 'string' ? { contentVersion: version } : {}),
+      ...droppedFieldsOf(meta),
     };
   });
 }

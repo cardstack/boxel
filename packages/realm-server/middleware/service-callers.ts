@@ -90,7 +90,7 @@ export function workerRequestAuthorization(
       await sendResponseForUnauthorizedRequest(ctxt, auth.reason);
       return;
     }
-    setRequester(ctxt, { kind: 'service', service: 'worker' });
+    setRequester(ctxt, { kind: 'worker' });
     await next();
   };
   return tagGuard(guard, { guard: 'workerRequestAuthorization' });

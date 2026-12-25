@@ -10,6 +10,7 @@ import type {
   ServiceName,
   ServiceRequester,
   UserRequester,
+  WorkerRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { SecureSessionClient } from '../lib/secure-session.ts';
 import type { ServerClearance, Target, TargetKind } from './clearance.ts';
@@ -45,13 +46,15 @@ export type ServerProcedure<
 
 // Who a realm-server route admits at all: a user; a user or a caller who
 // presented no credential, judged by the target's `*` row; an automation
-// run, as the person it acts as; a user or a run; or the one service the
-// posture names (`ServerPosture.service`).
+// run, as the person it acts as; a user or a run; a worker job, which acts
+// for the platform and no user; or the one service the posture names
+// (`ServerPosture.service`).
 export type ServerCallers =
   | 'user'
   | 'user-or-anonymous'
   | 'run'
   | 'user-or-run'
+  | 'worker'
   | 'service';
 
 // The requester a route that admits `C` runs its work for, which Clear
@@ -61,6 +64,7 @@ export type AdmittedRequester<C extends ServerCallers> = {
   'user-or-anonymous': UserRequester | AnonymousRequester;
   run: RunRequester;
   'user-or-run': UserRequester | RunRequester;
+  worker: WorkerRequester;
   service: ServiceRequester;
 }[C];
 
@@ -86,12 +90,18 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // token, no delegated, diagnostic or capture session, and no session that
   // renders under a realm's authority (ADR 021 §1.6).
   ownSessionOnly?: true;
-  // The call runs code the caller chose in a render, under a session that
-  // holds the user's permissions in the realm, and has no tab-token path
-  // (ADR 021 §1.5). A credential with a ceiling (an OAuth access token, a
-  // tab token, a connect session) can't hold that code to its ceiling here,
-  // so Clear refuses it `render-credential-unavailable`, whatever its scopes.
-  rendersCallersCode?: true;
+  // The call runs code the caller chose in a render (ADR 021 §1.5).
+  //
+  // - `true`: the render holds a session with the user's permissions in the
+  //   realm and has no tab-token path. A credential with a ceiling (an OAuth
+  //   access token, a tab token, a connect session) can't hold that code to
+  //   its ceiling here, so Clear refuses it `render-credential-unavailable`,
+  //   whatever its scopes.
+  // - `'under-tab-tokens'`: the work renders an OAuth access token's caller
+  //   under tab tokens its grant bounds, so Clear lets that caller through
+  //   and still refuses every other credential with a ceiling: a tab token,
+  //   whose tab may not start another's work, and a connect session.
+  rendersCallersCode?: true | 'under-tab-tokens';
   // The session must have been signed in on the secure origin and still be
   // live (ADR 005 §1.2).
   requiresSecureSession?: true;
@@ -102,6 +112,12 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // caller must be a direct writer there, a person with a `write` row of
   // their own, never a bot.
   asPerson?: true;
+  // The caller must administer the target realm, as at `administer`, while
+  // the OAuth ceiling is held to the route's own level: a route that writes
+  // no permission and mints nothing, and that the Boxel API's route map
+  // admits OAuth callers to, asks for its realm's administrators at `read`
+  // or `write` (ADR 021 §1.6), since no scope reaches `administer`.
+  asAdministrator?: true;
   // For a `realms` target: a realm the caller may not read is carried as
   // reached only through its policy rather than refusing the call, so each
   // realm answers for itself (`UnreadableRealms`). Off by default: the call
@@ -118,6 +134,8 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
     secureSession?: string;
     // A caller the target realm's ACL, or the direct-writer check, declined.
     forbidden?: (caller: string, realm: string) => string;
+    // A caller with no user the target realm's ACL declined.
+    unauthenticated?: (realm: string) => string;
     archived?: (realm: string) => string;
     // A caller the route doesn't admit (`callers`): one who presented no
     // credential is refused 401 with `anonymous`, and any other 403 with

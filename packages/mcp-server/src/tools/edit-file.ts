@@ -21,7 +21,7 @@ import {
   type RealmRefusal,
   type SourceFile,
 } from '../realm-access.ts';
-import { boundedResult, readBytesWithin } from '../limits.ts';
+import { boundedResult } from '../limits.ts';
 import { toolResult, refusedResult } from '../tool-results.ts';
 import {
   ANSWER_MARGIN_MS,
@@ -51,6 +51,11 @@ interface EditInput {
 
 export const editFileTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['fs.replace'],
+  differs:
+    'Takes every edit to one file in one call, as `edits: [{ oldText, newText }]` applied in order, all or none, with the `etag` `fetch` gave: a file that changed since is refused `version-conflict`. ' +
+    'Each `oldText` must appear exactly once in the file. ' +
+    "A module is linted with autofix first, and errors autofix can't fix save nothing.",
   definition: {
     name: EDIT_FILE_TOOL_NAME,
     title: 'Edit a file',
@@ -60,7 +65,8 @@ export const editFileTool: McpTool = {
       '- Put every edit to one file in one call. The edits apply in order, each to the text the one before left, and all or none.',
       '- Each `oldText` must appear exactly once in the file: copy it from a fresh read, with enough lines around it to be unique.',
       '- An edit that leaves a `.json` file unparseable is refused `invalid-input`.',
-      "- `etag` is the file's version: `fetch`'s `metadata.etag`, or `saved[].etag` from this tool's last edit of the file, not `boxel_read_card`'s, which versions the card as indexed. A file that changed since is refused `version-conflict`: read it again.",
+      "- `etag` is the file's version: `fetch`'s `metadata.etag`, `saved[].etag` from this tool's last edit of the file, or `fixed[].etag` from `boxel_create_files`, not `boxel_read_card`'s, which versions the card as indexed. A file that changed since is refused `version-conflict`: read it again.",
+      "- A file longer than one `fetch` is edited the same way: read on with `fetch`'s `metadata.nextOffset` to the text you change. Every page's `etag` is the whole file's.",
       "- A module (.gts, .ts, .js, .gjs) is linted with autofix first. Errors autofix can't fix are refused as `lint-errors`, each with its line's text (`source`) as autofix left it, and nothing is saved. When autofix changed your text, `lintFixed.content` is the text saved.",
       '- The answer says what was `saved`, with its new `etag`, apart from `checks`: how indexing went, including cards that use the file. Follow `next`; fix `errors` at most three rounds, then show the user.',
       '- Safe to retry: a retry after the edit was saved is refused `version-conflict`. Read the file before editing it again.',
@@ -85,7 +91,7 @@ export const editFileTool: McpTool = {
           type: 'string',
           minLength: 1,
           description:
-            "The file's version, as `fetch` gives it in `metadata.etag`.",
+            "The file's version, as `fetch` gives it in `metadata.etag` or `boxel_create_files` in `fixed[].etag`.",
         },
         edits: {
           type: 'array',
@@ -223,16 +229,18 @@ async function editFile<C extends McpCaller>(
   return fixed ? withLintFixed(result, content, report, limits) : result;
 }
 
-// The whole file, as text, with its version: an edit needs both. A binary
-// file, one with no version, and one longer than a read takes (no read takes
-// more of a file than a result can hold, `readBytesWithin`) are refused.
+// The whole file, as text, with its version: an edit needs both. The read
+// takes up to the workspace's size limit for a text file, past what a result
+// holds, since the file's text is never answered. A binary file, one with no
+// version, and one longer than that limit, which no edit could save, are
+// refused.
 async function readWhole<C extends McpCaller>(
   { realmAccess, limits }: ToolContext<C>,
   caller: C,
   url: string,
   path: string,
 ): Promise<SourceFile | RealmRefusal> {
-  let maxBytes = readBytesWithin(limits.resultBytes);
+  let maxBytes = limits.writeBytes.file;
   let read = await realmAccess.readFile({ url, maxBytes }, caller);
   if (isRealmRefusal(read)) {
     return read.refused === 'not-found'
@@ -251,8 +259,8 @@ async function readWhole<C extends McpCaller>(
   if (read.truncated) {
     return {
       refused: 'invalid-input',
-      message: `${path} is longer than the ${maxBytes} bytes the connector reads of a file, so it can't be edited here.`,
-      next: 'Edit it in the Boxel app, or split it into smaller modules.',
+      message: `${path} is longer than this tool can read whole to edit, so it can't be edited here.`,
+      next: 'Edit it in the Boxel app.',
     };
   }
   if (read.version === undefined) {

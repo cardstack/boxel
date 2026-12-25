@@ -119,9 +119,16 @@ export interface ReadableFunctionCallAnalysis {
 }
 
 export class ReadableSyntaxError extends Error {
-  constructor(message: string) {
+  /**
+   * Where in the source the error is, as a UTF-16 offset. Absent when that
+   * isn't known, or when the source was rewritten before it was read.
+   */
+  position?: number;
+
+  constructor(message: string, position?: number) {
     super(message);
     this.name = 'ReadableSyntaxError';
+    this.position = position;
   }
 }
 
@@ -431,11 +438,31 @@ const LOWERCASE_BXL_HELPERS = new Set([
   'js_abs',
   'js_add',
   'js_ceil',
+  'js_date',
+  'js_date_utc',
   'js_div',
+  'js_ends_with',
+  'js_eq',
+  'js_flat',
   'js_floor',
+  'js_get_time',
+  'js_get_utc_date',
+  'js_get_utc_day',
+  'js_get_utc_full_year',
+  'js_get_utc_hours',
+  'js_get_utc_milliseconds',
+  'js_get_utc_minutes',
+  'js_get_utc_month',
+  'js_get_utc_seconds',
+  'js_includes',
   'js_index',
+  'js_index_of',
+  'js_is_finite',
+  'js_is_nan',
   'js_join',
   'js_le',
+  'js_length',
+  'js_lower',
   'js_lt',
   'js_max',
   'js_min',
@@ -443,11 +470,28 @@ const LOWERCASE_BXL_HELPERS = new Set([
   'js_mul',
   'js_neg',
   'js_number',
+  'js_number_is_finite',
+  'js_number_is_nan',
+  'js_pad_start',
+  'js_parse_float',
   'js_pow',
+  'js_replace',
   'js_round',
+  'js_slice',
+  'js_sort',
+  'js_split',
+  'js_spread',
+  'js_starts_with',
   'js_string',
   'js_sub',
+  'js_substring',
+  'js_to_fixed',
+  'js_to_iso_string',
+  'js_to_locale_string',
+  'js_trim',
+  'js_trunc',
   'js_truthy',
+  'js_upper',
   'like',
   'nonempty',
   'overlaps',
@@ -1261,6 +1305,7 @@ function tokenize(source: string): Token[] {
 
     throw new ReadableSyntaxError(
       `Cannot tokenize character '${char}' at position ${index}`,
+      index,
     );
   }
 
@@ -1429,7 +1474,7 @@ function findMatching(tokens: Token[], start: number): number {
       }
     }
   }
-  throw new ReadableSyntaxError(`Unclosed '${open.value}'`);
+  throw new ReadableSyntaxError(`Unclosed '${open.value}'`, open.start);
 }
 
 function splitTopLevel(
@@ -4050,12 +4095,18 @@ export function compileReadableSyntax(
 ): ReadableSyntaxCompileResult {
   const pre = preprocessReadableSource(source);
   const respelled = respellKeywordFields(pre.source);
-  const tokens = tokenize(respelled);
-  const compiler = new Compiler(tokens, {
-    schema: options.schema,
-    bindings: (options.boundHelpers ?? []).map((name) => [name, name]),
-  });
-  const compiled = compiler.compile(options.schema);
+  let compiled: CompileChunk;
+  try {
+    compiled = new Compiler(tokenize(respelled), {
+      schema: options.schema,
+      bindings: (options.boundHelpers ?? []).map((name) => [name, name]),
+    }).compile(options.schema);
+  } catch (error) {
+    if (error instanceof ReadableSyntaxError && respelled !== source) {
+      error.position = undefined;
+    }
+    throw error;
+  }
   const compiledSource = compiled.needsRootBinding
     ? `. as $root | ${compiled.source}`
     : compiled.source;

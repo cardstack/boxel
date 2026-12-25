@@ -17,10 +17,12 @@
     "@types/node": "catalog:",
     "concurrently": "catalog:",
     "eslint": "catalog:",
+    "prettier": "catalog:",
     "typescript": "catalog:"
   },
   "scripts": {
     "test": "NODE_NO_WARNINGS=1 node --test 'tests/**/*.test.ts'",
+    "build:plugin": "NODE_NO_WARNINGS=1 node scripts/build-plugin.ts",
     "lint": "concurrently \"pnpm:lint:*(!fix)\" --names \"lint:\"",
     "lint:fix": "concurrently \"pnpm:lint:*:fix\" --names \"fix:\"",
     "lint:js": "eslint . --report-unused-disable-directives --cache",

@@ -7,6 +7,7 @@ import type { Linter } from 'eslint';
 import Module from 'node:module';
 import { delimiter, extname, resolve } from 'node:path';
 
+import type { ImportedHelperNames } from '../definition-resolver/helper-names.ts';
 import type { LintMessage, LintResult } from './lint.ts';
 
 import { resolvePrettierConfig } from '../prettier-config.ts';
@@ -86,14 +87,20 @@ export async function loadEngines(
 // changes at runtime, so we instantiate once per lint thread.
 // ---------------------------------------------------------------------------
 
-let eslintPromise: Promise<any> | undefined;
-async function getESLint(): Promise<any> {
+interface LoadedESLint {
+  eslint: any;
+  // The plugin's, for the rule that checks what a module imports.
+  withHelperNames<T>(names: ImportedHelperNames | undefined, lint: () => T): T;
+}
+
+let eslintPromise: Promise<LoadedESLint> | undefined;
+async function getESLint(): Promise<LoadedESLint> {
   if (eslintPromise) return eslintPromise;
   eslintPromise = initESLint();
   return eslintPromise;
 }
 
-async function initESLint(): Promise<any> {
+async function initESLint(): Promise<LoadedESLint> {
   // Load the ESLint that host lints with.
   const hostRequire = Module.createRequire(resolve(HOST_PKG, 'package.json'));
   const { ESLint } = hostRequire('eslint');
@@ -210,7 +217,7 @@ async function initESLint(): Promise<any> {
   // rather than part of the first lint pass.
   await eslint.calculateConfigForFile(resolve(LINT_ANCHOR, 'input.gts'));
   reportEngineStage('eslint-config');
-  return eslint;
+  return { eslint, withHelperNames: boxelPlugin.utils.withHelperNames };
 }
 
 let templateLinterPromise: Promise<any> | undefined;
@@ -269,6 +276,7 @@ export async function lintOne(
   source: string,
   filename: string,
   onPass: (pass: LintPass) => void = () => {},
+  helperNames?: ImportedHelperNames,
 ): Promise<LintResult> {
   const ext = extname(filename).toLowerCase();
   const messages: LintMessage[] = [];
@@ -278,7 +286,7 @@ export async function lintOne(
   if (ESLINT_EXTENSIONS.has(ext)) {
     // 1. ESLint autofix — dedup imports, inject missing card-api imports,
     //    resolve template invokables, etc.
-    const fixed = await runESLint(working, filename);
+    const fixed = await runESLint(working, filename, helperNames);
     onPass('eslint-fix');
     if (typeof fixed.output === 'string' && fixed.output !== working) {
       working = fixed.output;
@@ -293,7 +301,7 @@ export async function lintOne(
     }
     // 3. Settle any fixes Prettier's reflow re-triggered, and collect the
     //    residual messages against the final formatted output.
-    const settled = await runESLint(working, filename);
+    const settled = await runESLint(working, filename, helperNames);
     onPass('eslint-settle');
     if (typeof settled.output === 'string' && settled.output !== working) {
       working = settled.output;
@@ -349,15 +357,18 @@ export async function lintOne(
 async function runESLint(
   source: string,
   filename: string,
+  helperNames: ImportedHelperNames | undefined,
 ): Promise<{ output?: string; messages: Linter.LintMessage[] }> {
-  const eslint = await getESLint();
+  const { eslint, withHelperNames } = await getESLint();
   let filePath = resolve(LINT_ANCHOR, filename);
   // Host config has no .gjs parser override; lint as .gts (same parser).
   if (filePath.endsWith('.gjs')) {
     filePath = `${filePath.slice(0, -4)}.gts`;
   }
   try {
-    const results = await eslint.lintText(source, { filePath });
+    const results = await withHelperNames(helperNames, () =>
+      eslint.lintText(source, { filePath }),
+    );
     const r = results[0] ?? {};
     return { output: r.output, messages: r.messages ?? [] };
   } catch (e) {

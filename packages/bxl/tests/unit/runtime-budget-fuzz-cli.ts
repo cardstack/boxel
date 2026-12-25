@@ -165,7 +165,9 @@ function programCases(random: () => number): Case[] {
 // Formulas that crash or hang the process unless the evaluator charges for
 // the work or memory they take, each with its own way of taking it.
 function attackCases(): Case[] {
-  return [
+  const list = Array.from({ length: 20_000 }, (_, i) => i);
+  const sharedKey = (key: unknown) => ({ list, keys: list.map(() => [key]) });
+  const attacks: [name: string, program: string, input?: unknown][] = [
     ['backtracking regex', '.s | test("^(a+)+$")'],
     ['many large values', '[range(0; 30)] | map("x" * 40000000) | length'],
     ['split into characters', '("x" * 134000000) | split("") | length'],
@@ -193,6 +195,67 @@ function attackCases(): Case[] {
       'join with a long delimiter',
       'TEXTJOIN("y" * 20000; false; [range(0; 100000)])',
     ],
+    // Slow to map, and longer once mapped.
+    ['lower case of long text', 'js_lower("\u0130" * 30000000)'],
+    ['upper case of long text', 'js_upper("\u00df" * 20000000)'],
+    ['Excel lower case of long text', 'LOWER("\u0130" * 30000000)'],
+    ['Excel upper case of long text', 'UPPER("\u00df" * 20000000)'],
+    ['Excel proper case of long text', 'PROPER("\u0130" * 30000000)'],
+    ['padding to a long length', 'js_pad_start("x"; 500000000)'],
+    [
+      'replacement that repeats the text',
+      'js_replace(.big + "y"; "y"; "$`" * 100000)',
+    ],
+    [
+      'JavaScript split into characters',
+      'js_split("x" * 10000000; "") | length',
+    ],
+    [
+      'an array searched once a step',
+      '[range(0;100000)] as $a | [range(0;100000) | js_includes($a; -1)] | length',
+    ],
+    [
+      'an array searched for a position once a step',
+      '[range(0;100000)] as $a | [range(0;100000) | js_index_of($a; -1)] | length',
+    ],
+    ['long text spread into characters', 'js_spread("x" * 30000000) | length'],
+    [
+      'one list flattened from many places',
+      'reduce range(0;6) as $i ([1]; [., ., ., ., ., ., ., .]) | js_flat(.; 99) | length',
+    ],
+    [
+      'empty lists flattened from many places',
+      'reduce range(0;6) as $i ([]; [., ., ., ., ., ., ., .]) | js_flat(.; 99) | length',
+    ],
+    [
+      'sort of lists that convert to long text',
+      '[range(0;3000)] as $a | [range(0;2000) | $a] | js_sort(.) | length',
+    ],
+    [
+      'sort by many keys',
+      '[range(0;50000)] | js_sort(.; [.[] | [1, 1, 1, 1, .]]; "a - b || a - b || a - b || a - b || b - a") | length',
+    ],
+    [
+      'locale sort of long text',
+      '[range(0;200) as $i | ("x" * 100000) + "\\($i)"] | js_sort(.; [.[] | [.]]; "a.localeCompare(b)") | length',
+    ],
+    [
+      'locale sort of combining marks',
+      '("e\u0323\u0301" * 2000) as $s | [range(0;2000) as $i | $s + "\\($i)"] | js_sort(.; [.[] | [.]]; "a.localeCompare(b)") | length',
+    ],
+    [
+      'sort by numbers read from one long list',
+      'js_sort(.list; .keys; "a - b") | length',
+      sharedKey(list.slice(0, 10_000)),
+    ],
+    [
+      'sort by numbers read from one long text',
+      'js_sort(.list; .keys; "a - b") | length',
+      sharedKey('1'.repeat(60_000)),
+    ],
+    ['Bessel J of a huge order', 'jn(1e15; 5)'],
+    ['Bessel J of a huge order below its argument', 'jn(-1e15; 2e15)'],
+    ['Bessel Y of a huge order', 'yn(1e15; 5e7)'],
     ['format that grows text', '.big * 30 | @base64'],
     ['array subtraction', '[range(0;100000)] as $a | $a - $a | length'],
     [
@@ -219,10 +282,12 @@ function attackCases(): Case[] {
       'large values held in recursion',
       'def f: if . > 0 then ("x" * 4000000 | tojson) as $s | (. - 1 | f) + ($s | length) else 0 end; 40 | f',
     ],
-  ].map(([name, program]) => ({
+  ];
+  const text = { s: 'a'.repeat(30) + '!', big: 'x'.repeat(1_000_000) };
+  return attacks.map(([name, program, input = text]) => ({
     name: `attack: ${name}`,
     program,
-    input: { s: 'a'.repeat(30) + '!', big: 'x'.repeat(1_000_000) },
+    input,
   }));
 }
 

@@ -18,6 +18,7 @@ import {
   updateCardsTool,
 } from '@cardstack/mcp-server/src/tools/update-cards';
 import { CHECK_NEXT } from '@cardstack/mcp-server/src/write-check';
+import { DROPPED_NEXT } from '@cardstack/mcp-server/src/write-core';
 import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
 import {
@@ -91,10 +92,14 @@ const PERSON = `
     @field street = contains(StringField);
     @field city = contains(StringField);
   }
+  export class SignedAddress extends Address {
+    @field author = linksTo(() => Person);
+  }
   export class Person extends CardDef {
     @field firstName = contains(StringField);
     @field nicknames = containsMany(StringField);
     @field address = contains(Address);
+    @field addresses = containsMany(Address);
     @field bestFriend = linksTo(() => Person);
     @field friends = linksToMany(() => Person);
   }
@@ -166,6 +171,38 @@ module(basename(import.meta.filename), function (hooks) {
       'Person/ada.json': person('Ada', './bo'),
       'Person/bo.json': person('Bo', './ada'),
       'Person/cy.json': person('Cy'),
+      // Holds a field its type doesn't declare, as a card stored before its
+      // type stopped declaring one does.
+      'Person/dee.json': JSON.stringify({
+        data: {
+          ...JSON.parse(person('Dee')).data,
+          attributes: {
+            ...JSON.parse(person('Dee')).data.attributes,
+            middleName: 'Stale',
+          },
+        },
+      }),
+      // Its only link is declared by the subtype of one list item.
+      'Person/eve.json': JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: {
+            firstName: 'Eve',
+            addresses: [{ street: '5 Side St', city: 'Bandung' }],
+          },
+          relationships: {
+            'addresses.0.author': { links: { self: './ada' } },
+          },
+          meta: {
+            adoptsFrom: { module: '../person', name: 'Person' },
+            fields: {
+              addresses: [
+                { adoptsFrom: { module: '../person', name: 'SignedAddress' } },
+              ],
+            },
+          },
+        },
+      }),
       // Larger than a tool's answer may be, though well within a card.
       'Person/big.json': person('x'.repeat(50_000)),
     },
@@ -308,6 +345,119 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('names the fields its patch sent that the type doesn’t declare, and not those the card already held', async function (assert) {
+    let declared = await update([
+      {
+        path: 'Person/dee',
+        attributes: { firstName: 'Deidre' },
+        contentVersion: (await stored('Person/dee')).version,
+      },
+    ]);
+    assert.strictEqual(declared.isError, undefined, JSON.stringify(declared));
+    assert.deepEqual(
+      declared.answer.saved,
+      [
+        {
+          path: 'Person/dee',
+          contentVersion: (await stored('Person/dee')).version,
+        },
+      ],
+      'a field the card held but its type doesn’t declare is not named',
+    );
+    assert.notOk(
+      declared.answer.next.includes(DROPPED_NEXT),
+      declared.answer.next,
+    );
+
+    let { isError, answer } = await update([
+      {
+        path: 'Person/dee',
+        attributes: {
+          firstNam: 'Dee',
+          address: { stret: '2 Side St' },
+          addresses: [{ stret: '3 Side St' }, { stret: '4 Side St' }],
+        },
+        relationships: {
+          bestFrend: { links: { self: `${REALM}Person/cy` } },
+          'addresses.0.athor': { links: { self: `${REALM}Person/cy` } },
+          'addresses.1.athor': { links: { self: `${REALM}Person/cy` } },
+        },
+        contentVersion: (await stored('Person/dee')).version,
+      },
+    ]);
+    assert.strictEqual(isError, undefined, JSON.stringify(answer));
+    let [saved] = answer.saved;
+    assert.deepEqual([...saved.droppedAttributes].sort(), [
+      'address.stret',
+      'addresses.stret',
+      'firstNam',
+    ]);
+    assert.deepEqual(
+      [...saved.droppedRelationships].sort(),
+      ['addresses.athor', 'bestFrend'],
+      'a link misspelled in every list item is named once',
+    );
+    assert.ok(answer.next.endsWith(` ${DROPPED_NEXT}`), answer.next);
+    let after = await stored('Person/dee');
+    assert.strictEqual(after.data.attributes.firstNam, undefined);
+    assert.strictEqual(after.data.attributes.address.stret, undefined);
+    assert.strictEqual(after.data.relationships.bestFrend, undefined);
+
+    let unwalkable = await update([
+      {
+        path: 'Person/dee',
+        attributes: { 'address.city': 'Jakarta', address: '2 Side St' },
+        contentVersion: after.version,
+      },
+    ]);
+    assert.strictEqual(
+      unwalkable.isError,
+      undefined,
+      JSON.stringify(unwalkable.answer),
+    );
+    assert.deepEqual(
+      [...unwalkable.answer.saved[0].droppedAttributes].sort(),
+      ['address', 'address.city'],
+      'a dotted key is named as sent, and a compound field sent as text is named once',
+    );
+
+    let many = await update([
+      {
+        path: 'Person/dee',
+        attributes: Object.fromEntries(
+          Array.from({ length: 101 }, (_, i) => [`typo${i}`, 'x']),
+        ),
+        contentVersion: (await stored('Person/dee')).version,
+      },
+    ]);
+    assert.strictEqual(many.isError, undefined, JSON.stringify(many.answer));
+    assert.strictEqual(many.answer.saved[0].droppedAttributes.length, 100);
+    assert.true(
+      many.answer.saved[0].droppedFieldsTruncated,
+      'an answer that names fewer dropped fields than were dropped says so',
+    );
+  });
+
+  test('keeps a link a list item’s own subtype declares, though it is the card’s only link', async function (assert) {
+    let { isError, answer } = await update([
+      {
+        path: 'Person/eve',
+        attributes: { firstName: 'Evelyn' },
+        contentVersion: (await stored('Person/eve')).version,
+      },
+    ]);
+    assert.strictEqual(isError, undefined, JSON.stringify(answer));
+    assert.deepEqual(Object.keys(answer.saved[0]).sort(), [
+      'contentVersion',
+      'path',
+    ]);
+    let after = await stored('Person/eve');
+    assert.strictEqual(after.data.attributes.firstName, 'Evelyn');
+    assert.deepEqual(after.data.relationships, {
+      'addresses.0.author': { links: { self: './ada' } },
+    });
+  });
+
   test('updates a card from the version `boxel_read_card` gave', async function (assert) {
     let read = await readCard('Person/cy');
     assert.strictEqual(typeof read.contentVersion, 'string');
@@ -390,7 +540,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a card larger than a tool’s answer may be is updated', async function (assert) {
-    // A read cut to fit an answer reports no version, so the version is the
+    // The card is too large for a tool's answer, so the version is the
     // realm's own read's.
     let read = await realmAccess.runOperations(
       {

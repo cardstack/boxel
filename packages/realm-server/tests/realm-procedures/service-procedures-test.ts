@@ -77,7 +77,7 @@ const SERVER_TARGET: Target = { kind: 'server' };
 
 const monitor: ServiceRequester = { kind: 'service', service: 'monitoring' };
 const deploy: ServiceRequester = { kind: 'service', service: 'deploy' };
-const worker: ServiceRequester = { kind: 'service', service: 'worker' };
+const worker: Requester = { kind: 'worker' };
 const stripe: ServiceRequester = { kind: 'service', service: 'stripe' };
 function operator(scope: string): ServiceRequester {
   return { kind: 'service', service: 'operator', scope, issuedAt: ISSUED_AT };
@@ -130,8 +130,8 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     return outcome;
   }
 
-  test('each procedure admits only the service its route names, before it reads its input', async function (assert) {
-    let routes: [string, AnyProcedure, ServiceRequester][] = [
+  test('each procedure admits only the service or worker job its route names, before it reads its input', async function (assert) {
+    let routes: [string, AnyProcedure, Requester][] = [
       ['readQueueStatus', readQueueStatus, monitor],
       ['validateSkills', validateSkills, monitor],
       ['runPostDeployment', runPostDeployment, deploy],

@@ -143,6 +143,7 @@ export type ExtendedClient = Pick<
   | 'leave'
   | 'login'
   | 'loginWithToken'
+  | 'loginRequest'
   | 'logout'
   | 'getOpenIdToken'
   | 'off'

@@ -1,9 +1,11 @@
-import { render } from '@ember/test-helpers';
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
+import { focus, render } from '@ember/test-helpers';
 
 import { module, test } from 'qunit';
 
 import { rri, type RenderableSearchEntryLike } from '@cardstack/runtime-common';
 
+import AdornContext from '@cardstack/host/components/adorn/adorn-context';
 import SearchResultTile from '@cardstack/host/components/search/result-tile';
 import type { NewCardArgs } from '@cardstack/host/utils/search/types';
 
@@ -34,7 +36,26 @@ function entry(
   };
 }
 
+// Stand-in for a card whose own theme sets a corner radius different from the
+// tile's: a real card container, so the radius comes from its `--radius`.
+const ThemedCardStub: TemplateOnlyComponent<{ Element: HTMLDivElement }> =
+  <template>
+    <div
+      class='boxel-card-container themed-card'
+      data-test-themed-card
+      ...attributes
+    >
+      Themed card preview
+    </div>
+    <style scoped>
+      .themed-card {
+        --radius: 1.5rem;
+      }
+    </style>
+  </template>;
+
 const baseEntry = entry();
+const themedEntry = entry({ component: ThemedCardStub });
 const namedEntry = entry({ displayName: 'Authenticated Image Tester' });
 const iconEntry = entry({
   displayName: 'Authenticated Image Tester',
@@ -124,6 +145,68 @@ module('Integration | search/result-tile (adorn)', function (hooks) {
     assert
       .dom('.selection-indicator')
       .doesNotExist('the legacy grey selection circle is suppressed');
+  });
+
+  test('a selected tile keeps its ring concentric with the card and its chip off the card', async function (assert) {
+    await render(
+      <template>
+        <div class='frame'>
+          <AdornContext as |adorn|>
+            <SearchResultTile
+              @entry={{themedEntry}}
+              @isSelected={{true}}
+              @multiSelect={{true}}
+              @onSelect={{noop}}
+              @adorn={{true}}
+              @adornStrokeClass={{adorn.strokeClass}}
+            />
+          </AdornContext>
+        </div>
+        <style scoped>
+          .frame {
+            width: 12rem;
+            height: 16rem;
+            padding: 2rem;
+          }
+        </style>
+      </template>,
+    );
+
+    let tile = document.querySelector('[data-test-item-button]')!;
+    let card = document.querySelector('[data-test-themed-card]')!;
+    let chip = document.querySelector('[data-test-adorn-selected]')!;
+
+    let tileRadius = parseFloat(getComputedStyle(tile).borderTopLeftRadius);
+    let cardRadius = parseFloat(getComputedStyle(card).borderTopLeftRadius);
+    assert.strictEqual(
+      cardRadius,
+      tileRadius - 1,
+      "the card's radius follows the tile's, inside its 1px border",
+    );
+    assert.strictEqual(
+      getComputedStyle(tile).boxShadow.match(/(\d+)px$/)?.[1],
+      '2',
+      'the ring is the 1px border plus a 2px spread',
+    );
+
+    let tileRect = tile.getBoundingClientRect();
+    let chipRect = chip.getBoundingClientRect();
+    let straddlesRight =
+      chipRect.left < tileRect.right && chipRect.right > tileRect.right;
+    let straddlesBottom =
+      chipRect.top < tileRect.bottom && chipRect.bottom > tileRect.bottom;
+    assert.true(straddlesRight, "the chip straddles the tile's right edge");
+    assert.true(straddlesBottom, "the chip straddles the tile's bottom edge");
+
+    await focus(tile);
+    let ringSpread = 2;
+    let outlineOffset = parseFloat(
+      getComputedStyle(tile).getPropertyValue('--host-outline-offset'),
+    );
+    assert.true(
+      outlineOffset > ringSpread,
+      'a focused selected tile draws its focus outline outside the ring',
+    );
   });
 
   test('hover type-label tab reflects the entry display name', async function (assert) {

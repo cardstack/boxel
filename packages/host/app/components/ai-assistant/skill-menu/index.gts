@@ -80,6 +80,7 @@ export default class AiAssistantSkillMenu extends Component<Signature> {
             <li>
               <SkillToggle
                 @cardId={{skill.cardId}}
+                @skills={{@skills}}
                 @onToggle={{fn this.toggleSkill skill}}
                 @isEnabled={{skill.isActive}}
                 @urlForRealmLookup={{this.urlForRealmLookup skill}}
