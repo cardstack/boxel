@@ -333,7 +333,10 @@ async function searchEntriesRun(
   let named = parseRealmsFromPayload(payload, (realm) =>
     registeredRealmURL(virtualNetwork, realm),
   );
-  let searched = await searchedTogether(host.dbAdapter, named);
+  // It reads the index, so it is charged to these realms as the search is.
+  let searched = await withTenant(named, () =>
+    searchedTogether(host.dbAdapter, named),
+  );
   if (searched.length < named.length) {
     let isSearched = (realm: string) => searched.includes(realm);
     named = searched;
