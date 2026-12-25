@@ -323,6 +323,27 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(back?.status, 'needs-attention', 'undo still works');
     });
 
+    test('marking one read writes to its receipts and nothing else', async function (assert) {
+      let notifications = server();
+      let { id } = (await notifications.append(MAYA, decision))!;
+      await notifications.files.flush();
+      let written: string[] = [];
+      beforeWrite = (file) => written.push(file);
+      await notifications.store.markRead(MAYA, id);
+      await notifications.files.flush();
+      assert.deepEqual(written, [`notifications/${id}/receipts.jsonl`]);
+
+      written = [];
+      await notifications.append(MAYA, { ...decision, label: 'More' });
+      await notifications.append(MAYA, { ...decision, label: 'Yet more' });
+      await notifications.files.flush();
+      assert.deepEqual(
+        written.filter((file) => file.startsWith('Notification/')),
+        [`Notification/${id}.json`],
+        'what comes close together writes the card once',
+      );
+    });
+
     test('a server that stops halfway through a write leaves it for another', async function (assert) {
       let notifications = server();
       await fill(notifications);

@@ -57,7 +57,11 @@ const iso = (ms: number | null) =>
 const jsonl = (lines: object[]) =>
   lines.map((line) => `${JSON.stringify(line)}\n`).join('');
 
-/** The card of a thread as it stands at `now`. */
+/**
+ * The card of a thread as it stands at `now`. How far the user has read is in
+ * the receipts alone, which the card doesn't link to, so reading one neither
+ * rewrites the card nor has it indexed and drawn again.
+ */
 export function notificationCard(
   state: NotificationState,
   entries: NotificationEntry[],
@@ -78,7 +82,6 @@ export function notificationCard(
         action: thread.action,
         actionData: thread.data,
         lastSeq: thread.lastSeq,
-        readSeq: thread.readSeq,
         resolution: thread.resolution,
         snoozedUntil: iso(thread.snoozedUntil),
         expiresAt: iso(thread.expiresAt),
@@ -95,7 +98,6 @@ export function notificationCard(
       relationships: {
         targetCard: { links: { self: thread.targetCard } },
         'attachments.0': { links: { self: `../${eventsPath(thread.id)}` } },
-        'attachments.1': { links: { self: `../${receiptsPath(thread.id)}` } },
       },
       meta: {
         adoptsFrom: {
@@ -289,17 +291,20 @@ export class NotificationFiles {
     let entries = lines.filter((line) => 'changes' in line);
     let receipts = lines.filter((line) => !('changes' in line));
     let realm = await this.realmOf(userId);
-    await realm.writeMany(
-      new Map([
-        [eventsPath(id), jsonl(entries)],
-        [receiptsPath(id), jsonl(receipts)],
-        [
-          cardPath(id),
-          `${JSON.stringify(notificationCard(state, entries, this.clock()), null, 2)}\n`,
-        ],
-      ]),
-      { waitForIndex: false, history: { channel: 'system' } },
-    );
+    let files = await this.changedFiles(userId, [
+      [eventsPath(id), jsonl(entries)],
+      [receiptsPath(id), jsonl(receipts)],
+      [
+        cardPath(id),
+        `${JSON.stringify(notificationCard(state, entries, this.clock()), null, 2)}\n`,
+      ],
+    ]);
+    if (files.size > 0) {
+      await realm.writeMany(files, {
+        waitForIndex: false,
+        history: { channel: 'system' },
+      });
+    }
     // Written, unless it changed meanwhile, or the claim ran out and another
     // server may have written something newer, which this then replaced.
     await query(this.deps.dbAdapter, [
@@ -311,6 +316,20 @@ export class NotificationFiles {
       param(id),
       '::uuid',
     ]);
+  }
+
+  // Those that say something other than the file already there.
+  private async changedFiles(
+    userId: string,
+    files: [string, string][],
+  ): Promise<Map<string, string>> {
+    let changed = new Map<string, string>();
+    for (let [file, text] of files) {
+      if (text !== (await readText(path.join(this.pathOf(userId), file)))) {
+        changed.set(file, text);
+      }
+    }
+    return changed;
   }
 
   private async remove(userId: string, id: string): Promise<void> {
@@ -384,6 +403,8 @@ export class NotificationFiles {
           summary: 'What Boxel told you, and what came of it.',
         },
         iconURL: iconURLFor(REALM_NAME),
+        hiddenFromWorkspaceLists: true,
+        excludedFromFederatedSearch: true,
       },
       adoptsFrom: {
         module: '@cardstack/base/realm-config',
@@ -427,16 +448,20 @@ async function writeOnce(
   }
 }
 
-async function readLog<T>(file: string): Promise<T[]> {
-  let text: string;
+// Nothing, for a file that isn't there.
+async function readText(file: string): Promise<string> {
   try {
-    text = await fs.readFile(file, 'utf8');
+    return await fs.readFile(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return [];
+      return '';
     }
     throw error;
   }
+}
+
+async function readLog<T>(file: string): Promise<T[]> {
+  let text = await readText(file);
   return text
     .split('\n')
     .filter(Boolean)

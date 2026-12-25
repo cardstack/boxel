@@ -304,6 +304,66 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('POST /_realm-auth leaves a realm that hides from workspace lists out of the user’s own, and still gives its session', async function (assert) {
+      sinon
+        .stub(MatrixClient.prototype, 'createDM')
+        .resolves('!hidden-test-session-room:localhost');
+      sinon.stub(MatrixClient.prototype, 'sendEvent').resolves();
+      sinon.stub(MatrixClient.prototype, 'getJoinedRooms').resolves({
+        joined_rooms: [],
+      });
+      sinon.stub(MatrixClient.prototype, 'joinRoom').resolves();
+
+      const hiddenRealmURL = 'http://127.0.0.1:4444/someone/system-made/';
+      await insertSourceRealmInRegistry(dbAdapter, {
+        url: hiddenRealmURL,
+        diskId: 'someone/system-made',
+        ownerUsername: 'someone',
+      });
+      await insertPermissions(dbAdapter, new URL(hiddenRealmURL), {
+        [matrixUserId]: ['read', 'realm-owner'],
+      });
+      await dbAdapter.execute(
+        `INSERT INTO boxel_index (url, file_alias, realm_url, type, generation, pristine_doc)
+         VALUES ($1, $1, $2, 'instance', 1, $3)`,
+        {
+          bind: [
+            `${hiddenRealmURL}realm.json`,
+            hiddenRealmURL,
+            JSON.stringify({
+              type: 'card',
+              attributes: { hiddenFromWorkspaceLists: true },
+            }),
+          ],
+        },
+      );
+
+      let realmAuthRequest = (path: string) =>
+        request
+          .post(path)
+          .set('Accept', 'application/json')
+          .set('Content-Type', 'application/json')
+          .set(
+            'Authorization',
+            `Bearer ${createRealmServerJWT(
+              { user: matrixUserId, sessionRoom: 'server-session-room' },
+              realmSecretSeed,
+            )}`,
+          )
+          .send('{}');
+
+      let ownOnly = await realmAuthRequest('/_realm-auth?include-public=false');
+      assert.strictEqual(ownOnly.status, 200, 'HTTP 200 status');
+      assert.ok(ownOnly.body[testRealmHref], 'other realms are listed');
+      assert.notOk(ownOnly.body[hiddenRealmURL], 'the hidden one is not');
+
+      let all = await realmAuthRequest('/_realm-auth?include-public=true');
+      assert.ok(
+        all.body[hiddenRealmURL],
+        'its session is given, so its cards open by their links',
+      );
+    });
+
     test('POST /_realm-auth enumerates realms newest-created-first', async function (assert) {
       sinon
         .stub(MatrixClient.prototype, 'createDM')

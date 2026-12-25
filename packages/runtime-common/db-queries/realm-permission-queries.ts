@@ -762,6 +762,36 @@ export async function fetchCatalogRealms(dbAdapter: DBAdapter) {
   return results;
 }
 
+/** What a realm can say, in its own `realm.json`, that it stays out of. */
+export type RealmOptOut =
+  | 'hiddenFromWorkspaceLists'
+  | 'excludedFromFederatedSearch';
+
+/**
+ * Which of these realms opted out, as their indexed `realm.json` says, so
+ * asking mounts none of them.
+ */
+export async function realmsThatOptOut(
+  dbAdapter: DBAdapter,
+  realmURLs: string[],
+  optOut: RealmOptOut,
+): Promise<Set<string>> {
+  if (realmURLs.length === 0) {
+    return new Set();
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT realm_url FROM boxel_index
+      WHERE type = 'instance'
+        AND (is_deleted = FALSE OR is_deleted IS NULL)
+        AND pristine_doc->'attributes'->>`,
+    param(optOut),
+    `= 'true' AND url IN (`,
+    ...separatedByCommas(realmURLs.map((url) => [param(`${url}realm.json`)])),
+    ')',
+  ] as Expression)) as { realm_url: string }[];
+  return new Set(rows.map(({ realm_url }) => realm_url));
+}
+
 export interface PublicRealmSummary {
   url: string;
   name: string | null;

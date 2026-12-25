@@ -83,6 +83,7 @@ import type {
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import { opensToAnonymousSearch } from '../../lib/anonymous-search-admission.ts';
+import { searchedTogether } from '../../lib/searched-together.ts';
 import { admitAnonymousCallers } from '../authorize-realms.ts';
 import type { FederatedRealm } from '../federated-realms.ts';
 import type { ServerClearance, Subject } from '../clearance.ts';
@@ -215,7 +216,7 @@ export const SEARCH_FAILURE = {
 // carries.
 type Reads = Pick<
   RealmServerDeps,
-  'federatedRealms' | 'virtualNetwork' | 'linkShapePolicy'
+  'dbAdapter' | 'federatedRealms' | 'virtualNetwork' | 'linkShapePolicy'
 >;
 
 type Clearance = ServerClearance<AdmittedRequester<'user-or-anonymous'>>;
@@ -332,6 +333,14 @@ async function searchEntriesRun(
   let named = parseRealmsFromPayload(payload, (realm) =>
     registeredRealmURL(virtualNetwork, realm),
   );
+  let searched = await searchedTogether(host.dbAdapter, named);
+  if (searched.length < named.length) {
+    let isSearched = (realm: string) => searched.includes(realm);
+    named = searched;
+    realmList = realmList.filter(isSearched);
+    grantCandidates = grantCandidates.filter(isSearched);
+    payload = { ...(payload as Record<string, unknown>), realms: named };
+  }
   // The realms the request named, before a declaration narrows them. The
   // policy-scoped mark names these, so it never says which of them a
   // declaration searched.

@@ -1918,6 +1918,18 @@ export class RealmConfig extends CardDef {
   // request time, so editing this takes effect with the index update, no
   // restart.
   @field allowArbitraryCaptures = contains(BooleanField);
+  // What a realm the system makes stays out of, such as the one a user's
+  // notifications are kept in. Preferences, never access control: permissions
+  // still decide who can read the realm. The realm server reads each from the
+  // indexed config, so an edit takes effect with the index update.
+  @field hiddenFromWorkspaceLists = contains(BooleanField, {
+    description:
+      "Leaves the realm out of its users' lists of workspaces: the dashboard, realm pickers and the choosers. Its cards still open by their links",
+  });
+  @field excludedFromFederatedSearch = contains(BooleanField, {
+    description:
+      'Leaves the realm out of a search across several realms, even one that names it. A search of this realm alone still answers',
+  });
   // The legacy spelling of `allowArbitraryCaptures`. A realm that opted in
   // under this name keeps its gate open: either key set to `true` opens it.
   @field allowArbitraryScreenshots = contains(BooleanField, {

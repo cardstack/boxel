@@ -131,7 +131,6 @@ export class Notification extends CardDef {
   // How it ended.
   @field resolution = contains(StringField);
   @field lastSeq = contains(NumberField);
-  @field readSeq = contains(NumberField);
   @field snoozedUntil = contains(StringField);
   @field expiresAt = contains(StringField);
   @field createdAt = contains(StringField);

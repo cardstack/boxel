@@ -27,7 +27,9 @@ Each notification MUST have two append-only logs in the user's
 `receipts.jsonl`, what the user did about it. Its state MUST be what replaying
 them gives (`replayNotification`), and the code that changes a notification
 MUST change it by applying one more line. The card says how the notification
-stands, and MUST NOT hold anything the logs don't.
+stands, and MUST NOT hold anything the logs don't. How far the user has read
+MUST stay in the receipts alone, which the card MUST NOT link to, so that
+reading a notification doesn't have its card indexed and drawn again.
 
 ### 1.2. Postgres is a copy
 
@@ -58,6 +60,11 @@ and no one may write to it. A workspace a user made at that address before MUST
 be left alone, and their notifications then stay in Postgres. A notification
 MUST NOT be the authority on what it tells of. A sender keeps its own record,
 such as the key limit and key approval notices.
+
+The realm's own `realm.json` MUST keep it out of workspace lists
+(`hiddenFromWorkspaceLists`) and of searches across realms
+(`excludedFromFederatedSearch`). Code MUST NOT tell the realm by its address,
+which a user could give a workspace of theirs.
 
 ### 1.6. Deleting and history
 
@@ -90,8 +97,8 @@ events acts on what is no longer true.
 
 ## 4. Consequences
 
-- Marking something read writes files. Grouping bounds it to one write for each
-  notification a second.
+- Marking something read writes one file. Grouping bounds it to one write for
+  each notification a second.
 - Losing Postgres loses at most what was not yet written.
 - Each open tab holds a connection. A server ends a stream after 30 minutes,
   and the tab connects again, which checks its session again.
