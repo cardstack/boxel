@@ -259,15 +259,33 @@ export async function unwrittenTransientAttempts(
   };
 }
 
+// Whether the job that wrote a row's transient failure has been deleted by the
+// job-queue cleanup, so the row is past its retries. Its retries' jobs come
+// after it and finish later, so they are deleted no earlier: counting the row
+// again once they are gone would restart its run. Its timestamps can't tell,
+// since a render-only pass moves `boxel_index.indexed_at` without an attempt.
+// The failing job finishes within minutes of the failure and lasts
+// `FINISHED_JOB_RETENTION_DAYS` after, so a live run always finds it. A row
+// written outside a job records none and has no dead retries to lose.
+function transientFailureJobGoneSQL(alias: string): string {
+  return `(${alias}.diagnostics ->> 'transientRenderFailureJobId' IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM jobs fj
+              WHERE fj.id = (${alias}.diagnostics ->> 'transientRenderFailureJobId')::int))`;
+}
+
 // Whether a row stamped with a transient failure is due its next retry:
 // `alias` is the row, joined with `unwrittenAttemptsJoin`, and `attemptedAt`
 // its column holding when the last attempt was written (epoch ms). Its failed
 // attempts are its run plus the retries that died, and the backoff runs from
-// the later of its last write and the last of those. Postgres only.
+// the later of its last write and the last of those. The retries that died
+// are counted from finished jobs, which the queue deletes after
+// `FINISHED_JOB_RETENTION_DAYS` (`transientFailureJobGoneSQL`). Postgres only.
 function transientRetryDueSQL(alias: string, attemptedAt: string): string {
   let attempts = `(${transientRunSQL(alias)} + COALESCE(unwritten.attempts, 0))`;
   let lastAttempt = `GREATEST(${alias}.${attemptedAt}, COALESCE(unwritten.last_finished_at, 0))`;
   return `(${transientRenderFailureStampedSQL(alias)}
+           AND NOT ${transientFailureJobGoneSQL(alias)}
            AND ${attempts} <= ${TRANSIENT_RENDER_FAILURE_RETRY_CAP}
            AND ${lastAttempt}
              < (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint

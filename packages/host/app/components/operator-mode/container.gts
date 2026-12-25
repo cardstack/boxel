@@ -159,11 +159,11 @@ export default class OperatorModeContainer extends Component<Signature> {
   // one, and run the index model hook again, which boots the current account,
   // never torn down, and clears `pendingSignIn`.
   @action
-  private async declinePendingSignIn() {
+  private declinePendingSignIn() {
     let controller = this.operatorModeStateService.operatorModeController;
     let pending = controller.pendingSignIn;
     if (pending) {
-      await this.matrixService.discardLogin(pending.auth);
+      this.matrixService.discardLogin(pending.auth);
     }
     this.router.refresh();
   }

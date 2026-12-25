@@ -117,6 +117,8 @@ export interface IssueContextBuilderLike {
     validationResults?: ValidationResults;
     /** Pre-formatted validation context from Validator.formatForContext(). */
     validationContext?: string;
+    /** What validation warned about while every step passed. */
+    validationWarnings?: string;
     briefUrl?: string;
   }): Promise<AgentContext>;
 }
@@ -1147,6 +1149,7 @@ export async function runIssueLoop(
     let allToolCalls: ToolCallEntry[] = [];
     let validationResults: ValidationResults | undefined;
     let validationContext: string | undefined;
+    let validationWarnings: string | undefined;
     let exitReason: IssueIterationResult['exitReason'] = 'max_iterations';
     let innerIterations = 0;
     // Chained inner-loop session: after the first iteration, a fix iteration
@@ -1374,6 +1377,7 @@ export async function runIssueLoop(
         darkfactoryModuleUrl,
         validationResults,
         validationContext,
+        validationWarnings,
         briefUrl,
       });
 
@@ -1666,6 +1670,16 @@ export async function runIssueLoop(
       } else {
         validationContext = validationSummary;
       }
+      // Warnings go along with the next turn when there is one anyway: the
+      // agent hasn't signaled done, a sync failed, or the reviewer sent the
+      // issue back. They never cause a turn. Lint reads each file from the
+      // workspace, so after a failed sync they are current for the files the
+      // realm lists. A module that didn't reach the realm isn't among them.
+      validationWarnings =
+        validationResults.passed &&
+        validationResults.steps.some((s) => s.warnings?.length)
+          ? validator.formatForContext(validationResults)
+          : undefined;
       log.info(
         `  Validation: ${formatValidation(validationResults)}${debug ? ` in ${fmtSecs(validationMs)}` : ''}${
           syncFailed ? ' (sync failed — ignoring validation pass/fail)' : ''

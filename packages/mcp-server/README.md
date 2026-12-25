@@ -118,7 +118,15 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
   (`src/lint-step.ts`) at once, within one deadline: errors autofix can't fix
   in any file refuse the call as one `lint-errors` naming them all, with
   nothing sent; a lint that doesn't answer is refused `lint-unavailable`, and
-  a caller the realm won't lint for `lint-unavailable-for-access`. Each file
+  a caller the realm won't lint for `lint-unavailable-for-access`. Card
+  definition syntax outside the supported subset
+  ([reference](../../docs/card-definition-syntax.md)) refuses nothing (ADR 066
+  §1.11): the files are saved, and lint's findings come back in
+  `definitionSyntax`, at most 25 of them, within a quarter of the result's
+  size limit, with `definitionSyntaxCount` where they were cut and
+  `definitionSyntaxUnlisted` naming each file left with none listed. A file lint
+  skipped as too large, or for want of memory, is saved too and named in
+  `notLinted` with the reason. Each file
   is written as autofix left it. After the save, each `.json` is read back
   while the write is checked, since the realm stores a card document as it
   formats it, and each file autofix changed, for its version. Files saved
@@ -153,8 +161,10 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
   the write as `lint-errors`, a lint that doesn't answer as
   `lint-unavailable`, and a caller the realm won't lint for (one its policy
   admits) as `lint-unavailable-for-access`; text autofix changed comes back as
-  `lintFixed`. An edit that leaves a `.json` file that parsed unparseable is
-  refused `invalid-input`. It saves through the write core with `writeSource`,
+  `lintFixed`, and unsupported card definition syntax, which is saved, as
+  `definitionSyntax`, and a skipped lint as `notLinted`, as for
+  `boxel_create_files`. An edit that leaves a
+  `.json` file that parsed unparseable is refused `invalid-input`. It saves through the write core with `writeSource`,
   sending the version as `ifMatch`, which the realm refuses a stale write by.
 - `boxel_update_cards` (`boxel:write`): named fields and links on up to 200
   cards of one workspace (`updates: [{ path, attributes?, relationships?,

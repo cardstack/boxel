@@ -501,7 +501,10 @@ export class MockClient implements ExtendedClient {
       this.stopClient();
     }
     this.clientOpts.userId = undefined;
-    return Promise.resolve({});
+    return (
+      this.sdkOpts.logoutInterceptor?.(this.clientOpts.accessToken) ??
+      Promise.resolve({})
+    );
   }
 
   roomState(_roomId: string): Promise<MatrixSDK.IStateEventWithRoomId[]> {

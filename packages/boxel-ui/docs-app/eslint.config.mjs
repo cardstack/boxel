@@ -49,6 +49,8 @@ export default defineConfig([
       ecmaVersion: 'latest',
       sourceType: 'module',
       parserOptions: {
+        // Set for the reason `rootConfig` in `eslint/shared.mjs` sets it.
+        tsconfigRootDir: import.meta.dirname,
         requireConfigFile: false,
         babelOptions: {
           plugins: [

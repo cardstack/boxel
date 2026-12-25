@@ -1794,10 +1794,11 @@ module(basename(import.meta.filename), function (hooks) {
         transientRenderFailure: ['file'],
         transientRenderFailureRenders: renders,
       });
+    let hourAgo = Date.now() - 60 * 60 * 1000;
     for (let [name, renders, indexedAt] of [
-      ['due.jsonl', 1, 0],
+      ['due.jsonl', 1, hourAgo],
       ['backing-off.jsonl', 2, Date.now()],
-      ['exhausted.jsonl', TRANSIENT_RENDER_FAILURE_RETRY_CAP + 1, 0],
+      ['exhausted.jsonl', TRANSIENT_RENDER_FAILURE_RETRY_CAP + 1, hourAgo],
     ] as const) {
       await dbAdapter.execute(
         `INSERT INTO boxel_index (url, file_alias, realm_url, type, generation, diagnostics, indexed_at)
@@ -1863,7 +1864,7 @@ module(basename(import.meta.filename), function (hooks) {
     // An index row whose visit timed out, due its first retry.
     await dbAdapter.execute(
       `INSERT INTO boxel_index (url, file_alias, realm_url, type, generation, diagnostics, indexed_at)
-       VALUES ($1, $1, $2, 'file', 1, $3::jsonb, 0)`,
+       VALUES ($1, $1, $2, 'file', 1, $3::jsonb, $4)`,
       {
         bind: [
           `${realmURL}log.jsonl`,
@@ -1872,6 +1873,7 @@ module(basename(import.meta.filename), function (hooks) {
             transientRenderFailure: ['file'],
             transientRenderFailureRenders: 1,
           }),
+          Date.now() - 60 * 60 * 1000,
         ],
       },
     );

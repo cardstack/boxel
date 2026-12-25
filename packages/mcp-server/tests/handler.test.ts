@@ -28,6 +28,7 @@ import type {
 import { DEFAULT_LIMITS } from '../src/limits.ts';
 import { NO_DOCS } from '../src/docs.ts';
 import { realmAccessWith, type RealmRefusal } from '../src/realm-access.ts';
+import { saveThenCheck } from '../src/write-core.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { LIST_FILES_TOOL_NAME } from '../src/tools/list-files.ts';
 import { CARD_SCHEMA_TOOL_NAME } from '../src/tools/card-schema.ts';
@@ -1121,6 +1122,57 @@ test('a tool still running at the time limit answers with what it knows, when it
     saved: 'unknown',
     writeId: 'w-1',
   });
+});
+
+test('a write is not sent once its call is answered at the time limit, though the clock has a millisecond left', async (t) => {
+  let start!: () => void;
+  let started = new Promise<void>((resolve) => (start = resolve));
+  let proceed!: () => void;
+  let ready = new Promise<void>((resolve) => (proceed = resolve));
+  let end!: (result: CallToolResult) => void;
+  let ended = new Promise<CallToolResult>((resolve) => (end = resolve));
+  let saves = 0;
+  let handler = buildHandler(
+    [
+      {
+        ...testTool('test_slow_write', 'boxel:write'),
+        async call(_args, caller, report, context) {
+          start();
+          await ready;
+          let result = await saveThenCheck(context, caller, report, {
+            workspace: 'https://boxel.example/u/notes/',
+            kind: 'source',
+            files: [{ path: 'a.md', bytes: 1 }],
+            async save() {
+              saves++;
+              return [{ path: 'a.md' }];
+            },
+          });
+          end(result);
+          return result;
+        },
+      },
+    ],
+    NO_TELEMETRY,
+    undefined,
+    { ...DEFAULT_LIMITS, callTimeoutMs: 20 },
+  );
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let answer = rpc(handler, 'tools/call', {
+    name: 'test_slow_write',
+    arguments: {},
+  });
+  await started;
+  // The timer fires with the clock at 19 of the call's 20 ms.
+  let now = t.mock.method(Date, 'now', () => 19);
+  t.mock.timers.tick(20);
+  let { body } = await answer;
+  assert.equal(body.result.structuredContent.refused, 'timed-out');
+  proceed();
+  let late = await ended;
+  now.mock.restore();
+  assert.equal(saves, 0, 'nothing is written after the answer');
+  assert.equal(late.isError, true);
 });
 
 test('a result over the size limit is refused result-too-large, and recorded as truncated', async () => {

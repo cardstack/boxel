@@ -59,6 +59,7 @@ import type { SearchEntryFieldset } from '../search-entry.ts';
 import type { Refusal } from './refusal.ts';
 import type { WriteIndexOutcome } from '../jobs/indexing.ts';
 import type { RequestTimings } from '../request-timings.ts';
+import type { LintCheck } from '../lint-headers.ts';
 import type { LintResult } from '../tasks/lint.ts';
 import type {
   CardCreateDocument,
@@ -400,13 +401,14 @@ export interface RealmProcedureHost {
   // The modules a card's instance depends on. Throws where the index holds no
   // instance for the URL.
   cardDependencies(url: URL): Promise<string[]>;
-  // Lints and autofixes a module's source under its file name, as the
-  // realm's lint job does, or as the adapter's `lintStub` does in a test. The
-  // modules it imports are read as `readAs` may read them
-  // (`LintArgs.imports`), and not at all without it.
+  // Lints and autofixes a module's source under its file name, or makes only
+  // the `check` it is asked for, as the realm's lint job does, or as the
+  // adapter's `lintStub` does in a test. The modules it imports are read as
+  // `readAs` may read them (`LintArgs.imports`), and not at all without it.
   lint(args: {
     source: string;
     filename: string;
+    check?: LintCheck;
     readAs?: string;
   }): Promise<LintResult>;
   // The realm's permission rows, as the database holds them.

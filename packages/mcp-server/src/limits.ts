@@ -114,7 +114,8 @@ export function boundedResult<K extends string, T>(
     utf8Bytes(JSON.stringify(withItems(count))) <= resultBytes;
   let count = longestFitting(items.length, fits);
   let bounded = withItems(count);
-  report.truncated = bounded.truncated;
+  // Another part of the answer may have been cut before this list.
+  report.truncated ||= bounded.truncated;
   return toolResult(bounded);
 }
 
