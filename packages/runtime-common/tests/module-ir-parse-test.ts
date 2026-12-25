@@ -1052,27 +1052,31 @@ ${card}
   'a parse error is not about a decorator the compiler accepts': async (
     assert,
   ) => {
-    for (let [name, decorated] of Object.entries({
-      'after export': 'export @mark class Note {}',
-      'on a parameter': 'export class Note { write(@mark line: string) {} }',
-    })) {
-      let source = `import { mark } from './mark';
-${decorated}
-export class Note {}
-`;
+    let after = 'export @mark class Note {}';
+    let parameter = 'export class Note { write(@mark line: string) {} }';
+    let twice = 'export class Note {}';
+    let missing = 'export { missing };';
+    for (let [body, message, at] of [
+      [`${after}\n${twice}`, "'Note' has already been declared", 'Note {}'],
+      [`${parameter}\n${twice}`, "'Note' has already been declared", 'Note {}'],
+      [`${missing}\n${after}`, "'missing' is not defined", 'missing'],
+      [`${missing}\n${parameter}`, "'missing' is not defined", 'missing'],
+      [
+        'export class Note { line = this.#gone; write(@mark line: string) {} }',
+        '#gone is not defined',
+        '#gone',
+      ],
+    ]) {
+      let source = `import { mark } from './mark';\n${body}\n`;
       let { parseError } = await parseModuleIR(
         'https://realm/note.gts',
         source,
       );
       assert.true(
-        parseError?.message.includes("'Note' has already been declared"),
-        `${name}: ${parseError?.message}`,
+        parseError?.message.includes(message),
+        `${body}: ${parseError?.message}`,
       );
-      assert.strictEqual(
-        parseError?.span.start,
-        source.lastIndexOf('Note'),
-        name,
-      );
+      assert.strictEqual(parseError?.span.start, source.lastIndexOf(at), body);
     }
   },
 

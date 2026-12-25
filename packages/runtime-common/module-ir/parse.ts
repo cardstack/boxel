@@ -160,8 +160,8 @@ function blankTemplates(source: string, templates: Templates): string {
 // decorator the compiler accepts: `decorators-legacy` rejects one after
 // `export`, and `decorators` rejects one on a parameter. A module with both gets
 // a parse error, though it compiles. When neither plugin reads a module, the
-// error of the parse that got further is the one that isn't about a decorator
-// the other plugin reads.
+// first one's error says what is wrong with it, unless that error is about a
+// decorator.
 function parseScript(js: string): t.File {
   let options = { ...getBabelOptions(), tokens: false };
   try {
@@ -181,8 +181,8 @@ function parseScript(js: string): t.File {
       if (retryError instanceof RangeError) {
         throw retryError;
       }
-      let posOf = (e: unknown) => (e as { pos?: number }).pos ?? 0;
-      throw posOf(retryError) > posOf(error) ? retryError : error;
+      let { pos } = error as { pos?: number };
+      throw pos !== undefined && js[pos] === '@' ? retryError : error;
     }
   }
 }
