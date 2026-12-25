@@ -149,6 +149,53 @@ export function setKeyLimitNoticeSender(next: SendEvent | undefined): void {
   noticeSender = next;
 }
 
+// A budget's threshold was reached, and which recipients had a notice recorded
+// for it just now, with the id of each notice.
+export interface KeyLimitCrossing {
+  subject: LimitSubject;
+  // The share's realm; absent for a personal key.
+  realmURL?: string;
+  label: string;
+  owner: string;
+  period: BudgetPeriod;
+  threshold: 'high-water' | 'budget';
+  budget: number;
+  used: number;
+  // Seconds since the epoch, when the period's count starts over.
+  resetsAt: number;
+  told: { recipient: string; noticeId: string }[];
+}
+
+export interface KeyLimitsChanged {
+  subject: LimitSubject;
+  limits: KeyLimitsView;
+}
+
+// Follows notices as they are recorded and limits as owners change them, so
+// both can be shown as notifications (`key-limit-threads.ts`). A follower that
+// throws costs neither the call nor the change.
+export interface KeyLimitFollower {
+  crossed(crossing: KeyLimitCrossing): void;
+  changed(change: KeyLimitsChanged): void;
+}
+
+let follower: KeyLimitFollower | undefined;
+
+export function setKeyLimitFollower(next: KeyLimitFollower | undefined): void {
+  follower = next;
+}
+
+function follow(tell: (follower: KeyLimitFollower) => void): void {
+  if (!follower) {
+    return;
+  }
+  try {
+    tell(follower);
+  } catch (error) {
+    log.warn(`could not show a key limit as a notification: ${error}`);
+  }
+}
+
 // The sends under way. A call that crosses a threshold doesn't wait for them,
 // so a slow homeserver never holds up its vendor request.
 let pendingSends = new Set<Promise<void>>();
@@ -697,6 +744,7 @@ async function noticeThresholds(
         budget: limit,
         used,
       });
+      let toldNow: KeyLimitCrossing['told'] = [];
       for (let recipient of recipients) {
         let recorded = await query(dbAdapter, [
           `INSERT INTO key_limit_notices (share_id, key_id, realm_url, label, recipient, owner, period, period_ends_at, threshold, budget) VALUES (`,
@@ -723,7 +771,24 @@ async function noticeThresholds(
         ]);
         if (recorded.length > 0) {
           told.add(recipient);
+          toldNow.push({ recipient, noticeId: String(recorded[0].id) });
         }
+      }
+      if (toldNow.length > 0) {
+        follow((f) =>
+          f.crossed({
+            subject,
+            realmURL: limited.realmURL,
+            label: limited.label,
+            owner: limited.owner,
+            period,
+            threshold,
+            budget: limit,
+            used,
+            resetsAt,
+            told: toldNow,
+          }),
+        );
       }
     }
   } catch (error) {
@@ -844,7 +909,11 @@ export async function setShareLimits(
     ` RETURNING ${KEY_LIMIT_COLUMNS}`,
   ] as Parameters<typeof query>[1]);
   if (row) {
-    return limitsViewOf(row);
+    let limits = limitsViewOf(row);
+    follow((f) =>
+      f.changed({ subject: { kind: 'share', id: shareId }, limits }),
+    );
+    return limits;
   }
   let [share] = await query(dbAdapter, [
     `SELECT realm_url FROM key_shares WHERE id = `,
@@ -896,5 +965,7 @@ export async function setUserKeyLimits(
   if (!row) {
     throw new UserKeyError(404, 'no such key');
   }
-  return limitsViewOf(row);
+  let limits = limitsViewOf(row);
+  follow((f) => f.changed({ subject: { kind: 'key', id: keyId }, limits }));
+  return limits;
 }

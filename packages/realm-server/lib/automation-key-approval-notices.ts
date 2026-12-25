@@ -82,6 +82,16 @@ export function setKeyApprovalNoticeSender(next: SendEvent | undefined): void {
   noticeSender = next;
 }
 
+// Follows each recipient whose notices changed, so they can be shown as
+// notifications (`key-approval-threads.ts`).
+let follower: ((recipient: string) => void) | undefined;
+
+export function setKeyApprovalNoticeFollower(
+  next: ((recipient: string) => void) | undefined,
+): void {
+  follower = next;
+}
+
 let pendingSends = new Set<Promise<void>>();
 
 // Settles every send started so far, for a test that reads what was sent.
@@ -263,6 +273,9 @@ function operationsByRecipient(
 }
 
 function tell(recipients: string[]): void {
+  for (let recipient of new Set(recipients)) {
+    follower?.(recipient);
+  }
   let send = noticeSender;
   if (!send) {
     return;

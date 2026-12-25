@@ -1,11 +1,15 @@
 import type { PgAdapter } from '@cardstack/postgres';
-import type { Realm } from '@cardstack/runtime-common';
+import { logger, type Realm } from '@cardstack/runtime-common';
 import type {
   NotificationAppendInput,
   NotificationEntry,
   NotificationThread,
 } from '@cardstack/runtime-common/notifications';
+import { setKeyApprovalNoticeFollower } from '../automation-key-approval-notices.ts';
+import { setKeyLimitFollower } from '../key-limits.ts';
 import { NotificationFeed, type NotificationListener } from './feed.ts';
+import { KeyApprovalNotifications } from './key-approvals.ts';
+import { noteKeyLimitCrossing, noteKeyLimitsChanged } from './key-limits.ts';
 import { NotificationFiles } from './realm-files.ts';
 import { NotificationStore } from './store.ts';
 
@@ -14,6 +18,8 @@ export {
   NotificationNotFoundError,
   NotificationUndecidedError,
 } from './store.ts';
+
+const log = logger('realm-server:notifications');
 
 const ENABLED_VAR = 'NOTIFICATIONS_ENABLED';
 
@@ -33,6 +39,9 @@ export class Notifications {
   readonly store: NotificationStore;
   readonly files: NotificationFiles;
   private readonly feed: NotificationFeed;
+  private readonly keyApprovals: KeyApprovalNotifications;
+  // What senders told of, one at a time: a key's warning before its limit.
+  private noting: Promise<void> = Promise.resolve();
 
   constructor({
     dbAdapter,
@@ -53,6 +62,7 @@ export class Notifications {
       clock,
       store: this.store,
     });
+    this.keyApprovals = new KeyApprovalNotifications(dbAdapter, this.store);
     this.feed = new NotificationFeed({
       dbAdapter,
       find: (user, id) => this.store.find(user, id),
@@ -63,9 +73,31 @@ export class Notifications {
   async start(): Promise<void> {
     await this.feed.start();
     this.files.start();
+    setKeyApprovalNoticeFollower((user) => void this.keyApprovals.follow(user));
+    setKeyLimitFollower({
+      crossed: (crossing) =>
+        this.note(() => noteKeyLimitCrossing(this.store, crossing)),
+      changed: (change) =>
+        this.note(() => noteKeyLimitsChanged(this.store, change)),
+    });
+  }
+
+  private note(work: () => Promise<void>): void {
+    this.noting = this.noting.then(work).catch((error) => {
+      log.warn(`could not add a key limit to a user's notifications: ${error}`);
+    });
+  }
+
+  /** Settles once what senders told of so far is stored. */
+  async settled(): Promise<void> {
+    await this.noting;
   }
 
   async close(): Promise<void> {
+    setKeyLimitFollower(undefined);
+    setKeyApprovalNoticeFollower(undefined);
+    this.keyApprovals.close();
+    await this.noting;
     await this.feed.close();
     await this.files.close();
   }
@@ -78,14 +110,16 @@ export class Notifications {
   }
 
   /**
-   * Every thread of the user's, newest first. None at all may mean Postgres
-   * lost them, so the realm is asked once.
+   * Every thread of the user's, newest first, with what began to wait for them
+   * before this server was up. None at all may mean Postgres lost them, so the
+   * realm is asked first: it knows what they were told already.
    */
   async list(userId: string): Promise<NotificationThread[]> {
-    let threads = await this.store.list(userId);
-    return threads.length === 0 && (await this.files.rebuild(userId)) > 0
-      ? await this.store.list(userId)
-      : threads;
+    if ((await this.store.list(userId)).length === 0) {
+      await this.files.rebuild(userId);
+    }
+    await this.keyApprovals.follow(userId);
+    return await this.store.list(userId);
   }
 
   get(
