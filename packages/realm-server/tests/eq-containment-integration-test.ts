@@ -587,5 +587,90 @@ module(basename(import.meta.filename), function () {
         'two NOTs cancel: positive polarity uses `@>`',
       );
     });
+
+    test('deduplicates redundant types @> across nested on/every/type filters', async function (assert) {
+      let countTypesContains = (sql: string) =>
+        (sql.match(/COALESCE\(\s*i\.types\s*,\s*'\[\]'::jsonb\)\s*@>/g) ?? [])
+          .length;
+
+      await engine.searchCards(new URL(testRealmURL), {
+        filter: { on: policyRef, eq: { policyId: 'P1' } },
+      });
+      let baselineCount = countTypesContains(lastFilterSql());
+      assert.ok(baselineCount >= 1, 'baseline query emits types @>');
+      executedSql.length = 0;
+
+      let { cards, meta } = await engine.searchCards(new URL(testRealmURL), {
+        filter: {
+          on: policyRef,
+          every: [
+            { type: policyRef },
+            { on: policyRef, eq: { policyId: 'P1' } },
+          ],
+        },
+      });
+      assert.strictEqual(meta.page.total, 1);
+      assert.deepEqual(ids(cards), [`${testRealmURL}Policy/p1`]);
+      assert.ok(usesFieldContainment(), 'positive eq still uses `@>`');
+      assert.strictEqual(
+        countTypesContains(lastFilterSql()),
+        baselineCount,
+        'emits types @> only once instead of repeating it and squaring selectivity in Postgres',
+      );
+    });
+
+    test('deduplicates redundant outer on type condition inside any branches', async function (assert) {
+      let countTypesContains = (sql: string) =>
+        (sql.match(/COALESCE\(\s*i\.types\s*,\s*'\[\]'::jsonb\)\s*@>/g) ?? [])
+          .length;
+
+      await engine.searchCards(new URL(testRealmURL), {
+        filter: { on: policyRef, eq: { policyId: 'P1' } },
+      });
+      let baselineCount = countTypesContains(lastFilterSql());
+      executedSql.length = 0;
+
+      let { cards, meta } = await engine.searchCards(new URL(testRealmURL), {
+        filter: {
+          on: policyRef,
+          any: [
+            { on: policyRef, eq: { policyId: 'P1' } },
+            { on: policyRef, eq: { policyId: 'P2' } },
+          ],
+        },
+      });
+      assert.strictEqual(meta.page.total, 2);
+      assert.deepEqual(ids(cards), [
+        `${testRealmURL}Policy/p1`,
+        `${testRealmURL}Policy/p2`,
+      ]);
+      assert.strictEqual(
+        countTypesContains(lastFilterSql()),
+        baselineCount,
+        'outer on type condition is not repeated inside any branches',
+      );
+    });
+
+    test('deduplicates repeated values in an in filter', async function (assert) {
+      let { cards, meta } = await engine.searchCards(new URL(testRealmURL), {
+        filter: {
+          on: policyRef,
+          in: { policyId: ['P1', 'P1', 'P2', 'P1'] },
+        },
+      });
+      assert.strictEqual(meta.page.total, 2);
+      assert.deepEqual(ids(cards), [
+        `${testRealmURL}Policy/p1`,
+        `${testRealmURL}Policy/p2`,
+      ]);
+      let inClause = lastFilterSql().match(/IN\s*\(([^)]+)\)/);
+      assert.ok(inClause, 'emits an IN (...) clause');
+      let bindCount = (inClause![1].match(/\$\d+/g) ?? []).length;
+      assert.strictEqual(
+        bindCount,
+        2,
+        'repeated values in `in` are deduplicated before binding',
+      );
+    });
   });
 });
