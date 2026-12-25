@@ -476,6 +476,17 @@ only from 2.51 on, and `bloomWithSeveralPaths` says whether the git in use
 does. With it off, the default, the reader runs one `git log` per filter and
 merges the results in history order, which is correct on any git.
 
+A reader on another host of the shared file system can see a new
+`refs/heads/main` before the objects it names. A read that finds an object
+missing, whether git fails on it or reports it missing, starts again from
+HEAD after 0.2, 0.4, 0.8, 1.6, 3.2 and 6.4 s (`missingObjectRetryDelaysMs`), and
+lists the object directories first, which may refresh what the host's
+client cached. Each retry logs a warning on `realm-historian:reader`, and a
+read that then succeeds logs how long it took. A revision that doesn't
+exist answers `revision-not-found` once the last minute's commits on `main`
+can be read, which is at once unless one of them is itself still missing,
+and a corrupt object fails at once.
+
 ## Scripts
 
 `scripts/scan.ts` appends a `scan` event for each realm a deploy wrote to
