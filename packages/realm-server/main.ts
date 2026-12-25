@@ -1,6 +1,11 @@
 import './instrument.ts';
 import './setup-logger.ts'; // This should be first
 import './lib/wtfnode-on-signal.ts';
+import { findOrMountRealm } from './lib/realm-routing.ts';
+import {
+  Notifications,
+  readNotificationsEnabled,
+} from './lib/notifications/index.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
 import { readConnectEnabled } from './lib/boxel-connect.ts';
 import {
@@ -785,6 +790,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   let fileChangesListener: RealmFileChangesListener | undefined;
   let indexUpdatedListener: RealmIndexUpdatedListener | undefined;
   let jobsFinishedListener: JobsFinishedListener | undefined;
+  let notifications: Notifications | undefined;
   let moduleCacheInvalidationListener:
     | ModuleCacheInvalidationListener
     | undefined;
@@ -1091,7 +1097,18 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     },
   });
 
+  if (readNotificationsEnabled()) {
+    notifications = new Notifications({
+      dbAdapter,
+      realmsRootPath,
+      serverURL: new URL(serverURL),
+      realmFor: (url) =>
+        findOrMountRealm(url, { realms, reconciler: reconciler!, dbAdapter }),
+    });
+  }
+
   let server = new RealmServer({
+    ...(notifications ? { notifications } : {}),
     realms,
     reconciler,
     mediaCacheAdapter,
@@ -1216,6 +1233,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           indexUpdatedListener?.shutDown(),
           jobsFinishedListener?.shutDown(),
           moduleCacheInvalidationListener?.shutDown(),
+          notifications?.close(),
           moduleCacheCoordinator?.shutDown(),
           livenessResponder?.stop(),
           sessionSampling.stop(),
@@ -1396,6 +1414,8 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     definitionLookup,
   });
   await moduleCacheInvalidationListener.start();
+
+  await notifications?.start();
 
   let actualPort =
     (httpServer.address() as import('net').AddressInfo | null)?.port ?? port;

@@ -1,3 +1,4 @@
+import type { Notifications } from './lib/notifications/index.ts';
 import type { McpTool } from '@cardstack/mcp-server/src/types';
 import Koa from 'koa';
 import cors from '@koa/cors';
@@ -774,6 +775,7 @@ export class RealmServer {
   private accountSwitcherEnabled: boolean;
   private googleSignIn: GoogleSignInConfig | undefined;
   private connectEnabled: boolean;
+  private notifications: Notifications | undefined;
   private oauthProvider: OAuthProviderService | undefined;
   private cachedApp: ReturnType<RealmServer['buildApp']> | undefined;
   // Built with the app, by `buildApp`.
@@ -818,6 +820,7 @@ export class RealmServer {
     accountSwitcherEnabled = false,
     googleSignIn,
     connectEnabled = false,
+    notifications,
     oauthProvider,
     oauthNewClientLimit,
     oauthUnconnectedClientCap,
@@ -910,6 +913,8 @@ export class RealmServer {
     googleSignIn?: GoogleSignInConfig;
     // Turns Boxel Connect on (see `lib/boxel-connect.ts`). Off unless set.
     connectEnabled?: boolean;
+    // Users' notifications. Absent, this server has none.
+    notifications?: Notifications;
     // Turns on Boxel's OAuth provider (see `lib/oauth-provider/`), whose
     // pages are on the secure origin, so it needs `secureOriginURL` too.
     // Unset, the provider is off and none of its routes are served.
@@ -1018,6 +1023,7 @@ export class RealmServer {
     this.googleSignIn = googleSignIn;
     this.accountSwitcherEnabled = accountSwitcherEnabled;
     this.connectEnabled = connectEnabled;
+    this.notifications = notifications;
     this.secureOrigin = secureOriginURL
       ? createSecureOrigin(
           secureOriginURL,
@@ -1265,6 +1271,7 @@ export class RealmServer {
           secureOriginURL: this.secureOrigin?.url,
           googleSignIn: this.googleSignIn,
           connectEnabled: this.connectEnabled,
+          ...(this.notifications ? { notifications: this.notifications } : {}),
           oauthProvider: this.oauthProvider,
         })).routes(),
       )
