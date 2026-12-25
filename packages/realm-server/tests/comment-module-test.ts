@@ -35,6 +35,7 @@ const ALL_CODES = [
     ...TRANSLATOR_CODES,
     'import-cycle',
     'class-name-hidden',
+    'table-changed',
   ]),
 ];
 

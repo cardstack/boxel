@@ -169,11 +169,17 @@ export async function convertRealm({
         field.field,
       );
       if (field.why === 'rejected') {
-        for (let { code, span, at } of field.reasons) {
-          let module = at?.module ?? moduleURL;
-          addReason(reasons, code, module, moduleURL);
-          if (own.has(module)) {
-            comment(module, code, span);
+        for (let { code, span, at, changedAt } of field.reasons) {
+          // What a table's reader can't copy is fixed where the table changes.
+          let causes = changedAt?.map((place) => ({
+            code: 'table-changed' as const,
+            ...place,
+          })) ?? [{ code, module: at?.module ?? moduleURL, span }];
+          for (let { code, module, span } of causes) {
+            addReason(reasons, code, module, moduleURL);
+            if (own.has(module)) {
+              comment(module, code, span);
+            }
           }
         }
         continue;

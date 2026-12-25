@@ -526,6 +526,9 @@ export const price = (n: number) => n * RATES.silver;
       [`${REALM}rates.ts`]: `export const RATES = { gold: 1, silver: 2 };\n`,
       [`${REALM}setup.ts`]: setup,
     });
+    let changed = [
+      { code: 'table-changed' as const, module: `${REALM}setup.ts` },
+    ];
     for (let setup of [
       `import { RATES } from './rates';\nRATES.gold = 100;\n`,
       `import { RATES as rates } from './all';\nObject.assign(rates, { gold: 100 });\n`,
@@ -535,23 +538,64 @@ export const price = (n: number) => n * RATES.silver;
       `import { rates } from './mixed';\nrates.RATES.gold = 100;\n`,
       `import * as mixed from './mixed';\nregister(mixed);\n`,
     ]) {
-      let { files: changed, report } = await convert(files(setup));
+      let { files: output, report } = await convert(files(setup));
       assert.deepEqual(
         report.definitions.map(({ outcome, fields }) => [
           outcome,
           ...fields.map(({ reasons }) => reasons),
         ]),
-        [
-          [
-            'commented',
-            [{ code: 'free-variable' }],
-            [{ code: 'free-variable', module: `${REALM}money.ts` }],
-          ],
-        ],
+        [['commented', changed, changed]],
         setup,
       );
-      assert.false(changed.some(({ source }) => source.includes('jq`')));
+      // The comment is right above the code that changes the table, and in no
+      // other file.
+      let [imported, change] = setup.split('\n');
+      assert.deepEqual(
+        output.map(({ moduleURL, source }) => [
+          moduleURL,
+          source.replace(
+            /\/\* @boxel-codemod[^]*? \* table-changed: [^]*?\*\//,
+            '…',
+          ),
+        ]),
+        [[`${REALM}setup.ts`, `${imported}\n…\n${change}\n`]],
+      );
+      assert.true(
+        output[0].source.includes("keeps Boxel's BXL codemod from converting"),
+        output[0].source,
+      );
+      assert.true(
+        realmReportMarkdown(report).includes(
+          '- `Card.price` in `card.gts`, because of `setup.ts`',
+        ),
+      );
     }
+
+    // Each place that changes it is commented, a template's at its import, and
+    // the one in the card's own module.
+    let several = await convert({
+      ...files(`import { RATES } from './rates';\nRATES.gold = 100;\n`),
+      [`${REALM}card.gts`]: `${card}RATES.gold = 2;\n`,
+      [`${REALM}page.gts`]: `import { RATES } from './rates';
+<template><Edit @rates={{RATES}} /></template>
+`,
+    });
+    assert.deepEqual(several.report.definitions[0].fields[0].reasons, [
+      { code: 'table-changed' },
+      { code: 'table-changed', module: `${REALM}page.gts` },
+      { code: 'table-changed', module: `${REALM}setup.ts` },
+    ]);
+    assert.deepEqual(
+      several.files.map(({ moduleURL, source }) => [
+        moduleURL,
+        /\*\/\n(.*)/.exec(source)?.[1],
+      ]),
+      [
+        [`${REALM}card.gts`, 'RATES.gold = 2;'],
+        [`${REALM}page.gts`, "import { RATES } from './rates';"],
+        [`${REALM}setup.ts`, 'RATES.gold = 100;'],
+      ],
+    );
 
     // Neither changes the table: one only reads it, and the other's namespace
     // doesn't hold it.
@@ -602,8 +646,16 @@ export const price = (n: number) => n * RATES.gold;
       },
       { canWriteRealm: () => true },
     );
-    assert.deepEqual(files, []);
-    assert.deepEqual(report.summary.reasons, { 'free-variable': 1 });
+    assert.deepEqual(
+      files.map(({ moduleURL }) => moduleURL),
+      [`${REALM}setup.ts`],
+    );
+    let markdown = realmReportMarkdown(report);
+    assert.true(
+      markdown.includes('- `Card.price` in `card.gts`, because of `setup.ts`'),
+      markdown,
+    );
+    assert.false(markdown.includes('## Left because'), markdown);
   });
 
   test('says which constants a converted field holds the values of', async function (assert) {

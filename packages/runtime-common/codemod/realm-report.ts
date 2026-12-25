@@ -14,8 +14,9 @@ export type ReportedCode = ReasonCode | WaitingCode;
 export interface ReportedReason {
   code: ReportedCode;
   // The module the reason is in, when it isn't the definition's own: a shared
-  // function's, or for `module-not-writable` and `helpers-unwritten`, the
-  // module that needs a helper added.
+  // function's, for `table-changed` the one that may change the table, or for
+  // `module-not-writable` and `helpers-unwritten`, the one that needs a helper
+  // added.
   module?: string;
 }
 
@@ -220,7 +221,7 @@ export function realmReportMarkdown(report: RealmReport): string {
       ),
       ...section(
         'Left because of something outside the converted files',
-        'The cause is a function in another workspace or in a file the codemod was told to leave alone, or the codemod itself, so no comment marks these. You can write any of them as a BXL formula yourself.',
+        'The cause is code in another workspace or in a file the codemod was told to leave alone, or the codemod itself, so no comment marks these. You can write any of them as a BXL formula yourself.',
         byReason(waiting),
       ),
       ...section(

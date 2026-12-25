@@ -1,8 +1,9 @@
 import type { NodePath } from '@babel/traverse';
 import type * as t from '@babel/types';
+import { isEqual, uniqWith } from 'lodash-es';
 
 import { parseProgram } from '../module-ir/parse.ts';
-import { unwrap } from '../module-ir/syntax.ts';
+import { spanOf, unwrap } from '../module-ir/syntax.ts';
 import type { ModuleIR, Ref } from '../module-ir/types.ts';
 import {
   isInTemplate,
@@ -21,6 +22,7 @@ import {
   type EnclosingModule,
   type HelperFunction,
   type HelperNode,
+  type ModulePlace,
   type TranslatedFunction,
   type TranslatedHelper,
   type TranslatorReason,
@@ -66,6 +68,9 @@ export class HelperTranslator {
   // The imports in `others` that could name a table, once they are read.
   #otherImports: TableImport[] | undefined;
   #held = new Map<HelperModule, ReadonlySet<string>>();
+  // Where each table that can't be copied may change, by the identifier that
+  // the code reading it starts with.
+  #changes = new WeakMap<t.Node, ModulePlace[]>();
 
   constructor(lookupModule: LookupModule, others: ModuleSource[] = []) {
     this.#lookupModule = lookupModule;
@@ -219,18 +224,31 @@ export class HelperTranslator {
         let within = helper ? this.#modules.get(helper.module)! : module;
         let found = this.#find(node, within, missing);
         let value = found?.module.constants.get(found.local);
-        if (
-          value === undefined ||
-          (value !== null &&
-            typeof value === 'object' &&
-            !this.#isOnlyRead(found!, value, missing))
-        ) {
+        if (value === undefined) {
           return undefined;
+        }
+        if (value !== null && typeof value === 'object') {
+          if (!this.#otherImports) {
+            missing.set('others', () => this.#readOtherImports());
+            return undefined;
+          }
+          let changes = this.#changesIn(
+            found!,
+            value,
+            this.#otherImports,
+            missing,
+          );
+          if (changes.length > 0) {
+            let name = node.type === 'MemberExpression' ? node.object : node;
+            this.#changes.set(name, changes);
+            return undefined;
+          }
         }
         let read = { module: found!.module.ir.moduleURL, name: found!.local };
         constants.set(JSON.stringify([read.module, read.name]), read);
         return value;
       },
+      changesTo: (node) => this.#changes.get(node),
       returnedBy: (helper) =>
         // A helper that calls itself is a reason of its own.
         translating.has(helper) ? {} : translationOf(helper, missing).returned,
@@ -411,17 +429,14 @@ export class HelperTranslator {
     return found === 'unreadable' ? undefined : found;
   }
 
-  // Whether the module that declares a table, each one it was found through and
-  // the other modules only read it, whatever names they import it by.
-  #isOnlyRead(
+  // Where the module that declares a table, each one it was found through and
+  // the other modules do more than read it, whatever names they import it by.
+  #changesIn(
     { module, local, through }: Declared,
     value: ConstantValue,
+    otherImports: TableImport[],
     missing: Missing,
-  ): boolean {
-    if (!this.#otherImports) {
-      missing.set('others', () => this.#readOtherImports());
-      return false;
-    }
+  ): ModulePlace[] {
     let mayBeTable = (named: Named) =>
       named.local === '*'
         ? this.#heldBy(named.module, missing).has(bindingKey({ module, local }))
@@ -430,7 +445,7 @@ export class HelperTranslator {
     let reads = (path: NodePath, named: Named[]): boolean =>
       named.filter(mayBeTable).every((found) => {
         if (found.local !== '*') {
-          return isTableOnlyRead([path], value);
+          return isTableOnlyRead(path, value);
         }
         let member = path.parentPath!;
         return (
@@ -452,15 +467,30 @@ export class HelperTranslator {
         named: this.#mayName(binding, importer, missing),
       })),
     );
-    return (
-      !module.isInTemplate(local) &&
-      isTableOnlyRead(module.references(local), value) &&
-      [...imports, ...this.#otherImports].every(
-        ({ importer, local, named }) =>
-          !named.some(mayBeTable) ||
-          (!importer.isInTemplate(local) &&
-            importer.references(local).every((path) => reads(path, named))),
-      )
+    let changes = (
+      within: HelperModule,
+      name: string,
+      isRead: (path: NodePath) => boolean,
+    ): ModulePlace[] =>
+      [
+        // A template's own code isn't parsed, so the name's declaration stands
+        // for it.
+        ...(within.isInTemplate(name) ? [within.declarationOf(name)!] : []),
+        ...within
+          .references(name)
+          .filter((path) => !isRead(path))
+          .map(({ node }) => node),
+      ].map((node) => ({ module: within.ir.moduleURL, span: spanOf(node) }));
+    return uniqWith(
+      [
+        ...changes(module, local, (path) => isTableOnlyRead(path, value)),
+        ...[...imports, ...otherImports]
+          .filter(({ named }) => named.some(mayBeTable))
+          .flatMap(({ importer, local, named }) =>
+            changes(importer, local, (path) => reads(path, named)),
+          ),
+      ],
+      isEqual,
     );
   }
 
@@ -716,6 +746,8 @@ interface HelperModule extends ModuleSource {
   constants: ReadonlyMap<string, ConstantValue>;
   // Where its code names a top-level binding.
   references(local: string): NodePath[];
+  // What declares or imports a top-level binding.
+  declarationOf(local: string): t.Node | undefined;
   // Whether a template of it has the name in it.
   isInTemplate(local: string): boolean;
   // The BXL helpers it has already, by name.
@@ -780,6 +812,7 @@ async function readHelperModule({
       functions: new Map(),
       constants: new Map(),
       references: () => [],
+      declarationOf: () => undefined,
       isInTemplate: () => false,
       written: new Map(),
       loads: new Set(),
@@ -881,6 +914,9 @@ async function readHelperModule({
     ),
     constants,
     references: (local) => bindings[local]?.referencePaths ?? [],
+    declarationOf: (local) =>
+      bindings[local]?.path.node ??
+      program.node.body.find(({ type }) => type === 'ExportDefaultDeclaration'),
     isInTemplate: (local) => isInTemplate(program.scope, local),
     written,
     loads: loadsOf(program),

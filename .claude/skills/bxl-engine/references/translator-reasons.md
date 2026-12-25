@@ -422,6 +422,7 @@ or an array or object of literals, nested to any depth.
   methods such as `map`, `find` and `join` are reads. Any other use, such as
   passing the table to a function, returning it, storing it or naming it in a
   template, makes it a `free-variable`, whether or not it changes the table.
+  The reason's `changedAt` lists those uses.
   A primitive, or a table's property that holds one, can be used in any way.
 - **A lookup that may find nothing translates only where `null` does the
   same.** JavaScript gives `undefined` for a key the table lacks, and BXL

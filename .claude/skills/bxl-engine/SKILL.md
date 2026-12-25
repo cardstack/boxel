@@ -1136,9 +1136,9 @@ helper or other top-level statement that holds each one.
   own span, because only the card's author can move the function or rename the
   class expression.
 - **`reason-messages.ts` holds one message for each code** the parser, the
-  resolver and the translator give, and for `import-cycle` and
-  `class-name-hidden`, with the link to its entry in
-  `docs/card-definition-syntax.md`. Those two and a code only the translator
+  resolver and the translator give, and for `import-cycle`,
+  `class-name-hidden` and `table-changed`, with the link to its entry in
+  `docs/card-definition-syntax.md`. Those three and a code only the translator
   gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or
@@ -1173,8 +1173,10 @@ a platform job can all call it.
   file that needs it, or one that needs that one, and so on.
 - **It checks every module it is given for changes to a lookup table.** When
   one imports a table and does more with it than read it, each field that reads
-  the table is left as `free-variable`, even if the card never imports that
-  module. A namespace import counts only when
+  the table is left, even if the card never imports that module. The reason is
+  `table-changed`, and it and its comment are in the module that may change the
+  table, at each place that does, since that is the code to fix. The translator
+  gives those places as `changedAt` on its `free-variable`. A namespace import counts only when
   its module's exports, re-exports included, hold the table. The check can't see
   a change made in another realm, or in a module of this one that isn't in
   `modules` or can't be read, unless the table is imported through that module.
@@ -1229,7 +1231,8 @@ the `module` and `name` of each constant whose value its formula or a helper it
 calls was written with. A later edit to one doesn't reach the field. A converted
 field can have reasons too, for another of its options. A reason is a `code`,
 and a `module` when it isn't in the definition's own: the module of a shared
-function that can't be translated, or the one that needs the helper.
+function that can't be translated, the one that may change a table, or the one
+that needs the helper.
 
 Its tests are in `realm-server/tests/convert-realm-test.ts`, and need no stack.
 
