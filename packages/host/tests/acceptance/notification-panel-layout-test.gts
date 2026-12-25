@@ -147,7 +147,12 @@ module('Acceptance | notification panel layout', function (hooks) {
     await widen(800);
     await click('[data-test-notification-bell]');
     assert.true(overlap(box(PANEL), box('[data-stack-card]')));
-    assert.false(overlap(box(PANEL), box('[data-test-close-button]')));
+    let { left, top, width, height } = box('[data-test-close-button]');
+    let hit = document.elementFromPoint(left + width / 2, top + height / 4);
+    assert.ok(
+      hit?.closest('[data-test-close-button]'),
+      'the upper half of the button is the button',
+    );
   });
 
   test('a click on the card closes the panel beside it', async function (assert) {

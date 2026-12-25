@@ -252,11 +252,9 @@ const PICTURES: Record<string, () => Promise<Uint8Array>> = {
     await openPanel(page);
     await page.click(`${PANEL} article button[aria-label^="Dismiss"]`);
     await wait(800);
-    await page.click(`${PANEL} button[aria-label="More"]`);
-    await wait(500);
     await page.evaluate(() => {
-      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-        .find((item) => item.textContent?.includes('Resolved ('))!
+      [...document.querySelectorAll<HTMLElement>('[role="tab"]')]
+        .find((tab) => tab.textContent?.trim() === 'Resolved')!
         .click();
     });
     await wait(800);

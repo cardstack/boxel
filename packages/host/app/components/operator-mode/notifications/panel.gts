@@ -1,12 +1,12 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { array } from '@ember/helper';
 import { on } from '@ember/modifier';
+import { guidFor } from '@ember/object/internals';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import ChevronDown from '@cardstack/boxel-icons/chevron-down';
-import ChevronLeft from '@cardstack/boxel-icons/chevron-left';
 import ChevronUp from '@cardstack/boxel-icons/chevron-up';
 import Clock from '@cardstack/boxel-icons/clock';
 import Ellipsis from '@cardstack/boxel-icons/ellipsis';
@@ -19,6 +19,7 @@ import { Button } from '@cardstack/pretui/components/button';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Menu } from '@cardstack/pretui/components/menu';
 import { SearchInput } from '@cardstack/pretui/components/search-input';
+import { Tabs, tabIdFor } from '@cardstack/pretui/components/tabs';
 import { eq } from '@cardstack/pretui/helpers';
 
 import { modifier } from 'ember-modifier';
@@ -48,7 +49,8 @@ interface Signature {
 // What each group asks of the user, least pressing first.
 const GROUPS = ['Worth a look', 'Waiting for your OK', 'Stopped'];
 
-const EMPTY: Record<Exclude<NotificationTab, 'needs'>, string> = {
+const EMPTY: Record<NotificationTab, string> = {
+  needs: 'Nothing needs you.',
   snoozed: 'Nothing snoozed.',
   resolved: 'Nothing resolved yet.',
 };
@@ -88,12 +90,25 @@ export default class NotificationPanel extends Component<Signature> {
   // Set once the user has turned desktop banners on from here, so the
   // browser's answer is confirmed.
   @tracked private hasAskedForBanners = false;
-  private get title() {
-    let { tab, items } = this.notifications;
-    if (tab !== 'needs') {
-      return tab === 'snoozed' ? 'Snoozed' : 'Resolved';
-    }
-    return items.length ? 'Alerts' : 'Nothing needs you';
+
+  private panelId = `${guidFor(this)}-panel`;
+
+  // Snoozed ones come back by themselves, so how many there are is worth
+  // saying. Resolved ones only pile up.
+  private get tabs() {
+    let snoozed = this.notifications.countIn('snoozed');
+    return [
+      { value: 'needs', label: 'Alerts' },
+      { value: 'snoozed', label: snoozed ? `Snoozed ${snoozed}` : 'Snoozed' },
+      { value: 'resolved', label: 'Resolved' },
+    ];
+  }
+
+  private showTab = (tab: string) =>
+    this.notifications.showTab(tab as NotificationTab);
+
+  private get tabId() {
+    return tabIdFor(this.panelId, this.notifications.tab);
   }
 
   private search = (query: string) => {
@@ -112,12 +127,6 @@ export default class NotificationPanel extends Component<Signature> {
   private get isSearching() {
     return this.notifications.query.trim() !== '';
   }
-
-  private get isFiltered() {
-    return this.notifications.tab !== 'needs';
-  }
-
-  private goBack = () => this.notifications.showTab('needs');
 
   private get found() {
     let { length } = this.notifications.lines;
@@ -176,7 +185,6 @@ export default class NotificationPanel extends Component<Signature> {
 
   private get menu() {
     let { notifications } = this;
-    let { countIn, showTab } = notifications;
     let cleared = 0;
     let clears = (
       [
@@ -197,27 +205,19 @@ export default class NotificationPanel extends Component<Signature> {
       };
     });
     return [
-      {
-        label: `Snoozed (${countIn('snoozed')})`,
-        onSelect: () => showTab('snoozed'),
-      },
-      {
-        label: `Resolved (${countIn('resolved')})`,
-        onSelect: () => showTab('resolved'),
-      },
       ...(clears.length
         ? [
-            '---' as const,
             { label: 'Mark all read', onSelect: notifications.markAllRead },
+            '---' as const,
             ...clears,
+            ...(notifications.hasApprovals
+              ? [{ label: 'Approvals come back tomorrow', disabled: true }]
+              : []),
           ]
-        : []),
-      ...(notifications.hasApprovals
-        ? [{ label: 'Approvals come back tomorrow', disabled: true }]
         : []),
       ...(this.canAskForBanners
         ? [
-            '---' as const,
+            ...(clears.length ? ['---' as const] : []),
             { label: 'Turn on desktop banners', onSelect: this.askForBanners },
           ]
         : []),
@@ -271,7 +271,7 @@ export default class NotificationPanel extends Component<Signature> {
 
   private get empty() {
     let { items, lines, tab } = this.notifications;
-    return this.isSearching || tab === 'needs' || items.length || lines.length
+    return this.isSearching || items.length || lines.length
       ? undefined
       : EMPTY[tab];
   }
@@ -391,19 +391,15 @@ export default class NotificationPanel extends Component<Signature> {
             data-test-notification-search-toggle
           />
         {{else}}
-          {{#if this.isFiltered}}
-            <IconButton
-              class='back'
-              @icon={{ChevronLeft}}
-              @size='sm'
-              @tone='neutral'
-              @appearance='plain'
-              @label='Back to Alerts'
-              {{on 'click' this.goBack}}
-              data-test-notifications-back
-            />
-          {{/if}}
-          <h2>{{this.title}}</h2>
+          <Tabs
+            class='tabs'
+            @label='Alerts'
+            @options={{this.tabs}}
+            @value={{this.notifications.tab}}
+            @onValueChange={{this.showTab}}
+            @panelId={{this.panelId}}
+            data-test-notification-tabs
+          />
           <IconButton
             @icon={{Search}}
             @size='sm'
@@ -414,19 +410,21 @@ export default class NotificationPanel extends Component<Signature> {
             data-test-notification-search-toggle
           />
         {{/if}}
-        <Menu @items={{this.menu}} @label='More' @align='end'>
-          <:trigger as |_open toggle|>
-            <IconButton
-              @icon={{Ellipsis}}
-              @size='sm'
-              @tone='neutral'
-              @appearance='plain'
-              @label='More'
-              {{on 'click' toggle}}
-              data-test-notifications-menu
-            />
-          </:trigger>
-        </Menu>
+        {{#if this.menu.length}}
+          <Menu @items={{this.menu}} @label='More' @align='end'>
+            <:trigger as |_open toggle|>
+              <IconButton
+                @icon={{Ellipsis}}
+                @size='sm'
+                @tone='neutral'
+                @appearance='plain'
+                @label='More'
+                {{on 'click' toggle}}
+                data-test-notifications-menu
+              />
+            </:trigger>
+          </Menu>
+        {{/if}}
       </header>
       {{#if this.notifications.isOffline}}
         <p class='say' role='status' data-test-notifications-offline>
@@ -455,7 +453,12 @@ export default class NotificationPanel extends Component<Signature> {
           >Undo all</Button>
         </p>
       {{/if}}
-      <div class='scroller'>
+      <div
+        class='scroller'
+        role='tabpanel'
+        id={{this.panelId}}
+        aria-labelledby={{this.tabId}}
+      >
         {{! One list for each tab and for a search, so changing between them
             shows it at once: only what changes in a list moves. }}
         {{#each (array this.listKey) key='@identity'}}
@@ -550,31 +553,28 @@ export default class NotificationPanel extends Component<Signature> {
       .panel:focus {
         outline: none;
       }
+      /* The tabs stand on its lower edge, which is their rail. */
       header {
         display: flex;
         flex: none;
         align-items: center;
         gap: var(--step-4);
-        padding: var(--step-8) var(--step-8) var(--step-4) 1rem;
+        padding: var(--step-4) var(--step-8) 0;
+        box-shadow: inset 0 -1px var(--border);
       }
-      .back {
-        margin-left: calc(-1 * var(--step-8));
+      .tabs {
+        flex: 1;
+        align-self: flex-end;
+        min-width: 0;
+        --border: transparent;
       }
       .field {
         flex: 1;
         min-width: 0;
-        margin-left: calc(-1 * var(--step-8));
       }
-      h2,
       h3,
       p {
         margin: 0;
-      }
-      h2 {
-        flex: 1;
-        font-size: var(--type-read);
-        line-height: 1.25rem;
-        font-weight: 600;
       }
       h3 {
         display: flex;
@@ -591,12 +591,12 @@ export default class NotificationPanel extends Component<Signature> {
         margin-left: var(--group-indent);
       }
       .say {
-        padding: 0 1rem var(--step-8);
+        padding: var(--step-8) 1rem 0;
         color: var(--ink-2);
       }
       .scroller {
         min-height: 0;
-        padding: 0 var(--step-8) var(--step-8);
+        padding: var(--step-8);
         overflow-y: auto;
       }
       .list {

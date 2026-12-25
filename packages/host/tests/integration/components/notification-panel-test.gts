@@ -291,6 +291,15 @@ module('Integration | notification panel', function (hooks) {
     await click(choices.at(-1)!);
   }
 
+  async function tab(label: string) {
+    let tabs = [
+      ...document.querySelectorAll(
+        '[data-test-notification-tabs] [role="tab"]',
+      ),
+    ];
+    await click(tabs.find((one) => one.textContent?.trim() === label)!);
+  }
+
   async function show() {
     await renderClosed();
     await click('[data-test-notification-bell]');
@@ -347,15 +356,14 @@ module('Integration | notification panel', function (hooks) {
     await show();
     await click('[data-test-notification-snooze]');
     assert.dom('[data-test-notification="key"]').doesNotExist();
-    await click('[data-test-notifications-menu]');
-    await choose('Snoozed (1)');
+    await tab('Snoozed 1');
     assert
       .dom('[data-test-notification="key"]')
       .includesText('Back tomorrow at 9:00 AM');
     await click('[data-test-notification-toggle]');
     assert.dom('[data-test-notification-open]').exists('it still leads there');
     await click('[data-test-notification-wake]');
-    await click('[data-test-notifications-back]');
+    await tab('Alerts');
     assert.dom('[data-test-notification="key"]').exists();
   });
 
@@ -517,7 +525,9 @@ module('Integration | notification panel', function (hooks) {
     assert
       .dom('[data-test-notification-section="Stopped"] h3')
       .hasText('Stopped', 'each group has its own heading');
-    assert.dom('[data-test-notification-panel] h2').hasText('Alerts');
+    assert
+      .dom('[data-test-notification-tabs] [aria-selected="true"]')
+      .hasText('Alerts');
     let note = (id: string) =>
       `[data-test-notification="${id}"] [data-test-notification-note]`;
     assert.dom(note('stopped')).doesNotExist('the open row says it in full');
@@ -564,12 +574,11 @@ module('Integration | notification panel', function (hooks) {
       ['f1', 'f2', 'f3', 'elsewhere'].map((id) => held.get(id)!.status),
       ['resolved', 'resolved', 'resolved', 'needs-attention'],
     );
-    await click('[data-test-notifications-menu]');
-    await choose('Resolved (1)');
+    await tab('Resolved');
     await click('[data-test-notification-toggle]');
     await click('[data-test-notification-undo]');
     assert.dom('[data-test-notification-count]').hasText('3', 'undone as one');
-    await click('[data-test-notifications-back]');
+    await tab('Alerts');
     await new Promise((resolve) => setTimeout(resolve, 450));
     await click('[data-test-notification-resolve]');
     assert.dom('[data-test-notification-count]').hasText('2');
@@ -600,8 +609,7 @@ module('Integration | notification panel', function (hooks) {
     assert
       .dom('[data-test-notifications-cleared]')
       .doesNotExist('nothing sits over the panel');
-    await click('[data-test-notifications-menu]');
-    await choose('Resolved (');
+    await tab('Resolved');
     assert
       .dom('[data-test-notifications-cleared]')
       .includesText('1 approval waits until tomorrow.');
@@ -704,8 +712,7 @@ module('Integration | notification panel', function (hooks) {
     assert.strictEqual(held.get('a')!.status, 'needs-attention');
     assert.true(held.get('a')!.snoozedUntil! > NOW);
 
-    await click('[data-test-notifications-menu]');
-    await choose('Resolved (1)');
+    await tab('Resolved');
     assert.dom('[data-test-notification="key"]').includesText('Dismissed');
     await click('[data-test-notification-toggle]');
     assert.dom('[data-test-notification-open]').exists();
@@ -722,8 +729,7 @@ module('Integration | notification panel', function (hooks) {
     await show();
     await click('[data-test-notification-resolve]');
     assert.dom('[data-test-notification-undo]').doesNotExist();
-    await click('[data-test-notifications-menu]');
-    await choose('Resolved (2)');
+    await tab('Resolved');
     await click(
       '[data-test-notification="raised"] [data-test-notification-toggle]',
     );
@@ -735,7 +741,7 @@ module('Integration | notification panel', function (hooks) {
     );
     await click('[data-test-notification-undo]');
     assert.dom('[data-test-notification="key"]').doesNotExist();
-    await click('[data-test-notifications-back]');
+    await tab('Alerts');
     assert.dom('[data-test-notification="key"]').exists();
   });
 
@@ -769,8 +775,7 @@ module('Integration | notification panel', function (hooks) {
     assert
       .dom('[data-test-notification-panel]')
       .exists('a row that leaves as it is clicked was inside');
-    await click('[data-test-notifications-menu]');
-    await choose('Resolved (');
+    await tab('Resolved');
     assert.dom('[data-test-notification-panel]').exists('so was the menu');
 
     await click('[data-test-elsewhere]');
@@ -783,6 +788,24 @@ module('Integration | notification panel', function (hooks) {
     assert
       .dom('[data-test-notification-panel]')
       .doesNotExist('the bell closes it once, rather than opening it again');
+  });
+
+  test('the tabs are there with nothing in them, and the arrow keys move between them', async function (assert) {
+    held.clear();
+    await show();
+    assert.dom('[data-test-notifications-empty]').hasText('Nothing needs you.');
+    assert
+      .dom('[data-test-notifications-menu]')
+      .doesNotExist('with nothing to clear there is no menu');
+    let selected = '[data-test-notification-tabs] [aria-selected="true"]';
+    await triggerKeyEvent(selected, 'keydown', 'ArrowRight');
+    assert.dom(selected).hasText('Snoozed').isFocused();
+    assert.dom('[data-test-notifications-empty]').hasText('Nothing snoozed.');
+    await triggerKeyEvent(selected, 'keydown', 'End');
+    assert.dom(selected).hasText('Resolved');
+    assert
+      .dom('[data-test-notifications-empty]')
+      .hasText('Nothing resolved yet.');
   });
 
   test('a mention is an alert like the rest', async function (assert) {

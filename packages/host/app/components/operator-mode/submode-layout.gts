@@ -882,8 +882,8 @@ export default class SubmodeLayout extends Component<Signature> {
         --submode-bar-item-border-radius: var(--boxel-border-radius);
         --boxel-icon-button-width: var(--container-button-size);
         --boxel-icon-button-height: var(--container-button-size);
-        /* a stack card's header and the gap under it */
-        --notification-clearance: 3.25rem;
+        /* to the middle of the buttons in a stack card's header */
+        --notification-clearance: 1.5rem;
         position: relative;
         display: flex;
         height: 100%;
@@ -1036,7 +1036,8 @@ export default class SubmodeLayout extends Component<Signature> {
         padding-right: var(--notification-room);
         box-sizing: border-box;
       }
-      /* Over the cards, it leaves the top one's own buttons in reach. */
+      /* Over the cards, it leaves the upper half of the top one's own buttons,
+         so it stays close to the bell and they can still be clicked. */
       .notification-panel {
         --panel-clearance: var(--notification-clearance);
         /* the assistant's button, which stays in reach too */
