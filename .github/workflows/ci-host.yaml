@@ -464,7 +464,7 @@ jobs:
       - name: Start test services (icons + host dist + realm servers)
         run: |
           date +%s > /tmp/test-services.started
-          mise run test-services:host | tee -a /tmp/server.log &
+          mise run test-services:host 2>&1 | tee -a /tmp/server.log &
           echo $! > /tmp/test-services.pid
 
       # Register the matrix users (realm_server, base_realm, …) the
@@ -772,7 +772,7 @@ jobs:
       - name: Start test services (icons + host dist + realm servers)
         run: |
           date +%s > /tmp/test-services.started
-          mise run test-services:host | tee -a /tmp/server.log &
+          mise run test-services:host 2>&1 | tee -a /tmp/server.log &
           echo $! > /tmp/test-services.pid
 
       # Register the matrix users (realm_server, base_realm, …) the
