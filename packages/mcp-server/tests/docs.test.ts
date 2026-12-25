@@ -504,8 +504,10 @@ test('the boxel-mcp skill lists no runner call as having no tool when a tool rep
   assert.ok(section, 'the skill has a "Runner calls with no tool" section');
   for (let tool of MCP_TOOLS) {
     for (let call of tool.replaces ?? []) {
+      let group = call.split('.')[0];
       assert.ok(
-        !section.includes(`\`realm.${call}\``),
+        !section.includes(`\`realm.${call}\``) &&
+          !section.includes(`\`realm.${group}.*\``),
         `${tool.definition.name} does realm.${call}`,
       );
     }
