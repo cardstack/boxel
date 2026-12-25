@@ -131,7 +131,7 @@ export class DataGrid extends Component<DataGridSignature> {
           {{#each this.sorted key='@index' as |row|}}
             <tr data-state={{if (this.isSelected row) 'selected'}}>
               {{#if @selectable}}
-                <td>
+                <td class='pretui-selcol'>
                   <input
                     type='checkbox'
                     class='pretui-checkbox'
@@ -165,6 +165,11 @@ export class DataGrid extends Component<DataGridSignature> {
           border-radius: inherit;
         }
         .pretui-datagrid {
+          /* the selection column's width is the cell padding, the box and
+             the end gap after it */
+          --_pretui-dg-cell-px: 10px;
+          --_pretui-dg-box: 0.9375rem;
+          --_pretui-dg-sel-end: 4px;
           width: 100%;
           border-collapse: collapse;
           font-size: var(--text-ui-md, 12.5px);
@@ -175,7 +180,7 @@ export class DataGrid extends Component<DataGridSignature> {
           top: 0;
           z-index: 2;
           height: 30px;
-          padding: 0 10px;
+          padding: 0 var(--_pretui-dg-cell-px);
           text-align: left;
           font-family: var(--font-mono);
           font-size: 10px;
@@ -205,7 +210,7 @@ export class DataGrid extends Component<DataGridSignature> {
         }
         .pretui-datagrid td {
           height: 32px;
-          padding: 0 10px;
+          padding: 0 var(--_pretui-dg-cell-px);
           box-shadow: inset 0 -1px 0 var(--border);
           white-space: nowrap;
         }
@@ -220,7 +225,7 @@ export class DataGrid extends Component<DataGridSignature> {
           background: var(--hover, var(--boxel-100));
         }
         .pretui-datagrid tbody tr[data-state='selected'] td {
-          background: var(--pretui-selected, var(--boxel-100));
+          background: var(--pretui-selected, var(--selected));
         }
         .pretui-num {
           text-align: right;
@@ -230,15 +235,22 @@ export class DataGrid extends Component<DataGridSignature> {
           font-family: var(--font-mono);
           font-size: var(--text-ui-sm, 11.5px);
         }
-        .pretui-selcol {
-          width: 32px;
+        /* the column fits the box and its start padding, plus a gap that
+           keeps the box's edge and focus ring clear of the sticky header
+           cell beside it */
+        .pretui-datagrid .pretui-selcol {
+          width: calc(
+            var(--_pretui-dg-cell-px) + var(--_pretui-dg-box) +
+              var(--_pretui-dg-sel-end)
+          );
+          padding-inline-end: var(--_pretui-dg-sel-end);
         }
         .pretui-checkbox {
           appearance: none;
-          width: 15px;
-          height: 15px;
+          width: var(--_pretui-dg-box);
+          height: var(--_pretui-dg-box);
           margin: 0;
-          border-radius: 5px;
+          border-radius: 0.1875rem;
           background: var(--pretui-control-rest, var(--field, var(--boxel-light)));
           box-shadow: 0 0 0 1px var(--pretui-control-border, var(--input));
           cursor: pointer;
@@ -250,12 +262,26 @@ export class DataGrid extends Component<DataGridSignature> {
           box-shadow: 0 0 0 1px color-mix(in oklch, var(--primary) 70%, var(--border)),
             var(--pretui-edge-highlight, inset 0 1px 0 rgb(255 255 255 / 0.14));
         }
-        .pretui-checkbox:checked::before {
+        /* every state holds the same empty mark box, so the box's baseline
+           in its cell doesn't move as it is ticked */
+        .pretui-checkbox::before {
           content: '';
-          width: 9px;
-          height: 9px;
+          width: 0.5625rem;
+          height: 0.5625rem;
+        }
+        .pretui-checkbox:checked::before {
           background: var(--primary-foreground);
-          clip-path: polygon(14% 47%, 38% 70%, 86% 18%, 96% 30%, 39% 89%, 4% 58%);
+          clip-path: polygon(15% 46%, 38% 68%, 83% 0%, 99% 11%, 41% 100%, 1% 60%);
+        }
+        /* forced colors drop the painted edge and tick, so the platform's
+           checkbox, drawn in the system colors, stands in there */
+        @media (forced-colors: active) {
+          .pretui-checkbox {
+            appearance: auto;
+          }
+          .pretui-checkbox::before {
+            content: none;
+          }
         }
       }
     </style>
