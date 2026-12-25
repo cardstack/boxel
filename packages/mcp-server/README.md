@@ -88,8 +88,10 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   answers its `check` as `boxel_check` does beside the card.
 - `fetch` (`boxel:read`): any file, by its URL, as it is saved, as ChatGPT's
   search/fetch convention shapes an item: `{ id, title, text, url, metadata }`.
-  A card's URL reads its `.json` file. The text is cut to the size limit; a
-  binary file is answered with its metadata alone. It reads as a script's
+  A card's URL reads its `.json` file. The text is cut to the size limit, and
+  a cut page gives `metadata.nextOffset`, the byte the next page starts at,
+  which a call passes back as `offset`; every page's `metadata.etag` is the
+  whole file's version. A binary file is answered with its metadata alone. It reads as a script's
   `realm.fs.readText` does, and `boxel_read_card` as `realm.cards.get` does.
 - `boxel_check` (`boxel:read`): whether writes to one workspace indexed
   cleanly, by the workspace and the writeIds the writes answered with, within
@@ -99,7 +101,11 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   write, with what to do `next`. The writes are asked about in one
   `indexingErrors` call with their writeIds as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
-  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on. With
+  `deep`, once every write has finished, it also loads up to five of the
+  modules the writes' indexing rewrote that the workspace still holds through
+  `prerenderModule`, each `ok`, `error` or `unavailable`; the render holds
+  read-only tab tokens the caller's grant bounds (ADR 021 §1.5).
 - `boxel_create_workspace` (`boxel:write`): a new workspace owned by the
   signed-in user, on their workspace list. Its endpoint is made from the given
   `endpoint`, or from `name`, as the host app's New Workspace makes it, the
@@ -112,7 +118,15 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
   (`src/lint-step.ts`) at once, within one deadline: errors autofix can't fix
   in any file refuse the call as one `lint-errors` naming them all, with
   nothing sent; a lint that doesn't answer is refused `lint-unavailable`, and
-  a caller the realm won't lint for `lint-unavailable-for-access`. Each file
+  a caller the realm won't lint for `lint-unavailable-for-access`. Card
+  definition syntax outside the supported subset
+  ([reference](../../docs/card-definition-syntax.md)) refuses nothing (ADR 066
+  §1.11): the files are saved, and lint's findings come back in
+  `definitionSyntax`, at most 25 of them, within a quarter of the result's
+  size limit, with `definitionSyntaxCount` where they were cut and
+  `definitionSyntaxUnlisted` naming each file left with none listed. A file lint
+  skipped as too large, or for want of memory, is saved too and named in
+  `notLinted` with the reason. Each file
   is written as autofix left it. After the save, each `.json` is read back
   while the write is checked, since the realm stores a card document as it
   formats it, and each file autofix changed, for its version. Files saved
@@ -140,15 +154,17 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
 - `boxel_edit_file` (`boxel:write`): exact-text edits to one file
   (`workspace`, `path`, `etag`, `edits: [{ oldText, newText }]`), applied in
   order, all or none, each `oldText` matching exactly once. It reads the file
-  whole (so a file longer than a read takes, `readBytesWithin`, is refused)
-  and refuses it as `version-conflict` when its version isn't `etag`. A module
+  whole, up to the workspace's size limit for a file, since it never answers
+  the file's text (a longer file is refused), and refuses it as `version-conflict` when its version isn't `etag`. A module
   (`.gts`, `.ts`, `.js`, `.gjs`) is linted with autofix first
   (`src/lint-step.ts`), within 20 seconds: errors autofix can't fix refuse
   the write as `lint-errors`, a lint that doesn't answer as
   `lint-unavailable`, and a caller the realm won't lint for (one its policy
   admits) as `lint-unavailable-for-access`; text autofix changed comes back as
-  `lintFixed`. An edit that leaves a `.json` file that parsed unparseable is
-  refused `invalid-input`. It saves through the write core with `writeSource`,
+  `lintFixed`, and unsupported card definition syntax, which is saved, as
+  `definitionSyntax`, and a skipped lint as `notLinted`, as for
+  `boxel_create_files`. An edit that leaves a
+  `.json` file that parsed unparseable is refused `invalid-input`. It saves through the write core with `writeSource`,
   sending the version as `ifMatch`, which the realm refuses a stale write by.
 - `boxel_update_cards` (`boxel:write`): named fields and links on up to 200
   cards of one workspace (`updates: [{ path, attributes?, relationships?,
@@ -169,10 +185,12 @@ contentVersion }]`), in one `/_operations` batch made through
   `contentVersion` removes its `.json` with `deleteFile`, and any other
   version (`fetch`'s `metadata.etag`) removes the file at the path with
   `deleteFile`. Both carry out the `delete` a card's type declares, which may
-  keep the card. A read refused `unavailable` is answered as it is. A text
-  file `fetch` cut has no `etag`, so it can't be removed here. A retry whose first attempt landed is
-  refused `version-conflict` or `not-found`, so it is safe. An `etag` of `*`
-  is refused, since the realm reads it as "whatever is there".
+  keep the card. A read refused `unavailable` is answered as it is. `fetch`
+  can give a file it cut no `etag`, when the realm recorded no version for it:
+  a card is then removed by `boxel_read_card`'s, and any other file can't be
+  removed here. A retry whose first attempt landed is refused
+  `version-conflict` or `not-found`, so it is safe. An `etag` of `*` is
+  refused, since the realm reads it as "whatever is there".
 
 ## Writes
 
@@ -221,6 +239,34 @@ A skill whose front matter says `boxel.surface: app` is written for the Boxel
 app's own assistant, so it is neither listed, read nor searched. boxel-skills'
 `index.md` routes that assistant, so it is readable by its path but neither
 listed nor searched.
+
+## The plugin
+
+`plugin/` is the `boxel-mcp` plugin, for clients that install skills beside
+the connector, such as Claude Code and Codex. It holds the `boxel-mcp` skill
+and its two manifests, and no server entry: the connector is added by its URL.
+`.claude-plugin/plugin.json` depends on `boxel-skills` and has no `version`,
+so the plugin moves with the commit.
+
+`pnpm build:plugin` (`scripts/build-plugin.ts`) writes the generated parts:
+
+- the skill's call map, `references/runner-map.md`, from each tool's
+  `replaces` (the `realm.*` script calls it stands in for) and `differs` (how
+  it behaves differently). Every tool names `differs`; clients never see
+  either field. The rest of the skill is hand-written.
+- `.codex-plugin/plugin.json`, from the Claude manifest. Codex keys its cache
+  on `version`, so the script keeps the version the file holds: bump it by
+  hand when the skill changes.
+
+Run it after changing a tool's `replaces` or `differs`, or the Claude
+manifest, and commit what it writes. To load the plugin in Claude Code with
+the Boxel skills beside it:
+
+```sh
+pnpm --dir packages/boxel-cli fetch:skills
+claude --plugin-dir packages/mcp-server/plugin \
+  --plugin-dir packages/boxel-cli/.boxel-skills-cache/<tag>
+```
 
 ## Connect locally
 
@@ -360,10 +406,13 @@ makes to 5 at once, then 1 a minute, since each one mounts a realm and
 indexes it, and the connection can't delete it; the realm server's
 `createWorkspace` procedure names it.
 
-A `readFile` through the realm server takes at most
-`readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
-60,000), whether its `maxBytes` is left out or set higher, so a binary file's
-base64 still fits the result. A file longer than that is answered `truncated: true`.
+A `readFile` through the realm server that leaves `maxBytes` out takes at
+most `readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
+60,000), so a binary file's base64 still fits the result. One that sets it
+takes up to the realm's size limit for a file (`FILE_SIZE_LIMIT_BYTES`, 5 MB by
+default), as `boxel_edit_file` reads, and no more. A read from `offset` that
+stops short of the file's end is answered `truncated: true`, and every read
+carries the whole file's version where the realm knows it.
 
 ## Conventions
 

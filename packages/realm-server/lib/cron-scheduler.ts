@@ -26,6 +26,12 @@ import {
   createMediaCacheGcCronJob,
 } from './media-cache-gc-config.ts';
 import { enqueueScopedCssGc } from '../scripts/scoped-css-gc.ts';
+import { enqueueJobQueueCleanup } from '../scripts/job-queue-cleanup.ts';
+import {
+  JOB_QUEUE_CLEANUP_CRON_SCHEDULE,
+  JOB_QUEUE_CLEANUP_CRON_TZ,
+  createJobQueueCleanupCronJob,
+} from './job-queue-cleanup-config.ts';
 import { enqueueOAuthProviderCleanup } from '../scripts/oauth-provider-cleanup.ts';
 import {
   OAUTH_PROVIDER_CLEANUP_CRON_SCHEDULE,
@@ -106,6 +112,8 @@ export function startCronJobs(): void {
   }
 
   jobs.push(startOAuthProviderCleanupCron());
+
+  jobs.push(startJobQueueCleanupCron());
 
   jobs.push(startAutomationStorageChargeCron());
 
@@ -255,6 +263,26 @@ function startOAuthProviderCleanupCron(): CronJob {
   job.start();
   log.info(
     `oauth-provider-cleanup cron scheduled for ${OAUTH_PROVIDER_CLEANUP_CRON_SCHEDULE} ${OAUTH_PROVIDER_CLEANUP_CRON_TZ}`,
+  );
+  return job;
+}
+
+function startJobQueueCleanupCron(): CronJob {
+  let job = createJobQueueCleanupCronJob(
+    async () => {
+      try {
+        await enqueueJobQueueCleanup();
+      } catch (error) {
+        Sentry.captureException(error);
+        log.error('job-queue-cleanup cron failed to enqueue job', error);
+      }
+    },
+    { runOnInit: false },
+  );
+
+  job.start();
+  log.info(
+    `job-queue-cleanup cron scheduled for ${JOB_QUEUE_CLEANUP_CRON_SCHEDULE} ${JOB_QUEUE_CLEANUP_CRON_TZ}`,
   );
   return job;
 }

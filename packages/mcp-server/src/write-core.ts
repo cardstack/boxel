@@ -71,6 +71,42 @@ export interface SavedFile {
   contentVersion?: string;
   // The path the call asked for, where the realm chose the path itself.
   requested?: string;
+  // The fields sent for this card that its type doesn't declare, which the
+  // realm left out of what it saved: attributes by path (`address.stret`),
+  // relationships by field. At most 100 of each; `droppedFieldsTruncated` is
+  // set when more were left out than they name.
+  droppedAttributes?: string[];
+  droppedRelationships?: string[];
+  droppedFieldsTruncated?: true;
+}
+
+// The dropped fields an `/_operations` write result reports in its `meta`, as
+// a saved card carries them.
+export function droppedFieldsOf(
+  meta: unknown,
+): Pick<
+  SavedFile,
+  'droppedAttributes' | 'droppedRelationships' | 'droppedFieldsTruncated'
+> {
+  let names = (value: unknown) =>
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((name) => typeof name === 'string')
+      ? (value as string[])
+      : undefined;
+  let record =
+    typeof meta === 'object' && meta !== null
+      ? (meta as Record<string, unknown>)
+      : {};
+  let droppedAttributes = names(record.droppedAttributes);
+  let droppedRelationships = names(record.droppedRelationships);
+  return {
+    ...(droppedAttributes ? { droppedAttributes } : {}),
+    ...(droppedRelationships ? { droppedRelationships } : {}),
+    ...(record.droppedFieldsTruncated === true
+      ? { droppedFieldsTruncated: true as const }
+      : {}),
+  };
 }
 
 export interface WriteRequest {
@@ -105,7 +141,10 @@ export interface WriteRequest {
 export interface SaveAnswer {
   saved: SavedFile[];
   workspace: string;
-  // What the model is told where the save can't say what it wrote.
+  // What the save itself has to tell the model about what it saved: that it
+  // can't say what it wrote, or what lint found in it. It takes the place of
+  // the check's word where the check found nothing, and goes before it
+  // otherwise.
   next?: string;
   more?: Record<string, unknown>;
 }
@@ -133,6 +172,17 @@ export const RETRY_NEXT: Partial<Record<RealmRefusal['refused'], string>> = {
     'Re-read; if you were retrying, your earlier attempt may have landed.',
 };
 
+// What the model is told, after how the check went, when the realm left out
+// fields a saved card's type doesn't declare. After it, because the check's
+// own `next` may say not to write yet.
+export const DROPPED_NEXT =
+  "Some fields weren't saved because the card's type doesn't declare them " +
+  '(`droppedAttributes` and `droppedRelationships` on each card; ' +
+  '`droppedFieldsTruncated` means more were left out than are named). ' +
+  'Once the ' +
+  'check is done, read `boxel_card_schema` for the type and set the right ' +
+  'fields with `boxel_update_cards`.';
+
 // What the model is told when the write may or may not have been saved (ADR
 // 070 §1.5).
 export const UNKNOWN_NEXT =
@@ -154,16 +204,17 @@ export const RESULT_LEFT_OUT =
 const REFUSED_FOLDERS: readonly string[] = ['.history', '.git'];
 
 export async function saveThenCheck<C extends McpCaller>(
-  { realmAccess, limits, deadline }: ToolContext<C>,
+  context: ToolContext<C>,
   caller: C,
   report: McpCallReport,
   request: WriteRequest,
 ): Promise<CallToolResult> {
+  let { realmAccess, limits } = context;
   let targets = checkBeforeSending(request, limits);
   if (isRealmRefusal(targets)) {
     return refusedResult(targets, report);
   }
-  if (Date.now() >= deadline) {
+  if (Date.now() >= context.deadline) {
     // The handler has answered this call already, saying nothing was written
     // and to call the tool again (`writeTimedOut`), so the write is not
     // started: it would land after the model was told to retry.
@@ -234,7 +285,7 @@ export async function saveThenCheck<C extends McpCaller>(
     0,
     Math.min(
       WRITE_CHECK_BUDGET_MS[request.kind],
-      deadline - Date.now() - ANSWER_MARGIN_MS,
+      context.deadline - Date.now() - ANSWER_MARGIN_MS,
     ),
   );
   let checked: WriteCheck | RealmRefusal;
@@ -282,12 +333,18 @@ export async function saveThenCheck<C extends McpCaller>(
       ...checkReport(checked, budgetMs, indexWaitMs),
     };
   }
+  if (
+    saved.some((file) => file.droppedAttributes || file.droppedRelationships)
+  ) {
+    check.next = `${check.next} ${DROPPED_NEXT}`;
+  }
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.
   let { errors, ...rest } = check;
-  // A save that can't say what it wrote, such as an operation whose answer
-  // names no card, says so: in place of the check's word where the check
-  // found nothing, and before it otherwise.
+  // A save with something to tell the model about what it saved says it in
+  // place of the check's word where the check found nothing, and before it
+  // otherwise: an operation whose answer names no card can't say what it
+  // wrote, and a module can be saved with lint findings to fix.
   let saveNext = Array.isArray(answered) ? undefined : answered.next;
   if (saveNext) {
     rest.next = rest.checks === 'ok' ? saveNext : `${saveNext} ${rest.next}`;

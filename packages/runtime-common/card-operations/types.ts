@@ -1158,6 +1158,13 @@ export interface OperationIdentityResult {
     // `reportStoredContent`. Absent otherwise, and absent for an entry whose
     // content is not a document the caller could read.
     storedContent?: string;
+    // The fields the entry's card was sent that its type doesn't declare, so
+    // the write left them out, on a create or an update. Absent when it left
+    // out none. Each names at most 100, and `droppedFieldsTruncated` is set
+    // when more were left out than they name.
+    droppedAttributes?: string[];
+    droppedRelationships?: string[];
+    droppedFieldsTruncated?: true;
     // Present only on a conditional write: whether the target was still at
     // the `baseVersion` the request named. A false here is not an error — the
     // write happened, and the caller decides what a moved base means.

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
 import { expect, test } from './fixtures.ts';
-import { appURL, secureOriginURL } from '../support/isolated-realm-server.ts';
+import { appURL } from '../support/isolated-realm-server.ts';
 import { getSynapseURL } from '../support/environment-config.ts';
 import {
   createUser,
@@ -9,6 +9,7 @@ import {
   createSubscribedUserAndLogin,
   setupPermissions,
   assertLoggedIn,
+  isSecureSignInURL,
 } from '../helpers/index.ts';
 
 // Exercises Synapse's login_via_existing_session feature (MSC3882), which the
@@ -293,11 +294,13 @@ test.describe('login_via_existing_session', () => {
     });
 
     // The switch logs A out server-side even though A was never booted in this
-    // browser session — the tear-down is handed A's captured auth.
-    expect(
-      (await whoamiA()).status,
-      'A’s token is rejected after the switch',
-    ).toBe(401);
+    // browser session — the tear-down is handed A's captured auth. The switch
+    // doesn't wait for that logout, so it can land after B is up.
+    await expect
+      .poll(async () => (await whoamiA()).status, {
+        message: 'A’s token is rejected after the switch',
+      })
+      .toBe(401);
   });
 
   test('a ?loginToken for the account already stored asks nothing and leaves its session signed in', async ({
@@ -375,6 +378,10 @@ test.describe('login_via_existing_session', () => {
     let accessTokenA = await page.evaluate(
       () => JSON.parse(localStorage.getItem('auth') ?? '{}').access_token,
     );
+    // Leave the app first: an app still booting A's session when it is revoked
+    // signs itself out and goes to the secure origin's sign-in, which can
+    // replace the ?loginToken page opened below.
+    await page.goto('about:blank');
     let revoke = await fetch(`${getSynapseURL()}/_matrix/client/v3/logout`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessTokenA}` },
@@ -393,25 +400,8 @@ test.describe('login_via_existing_session', () => {
     await page.locator('[data-test-confirm-sign-in-decline]').click();
 
     // The stored session can't boot, so the confirmation page gives way to
-    // signing in: the secure origin's sign-in, or the app's own sign-in page
-    // when the user was sent to the secure origin moments ago.
-    await expect
-      .poll(async () => {
-        let url = new URL(page.url());
-        if (
-          url.origin === new URL(secureOriginURL).origin &&
-          url.pathname.endsWith('/sign-in')
-        ) {
-          return 'signing in';
-        }
-        return (await page
-          .locator('[data-test-secure-sign-in-button]')
-          .isVisible()) &&
-          (await page.locator('[data-test-confirm-sign-in]').count()) === 0
-          ? 'signing in'
-          : 'stuck';
-      })
-      .toBe('signing in');
+    // signing in, which sends the user to the secure origin.
+    await page.waitForURL(isSecureSignInURL, { timeout: 30_000 });
   });
 
   // ADR 005 §1.7: the login CSRF this guards against. Anyone can mint a token

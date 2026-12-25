@@ -1,0 +1,26 @@
+{
+  "name": "boxel-mcp",
+  "version": "0.1.2",
+  "description": "Skills for working in Boxel through its MCP connector (the boxel_* tools): which tool does what, how the realm.* script calls the other Boxel skills show become tool calls, and what to do after a write. Add the connector itself by its URL; this plugin holds no server entry.",
+  "skills": "./skills/",
+  "author": {
+    "name": "Cardstack",
+    "url": "https://boxel.ai"
+  },
+  "homepage": "https://github.com/cardstack/boxel/tree/main/packages/mcp-server/plugin",
+  "repository": "https://github.com/cardstack/boxel.git",
+  "license": "MIT",
+  "interface": {
+    "displayName": "Boxel MCP",
+    "shortDescription": "Use Boxel through Boxel's MCP connector",
+    "longDescription": "Teaches the model which of Boxel's connector tools does what, how the realm.* script calls the other Boxel skills show become tool calls, and what to do after a write. Add the connector itself by its URL. Install the boxel-skills plugin alongside it for card authoring, theming and catalog listings.",
+    "developerName": "Cardstack",
+    "category": "Developer Tools",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "defaultPrompt": [
+      "What Boxel workspaces do I have?",
+      "Find the cards in my Boxel workspace that match what I describe"
+    ],
+    "websiteURL": "https://boxel.ai"
+  }
+}

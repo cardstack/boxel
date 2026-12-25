@@ -28,6 +28,8 @@ const PAGE_OVERHEAD_BYTES = 2048;
 
 export const docsTool: McpTool = {
   scope: 'boxel:read',
+  differs:
+    'No script call: the app hands its assistant the skills itself. Here you read them a topic at a time, or search them with `query`.',
   definition: {
     name: DOCS_TOOL_NAME,
     title: 'Read the Boxel docs',

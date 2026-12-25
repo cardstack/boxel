@@ -14,6 +14,7 @@ import {
 } from '../executable-extensions.ts';
 import type { ModuleIR } from '../module-ir/types.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
+import type { ModuleSource } from '../translator/helpers.ts';
 
 // What a Node build stores for a module: this file shapes the entry, so
 // `indexer_version` hashes it, and everything it needs from outside the hash
@@ -49,10 +50,10 @@ export async function findModuleSource(
 }
 
 export interface BuildEntryContext {
-  // The module's IR, or why there is none.
+  // The module's IR and authored source, or why there is none.
   readModule(
     identifier: RealmResourceIdentifier,
-  ): Promise<ModuleIR | 'missing' | 'non-realm'>;
+  ): Promise<ModuleSource | 'missing' | 'non-realm'>;
   // A module's URL without its extension, spelled as the definition cache
   // records a dep. Undefined for one in a realm this server doesn't know.
   depFor(identifier: ResolutionError['module']): string | undefined;
@@ -102,22 +103,22 @@ export async function buildDefinitionEntry(
     },
   });
 
-  let ir = await readModule(identifier);
-  if (ir === 'missing' || ir === 'non-realm') {
+  let module = await readModule(identifier);
+  if (module === 'missing' || module === 'non-realm') {
     // Naming only the module itself is what tells the lookup that this
     // candidate URL doesn't exist, rather than something it imports.
     return errorEntry('it does not exist', 404, [self]);
   }
-  reached.set(self, ir);
-  let resolved = await resolveModuleDefinitions(ir, {
-    async lookupModuleIR(imported) {
+  reached.set(self, module.ir);
+  let resolved = await resolveModuleDefinitions(module, {
+    async lookupModule(imported) {
       let dep = depFor(imported);
       if (dep === undefined) {
         return 'non-realm';
       }
       let found = await readModule(imported);
       if (found !== 'non-realm') {
-        reached.set(dep, found);
+        reached.set(dep, found === 'missing' ? found : found.ir);
       }
       return found;
     },

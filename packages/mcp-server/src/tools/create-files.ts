@@ -26,6 +26,8 @@ import {
   MAX_LINT_ERRORS,
   isLinted,
   lintStep,
+  lintAnswer,
+  type Linted,
 } from '../lint-step.ts';
 import { isHttpURL } from '../paths.ts';
 import { readBytesWithin } from '../limits.ts';
@@ -57,6 +59,12 @@ export const FIXED_UNSHOWN_NEXT =
 
 export const createFilesTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['fs.writeText'],
+  differs:
+    `Creates up to ${MAX_CREATED_FILES} new files in one call, all or nothing, where a script calls \`realm.fs.writeText\` once a file. ` +
+    'Like the runner, it refuses a path that holds a file: change an existing file with `boxel_edit_file`. ' +
+    "Code files are linted and autofixed before saving, and an error autofix can't repair saves nothing. " +
+    'The answer says what was `saved` apart from `checks`, how indexing went.',
   definition: {
     name: CREATE_FILES_TOOL_NAME,
     title: 'Create files',
@@ -77,7 +85,10 @@ export const createFilesTool: McpTool = {
       'from that: code autofix changed, and card `.json` the realm stored ' +
       'as it formats cards. A file in `fixed` without `content` or `etag` ' +
       "may differ in a way the answer can't show: read it before editing " +
-      'it. The files ' +
+      'it. Card definition syntax Boxel does not support is saved all the ' +
+      'same, and listed in `definitionSyntax`: fix what you wrote in at ' +
+      'most three rounds, and tell the user about the rest. A file lint ' +
+      'skipped is saved and named in `notLinted`, with why. The files ' +
       'are saved all or nothing, then checked: the answer says what was ' +
       '`saved`, whether indexing found errors in `checks`, the `writeId` ' +
       'for `boxel_check`, and what to do in `next`. Rules: only for files ' +
@@ -187,7 +198,11 @@ export const createFilesTool: McpTool = {
         // Read while the write is checked. A read slower than the check holds
         // the answer, at most for the check's budget.
         stored = readStored(context, caller, urls, toRead);
-        return files.map(({ path }) => ({ path }));
+        return {
+          saved: files.map(({ path }) => ({ path })),
+          workspace: sendable.workspace,
+          ...lintAnswer(linted, context.limits, report),
+        };
       },
       // The files saved with other text than the model sent, as saved and
       // with their version, so its next edit starts from what the workspace
@@ -242,7 +257,7 @@ async function lintAll<C extends McpCaller>(
   caller: C,
   workspace: string,
   files: readonly WrittenFile[],
-): Promise<(WrittenFile & { fixed: boolean })[] | ToolRefusal | RealmRefusal> {
+): Promise<(WrittenFile & Linted)[] | ToolRefusal | RealmRefusal> {
   let deadlineMs = Math.min(
     LINT_DEADLINE_MS,
     context.deadline - Date.now() - ANSWER_MARGIN_MS,
@@ -284,7 +299,7 @@ async function lintAll<C extends McpCaller>(
   }
   return results.map((result, index) => ({
     path: files[index]!.path,
-    ...(result as { content: string; fixed: boolean }),
+    ...(result as Linted),
   }));
 }
 

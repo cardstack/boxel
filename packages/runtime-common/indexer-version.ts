@@ -49,7 +49,6 @@ export const INDEXER_VERSION_OPERATION_LOWERING: readonly string[] = [
 // change to a hashed file with it. The realm-server test that guards the
 // inputs fails when a lowering file imports anything else.
 export const INDEXER_VERSION_UNHASHED_IMPORTS: readonly string[] = [
-  'lodash-es',
   'packages/runtime-common/automation-key-approval.ts',
   'packages/runtime-common/card-operations/anonymous-actor.ts',
   'packages/runtime-common/card-operations/capability-wire.ts',
@@ -103,6 +102,8 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   // The definition resolver, and what it imports beyond the parser's.
   'packages/runtime-common/definition-resolver',
   'packages/runtime-common/intern-field-definitions.ts',
+  // The translator that gives a JavaScript computed field its formula.
+  'packages/runtime-common/translator',
   // What the Node definition builder stores for a module.
   'packages/runtime-common/node-definitions/build-entry.ts',
   // The Node indexer's row computation, the serializers it runs, and what they
@@ -139,6 +140,7 @@ export const INDEXER_VERSION_PACKAGES: readonly {
       'date-fns',
       'ember-source',
       'ethers',
+      'lodash-es',
       'super-fast-md5',
     ],
   },

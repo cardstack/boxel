@@ -12,9 +12,10 @@ import { trimExecutableExtension } from '../executable-extensions.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
 import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
 import { TEMPLATE_EXPRESSION_MODULES } from '../module-ir/loads.ts';
-import type { ClassIR, ModuleIR, Ref } from '../module-ir/types.ts';
+import type { ClassIR, ModuleIR, Ref, Span } from '../module-ir/types.ts';
 import { rri, type RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { CardFields, LooseCardResource, Meta } from '../resource-types.ts';
+import { HelperTranslator, type ModuleSource } from '../translator/helpers.ts';
 import { isBundledModule } from './bundled-modules.ts';
 import {
   absoluteRef,
@@ -24,7 +25,7 @@ import {
 
 export interface ModuleGraphContext extends Pick<
   ResolverContext,
-  'lookupModuleIR' | 'lookupIconModuleIR'
+  'lookupModule' | 'lookupIconModuleIR'
 > {
   // Where the host's icon modules are served, without a trailing slash.
   iconsURL: string;
@@ -173,6 +174,13 @@ function typesNamedIn(
   ];
 }
 
+interface FoundModule {
+  // The module's own spelling of its identifier.
+  id: string;
+  // Absent when it isn't one to follow.
+  module?: ModuleSource;
+}
+
 // Follows modules to the ones they depend on, through their IRs, and so
 // without running any. It stops where the browser's dependencies do: at a
 // module the host bundles, and at one no realm serves.
@@ -182,7 +190,7 @@ function typesNamedIn(
 // the modules it read.
 export class ModuleGraph {
   #context: ModuleGraphContext;
-  #modules = new Map<string, Promise<{ id: string; ir?: ModuleIR }>>();
+  #modules = new Map<string, Promise<FoundModule>>();
   #schemas = new Map<string, Promise<Set<string>>>();
   #imports = new Map<string, Promise<string[]>>();
 
@@ -192,9 +200,10 @@ export class ModuleGraph {
 
   // The modules that decide what the given types are: those that declare or
   // re-export each class it extends, its icon, the type of each field, and each
-  // helper a formula names, and the same for each of those types. A linked type
-  // counts as a field's type does. A module that doesn't exist is one too, since
-  // creating it changes the type.
+  // helper a formula names or function or constant a JavaScript `computeVia`
+  // uses, and the same for each of those types. A linked type counts as a
+  // field's type does. A module that doesn't exist is one too, since creating it
+  // changes the type.
   async schemaModules(refs: Iterable<CodeRef>): Promise<Set<string>> {
     let schemas = [...refs].map((ref) => {
       // A `fieldOf` or `ancestorOf` type is one the named type's schema holds.
@@ -215,12 +224,29 @@ export class ModuleGraph {
   }): Promise<Set<string>> {
     let modules = new Set<string>();
     let classes = new ClassGraph({
-      lookupModuleIR: async (identifier) => {
-        let { id, ir } = await this.#module(identifier);
+      lookupModule: async (identifier) => {
+        let { id, module } = await this.#module(identifier);
         modules.add(id);
-        return ir ?? 'non-realm';
+        return module ?? 'non-realm';
       },
       lookupIconModuleIR: this.#context.lookupIconModuleIR,
+    });
+    // It looks up the module of every function a body calls and constant it
+    // reads, and of those the functions use, whether or not the body translates.
+    // For a constant table, it also looks up what each module on the way to it
+    // imports, to find every name that code there has for the table. The
+    // translator rejects a table that code there or in the declaring module may
+    // change. It doesn't see a change made in any other module.
+    let translator = new HelperTranslator(async (specifier, from) => {
+      try {
+        return await classes.importedModule(specifier, from);
+      } catch (error) {
+        // One module that can't be read doesn't hide the body's others.
+        if (error instanceof ResolutionFailure) {
+          return undefined;
+        }
+        throw error;
+      }
     });
     let seen = new Set<ClassIR>();
     let pending: { ir: ModuleIR; cls: ClassIR }[] = [];
@@ -247,6 +273,13 @@ export class ModuleGraph {
       for (let reference of referencesOf(cls)) {
         await follow(() => classes.resolve(reference, ir));
       }
+      let module = classes.withSource(ir);
+      for (let { start, end } of javaScriptBodiesOf(cls)) {
+        await translator.translateComputeVia(
+          module.source.slice(start, end),
+          module,
+        );
+      }
     }
     return modules;
   }
@@ -271,10 +304,11 @@ export class ModuleGraph {
   }
 
   async #readImports(identifier: string): Promise<string[]> {
-    let { ir } = await this.#module(identifier);
-    if (!ir) {
+    let found = (await this.#module(identifier)).module;
+    if (!found) {
       return [];
     }
+    let { ir } = found;
     let imports = await Promise.all(
       ir.loads.map(async (specifier) => {
         let module = realmModule(specifier, ir);
@@ -286,23 +320,21 @@ export class ModuleGraph {
     return imports.flat();
   }
 
-  // A module's own spelling of its identifier, and its IR when it is one to
-  // follow.
-  #module(identifier: string): Promise<{ id: string; ir?: ModuleIR }> {
+  #module(identifier: string): Promise<FoundModule> {
     let id = canonical(identifier);
     return remember(this.#modules, id, () => this.#readModule(id));
   }
 
-  async #readModule(id: RealmResourceIdentifier) {
+  async #readModule(id: RealmResourceIdentifier): Promise<FoundModule> {
     if (isBundledModule(id) || id.startsWith(PACKAGES_FAKE_ORIGIN)) {
       return { id };
     }
-    let ir = await this.#context.lookupModuleIR(id);
-    if (typeof ir === 'string') {
+    let module = await this.#context.lookupModule(id);
+    if (typeof module === 'string') {
       return { id };
     }
-    let own = moduleOf(ir);
-    return isBundledModule(own) ? { id: own } : { id: own, ir };
+    let own = moduleOf(module.ir);
+    return isBundledModule(own) ? { id: own } : { id: own, module };
   }
 }
 
@@ -336,6 +368,15 @@ function referencesOf({ extends: parent, icon, fields }: ClassIR): Ref[] {
         : []),
     ]),
   ].filter((reference) => reference.kind !== 'unread');
+}
+
+// Where each `computeVia` written in JavaScript is in the module's source.
+function javaScriptBodiesOf({ fields }: ClassIR): Span[] {
+  return fields.flatMap(({ options: { computeVia } }) =>
+    computeVia && 'reason' in computeVia && computeVia.reason === 'js-compute'
+      ? [computeVia.span]
+      : [],
+  );
 }
 
 const ICONS = '@cardstack/boxel-icons/';

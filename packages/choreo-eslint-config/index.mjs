@@ -15,6 +15,8 @@
  *     { files: ['src/legacy/**'], rules: { ... } },
  *   ]);
  */
+import { fileURLToPath } from 'node:url';
+
 import { fixupPluginRules } from '@eslint/compat';
 import js from '@eslint/js';
 import { defineConfig, globalIgnores } from 'eslint/config';
@@ -93,7 +95,15 @@ export default defineConfig([
   },
   {
     files: ['**/*.{ts,gts}'],
-    languageOptions: { parser: ember.parser, globals: { ...globals.browser } },
+    languageOptions: {
+      parser: ember.parser,
+      // Unset, typescript-eslint infers it from the config files loaded, and
+      // fails to parse when one ESLint run loads several packages' configs.
+      parserOptions: {
+        tsconfigRootDir: fileURLToPath(new URL('.', import.meta.url)),
+      },
+      globals: { ...globals.browser },
+    },
     // ember's gts config follows typescript-eslint's so that its parser and
     // processor win for .gts files
     extends: [...ts.configs.recommended, ember.configs.gts],

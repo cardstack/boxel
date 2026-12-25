@@ -7,7 +7,7 @@ import {
   commentModule,
   type ModuleReason,
 } from '@cardstack/runtime-common/codemod/comment-module';
-import { convertModule } from '@cardstack/runtime-common/codemod/convert-module';
+import { convertModules } from '@cardstack/runtime-common/codemod/convert-module';
 import {
   messageFor,
   type ReasonCode,
@@ -29,7 +29,15 @@ const SYNTAX_CODES: ReasonCode[] = [
   ...resolverReasons,
   ...BXL_FORMULA_VIOLATION_CODES,
 ];
-const ALL_CODES = [...new Set([...SYNTAX_CODES, ...TRANSLATOR_CODES])];
+const ALL_CODES = [
+  ...new Set<ReasonCode>([
+    ...SYNTAX_CODES,
+    ...TRANSLATOR_CODES,
+    'import-cycle',
+    'class-name-hidden',
+    'table-changed',
+  ]),
+];
 
 const IMPORTS = `import { CardDef, FieldDef, contains, field } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
@@ -54,15 +62,18 @@ async function runCodemod(files: Record<string, string>) {
     }
     return modules;
   };
-  let authored = await read(files);
-  let translator = lookupIn(authored);
+  let convert = (modules: Map<string, ModuleSource>) =>
+    convertModules(
+      [...modules.values()],
+      lookupIn(modules),
+      () => REALM,
+      () => true,
+    );
   let sources: Record<string, string> = {};
-  for (let name of Object.keys(files)) {
-    let module = authored.get(REALM + name)!;
-    sources[name] = (await convertModule(module, translator)).source;
+  for (let { moduleURL, source } of await convert(await read(files))) {
+    sources[moduleURL.slice(REALM.length)] = source;
   }
   let converted = await read(sources);
-  translator = lookupIn(converted);
   let reasons = new Map<string, ModuleReason[]>();
   let add = (url: string, reason: ModuleReason) =>
     reasons.set(url, [...(reasons.get(url) ?? []), reason]);
@@ -72,11 +83,18 @@ async function runCodemod(files: Record<string, string>) {
         add(url, { code, span });
       }
     }
-    for (let field of (await convertModule(module, translator)).left) {
+  }
+  for (let { moduleURL, left } of await convert(converted)) {
+    for (let field of left) {
       if (field.why === 'rejected') {
         for (let { code, span, at } of field.reasons) {
-          add(at?.module ?? url, { code, span });
+          add(at?.module ?? moduleURL, { code, span });
         }
+      } else if (
+        field.why === 'import-cycle' ||
+        field.why === 'class-name-hidden'
+      ) {
+        add(moduleURL, { code: field.why, span: field.span });
       }
     }
   }
@@ -242,6 +260,39 @@ export function unused(s) {
       text.replace('export const slug', '@\nexport const slug'),
     );
     assert.deepEqual(await runCodemod(output), output, 'a second run');
+  });
+
+  test("comments a field whose helper's module imports its card, until it doesn't", async function (assert) {
+    let card = `${IMPORTS}import { label } from './text';
+export class Visit extends CardDef {
+  @field name = contains(StringField);
+  @field title = contains(StringField, {
+    computeVia: function (this: Visit) {
+      return label(this.name);
+    },
+  });
+}
+`;
+    let text = `import { Visit } from './card';
+export function label(s: string) {
+  return s + '!';
+}
+export const isVisit = (value: unknown) => value instanceof Visit;
+`;
+    let output = await runCodemod({ card, text });
+    assert.strictEqual(
+      brief(output.card),
+      card.replace('  @field title', '  /* import-cycle */\n  @field title'),
+    );
+    assert.strictEqual(output.text, text);
+    assert.deepEqual(await runCodemod(output), output, 'a second run');
+
+    let { card: fixed } = await runCodemod({
+      card: output.card,
+      text: text.replace(/^import .*\n|^export const isVisit.*\n/gm, ''),
+    });
+    assert.false(fixed.includes('@boxel-codemod'), fixed);
+    assert.true(fixed.includes('bxl.with({ helper_label })'), fixed);
   });
 
   test('updates a comment, and removes it once the code is fixed', async function (assert) {

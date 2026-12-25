@@ -71,6 +71,7 @@ module(basename(import.meta.filename), function () {
         'full-reindex',
         'full-reindex-advance',
         'incremental-index',
+        'job-queue-cleanup',
         'lint-source',
         'media-cache-gc',
         'oauth-provider-cleanup',

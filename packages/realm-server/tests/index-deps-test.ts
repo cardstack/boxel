@@ -370,6 +370,114 @@ export class A extends CardDef {
     ]);
   });
 
+  test('the modules of the functions a JavaScript computed field calls are in the index edge', async function (assert) {
+    let { deps, renderEdge } = await depsOf(
+      {
+        'barrel.ts': `export { netOf } from './net';`,
+        'net.ts': `
+import { half } from './half';
+export function netOf(amount) { return amount - half(amount); }
+`,
+        'half.ts': `export const half = (x) => x / 2;`,
+        'stamp.ts': `export function stamp(x) { return x + Date.now(); }`,
+        'label.ts': `export const label = (x) => 'No. ' + x;`,
+        'unused.ts': `export const unused = 1;`,
+        'a.gts': `
+import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+import { netOf } from './barrel';
+import { stamp } from './stamp';
+import { gone } from './gone';
+import { label } from './label';
+import { unused } from './unused';
+export class A extends CardDef {
+  @field amount = contains(StringField);
+  @field net = contains(StringField, { computeVia() { return netOf(this.amount); } });
+  @field stamped = contains(StringField, { computeVia: function () { return stamp(this.amount); } });
+  @field broken = contains(StringField, { computeVia() { return gone(this.amount) + label(this.amount); } });
+  static unused = unused;
+}
+`,
+      },
+      ref('./a', 'A'),
+    );
+    assert.deepEqual(
+      deps.filter((dep) => dep.startsWith('./')),
+      ['./a', './barrel', './gone', './half', './label', './net', './stamp'],
+    );
+    assert.true(renderEdge.includes('./unused'));
+  });
+
+  test('the modules that decide what a constant a JavaScript computed field reads holds are in the index edge', async function (assert) {
+    let modules = {
+      'barrel.ts': `export { LABELS } from './labels';`,
+      'labels.ts': `export const LABELS = { a: 'Alpha' };`,
+      'alias.ts': `export { LABELS as NAMES } from './labels';`,
+      'rates.ts': `export const RATE = 2;`,
+      'scale.ts': `
+import { RATE } from './rates';
+import { LABELS } from './labels';
+export const scale = (x) => x * RATE;
+export const first = LABELS.a;
+`,
+      'lookup.ts': `
+import { LABELS } from './labels';
+import { NAMES } from './alias';
+export const look = (k) => LABELS[k] ?? '';
+export const first = NAMES.a;
+`,
+      'helped.gts': `
+import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+import { look } from './lookup';
+export class Helped extends CardDef {
+  @field k = contains(StringField);
+  @field label = contains(StringField, { computeVia() { return look(this.k); } });
+}
+`,
+      'table.gts': `
+import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+import { LABELS } from './barrel';
+import { NAMES } from './alias';
+export class Table extends CardDef {
+  @field k = contains(StringField);
+  @field label = contains(StringField, { computeVia() { return LABELS[this.k] ?? ''; } });
+  static first = NAMES.a;
+}
+`,
+      'scalar.gts': `
+import { CardDef, StringField, field, contains } from '@cardstack/base/card-api';
+import { scale } from './scale';
+export class Scalar extends CardDef {
+  @field amount = contains(StringField);
+  @field scaled = contains(StringField, { computeVia() { return scale(this.amount); } });
+}
+`,
+    };
+    for (let [adoptsFrom, expected, why] of [
+      [
+        ref('./table', 'Table'),
+        ['./alias', './barrel', './labels', './table'],
+        'a table, what re-exports it, and what the card’s other imports name',
+      ],
+      [
+        ref('./helped', 'Helped'),
+        ['./alias', './helped', './labels', './lookup'],
+        'a table that a function reads, and what its module’s other imports name',
+      ],
+      [
+        ref('./scalar', 'Scalar'),
+        ['./rates', './scalar', './scale'],
+        'a number that a function reads, which nothing can change',
+      ],
+    ] as [CodeRef, string[], string][]) {
+      let { deps } = await depsOf(modules, adoptsFrom);
+      assert.deepEqual(
+        deps.filter((dep) => dep.startsWith('./')),
+        expected,
+        why,
+      );
+    }
+  });
+
   test('the index edge holds every module that leads to an ancestor, a field type or a formula’s type', async function (assert) {
     let { deps } = await depsOf(
       {
@@ -596,11 +704,11 @@ export class A extends ${body}
     let graph = new ModuleGraph({
       ...context,
       iconsURL: ICONS_URL,
-      async lookupModuleIR(identifier) {
+      async lookupModule(identifier) {
         if (identifier === `${REALM}city` && failures-- > 0) {
           throw new Error('no answer');
         }
-        return await context.lookupModuleIR(identifier);
+        return await context.lookupModule(identifier);
       },
     });
     let person = [ref(`${REALM}person`, 'Person')];

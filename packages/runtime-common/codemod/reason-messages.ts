@@ -11,8 +11,15 @@ type SyntaxReasonCode =
   | (typeof resolverReasons)[number]
   | BxlFormulaViolationCode;
 
-// Every code the parser, the resolver and the translator give.
-export type ReasonCode = SyntaxReasonCode | TranslatorReasonCode;
+// Every code the parser, the resolver and the translator give, those
+// `convertModules` leaves a field with that only the card's author can fix,
+// and `table-changed`, for code that may change a table a field reads.
+export type ReasonCode =
+  | SyntaxReasonCode
+  | TranslatorReasonCode
+  | 'import-cycle'
+  | 'class-name-hidden'
+  | 'table-changed';
 
 const REFERENCE =
   'https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md';
@@ -94,16 +101,15 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
     'This formula has a `def` that calls itself, which fails in the browser too. Use `range`, `reduce` or `map`.',
 };
 
-// The codes only the translator gives, for a JavaScript body or a function it
-// calls. A computed field has to be a formula either way, so each says what
+// The other codes, all for a JavaScript body or a function it calls. A computed field has to be a formula either way, so each says what
 // keeps the codemod from writing the formula itself. The codemod learns more
 // JavaScript over time, so none says that BXL can't express something it can.
 const TRANSLATOR_MESSAGES: Record<
-  Exclude<TranslatorReasonCode, SyntaxReasonCode>,
+  Exclude<ReasonCode, SyntaxReasonCode>,
   string
 > = {
   'parse-error':
-    "This computed field's function can't be read outside its class, as when it calls a private method. Write the value as a BXL formula.",
+    "This computed field's function can't be read outside its class, as when an arrow function uses `super`. Write the value as a BXL formula.",
   'not-a-function':
     "This computed field's value isn't a function or a whole formula: it names something defined elsewhere, or is an `fx` or `jq` literal alone. Write the formula itself here, with its `bxl`, as in ``bxl(jq`.price * 2`)``.",
   'async-or-generator':
@@ -111,9 +117,9 @@ const TRANSLATOR_MESSAGES: Record<
   'has-parameters':
     "This computed field's function declares parameters, and it is called with none. Remove them, and read the card's fields in a BXL formula.",
   'this-escape':
-    "This code uses `this` for more than reading a field by name: it passes `this` on, looks up a name it works out, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs.",
+    "This code uses `this` for more than reading a field by name: it passes `this` on, reads a private member such as `this.#rate`, looks up a name it works out, uses the card's class, or uses `this` in a function where it isn't the card. Write a BXL formula that names each field it needs. For the name of the card's type, call `cardDisplayName`.",
   'computed-member':
-    'This code looks a property up by a name it works out. Write a BXL formula that names each field, or that chooses between the values with `if`.',
+    "This code looks a property up by a name it works out, in a way the codemod can't translate. If it looks in a constant table of plain values, give the name and the result a fallback, as in `LABELS[this.status ?? ''] ?? 'Unknown'`. Otherwise write a BXL formula that names each field, or that chooses between the values with `if`.",
   'builtin-property':
     'This code reads a property that every JavaScript value has, such as `constructor`. A formula reads only fields. Store what you need in a field, and read that.',
   'method-call':
@@ -122,22 +128,36 @@ const TRANSLATOR_MESSAGES: Record<
     "This code calls a function the codemod can't read: one from a package, a method, or one that another function built. Write what it does as a BXL helper, and pass that to the formula with `bxl.with({ … })`.",
   'helper-name-conflict':
     'This code uses two functions of the same name from different modules, and a formula takes one helper for each name. Rename one of them.',
+  'import-cycle':
+    "This computed field calls a function from a module that imports this one, directly or through others. As a BXL helper it might not exist yet when this class is defined. Move the function to a module that doesn't import this one, or write the value here as a BXL formula.",
+  'class-name-hidden':
+    'This computed field builds a value of a class that has the same name as the class expression around the field, so a formula here would name the wrong one. Rename the class expression.',
+  'table-changed':
+    'This code changes a list or object that a computed field reads, or uses it in a way that could, such as returning it, or passing it to a function or a template. A formula would hold a copy that misses the change, so the field is still JavaScript. Only read the list or object here, or write the field as a BXL formula.',
+  'missing-argument':
+    'This code calls a function with an argument left out or `undefined`, which JavaScript can turn into `NaN` or the text `undefined`, and a formula has only null. Pass the argument, or give the parameter a default, as in `rate = 0`.',
+  'missing-return':
+    'This code uses the result of a function that can end without returning a value, and a formula has only null. Return a value on every path, or give the result a fallback, as in `bonus(this.years) ?? 0`.',
   'nullable-argument':
-    "This code passes a value that may be empty where JavaScript treats null and undefined differently, and a formula has only null. If the code can treat the two alike, give the value the parameter's own default as a fallback, as in `padStart(5, fill ?? ' ')`.",
+    "This code passes a value that may be empty, or was worked out from one, where JavaScript treats null and undefined differently, and a formula has only null. If the code can treat the two alike, give the empty value a fallback: the parameter's own default, as in `padStart(5, fill ?? ' ')`, or, for `isNaN`, one given before the value is converted, as in `isNaN(Number(price ?? 0))`. To test a total or a function's result, write the value as a BXL formula.",
   'parameter-default':
-    "This function has a parameter whose default isn't a plain value. Apply the default inside the function with `??`.",
+    "This function has a parameter whose default isn't a plain value or a constant that holds one. Apply the default inside the function with `??`.",
   'unsupported-builtin':
     "This code uses a JavaScript global the codemod can't translate. Use a BXL function that does the same in a formula.",
   'free-variable':
-    "This code reads a variable or an import the codemod can't follow. Write its value into the formula. To share it between formulas, put it in a BXL helper.",
+    "This code reads a variable or an import the codemod can't follow, such as one from a package or a constant built by a call. Write its value into the formula. To share it between formulas, put it in a BXL helper.",
+  'unassigned-variable':
+    "This code uses a variable that may have no value yet, or another undefined value. JavaScript treats undefined and null differently, and a formula has only null. Give the variable a first value, as in `let total = 0`, or give the value a fallback where it is used, as in `last ?? ''`.",
   'reads-clock':
     'This code reads the current time, but a computed field is stored when its card is indexed and keeps that value as time passes. Store the date, and move the calculation into the template that shows it.',
+  'reads-zone-or-locale':
+    'This code uses the time zone or language of the computer it runs on, so the stored value depends on where the card was indexed. Format the date or number in the template that shows it. To store part of a date that has a time, read it in UTC, as with `getUTCFullYear()` or `toISOString()`. To store a number as text, use `formatNumber(.price; 2)` in a formula.',
   'reads-random':
     'This code reads a random value, so the field would change each time its card is indexed. Set a stored field when the card is created, and read that.',
   'array-literal':
     'This code builds a list with a gap in it, as in `[a, , b]`. Build the list in a BXL formula, with `null` in place of the gap: `[.first, null, .last]`.',
   'object-literal':
-    'This code builds an object. If the field holds a compound value, write ``bxl(jq`{ low: .a, high: .b }`, { as: RangeField })``, where `as` names its class.',
+    "This code builds an object the codemod can't translate: one that isn't the field's own value, or one with a spread, a computed key or a method. If the field holds a compound value, name each part in a formula, as in ``bxl(jq`{ low: .a, high: .b }`, { as: RangeField })``, where `as` names the field's class.",
   'regex-literal':
     'This code uses a JavaScript regular expression. Use `test` or `gsub` in a jq formula, as in ``bxl(jq`.code | gsub("[^0-9]"; "")`)``.',
   'unsupported-literal':
@@ -151,7 +171,7 @@ const TRANSLATOR_MESSAGES: Record<
   'unsupported-operator':
     "This code uses a JavaScript operator the codemod can't translate. Write the value as a BXL formula.",
   'new-expression':
-    "This code creates an object with `new`. Build the value in a BXL formula from the card's fields. To show a stored date another way, format it in the template.",
+    "This code uses `new` in a way the codemod can't translate, such as for a class other than the field's own, or for an object the code goes on to read. If the field holds a compound value, build it in a formula, as in ``bxl(jq`{ amount: .price }`, { as: MoneyField })``, where `as` names the field's class. Otherwise work the value out from the card's fields.",
   callback:
     "This code defines a function inside the computed field. Write the function's steps in the formula, or make it a BXL helper.",
   'callback-reference':

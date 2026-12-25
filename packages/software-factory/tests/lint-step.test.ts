@@ -5,6 +5,7 @@ import type { ValidationStepResult } from '../src/factory-agent/index.ts';
 
 import {
   LintValidationStep,
+  MAX_DEFINITION_WARNINGS,
   type LintValidationStepConfig,
   type LintValidationDetails,
 } from '../src/validators/lint-step.ts';
@@ -406,5 +407,167 @@ module('LintValidationStep', function () {
     let formatted = step.formatForContext(result);
     assert.ok(formatted.includes('FAILED'));
     assert.ok(formatted.includes('Lint service failed'));
+  });
+});
+
+module('LintValidationStep > definition warnings', function () {
+  type LintMessage = NonNullable<LintResult['messages']>[number];
+
+  function definitionWarning(line: number): LintMessage {
+    return {
+      ruleId: '@cardstack/boxel/definition-syntax',
+      severity: 1,
+      line,
+      column: 3,
+      message: `\`computeVia\` must be a BXL formula. (js-compute: https://example.test/reference#js-compute)`,
+    };
+  }
+
+  const OTHER_WARNING: LintMessage = {
+    ruleId: 'no-console',
+    severity: 1,
+    line: 7,
+    column: 1,
+    message: 'Unexpected console statement.',
+  };
+
+  const LINT_ERROR: LintMessage = {
+    ruleId: 'no-undef',
+    severity: 2,
+    line: 9,
+    column: 1,
+    message: "'x' is not defined.",
+  };
+
+  async function lint(messagesByFile: Record<string, LintMessage[]>) {
+    let files = Object.keys(messagesByFile);
+    let step = new LintValidationStep(
+      makeConfig({
+        fetchFilenames: makeFetchFilenames(files),
+        readFileFn: makeReadFile(
+          Object.fromEntries(files.map((file) => [file, 'source'])),
+        ),
+        lintFileFn: makeLintFile(
+          Object.fromEntries(
+            files.map((file) => [
+              file,
+              {
+                ok: true,
+                fixed: false,
+                output: '',
+                messages: messagesByFile[file],
+              },
+            ]),
+          ),
+        ),
+      }),
+    );
+    let result = await step.run('https://example.test/realm/');
+    return { result, text: step.formatForContext(result) };
+  }
+
+  const CLEAN_TEXT =
+    '## Lint Validation: PASSED\n1 file(s) checked, no lint errors. (LintResult: Validations/lint_validation-1)';
+
+  test('a pass lists each one with its file, line, message and link', async function (assert) {
+    let { result, text } = await lint({
+      'invoice.gts': [definitionWarning(12), OTHER_WARNING],
+      'order.gts': [definitionWarning(34)],
+    });
+
+    assert.true(result.passed, 'warnings do not fail the step');
+    assert.deepEqual(result.errors, []);
+    assert.true(text.startsWith('## Lint Validation: PASSED'));
+    assert.true(text.includes('2 card definition warning(s)'), 'the total');
+    for (let place of ['invoice.gts:12', 'order.gts:34']) {
+      assert.true(
+        text.includes(
+          `${place} \`computeVia\` must be a BXL formula. (js-compute: https://example.test/reference#js-compute)`,
+        ),
+        `${place} with its message and link`,
+      );
+    }
+    assert.false(text.includes('no-console'), "other rules' stay out");
+    assert.false(text.includes('more.'), 'nothing is left out');
+  });
+
+  test("a pass with only other rules' warnings, or none, says nothing of them", async function (assert) {
+    for (let messages of [[OTHER_WARNING], []]) {
+      let { result, text } = await lint({ 'invoice.gts': messages });
+
+      assert.true(result.passed);
+      assert.strictEqual(result.warnings, undefined);
+      assert.strictEqual(text, CLEAN_TEXT);
+    }
+  });
+
+  test('lists no more than the cap and gives the total', async function (assert) {
+    let warnings = (count: number) =>
+      Array.from({ length: count }, (_, i) => definitionWarning(i + 1));
+
+    let atCap = await lint({
+      'invoice.gts': warnings(MAX_DEFINITION_WARNINGS),
+    });
+    assert.true(atCap.text.includes(`invoice.gts:${MAX_DEFINITION_WARNINGS} `));
+    assert.false(atCap.text.includes('more.'), 'the cap itself fits');
+
+    let total = MAX_DEFINITION_WARNINGS + 3;
+    let overCap = await lint({ 'invoice.gts': warnings(total) });
+    assert.true(overCap.text.includes(`${total} card definition warning(s)`));
+    assert.strictEqual(
+      overCap.text.split('invoice.gts:').length - 1,
+      MAX_DEFINITION_WARNINGS,
+      'as many are listed as the cap allows',
+    );
+    assert.true(overCap.text.includes('and 3 more: invoice.gts (3).'));
+
+    let manyFiles = await lint({
+      'account.gts': warnings(MAX_DEFINITION_WARNINGS + 1),
+      ...Object.fromEntries(
+        Array.from({ length: MAX_DEFINITION_WARNINGS + 1 }, (_, i) => [
+          `card-${String(i).padStart(2, '0')}.gts`,
+          warnings(2),
+        ]),
+      ),
+    });
+    assert.true(
+      manyFiles.text.includes(': account.gts (1), card-00.gts (2), '),
+      'the files of the warnings left out are named, with a count for each',
+    );
+    assert.true(
+      manyFiles.text.includes(', and 2 more file(s).'),
+      'up to the cap',
+    );
+  });
+
+  test('a failure lists them apart from its errors', async function (assert) {
+    let { result, text } = await lint({
+      'invoice.gts': [definitionWarning(12), LINT_ERROR],
+    });
+
+    assert.false(result.passed);
+    assert.deepEqual(
+      result.errors.map((e) => e.message),
+      ["invoice.gts:9 [no-undef] 'x' is not defined."],
+      'the warning is not an error',
+    );
+    assert.true(text.startsWith('## Lint Validation: FAILED'));
+    assert.true(text.includes('1 violation(s) in 1 file(s)'));
+    assert.true(
+      text.indexOf('invoice.gts:9 [no-undef]') <
+        text.indexOf('1 card definition warning(s)'),
+      'the errors come first',
+    );
+    assert.true(text.includes('invoice.gts:12 `computeVia`'));
+  });
+
+  test('in stage 3 the rule reports an error, which fails the step', async function (assert) {
+    let { result, text } = await lint({
+      'invoice.gts': [{ ...definitionWarning(12), severity: 2 }],
+    });
+
+    assert.false(result.passed);
+    assert.strictEqual(result.warnings, undefined);
+    assert.false(text.includes('card definition warning'));
   });
 });

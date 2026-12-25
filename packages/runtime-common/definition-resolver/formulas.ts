@@ -1,18 +1,19 @@
-import { analyzeBxlFormula, type BxlFormulaAnalysis } from '@cardstack/bxl';
+import type { BxlFormulaAnalysis } from '@cardstack/bxl';
 
 import type { CodeRef } from '../code-ref.ts';
 import type {
   ClassIR,
   FieldIR,
   FormulaIR,
-  HelperIR,
   ModuleIR,
-  Span,
+  Ref,
+  Unread,
 } from '../module-ir/types.ts';
+import { HelperTranslator } from '../translator/helpers.ts';
 import {
+  canonical,
   exportedRefOf,
   inBaseRealm,
-  moduleOf,
   ResolutionFailure,
   type ClassGraph,
   type ClassNode,
@@ -20,34 +21,26 @@ import {
   type ResolvedField,
   type Target,
 } from './class-graph.ts';
-import { contains, isDefinition, isUnread } from './reasons.ts';
-import type {
-  ComputedField,
-  RejectCode,
-  ResolvedHelper,
-  Taint,
-} from './types.ts';
-
-// A reason a formula rejects the definitions that have it. `ir` is the module
-// the span is in: the formula's, or a helper's.
-interface FormulaReason {
-  code: RejectCode;
-  ir: ModuleIR;
-  span: Span;
-}
-
-interface HelperNode {
-  ir: ModuleIR;
-  helper: HelperIR;
-}
+import {
+  analyzeFormula,
+  readAuthoredFormula,
+  type FormulaReason,
+  type HelperNode,
+  type Literal,
+  type PassedHelper,
+} from './formula-reasons.ts';
+import { isDefinition, isUnread } from './reasons.ts';
+import type { ComputedField, ResolvedHelper, Taint } from './types.ts';
 
 // What can be said of a formula from its source and its helpers' alone, so it
 // is the same for every definition that has it.
 interface ReadFormula {
   reasons: FormulaReason[];
+  // Undefined for a JavaScript body that doesn't translate.
+  literal?: Literal;
   // The helpers passed to `bxl.with`, by key.
   helpers: Map<string, HelperNode>;
-  // Undefined when a helper can't be read.
+  // Undefined when the formula or a helper can't be read.
   analysis?: BxlFormulaAnalysis;
   // What `{ as }` names, and its lineage when that is a class.
   as?: Target;
@@ -81,8 +74,7 @@ export class HelperTable {
     let calls = helperCalls[name].map((callee) =>
       this.add(callee, helpers, helperCalls, added),
     );
-    let { ir, helper } = helpers.get(name)!;
-    let defined = { module: moduleOf(ir), name: helper.exported };
+    let { defined, mode, source } = helpers.get(name)!;
     let identity = JSON.stringify([defined.module, defined.name, calls]);
     let key = this.#keys.get(identity);
     if (key === undefined) {
@@ -91,12 +83,7 @@ export class HelperTable {
         key = `${name}#${n}`;
       }
       this.#keys.set(identity, key);
-      this.entries[key] = {
-        defined,
-        mode: helper.mode,
-        source: helper.source,
-        calls,
-      };
+      this.entries[key] = { defined, mode, source, calls };
     }
     added.set(name, key);
     return key;
@@ -105,26 +92,32 @@ export class HelperTable {
 
 // Reads the BXL formulas of computed fields: the helpers they reach, the paths
 // they read, why one can't be a computed field, and whether one depends on a
-// query's results.
+// query's results. A JavaScript body is read as the formula the translator
+// gives for it, which is the one the codemod writes in its place.
 export class FormulaResolver {
   #graph: ClassGraph;
-  #formulas = new Map<FormulaIR, Promise<ReadFormula>>();
+  #translator: HelperTranslator;
+  #formulas = new Map<FormulaIR | Unread, Promise<ReadFormula>>();
 
   constructor(graph: ClassGraph) {
     this.#graph = graph;
+    this.#translator = new HelperTranslator((specifier, from) =>
+      graph.importedModule(specifier, from),
+    );
   }
 
-  // Why the formula of one of a type's fields rejects the type. A marker in
-  // place of a formula is reported with the class's other markers.
+  // Why the formula of one of a type's fields rejects the type. Any marker in
+  // place of a formula but a JavaScript body's is reported with the class's
+  // other markers.
   async reasons(lineage: Lineage, name: string): Promise<FormulaReason[]> {
     let fields = await this.#graph.fields(lineage);
     let { field, owner } = fields.get(name)!;
-    let formula = field.options.computeVia;
-    if (!formula || isUnread(formula)) {
+    let { ir } = lineage.classes[owner];
+    let formula = formulaOf(field, ir);
+    if (!formula) {
       return [];
     }
-    let { ir } = lineage.classes[owner];
-    let { reasons, as } = await this.#read(formula, ir);
+    let { reasons, as } = await this.#read(formula, field, ir);
     return as?.kind === 'class' && !canName(as, fields)
       ? [...reasons, { code: 'bxl-options', ir, span: formula.span }]
       : reasons;
@@ -139,22 +132,21 @@ export class FormulaResolver {
     table: HelperTable,
   ): Promise<ComputedField | undefined> {
     let resolved = (await this.#graph.fields(lineage)).get(name)!;
-    let formula = resolved.field.options.computeVia;
     let { ir } = lineage.classes[resolved.owner];
-    if (
-      !formula ||
-      isUnread(formula) ||
-      (await this.reasons(lineage, name)).length > 0
-    ) {
+    let formula = formulaOf(resolved.field, ir);
+    if (!formula || (await this.reasons(lineage, name)).length > 0) {
       return undefined;
     }
-    let { helpers, analysis, as } = await this.#read(formula, ir);
+    let { literal, helpers, analysis, as } = await this.#read(
+      formula,
+      resolved.field,
+      ir,
+    );
     let { calls, helperCalls, reads } = analysis!;
     let asRef = as && refOf(as);
     let tainted = await this.#taintOfField(lineage, name, resolved, '', []);
     return {
-      mode: formula.mode,
-      source: formula.source,
+      ...literal!,
       with: Object.fromEntries(
         calls.map((call) => [call, table.add(call, helpers, helperCalls)]),
       ),
@@ -164,84 +156,91 @@ export class FormulaResolver {
     };
   }
 
-  async #read(formula: FormulaIR, ir: ModuleIR): Promise<ReadFormula> {
+  async #read(
+    formula: FormulaIR | Unread,
+    field: FieldIR,
+    ir: ModuleIR,
+  ): Promise<ReadFormula> {
     let read = this.#formulas.get(formula);
     if (!read) {
-      read = this.#readFormula(formula, ir);
+      read = isUnread(formula)
+        ? this.#translate(formula, field, ir)
+        : this.#readFormula(formula, ir);
       this.#formulas.set(formula, read);
     }
     return await read;
   }
 
-  async #readFormula(formula: FormulaIR, ir: ModuleIR): Promise<ReadFormula> {
-    let reasons: FormulaReason[] = [];
-    let helpers = new Map<string, HelperNode>();
-    let misnamed = false;
-    for (let [key, ref] of Object.entries(formula.with)) {
-      let target = await this.#graph.resolve(ref, ir);
-      let declaring = target.kind === 'other' ? target.ir : undefined;
-      let helper = target.kind === 'other' ? target.helper : undefined;
-      if (!declaring || !helper) {
-        reasons.push(
-          interpolatedHelper(declaring) ?? {
-            code: 'helper-not-one-def',
-            ir,
-            span: formula.span,
-          },
-        );
-        continue;
-      }
-      helpers.set(key, { ir: declaring, helper });
-      if (helper.exported !== helper.defName) {
-        misnamed = true;
-        reasons.push({
-          code: 'helper-name-mismatch',
-          ir: declaring,
-          span: helper.span,
-        });
-      }
+  // The formula the JavaScript body of a field translates to.
+  async #translate(
+    { span }: Unread,
+    field: FieldIR,
+    ir: ModuleIR,
+  ): Promise<ReadFormula> {
+    let module = this.#graph.withSource(ir);
+    let translation = await this.#translator.translateComputeVia(
+      module.source.slice(span.start, span.end),
+      module,
+      field,
+    );
+    if (translation.status === 'rejected') {
+      let reasons = translation.reasons.map(
+        ({ code, span: { start, end }, at }) =>
+          at
+            ? { code, ir: { moduleURL: at.module }, span: { start, end } }
+            : {
+                code,
+                ir,
+                span: { start: span.start + start, end: span.start + end },
+              },
+      );
+      return { reasons, helpers: new Map() };
     }
-    let as = formula.as && (await this.#graph.resolve(formula.as, ir));
+    let at = { ir, span };
+    let { as, ...literal } = translation.formula;
+    let helpers = new Map(
+      Object.entries(translation.helpers).map(
+        ([key, { defined, mode, source }]): [string, HelperNode] => [
+          key,
+          {
+            defined: { ...defined, module: canonical(defined.module) },
+            mode,
+            source,
+            at,
+          },
+        ],
+      ),
+    );
+    return {
+      literal,
+      helpers,
+      ...analyzeFormula(literal, helpers, at),
+      ...(await this.#shapeOf(as, ir)),
+    };
+  }
+
+  // What a formula's `as` names, and its lineage when that is a class.
+  async #shapeOf(
+    ref: Ref | undefined,
+    ir: ModuleIR,
+  ): Promise<Pick<ReadFormula, 'as' | 'shape'>> {
+    let as = ref && (await this.#graph.resolve(ref, ir));
     let shape =
       as?.kind === 'class' ? await this.#graph.lineage(as) : undefined;
+    return { as, shape };
+  }
+
+  async #readFormula(formula: FormulaIR, ir: ModuleIR): Promise<ReadFormula> {
+    let passed = new Map<string, PassedHelper>();
+    for (let [key, ref] of Object.entries(formula.with)) {
+      passed.set(key, await this.#graph.resolve(ref, ir));
+    }
+    let read = readAuthoredFormula(formula, ir, passed);
+    let { as, shape } = await this.#shapeOf(formula.as, ir);
     if (as && as.kind !== 'base-def' && !(shape && isDefinition(shape))) {
-      reasons.push({ code: 'bxl-options', ir, span: formula.span });
+      read.reasons.push({ code: 'bxl-options', ir, span: formula.span });
     }
-    if (helpers.size < Object.keys(formula.with).length || misnamed) {
-      // The analysis would report the same helpers again, as unknown names or
-      // mismatched keys.
-      return { reasons, helpers, as, shape };
-    }
-    let analysis = analyzeBxlFormula({
-      mode: formula.mode,
-      source: formula.source,
-      with: Object.fromEntries(
-        [...helpers].map(
-          ([
-            key,
-            {
-              helper: { mode, source },
-            },
-          ]) => [key, { mode, source }],
-        ),
-      ),
-    });
-    for (let { code, helper: key } of analysis.violations) {
-      // What a helper is called by and what it can call are both up to the
-      // formula's `bxl.with`.
-      let at =
-        key === undefined ||
-        code === 'with-key-mismatch' ||
-        code === 'unknown-helper'
-          ? undefined
-          : helpers.get(key);
-      reasons.push(
-        at
-          ? { code, ir: at.ir, span: at.helper.span }
-          : { code, ir, span: formula.span },
-      );
-    }
-    return { reasons, helpers, analysis, as, shape };
+    return { ...read, as, shape };
   }
 
   // The first query field or unresolvable path that a computed field's value
@@ -259,30 +258,29 @@ export class FormulaResolver {
     base: string,
     seen: Seen,
   ): Promise<Taint | undefined> {
-    let formula = field.options.computeVia;
-    if (!formula || !visit(seen, lineage, name)) {
+    let { computeVia } = field.options;
+    if (!computeVia || !visit(seen, lineage, name)) {
       return undefined;
     }
     let { ir } = lineage.classes[owner];
-    if (isUnread(formula) && inBaseRealm(ir)) {
+    if (isUnread(computeVia) && inBaseRealm(ir)) {
       // The base realm's JavaScript is platform code, which reads no query
       // field.
       return undefined;
     }
     // A field with no formula to evaluate has no value to read, even though
     // the definition that reads it isn't the one rejected for it.
-    let read = isUnread(formula)
-      ? undefined
-      : await orUnresolved(this.#read(formula, ir));
+    let formula = formulaOf(field, ir);
+    let read = formula && (await orUnresolved(this.#read(formula, field, ir)));
     let reasons = read && (await orUnresolved(this.reasons(lineage, name)));
     if (!read?.analysis || !reasons || reasons.length > 0) {
       return unresolved(pathTo(base, name));
     }
     let { reads, wholeReads, elementReads, returnedReads } = read.analysis;
     // Returning a value reads nothing inside it unless `{ as }` copies its
-    // fields into a new instance. Without `{ as }` the field holds the value
-    // itself, and the row leaves out that value's own query fields, as it does
-    // for the field the value came from.
+    // fields into an instance of another class. Without `{ as }` the field holds
+    // the value itself, and the row leaves out that value's own query fields, as
+    // it does for the field the value came from.
     let extents: [Extent, string[]][] = [
       ['value', reads],
       ['whole', wholeReads],
@@ -376,14 +374,19 @@ export class FormulaResolver {
   }
 
   // The taint of a value made an instance of `shape`, which reads only the
-  // fields `shape` stores, and nothing inside a link.
+  // fields `shape` stores, and nothing inside a link. A value that is already
+  // one is kept as it is, which reads nothing.
   async #taintOfShape(
     value: Lineage,
     shape: Lineage,
     path: string,
     seen: Seen,
   ): Promise<Taint | undefined> {
-    if (!visit(seen, value, shape.classes[0].cls)) {
+    let { cls: target } = shape.classes[0];
+    if (
+      value.classes.some(({ cls }) => cls === target) ||
+      !visit(seen, value, target)
+    ) {
       return undefined;
     }
     let from = await orUnresolved(this.#graph.fields(value));
@@ -469,6 +472,19 @@ export class FormulaResolver {
   }
 }
 
+// What a field's formula is read from: the BXL its author wrote, or the marker
+// of a JavaScript body, which is translated. Undefined when there is neither.
+// The base realm's JavaScript is platform code and isn't translated.
+function formulaOf(
+  { options: { computeVia } }: FieldIR,
+  ir: ModuleIR,
+): FormulaIR | Unread | undefined {
+  return isUnread(computeVia) &&
+    (computeVia.reason !== 'js-compute' || inBaseRealm(ir))
+    ? undefined
+    : computeVia;
+}
+
 // How much of the value at a path is read: the value without what is inside
 // it, its elements, which are its fields when it isn't a list, everything, or
 // what making it an instance of any of some classes reads.
@@ -534,19 +550,4 @@ async function orUnresolved<T>(pending: Promise<T>): Promise<T | undefined> {
     }
     throw error;
   }
-}
-
-// The parser keeps no entry for a helper literal with a `${…}` in it, only the
-// marker, which nothing ties to the export's name. So a value that isn't a
-// helper is taken for one when its module has such a marker outside every
-// class.
-function interpolatedHelper(
-  ir: ModuleIR | undefined,
-): FormulaReason | undefined {
-  let marker = ir?.unread.find(
-    ({ reason, span }) =>
-      reason === 'bxl-interpolation' &&
-      !ir.classes.some((cls) => contains(cls.span, span)),
-  );
-  return marker && { code: marker.reason, ir: ir!, span: marker.span };
 }

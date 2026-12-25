@@ -2,13 +2,13 @@ import '../instrument.ts';
 import '../setup-logger.ts'; // This should be first
 import {
   logger,
+  PRERENDER_HTML_RECONCILE_JOB_TIMEOUT_SEC,
   systemInitiatedPrerenderHtmlPriority,
 } from '@cardstack/runtime-common';
 import { PgAdapter, PgQueuePublisher } from '@cardstack/postgres';
 import * as Sentry from '@sentry/node';
 
 const log = logger('prerender-html-reconcile');
-const PRERENDER_HTML_RECONCILE_JOB_TIMEOUT_SEC = 10 * 60;
 
 // Enqueue the reconciliation scan rather than scanning inline in the
 // worker-manager process: a worker runs the DB scan and enqueues per-realm

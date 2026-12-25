@@ -83,7 +83,7 @@ export const cardDefComputedFields: string[] = [
 
 export const isField = Symbol('cardstack-field');
 export const isSpec = Symbol('is-spec');
-export const primitive = Symbol('cardstack-primitive');
+export const primitive = Symbol.for('cardstack-primitive');
 export const fields = Symbol.for('cardstack-fields');
 export const fieldSerializer = Symbol.for('cardstack-field-serializer');
 export const fieldsUntracked = Symbol.for('cardstack-fields-untracked');

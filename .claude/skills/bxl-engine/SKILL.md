@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment. Also covers the codemod core (`convertModule`), with what it edits in a module, what it never touches, and its read-back check, and the `@boxel-codemod` comments it leaves on what it can't convert (`commentModule`).
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Also covers `bxl.with({ … })`, which joins imported helper literals into the formula's program callee first and refuses an out-of-scope call when the field is built. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields. Also covers the runtime limits that meter a formula's time, work and memory on the thread that runs it (`maxMillis`, `maxSteps`, `maxAllocation`, `chargeAllocation`, `chargeWork`, regex on re2js and its charged compilation, lazy card views counted as one slot) and the fuzz suite that checks every builtin against them; use when adding a builtin that allocates or loops in proportion to its arguments. Also covers `analyzeBxlFormula`, which finds without running anything the field paths a formula reads (through helper parameters included), the helpers it reaches and its violations by reason code. Lists the computeVia translator's reason codes, what each means and the path to translating it (`references/translator-reasons.md`), for reading the shadow's backlog or a codemod comment. Also covers the codemod core (`convertModules`), with what it edits in a module, how it names and places the BXL helpers it exports for shared JavaScript functions, what it never touches, and its read-back check, and the `@boxel-codemod` comments it leaves on what it can't convert (`commentModule`).
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -531,9 +531,11 @@ the formula as written and `.bxl.helpers` holds each helper's source by key.
 
 ## Static analysis: what a formula reads
 
-`analyzeBxlFormula({ mode, source, with, schema })` (`src/bxl/analysis/`)
-answers, without running anything, what the definition resolver needs of a
-formula. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
+`analyzeBxlFormula({ mode, source, with, unreadHelpers, schema })`
+(`src/bxl/analysis/`) answers, without running anything, what the definition
+resolver and lint need of a formula. Both reach it through
+`packages/runtime-common/definition-resolver/formula-reasons.ts`, so they
+reject a formula for the same reasons. `mode` is `tag`, `fx` or `jq`; `with` holds each helper's
 `{ mode, source }` by key. `schema` holds the field labels the formula is
 compiled with, so pass it only where `bxl()` gets it as an option. A
 `` bxl`…` `` tag compiles without one: given labels, the analysis would resolve
@@ -547,7 +549,7 @@ a name to a field the running formula doesn't read, and miss the one it does.
 | `returnedReads` | Paths whose value the formula may return, itself or inside what it builds.                                                 |
 | `calls`         | The keys of the helpers the formula reaches, directly or through others.                                                   |
 | `helperCalls`   | For each helper in `with`, the helpers it calls itself.                                                                    |
-| `violations`    | `{ code, message, helper? }` for each reason the formula can't be a computed field.                                        |
+| `violations`    | `{ code, message, helper?, name?, span? }` for each reason the formula can't be a computed field.                          |
 
 It follows no path into another definition: `customer.name` is a path, and
 whether `customer` is a link, a list or a query field is for the caller, which
@@ -555,7 +557,8 @@ has the types. That is also why `elementReads` is separate. A list there reads
 nothing more; any other field is read whole. A path the formula tests or counts
 is only in `reads`, where `''` is the card itself. One it returns is in
 `returnedReads` too, because whatever takes the result can read everything
-inside it: with `{ as }`, `materializeShape` copies its fields one by one.
+inside it: with `{ as }`, `materializeShape` copies its fields one by one,
+unless it is already an instance of that class.
 
 A computed key that could be a list (`.items[.others]`) reads the value it
 indexes whole, because `access` then searches for the list by comparing
@@ -568,6 +571,22 @@ the code for a `def` that recurses inside one formula or helper. A formula or
 helper that doesn't parse, or a helper that can't join the program, is the only
 violation reported and leaves everything else empty. Recursion leaves the reads
 empty. Beside any other violation the results are filled in.
+
+The ESLint rule `definition-syntax` turns each violation into a message at its
+`span`, offsets into the formula's source, or the helper's when `helper` is
+set. The compiled program has no source positions, so a violation is found by
+matching its `name` against the source's tokens, and gets a span only when
+there are as many matches as violations, and no string with a `\(…)` holds the name. A syntax error's span comes from the
+`position` on `ReadableSyntaxError` or `JqParseError`, which is dropped when the
+source was rewritten before it was read. A wrong place is worse than none, so
+keep both checks when changing either. A new check in the `derive` profile
+needs a `name` on its issue, or its violations are reported at the whole
+formula, and a new code needs a message in the rule and an entry in
+`docs/card-definition-syntax.md`.
+
+Lint has only one module, so it names the helpers imported from others in
+`unreadHelpers`. A violation one of them could explain is left out: a call by that name, whatever its arguments, and a call to another helper that is only out of order. A name also compiles differently when it is a helper without parameters, and either way can fail to parse where the other doesn't (`Tags[net: 3]`, `End + 1`). So `bxl-syntax` is reported only when the formula fails for every combination of the unread helpers it names, and never when it names more than six. Reporting a formula the resolver accepts is the failure to avoid
+here, so a new violation has to hold for every helper the unread one could be.
 
 Past its limits on steps, nesting and paths, the analysis stops and reports the
 whole card as read (`wholeReads: ['']`) beside what it found. A path over 32
@@ -641,6 +660,13 @@ Two rules at that boundary:
   cross-realm symbol, with `globalThis.__cardstackGetFields` as the ambient
   fallback. Keep both bridges working — the symbol is what stays correct when
   several loader universes are alive at once.
+
+`{ as: Money }` copies each object a program outputs into a new `Money`,
+field by field. A value the program read from the card rather than built comes
+back as it is when it is already an instance of the class, so a subclass keeps
+its own fields, or when its field is primitive, such as a `Date`. A primitive
+class is known by `Symbol.for('cardstack-primitive')`, the key card-api marks
+it with.
 
 Excel error sentinels thrown out of a program (`#N/A`, `#DIV/0!`, …) are caught
 at this boundary and surfaced as `null`, so a bad formula leaves a blank field
@@ -842,13 +868,18 @@ The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
 `js_flat/2`, `js_sort/1,3`, and the methods in its
 `METHODS` table: `js_trim/1`, `js_upper/1`, `js_lower/1`, `js_slice/2,3`,
 `js_substring/2,3`, `js_split/2,3`, `js_includes/2,3`, `js_index_of/2,3`,
-`js_starts_with/2,3`, `js_ends_with/2,3`, `js_pad_start/2,3` and
-`js_replace/3`. They reproduce JavaScript's
+`js_starts_with/2,3`, `js_ends_with/2,3`, `js_pad_start/2,3`, `js_replace/3`,
+`js_to_fixed/2`, `js_get_time/1`, `js_to_iso_string/1` and `js_get_utc_…/1` for
+each `getUTC…` method. For numbers and dates it also holds `js_trunc/1`,
+`js_parse_float/1`, `js_is_nan/1`, `js_is_finite/1`, `js_number_is_nan/1`,
+`js_number_is_finite/1`, `js_to_locale_string/1`, `js_date/1` and
+`js_date_utc/1`. They reproduce JavaScript's
 `Boolean(v)`, `String(v)`, `a + b`, `Math.round(v)`, `Number(v)`, the other
 arithmetic operators, `<`, `<=` and `===`, `Math.floor`, `ceil`, `abs`, `pow`, `max`
-and `min`, `v[n]` on a string, array or object, an array's
+and `min`, `v[key]` on a string, array or object, an array's
 `join(separator)`, `.length`, `[...v]`, an array's `flat(depth)` and `sort`,
-and the string methods they are named for,
+the number tests, `toLocaleString('en-US')`, `new Date(v)`, `Date.UTC(…)`,
+and the methods they are named for,
 coercions included, for the translator that turns
 JavaScript `computeVia` bodies into BXL: a translation must give the value the JavaScript did, and BXL's own rules differ in
 exactly these places. jq truthiness makes `0` and `""` true, `tostring`
@@ -868,6 +899,10 @@ to call them.
   equal, and on two objects, which JavaScript compares by identity and `js_eq`
   refuses. The translator uses it only where neither side can be an object,
   and `==` where one side is a literal.
+- `js_spread` gives the list a `for…of` goes through. jq's `v[]` fails on a
+  string and goes through an object's values, where JavaScript goes through a
+  string's characters and refuses an object. It charges the allocation limit
+  before it splits text, since a list of characters is many times its size.
 - `js_number` is `Number()`, which converts a bigint, while the `Math`
   builtins use ECMAScript ToNumber (`jsNumber`), which refuses one as `Math`
   does. Unary `+` and `**` follow neither (`+1n` throws, `2n ** 3n` works),
@@ -887,6 +922,19 @@ to call them.
   `null`: `js_slice(v; 0; null)` is empty, as `v.slice(0, null)` is. So the
   translator rejects an argument that may be `null` where JavaScript has a
   default for `undefined`.
+  A row is for a method on a string unless its `on` says a number or a date.
+- **No builtin reads the host's time zone or locale,** because the indexer, the
+  realm server and a viewer's browser don't share one. `js_date` takes a
+  number, a `Date`, or text whose instant the text itself fixes: a date alone,
+  which JavaScript reads as UTC, or a date and time with `Z` or an offset. It
+  throws on any other text JavaScript finds a date in, and on a day or second
+  that doesn't exist, such as `2026-02-30`, which engines read differently. It
+  gives an invalid date, as JavaScript does, when the text holds none. The
+  local getters and `toLocaleDateString` have no builtin, and
+  `js_to_locale_string` formats for `en-US` alone.
+- **`js_is_nan` and `js_is_finite` convert their argument; `js_number_is_nan`
+  and `js_number_is_finite` don't,** as the global functions and `Number`'s
+  differ.
 - **`js_slice`, `js_includes` and `js_index_of` take a string or an array,**
   because the translator doesn't know a value's type. `js_includes` and
   `js_index_of` refuse to look for an object in an array that holds one, which
@@ -933,9 +981,10 @@ to call them.
   whose value such a read reached (`undefinedReads`), and row parity
   (`compareIndexResults` in `runtime-common/index-runner/`) codes a
   difference there `undefined-read` when it has the shape this divergence
-  gives: `null` where BXL has a number, `"undefined"` where BXL printed
-  `"null"`, `false` where BXL's comparison was true, or absent where BXL
-  returned `null`. Any other difference at that field is still a mismatch.
+  gives: `null` where BXL has a number, text that prints `"undefined"` for
+  BXL's `"null"` or `"NaN"` for its number, `false` where BXL's comparison was
+  true, or absent where BXL returned `null`. Any other difference at that
+  field is still a mismatch.
   That includes a comparison feeding a condition: with `stock` omitted,
   `stock <= 0 ? "Out" : "In"` is `"In"` in JavaScript and `"Out"` in BXL. So
   a shadow mismatch on a field that read an omitted field or an empty link
@@ -955,6 +1004,9 @@ with stable reason codes. The shadow and the codemod share it, and the
 codemod's comments and the shadow's backlog are made of its codes.
 A shared JavaScript helper a body calls becomes a BXL `def` passed with
 `bxl.with` (`translator/helpers.ts`).
+The definition resolver (`definition-resolver/formulas.ts`) runs the translator
+on each JavaScript body outside the base realm, and analyzes and stores the
+result as it does an authored formula.
 [`references/translator-reasons.md`](references/translator-reasons.md) lists
 every code, what it means and the path to translating it, and the places a
 translation can still differ from the JavaScript. Its tests
@@ -966,17 +1018,19 @@ Every translated read of a card field is a path from `.`, so `.` has to stay
 the card. A list callback therefore binds its item with
 `.items[] as $item | …` rather than piping into it. `reduce` is the one form
 where jq replaces `.`, with the accumulator, so inside its body a card field
-reads through `$card`, bound before the `reduce`. A new form that changes `.`
-needs the same treatment, or its card reads silently read something else.
+reads through `$card`, bound before the `reduce`. `cardDisplayName`, the
+translation of `this.constructor.displayName`, reads the card from `.` too, so
+there it is `($card | cardDisplayName)`. A new form that changes `.` needs the
+same treatment, or its card reads silently read something else.
 
 ## The codemod core
 
-`convertModule` in `packages/runtime-common/codemod/convert-module.ts` takes
-one module's IR and authored source and gives back the source with each
-JavaScript `computeVia` the translator can express written as
-``bxl(jq`…`)``. It calls the same `HelperTranslator` as everything else that
-translates, so what it writes is what the shadow measured. It reads and
-writes no files.
+`convertModules` in `packages/runtime-common/codemod/convert-module.ts` takes
+the IR and authored source of some modules and gives back each one's source
+with every JavaScript `computeVia` the translator can express written as
+``bxl(jq`…`)``, or ``bxl.with({ … })(jq`…`)`` when it calls shared helpers. It
+calls the same `HelperTranslator` as everything else that translates, so what
+it writes is what the shadow measured. It reads and writes no files.
 
 - **It finds bodies from the module IR.** Each field whose `computeVia` is a
   `js-compute` marker is one, and the marker's span is the text it replaces.
@@ -984,29 +1038,85 @@ writes no files.
   ``computeVia: bxl(jq`…`)``. A comment inside a body moves ahead of the
   formula, except a directive such as `@ts-expect-error` or `eslint-disable`,
   which is about the JavaScript.
-- **Otherwise it edits only imports.** It reuses the module's bindings of
-  `bxl` and `jq`, aliased or through a namespace, and otherwise adds them to
-  the module's `@cardstack/bxl` import or writes a new one, as `bxl2` or `jq2`
-  when the name is taken, or when a class expression that holds a converted
-  field has it as its own name. It removes an imported name, types included, when
-  only converted bodies used it. A name that appears anywhere in a template
-  counts as used, and one with a comment beside it in the import list stays, as
-  does a whole import with a comment in it or after it on its line.
+- **It writes a compound value's class as the module does.** A formula with an
+  `as` becomes ``bxl(jq`…`, { as: Money })``, by the class's local or
+  imported name, and that import stays.
+- **It exports a BXL helper for each JavaScript helper a formula needs,** as
+  `helper_<name>` in the module that declares the function (naming is the
+  translator's, see [Shared
+  helpers](references/translator-reasons.md#shared-helpers)). The helper goes
+  right after the function, or above the first card in the module that uses it
+  when the function is below that card. `bxl.with` reads a helper while the
+  class is being defined, so a helper below the card would fail to load.
+- **The JavaScript function stays** unless the module doesn't export it and
+  nothing but converted code uses it; then the helper takes its place, comments
+  included, except a directive to a tool. One whose helper the module has
+  already goes too, unless it has comments, which would be lost. An exported
+  function always stays, because no module can tell which realms import it.
+- **A `sort` comparator gets no helper,** because the formula holds the keys it
+  compares. Helpers that a key calls are exported as any other is, and the
+  comparator itself goes or stays by the rule above.
+- **A function that stays and its helper are two copies.** A comment above the
+  helper names the function and the constants whose values the helper holds,
+  and says to change them together. Fields already
+  converted don't follow a later edit to the function alone, and the next run
+  leaves the old helper as it is and adds `helper_<name>_2` for the fields it
+  converts then.
+- **A formula or helper holds its own copy of each constant it reads.** The
+  codemod removes the import of a constant that nothing else in the module
+  uses, and never a constant the module declares. Fields already converted
+  don't follow a later edit to the constant.
+- **Two modules can export the same helper name,** when each has a function of
+  that name. The codemod imports a helper from the module that declares it, so
+  nothing it writes breaks. A barrel that has `export *` from both does get a
+  type error, TS2308, though it still loads. Rename one of the functions before
+  converting, or name the barrel's exports.
+- **A helper's module can be another module, or in another realm.** The result
+  has a conversion for every module passed in and for every other module that
+  needs a helper added. `realm` is what the caller's `realmOf` gave, and
+  `needs` lists the modules to write before this one. A module that the caller's
+  `canWrite` is false for gets no helpers, though those it has already are used.
+  The translator's lookup still has to give that module, as it does every module
+  it can read: an import cycle through a module it can't give goes
+  unseen, and the converted card may then fail to load.
+- **It imports a helper from the module that declares it,** never through a
+  re-export, since `export { fmt } from './text'` doesn't pass `helper_fmt` on.
+  The specifier joins the ones the author wrote along the way.
+- **It edits imports.** It reuses the module's bindings of what the formulas
+  use, aliased or through a namespace, and otherwise adds them to the module's
+  import from the same place or writes a new one, as `bxl2` or `jq2` when the
+  name is taken, or when a class expression that holds a converted field has it
+  as its own name. It removes an imported name, types included, when only what
+  it replaced used it. A name that appears anywhere in a template counts as
+  used, and one with a comment beside it in the import list stays, as does a
+  whole import with a comment in it or after it on its line.
 - **It never touches anything else:** other comments, formatting, templates,
-  methods, JavaScript helpers, or a `computeVia` it can't convert. It doesn't
-  run a formatter.
+  methods, functions that code it leaves still uses, or a `computeVia` it can't
+  convert. It doesn't run a formatter.
 - **It converts field by field.** `left` lists each field that is still
   JavaScript, and `why`: `rejected`, with the translator's reasons;
-  `calls-helpers`, for a body that needs BXL helpers; `read-back-failed`; or
-  `module-unchanged`.
+  `module-not-writable`, for a field that needs a helper added to a module
+  `canWrite` is false for, with the functions that need one; `import-cycle`;
+  `class-name-hidden`, for a compound value whose class has the name of a class
+  expression around the field, so the formula can't name it; `read-back-failed`;
+  `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
+  failed its read-back.
+- **`import-cycle` is a field whose helper's module imports the card's module
+  back,** directly or through others. A JavaScript helper is only called later,
+  so the cycle did no harm, but when the helper's module loads first the card's
+  class runs before the BXL helper exists and the module throws. Move the
+  function to a module that doesn't import the card, and it converts.
 - **It reads its output back.** The result is parsed again, and each converted
-  field must hold exactly the formula the translator gave. If one doesn't, it
-  returns the authored source: that field is `read-back-failed` and the others
-  it would have converted are `module-unchanged`. A `read-back-failed` is a bug
-  in the codemod or the parser, never in the card.
-- **A second run changes nothing,** since a converted field is no longer a
-  `js-compute` marker. A `HelperTranslator` keeps the modules it reads, so use
-  a new one after writing a module.
+  field, with its `{ as }` class, and each added helper must be exactly what
+  the translator gave. If one
+  isn't, it returns the authored source: that field is `read-back-failed` and
+  the others it would have converted are `module-unchanged`. A
+  `read-back-failed` is a bug in the codemod or the parser, never in the card.
+- **A second run converts nothing more,** since a converted field is no longer
+  a `js-compute` marker. The exception is an `import-cycle` field: a conversion
+  can remove the import that made the cycle, and the next run then converts it.
+  A `HelperTranslator` keeps the modules it reads, so use a new one after
+  writing a module.
 
 Its tests (`realm-server/tests/convert-module-test.ts`) need no stack. One of
 them compiles and loads a module before and after conversion, as the browser
@@ -1018,14 +1128,18 @@ does, and compares what its fields compute.
 that are in its own source, and writes a comment above the class member, class,
 helper or other top-level statement that holds each one.
 
-- **The caller gathers the reasons,** from the resolver, the parser's markers
-  and `convertModule`'s `left`, after converting. Their spans are offsets into
+- **The caller gathers the reasons,** as `convertRealm` does from the parser's
+  markers and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
-  so a card rejected only for a helper elsewhere gets no comment.
+  so a card rejected only for a helper elsewhere gets no comment. A field left
+  with `import-cycle` or `class-name-hidden` gives a reason of that name at its
+  own span, because only the card's author can move the function or rename the
+  class expression.
 - **`reason-messages.ts` holds one message for each code** the parser, the
-  resolver and the translator give, and the link to its entry in
-  `docs/card-definition-syntax.md`. A code only the translator gives links to
-  `js-compute`.
+  resolver and the translator give, and for `import-cycle`,
+  `class-name-hidden` and `table-changed`, with the link to its entry in
+  `docs/card-definition-syntax.md`. Those three and a code only the translator
+  gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or
   repeated, and a run with no reasons leaves none. The author's comments are
@@ -1034,6 +1148,93 @@ helper or other top-level statement that holds each one.
   apply to the line after them.
 
 Its tests are in `realm-server/tests/comment-module-test.ts`, and need no stack.
+
+### Converting a whole realm, and its report
+
+`convertRealm` in `codemod/convert-realm.ts` runs the codemod over every module
+of one realm. It takes the realm's URL, the URLs of its modules and
+`lookupModule`, which gives the module an identifier names with the realm that
+serves it. It returns the `files` that change and a `report`. It reads nothing
+but through `lookupModule` and writes nothing, so a command line, a dry run and
+a platform job can all call it.
+
+- **It converts, then comments.** It removes the comments of an earlier run,
+  converts until a round converts nothing more (one round can remove the import
+  behind another field's `import-cycle`), and comments what is left. Converting
+  the result again changes nothing.
+- **It writes only the modules it is given** and, when `canWriteRealm` says so,
+  helpers in another realm's. To leave a file of the realm alone, leave it out
+  of `modules`. A field that needs a helper added to a module it can't write is
+  `module-not-writable`, and `convertFirst` names the module and the functions.
+- **A changed file can rely on others.** `needs`, in the report's `files`, lists
+  them: those with a helper it imports, and for a field that a later round
+  converted, every file the earlier rounds changed, since one of them may have
+  lost the import that made a cycle. When a file isn't written, don't write any
+  file that needs it, or one that needs that one, and so on.
+- **It checks every module it is given for changes to a lookup table.** When
+  one imports a table and does more with it than read it, each field that reads
+  the table is left, even if the card never imports that module. The reason is
+  `table-changed`, and it and its comment are in the module that may change the
+  table, at each place that does, since that is the code to fix. The translator
+  gives those places as `changedAt` on its `free-variable`. A namespace import counts only when
+  its module's exports, re-exports included, hold the table. The check can't see
+  a change made in another realm, or in a module of this one that isn't in
+  `modules` or can't be read, unless the table is imported through that module.
+  Nor does it follow a dynamic `import(…)`, or a re-export by a module that
+  can't be read. Then the formula holds the values the table was declared
+  with, and row parity doesn't show it, since the converted field is the same
+  formula in Node and in the tab. `inlined` says which fields to check.
+- **A module it can't read stops nothing.** One nested too deeply for the
+  parser's stack, such as a sum of thousands of terms, is left alone like one
+  with a syntax error.
+- **Converting the other realm by itself may not add the helper,** since a realm
+  gets only the helpers its own fields call. To get it, convert this realm with
+  `canWriteRealm` true for the other. `files` then has the other realm's
+  modules too, each with its `realm`, and those are written first. Once the
+  helper is there, this realm converts with no such permission.
+- **It comments what module-local checks find:** the translator's reasons, the
+  parser's markers, and what `definitionProblems` finds wrong with a name or
+  inside a formula, as lint does. It doesn't run the definition resolver, so a
+  reason that takes more than one module to find, such as `non-realm-definition`
+  or a fault inside an imported helper, isn't in the report. `converted` says the codemod has nothing left to do in a
+  definition, not that the definition routes to Node.
+
+The report is plain data. `realmReportMarkdown` in `codemod/realm-report.ts`
+renders it for the realm's owner. It holds names, module URLs, codes, counts and
+hashes, never source text or a card's values, and the same modules give the same
+report byte for byte.
+
+| Field                | What it holds                                                                                                                                                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `realm`              | The realm's URL, as the caller gave it                                                                                                                                                                                                           |
+| `summary`            | Counts of `definitions` by outcome and of `fields` by outcome, and for each code in `reasons`, how many definitions have it                                                                                                                      |
+| `definitions`        | Each definition with something to convert or change: `module`, `definition` (its class's name), `outcome`, its `fields`, and the `reasons` that are in no field. One that needs nothing isn't listed                                             |
+| `outsideDefinitions` | Codes in a module's code that belong to no definition                                                                                                                                                                                            |
+| `skipped`            | The modules to convert that were left alone, with `why`: `parse-error`, with the line; `too-deep`, for one nested too deeply to parse; or `missing`, for one the reader has no file for                                                          |
+| `convertFirst`       | By realm and module, the `functions` that need a helper before the fields that call them can be converted                                                                                                                                        |
+| `unreadImports`      | Imports the codemod followed to a module it couldn't read, with the same `why`. A field that calls something from one is left with `helper-call` or `free-variable`, as if it came from a package, so check this list before applying the result |
+| `files`              | Every file read, other realms' included: `module`, `realm`, `contentHash` of the text it was read with, whether it was `listed` in `modules`, whether it `changed`, and the changed files it `needs`                                             |
+
+A definition's `outcome` is one of:
+
+- `converted`: at least one field was converted, and nothing is left.
+- `partly-converted`: at least one field was converted, and something is left.
+- `commented`: nothing was converted, and a comment in the realm says what to
+  change.
+- `not-converted`: nothing was converted, and there is no comment, because each
+  reason is in a module that wasn't to be converted or is one of the codemod's
+  own (`module-not-writable`, `read-back-failed`, `module-unchanged`,
+  `helpers-unwritten`).
+
+A field's `outcome` is `converted` or `left`, with its `reasons`, and `inlined`,
+the `module` and `name` of each constant whose value its formula or a helper it
+calls was written with. A later edit to one doesn't reach the field. A converted
+field can have reasons too, for another of its options. A reason is a `code`,
+and a `module` when it isn't in the definition's own: the module of a shared
+function that can't be translated, the one that may change a table, or the one
+that needs the helper.
+
+Its tests are in `realm-server/tests/convert-realm-test.ts`, and need no stack.
 
 ## Key files
 

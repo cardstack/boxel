@@ -420,6 +420,23 @@ const tests = Object.freeze({
     );
   },
 
+  'reads the def of a literal after blank and comment lines, and a long run of them without one':
+    async (assert) => {
+      let blank = '\n'.repeat(10_000);
+      let source = `import { jq } from '@cardstack/bxl';
+export const doubled = jq\`
+  # Twice the number.
+
+  # Used by def total.
+  def doubled(n): n * 2;\`;
+export const total = jq\`${blank}.price\`;`;
+      let { helpers } = await parseModuleIR('https://realm/money.gts', source);
+      assert.deepEqual(
+        helpers.map(({ exported, defName }) => [exported, defName]),
+        [['doubled', 'doubled']],
+      );
+    },
+
   'reads the format document’s factory and namespace example': async (
     assert,
   ) => {
@@ -989,6 +1006,80 @@ export class Twice extends CardDef {}
     assert.deepEqual(ir.classes, []);
   },
 
+  'reads a module with a decorator wherever the compiler accepts one': async (
+    assert,
+  ) => {
+    for (let [name, card] of Object.entries({
+      'before export': '@mark export class Note extends CardDef {',
+      'after export': 'export @mark class Note extends CardDef {',
+      'after export default':
+        'export default @mark class Note extends CardDef {',
+      'on a parameter':
+        'class Log { write(@mark line: string) {} }\nexport class Note extends CardDef {',
+      'after export, with a template':
+        'export const Label = <template>hi</template>;\nexport @mark class Note extends CardDef {',
+    })) {
+      let source = `import { CardDef, contains, field } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+import { mark } from './mark';
+${card}
+  @field title = contains(StringField);
+}
+`;
+      let ir = await parseModuleIR('https://realm/note.gts', source);
+      assert.strictEqual(ir.parseError, undefined, name);
+      let note = ir.classes.find(({ local }) => local === 'Note');
+      assert.deepEqual(
+        note?.fields.map(({ name, span }) => ({
+          name,
+          text: source.slice(span.start, span.end),
+        })),
+        [
+          {
+            name: 'title',
+            text: '@field title = contains(StringField);',
+          },
+        ],
+        name,
+      );
+      assert.true(
+        source.slice(note?.span.start, note?.span.end).endsWith('\n}'),
+        name,
+      );
+    }
+  },
+
+  'a parse error is not about a decorator the compiler accepts': async (
+    assert,
+  ) => {
+    let after = 'export @mark class Note {}';
+    let parameter = 'export class Note { write(@mark line: string) {} }';
+    let twice = 'export class Note {}';
+    let missing = 'export { missing };';
+    for (let [body, message, at] of [
+      [`${after}\n${twice}`, "'Note' has already been declared", 'Note {}'],
+      [`${parameter}\n${twice}`, "'Note' has already been declared", 'Note {}'],
+      [`${missing}\n${after}`, "'missing' is not defined", 'missing'],
+      [`${missing}\n${parameter}`, "'missing' is not defined", 'missing'],
+      [
+        'export class Note { line = this.#gone; write(@mark line: string) {} }',
+        '#gone is not defined',
+        '#gone',
+      ],
+    ]) {
+      let source = `import { mark } from './mark';\n${body}\n`;
+      let { parseError } = await parseModuleIR(
+        'https://realm/note.gts',
+        source,
+      );
+      assert.true(
+        parseError?.message.includes(message),
+        `${body}: ${parseError?.message}`,
+      );
+      assert.strictEqual(parseError?.span.start, source.lastIndexOf(at), body);
+    }
+  },
+
   'reads string-named exports and re-exports': async (assert) => {
     let source = `const value = 1;
 export { value as "a-b" };
@@ -1030,6 +1121,23 @@ export const Status = markDefinition(enumField(StringField, { displayName: 'Stat
         `const Label = <template>label</template>;\nexport default Label;\n`,
       );
       assert.deepEqual(ir.exports, [{ exported: 'default', local: 'Label' }]);
+    },
+
+  'lists the template-only component module as a load only for a template in expression position':
+    async (assert) => {
+      let inClass = `export class Card { <template>hi</template> }\n`;
+      let compiled = ['@ember/component', '@ember/template-factory'];
+      let ir = await parseModuleIR('https://realm/in-class.gts', inClass);
+      assert.deepEqual(ir.loads, compiled);
+
+      ir = await parseModuleIR(
+        'https://realm/both.gts',
+        `const Label = <template>label</template>;\n${inClass}`,
+      );
+      assert.deepEqual(ir.loads, [
+        ...compiled,
+        '@ember/component/template-only',
+      ]);
     },
 
   'marks a class expression binding as class-factory': async (assert) => {
@@ -1625,6 +1733,28 @@ export class Order extends CardDef {
       // name one.
       unread('with-not-literal', at(source, '{ total }', '@field h')),
     ]);
+  },
+
+  'marks an alias of bxl as bxl-string-form, called or used as a tag': async (
+    assert,
+  ) => {
+    let source = `import { CardDef, field, contains } from '@cardstack/base/card-api';
+import { expr, expression as e } from '@cardstack/bxl';
+import NumberField from '@cardstack/base/number';
+
+export class Line extends CardDef {
+  @field a = contains(NumberField, { computeVia: e('Price * 2') });
+  @field b = contains(NumberField, { computeVia: e\`Price * 3\` });
+  @field c = contains(NumberField, { computeVia: expr\`Price * 4\` });
+}
+`;
+    let ir = await parseModuleIR('https://realm/line.gts', source);
+    assert.deepEqual(
+      ir.classes[0].fields.map((f) => f.options.computeVia),
+      ["e('Price * 2')", 'e`Price * 3`', 'expr`Price * 4`'].map((formula) =>
+        unread('bxl-string-form', at(source, formula)),
+      ),
+    );
   },
 
   "reads the module's own exported helpers declared above a formula": async (

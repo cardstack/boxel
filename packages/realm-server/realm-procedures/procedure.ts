@@ -7,10 +7,13 @@ import type { AutomationRunCallRefusal } from '@cardstack/runtime-common';
 import type {
   AnonymousRequester,
   RunRequester,
+  ServiceName,
+  ServiceRequester,
   UserRequester,
   WorkerRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { SecureSessionClient } from '../lib/secure-session.ts';
+import type { OperatorScope } from '../utils/operator-token.ts';
 import type { ServerClearance, Target, TargetKind } from './clearance.ts';
 import type { RealmServerDeps } from './server.ts';
 
@@ -44,14 +47,16 @@ export type ServerProcedure<
 
 // Who a realm-server route admits at all: a user; a user or a caller who
 // presented no credential, judged by the target's `*` row; an automation
-// run, as the person it acts as; a user or a run; or a worker job, which acts
-// for the platform and no user.
+// run, as the person it acts as; a user or a run; a worker job, which acts
+// for the platform and no user; or the one service the posture names
+// (`ServerPosture.service`).
 export type ServerCallers =
   | 'user'
   | 'user-or-anonymous'
   | 'run'
   | 'user-or-run'
-  | 'worker';
+  | 'worker'
+  | 'service';
 
 // The requester a route that admits `C` runs its work for, which Clear
 // guarantees.
@@ -61,6 +66,7 @@ export type AdmittedRequester<C extends ServerCallers> = {
   run: RunRequester;
   'user-or-run': UserRequester | RunRequester;
   worker: WorkerRequester;
+  service: ServiceRequester;
 }[C];
 
 // A call to a realm-server procedure: the shared `ProcedureCall` whose target
@@ -72,6 +78,12 @@ export type ServerCall<I> = ProcedureCall<I, Target>;
 export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // Who may call at all (`ServerCallers`).
   callers: C;
+  // For a route that admits a service: which one, and for an operator, the
+  // family of operator endpoints its token must name, which every operator
+  // route names (ADR 056 §1.5).
+  service?:
+    | { name: 'operator'; scope: OperatorScope }
+    | { name: Exclude<ServiceName, 'operator'> };
   // The call reaches no realm, so the OAuth ceiling, which holds a caller to
   // what its scopes let it do in a realm, has nothing to hold it to: the
   // Boxel API's route map, which the controller checks before Clear, is what
@@ -82,12 +94,18 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // token, no delegated, diagnostic or capture session, and no session that
   // renders under a realm's authority (ADR 021 §1.6).
   ownSessionOnly?: true;
-  // The call runs code the caller chose in a render, under a session that
-  // holds the user's permissions in the realm, and has no tab-token path
-  // (ADR 021 §1.5). A credential with a ceiling (an OAuth access token, a
-  // tab token, a connect session) can't hold that code to its ceiling here,
-  // so Clear refuses it `render-credential-unavailable`, whatever its scopes.
-  rendersCallersCode?: true;
+  // The call runs code the caller chose in a render (ADR 021 §1.5).
+  //
+  // - `true`: the render holds a session with the user's permissions in the
+  //   realm and has no tab-token path. A credential with a ceiling (an OAuth
+  //   access token, a tab token, a connect session) can't hold that code to
+  //   its ceiling here, so Clear refuses it `render-credential-unavailable`,
+  //   whatever its scopes.
+  // - `'under-tab-tokens'`: the work renders an OAuth access token's caller
+  //   under tab tokens its grant bounds, so Clear lets that caller through
+  //   and still refuses every other credential with a ceiling: a tab token,
+  //   whose tab may not start another's work, and a connect session.
+  rendersCallersCode?: true | 'under-tab-tokens';
   // The session must have been signed in on the secure origin and still be
   // live (ADR 005 §1.2).
   requiresSecureSession?: true;

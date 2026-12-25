@@ -25,7 +25,33 @@ A lint message says what to change, then gives the reason code and a link to the
 
 > `computeVia` must be a BXL formula written here with `bxl`, not a function, a constant or a bare `fx` or `jq` literal. (js-compute: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#js-compute)
 
-Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time and doesn't check what a formula says, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`, `unknown-serializer`, `bxl-syntax`, `with-key-mismatch`, `unknown-helper`, `recursive-helper` or the codes that start with `helper-` or `derive-`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
+Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
+
+A message about what a formula says points at the word at fault, or at the whole formula or helper when lint can't tell which word that is.
+
+Through Boxel's MCP connector, `boxel_create_files` and `boxel_edit_file` save the module and return these messages in the answer's `definitionSyntax`. A module lint skipped, as too large or for want of memory, is named in `notLinted` instead, with the reason in its `message`. `boxel_create_files` lints every file before it saves any, so it doesn't check a `bxl.with` key against a helper created in the same call.
+
+Some messages depend on where lint runs, on what it can see or on what it can fix:
+
+- A formula that passes a helper from another module is checked in part, because lint doesn't read that helper's source. It reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs.
+- A fault inside a helper is reported in the helper's own module when a computed field there uses it, and once however many do.
+- `with-key-mismatch` needs the name after `def` in the helper. For a helper from another module, the `_lint` endpoint reads that module as it is saved in the realm, if you may read it, so save that module first. Otherwise the key isn't checked, and no message says so. An editor checks only helpers written in the same module.
+- `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`, so a clean `boxel lint` doesn't mean the saved file is fixed. When the message stays, rewrite the formula by hand.
+
+### Checking a file without changing it
+
+`_lint` normally fixes and formats the source, then lints the result. The lines it reports are those of the text it returns, and it leaves out what it fixed. That suits a tool that saves the returned text. A tool that doesn't asks for a check instead, with `_lint?check=definitions`:
+
+|                      | `_lint`                      | `_lint?check=definitions`                                |
+| -------------------- | ---------------------------- | -------------------------------------------------------- |
+| Changes the source   | Fixes and formats it         | Never                                                    |
+| Lines and columns    | Those of the text it returns | Those of the source it was sent                          |
+| Reports              | Every lint rule              | Only the codes on this page, and a source it can't parse |
+| A problem it can fix | Fixed, and not reported      | Reported, with `fixable: true`                           |
+| Reason code and link | In the message               | In the message, and as its `code` and `url`              |
+| Stage                | Not given                    | `stage`, one of the values of `INDEXING_STAGE`           |
+
+A check in stage 1 reports nothing. An answer with no `stage` came from a realm server that doesn't have the check, and holds an ordinary lint. A source too large to lint gets the same warning either way.
 
 ## How to read an entry
 
@@ -489,6 +515,8 @@ export class Order extends CardDef {
 
 `computeVia` is a BXL formula. A JavaScript function is rejected, and so is the name of a function or of a formula kept in a constant.
 
+Lint reports every JavaScript function. The realm server first tries to translate the function to BXL, and can still index the definition in Node when that works. Don't rely on it: many functions don't translate, and a small edit can turn one that does into one that doesn't.
+
 **Allowed**
 
 ```ts
@@ -545,7 +573,7 @@ export class Line extends CardDef {
 }
 ```
 
-**Fix:** change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``. If the call has `{ as }`, write ``bxl(fx`…`, { as: SomeField })``. If the literal is in a constant, move it into the call. In a string BXL's interpolation is written `\\(…)`. In a template literal it has one backslash, `\(…)`.
+**Fix:** from stage 2 on, `run-realm-code` and `boxel file lint --fix` fix most of these when they save, and so does **Format with Boxel** in code mode. By hand, change `bxl('…')` and `expression('…')` to `` bxl`…` ``, and ``expression(jq`…`)`` to ``bxl(jq`…`)``. If the call has `{ as }`, write ``bxl(fx`…`, { as: SomeField })``. If the literal is in a constant, move it into the call. In a string BXL's interpolation is written `\\(…)`. In a template literal it has one backslash, `\(…)`.
 
 ### `bxl-interpolation`
 

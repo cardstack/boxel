@@ -708,6 +708,38 @@ export async function fetchRealmsNamingPolicy(
   return rows.map(({ realm_url }) => realm_url);
 }
 
+// The permissions a render as `userId` carries sessions for, by realm, so the
+// cross-realm modules and cards it loads resolve: every realm the user may
+// read, the world-readable ones included, and each realm that names a policy,
+// with the user's effective permissions there, possibly none. A render tab
+// never signs in to a realm on its own, so a policy realm's session is the one
+// the realm's own sign-in would hand the user, and its ACL and policy judge
+// the render's requests as the user's own. The realm being rendered carries
+// `target.permissions`, the effective set the realm itself enforces: the
+// per-user enumeration reads each realm's own row and its `*` row without
+// unioning them, and never consults `users` rows.
+export async function fetchRenderPermissions(
+  dbAdapter: DBAdapter,
+  userId: string,
+  matrixServerName: string,
+  target: { realm: string; permissions: RealmAction[] },
+): Promise<RealmPermissions> {
+  let permissions: RealmPermissions = await fetchUserPermissions(dbAdapter, {
+    userId,
+    includePublicRealms: true,
+  });
+  for (let realm of await fetchRealmsNamingPolicy(dbAdapter)) {
+    permissions[realm] = await fetchEffectiveRealmPermissions(
+      dbAdapter,
+      new URL(realm),
+      userId,
+      matrixServerName,
+    );
+  }
+  permissions[target.realm] = target.permissions;
+  return permissions;
+}
+
 export async function fetchCatalogRealms(dbAdapter: DBAdapter) {
   // Catalog realms are the publicly-readable realms an operator has opted
   // into the catalog (`realm_metadata.show_as_catalog`), leaving out archived

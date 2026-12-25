@@ -6,17 +6,17 @@ import { basename, join } from 'path';
 import { ensureBoxelSkills } from '../../boxel-cli/scripts/boxel-skills.mts';
 import { BXL_FORMULA_VIOLATION_CODES } from '@cardstack/bxl';
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
+import { definitionProblems } from '@cardstack/runtime-common/definition-resolver/definition-markers';
 import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
 import {
   resolverReasons,
   type ResolverContext,
 } from '@cardstack/runtime-common/definition-resolver/types';
-import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
-import {
-  unreadReasons,
-  type ModuleIR,
-} from '@cardstack/runtime-common/module-ir/types';
+import { unreadReasons } from '@cardstack/runtime-common/module-ir/types';
+import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
+import { TRANSLATOR_REASONS } from '@cardstack/runtime-common/translator/reasons';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
+import { readModule } from './helpers/definition-resolver.ts';
 
 // The authoring reference has one entry for each reason code (ADR 066 §1.12).
 // This holds it to the parser and the resolver, which runs the BXL analysis:
@@ -122,40 +122,47 @@ const REALM = 'https://realm.example/';
 const BASE_REALM = '@cardstack/base/';
 
 // The codes an example gives, from the parser and the resolver. `resolver`
-// holds the resolver's alone.
+// holds the resolver's alone, and `lint` those lint finds in one module at a
+// time besides the parser's.
 async function codesIn({ line, modules }: Example) {
   if (modules.size === 0) {
     throw new Error(`line ${line}: an example with no code block`);
   }
-  let irs = new Map<string, ModuleIR>();
+  let read = new Map<string, ModuleSource>();
   for (let [name, source] of modules) {
-    let ir = await parseModuleIR(`${REALM}${name}.gts`, source);
-    if (ir.parseError) {
-      throw new Error(`${name} doesn't parse: ${ir.parseError.message}`);
+    let module = await readModule(`${REALM}${name}.gts`, source);
+    if (module.ir.parseError) {
+      throw new Error(`${name} doesn't parse: ${module.ir.parseError.message}`);
     }
-    irs.set(name, ir);
+    read.set(name, module);
   }
   let codes = new Set<string>();
   let resolver = new Set<string>();
-  for (let ir of irs.values()) {
-    ir.unread.forEach(({ reason }) => codes.add(reason));
-    for (let code of await resolverCodes(ir, irs)) {
+  let lint = new Set<string>();
+  for (let module of read.values()) {
+    module.ir.unread.forEach(({ reason }) => codes.add(reason));
+    definitionProblems(module.ir).forEach(({ code }) => lint.add(code));
+    for (let code of await resolverCodes(module, read)) {
       codes.add(code);
       resolver.add(code);
     }
   }
-  return { codes: [...codes].sort(), resolver };
+  return { codes: [...codes].sort(), resolver, lint };
 }
 
+// A `computeVia` in JavaScript has no code of its own from the resolver, which
+// translates it, or rejects it with the translator's codes. Either way the
+// resolver saw JavaScript where the syntax takes a formula, so it counts as
+// `js-compute`.
 async function resolverCodes(
-  ir: ModuleIR,
-  irs: Map<string, ModuleIR>,
+  module: ModuleSource,
+  read: Map<string, ModuleSource>,
 ): Promise<string[]> {
-  let resolved = await resolveModuleDefinitions(ir, {
-    async lookupModuleIR(identifier) {
+  let resolved = await resolveModuleDefinitions(module, {
+    async lookupModule(identifier) {
       if (identifier.startsWith(REALM)) {
         let name = identifier.slice(REALM.length);
-        return irs.get(name) ?? (await unshownModule(name, irs));
+        return read.get(name) ?? (await unshownModule(name, read));
       }
       return identifier.startsWith(BASE_REALM)
         ? await baseModule(identifier.slice(BASE_REALM.length))
@@ -173,9 +180,18 @@ async function resolverCodes(
       throw new Error(entry.error.message);
     }
     let { translation } = entry.definition;
-    return translation.status === 'rejected'
-      ? translation.reasons.map(({ code }) => code)
-      : [];
+    switch (translation.status) {
+      case 'authored':
+        return [];
+      case 'translated':
+        return ['js-compute'];
+      case 'rejected':
+        return translation.reasons.map(({ code }) =>
+          code in TRANSLATOR_REASONS && !ALL_CODES.includes(code)
+            ? 'js-compute'
+            : code,
+        );
+    }
   });
 }
 
@@ -183,16 +199,16 @@ async function resolverCodes(
 // stands for a field definition.
 async function unshownModule(
   name: string,
-  irs: Map<string, ModuleIR>,
-): Promise<ModuleIR> {
+  read: Map<string, ModuleSource>,
+): Promise<ModuleSource> {
   let names = new Set(
-    [...irs.values()].flatMap(({ imports }) =>
+    [...read.values()].flatMap(({ ir: { imports } }) =>
       imports
         .filter(({ specifier }) => specifier === `./${name}`)
         .map(({ imported }) => imported),
     ),
   );
-  return await parseModuleIR(
+  return await readModule(
     `${REALM}${name}.gts`,
     [
       `import { FieldDef } from '${BASE_REALM}card-api';`,
@@ -201,11 +217,11 @@ async function unshownModule(
   );
 }
 
-async function baseModule(name: string): Promise<ModuleIR | 'missing'> {
+async function baseModule(name: string): Promise<ModuleSource | 'missing'> {
   for (let extension of ['.gts', '.ts']) {
     let url = new URL(`../../base/${name}${extension}`, import.meta.url);
     if (existsSync(url)) {
-      return await parseModuleIR(
+      return await readModule(
         `${BASE_REALM}${name}${extension}`,
         readFileSync(url, 'utf8'),
       );
@@ -243,22 +259,26 @@ function testEntries({ entries, others }: ReturnType<typeof readDoc>) {
     }
   });
 
-  // Lint reports the parser's codes. An entry for any other code belongs to a
-  // code only the resolver or the BXL analysis gives.
-  test('lint has a message for each parser code, which links to its entry', function (assert) {
+  // Lint reports the parser's codes, the BXL analysis's, and those of the
+  // resolver's that come from names a module declares. An entry for any other
+  // code belongs to a code only the resolver gives.
+  test('lint has a message for each code it reports, which links to its entry', function (assert) {
     let { rules } = createRequire(import.meta.url)(
       '@cardstack/eslint-plugin-boxel',
     );
     let messages: Record<string, string> =
       rules['definition-syntax'].meta.messages;
-    let notLinted = ALL_CODES.filter(
-      (code) => !(unreadReasons as readonly string[]).includes(code),
-    );
+    let linted: string[] = [
+      ...unreadReasons,
+      'helper-name-mismatch',
+      'unknown-serializer',
+      ...BXL_FORMULA_VIOLATION_CODES,
+    ];
     assert.deepEqual(
       Object.keys(messages).sort(),
       entries
         .map(({ code }) => code)
-        .filter((code) => !notLinted.includes(code))
+        .filter((code) => linted.includes(code))
         .sort(),
     );
     for (let [code, message] of Object.entries(messages)) {
@@ -277,15 +297,18 @@ function testEntries({ entries, others }: ReturnType<typeof readDoc>) {
       assert.true(rejected.length > 0, 'has a rejected example');
       assert.notStrictEqual(fix, '', 'has a fix');
       for (let example of allowed) {
-        assert.deepEqual(
-          (await codesIn(example)).codes,
-          [],
-          `line ${example.line}`,
-        );
+        let { codes, lint } = await codesIn(example);
+        assert.deepEqual(codes, [], `line ${example.line}`);
+        assert.deepEqual([...lint], [], `line ${example.line}: lint`);
       }
       for (let example of rejected) {
-        let { codes, resolver } = await codesIn(example);
+        let { codes, resolver, lint } = await codesIn(example);
         assert.deepEqual(codes, [code], `line ${example.line}`);
+        assert.deepEqual(
+          [...lint].filter((linted) => linted !== code),
+          [],
+          `line ${example.line}: lint`,
+        );
         // Node indexes what the resolver accepts, so it has to reject what the
         // parser marks.
         assert.true(resolver.has(code), `line ${example.line}: resolver`);

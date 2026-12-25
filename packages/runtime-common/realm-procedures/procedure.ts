@@ -59,7 +59,8 @@ import type { SearchEntryFieldset } from '../search-entry.ts';
 import type { Refusal } from './refusal.ts';
 import type { WriteIndexOutcome } from '../jobs/indexing.ts';
 import type { RequestTimings } from '../request-timings.ts';
-import type { LintArgs, LintResult } from '../tasks/lint.ts';
+import type { LintCheck } from '../lint-headers.ts';
+import type { LintResult } from '../tasks/lint.ts';
 import type {
   CardCreateDocument,
   CardWritten,
@@ -72,6 +73,8 @@ import type {
   RunOperationsInput,
 } from './procedures/run-operations.ts';
 import type { AtomicWrite, AtomicWritten } from './procedures/atomic-write.ts';
+import type { SessionGrant } from './procedures/create-session.ts';
+import type { CaptureURLTokenClaims } from '../capture-url-token.ts';
 import type {
   AutomationRunListInput,
   AutomationStatusInput,
@@ -166,6 +169,33 @@ export interface RealmProcedureHost {
   ): Promise<ConnectionState | undefined>;
   // Renews the connection a connect session names (see `renewConnection`).
   renewConnectionOf(claims: ConnectSessionClaims): Promise<RenewalOutcome>;
+  // Signs the realm's own Matrix client in, where its access token is no
+  // longer valid.
+  ensureMatrixLogin(): Promise<void>;
+  // The Matrix user a homeserver says an OpenID token vouches for, asked
+  // through the federation endpoint, or undefined where it vouches for no
+  // one. A token with no homeserver named is the paired homeserver's.
+  verifyOpenIdToken(
+    openIdToken: string,
+    matrixServerName: string | undefined,
+  ): Promise<string | undefined>;
+  // The session room of a user signing in to this realm, made where they have
+  // none, or none for the realm's own Matrix user, who has no room with
+  // itself. A user with no Boxel account on this realm server has no room,
+  // and the message says so.
+  sessionRoomOf(
+    user: string,
+  ): Promise<{ room: string | undefined } | { noAccount: string }>;
+  // A session in this realm for a user, signed as the realm signs its
+  // sessions, carrying the user's permissions read from the realm's rows.
+  mintSession(grant: SessionGrant): Promise<string>;
+  // The user a capture-URL token minted for this call binds: the reader the
+  // call vouches for, whom a capture on the URL is drawn as and served to, or
+  // undefined where it vouches for no one.
+  captureSigner(clearance: Clearance): Promise<string | undefined>;
+  // A capture-URL token for the claims, signed under the capture family's
+  // own key (see `captureURLTokenSecret`).
+  signCaptureToken(claims: CaptureURLTokenClaims): string;
   // Waits, scoped to the requester and bounded, on the incremental indexing
   // their own writes started, so a read sees what they just wrote (see
   // `Realm.drainRequestersOwnIndexing`). `anonymous` is a caller that
@@ -371,9 +401,16 @@ export interface RealmProcedureHost {
   // The modules a card's instance depends on. Throws where the index holds no
   // instance for the URL.
   cardDependencies(url: URL): Promise<string[]>;
-  // Lints and autofixes a module's source under its file name, as the
-  // realm's lint job does, or as the adapter's `lintStub` does in a test.
-  lint(args: Required<LintArgs>): Promise<LintResult>;
+  // Lints and autofixes a module's source under its file name, or makes only
+  // the `check` it is asked for, as the realm's lint job does, or as the
+  // adapter's `lintStub` does in a test. The modules it imports are read as
+  // `readAs` may read them (`LintArgs.imports`), and not at all without it.
+  lint(args: {
+    source: string;
+    filename: string;
+    check?: LintCheck;
+    readAs?: string;
+  }): Promise<LintResult>;
   // The realm's permission rows, as the database holds them.
   realmPermissions(): Promise<RealmPermissions>;
   // Whether any user the permissions name administers the realm (see

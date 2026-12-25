@@ -147,10 +147,10 @@ export async function fullestAutomationFolder(
 // One file an automation's runs created, and the bytes it takes:
 //
 // - `fileBytes`: its size on disk, as its write recorded it.
-// - `indexBytes`: the size of its rows in the index, as Postgres stores them:
-//   every `boxel_index` and `prerendered_html` row for it, such as a card's
-//   `instance` row and every file's `file` row. A file that isn't indexed yet
-//   has none.
+// - `indexBytes`: the size of the values in its index rows, as Postgres stores
+//   them: every `boxel_index` and `prerendered_html` row for it, such as a
+//   card's `instance` row and every file's `file` row. A file that isn't
+//   indexed yet has none.
 export interface AutomationFile {
   realmURL: string;
   path: string;
@@ -166,38 +166,87 @@ export interface AutomationStorage {
   indexBytes: number;
 }
 
+// SQL for the stored size of one row of `table`, summed over its columns.
+// `pg_column_size` of a column reads the size Postgres recorded for the value.
+// Of a whole row, it first fetches every large value the row keeps out of line,
+// which for an automation with many files reads gigabytes to add up sizes.
+async function storedRowBytes(
+  query: Querier,
+  table: 'boxel_index' | 'prerendered_html',
+  alias: string,
+): Promise<string> {
+  let columns = await query([
+    `SELECT quote_ident(attname) AS name FROM pg_attribute
+     WHERE attrelid = '${table}'::regclass AND attnum > 0 AND NOT attisdropped
+     ORDER BY attnum`,
+  ]);
+  return columns
+    .map(({ name }) => `COALESCE(pg_column_size(${alias}.${name}), 0)`)
+    .join(' + ');
+}
+
+// How many files one query measures. Each file takes a few disk reads, so on a
+// disk slowed to 80 ms a read a page still takes minutes, not hours.
+const FILES_PER_MEASUREMENT = 1000;
+
 // The files the automation's runs created that still exist, and the bytes they
-// take on disk and in the index.
+// take on disk and in the index. They are measured a page at a time, and
+// `onProgress` is called after each page.
 export async function getAutomationStorage(
   dbAdapter: DBAdapter,
   automationId: RealmResourceIdentifier,
+  { onProgress }: { onProgress?: () => void } = {},
 ): Promise<AutomationStorage> {
   let query = dbAdapterQuerier(dbAdapter);
-  let rows = await query([
-    `SELECT f.realm_url, f.file_path, f.run_id, f.created_at,
-       COALESCE(m.content_size, 0) AS file_bytes,
-       COALESCE((SELECT SUM(pg_column_size(i.*)) FROM boxel_index i
+  let indexRowBytes = await storedRowBytes(query, 'boxel_index', 'i');
+  let htmlRowBytes = await storedRowBytes(query, 'prerendered_html', 'h');
+  let files: AutomationFile[] = [];
+  let measured: number;
+  do {
+    let last = files.at(-1);
+    let rows = await query([
+      `SELECT f.realm_url, f.file_path, f.run_id, f.created_at,
+       COALESCE(f.content_size, 0) AS file_bytes,
+       COALESCE((SELECT SUM(${indexRowBytes}) FROM boxel_index i
          WHERE i.realm_url = f.realm_url AND i.url = f.realm_url || f.file_path
            AND i.is_deleted IS NOT TRUE), 0)
-       + COALESCE((SELECT SUM(pg_column_size(h.*)) FROM prerendered_html h
+       + COALESCE((SELECT SUM(${htmlRowBytes}) FROM prerendered_html h
          WHERE h.realm_url = f.realm_url AND h.url = f.realm_url || f.file_path
            AND h.is_deleted IS NOT TRUE), 0)
          AS index_bytes
-     FROM automation_files f
-     JOIN realm_file_meta m
-       ON m.realm_url = f.realm_url AND m.file_path = f.file_path
-     WHERE f.automation_id =`,
-    param(automationId),
-    'ORDER BY f.realm_url, f.file_path',
-  ]);
-  let files = rows.map((row) => ({
-    realmURL: String(row.realm_url),
-    path: String(row.file_path),
-    runId: String(row.run_id),
-    createdAt: new Date(row.created_at as string).toISOString(),
-    fileBytes: Number(row.file_bytes),
-    indexBytes: Number(row.index_bytes),
-  }));
+     FROM (
+       SELECT a.realm_url, a.file_path, a.run_id, a.created_at, m.content_size
+       FROM automation_files a
+       JOIN realm_file_meta m
+         ON m.realm_url = a.realm_url AND m.file_path = a.file_path
+       WHERE a.automation_id =`,
+      param(automationId),
+      ...(last
+        ? [
+            'AND (a.realm_url, a.file_path) > (',
+            param(last.realmURL),
+            ',',
+            param(last.path),
+            ')',
+          ]
+        : []),
+      `ORDER BY a.realm_url, a.file_path LIMIT ${FILES_PER_MEASUREMENT}
+     ) f
+     ORDER BY f.realm_url, f.file_path`,
+    ]);
+    for (let row of rows) {
+      files.push({
+        realmURL: String(row.realm_url),
+        path: String(row.file_path),
+        runId: String(row.run_id),
+        createdAt: new Date(row.created_at as string).toISOString(),
+        fileBytes: Number(row.file_bytes),
+        indexBytes: Number(row.index_bytes),
+      });
+    }
+    measured = rows.length;
+    onProgress?.();
+  } while (measured === FILES_PER_MEASUREMENT);
   return {
     files,
     fileBytes: files.reduce((sum, file) => sum + file.fileBytes, 0),

@@ -1,5 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { randomBytes } from 'node:crypto';
 import { basename } from 'path';
 import {
   getAutomationStorage,
@@ -189,7 +190,20 @@ module(basename(import.meta.filename), function () {
           { automationRun: RUN },
         );
         await realm.indexing();
+        // Random text doesn't compress, so Postgres keeps it out of line.
+        let large = randomBytes(50_000).toString('hex');
+        await dbAdapter.execute(
+          `UPDATE boxel_index SET icon_html = $2 WHERE url = $1 AND type = 'instance'`,
+          { bind: [`${REALM_URL}people/new.json`, large] },
+        );
 
+        // Postgres measures a whole row with its header and padding, which are
+        // under 100 bytes for each of a file's few rows.
+        let assertValuesOf = (measured: number, rows: number, what: string) => {
+          let overhead = rows - measured;
+          assert.true(overhead > 0, `${what}: less than their rows`);
+          assert.true(overhead < 400, `${what}: all but ${overhead} bytes`);
+        };
         let storage = await getAutomationStorage(dbAdapter, AUTOMATION);
         let byPath = new Map(storage.files.map((file) => [file.path, file]));
         assert.strictEqual(
@@ -199,8 +213,8 @@ module(basename(import.meta.filename), function () {
         );
         let logIndexBytes = await indexBytes('logs/sync.jsonl');
         assert.ok(logIndexBytes > 0, 'the log has its own file rows');
-        assert.strictEqual(
-          byPath.get('logs/sync.jsonl')?.indexBytes,
+        assertValuesOf(
+          byPath.get('logs/sync.jsonl')!.indexBytes,
           logIndexBytes,
           "the log's index rows",
         );
@@ -209,8 +223,12 @@ module(basename(import.meta.filename), function () {
           cardIndexBytes > (await indexBytes('people/new.json', ['instance'])),
           'the card has a file row beside its instance row',
         );
-        assert.strictEqual(
-          byPath.get('people/new.json')?.indexBytes,
+        assert.ok(
+          cardIndexBytes > large.length,
+          'a value kept out of line counts at its size',
+        );
+        assertValuesOf(
+          byPath.get('people/new.json')!.indexBytes,
           cardIndexBytes,
           "the card's index rows, of every type",
         );
@@ -218,7 +236,11 @@ module(basename(import.meta.filename), function () {
           storage.fileBytes,
           byPath.get('people/new.json')!.fileBytes + Buffer.byteLength(log),
         );
-        assert.strictEqual(storage.indexBytes, logIndexBytes + cardIndexBytes);
+        assert.strictEqual(
+          storage.indexBytes,
+          byPath.get('people/new.json')!.indexBytes +
+            byPath.get('logs/sync.jsonl')!.indexBytes,
+        );
         assert.deepEqual(
           (await getAutomationStorage(dbAdapter, OTHER_AUTOMATION)).files,
           [],

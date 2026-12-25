@@ -32,6 +32,7 @@ import {
   prepareTestDB,
   testRealm,
 } from './helpers/index.ts';
+import { recordFinishedPass } from './helpers/transient-render-fixture.ts';
 
 // The index pass's twin of transient-render-failure-test.ts. A realm reset
 // re-indexed a JSON Lines log whose visit timed out under an overloaded
@@ -335,10 +336,11 @@ module(basename(import.meta.filename), function (hooks) {
       `SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM jobs`,
     )) as { next_id: number | string }[];
     jobCounter = Math.max(jobCounter, Number(next_id));
+    let passJobId = jobCounter++;
     let runner = new IndexRunner({
       realmURL: new URL(testRealm),
       jobInfo: {
-        jobId: jobCounter++,
+        jobId: passJobId,
         reservationId: 1,
         priority: 0,
         queueWaitMs: null,
@@ -381,6 +383,7 @@ module(basename(import.meta.filename), function (hooks) {
         operation: 'update' as const,
       })),
     });
+    await recordFinishedPass(adapter, passJobId, 'incremental-index');
   }
 
   async function row(name: string, type: 'file' | 'instance') {
@@ -410,13 +413,13 @@ module(basename(import.meta.filename), function (hooks) {
     return cards.map((c) => String(c.id));
   }
 
-  // The URLs the reconcile sweep would re-index, every index row aged past
-  // its backoff. `includeLegacy` is the hourly sweep's.
-  async function retriesDue(opts: { includeLegacy?: boolean } = {}) {
-    await adapter.execute(`UPDATE boxel_index SET indexed_at = 0`);
-    return (
-      (await findTransientIndexRetryRows(adapter, opts)).get(testRealm) ?? []
+  // The URLs the reconcile sweep would re-index, every index row aged a day,
+  // past its backoff.
+  async function retriesDue() {
+    await adapter.execute(
+      `UPDATE boxel_index SET indexed_at = (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - 86400000`,
     );
+    return (await findTransientIndexRetryRows(adapter)).get(testRealm) ?? [];
   }
 
   // Records an incremental pass over `name` that finished, `minutesAgo`,
@@ -637,6 +640,22 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('retries that died stay spent once the queue has deleted their jobs, though the row is restamped', async function (assert) {
+    await pass(logName, postName);
+    logOutcome = 'times-out';
+    await pass(logName);
+    for (let i = 0; i < TRANSIENT_RENDER_FAILURE_RETRY_CAP; i++) {
+      await retryDied(logName, 60);
+    }
+    assert.deepEqual(await retriesDue(), [], 'the retries are spent');
+
+    // A month on, the job-queue cleanup has deleted the failing pass's job and
+    // the dead retries, and a render-only pass has since moved the row's
+    // `indexed_at` (as `retriesDue` does) without an attempt.
+    await adapter.execute(`DELETE FROM jobs`);
+    assert.deepEqual(await retriesDue(), [], 'the row is not retried again');
+  });
+
   test('a retry that fails after retries that died carries them in its run', async function (assert) {
     await pass(logName, postName);
     logOutcome = 'times-out';
@@ -678,77 +697,6 @@ module(basename(import.meta.filename), function (hooks) {
       await retriesDue(),
       [],
       'passes that ran to their commit spend them',
-    );
-  });
-
-  for (let [failure, error] of [
-    ['timeout', { ...renderTimeout, renderTimeout: undefined }],
-    [
-      'expired session',
-      {
-        status: 401,
-        title: 'Unauthorized',
-        message: 'unable to fetch http://test-realm/test/log: Token expired',
-        additionalErrors: null,
-      },
-    ],
-  ] as const) {
-    test(`the hourly sweep re-indexes a legacy row’s stored ${failure} once`, async function (assert) {
-      await pass(logName, postName);
-      // A failure an earlier release stored as the log's error, with no verdict.
-      await adapter.execute(
-        `UPDATE boxel_index
-          SET has_error = TRUE, error_doc = $1::jsonb, diagnostics = NULL
-        WHERE url = $2 AND type = 'file'`,
-        {
-          bind: [JSON.stringify(error), url(logName)],
-        },
-      );
-      assert.deepEqual(
-        await retriesDue(),
-        [],
-        'the every-minute sweep leaves errored rows alone',
-      );
-      assert.deepEqual(
-        await retriesDue({ includeLegacy: true }),
-        [url(logName)],
-        'the hourly sweep re-indexes it',
-      );
-
-      await retryDied(logName, 60);
-      assert.deepEqual(
-        await retriesDue({ includeLegacy: true }),
-        [],
-        'once: after a re-index that died, it is left as it is',
-      );
-    });
-  }
-
-  test('the hourly sweep is not put off a legacy row by a pass that handed its work off', async function (assert) {
-    await pass(logName, postName);
-    await adapter.execute(
-      `UPDATE boxel_index
-          SET has_error = TRUE, error_doc = $1::jsonb, diagnostics = NULL
-        WHERE url = $2 AND type = 'file'`,
-      {
-        bind: [
-          JSON.stringify({ ...renderTimeout, renderTimeout: undefined }),
-          url(logName),
-        ],
-      },
-    );
-    await passHandedOff(logName, 60);
-    assert.deepEqual(
-      await retriesDue({ includeLegacy: true }),
-      [url(logName)],
-      'a pass that handed its work off did not re-index it',
-    );
-
-    await passResolved(logName, 60);
-    assert.deepEqual(
-      await retriesDue({ includeLegacy: true }),
-      [],
-      'a pass that ran to its commit did',
     );
   });
 

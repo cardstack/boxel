@@ -28,6 +28,7 @@ import {
   prerenderHtmlRepairBackoffMs,
   prerenderHtmlReconcile,
   query,
+  sweepQuery,
 } from '@cardstack/runtime-common';
 import { prerenderHtmlConcurrencyGroup } from '@cardstack/runtime-common/jobs/prerender-html';
 
@@ -65,12 +66,13 @@ module(basename(import.meta.filename), function (hooks) {
   function runReconcile(
     skipPrerenderHtmlRealms?: string[],
     args: { transientOnly?: boolean } = {},
+    adapter: PgAdapter = dbAdapter,
   ) {
     return prerenderHtmlReconcile({
       skipPrerenderHtmlRealms,
       reportStatus: () => {},
       log: logger('prerender-html-reconcile-test'),
-      dbAdapter,
+      dbAdapter: adapter,
       queuePublisher,
       indexWriter: null as unknown as IndexWriter,
       prerenderer: null as unknown as Prerenderer,
@@ -241,6 +243,60 @@ module(basename(import.meta.filename), function (hooks) {
     }
     return rows;
   }
+
+  test('Postgres cancels a sweep read that runs past its timeout', async function (assert) {
+    let started = Date.now();
+    let error = await sweepQuery(
+      dbAdapter,
+      'slow read',
+      ['SELECT pg_sleep(5)'],
+      0.2,
+    ).then(
+      () => undefined,
+      (e: { code?: string }) => e,
+    );
+    assert.strictEqual(error?.code, '57014', 'cancelled at its timeout');
+    assert.ok(Date.now() - started < 4000, 'before the read finished');
+  });
+
+  test('a sweep whose retry-lane read is cancelled still repairs absent HTML', async function (assert) {
+    const realmURL = 'http://example.com/a/';
+    await seedOwner(realmURL);
+    await seedRealmGeneration(realmURL, 5, 'epoch-a');
+    await seedIndexRow({
+      url: `${realmURL}absent.json`,
+      realmURL,
+      generation: 5,
+    });
+    // An adapter on which the retry-lane read is cancelled at its timeout.
+    let cancellingRetries = new Proxy(dbAdapter, {
+      get(target, prop) {
+        if (prop === 'withTransaction') {
+          return (fn: unknown, opts?: { label?: string }) =>
+            opts?.label?.includes('rendering retries')
+              ? Promise.reject(
+                  Object.assign(
+                    new Error('canceling statement due to statement timeout'),
+                    { code: '57014' },
+                  ),
+                )
+              : target.withTransaction(
+                  fn as Parameters<PgAdapter['withTransaction']>[0],
+                  opts,
+                );
+        }
+        let value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    let result = await runReconcile(undefined, {}, cancellingRetries);
+    assert.deepEqual(
+      result,
+      { realmsRepaired: 1, urlsEnqueued: 1, realmsInBackoff: 0 },
+      'the absent row was repaired',
+    );
+  });
 
   test('enqueues repair for stale and absent HTML rows, skipping fresh, deleted, and errored rows', async function (assert) {
     const realmURL = 'http://example.com/a/';
@@ -1738,10 +1794,11 @@ module(basename(import.meta.filename), function (hooks) {
         transientRenderFailure: ['file'],
         transientRenderFailureRenders: renders,
       });
+    let hourAgo = Date.now() - 60 * 60 * 1000;
     for (let [name, renders, indexedAt] of [
-      ['due.jsonl', 1, 0],
+      ['due.jsonl', 1, hourAgo],
       ['backing-off.jsonl', 2, Date.now()],
-      ['exhausted.jsonl', TRANSIENT_RENDER_FAILURE_RETRY_CAP + 1, 0],
+      ['exhausted.jsonl', TRANSIENT_RENDER_FAILURE_RETRY_CAP + 1, hourAgo],
     ] as const) {
       await dbAdapter.execute(
         `INSERT INTO boxel_index (url, file_alias, realm_url, type, generation, diagnostics, indexed_at)
@@ -1807,7 +1864,7 @@ module(basename(import.meta.filename), function (hooks) {
     // An index row whose visit timed out, due its first retry.
     await dbAdapter.execute(
       `INSERT INTO boxel_index (url, file_alias, realm_url, type, generation, diagnostics, indexed_at)
-       VALUES ($1, $1, $2, 'file', 1, $3::jsonb, 0)`,
+       VALUES ($1, $1, $2, 'file', 1, $3::jsonb, $4)`,
       {
         bind: [
           `${realmURL}log.jsonl`,
@@ -1816,6 +1873,7 @@ module(basename(import.meta.filename), function (hooks) {
             transientRenderFailure: ['file'],
             transientRenderFailureRenders: 1,
           }),
+          Date.now() - 60 * 60 * 1000,
         ],
       },
     );
