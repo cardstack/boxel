@@ -30,7 +30,7 @@ import {
   writeTargets,
   writeTimedOut,
 } from '../write-core.ts';
-import { LINT_DEADLINE_MS, lintStep } from '../lint-step.ts';
+import { LINT_DEADLINE_MS, lintStep, syntaxAnswer } from '../lint-step.ts';
 
 export const EDIT_FILE_TOOL_NAME = 'boxel_edit_file';
 
@@ -68,6 +68,7 @@ export const editFileTool: McpTool = {
       "- `etag` is the file's version: `fetch`'s `metadata.etag`, `saved[].etag` from this tool's last edit of the file, or `fixed[].etag` from `boxel_create_files`, not `boxel_read_card`'s, which versions the card as indexed. A file that changed since is refused `version-conflict`: read it again.",
       "- A file longer than one `fetch` is edited the same way: read on with `fetch`'s `metadata.nextOffset` to the text you change. Every page's `etag` is the whole file's.",
       "- A module (.gts, .ts, .js, .gjs) is linted with autofix first. Errors autofix can't fix are refused as `lint-errors`, each with its line's text (`source`) as autofix left it, and nothing is saved. When autofix changed your text, `lintFixed.content` is the text saved.",
+      '- Card definition syntax Boxel does not support is saved all the same, and listed in `definitionSyntax`: fix what you wrote, and tell the user about the rest.',
       '- The answer says what was `saved`, with its new `etag`, apart from `checks`: how indexing went, including cards that use the file. Follow `next`; fix `errors` at most three rounds, then show the user.',
       '- Safe to retry: a retry after the edit was saved is refused `version-conflict`. Read the file before editing it again.',
       'Create a file with another tool; this one edits files that exist. Read `boxel_docs` topic `boxel-mcp` before the first write.',
@@ -218,12 +219,16 @@ async function editFile<C extends McpCaller>(
       if (isRealmRefusal(written)) {
         return written;
       }
-      return [
-        {
-          path,
-          ...(written.version !== undefined ? { etag: written.version } : {}),
-        },
-      ];
+      return {
+        saved: [
+          {
+            path,
+            ...(written.version !== undefined ? { etag: written.version } : {}),
+          },
+        ],
+        workspace: targets.workspace,
+        ...syntaxAnswer([linted], limits, report),
+      };
     },
   });
   return fixed ? withLintFixed(result, content, report, limits) : result;

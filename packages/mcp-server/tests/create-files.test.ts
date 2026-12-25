@@ -16,7 +16,9 @@ import {
   type Outcome,
   type RealmAccess,
 } from '../src/realm-access.ts';
+import { MAX_SYNTAX_FINDINGS } from '../src/lint-step.ts';
 import type { Limits, McpCallReport, McpCaller } from '../src/types.ts';
+import { CHECK_NEXT } from '../src/write-check.ts';
 import { ANSWER_MARGIN_MS } from '../src/write-core.ts';
 import {
   EXISTING_PATH_NEXT,
@@ -361,7 +363,109 @@ test('warnings alone refuse nothing', async () => {
   );
   assert.equal(sent.length, 1);
   assert.equal(answer.checks, 'ok');
+  assert.equal(answer.next, CHECK_NEXT.ok);
+  assert.equal(answer.definitionSyntax, undefined);
 });
+
+// A lint that finds `count` uses of unsupported definition syntax, one a line.
+function syntaxFindings(
+  { source }: LintInput,
+  count: number,
+  message = 'not supported',
+): LintReport {
+  return {
+    output: source,
+    fixed: false,
+    messages: Array.from({ length: count }, (_, i) => ({
+      ruleId: '@cardstack/boxel/definition-syntax',
+      severity: 1 as const,
+      message: `${message} ${i}`,
+      line: i + 1,
+      column: 1,
+    })),
+  };
+}
+
+test('files with card definition syntax outside the supported subset are saved with the rest, and each finding names its file', async () => {
+  let { answer, result, sent } = await create(
+    [
+      { path: 'person.gts', content: 'person one\nperson two\n' },
+      { path: 'plain.gts', content: PERSON_GTS },
+      { path: 'pet.gts', content: 'pet one\n' },
+      { path: 'Person/ada.json', content: '{}' },
+    ],
+    {
+      lint: async (input) =>
+        syntaxFindings(
+          input,
+          { 'person.gts': 2, 'pet.gts': 1 }[input.filename] ?? 0,
+        ),
+    },
+  );
+  assert.equal(result.isError, undefined);
+  assert.equal(sent[0]!.operations.length, 4);
+  assert.equal(answer.saved.length, 4);
+  assert.deepEqual(
+    answer.definitionSyntax.map(({ path, line, source, message }: any) => ({
+      path,
+      line,
+      source,
+      message,
+    })),
+    [
+      {
+        path: 'person.gts',
+        line: 1,
+        source: 'person one',
+        message: 'not supported 0',
+      },
+      {
+        path: 'person.gts',
+        line: 2,
+        source: 'person two',
+        message: 'not supported 1',
+      },
+      {
+        path: 'pet.gts',
+        line: 1,
+        source: 'pet one',
+        message: 'not supported 0',
+      },
+    ],
+  );
+  assert.equal(answer.definitionSyntaxCount, undefined);
+  assert.match(answer.next, /^Saved, but lint found/);
+});
+
+for (let [what, message] of [
+  ['many', 'not supported'],
+  ['long', 'x'.repeat(2_000)],
+]) {
+  test(`${what} definition syntax findings are cut within the result limit, with every file named and the total given`, async () => {
+    let paths = ['a.gts', 'b.gts', 'c.gts'];
+    let { answer, report } = await create(
+      paths.map((path) => ({ path, content: PERSON_GTS })),
+      {
+        lint: async (input) =>
+          syntaxFindings(input, input.filename === 'a.gts' ? 100 : 2, message),
+      },
+    );
+    assert.deepEqual(
+      answer.saved,
+      paths.map((path) => ({ path })),
+    );
+    let listed = answer.definitionSyntax as { path: string }[];
+    assert.ok(listed.length <= MAX_SYNTAX_FINDINGS);
+    assert.deepEqual([...new Set(listed.map(({ path }) => path))], paths);
+    assert.equal(answer.definitionSyntaxCount, 104);
+    assert.match(answer.next, new RegExp(`${listed.length} of 104 listed`));
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(listed), 'utf8') <=
+        DEFAULT_LIMITS.resultBytes / 4,
+    );
+    assert.equal(report.truncated, true);
+  });
+}
 
 test('a lint the realm refuses refuses the call, naming the file, and nothing is sent', async () => {
   let { answer, sent } = await create(
