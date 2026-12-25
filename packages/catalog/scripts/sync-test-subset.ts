@@ -147,6 +147,9 @@ function readMarker(dir: string): (Marker & { listHash?: string }) | undefined {
 // (no connection, a rate limit, a server error) is retried after these waits.
 // Any other status, such as a 404 for a file the pin lacks, fails at once.
 const FETCH_RETRY_DELAYS_MS = [1000, 2000, 4000];
+// Without a limit, a connection that goes quiet holds an attempt for five
+// minutes, and the attempts together outlast the time a stack has to start.
+const FETCH_TIMEOUT_MS = 30_000;
 
 async function fetchPinned(manifest: Manifest, path: string) {
   let url = `https://raw.githubusercontent.com/${manifest.repository}/${manifest.revision}/${path}`;
@@ -154,7 +157,9 @@ async function fetchPinned(manifest: Manifest, path: string) {
     let problem: string;
     let canPass = true;
     try {
-      let response = await fetch(url);
+      let response = await fetch(url, {
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
       if (response.ok) {
         return await response.text();
       }
@@ -162,9 +167,14 @@ async function fetchPinned(manifest: Manifest, path: string) {
       canPass = response.status === 429 || response.status >= 500;
     } catch (e) {
       // fetch reports every network error as "fetch failed" and says which one
-      // it was only in the cause.
+      // it was only in the cause. When it failed at several addresses, the
+      // cause's message is empty and only its code says what happened.
       let { message, cause } = e as Error;
-      problem = `failed: ${cause instanceof Error ? cause.message : message}`;
+      let reason =
+        cause instanceof Error
+          ? cause.message || (cause as NodeJS.ErrnoException).code
+          : undefined;
+      problem = `failed: ${reason || message}`;
     }
     let delay = FETCH_RETRY_DELAYS_MS[attempt];
     if (!canPass || delay === undefined) {
