@@ -159,6 +159,7 @@ export class Report extends Paper {
 import { CardDef, FieldDef, StringField, field, contains, containsMany, linksTo, linksToMany } from '@cardstack/base/card-api';
 import BooleanField from '@cardstack/base/boolean';
 import NumberField from '@cardstack/base/number';
+import DateTimeField from '@cardstack/base/datetime';
 import { bxl, fx } from '@cardstack/bxl';
 import { Line, Money, TaxedMoney } from './fields';
 import { Person } from './person';
@@ -181,8 +182,13 @@ export class GiftItem extends Item {
     computeVia: function (this: GiftItem) { return this.title + ' in ' + this.wrap; },
   });
 }
+const RATES: Record<string, number> = { gift: 2 };
 export class Basket extends CardDef {
   static displayName = 'Basket';
+  @field kind = contains(StringField);
+  @field rateOr = contains(NumberField, {
+    computeVia: function (this: Basket) { return RATES[this.kind] ?? 0; },
+  });
   @field owner = contains(StringField);
   @field discount = contains(NumberField);
   @field items = containsMany(Item);
@@ -331,6 +337,16 @@ export class Loops extends CardDef {
       for (const mark of this.marks) { sum += mark.size; }
       return sum;
     },
+  });
+}
+// Dates made from a field that may be unset.
+export class Dated extends CardDef {
+  @field when = contains(DateTimeField);
+  @field year = contains(NumberField, {
+    computeVia: function (this: Dated) { return new Date(this.when).getUTCFullYear(); },
+  });
+  @field isPast = contains(BooleanField, {
+    computeVia: function (this: Dated) { return new Date(this.when) < new Date('2026-01-01T00:00:00Z'); },
   });
 }
 // Values made with { as }, and ones JavaScript builds.
@@ -630,6 +646,8 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
   'computeds/nulls.json': card('../computeds', 'Nulls', {
     price: { amount: 1 },
   }),
+  'computeds/undated.json': card('../computeds', 'Dated'),
+  'computeds/null-date.json': card('../computeds', 'Dated', { when: null }),
   'computeds/loops.json': card('../computeds', 'Loops', {
     marks: [{ size: 1 }, {}],
   }),
@@ -804,6 +822,7 @@ const REALM_NAME = 'Unnamed Workspace';
 const UNDEFINED_READS: Record<string, string[]> = {
   'computeds/undefined.json': ['cardTitle', 'first.total', 'items[0].total'],
   'computeds/loops.json': ['sum'],
+  'computeds/undated.json': ['year'],
   'computeds/named-readers.json': ['next', 'styleName', 'total'],
   'computeds/readers.json': [
     'cardTitle',
@@ -1141,6 +1160,61 @@ export class List extends CardDef {
       'sum',
       'unassigned',
     ]);
+  });
+
+  test('gives an invalid date for one made from an unset field', async function (assert) {
+    let undated = await cellsOf('computeds/undated.json');
+    assert.true(Number.isNaN(undated.attributes.year));
+    assert.false(undated.attributes.isPast);
+    assert.deepEqual(undated.undefinedReads, ['isPast', 'year']);
+
+    let nullDate = await cellsOf('computeds/null-date.json');
+    assert.strictEqual(nullDate.attributes.year, 1970);
+    assert.true(nullDate.attributes.isPast);
+    assert.deepEqual(nullDate.undefinedReads, []);
+  });
+
+  // The browser can't index such a card, so there is no row to compare with.
+  test('fails a field whose date JavaScript could not write', async function (assert) {
+    let { serialized, failedFields } = await computeCardRow(
+      inputFor('a.json', card('./dates', 'Dates'), {
+        'dates.gts': `
+import { CardDef, FieldDef, StringField, field, contains, containsMany } from '@cardstack/base/card-api';
+import DateField from '@cardstack/base/date';
+import DateTimeField from '@cardstack/base/datetime';
+class Slot extends FieldDef {
+  @field at = contains(DateTimeField);
+}
+export class Dates extends CardDef {
+  @field start = contains(DateTimeField);
+  @field day = contains(DateField, {
+    computeVia: function (this: Dates) { return new Date(this.start); },
+  });
+  @field time = contains(DateTimeField, {
+    computeVia: function (this: Dates) { return new Date(this.start); },
+  });
+  @field times = containsMany(DateTimeField, {
+    computeVia: function (this: Dates) { return [new Date(this.start)]; },
+  });
+  @field slot = contains(Slot, {
+    computeVia: function (this: Dates) { return new Slot({ at: new Date(this.start) }); },
+  });
+  @field text = contains(StringField, {
+    computeVia: function (this: Dates) { return new Date(this.start).toISOString(); },
+  });
+}
+`,
+      }),
+    );
+    assert.deepEqual(failedFields.map(({ field }) => field).sort(), [
+      'day',
+      'slot',
+      'text',
+      'time',
+      'times',
+    ]);
+    let { day, time, times, text } = serialized.data.attributes!;
+    assert.deepEqual([day, time, times, text], [null, null, null, null]);
   });
 
   // The codemod's helper has `null` where the evaluator's has `js_null`.

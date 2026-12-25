@@ -1024,6 +1024,10 @@ await check(
         total: translated('js_add(.price; .tax)'),
         plain: translated('.tax'),
         guarded: translated('if .tax == null then 0 else .tax end'),
+        rated: translated(
+          'js_index({"a": 1}; .tax) as $rate | ' +
+            'if $rate == null then 0 else $rate end',
+        ),
         truthy: translated('if js_truthy(.tax) then "taxed" else "free" end'),
         label: translated('js_add("Total "; .total)'),
         whenTotal: translated('if js_truthy(.plain) then 1 else 2 end'),

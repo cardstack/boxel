@@ -139,6 +139,13 @@ class Evaluation {
           this.failedFields.push({ field: path + name, error: error ?? '' });
         }
         let result = await this.#storedValue(name, field, value);
+        if (result && holdsInvalidDate(field, result)) {
+          this.failedFields.push({
+            field: path + name,
+            error: 'Invalid time value',
+          });
+          result = { kind: 'primitive', value: null };
+        }
         if (result) {
           stored.values.set(name, result);
         }
@@ -418,6 +425,34 @@ class Evaluation {
     stored = { definition, isCard: false, values, subtypes: new Map() };
     this.#pair(stored, compound);
     return stored;
+  }
+}
+
+// Whether a date field holds a date that isn't one, which its serializer can't
+// write: the field itself, or one in its compound value.
+function holdsInvalidDate(
+  { serializerName }: ResolvedFieldDefinition,
+  stored: StoredValue,
+): boolean {
+  let isInvalid = (value: unknown) =>
+    (serializerName === 'date' || serializerName === 'datetime') &&
+    value instanceof Date &&
+    Number.isNaN(value.getTime());
+  let within = ({ definition, values }: StoredFields) =>
+    [...values].some(([name, value]) =>
+      holdsInvalidDate(definition.fieldDefs[definition.fields[name]], value),
+    );
+  switch (stored.kind) {
+    case 'primitive':
+      return isInvalid(stored.value);
+    case 'primitives':
+      return stored.values?.some(isInvalid) ?? false;
+    case 'compound':
+      return within(stored.value);
+    case 'compounds':
+      return stored.values?.some(within) ?? false;
+    default:
+      return false;
   }
 }
 

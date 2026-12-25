@@ -70,6 +70,11 @@ leaves it its type's empty value. The formula the evaluator runs MUST therefore
 tell the two apart. The one the codemod writes needn't, since BXL gives both
 the same value.
 
+In the evaluation that reports the reads, `new Date(value)` MUST give an
+invalid date for an `undefined`, as JavaScript does, and not the date it gives
+for `null`. A field that then has no value the browser could write MUST be
+reported as failed.
+
 ### 1.4. Row parity codes only the divergence's shapes
 
 `compareIndexResults` MUST code a difference `undefined-read` only at a
@@ -134,6 +139,11 @@ the divergence can produce. Without a report, one of those shapes is as
 consistent with a wrong translation as with an `undefined` read, so it can't
 count as a match on its own.
 
+A date is held to JavaScript's answer because `new Date(null)` is 1970-01-01.
+That is an ordinary date, so nothing in the row would show it is wrong, and a
+number or a comparison worked out from it has a shape §1.4 allows. An invalid
+date is a value BXL already has, not a sentinel: `new Date('soon')` gives one.
+
 A "NaN" in text faces a number for the reason a bare `NaN` does:
 `Number(this.price).toFixed(2)` with `price` omitted is "NaN" in JavaScript and
 "0.00" in BXL. Like the bare shape, it can't show that the number is the right
@@ -164,7 +174,7 @@ one, only that the text around it is.
 
 Once the codemod commits a translation, the card shows BXL's value: "null"
 where it printed "undefined", a number where it computed or printed `NaN`,
-and, for a comparison feeding a condition, the other branch. A shadow mismatch
+1970-01-01 where `new Date` of an unset field gave an invalid date, and, for a comparison feeding a condition, the other branch. A shadow mismatch
 on a field that read an omitted field or an empty link can be this divergence
 rather than a translator bug.
 

@@ -119,7 +119,10 @@ export class UndefinedReads {
     if (value === null) {
       // No operator gives `null`. A read or a method does, for a value that
       // isn't there, and passes the `undefined` on instead of converting it.
-      this.reached ||= args.slice(1).some((arg) => arg.fromUndefined);
+      // A read finds nothing for a key of `undefined`, as for one of `null`:
+      // the translator rejects a table that has a key by either name.
+      this.reached ||=
+        name !== 'js_index/2' && args.slice(1).some((arg) => arg.fromUndefined);
       const fromUndefined =
         name !== 'js_index/2' ||
         this.isUndefined(args[0].value, String(args[1].value));
@@ -127,6 +130,10 @@ export class UndefinedReads {
     }
     if (!TESTS.has(name) && args.some((arg) => arg.fromUndefined)) {
       this.reached = true;
+      if (name === 'js_date/1') {
+        // `new Date(null)` is 1970, a date that looks like any other.
+        return { value: new Date(NaN), path: [] };
+      }
     }
     if (args.some((arg) => this.#holdsUndefined(arg.value))) {
       if (Array.isArray(value)) {
