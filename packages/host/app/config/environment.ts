@@ -68,6 +68,8 @@ export default config as {
     // Boxel Connect: a site's visitor connects their Boxel account to the
     // site's realm (`services/boxel-connect.ts`).
     boxelConnect?: boolean;
+    // The bell and its panel (`services/notifications.ts`).
+    notificationBell?: boolean;
   };
   publishedRealmDomainOverrides: string;
   publishedRealmBoxelSpaceDomain: string;

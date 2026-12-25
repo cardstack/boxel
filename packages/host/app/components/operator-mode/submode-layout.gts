@@ -57,7 +57,10 @@ import Dashboard from './dashboard';
 import SectionRail from './dashboard/section-rail';
 import DashboardSections from './dashboard/sections';
 
+import { NotificationLayer } from './motion/notification-motion';
 import NewFileButton, { type NewFileOptions } from './new-file-button';
+import NotificationBell from './notifications/bell';
+import NotificationPanel from './notifications/panel';
 import OtherTabSwitched from './other-tab-switched';
 import { focusTopCardIfFocusLost } from './stack-focus';
 
@@ -66,6 +69,7 @@ import type AiAssistantPanelService from '../../services/ai-assistant-panel-serv
 import type AssistantQuickLookService from '../../services/assistant-quick-look';
 import type KeyNoticesService from '../../services/key-notices';
 import type MatrixService from '../../services/matrix-service';
+import type NotificationsService from '../../services/notifications';
 import type OAuthProviderService from '../../services/oauth-provider';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type RecentCardsService from '../../services/recent-cards-service';
@@ -125,6 +129,8 @@ const COLLAPSED_TOP_BAR_BUTTONS_NOT_EXPANDED_WIDTH_REM = 23;
 // designed to read at 320 (narrow), 440 and 680 (wide).
 const AI_PANEL_DEFAULT_WIDTH = 371;
 const AI_PANEL_MIN_WIDTH = 320;
+// The notifications' width and a card still wide enough to work in, in px.
+const WIDE_ENOUGH_FOR_NOTIFICATIONS = 960;
 // Beside the assistant, the main panel is at least 320px wide, so a wide
 // assistant can't squeeze the dashboard or a stack past where its layout
 // holds.
@@ -173,6 +179,7 @@ export default class SubmodeLayout extends Component<Signature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private matrixService: MatrixService;
   @service declare private keyNotices: KeyNoticesService;
+  @service declare private notifications: NotificationsService;
   @service declare private oauthProvider: OAuthProviderService;
   @service declare private store: StoreService;
   @service declare private aiAssistantPanelService: AiAssistantPanelService;
@@ -232,6 +239,16 @@ export default class SubmodeLayout extends Component<Signature> {
   private get aiPanelWidth(): number {
     return this.fitAiPanelWidth(
       this.savedAiPanelWidth ?? AI_PANEL_DEFAULT_WIDTH,
+    );
+  }
+
+  // The open notifications stand beside what the main panel shows, which
+  // narrows to make room. Too narrow for both, they lie over it instead.
+  private get makesRoomForNotifications(): boolean {
+    let assistant = this.aiAssistantPanelService.isOpen ? this.aiPanelWidth : 0;
+    return (
+      this.notifications.isOpen &&
+      this.layoutWidth - assistant >= WIDE_ENOUGH_FOR_NOTIFICATIONS
     );
   }
 
@@ -592,7 +609,10 @@ export default class SubmodeLayout extends Component<Signature> {
       ...attributes
     >
       <div
-        class='main-panel'
+        class={{cn
+          'main-panel'
+          makes-room-for-notifications=this.makesRoomForNotifications
+        }}
         inert={{if this.mainPanelOutOfReach true}}
         data-test-main-panel
       >
@@ -640,6 +660,10 @@ export default class SubmodeLayout extends Component<Signature> {
               ></div>
             {{/if}}
             {{yield to='topBar'}}
+          {{/if}}
+
+          {{#if this.notifications.isOn}}
+            <NotificationBell class='top-bar-bell' />
           {{/if}}
 
           {{! How many key notices the user hasn't seen, as the profile
@@ -732,6 +756,13 @@ export default class SubmodeLayout extends Component<Signature> {
             }}
           />
         {{/unless}}
+        {{#if this.notifications.isOn}}
+          <NotificationLayer>
+            {{#if this.notifications.isOpen}}
+              <NotificationPanel class='notification-panel' />
+            {{/if}}
+          </NotificationLayer>
+        {{/if}}
         {{#if this.accountMenu.isOpen}}
           {{#if this.accountSwitcherOn}}
             <AccountMenu
@@ -826,6 +857,9 @@ export default class SubmodeLayout extends Component<Signature> {
         --submode-bar-item-border-radius: var(--boxel-border-radius);
         --boxel-icon-button-width: var(--container-button-size);
         --boxel-icon-button-height: var(--container-button-size);
+        --notification-panel-width: 23.1875rem;
+        /* a stack card's header and the gap under it */
+        --notification-clearance: 3.25rem;
         position: relative;
         display: flex;
         height: 100%;
@@ -960,6 +994,43 @@ export default class SubmodeLayout extends Component<Signature> {
       .profile-icon-badge {
         margin-left: auto;
         z-index: var(--host-profile-z-index);
+      }
+      .top-bar-bell {
+        margin-left: auto;
+      }
+      .top-bar-bell ~ .profile-icon-badge {
+        margin-left: 0;
+      }
+
+      /* Everything the main panel shows ends where the notifications begin. */
+      .makes-room-for-notifications {
+        --notification-room: calc(
+          var(--notification-panel-width) + var(--operator-mode-spacing)
+        );
+      }
+      .makes-room-for-notifications .workspace-overlay {
+        padding-right: var(--notification-room);
+        box-sizing: border-box;
+      }
+      /* Over the cards, it leaves the top one's own buttons in reach. */
+      .notification-panel {
+        --panel-clearance: var(--notification-clearance);
+        /* the assistant's button, which stays in reach too */
+        --panel-bottom-clearance: calc(
+          var(--container-button-size) + var(--operator-mode-spacing)
+        );
+        pointer-events: auto;
+        position: absolute;
+        top: calc(var(--stack-padding-top) + var(--panel-clearance));
+        right: var(--operator-mode-spacing);
+        max-height: calc(
+          100% - var(--stack-padding-top) - var(--panel-clearance) -
+            var(--panel-bottom-clearance) - var(--operator-mode-spacing)
+        );
+        transform-origin: top right;
+      }
+      .makes-room-for-notifications .notification-panel {
+        --panel-clearance: 0rem;
       }
 
       .workspace-button {

@@ -237,6 +237,10 @@ module.exports = function (environment) {
       // site's realm. On in the staging build only (`config/staging.env`).
       // Set BOXEL_CONNECT=true to turn it on in a local build.
       boxelConnect: process.env.BOXEL_CONNECT === 'true',
+      // The bell and its panel. Needs the realm server's NOTIFICATIONS_ENABLED;
+      // against one without it, no bell shows. Set NOTIFICATION_BELL=true to
+      // turn it on in a local build.
+      notificationBell: process.env.NOTIFICATION_BELL === 'true',
     },
   };
 

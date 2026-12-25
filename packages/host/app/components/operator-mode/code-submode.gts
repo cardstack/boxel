@@ -1348,6 +1348,8 @@ export default class CodeSubmode extends Component<Signature> {
       .code-mode {
         overflow: auto;
         flex: 1;
+        box-sizing: border-box;
+        padding-right: var(--notification-room, 0);
         background-color: var(--code-submode-background);
       }
 

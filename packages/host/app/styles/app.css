@@ -6,6 +6,40 @@
      too, so they can't drift from the dashboard. */
   --host-dashboard-background: var(--boxel-800);
 
+  /* The faces and inks of the host's dark panels: the assistant and the
+     notifications. */
+  --host-dark-ink: #f7f8fa;
+  --host-dark-ink-2: #c9c4d6;
+  --host-dark-ink-3: #a8a2ba;
+  --host-dark-card: color-mix(
+    in oklch,
+    var(--boxel-light) 6%,
+    var(--boxel-ai-purple)
+  );
+  --host-dark-inset: color-mix(
+    in oklch,
+    var(--boxel-light) 9%,
+    var(--boxel-ai-purple)
+  );
+  --host-dark-hover: color-mix(
+    in oklch,
+    var(--boxel-light) 12%,
+    var(--boxel-ai-purple)
+  );
+  --host-dark-pill: color-mix(
+    in oklch,
+    var(--boxel-light) 18%,
+    var(--boxel-ai-purple)
+  );
+  --host-dark-border: color-mix(in oklch, var(--boxel-light) 10%, transparent);
+  --host-dark-border-strong: color-mix(
+    in oklch,
+    var(--boxel-light) 20%,
+    transparent
+  );
+  /* Something waits for the user. */
+  --host-waiting: #a3e635;
+
   --host-ai-panel-popover-z-index: 900;
   --host-ai-panel-button-z-index: 800;
   --host-ai-panel-z-index: 700;

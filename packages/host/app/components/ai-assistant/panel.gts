@@ -229,9 +229,9 @@ export default class AiAssistantPanel extends Component<Signature> {
            roles; this block is the Boxel dark theme's values for them. */
         /* on the panel, its cards and its insets: ink-1 ≥ 11:1, ink-2 ≥ 7:1,
            ink-3 ≥ 4.5:1 at 11 px */
-        --foreground: #f7f8fa;
-        --ink-2: #c9c4d6;
-        --ink-3: #a8a2ba;
+        --foreground: var(--host-dark-ink);
+        --ink-2: var(--host-dark-ink-2);
+        --ink-3: var(--host-dark-ink-3);
         --ai-assistant-ink: var(--foreground);
         --pretui-toolrow-settled-ink: var(--ink-2);
         --muted-foreground: var(--ink-2);
@@ -270,37 +270,17 @@ export default class AiAssistantPanel extends Component<Signature> {
         --round-row: 8px;
         --round-surface: 12px;
         --measure-read: 68ch;
-        --card: color-mix(
-          in oklch,
-          var(--boxel-light) 6%,
-          var(--boxel-ai-purple)
-        );
-        --inset: color-mix(
-          in oklch,
-          var(--boxel-light) 9%,
-          var(--boxel-ai-purple)
-        );
+        --card: var(--host-dark-card);
+        --inset: var(--host-dark-inset);
         --muted: var(--inset);
-        --hover: color-mix(
-          in oklch,
-          var(--boxel-light) 12%,
-          var(--boxel-ai-purple)
-        );
-        --border: color-mix(in oklch, var(--boxel-light) 10%, transparent);
-        --border-strong: color-mix(
-          in oklch,
-          var(--boxel-light) 20%,
-          transparent
-        );
+        --hover: var(--host-dark-hover);
+        --border: var(--host-dark-border);
+        --border-strong: var(--host-dark-border-strong);
         --pretui-shadow-hairline: 0 0 0 1px var(--border);
         /* the card is darker than the inset here, so a segmented pill gets
            its own lighter face, and labels on a card face read light */
         --card-foreground: var(--foreground);
-        --pretui-highlight-pill: color-mix(
-          in oklch,
-          var(--boxel-light) 18%,
-          var(--boxel-ai-purple)
-        );
+        --pretui-highlight-pill: var(--host-dark-pill);
         --pretui-seg-active-ink: var(--foreground);
         /* the reader's bubble takes the kit's default: it steps back on
            --inset with ink-1 text, not white */
