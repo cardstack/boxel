@@ -63,6 +63,22 @@ class RecordingStoreService extends StoreService {
     }
     return await super.add(doc, opts);
   }
+
+  async search(query: any, realms: any): Promise<any> {
+    if (query?.filter?.on?.name === 'SubmissionWorkflowCard') {
+      query = {
+        ...query,
+        filter: {
+          ...query.filter,
+          on: {
+            module: rri(`${testRealmURL}submission-workflow-card`),
+            name: 'SubmissionWorkflowCard',
+          },
+        },
+      };
+    }
+    return await super.search(query, realms);
+  }
 }
 
 module('Integration | tools | create-submission-workflow', function (hooks) {
@@ -92,6 +108,8 @@ module('Integration | tools | create-submission-workflow', function (hooks) {
       @field catalogRealmUrl = contains(StringField);
       @field roomId = contains(StringField);
       @field branchName = contains(StringField);
+      @field prCreationError = contains(StringField);
+      @field failedStep = contains(StringField);
       @field listing = linksTo(Listing);
       @field prCard = linksTo(CardDef);
     }
@@ -132,5 +150,56 @@ module('Integration | tools | create-submission-workflow', function (hooks) {
         name: 'SubmissionWorkflowCard',
       },
     ]);
+  });
+
+  test("submitting a listing again sends it to the submitter's earlier submission once its run has finished", async function (assert) {
+    let toolService = getService('tool-service');
+    let input = {
+      realm: testRealmURL,
+      listingId: `${testRealmURL}Listing/test-listing`,
+    };
+    let submit = () =>
+      new CreateSubmissionWorkflowTool(toolService.toolContext).execute(input);
+    let triggers = () =>
+      mockMatrixUtils.getRoomIds().flatMap((roomId) =>
+        mockMatrixUtils
+          .getRoomEvents(roomId)
+          .filter((e) => e.type === 'app.boxel.bot-trigger')
+          .map((e) => ({ roomId, content: e.content as any })),
+      );
+
+    await submit();
+    let [create] = triggers();
+    let workflowCardId = create.content.input.workflowCardUrl;
+
+    await submit();
+    assert.deepEqual(
+      triggers().map((t) => t.content.type),
+      ['pr-listing-create'],
+      'a submission whose run has not finished is not run again',
+    );
+
+    let store = getService('store') as StoreService;
+    await store.patch(workflowCardId, {
+      attributes: { prCreationError: 'PR creation failed: boom' },
+    });
+    await submit();
+
+    assert.strictEqual(
+      requestedAdoptsFrom.length,
+      1,
+      'only the first submission makes a workflow card',
+    );
+    let all = triggers();
+    assert.deepEqual(
+      all.map((t) => t.content.type),
+      ['pr-listing-create', 'pr-listing-retry'],
+    );
+    assert.strictEqual(all[1].roomId, create.roomId, 'reuses the room');
+    assert.strictEqual(
+      all[1].content.input.workflowCardUrl,
+      workflowCardId,
+      'retries the earlier workflow card',
+    );
   });
 });

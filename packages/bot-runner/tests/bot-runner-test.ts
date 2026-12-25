@@ -279,6 +279,7 @@ module('timeline handler', () => {
         sha: 'abc123',
       };
     },
+    findPullRequest: async () => null,
     writeFileToBranch: async () => ({
       commitSha: 'def456',
     }),
