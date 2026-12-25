@@ -44,6 +44,9 @@ export interface ModuleUsage {
   // or `compiled` when only the wire format was there to read)
   args: Map<string, Set<string>>;
   parseFailed: boolean;
+  // content-tag couldn't split the file, so only its boxel-ui imports and
+  // its knobs were read
+  importsOnly: boolean;
 }
 
 const PREFIXES = [
@@ -67,6 +70,37 @@ export function boxelUiPath(specifier: string): string | undefined {
     }
   }
   return undefined;
+}
+
+// The `import`/`export … from` statements and `import('…')`s in a source that
+// name boxel-ui, for a file content-tag can't split into its JS and templates.
+// Comments and template literals go first, so a quote in a comment can't hide
+// a statement, and a code example in a template literal usually doesn't count.
+const BOXEL_UI_IMPORT =
+  /(?<=^|;)[ \t]*(?:import|export)\b[^;'"`(=]*?(['"])(?:https:\/\/packages\/)?@cardstack\/boxel-ui(?:\/[^'"]*)?\1[ \t]*;?/gm;
+
+const BOXEL_UI_IMPORT_CALL =
+  /(\btypeof\s+)?\bimport\(\s*(['"])(?:https:\/\/packages\/)?@cardstack\/boxel-ui(?:\/[^'"]*)?\2\s*,?\s*\)(?:\s*\.\s*([A-Za-z_$][\w$]*))?/g;
+const PROMISE_MEMBERS = new Set(['then', 'catch', 'finally']);
+
+function boxelUiImportStatements(source: string): string {
+  // Lines that aren't code: a Markdown fence around a pasted file, whose
+  // backticks would pair with the code's, and merge conflict markers.
+  let code = source.replace(/^(?:[ \t]*```|<{7}|\|{7}|={7}|>{7}).*$/gm, '');
+  let js = stripJS(code, { templateLiterals: false });
+  // With an unpaired backtick, what looks like a template literal may be code.
+  if ((js.split('`').length - 1) % 2) {
+    js = stripJS(code);
+  }
+  return [
+    ...[...js.matchAll(BOXEL_UI_IMPORT)].map(([s]) => s.trim()),
+    // a member other than a promise's makes it a type: `import('…').Kind`
+    ...[...js.matchAll(BOXEL_UI_IMPORT_CALL)].map(([s, typeOf, , member]) =>
+      typeOf || (member && !PROMISE_MEMBERS.has(member))
+        ? `type _ = ${s};`
+        : `${s};`,
+    ),
+  ].join('\n');
 }
 
 export function exportKey(
@@ -103,6 +137,7 @@ export function emptyUsage(): ModuleUsage {
     contentHash: '',
     args: new Map(),
     parseFailed: false,
+    importsOnly: false,
   };
 }
 
@@ -118,6 +153,7 @@ export function mergeUsage(
     paths: new Set([...file.paths, ...cached.paths]),
     contentHash: file.contentHash || cached.contentHash,
     parseFailed: file.parseFailed,
+    importsOnly: file.importsOnly,
   };
   for (let field of ['exports', 'knobs', 'knobValues', 'args'] as const) {
     for (let usage of [file, cached]) {
@@ -172,8 +208,7 @@ function textHash(text: string): string {
 // read through, as values or only as types, and whether it's used whole
 // (passed on or spread), which can reach any of its exports.
 function namespaceUses(
-  source: ts.SourceFile | undefined,
-  js: string,
+  source: ts.SourceFile,
   ns: string,
   templates: string[],
   mode: 'source' | 'compiled',
@@ -223,13 +258,7 @@ function namespaceUses(
     `(?<![\\w$.])${ns.replace(/\$/g, '\\$')}\\.([A-Za-z_$][\\w$]*)`,
     'g',
   );
-  if (source) {
-    visit(source, undefined);
-  } else {
-    for (let match of js.matchAll(pattern)) {
-      member(match[1]!, 'namespace');
-    }
-  }
+  visit(source, undefined);
   for (let template of templates) {
     let ast;
     try {
@@ -683,7 +712,8 @@ function withoutWireFormat(source: ts.SourceFile, text: string): string {
   return result + text.slice(at);
 }
 
-// Hash keys of `cssVar` / `setCssVar`, which take knob names without `--`.
+// Hash keys of `cssVar` / `setCssVar`, which take knob names without `--`;
+// `setCssVar` takes them with it too, which only the source pattern matches.
 function classifyHashKeys(
   template: string,
   inventory: Inventory,
@@ -693,7 +723,7 @@ function classifyHashKeys(
   // the wire format is a JSON string inside JS, so its quotes are escaped
   let pattern = compiled
     ? /\\?"(boxel-[A-Za-z0-9_-]*[A-Za-z0-9_])\\?"/g
-    : /(?<![\w-])(boxel-[A-Za-z0-9_-]*[A-Za-z0-9_])\s*=(?!=)/g;
+    : /(?<![\w-])(?:--)?(boxel-[A-Za-z0-9_-]*[A-Za-z0-9_])\s*=(?!=)/g;
   for (let match of template.matchAll(pattern)) {
     let name = `--${match[1]}`;
     if (inventory.knobs.has(name)) {
@@ -728,6 +758,8 @@ export function analyzeModule(
       ({ js, jsOnly, templates } = splitModule(text, filename));
     } catch {
       usage.parseFailed = true;
+      usage.importsOnly = true;
+      js = boxelUiImportStatements(text);
     }
   } else {
     templates = compiledTemplateSources(text);
@@ -750,160 +782,150 @@ export function analyzeModule(
   // value imports, classified once the templates are parsed
   let valueImports: { key: string; local: string }[] = [];
 
-  let source: ts.SourceFile | undefined;
-  if (!usage.parseFailed) {
-    source = parseJS(js, filename);
-    if (
-      (source as unknown as { parseDiagnostics: unknown[] }).parseDiagnostics
-        ?.length
-    ) {
-      usage.parseFailed = true;
-    }
+  let source = parseJS(js, filename);
+  if (
+    (source as unknown as { parseDiagnostics: unknown[] }).parseDiagnostics
+      ?.length
+  ) {
+    usage.parseFailed = true;
   }
 
-  if (source) {
-    for (let statement of source.statements) {
-      if (
-        ts.isImportDeclaration(statement) &&
-        ts.isStringLiteral(statement.moduleSpecifier)
-      ) {
-        let path = boxelUiPath(statement.moduleSpecifier.text);
-        if (path === undefined) {
-          let named = statement.importClause?.namedBindings;
-          // Realm files are imported by relative path, URL, or a realm
-          // prefix such as `@cardstack/catalog/`; a copy of a setter there
-          // may have any name.
-          let fromPackage = !/^(\.|\/|https?:|@cardstack\/)/.test(
-            statement.moduleSpecifier.text,
-          );
-          if (fromPackage && named && ts.isNamedImports(named)) {
-            for (let element of named.elements) {
-              let imported = element.propertyName?.text;
-              if (imported && imported !== element.name.text) {
-                renamedImports.add(element.name.text);
-              }
-            }
-          }
-          continue;
-        }
-        usage.paths.add(path);
-        let clause = statement.importClause;
-        if (!clause) {
-          continue;
-        }
-        if (clause.name) {
-          let key = exportKey(inventory, path, 'default');
-          if (clause.isTypeOnly || isTypeExport(inventory, key)) {
-            add(usage.exports, key, 'type');
-          } else {
-            valueImports.push({ key, local: clause.name.text });
-          }
-          bindings.set(clause.name.text, key);
-        }
-        let named = clause.namedBindings;
-        if (named && ts.isNamespaceImport(named)) {
-          namespaces.set(named.name.text, {
-            path,
-            typeOnly: clause.isTypeOnly,
-          });
-        } else if (named) {
+  for (let statement of source.statements) {
+    if (
+      ts.isImportDeclaration(statement) &&
+      ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      let path = boxelUiPath(statement.moduleSpecifier.text);
+      if (path === undefined) {
+        let named = statement.importClause?.namedBindings;
+        // Realm files are imported by relative path, URL, or a realm
+        // prefix such as `@cardstack/catalog/`; a copy of a setter there
+        // may have any name.
+        let fromPackage = !/^(\.|\/|https?:|@cardstack\/)/.test(
+          statement.moduleSpecifier.text,
+        );
+        if (fromPackage && named && ts.isNamedImports(named)) {
           for (let element of named.elements) {
-            let key = exportKey(
-              inventory,
-              path,
-              (element.propertyName ?? element.name).text,
-            );
-            if (
-              clause.isTypeOnly ||
-              element.isTypeOnly ||
-              isTypeExport(inventory, key)
-            ) {
-              add(usage.exports, key, 'type');
-            } else {
-              valueImports.push({ key, local: element.name.text });
+            let imported = element.propertyName?.text;
+            if (imported && imported !== element.name.text) {
+              renamedImports.add(element.name.text);
             }
-            bindings.set(element.name.text, key);
           }
         }
         continue;
       }
-      if (
-        ts.isExportDeclaration(statement) &&
-        statement.moduleSpecifier &&
-        ts.isStringLiteral(statement.moduleSpecifier)
-      ) {
-        let path = boxelUiPath(statement.moduleSpecifier.text);
-        if (path === undefined) {
-          continue;
+      usage.paths.add(path);
+      let clause = statement.importClause;
+      if (!clause) {
+        continue;
+      }
+      if (clause.name) {
+        let key = exportKey(inventory, path, 'default');
+        if (clause.isTypeOnly || isTypeExport(inventory, key)) {
+          add(usage.exports, key, 'type');
+        } else {
+          valueImports.push({ key, local: clause.name.text });
         }
-        usage.paths.add(path);
-        let clause = statement.exportClause;
-        if (!clause || ts.isNamespaceExport(clause)) {
-          add(
-            usage.exports,
-            `${path}#*`,
-            statement.isTypeOnly ? 'type' : 'all',
-          );
-          continue;
-        }
-        for (let element of clause.elements) {
+        bindings.set(clause.name.text, key);
+      }
+      let named = clause.namedBindings;
+      if (named && ts.isNamespaceImport(named)) {
+        namespaces.set(named.name.text, {
+          path,
+          typeOnly: clause.isTypeOnly,
+        });
+      } else if (named) {
+        for (let element of named.elements) {
           let key = exportKey(
             inventory,
             path,
             (element.propertyName ?? element.name).text,
           );
-          add(
-            usage.exports,
-            key,
-            statement.isTypeOnly ||
-              element.isTypeOnly ||
-              isTypeExport(inventory, key)
-              ? 'type'
-              : 'reexport',
-          );
+          if (
+            clause.isTypeOnly ||
+            element.isTypeOnly ||
+            isTypeExport(inventory, key)
+          ) {
+            add(usage.exports, key, 'type');
+          } else {
+            valueImports.push({ key, local: element.name.text });
+          }
+          bindings.set(element.name.text, key);
         }
+      }
+      continue;
+    }
+    if (
+      ts.isExportDeclaration(statement) &&
+      statement.moduleSpecifier &&
+      ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      let path = boxelUiPath(statement.moduleSpecifier.text);
+      if (path === undefined) {
+        continue;
+      }
+      usage.paths.add(path);
+      let clause = statement.exportClause;
+      if (!clause || ts.isNamespaceExport(clause)) {
+        add(usage.exports, `${path}#*`, statement.isTypeOnly ? 'type' : 'all');
+        continue;
+      }
+      for (let element of clause.elements) {
+        let key = exportKey(
+          inventory,
+          path,
+          (element.propertyName ?? element.name).text,
+        );
+        add(
+          usage.exports,
+          key,
+          statement.isTypeOnly ||
+            element.isTypeOnly ||
+            isTypeExport(inventory, key)
+            ? 'type'
+            : 'reexport',
+        );
       }
     }
-
-    let visit = (node: ts.Node) => {
-      // `import('@cardstack/boxel-ui/components').BoxelButtonKind`, erased by
-      // the compiler, so only the source shows it
-      if (
-        ts.isImportTypeNode(node) &&
-        ts.isLiteralTypeNode(node.argument) &&
-        ts.isStringLiteral(node.argument.literal)
-      ) {
-        let path = boxelUiPath(node.argument.literal.text);
-        if (path !== undefined) {
-          usage.paths.add(path);
-          let name = node.qualifier;
-          while (name && ts.isQualifiedName(name)) {
-            name = name.left;
-          }
-          add(
-            usage.exports,
-            name ? exportKey(inventory, path, name.text) : `${path}#*`,
-            'type',
-          );
-        }
-      }
-      if (ts.isCallExpression(node) && isDynamicImport(node)) {
-        let specifier = stringArgument(node.arguments[0]);
-        let path = specifier === undefined ? undefined : boxelUiPath(specifier);
-        if (path !== undefined) {
-          usage.paths.add(path);
-          add(usage.exports, `${path}#*`, 'all');
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
   }
+
+  let visit = (node: ts.Node) => {
+    // `import('@cardstack/boxel-ui/components').BoxelButtonKind`, erased by
+    // the compiler, so only the source shows it
+    if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      let path = boxelUiPath(node.argument.literal.text);
+      if (path !== undefined) {
+        usage.paths.add(path);
+        let name = node.qualifier;
+        while (name && ts.isQualifiedName(name)) {
+          name = name.left;
+        }
+        add(
+          usage.exports,
+          name ? exportKey(inventory, path, name.text) : `${path}#*`,
+          'type',
+        );
+      }
+    }
+    if (ts.isCallExpression(node) && isDynamicImport(node)) {
+      let specifier = stringArgument(node.arguments[0]);
+      let path = specifier === undefined ? undefined : boxelUiPath(specifier);
+      if (path !== undefined) {
+        usage.paths.add(path);
+        add(usage.exports, `${path}#*`, 'all');
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
 
   for (let [ns, { path, typeOnly }] of namespaces) {
     let { whole, typeQuery, members } = namespaceUses(
       source,
-      js,
       ns,
       templates,
       mode,
@@ -937,20 +959,32 @@ export function analyzeModule(
     add(
       usage.exports,
       key,
-      mode === 'source' && source && onlyTypeUses(source, local, asts)
+      // with only the imports read, the uses can't be told apart
+      mode === 'source' &&
+        !usage.importsOnly &&
+        onlyTypeUses(source, local, asts)
         ? 'type'
         : 'value',
     );
   }
 
   // knobs
-  let ownJs =
-    mode === 'compiled' && templates.length && source
-      ? withoutWireFormat(source, text)
-      : jsOnly;
-  classifyKnobs(stripJS(ownJs), inventory, usage, {
-    wireValues: mode === 'source' || wireFormatOnly,
-  });
+  if (usage.importsOnly) {
+    // A `//` may start a comment or be part of a URL in a template, so the
+    // text is read both with and without what looks like a JS comment.
+    let unsplit = stripTemplate(text);
+    classifyKnobs(unsplit, inventory, usage);
+    classifyKnobs(stripJS(unsplit), inventory, usage);
+    classifyHashKeys(unsplit, inventory, usage, false);
+  } else {
+    let ownJs =
+      mode === 'compiled' && templates.length
+        ? withoutWireFormat(source, text)
+        : jsOnly;
+    classifyKnobs(stripJS(ownJs), inventory, usage, {
+      wireValues: mode === 'source' || wireFormatOnly,
+    });
+  }
   templates.forEach((template, i) => {
     let ast = asts[i];
     if (ast) {
@@ -974,11 +1008,9 @@ export function analyzeModule(
   if (wireFormatOnly) {
     // hash keys only appear in a template
     classifyHashKeys(
-      source
-        ? wireFormatRanges(source)
-            .map(([start, end]) => text.slice(start, end))
-            .join('\n')
-        : text,
+      wireFormatRanges(source)
+        .map(([start, end]) => text.slice(start, end))
+        .join('\n'),
       inventory,
       usage,
       true,

@@ -1,0 +1,18 @@
+// Type-checks the script, which no package's lint covers: `pnpm exec
+// ember-tsc -p scripts/measure-boxel-ui-usage`. The root has no @types/node
+// of its own, so Node's types come from realm-server's copy.
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "typeRoots": ["../../packages/realm-server/node_modules/@types"],
+    "types": ["node"]
+  },
+  "include": ["*.mts"]
+}

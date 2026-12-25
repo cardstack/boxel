@@ -941,3 +941,114 @@ test('a value import only re-exported as a type is a type use', async () => {
   assert.deepEqual(kind(`export { Pill };`), ['value']);
   assert.deepEqual(kind(`export { Pill as P };`), ['value']);
 });
+
+test("a .gts content-tag can't split still shows its boxel-ui imports, value imports as runtime ones, and its knobs", () => {
+  let source = `import Component from '@glimmer/component'; import { Pill } from '@cardstack/boxel-ui/components';
+import {
+  Button, // don't remove
+  type BoxelButtonKind,
+} from "@cardstack/boxel-ui/components"
+import { cssVar } from '@cardstack/boxel-ui/helpers';
+export const x = <template><Pill /><style scoped>.a { --boxel-pill-gap: 1px }</style></template`;
+  let usage = analyzeModule(source, 'broken.gts', inventory, 'source');
+  assert.equal(usage.parseFailed, true);
+  assert.equal(usage.importsOnly, true);
+  assert.deepEqual(
+    Object.fromEntries([...usage.exports].map(([k, v]) => [k, [...v]])),
+    {
+      'components#Pill': ['value'],
+      'components#Button': ['value'],
+      'components#BoxelButtonKind': ['type'],
+      'helpers#cssVar': ['value'],
+    },
+  );
+  assert.deepEqual(
+    Object.fromEntries([...usage.knobs].map(([k, v]) => [k, [...v]])),
+    { '--boxel-pill-gap': ['set'] },
+  );
+});
+
+test("a .gts content-tag can't split shows its imports outside strings, `import('…')`s and the knobs it sets", () => {
+  let read = (js: string, template = '') => {
+    let usage = analyzeModule(
+      `${js}\nexport const x = <template>${template}</template`,
+      'broken.gts',
+      inventory,
+      'source',
+    );
+    assert.equal(usage.importsOnly, true);
+    return {
+      exports: Object.fromEntries(
+        [...usage.exports].map(([k, v]) => [k, [...v]]),
+      ),
+      knobs: Object.fromEntries([...usage.knobs].map(([k, v]) => [k, [...v]])),
+    };
+  };
+  let ui = '@cardstack/boxel-ui/components';
+
+  // a code example in a template literal isn't an import; one in its
+  // substitution or after it is
+  assert.deepEqual(
+    read(
+      `let doc = \`\nimport { Pill } from '${ui}';\n\${import('${ui}/tooltip')}\n\`;\nimport { Button } from '${ui}';`,
+    ).exports,
+    { 'components#Button': ['value'], 'components/tooltip#*': ['all'] },
+  );
+
+  let button = `import { Button } from '${ui}';\nlet a = \`x\`;`;
+  for (let js of [
+    // pasted with its Markdown fence, or half of it
+    `\`\`\`gts\n${button}\n\`\`\``,
+    `\`\`\`gts\n${button}`,
+    // an unpaired backtick
+    `Fix the card\`s import\n${button}`,
+    `import {\n<<<<<<< HEAD\n  Button,\n=======\n>>>>>>> other\n} from '${ui}';`,
+  ]) {
+    assert.deepEqual(read(js).exports, { 'components#Button': ['value'] }, js);
+  }
+
+  let importCalls: [string, Record<string, string[]>][] = [
+    [`import('${ui}')`, { 'components#*': ['all'] }],
+    [`import(\n'${ui}',\n)`, { 'components#*': ['all'] }],
+    [`import('${ui}').then((m) => m.Pill)`, { 'components#*': ['all'] }],
+    [
+      `0 as import('${ui}').BoxelButtonKind`,
+      {
+        'components#BoxelButtonKind': ['type'],
+      },
+    ],
+    [`0 as typeof import('${ui}')`, { 'components#*': ['type'] }],
+  ];
+  for (let [expression, exports] of importCalls) {
+    assert.deepEqual(
+      read(
+        `export class A { load = () => ${expression}; }\nimport { Button } from '${ui}';`,
+      ).exports,
+      { ...exports, 'components#Button': ['value'] },
+      expression,
+    );
+  }
+
+  let set = { '--boxel-pill-gap': ['set'] };
+  for (let hash of [
+    `style={{cssVar boxel-pill-gap='1px'}}`,
+    `{{setCssVar --boxel-pill-gap='1px'}}`,
+  ]) {
+    assert.deepEqual(read('', `<div ${hash} />`).knobs, set, hash);
+  }
+  assert.deepEqual(
+    read(`let v = {\n  // the gap\n  '--boxel-pill-gap': '1px',\n};`).knobs,
+    set,
+  );
+  assert.deepEqual(
+    read(
+      '',
+      '<style scoped>.a { background: url(https://a.test/x.png); --boxel-pill-gap: 1px }</style>',
+    ).knobs,
+    set,
+  );
+  assert.deepEqual(
+    read('', `{{! boxel-pill-gap='1px' }}<!-- --boxel-pill-gap: 1px -->`).knobs,
+    {},
+  );
+});

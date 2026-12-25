@@ -58,7 +58,7 @@ close_prod_tunnels() {
 # open_tunnel <service> <container> <remote port> <local port> <remote host or "task-ip">
 open_tunnel() {
   local service=$1 container=$2 remote_port=$3 local_port=$4 host=$5
-  local task_arn task_id runtime_id task_ip
+  local task_arn task_id container_info runtime_id task_ip
   task_arn=$(aws --profile "$PROFILE" ecs list-tasks --cluster "$CLUSTER" \
     --service-name "$service" --query 'taskArns[0]' --output text)
   if [[ -z "$task_arn" || "$task_arn" == "None" ]]; then
@@ -66,10 +66,16 @@ open_tunnel() {
     exit 1
   fi
   task_id=${task_arn##*/}
-  read -r runtime_id task_ip < <(aws --profile "$PROFILE" ecs describe-tasks \
+  container_info=$(aws --profile "$PROFILE" ecs describe-tasks \
     --cluster "$CLUSTER" --tasks "$task_id" \
     --query "tasks[0].containers[?name==\`$container\`] | [0].[runtimeId, networkInterfaces[0].privateIpv4Address]" \
     --output text)
+  read -r runtime_id task_ip <<<"$container_info"
+  if [[ -z "$runtime_id" || "$runtime_id" == "None" ]] ||
+    [[ "$host" == "task-ip" && (-z "$task_ip" || "$task_ip" == "None") ]]; then
+    echo "Couldn't read the $container container of $service's task $task_id" >&2
+    exit 1
+  fi
   if [[ "$host" == "task-ip" ]]; then
     host=$task_ip
   fi
