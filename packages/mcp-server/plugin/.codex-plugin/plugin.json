@@ -1,6 +1,6 @@
 {
   "name": "boxel-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Skills for working in Boxel through its MCP connector (the boxel_* tools): which tool does what, how the realm.* script calls the other Boxel skills show become tool calls, and what to do after a write. Add the connector itself by its URL; this plugin holds no server entry.",
   "skills": "./skills/",
   "author": {
