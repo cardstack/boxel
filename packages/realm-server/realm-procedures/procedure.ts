@@ -13,6 +13,7 @@ import type {
   WorkerRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { SecureSessionClient } from '../lib/secure-session.ts';
+import type { OperatorScope } from '../utils/operator-token.ts';
 import type { ServerClearance, Target, TargetKind } from './clearance.ts';
 import type { RealmServerDeps } from './server.ts';
 
@@ -78,8 +79,11 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // Who may call at all (`ServerCallers`).
   callers: C;
   // For a route that admits a service: which one, and for an operator, the
-  // family of operator endpoints its token must name.
-  service?: { name: ServiceName; scope?: string };
+  // family of operator endpoints its token must name, which every operator
+  // route names (ADR 056 §1.5).
+  service?:
+    | { name: 'operator'; scope: OperatorScope }
+    | { name: Exclude<ServiceName, 'operator'> };
   // The call reaches no realm, so the OAuth ceiling, which holds a caller to
   // what its scopes let it do in a realm, has nothing to hold it to: the
   // Boxel API's route map, which the controller checks before Clear, is what
