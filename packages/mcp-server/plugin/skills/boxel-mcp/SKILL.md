@@ -56,7 +56,7 @@ Writing takes a tool that writes. When the connector's tool list has none, this 
 - `realm.operations.invokeBatchOperation`: nothing runs several operations all or nothing. `boxel_invoke_operation` runs one at a time; plain field changes to many cards can go in one `boxel_update_cards` call.
 - `realm.index.*`: no tool reindexes. Tell the user when a card needs indexing again.
 - `realm.ui.*`, `room.*` and `realm.ask`: these act on the Boxel app. Skip them, or ask the user in the chat.
-- Any other runner call, such as `realm.fs.delete`, `realm.workspaces.delete`, `realm.images.generate` or `realm.automations.*`: no tool does it. Tell the user it has to be done in the Boxel app.
+- Any other runner call, such as `realm.workspaces.delete`, `realm.images.generate` or `realm.automations.*`: no tool does it. Tell the user it has to be done in the Boxel app.
 
 ## Writing
 
