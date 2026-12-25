@@ -237,7 +237,7 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
       );
 
       await click(menuTrigger);
-      await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+      await click('[data-test-pretui-menu-item="Delete Workspace"]');
       await waitFor(`[data-test-delete-modal="${deletedURL}"]`);
       await click('[data-test-confirm-delete-button]');
 

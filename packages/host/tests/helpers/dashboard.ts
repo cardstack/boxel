@@ -1,4 +1,10 @@
-import { click, find, findAll, triggerKeyEvent } from '@ember/test-helpers';
+import {
+  click,
+  find,
+  findAll,
+  triggerEvent,
+  triggerKeyEvent,
+} from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 
@@ -45,6 +51,14 @@ export async function clickScopeOption(value: 'all' | 'hosted') {
     throw new Error(`no label for the ${value} scope option`);
   }
   await click(label);
+}
+
+// Opens a workspace's options menu the way a pointer does. A press closes
+// any other open menu, and `click` sends no `pointerdown` to press with.
+export async function openWorkspaceMenu(realmIdentifier: string) {
+  let trigger = `[data-test-workspace-menu-trigger="${realmIdentifier}"]`;
+  await triggerEvent(trigger, 'pointerdown');
+  await click(trigger);
 }
 
 // Publishing a copy makes a workspace hosted, and so does mounting it at a

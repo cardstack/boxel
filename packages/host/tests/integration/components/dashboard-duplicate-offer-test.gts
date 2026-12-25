@@ -19,7 +19,7 @@ import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { renderComponent } from '../../helpers/render-component';
 import { setupRenderingTest } from '../../helpers/setup';
 
-const DUPLICATE = '[data-test-boxel-menu-item-text="Duplicate Workspace"]';
+const DUPLICATE = '[data-test-pretui-menu-item="Duplicate Workspace"]';
 
 // A workspace receives its realm in whichever form the caller holds, so the
 // skills realm is recognized by its prefix as well as by its URL.
@@ -75,7 +75,7 @@ module('Integration | dashboard | Duplicate Workspace offer', function (hooks) {
   test('another realm does not offer Duplicate Workspace', async function (assert) {
     await openMenuFor(testRealmURL);
     assert
-      .dom('[data-test-boxel-menu-item-text="Realm Settings"]')
+      .dom('[data-test-pretui-menu-item="Realm Settings"]')
       .exists('the menu is open');
     assert.dom(DUPLICATE).doesNotExist();
   });

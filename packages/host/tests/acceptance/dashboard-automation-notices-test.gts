@@ -102,7 +102,7 @@ module('Acceptance | dashboard automation notices', function (hooks) {
   const tileOf = (realm: string) =>
     `[data-test-workspace-list] [data-test-workspace-menu-trigger="${realm}"]`;
 
-  test('a workspace with automations that need the user carries the count on its options button and on Realm Settings', async function (assert) {
+  test('a workspace with automations that need the user carries the count on its options button and in its options menu', async function (assert) {
     listed = [
       notice(realmAURL, 'nightly', 'repeated-failures'),
       notice(realmAURL, 'weekly', 'waiting-for-credits'),
@@ -148,8 +148,8 @@ module('Acceptance | dashboard automation notices', function (hooks) {
 
     await click(tileOf(realmAURL));
     assert
-      .dom('[data-test-realm-settings-automation-notices]')
-      .hasAttribute('data-test-realm-settings-automation-notices', '2')
+      .dom('[data-test-workspace-menu-automation-notices]')
+      .hasAttribute('data-test-workspace-menu-automation-notices', '2')
       .containsText('automations need attention');
   });
 
@@ -159,10 +159,10 @@ module('Acceptance | dashboard automation notices', function (hooks) {
     await waitFor('[data-test-workspace-automation-notices="1"]');
     await click(tileOf(realmBURL));
     assert
-      .dom('[data-test-boxel-menu-item-text="Realm Settings"]')
+      .dom('[data-test-pretui-menu-item="Realm Settings"]')
       .exists('Workspace B’s menu has Realm Settings');
     assert
-      .dom('[data-test-realm-settings-automation-notices]')
+      .dom('[data-test-workspace-menu-automation-notices]')
       .doesNotExist('with no count after it');
   });
 

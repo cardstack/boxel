@@ -21,8 +21,6 @@ import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
 
-import { BoxelDropdown, Menu } from '@cardstack/boxel-ui/components';
-
 import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
 import { Star, StarFilled } from '@cardstack/boxel-ui/icons';
 
@@ -400,50 +398,53 @@ export default class Workspace extends Component<Signature> {
             {{/if}}
           </IconButton>
         </div>
-        {{! The options menu uses BoxelDropdown: Pret UI's Menu takes items
-            alone, with no room for the dates under them. }}
         <div class='menu-btn'>
-          <BoxelDropdown @contentClass='workspace-menu-dropdown'>
-            <:trigger as |bindings|>
+          <PretMenu
+            @items={{this.workspace.menuItems}}
+            @align='end'
+            @label='Options'
+          >
+            <:trigger as |_open toggle|>
               <IconButton
                 @label='Options'
                 @appearance='plain'
-                {{bindings}}
+                {{on 'click' toggle}}
                 {{this.workspace.captureMenuTrigger}}
                 data-test-workspace-menu-trigger={{@realmIdentifier}}
               >
                 <DotsHorizontal class='control-icon' width='16' height='16' />
               </IconButton>
             </:trigger>
-            <:content as |dd|>
-              <Menu
-                @items={{this.workspace.menuItems}}
-                @closeMenu={{dd.close}}
-              />
+            <:footer>
+              {{#if this.automationNoticeCount}}
+                <Chip
+                  @tone='attention'
+                  @appearance='soft'
+                  class='menu-notice'
+                  data-test-workspace-menu-automation-notices={{this.automationNoticeCount}}
+                >
+                  {{this.automationNoticeCount}}
+                  {{this.automationNoticeLabel}}
+                  in Realm Settings
+                </Chip>
+              {{/if}}
               {{#if
                 (or this.workspace.updatedAtLabel this.workspace.createdAtLabel)
               }}
-                <div
+                <span
                   class='menu-footer'
                   data-test-workspace-menu-footer={{@realmIdentifier}}
                 >
                   {{#if this.workspace.updatedAtLabel}}
-                    <span
-                      class='menu-footer-value'
-                    >{{this.workspace.updatedAtLabel}}</span>
+                    <span>{{this.workspace.updatedAtLabel}}</span>
                   {{/if}}
                   {{#if this.workspace.createdAtLabel}}
-                    <span class='menu-footer-row'>
-                      <span class='menu-footer-label'>Created</span>
-                      <span
-                        class='menu-footer-value'
-                      >{{this.workspace.createdAtLabel}}</span>
-                    </span>
+                    <span>Created {{this.workspace.createdAtLabel}}</span>
                   {{/if}}
-                </div>
+                </span>
               {{/if}}
-            </:content>
-          </BoxelDropdown>
+            </:footer>
+          </PretMenu>
         </div>
 
         {{#unless (eq @variant 'desk')}}
@@ -1303,23 +1304,22 @@ export default class Workspace extends Component<Signature> {
         flex-shrink: 0;
       }
 
+      /* A sentence, so it wraps where a chip's one line would run past the
+         menu, such as at a large text size. */
+      .menu-notice {
+        --pretui-chip-height: auto;
+        padding-block: var(--boxel-sp-6xs);
+        white-space: normal;
+      }
+      /* Inside the menu's footer, which draws the rule above it; under the
+         automation notice count when there is one. */
       .menu-footer {
-        position: relative;
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-5xs);
-        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-        border-top: 1px solid var(--border);
       }
-      .menu-footer-row {
-        display: flex;
-        align-items: center;
-        gap: var(--boxel-sp-6xs);
-      }
-      .menu-footer-label,
-      .menu-footer-value {
-        color: var(--muted-foreground);
-        font-size: var(--boxel-font-size-2xs);
+      .menu-footer:not(:first-child) {
+        margin-block-start: var(--boxel-sp-xs);
       }
     </style>
   </template>
