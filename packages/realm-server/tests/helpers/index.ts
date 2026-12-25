@@ -2747,11 +2747,26 @@ export function setupPermissionedRealms(
     // be running when the test ends. The realms share one runner, so another
     // realm's worker may be running it, reading this realm over HTTP. Let it
     // finish while the servers are up: once they close, it retries each file it
-    // reads for about 11 seconds, and `setupDB` waits for it.
-    await _runner?.destroy();
-    _runner = undefined;
-    await teardownPermissionedRealmsFixture(realms);
-    realms = [];
+    // reads for about 11 seconds, and `setupDB` waits for it. The servers close
+    // even if the runner fails or a job overruns the wait, which is shorter
+    // than the hook's own time limit. Otherwise their ports would stay bound
+    // and the next test would fail too.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        _runner?.destroy(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 30_000);
+        }),
+      ]);
+    } catch {
+      // best-effort cleanup, as in `setupDB`
+    } finally {
+      clearTimeout(timer);
+      _runner = undefined;
+      await teardownPermissionedRealmsFixture(realms);
+      realms = [];
+    }
   });
 }
 
