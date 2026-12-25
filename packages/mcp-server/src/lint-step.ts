@@ -7,7 +7,8 @@
 // members, not callers its policy admits. A lint the realm rate-limited is
 // passed on as the realm's refusal, with when to try again. What the lint says
 // of a card definition's syntax never refuses the save: it comes back with the
-// text, for the tool to answer beside what it saved (`syntaxAnswer`).
+// text, for the tool to answer beside what it saved (`lintAnswer`), as does the
+// lint's word that it skipped the file as too expensive.
 
 import type { Limits, McpCallReport, McpCaller, ToolContext } from './types.ts';
 import {
@@ -27,6 +28,11 @@ const LINTED_EXTENSIONS = ['gts', 'gjs', 'ts', 'js'];
 // a save. Every edit to a card outside the supported syntax would fail
 // otherwise, one that moves it closer included.
 const DEFINITION_SYNTAX_RULE = '@cardstack/boxel/definition-syntax';
+
+// The rules a lint names when it skips a file it can't afford to lint, which
+// is no error in the file (`LINT_NOT_RUN_RULE_IDS` in runtime-common's
+// `lint-headers.ts`).
+const NOT_LINTED_RULES = ['lint-source/too-large', 'lint-source/out-of-memory'];
 
 // How long a write waits for its lint before refusing as
 // `lint-unavailable`, at most; a tool gives less when its call has less time
@@ -60,6 +66,8 @@ export interface Linted {
   fixed: boolean;
   // Where the text uses card definition syntax outside the supported subset.
   syntax: LintFinding[];
+  // Why the lint skipped the file, when it did.
+  notLinted?: { path: string; message: string };
 }
 
 // One of a lint's messages, as a tool answers it. The line is that of the text
@@ -160,6 +168,9 @@ export async function lintStep<C extends McpCaller>(
       errors: named.map((error) => finding(error)),
     };
   }
+  let skipped = report.messages.find(
+    ({ ruleId }) => ruleId !== null && NOT_LINTED_RULES.includes(ruleId),
+  );
   return {
     content: report.output,
     fixed: report.output !== content,
@@ -168,23 +179,33 @@ export async function lintStep<C extends McpCaller>(
       .map((message) =>
         finding(message, message.severity === 2 ? 'error' : 'warning'),
       ),
+    ...(skipped ? { notLinted: { path, message: skipped.message } } : {}),
   };
 }
 
-// What a saved write's answer says of the definition syntax in the files it
-// saved, given each file's findings: nothing when there are none, and otherwise
-// `definitionSyntax`, with what to do about it in `next`. The list is held to a
+// What a saved write's answer says of the lint of the files it saved: nothing
+// when each was linted and none uses unsupported definition syntax. Otherwise
+// `notLinted` names the files lint skipped, so they don't read as clean, and
+// `definitionSyntax` lists the findings, with what to do about each in `next`,
+// the bound on fixing them included (ADR 070 §1.9). The list of findings is held to a
 // quarter of the result's size limit, which leaves room for what was saved and
 // how it checked (ADR 057 §1.5). One cut short takes each file's first findings
 // before any file's later ones, and gives how many there are in all.
-export function syntaxAnswer(
-  files: readonly Pick<Linted, 'syntax'>[],
+export function lintAnswer(
+  files: readonly Pick<Linted, 'syntax' | 'notLinted'>[],
   { resultBytes }: Pick<Limits, 'resultBytes'>,
   report: McpCallReport,
 ): Pick<SaveAnswer, 'next' | 'more'> {
+  let notLinted = files.flatMap(({ notLinted }) => notLinted ?? []);
+  let skipped = notLinted.length
+    ? {
+        next: 'Saved, but lint skipped the files in `notLinted`, so problems in their code may go unreported; each `message` says why.',
+        more: { notLinted },
+      }
+    : undefined;
   let all = files.flatMap(({ syntax }) => syntax);
   if (all.length === 0) {
-    return {};
+    return skipped ?? {};
   }
   let room = Math.floor(resultBytes / 4);
   let byRank = files
@@ -207,10 +228,12 @@ export function syntaxAnswer(
     next:
       'Saved, but lint found card definition syntax outside what Boxel supports ' +
       `(\`definitionSyntax\`${cut ? `, ${count} of ${all.length} listed` : ''}). ${effect} ` +
-      'Once the check is done, fix what you wrote as each `message` says, ' +
-      'finding it by its `path` and `source` line, and tell the user about ' +
-      'the rest.',
+      'Once `checks` is not `pending`, fix what you wrote as each `message` ' +
+      'says, finding it by its `path` and `source` line, for at most three ' +
+      'rounds, then show the user. Tell the user about the rest.' +
+      (skipped ? ` ${skipped.next}` : ''),
     more: {
+      ...skipped?.more,
       definitionSyntax: cut ? byRank.slice(0, count) : all,
       ...(cut ? { definitionSyntaxCount: all.length } : {}),
     },

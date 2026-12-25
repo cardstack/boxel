@@ -11,6 +11,7 @@ import { NO_DOCS } from '../src/docs.ts';
 import {
   realmAccessWith,
   type AtomicWriteInput,
+  type JsonApiResource,
   type LintInput,
   type LintReport,
   type Outcome,
@@ -43,6 +44,7 @@ async function create(
       clean(input),
     atomicWrite,
     readFile,
+    findings = [],
     limits = DEFAULT_LIMITS,
     workspace = NOTES,
     deadline = Infinity,
@@ -51,6 +53,8 @@ async function create(
     atomicWrite?: RealmAccess['atomicWrite'];
     // What a read answers; by default, the file as it was sent.
     readFile?: RealmAccess['readFile'];
+    // What indexing the write found.
+    findings?: JsonApiResource[];
     limits?: Limits;
     workspace?: unknown;
     deadline?: number;
@@ -99,11 +103,12 @@ async function create(
         },
         async indexingErrors(input) {
           return {
-            data: [],
+            data: findings,
             meta: {
-              writes: [input.touchedBy ?? []]
-                .flat()
-                .map((touchedBy) => ({ touchedBy, outcome: 'clean' })),
+              writes: [input.touchedBy ?? []].flat().map((touchedBy) => ({
+                touchedBy,
+                outcome: findings.length ? 'errors' : 'clean',
+              })),
             },
           };
         },
@@ -464,6 +469,58 @@ for (let [what, message] of [
         DEFAULT_LIMITS.resultBytes / 4,
     );
     assert.equal(report.truncated, true);
+  });
+}
+
+test('a cut list of syntax findings is still reported as cut beside index errors that all fit, and `next` covers both', async () => {
+  let { answer, report } = await create(
+    [{ path: 'person.gts', content: PERSON_GTS }],
+    {
+      lint: async (input) => syntaxFindings(input, 100),
+      findings: [
+        {
+          type: 'indexing-error',
+          id: `${NOTES}ada.json`,
+          attributes: { url: `${NOTES}ada.json`, message: 'broken' },
+        },
+      ],
+    },
+  );
+  assert.equal(answer.checks, 'errors');
+  assert.equal(answer.errors.length, 1);
+  assert.equal(answer.truncated, false);
+  assert.equal(answer.definitionSyntaxCount, 100);
+  assert.equal(report.truncated, true);
+  assert.match(answer.next, /^Saved, but lint found .* at most three rounds/);
+  assert.ok(answer.next.endsWith(CHECK_NEXT.errors));
+});
+
+for (let ruleId of ['lint-source/too-large', 'lint-source/out-of-memory']) {
+  test(`a file lint skipped (${ruleId}) is saved and named in notLinted, beside another file's findings`, async () => {
+    let lint = async (input: LintInput): Promise<LintReport> =>
+      input.filename === 'big.gts'
+        ? {
+            ...clean(input),
+            messages: [
+              { ruleId, severity: 1, message: 'skipped', line: 1, column: 1 },
+            ],
+          }
+        : syntaxFindings(input, 1);
+    let big = { path: 'big.gts', content: PERSON_GTS };
+    let alone = await create([big], { lint });
+    assert.deepEqual(alone.answer.saved, [{ path: 'big.gts' }]);
+    assert.deepEqual(alone.answer.notLinted, [
+      { path: 'big.gts', message: 'skipped' },
+    ]);
+    assert.equal(alone.answer.definitionSyntax, undefined);
+    assert.match(alone.answer.next, /^Saved, but lint skipped/);
+
+    let both = await create([big, { path: 'pet.gts', content: PERSON_GTS }], {
+      lint,
+    });
+    assert.equal(both.answer.notLinted.length, 1);
+    assert.equal(both.answer.definitionSyntax.length, 1);
+    assert.match(both.answer.next, /lint found .* lint skipped/);
   });
 }
 

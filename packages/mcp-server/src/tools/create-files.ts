@@ -26,7 +26,7 @@ import {
   MAX_LINT_ERRORS,
   isLinted,
   lintStep,
-  syntaxAnswer,
+  lintAnswer,
   type Linted,
 } from '../lint-step.ts';
 import { isHttpURL } from '../paths.ts';
@@ -86,8 +86,9 @@ export const createFilesTool: McpTool = {
       'as it formats cards. A file in `fixed` without `content` or `etag` ' +
       "may differ in a way the answer can't show: read it before editing " +
       'it. Card definition syntax Boxel does not support is saved all the ' +
-      'same, and listed in `definitionSyntax`: fix what you wrote, and tell ' +
-      'the user about the rest. The files ' +
+      'same, and listed in `definitionSyntax`: fix what you wrote in at ' +
+      'most three rounds, and tell the user about the rest. A file too large ' +
+      'to lint is saved and named in `notLinted`. The files ' +
       'are saved all or nothing, then checked: the answer says what was ' +
       '`saved`, whether indexing found errors in `checks`, the `writeId` ' +
       'for `boxel_check`, and what to do in `next`. Rules: only for files ' +
@@ -200,7 +201,7 @@ export const createFilesTool: McpTool = {
         return {
           saved: files.map(({ path }) => ({ path })),
           workspace: sendable.workspace,
-          ...syntaxAnswer(linted, context.limits, report),
+          ...lintAnswer(linted, context.limits, report),
         };
       },
       // The files saved with other text than the model sent, as saved and
