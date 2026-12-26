@@ -5,6 +5,7 @@ import type {
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
   RunRequester,
+  ServiceRequester,
   UserRequester,
   WorkerRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
@@ -14,7 +15,11 @@ import type {
 // the route words it. Each is final, and names the caller and the person it
 // acts for, if any. What fails rather than refuses throws a `ProcedureFailure`.
 
-type WorkRequester = UserRequester | RunRequester | WorkerRequester;
+type WorkRequester =
+  | UserRequester
+  | RunRequester
+  | WorkerRequester
+  | ServiceRequester;
 
 function workRefusal(
   requester: WorkRequester,
@@ -26,7 +31,9 @@ function workRefusal(
     kind: 'final',
     reason,
     requester,
-    ...(requester.kind === 'worker' ? {} : { effectiveUser: requester.bearer }),
+    ...(requester.kind === 'user' || requester.kind === 'run'
+      ? { effectiveUser: requester.bearer }
+      : {}),
     message,
   };
 }
