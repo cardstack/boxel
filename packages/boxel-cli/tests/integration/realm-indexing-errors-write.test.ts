@@ -167,9 +167,15 @@ describe('realm indexing-errors --touched-by (integration)', () => {
 
     let document = await reportJSON(id, 50);
     expect(document.meta?.write?.outcome).toBe('errors');
+    // The module's unresolvable import surfaces on the card that loads it.
     let urls = document.data.map((finding) => finding.attributes.url);
-    expect(urls).toContain(`${realmHref}person.gts`);
     expect(urls).toContain(`${realmHref}Person/1.json`);
+    expect(document.meta?.write?.indexedURLs).toEqual(
+      expect.arrayContaining([
+        `${realmHref}person.gts`,
+        `${realmHref}Person/1.json`,
+      ]),
+    );
 
     let res = await runBoxel(
       ['realm', 'indexing-errors', '--realm', realmHref, '--touched-by', id],
