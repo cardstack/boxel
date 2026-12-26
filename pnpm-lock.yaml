@@ -731,8 +731,8 @@ overrides:
 pnpmfileChecksum: sha256-4aYtIGLH5VZ7602JwdeiRO9eMz2VW/CY+BbwLNpu1Bw=
 
 patchedDependencies:
-  content-tag@3.1.3: 2c33cca956ea32540b673cfea69b1055685ab265dd56e42938a5414da0cd871f
-  content-tag@4.2.0: e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4
+  content-tag@^3.0.0: 2c33cca956ea32540b673cfea69b1055685ab265dd56e42938a5414da0cd871f
+  content-tag@^4.0.0: e04f9e14ed0819c1c18c9a587d074de05dd009598a7a7b61a393d9f3faccb0c4
   ember-basic-dropdown@8.0.4: 19b0fc5d4bd8b9aa296c4065fa5e33bdbb965db0b277810b596eacd0b9e2f428
   ember-css-url@1.0.0: 0e5253a008cc7bf02424d786e7a8fb2397bc48962f3cd1443f2c0fdd8200c96d
   ember-eslint-parser: 364c7e71472801c87618bf2b2cdabd256358166bbe107f29d321ab35d0a53425
