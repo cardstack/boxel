@@ -3,7 +3,9 @@ const { module, test } = QUnit;
 import { request as httpRequest } from 'http';
 import type { AddressInfo } from 'net';
 import { basename } from 'path';
+import sinon from 'sinon';
 import supertest from 'supertest';
+import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import type { PgAdapter } from '@cardstack/postgres';
 import type { QueuePublisher, QueueRunner } from '@cardstack/runtime-common';
 import {
@@ -54,7 +56,10 @@ import {
   sha256Hex,
 } from '../lib/oauth-provider/objects.ts';
 import type { OAuthResourceDefinition } from '../lib/oauth-provider/registry.ts';
-import type { TokenLimit } from '../lib/oauth-provider/token-limit.ts';
+import {
+  DEFAULT_TOKEN_LIMIT,
+  type TokenLimit,
+} from '../lib/oauth-provider/token-limit.ts';
 import { TokenAdapter } from '../lib/oauth-provider/tokens.ts';
 import {
   DEVICE_SWEEP_DELAY_MS,
@@ -1772,6 +1777,73 @@ module(basename(import.meta.filename), function () {
         refresh.status,
         200,
         "the grant's own limit is untouched, and its refresh token unused",
+      );
+    });
+  });
+
+  module('with the default limits', function (hooks) {
+    // The grant's bucket refills on the server's clock, which is faked from
+    // before the server starts, since its rate-limit store reads the clock
+    // it finds then. It moves only when a test moves it.
+    let clock: sinon.SinonFakeTimers;
+    hooks.beforeEach(function () {
+      clock = sinon.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    });
+    hooks.afterEach(function () {
+      clock.restore();
+    });
+    let state = setupProvider(hooks, { tokenLimit: DEFAULT_TOKEN_LIMIT });
+    let server = () => state.server!;
+    let db = () => state.db!;
+
+    test('a grant can refresh before every tool call the MCP server admits', async function (assert) {
+      // As fast as one connection's tool calls go: a full bucket at once,
+      // then one each time the bucket refills one.
+      let { burst, refillPerMinute } = DEFAULT_LIMITS.rate.call;
+      let refillMs = 60_000 / refillPerMinute;
+      let clientId = await registerOAuthClient(server());
+      let matrixId = randomMatrixId('pace');
+      await insertUser(db(), matrixId, `cus_${matrixId}`, null);
+      let code = await codeForOAuthClient(
+        server(),
+        clientId,
+        await secureSessionAuth(db(), matrixId),
+      );
+      let exchanged = await exchangeOAuthCode(server(), clientId, code);
+      assert.strictEqual(exchanged.status, 200, 'connected');
+      let token: string = exchanged.body.refresh_token;
+      let refresh = async () => {
+        let response = await refreshOAuthTokens(server(), clientId, token);
+        if (response.status === 200) {
+          token = response.body.refresh_token;
+        }
+        return response.status;
+      };
+      // The code exchange took one of the grant's tokens, which has refilled
+      // by the time the user first asks for something.
+      clock.tick(refillMs);
+
+      let atOnce: number[] = [];
+      for (let i = 0; i < burst; i++) {
+        atOnce.push(await refresh());
+      }
+      assert.deepEqual(atOnce, Array(burst).fill(200), 'a full bucket at once');
+
+      let paced: number[] = [];
+      for (let i = 0; i < burst; i++) {
+        clock.tick(refillMs);
+        paced.push(await refresh());
+      }
+      assert.deepEqual(
+        paced,
+        Array(burst).fill(200),
+        'then one each refill, as long as the calls go on',
+      );
+
+      assert.strictEqual(
+        await refresh(),
+        429,
+        'and no faster than the tool calls may go',
       );
     });
   });
