@@ -8,6 +8,7 @@ import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import type { DefinitionReadScope } from './definition-lookup.ts';
 import type { CrossRealmReader } from './realm-index-query-engine.ts';
+import type { AnonymousCaller } from './anonymous-admission.ts';
 import type { LinkStrategy } from '@cardstack/base/operations';
 
 export type SearchRequestErrorCode =
@@ -231,6 +232,13 @@ export type SearchOpts = {
   // `Realm.searchEntries` alone (see `CrossRealmReader`).
   crossRealmReader?: CrossRealmReader;
   onCrossRealmRead?: () => void;
+  // The caller isn't signed in and reaches this realm only through its
+  // policy, which admitted their search as this caller. The results then
+  // side-load only the linked cards of this realm they may read and whose
+  // code they may load, and a query field is answered with their own search's
+  // rows (ADR 062 §1.5). Read by `Realm.searchEntries` alone, for the one
+  // realm it admitted them to.
+  anonymousVisitor?: AnonymousCaller;
 };
 
 // Indirection so a host integration test can deterministically capture
