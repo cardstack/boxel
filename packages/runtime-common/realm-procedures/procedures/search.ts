@@ -25,11 +25,11 @@
 // else the route answers in its own words, so it is part of the result.
 
 import { ANONYMOUS_SEARCH } from '../../anonymous-admission.ts';
-import type { OperationError } from '../../card-operations/types.ts';
 import {
   effectiveLinkStrategy,
   isOperationFailure,
   refusalForNonReader,
+  type OperationError,
 } from '../../card-operations/types.ts';
 import type { LinkStrategy } from '@cardstack/base/operations';
 import {
@@ -315,7 +315,7 @@ async function search(
     // A run's search runs on the index and answers each card it staged as
     // staged.
     if (run) {
-      doc = JSON.parse(await host.withStagedCards(run, JSON.stringify(doc)));
+      doc = await host.withStagedCards(run, doc);
     }
     return { kind: 'entries', doc, served };
   } catch (e) {

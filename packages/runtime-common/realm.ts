@@ -13741,7 +13741,7 @@ export class Realm {
   // that consumes the ACL's outcome. This is the single point where a request
   // the ACL declined could be admitted, and anything admitted here meets the
   // archived seal where its route would run something a grant admits (see
-  // `APPLIES_ARCHIVED_SEAL`).
+  // `RouteOptions.appliesArchivedSeal`).
   //
   // The ACL lets every `HEAD` through, so a route that answers one with a read
   // asks the read question, and Clear admits the caller of such a `HEAD` by
@@ -23588,7 +23588,7 @@ export class Realm {
 
   // Where a card+json write would run: the gate has decided it, and its batch
   // has not run. An archived realm answers a caller its ACL declined outright
-  // here instead (see `APPLIES_ARCHIVED_SEAL`), and answers every refusal ahead
+  // here instead (see `RouteOptions.appliesArchivedSeal`), and answers every refusal ahead
   // of here as it does while active.
   //
   // The answer is the seal where the write lock would admit the write, and the
@@ -26565,12 +26565,7 @@ export class Realm {
       invalidateIndex: (urls, initiatedBy) =>
         this.#invalidateIndex(urls, initiatedBy),
       runHasStagedAnywhere: (run) => this.#runHasStagedAnywhere(run),
-      withStagedCards: async (run, body) =>
-        JSON.stringify(
-          await this.#withStagedCards(run, JSON.parse(body)),
-          null,
-          2,
-        ),
+      withStagedCards: (run, doc) => this.#withStagedCards(run, doc),
       runHasStaged: async (run) => {
         let key = overlay(run);
         return key ? await this.#runHasStaged(key) : false;
@@ -26600,7 +26595,7 @@ export class Realm {
       // A render, or a caller asking after a write it just saw indexed, reads
       // the tree from the index (see `HostRoutesInput.fresh`).
       hostRoutes: (fresh) =>
-        fresh ? this.#readHostRoutes() : this.getHostRoutes(),
+        fresh ? this.#readHostRoutesFromIndex() : this.getHostRoutes(),
       info: (message) => this.#log.info(message),
       publishabilityScan: () => this.#publishabilityScan(),
       operationCore: () => this.operationCore,
@@ -27912,7 +27907,7 @@ export class Realm {
     if (cached) {
       return await cached;
     }
-    let read = this.#readHostRoutes();
+    let read = this.#readHostRoutesFromIndex();
     this.#cachedHostRoutes = read;
     try {
       return await read;
@@ -27924,7 +27919,7 @@ export class Realm {
     }
   }
 
-  async #readHostRoutes(): Promise<HostRoutesValidation> {
+  async #readHostRoutesFromIndex(): Promise<HostRoutesValidation> {
     let stored: StoredHostRoutes | undefined;
     let rules: RawHostRoutingRule[] = [];
     try {

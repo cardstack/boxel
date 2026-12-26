@@ -1,7 +1,19 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
-import type { RealmResourceIdentifier } from '@cardstack/runtime-common';
+import { isResolvedCodeRef, rri } from '@cardstack/runtime-common';
+import type {
+  CodeRef,
+  CompiledRealmPolicy,
+  RealmResourceIdentifier,
+  ResolvedCodeRef,
+} from '@cardstack/runtime-common';
+import {
+  OperationFailure,
+  type OperationCore,
+  type OperationError,
+} from '@cardstack/runtime-common/card-operations';
+import { ArchivedRealmError } from '@cardstack/runtime-common/router';
 import type { Clearance } from '@cardstack/runtime-common/realm-procedures/clearance';
 import {
   executeProcedure,
@@ -605,6 +617,64 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       data: [],
       meta: { page: { total: 0 } },
     } as unknown as EntryCollectionDocument;
+    const PERSON: ResolvedCodeRef = {
+      module: rri(`${REALM}person`),
+      name: 'Person',
+    };
+    // An ad-hoc search on `PERSON`, which a policy judges as `query` on it.
+    const PERSON_SEARCH = { filter: { 'item.on': PERSON } };
+    const SEAL = new ArchivedRealmError(`Realm ${REALM} is archived`);
+    // A realm policy with one rule on `PERSON`, granting `query` on the cards
+    // whose owner is the caller.
+    function policyCore(
+      overrides: { compiledPolicy?: () => Promise<CompiledRealmPolicy> } = {},
+    ): OperationCore {
+      let key = `${PERSON.module}/${PERSON.name}`;
+      let policy = {
+        card: `${REALM}policies/policy`,
+        version: '1',
+        rules: [
+          {
+            targetType: PERSON,
+            path: 'rules[0]',
+            grants: [
+              {
+                operation: 'query',
+                path: 'rules[0].grants[0]',
+                filter: {
+                  'item.on': PERSON,
+                  eq: { 'item.ownerId': { $ref: 'actor' } },
+                },
+              },
+            ],
+          },
+        ],
+        issues: [],
+      } as unknown as CompiledRealmPolicy;
+      return {
+        realmURL: REALM,
+        realmConfig: async () => ({}),
+        resolveCodeRef: (codeRef: CodeRef) =>
+          isResolvedCodeRef(codeRef) ? codeRef : undefined,
+        definitionLookup: {
+          async lookupDefinition() {
+            return { type: 'card-def', codeRef: PERSON, operations: {} };
+          },
+          async lookupDefinitionEntry() {
+            return {
+              definition: { type: 'card-def', codeRef: PERSON, operations: {} },
+              types: [key],
+            };
+          },
+        },
+        policy: {
+          compiledPolicy: overrides.compiledPolicy ?? (async () => policy),
+          typeKeys: async () => [key],
+          resolvedLink: (selfLink: string) => selfLink,
+          policyCard: async () => policy.card,
+        },
+      } as unknown as OperationCore;
+    }
     function hostWith(overrides: Partial<Host> = {}) {
       let searched: {
         duringPrerender: boolean;
@@ -702,6 +772,138 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         { data: read.doc.data, served: read.served },
         { data: [], served: false },
       );
+    });
+
+    test('a caller the ACL declined is searched within what the realm policy grants them, and is served', async function (assert) {
+      let queries: unknown[] = [];
+      let { host } = hostWith({
+        hasPolicy: async () => true,
+        operationCore: () => policyCore(),
+        searchIndex: async (_clearance, query) => {
+          queries.push(query.itemQuery.filter);
+          return structuredClone(DOC);
+        },
+      });
+      let { executed } = await execute(
+        searchRealm,
+        input({ payload: PERSON_SEARCH }),
+        host,
+        { coarse: DECLINED },
+      );
+      let read = resultOf(executed);
+      if (read.kind !== 'entries') {
+        throw new Error(`expected entries, got ${read.kind}`);
+      }
+      assert.true(read.served, 'a search the policy scoped is served');
+      assert.deepEqual(read.doc.meta.policyScopedRealms, [REALM]);
+      assert.strictEqual(queries.length, 1);
+      assert.true(
+        JSON.stringify(queries[0]).includes(USER),
+        "the search carries the grant's filter, bound to the caller",
+      );
+    });
+
+    test('an archived realm answers a declined caller its policy would give a row with its seal', async function (assert) {
+      let { host } = hostWith({
+        hasPolicy: async () => true,
+        operationCore: () => policyCore(),
+        answersWithARow: async () => true,
+        searchIndex: unexpected('searchIndex'),
+      });
+      let { executed } = await execute(
+        searchRealm,
+        input({ payload: PERSON_SEARCH }),
+        host,
+        { coarse: DECLINED, seal: SEAL },
+      );
+      let refusal = refusalOf(executed);
+      assert.deepEqual(refusal.reason, { code: 'archived' });
+      assert.strictEqual(refusal.message, SEAL.message);
+    });
+
+    test('an archived realm answers a declined caller its policy would give no row with no rows, served', async function (assert) {
+      let { host } = hostWith({
+        hasPolicy: async () => true,
+        operationCore: () => policyCore(),
+        answersWithARow: async () => false,
+        searchIndex: unexpected('searchIndex'),
+      });
+      let { executed } = await execute(
+        searchRealm,
+        input({ payload: PERSON_SEARCH }),
+        host,
+        { coarse: DECLINED, seal: SEAL },
+      );
+      let read = resultOf(executed);
+      if (read.kind !== 'entries') {
+        throw new Error(`expected entries, got ${read.kind}`);
+      }
+      assert.deepEqual(
+        { data: read.doc.data, served: read.served },
+        { data: [], served: true },
+      );
+    });
+
+    test('a definition the policy needs that is not ready is told to a declined caller without naming it', async function (assert) {
+      let { host } = hostWith({
+        hasPolicy: async () => true,
+        operationCore: () =>
+          policyCore({
+            compiledPolicy: async () => {
+              throw new OperationFailure({
+                status: 503,
+                code: 'definition-not-ready',
+                title: 'Definition not ready',
+                detail: `${REALM}secret-module/Secret could not be read`,
+                meta: { retryAfterSeconds: 5 },
+              } as OperationError);
+            },
+          }),
+        searchIndex: unexpected('searchIndex'),
+      });
+      let { executed } = await execute(
+        searchRealm,
+        input({ payload: PERSON_SEARCH }),
+        host,
+        { coarse: DECLINED },
+      );
+      let read = resultOf(executed);
+      if (read.kind !== 'failed') {
+        throw new Error(`expected failed, got ${read.kind}`);
+      }
+      assert.strictEqual(read.error.code, 'definition-not-ready');
+      assert.false(
+        read.error.detail.includes('secret-module'),
+        'the detail does not name the definition',
+      );
+      assert.deepEqual(read.error.meta, { retryAfterSeconds: 5 });
+    });
+
+    test("a run's search answers each card it staged as staged", async function (assert) {
+      let staged: unknown[] = [];
+      let { host } = hostWith({
+        withStagedCards: async <T>(run: AutomationRunCall, doc: T) => {
+          staged.push(run.runId);
+          return {
+            ...(doc as object),
+            data: [{ type: 'card', id: `${REALM}staged` }],
+          } as T;
+        },
+      });
+      let { executed } = await execute(
+        searchRealm,
+        input({ payload: { fields: { entry: ['item'] } } }),
+        host,
+        { run: RUN },
+      );
+      let read = resultOf(executed);
+      if (read.kind !== 'entries') {
+        throw new Error(`expected entries, got ${read.kind}`);
+      }
+      assert.deepEqual(staged, ['run-1']);
+      assert.deepEqual(read.doc.data, [
+        { type: 'card', id: `${REALM}staged` },
+      ] as unknown as EntryCollectionDocument['data']);
     });
 
     test('a named query asked by a caller who is not signed in is told to sign in', async function (assert) {

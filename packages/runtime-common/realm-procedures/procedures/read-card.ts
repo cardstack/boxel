@@ -342,7 +342,11 @@ async function read(
   // a search answers them.
   let runBody =
     run && runHasStaged && assembly.kind === 'document'
-      ? await host.withStagedCards(run, assembly.body)
+      ? JSON.stringify(
+          await host.withStagedCards(run, JSON.parse(assembly.body)),
+          null,
+          2,
+        )
       : undefined;
   return {
     kind: 'assembled',

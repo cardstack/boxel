@@ -251,9 +251,10 @@ export interface RealmProcedureHost {
   ): CardReader['scopeQueryField'] | undefined;
   // Whether the run has staged a file or a removal in any realm it writes.
   runHasStagedAnywhere(run: AutomationRunCall): Promise<boolean>;
-  // A card document's body as a run reads it (ADR 027 §1.3): each linked card
-  // it staged as it staged it, and each it staged the removal of left out.
-  withStagedCards(run: AutomationRunCall, body: string): Promise<string>;
+  // A card or search document as a run reads it (ADR 027 §1.3): each card it
+  // staged as it staged it, and each it staged the removal of left out. The
+  // document is changed in place and returned.
+  withStagedCards<T>(run: AutomationRunCall, doc: T): Promise<T>;
   // Whether the run has staged a file or a removal in this realm; never for
   // a run that may only read it.
   runHasStaged(run: AutomationRunCall): Promise<boolean>;
@@ -593,6 +594,7 @@ export interface RealmProcedureHost {
   // read from the index. Throws `HostRoutesReadError` where the index can't
   // be read.
   hostRoutes(fresh: boolean): Promise<HostRoutesValidation>;
+  // Writes a line at info level to the realm's own log.
   info(message: string): void;
   // What the realm's index says about its instances for a publishability
   // report: each one's dependencies on private realms, followed through
