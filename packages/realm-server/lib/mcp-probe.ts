@@ -9,6 +9,7 @@
 // tool only the model, so the probe can check that an AI host refuses a page
 // that calls a tool meant for the model.
 
+import type { DBAdapter } from '@cardstack/runtime-common';
 import type { McpResource, McpTool } from '@cardstack/mcp-server/src/types';
 import {
   PROBE_RECORD_TOOL_NAME,
@@ -16,6 +17,8 @@ import {
 } from '@cardstack/mcp-server/src/tools/probe';
 import { probeResource } from '@cardstack/mcp-server/src/probe-page';
 import { logProbeRecord, type RealmServerMcpCaller } from './mcp-telemetry.ts';
+import { appName } from './oauth-provider/app-name.ts';
+import { PRE_REGISTERED_CLIENTS } from './oauth-provider/pre-registered-clients.ts';
 
 export const MCP_PROBE_VAR = 'BOXEL_MCP_PROBE';
 
@@ -36,17 +39,28 @@ const FONT_ORIGINS = [
 
 // The tools and resources `/mcp` serves with the probe on: the given tools,
 // each with its visibility, the probe's two tools, and the probe page, whose
-// policy lets it reach the realm server and the app's assets.
+// policy lets it reach the realm server and the app's assets. Each probe
+// record is logged with the app behind its connection, as the connections
+// page names it, read from the grant through `dbAdapter`.
 export function withMcpProbe(
   tools: readonly McpTool[],
-  { serverURL, assetsURL }: { serverURL: URL; assetsURL: URL },
+  {
+    serverURL,
+    assetsURL,
+    dbAdapter,
+  }: { serverURL: URL; assetsURL: URL; dbAdapter: DBAdapter },
 ): { tools: McpTool[]; resources: McpResource<RealmServerMcpCaller>[] } {
   let connectDomains = [...new Set([serverURL.origin, assetsURL.origin])];
   let csp = {
     connectDomains,
     resourceDomains: [...connectDomains, IMAGE_SERVER_ORIGIN, ...FONT_ORIGINS],
   };
-  let probe = probeTools<RealmServerMcpCaller>({ record: logProbeRecord });
+  let probe = probeTools<RealmServerMcpCaller>({
+    record: (results, caller) =>
+      void appBehind(dbAdapter, caller).then((app) =>
+        logProbeRecord(results, caller, app),
+      ),
+  });
   return {
     tools: [...tools, ...(probe as McpTool[])].map(withVisibility),
     resources: [
@@ -57,6 +71,30 @@ export function withMcpProbe(
       }),
     ],
   };
+}
+
+// The app a connection is for: a metadata document client by its domain, a
+// client that registered itself by its redirect URI's domain, which the
+// grant holds. A grant that can't be read names an unknown app.
+async function appBehind(
+  dbAdapter: DBAdapter,
+  { oauthCaller }: RealmServerMcpCaller,
+): Promise<string> {
+  let redirectUri: string | undefined;
+  try {
+    let [row] = (await dbAdapter.execute(
+      `SELECT redirect_uri FROM oauth_provider_grants WHERE id = $1`,
+      { bind: [oauthCaller.grantId] },
+    )) as { redirect_uri: string | null }[];
+    redirectUri = row?.redirect_uri ?? undefined;
+  } catch {
+    // Named as an unknown app below.
+  }
+  return appName({
+    clientId: oauthCaller.clientId,
+    redirectUri,
+    preRegistered: PRE_REGISTERED_CLIENTS,
+  }).shown;
 }
 
 function withVisibility(tool: McpTool): McpTool {

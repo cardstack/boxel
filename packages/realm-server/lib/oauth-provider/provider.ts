@@ -375,7 +375,11 @@ export function startOAuthProvider({
   let tokenFailureAlert = failureAlert(tokenLimit);
   let mcpTools = [...MCP_TOOLS, ...testOnlyMcpTools];
   let mcp = mcpProbe
-    ? withMcpProbe(mcpTools, { serverURL, assetsURL: mcpProbe.assetsURL })
+    ? withMcpProbe(mcpTools, {
+        serverURL,
+        assetsURL: mcpProbe.assetsURL,
+        dbAdapter,
+      })
     : { tools: mcpTools, resources: [] };
   return {
     provider,

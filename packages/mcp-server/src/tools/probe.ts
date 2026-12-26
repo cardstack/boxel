@@ -90,7 +90,8 @@ export const PROBE_FIELDS = {
   navigateSelf: VERDICT,
   navigateTop: VERDICT,
 
-  // The handshake.
+  // The handshake. The container's size is updated whenever the AI host
+  // changes it, so a send after a display-mode change has that mode's size.
   handshake: VERDICT,
   windowOpenai: YES_NO,
   capOpenLinks: YES_NO,
@@ -100,6 +101,7 @@ export const PROBE_FIELDS = {
   capMessage: YES_NO,
   capUpdateModelContext: YES_NO,
   capSandboxCsp: YES_NO,
+  capViewState: YES_NO,
   displayInline: YES_NO,
   displayFullscreen: YES_NO,
   displayPip: YES_NO,
@@ -137,6 +139,9 @@ export const PROBE_FIELDS = {
   broadcastChannel: VERDICT,
   markerInLocalStorage: YES_NO,
   markerInWidgetState: ['yes', 'no', 'not-available'],
+  // Whether the AI host's tool input or result carries an `openai/session`
+  // key in its `_meta`.
+  openaiSession: YES_NO,
   peersSeen: 'count',
   outOfView: YES_NO,
   hiddenDocument: YES_NO,

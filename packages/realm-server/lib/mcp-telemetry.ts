@@ -101,6 +101,9 @@ export interface McpResourceReadEvent extends McpResourceReadRecord {
 export interface McpProbeRecordEvent {
   event: 'probe-record';
   results: ProbeResults;
+  // The app behind the connection, as the connections page names it: a
+  // domain, or a stand-in such as "an app on this computer".
+  app: string;
   client: string;
   user: Pseudonym;
   grant: Pseudonym;
@@ -109,10 +112,12 @@ export interface McpProbeRecordEvent {
 export function logProbeRecord(
   results: ProbeResults,
   { oauthCaller }: RealmServerMcpCaller,
+  app: string,
 ): void {
   let event: McpProbeRecordEvent = {
     event: 'probe-record',
     results,
+    app,
     client: clientIdForLogs(oauthCaller.clientId),
     user: pseudonym(oauthCaller.userId),
     grant: pseudonym(oauthCaller.grantId),
@@ -121,7 +126,7 @@ export function logProbeRecord(
     JSON.stringify({
       channel: MCP_CHANNEL,
       ...event,
-      message: `probe record: ${results.phase ?? 'no phase'}, client ${event.client}`,
+      message: `probe record: ${results.phase ?? 'no phase'}, app ${app}, client ${event.client}`,
     }),
   );
 }

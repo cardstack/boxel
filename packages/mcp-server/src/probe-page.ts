@@ -305,6 +305,8 @@ const PAGE_SCRIPT = String.raw`
           return v.directive + ' ' + v.blocked.slice(0, 120);
         }),
         policies: policyTexts,
+        handshake: handshakeSeen,
+        displayMode: hostContext.displayMode,
       },
       null,
       2,
@@ -323,6 +325,8 @@ const PAGE_SCRIPT = String.raw`
   var nextId = 1;
   var pending = {};
   var hostContext = {};
+  // What the AI host answered the handshake with, for Copy results only.
+  var handshakeSeen;
   var toolInputWaiters = [];
   function post(message) {
     window.parent.postMessage(message, '*');
@@ -381,12 +385,14 @@ const PAGE_SCRIPT = String.raw`
     switch (message.method) {
       case 'ui/notifications/tool-input':
         set('toolInputMs', since());
+        noteOpenaiSession(params);
         if (params.arguments && typeof params.arguments.card === 'string') {
           gotCard(params.arguments.card);
         }
         break;
       case 'ui/notifications/tool-result':
         set('toolResultMs', since());
+        noteOpenaiSession(params);
         var structured = params.structuredContent || {};
         if (typeof structured.shownAt === 'number') {
           gotShownAt(structured.shownAt);
@@ -397,6 +403,7 @@ const PAGE_SCRIPT = String.raw`
         break;
       case 'ui/notifications/host-context-changed':
         Object.assign(hostContext, params);
+        setContainer(params.containerDimensions);
         sizeChanges++;
         set('sizeChanges', sizeChanges);
         break;
@@ -426,6 +433,22 @@ const PAGE_SCRIPT = String.raw`
         }
     }
   });
+  function noteOpenaiSession(params) {
+    var keys = Object.keys(params._meta || {});
+    if (keys.some(function (key) {
+      return key.indexOf('openai/session') === 0;
+    })) {
+      set('openaiSession', 'yes');
+    }
+  }
+  function setContainer(size) {
+    ['width', 'height', 'maxHeight'].forEach(function (key) {
+      var field = 'container' + key.charAt(0).toUpperCase() + key.slice(1);
+      if (size && Number.isFinite(size[key]) && size[key] >= 0) {
+        set(field, Math.min(100000, Math.round(size[key])));
+      }
+    });
+  }
   function gotCard(url) {
     if (card) {
       return;
@@ -463,8 +486,11 @@ const PAGE_SCRIPT = String.raw`
   function callTool(name, args) {
     return request('tools/call', { name: name, arguments: args || {} }, 20000);
   }
+  // Sends the results, with the phase they are sent in, which the table
+  // shows as the last one sent.
   function record(phase) {
-    var fields = { phase: phase };
+    set('phase', phase);
+    var fields = {};
     Object.keys(results).forEach(function (field) {
       fields[field] = results[field];
     });
@@ -1264,6 +1290,12 @@ const PAGE_SCRIPT = String.raw`
         set('capMessage', yesNo(caps.message));
         set('capUpdateModelContext', yesNo(caps.updateModelContext));
         set('capSandboxCsp', yesNo(caps.sandbox && caps.sandbox.csp));
+        set('capViewState', yesNo(caps.viewState || context.viewState));
+        handshakeSeen = {
+          hostInfo: result.hostInfo,
+          hostCapabilities: caps,
+          hostContextKeys: Object.keys(context),
+        };
         var modes = context.availableDisplayModes || [];
         set('displayInline', yesNo(modes.indexOf('inline') >= 0));
         set('displayFullscreen', yesNo(modes.indexOf('fullscreen') >= 0));
@@ -1273,13 +1305,7 @@ const PAGE_SCRIPT = String.raw`
           'platform',
           ['web', 'desktop', 'mobile'].indexOf(context.platform) >= 0 ? context.platform : 'none',
         );
-        var size = context.containerDimensions || {};
-        ['width', 'height', 'maxHeight'].forEach(function (key) {
-          var field = 'container' + key.charAt(0).toUpperCase() + key.slice(1);
-          if (Number.isFinite(size[key]) && size[key] >= 0) {
-            set(field, Math.min(100000, Math.round(size[key])));
-          }
-        });
+        setContainer(context.containerDimensions);
         notify('ui/notifications/initialized', {});
         return true;
       },
@@ -1431,6 +1457,7 @@ const PAGE_SCRIPT = String.raw`
 
   set('firstScriptMs', firstScriptAt);
   set('hostAskedPageTools', 'no');
+  set('openaiSession', 'no');
   render();
   var started = evalChecks();
   try {

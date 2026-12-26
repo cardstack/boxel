@@ -20,11 +20,16 @@ import {
 import {
   OAUTH_TEST_MCP,
   OAUTH_TEST_SERVER_URL,
+  codeForOAuthClient,
   connectMcpClient,
+  exchangeOAuthCode,
   mintOAuthToken,
   randomMatrixId,
+  registerOAuthClient,
   startOAuthProviderServer,
+  type OAuthTokenResponse,
 } from './helpers/oauth-provider-flow.ts';
+import { secureSessionAuth } from './helpers/secure-session.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
 import { MCP_CHANNEL } from '../lib/mcp-telemetry.ts';
@@ -174,9 +179,30 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a probe record is a probe-record event on boxel:mcp with its results, naming its caller only by pseudonym, and one with a field it does not take is refused and not recorded', async function (assert) {
-    let { token, userId, grantId } = await mintedToken();
-    let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+  test('a probe record is a probe-record event on boxel:mcp with its results and the app behind its connection, naming its caller only by pseudonym, and one with a field it does not take is refused and not recorded', async function (assert) {
+    // A client that registered itself, named by its redirect URI's domain.
+    let clientId = await registerOAuthClient(server!);
+    let matrixId = randomMatrixId('probe');
+    let { id: userId } = await insertUser(
+      dbAdapter,
+      matrixId,
+      `cus_${matrixId}`,
+      null,
+    );
+    let code = await codeForOAuthClient(
+      server!,
+      clientId,
+      await secureSessionAuth(dbAdapter, matrixId),
+      { scope: 'boxel:read' },
+    );
+    let exchanged = await exchangeOAuthCode(server!, clientId, code);
+    let token = (exchanged.body as OAuthTokenResponse).access_token;
+    let lines = await logLinesDuring([MCP_CHANNEL], async (captured) => {
+      let refused = await callTool(token, PROBE_RECORD_TOOL_NAME, {
+        phase: 'results',
+        origin: 'https://claude.example.test',
+      });
+      assert.true(refused.body.result.isError, 'refused');
       let recorded = await callTool(token, PROBE_RECORD_TOOL_NAME, {
         phase: 'results',
         evalCall: 'refused',
@@ -185,16 +211,23 @@ module(basename(import.meta.filename), function (hooks) {
       });
       assert.strictEqual(recorded.status, 200);
       assert.notOk(recorded.body.result.isError, 'recorded');
-      let refused = await callTool(token, PROBE_RECORD_TOOL_NAME, {
-        phase: 'results',
-        origin: 'https://claude.example.test',
-      });
-      assert.true(refused.body.result.isError, 'refused');
+      // The line is logged once the grant is read, after the call answers.
+      let deadline = Date.now() + 5000;
+      while (
+        !captured.some(({ message }) => message.includes('"probe-record"')) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
     });
     let events = lines
       .filter(({ channel }) => channel === MCP_CHANNEL)
       .map(({ message }) => JSON.parse(message))
       .filter(({ event }) => event === 'probe-record');
+    let [grant] = (await dbAdapter.execute(
+      `SELECT id FROM oauth_provider_grants WHERE client_id = $1`,
+      { bind: [clientId] },
+    )) as { id: string }[];
     assert.deepEqual(events, [
       {
         channel: MCP_CHANNEL,
@@ -205,10 +238,11 @@ module(basename(import.meta.filename), function (hooks) {
           cardModuleDeps: 35,
           originHash: '0123456789abcdef',
         },
-        client: 'boxel-cli',
+        app: 'example.co.uk',
+        client: clientId,
         user: pseudonym(userId),
-        grant: pseudonym(grantId),
-        message: 'probe record: results, client boxel-cli',
+        grant: pseudonym(grant!.id),
+        message: `probe record: results, app example.co.uk, client ${clientId}`,
       },
     ]);
     assert.notOk(
