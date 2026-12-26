@@ -9,7 +9,10 @@ returns a `Response`. It is stateless, with plain JSON responses, no session
 and no event stream, so it answers every method but `POST` with `405`. It
 answers `initialize`, `ping`, `tools/list` and `tools/call`, one message per
 request: a JSON-RPC batch is answered `400`, since the MCP SDK takes time that
-grows with the square of a batch's size to answer one.
+grows with the square of a batch's size to answer one. Built with `resources`
+(`McpResource`), it also declares the `resources` capability and answers
+`resources/list` and `resources/read`, for the resources whose scope the
+caller holds; built without, it declares and answers neither.
 
 Each tool names the OAuth scope it needs (`McpTool.scope`, ADR 021 §1.3).
 `tools/list` lists only the tools whose scope the caller holds, and a call to
@@ -191,6 +194,25 @@ contentVersion }]`), in one `/_operations` batch made through
   removed here. A retry whose first attempt landed is refused
   `version-conflict` or `not-found`, so it is safe. An `etag` of `*` is
   refused, since the realm reads it as "whatever is there".
+
+## The probe
+
+`src/tools/probe.ts` and `src/probe-page.ts` are a temporary probe that
+records what an AI host's MCP Apps sandbox lets a Boxel widget do: which
+policy it applies, whether card code runs through the inline-script
+evaluator, whether a card's prerendered markup and scoped CSS show, which
+requests pass, and what the host offers. `boxel_probe_show` (`boxel:read`)
+takes a public card's URL, and its definition names the probe page
+(`ui://boxel/probe/v1`, one HTML document with its script inline, built with
+no build step), which the AI host draws. The page reads the card itself,
+without a credential, through the realm's card+html read
+(`GET <card>?format=isolated&fields=html`, `Accept:
+application/vnd.card+html`), runs its checks, lists the steps a tester does by
+hand, and sends its results to `boxel_probe_record` (`boxel:read`). That tool
+takes only the fields in `PROBE_FIELDS`, each a value from a fixed list, a
+whole number in a fixed range, or a hash, and hands them to whoever built the
+tools. The realm server serves the probe only where `BOXEL_MCP_PROBE` is
+`true` (`packages/realm-server/lib/mcp-probe.ts`).
 
 ## Writes
 
@@ -377,6 +399,15 @@ a tool call the handler sees, and so has no line. The channel also has a
 `rate-limited` line for each call a connection's rate bucket refused, or whose
 bucket couldn't be read, and a `prerender-pool-use` line for each call that
 took from a bucket for the prerender pool.
+
+Each `resources/read` request is recorded once too, after it is answered,
+through `Telemetry.resourceRead` (`McpResourceReadRecord`): the resource's URI
+when it names one the handler serves, the caller's scopes, the outcome (`ok`,
+`unknown-resource`, `invalid-request` or `error`) and the latency, never the
+content. A read that throws goes to `toolThrew` under the resource's URI. The
+realm server writes it as a `resource-read` line on `boxel:mcp`, and, where
+the probe is on, each `boxel_probe_record` call's checked results as a
+`probe-record` line.
 
 ## Limits
 
