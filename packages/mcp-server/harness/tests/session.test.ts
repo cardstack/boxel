@@ -9,6 +9,8 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -131,6 +133,33 @@ test('a Codex session gets a home of its own with the arm’s plugins installed 
     /\[mcp_servers\.boxel\]\nurl = "http:\/\/127\.0\.0\.1:5999\/mcp"/,
   );
   assert.doesNotMatch(config, /token|authorization/i);
+});
+
+test('a Codex session’s commands can’t read its sign-in file, and the link to it doesn’t outlast the session', async () => {
+  let { dir, env } = setup();
+  let signIn = mkdtempSync(join(tmpdir(), 'harness-codex-auth-'));
+  let authFile = join(signIn, 'auth.json');
+  writeFileSync(authFile, '{}');
+  await runSession({
+    client: 'codex',
+    prompt: 'hi',
+    model: 'gpt-6-luna',
+    plugins: [],
+    mcpUrl: MCP_URL,
+    dir,
+    timeoutMs: 30_000,
+    codexAuthFile: authFile,
+    env,
+  });
+  let home = join(dir, 'codex-home');
+  let config = readFileSync(join(home, 'config.toml'), 'utf8');
+  assert.ok(
+    config.includes(`${JSON.stringify(realpathSync(authFile))} = "deny"`),
+  );
+  assert.match(config, /inherit = "core"/);
+  assert.doesNotMatch(config, /sandbox_mode/, 'it would turn the profile off');
+  assert.equal(existsSync(join(home, 'auth.json')), false);
+  assert.ok(existsSync(authFile), 'the user’s own file stays');
 });
 
 test('a bare Codex arm installs no plugin', async () => {

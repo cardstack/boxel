@@ -6,19 +6,35 @@
 // Codex refuses a home under the system temporary directory, so the run puts
 // it in its results folder.
 
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { ToolCall, Transcript } from '../types.ts';
 import { jsonLines } from './claude.ts';
 
 // The Codex home's config. It holds no token: the harness proxy it points at
-// adds the token to each request.
-export function codexConfig(mcpUrl: string): string {
+// adds the token to each request. The commands the model runs can't write or
+// reach the network, can't read the sign-in file, and get only the core
+// environment variables, so none of the harness's secrets (an API key, the
+// database password, the sign-in's refresh token) reach a command's output
+// and the transcript. A profile replaces `sandbox_mode`, which turns profiles
+// off.
+export function codexConfig(mcpUrl: string, authFile?: string): string {
   return [
     '# Written by the scripted harness for one session.',
     'approval_policy = "never"',
-    'sandbox_mode = "read-only"',
+    'default_permissions = "harness"',
+    '',
+    '[permissions.harness]',
+    'extends = ":read-only"',
+    '',
+    '[permissions.harness.filesystem]',
+    // The real file: the sandbox can't deny the link to it in the home.
+    ...(authFile ? [`${JSON.stringify(realpathSync(authFile))} = "deny"`] : []),
+    '',
+    '[shell_environment_policy]',
+    'inherit = "core"',
+    'ignore_default_excludes = false',
     '',
     '[mcp_servers.boxel]',
     `url = ${JSON.stringify(mcpUrl)}`,

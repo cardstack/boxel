@@ -70,7 +70,10 @@ export async function runSession(
   } else {
     let home = join(options.dir, 'codex-home');
     mkdirSync(home, { recursive: true });
-    writeFileSync(join(home, 'config.toml'), codexConfig(options.mcpUrl));
+    writeFileSync(
+      join(home, 'config.toml'),
+      codexConfig(options.mcpUrl, options.codexAuthFile),
+    );
     if (options.codexAuthFile) {
       symlinkSync(options.codexAuthFile, join(home, 'auth.json'));
     }
@@ -90,7 +93,14 @@ export async function runSession(
     cwd: work,
     env,
     timeoutMs: options.timeoutMs,
-  }).finally(() => rmSync(work, { recursive: true, force: true }));
+  }).finally(() => {
+    rmSync(work, { recursive: true, force: true });
+    // The link to the sign-in file doesn't stay in the results, where a
+    // copy that follows links would carry the refresh token.
+    if (options.client === 'codex') {
+      rmSync(join(options.dir, 'codex-home', 'auth.json'), { force: true });
+    }
+  });
   writeFileSync(join(options.dir, 'transcript.jsonl'), stdout);
   writeFileSync(join(options.dir, 'stderr.txt'), stderr);
   let transcript =
