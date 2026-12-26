@@ -312,12 +312,12 @@ runs, in the worker's environment.
 Four limits, each read only when the provider is on; a value that doesn't
 parse stops the server.
 
-| Setting                                | Guards                                                         | Default                                                                                                      |
-| -------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `BOXEL_OAUTH_CLIENT_RATE_LIMIT`        | registration, and a flow naming a new metadata-document client | `address=20/3600,network=100/3600,all=2000/3600,alert=500`                                                   |
-| `BOXEL_OAUTH_AUTHORIZATION_RATE_LIMIT` | starting a flow, device sign-in's start included               | `address=30/600,network=150/600,all=2000/600,alert=1000`                                                     |
-| `BOXEL_OAUTH_DEVICE_CODE_RATE_LIMIT`   | entering a user code on the device page (lookup and decision)  | `user=20/600,address=30/600,network=150/600,all=2000/600,alert=1000`                                         |
-| `BOXEL_OAUTH_TOKEN_RATE_LIMIT`         | the token and revocation endpoints                             | `grant=60/3600,address=60/600,network=300/600,all=3000/600,alert=1500` (all but `grant` count failures only) |
+| Setting                                | Guards                                                         | Default                                                                                                    |
+| -------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `BOXEL_OAUTH_CLIENT_RATE_LIMIT`        | registration, and a flow naming a new metadata-document client | `address=20/3600,network=100/3600,all=2000/3600,alert=500`                                                 |
+| `BOXEL_OAUTH_AUTHORIZATION_RATE_LIMIT` | starting a flow, device sign-in's start included               | `address=30/600,network=150/600,all=2000/600,alert=1000`                                                   |
+| `BOXEL_OAUTH_DEVICE_CODE_RATE_LIMIT`   | entering a user code on the device page (lookup and decision)  | `user=20/600,address=30/600,network=150/600,all=2000/600,alert=1000`                                       |
+| `BOXEL_OAUTH_TOKEN_RATE_LIMIT`         | the token and revocation endpoints                             | `grant=60/60,address=60/600,network=300/600,all=3000/600,alert=1500` (all but `grant` count failures only) |
 
 Each part is optional and `requests/windowSeconds`. `address` is the caller's
 IPv4 address or IPv6 /64, `network` its IPv4 /24 or IPv6 /48 (`caller-limit.ts`),
