@@ -50,6 +50,10 @@ jobs:
       - name: Check docs/ holds only linked docs and ADRs
         run: node scripts/check-docs-dir.mts
 
+      - name: Check AGENTS.md links boxel-skills at the pinned tag
+        if: ${{ !cancelled() }}
+        run: node scripts/check-boxel-skills-links.mts
+
       - name: Check reindex requests are named so the deploy acts on them
         # Finding a reused name takes main's full history, without file
         # contents. --shallow-since would miss names: it cuts main's history at
