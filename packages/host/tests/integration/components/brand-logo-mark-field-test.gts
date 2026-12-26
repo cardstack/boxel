@@ -53,7 +53,7 @@ module('Integration | brand-logo | MarkField edit', function (hooks) {
 
   // --- edit view structure ---
 
-  test('shows url input and Select Image button when no value is set', async function (this: RenderingTestContext, assert) {
+  test('shows url input and Select image button when no value is set', async function (this: RenderingTestContext, assert) {
     let card = new BrandLogo();
     await renderCard(loader, card, 'edit');
 
@@ -62,10 +62,10 @@ module('Integration | brand-logo | MarkField edit', function (hooks) {
       .exists('url input is rendered');
     assert
       .dom('[data-test-field="primaryMark1"] [data-test-mark-select-image]')
-      .hasText('Select Image', 'Select Image button is shown when no value');
+      .hasText('Select image', 'Select image button is shown when no value');
   });
 
-  test('shows X button and no Select Image button when a url is set', async function (this: RenderingTestContext, assert) {
+  test('shows X button and no Select image button when a url is set', async function (this: RenderingTestContext, assert) {
     let card = new BrandLogo({ primaryMark1: 'https://example.com/logo.svg' });
     await renderCard(loader, card, 'edit');
 
@@ -74,7 +74,7 @@ module('Integration | brand-logo | MarkField edit', function (hooks) {
       .exists('X clear button is shown when a url is set');
     assert
       .dom('[data-test-field="primaryMark1"] [data-test-mark-select-image]')
-      .doesNotExist('Select Image button is hidden when a url is set');
+      .doesNotExist('Select image button is hidden when a url is set');
   });
 
   // --- url input ---
@@ -109,12 +109,15 @@ module('Integration | brand-logo | MarkField edit', function (hooks) {
       .doesNotExist('X button is hidden after clearing');
     assert
       .dom('[data-test-field="primaryMark1"] [data-test-mark-select-image]')
-      .hasText('Select Image', 'Select Image button reappears after clearing');
+      .hasText('Select image', 'Select image button reappears after clearing');
+    assert
+      .dom('[data-test-field="primaryMark1"] [data-test-mark-url-input]')
+      .isFocused('focus moves to the input');
   });
 
   // --- upload button ---
 
-  test('clicking Select Image sets the field url from the chosen file', async function (this: RenderingTestContext, assert) {
+  test('clicking Select image sets the field url from the chosen file', async function (this: RenderingTestContext, assert) {
     let image = new ImageDef({
       id: 'https://example.com/uploaded.png',
       url: 'https://example.com/uploaded.png',
@@ -159,8 +162,8 @@ module('Integration | brand-logo | MarkField edit', function (hooks) {
     assert
       .dom('[data-test-field="primaryMark1"] [data-test-mark-select-image]')
       .hasText(
-        'Select Image',
-        'Select Image button is still shown after cancel',
+        'Select image',
+        'Select image button is still shown after cancel',
       );
   });
 });

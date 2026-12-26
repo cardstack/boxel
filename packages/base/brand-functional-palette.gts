@@ -1,4 +1,3 @@
-import { GridContainer, Swatch } from '@cardstack/boxel-ui/components';
 import {
   buildCssVariableName,
   entriesToCssRuleMap,
@@ -7,6 +6,7 @@ import {
 
 import { field, contains, Component, getFields, FieldDef } from './card-api';
 import ColorField from './color';
+import ValueSwatch from './components/value-swatch';
 import { dasherize, type CssRuleMap } from '@cardstack/boxel-ui/helpers';
 import type {
   CssVariableField,
@@ -37,27 +37,21 @@ export default class BrandFunctionalPalette extends FieldDef {
 
   static embedded = class Embedded extends Component<typeof this> {
     <template>
-      <GridContainer class='functional-palette'>
+      <div class='functional-palette'>
         {{#each @model.cssVariableFields as |color|}}
-          <Swatch
+          <ValueSwatch
             @label={{formatSwatchName color.fieldName}}
-            @color={{if color.value color.value '/* Not set */'}}
+            @value={{color.value}}
           />
         {{/each}}
-      </GridContainer>
+      </div>
       <style scoped>
         .functional-palette {
+          display: grid;
           grid-template-columns: repeat(auto-fill, 7rem);
           gap: var(--boxel-sp-xl) var(--boxel-sp);
           align-items: end;
           text-wrap: pretty;
-        }
-        :deep(.boxel-swatch-name) {
-          font-weight: 600;
-          text-transform: capitalize;
-        }
-        :deep(.boxel-swatch-value) {
-          text-transform: lowercase;
         }
       </style>
     </template>

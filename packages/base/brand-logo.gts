@@ -1,17 +1,15 @@
 import { on } from '@ember/modifier';
 import {
-  FieldContainer,
-  GridContainer,
-  Button,
-  BoxelInput,
-  IconButton,
-} from '@cardstack/boxel-ui/components';
-import {
   entriesToCssRuleMap,
   markdownEscape,
-  not,
   type CssRuleMap,
 } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
+import { Button } from '@cardstack/pretui/components/button';
+import { Field } from '@cardstack/pretui/components/field';
+import { FormSection } from '@cardstack/pretui/components/form-section';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
+import { Input } from '@cardstack/pretui/components/input';
 
 import { chooseFile, identifyCard } from '@cardstack/runtime-common';
 import XIcon from '@cardstack/boxel-icons/x';
@@ -33,12 +31,13 @@ import type {
   CssVariableField,
   CssVariableFieldEntry,
 } from './structured-theme-variables';
+import { fieldLabel } from './helpers/field-label';
 import URLField, { isValidUrl } from './url';
 
 class Embedded extends Component<typeof BrandLogo> {
   <template>
-    <GridContainer class='mark-usage-embedded'>
-      <FieldContainer @label='Clearance Area' @vertical={{true}}>
+    <div class='mark-usage-embedded'>
+      <Field @label='Clearance Area' @labelTag='span' @reserveMessage={{false}}>
         <div class='preview-field'>
           <p>Scales in proportion to size of logo used</p>
           <div class='preview-grid border-container'>
@@ -54,9 +53,9 @@ class Embedded extends Component<typeof BrandLogo> {
             </div>
           </div>
         </div>
-      </FieldContainer>
+      </Field>
       {{! minimum size }}
-      <FieldContainer @label='Minimum Size' @vertical={{true}}>
+      <Field @label='Minimum Size' @labelTag='span' @reserveMessage={{false}}>
         <div class='preview-field'>
           <p>For screen use</p>
           <div class='preview-flex-container border-container'>
@@ -76,10 +75,14 @@ class Embedded extends Component<typeof BrandLogo> {
             </div>
           </div>
         </div>
-      </FieldContainer>
+      </Field>
       {{! primary mark }}
-      <GridContainer class='preview-grid'>
-        <FieldContainer @label='Primary Mark 1' @vertical={{true}}>
+      <div class='preview-grid mark-pair'>
+        <Field
+          @label='Primary Mark 1'
+          @labelTag='span'
+          @reserveMessage={{false}}
+        >
           <div class='preview-field'>
             {{#let
               (getFieldDescription @model 'primaryMark1')
@@ -91,8 +94,12 @@ class Embedded extends Component<typeof BrandLogo> {
               <@fields.primaryMark1 class='primary-mark' />
             </div>
           </div>
-        </FieldContainer>
-        <FieldContainer @label='Primary Mark 2' @vertical={{true}}>
+        </Field>
+        <Field
+          @label='Primary Mark 2'
+          @labelTag='span'
+          @reserveMessage={{false}}
+        >
           <div class='preview-field'>
             {{#let
               (getFieldDescription @model 'primaryMark2')
@@ -104,11 +111,15 @@ class Embedded extends Component<typeof BrandLogo> {
               <@fields.primaryMark2 class='primary-mark' />
             </div>
           </div>
-        </FieldContainer>
-      </GridContainer>
+        </Field>
+      </div>
       {{! secondary mark }}
-      <GridContainer class='preview-grid'>
-        <FieldContainer @label='Secondary Mark 1' @vertical={{true}}>
+      <div class='preview-grid mark-pair'>
+        <Field
+          @label='Secondary Mark 1'
+          @labelTag='span'
+          @reserveMessage={{false}}
+        >
           <div class='preview-field'>
             {{#let
               (getFieldDescription @model 'secondaryMark1')
@@ -120,8 +131,12 @@ class Embedded extends Component<typeof BrandLogo> {
               <@fields.secondaryMark1 class='secondary-mark' />
             </div>
           </div>
-        </FieldContainer>
-        <FieldContainer @label='Secondary Mark 2' @vertical={{true}}>
+        </Field>
+        <Field
+          @label='Secondary Mark 2'
+          @labelTag='span'
+          @reserveMessage={{false}}
+        >
           <div class='preview-field'>
             {{#let
               (getFieldDescription @model 'secondaryMark2')
@@ -133,10 +148,14 @@ class Embedded extends Component<typeof BrandLogo> {
               <@fields.secondaryMark2 class='secondary-mark' />
             </div>
           </div>
-        </FieldContainer>
-      </GridContainer>
+        </Field>
+      </div>
       {{! greyscale versions }}
-      <FieldContainer @label='Greyscale versions' @vertical={{true}}>
+      <Field
+        @label='Greyscale versions'
+        @labelTag='span'
+        @reserveMessage={{false}}
+      >
         <div class='preview-field'>
           <p>When full color option is not available, for display on light &
             dark backgrounds</p>
@@ -167,9 +186,13 @@ class Embedded extends Component<typeof BrandLogo> {
             </div>
           </div>
         </div>
-      </FieldContainer>
+      </Field>
       {{! social media icon }}
-      <FieldContainer @label='Social media/profile icon' @vertical={{true}}>
+      <Field
+        @label='Social media/profile icon'
+        @labelTag='span'
+        @reserveMessage={{false}}
+      >
         <div class='preview-field'>
           {{#let
             (getFieldDescription @model 'socialMediaProfileIcon')
@@ -191,20 +214,22 @@ class Embedded extends Component<typeof BrandLogo> {
             </div>
           </div>
         </div>
-      </FieldContainer>
-    </GridContainer>
+      </Field>
+    </div>
 
     <style scoped>
       p {
         margin-block: 0;
       }
       .mark-usage-embedded {
+        display: grid;
         --annotation: rgba(255 0 0 / 0.15);
         --annotation-foreground: rgb(255 0 0);
         --container-border: 1px solid var(--border, var(--boxel-400));
         gap: var(--boxel-sp-xl);
       }
       .preview-field {
+        justify-self: stretch;
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-xs);
@@ -212,6 +237,9 @@ class Embedded extends Component<typeof BrandLogo> {
       .preview-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
+      }
+      .mark-pair {
+        gap: var(--boxel-sp);
       }
       .preview-flex-container {
         display: flex;
@@ -312,6 +340,16 @@ class MarkFieldEdit extends Component<typeof MarkField> {
     return isValidUrl(this.args.model) ? 'valid' : 'invalid';
   }
 
+  get isInvalid() {
+    return this.validationState === 'invalid';
+  }
+
+  // The input names itself after its field: a form may label the field with
+  // an element that names no control.
+  get label() {
+    return fieldLabel(this.args.fieldName, 'Mark URL');
+  }
+
   uploadImage = async () => {
     let imageRef = identifyCard(ImageDef);
     let file = await chooseFile(
@@ -322,87 +360,73 @@ class MarkFieldEdit extends Component<typeof MarkField> {
     }
   };
 
-  clearImage = () => {
+  clearImage = (event: Event) => {
+    // this button goes away with the URL, so focus moves to the input
+    (event.currentTarget as HTMLElement).parentElement
+      ?.querySelector<HTMLElement>('[data-mark-url-input]')
+      ?.focus();
     this.args.set(null);
   };
 
   <template>
     <div class='mark-field-edit'>
-      <div class='mark-field-inputs'>
-        <BoxelInput
-          type='url'
-          value={{@model}}
+      {{! Input's attributes land on its <input>, so this wrapper is the row's
+          flex item }}
+      <div class='mark-field-input'>
+        <Input
+          @type='url'
+          @value={{if @model @model ''}}
           @onInput={{@set}}
           @disabled={{not @canEdit}}
-          @state={{this.validationState}}
+          @invalid={{this.isInvalid}}
+          aria-label={{this.label}}
           {{ignoredByPasswordManagers}}
+          data-mark-url-input
           data-test-mark-url-input
         />
-        {{#if @model}}
-          {{#if @canEdit}}
-            <IconButton
-              class='mark-field-clear'
-              @icon={{XIcon}}
-              @width='16px'
-              @height='16px'
-              aria-label='Clear image'
-              data-test-mark-clear
-              {{on 'click' this.clearImage}}
-            />
-          {{/if}}
-        {{/if}}
       </div>
-      {{#unless @model}}
+      {{#if @model}}
         {{#if @canEdit}}
-          <span class='mark-field-or'>or</span>
-          <Button
-            @kind='secondary'
-            @size='extra-small'
-            data-test-mark-select-image
-            {{on 'click' this.uploadImage}}
-          >
-            Select Image
-          </Button>
+          <IconButton
+            @label='Clear image'
+            @icon={{XIcon}}
+            @appearance='plain'
+            @size='s'
+            data-test-mark-clear
+            {{on 'click' this.clearImage}}
+          />
         {{/if}}
-      {{/unless}}
+      {{else if @canEdit}}
+        <span class='mark-field-or'>or</span>
+        <Button
+          @tone='neutral'
+          @appearance='outlined'
+          @size='s'
+          data-test-mark-select-image
+          {{on 'click' this.uploadImage}}
+        >
+          Select image
+        </Button>
+      {{/if}}
     </div>
     <style scoped>
       .mark-field-edit {
+        /* the app's full control size, beside the edit form's other inputs */
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
         display: flex;
         flex-direction: row;
         align-items: center;
-        gap: var(--boxel-sp-sm);
+        gap: var(--boxel-sp-xs);
       }
-      .mark-field-inputs {
+      .mark-field-input {
         flex: 1;
         min-width: 0;
-        position: relative;
-      }
-      .mark-field-inputs :deep(input) {
-        width: 100%;
-        padding-right: 2.5rem;
-      }
-      .mark-field-clear {
-        position: absolute;
-        top: 0;
-        right: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 2.5rem;
-        height: 100%;
-        opacity: 0.5;
-        z-index: 1;
-      }
-      .mark-field-clear:hover,
-      .mark-field-clear:focus {
-        opacity: 1;
-        outline: 0;
       }
       .mark-field-or {
         flex-shrink: 0;
         font-size: var(--boxel-font-size-xs);
-        color: var(--muted-foreground, var(--boxel-400));
+        color: var(--muted-foreground);
       }
     </style>
   </template>
@@ -456,120 +480,130 @@ class BrandLogoEdit extends Component<typeof BrandLogo> {
   <template>
     <div class='brand-logo-edit'>
 
-      <section class='brand-logo-edit-section'>
-        <h4 class='brand-logo-edit-heading'>Primary Mark</h4>
+      <FormSection @title='Primary Mark' class='brand-logo-edit-section'>
         <div class='brand-logo-edit-row brand-logo-edit-row--2col'>
-          <FieldContainer
+          <Field
             @label='Min Height'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='primaryMarkMinHeight'
           >
-            <@fields.primaryMarkMinHeight />
-          </FieldContainer>
-          <FieldContainer
+            <div class='part'><@fields.primaryMarkMinHeight /></div>
+          </Field>
+          <Field
             @label='Clearance Ratio'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='primaryMarkClearanceRatio'
           >
-            <@fields.primaryMarkClearanceRatio />
-          </FieldContainer>
+            <div class='part'><@fields.primaryMarkClearanceRatio /></div>
+          </Field>
         </div>
         <div class='brand-logo-edit-row brand-logo-edit-row--2col'>
-          <FieldContainer
+          <Field
             @label='Light Background'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='primaryMark1'
           >
-            <@fields.primaryMark1 />
-          </FieldContainer>
-          <FieldContainer
+            <div class='part'><@fields.primaryMark1 /></div>
+          </Field>
+          <Field
             @label='Dark Background'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='primaryMark2'
           >
-            <@fields.primaryMark2 />
-          </FieldContainer>
+            <div class='part'><@fields.primaryMark2 /></div>
+          </Field>
         </div>
         <div class='brand-logo-edit-row brand-logo-edit-row--2col'>
-          <FieldContainer
+          <Field
             @label='Greyscale — Light'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='primaryMarkGreyscale1'
           >
-            <@fields.primaryMarkGreyscale1 />
-          </FieldContainer>
-          <FieldContainer
+            <div class='part'><@fields.primaryMarkGreyscale1 /></div>
+          </Field>
+          <Field
             @label='Greyscale — Dark'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='primaryMarkGreyscale2'
           >
-            <@fields.primaryMarkGreyscale2 />
-          </FieldContainer>
+            <div class='part'><@fields.primaryMarkGreyscale2 /></div>
+          </Field>
         </div>
-      </section>
+      </FormSection>
 
-      <section class='brand-logo-edit-section'>
-        <h4 class='brand-logo-edit-heading'>Secondary Mark</h4>
+      <FormSection @title='Secondary Mark' class='brand-logo-edit-section'>
         <div class='brand-logo-edit-row brand-logo-edit-row--2col'>
-          <FieldContainer
+          <Field
             @label='Min Height'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='secondaryMarkMinHeight'
           >
-            <@fields.secondaryMarkMinHeight />
-          </FieldContainer>
-          <FieldContainer
+            <div class='part'><@fields.secondaryMarkMinHeight /></div>
+          </Field>
+          <Field
             @label='Clearance Ratio'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='secondaryMarkClearanceRatio'
           >
-            <@fields.secondaryMarkClearanceRatio />
-          </FieldContainer>
+            <div class='part'><@fields.secondaryMarkClearanceRatio /></div>
+          </Field>
         </div>
         <div class='brand-logo-edit-row brand-logo-edit-row--2col'>
-          <FieldContainer
+          <Field
             @label='Light Background'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='secondaryMark1'
           >
-            <@fields.secondaryMark1 />
-          </FieldContainer>
-          <FieldContainer
+            <div class='part'><@fields.secondaryMark1 /></div>
+          </Field>
+          <Field
             @label='Dark Background'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='secondaryMark2'
           >
-            <@fields.secondaryMark2 />
-          </FieldContainer>
+            <div class='part'><@fields.secondaryMark2 /></div>
+          </Field>
         </div>
         <div class='brand-logo-edit-row brand-logo-edit-row--2col'>
-          <FieldContainer
+          <Field
             @label='Greyscale — Light'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='secondaryMarkGreyscale1'
           >
-            <@fields.secondaryMarkGreyscale1 />
-          </FieldContainer>
-          <FieldContainer
+            <div class='part'><@fields.secondaryMarkGreyscale1 /></div>
+          </Field>
+          <Field
             @label='Greyscale — Dark'
-            @vertical={{true}}
+            @labelTag='span'
+            @reserveMessage={{false}}
             data-test-field='secondaryMarkGreyscale2'
           >
-            <@fields.secondaryMarkGreyscale2 />
-          </FieldContainer>
+            <div class='part'><@fields.secondaryMarkGreyscale2 /></div>
+          </Field>
         </div>
-      </section>
+      </FormSection>
 
-      <section class='brand-logo-edit-section'>
-        <h4 class='brand-logo-edit-heading'>Social Media Icon</h4>
-        <FieldContainer
+      <FormSection @title='Social Media Icon' class='brand-logo-edit-section'>
+        <Field
           @label='Profile Icon'
-          @vertical={{true}}
+          @labelTag='span'
+          @reserveMessage={{false}}
           data-test-field='socialMediaProfileIcon'
         >
-          <@fields.socialMediaProfileIcon />
-        </FieldContainer>
-      </section>
+          <div class='part'><@fields.socialMediaProfileIcon /></div>
+        </Field>
+      </FormSection>
 
     </div>
     <style scoped>
@@ -579,19 +613,9 @@ class BrandLogoEdit extends Component<typeof BrandLogo> {
         gap: var(--boxel-sp-lg);
       }
       .brand-logo-edit-section {
-        display: flex;
-        flex-direction: column;
-        gap: var(--boxel-sp-sm);
-      }
-      .brand-logo-edit-heading {
-        margin: 0;
-        font-size: var(--boxel-font-size-sm);
-        font-weight: 600;
-        color: var(--muted-foreground, var(--boxel-400));
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        padding-bottom: var(--boxel-sp-xs);
-        border-bottom: 1px solid var(--border, var(--boxel-border-color));
+        --pretui-section-gap: var(--boxel-sp-sm);
+        /* a fieldset's gap doesn't reach its legend */
+        padding-block-start: var(--boxel-sp-sm);
       }
       .brand-logo-edit-row {
         display: flex;
@@ -600,8 +624,12 @@ class BrandLogoEdit extends Component<typeof BrandLogo> {
       }
       .brand-logo-edit-row--2col {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        /* one column once an input would have no room beside its button */
+        grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
         gap: var(--boxel-sp-sm);
+      }
+      .part {
+        justify-self: stretch;
       }
     </style>
   </template>
