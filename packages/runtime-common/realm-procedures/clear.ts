@@ -318,7 +318,7 @@ export async function clearRealmCall(
       // something a grant admits them to, and nowhere before, so one no grant
       // admits gets the answer the realm gives them while it is active. Only
       // the route knows where that point is, so a route that applies the seal
-      // itself (see `APPLIES_ARCHIVED_SEAL`) is handed it. Every other route
+      // itself (see `RouteOptions.appliesArchivedSeal`) is handed it. Every other route
       // seals the caller here, as does a caller the ACL lets read the realm,
       // who can learn it is archived from any read.
       if (await host.isSealed(dispatch)) {

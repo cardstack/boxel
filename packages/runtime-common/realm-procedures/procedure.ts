@@ -91,6 +91,13 @@ import type { AutomationRunListAnswer } from '../automation-run-list.ts';
 import type { RunLogLine } from '../automation-run-log.ts';
 import type { AutomationStatusAnswer } from '../automation-status.ts';
 import type { AutomationWebhooksAnswer } from '../automation-webhooks.ts';
+import type { RealmInfo } from '../realm.ts';
+import type { LaneHoldersRead } from '../jobs/indexing.ts';
+import type { HostRoutesValidation } from '../host-routes.ts';
+import type { PublishabilityScan } from './procedures/publishability.ts';
+import type { LinkStrategy } from '@cardstack/base/operations';
+import type { SearchEntryQuery } from '../search-entry.ts';
+import type { EntryCollectionDocument } from '../document-types.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -244,15 +251,16 @@ export interface RealmProcedureHost {
   ): CardReader['scopeQueryField'] | undefined;
   // Whether the run has staged a file or a removal in any realm it writes.
   runHasStagedAnywhere(run: AutomationRunCall): Promise<boolean>;
-  // A card document's body as a run reads it (ADR 027 §1.3): each linked card
-  // it staged as it staged it, and each it staged the removal of left out.
-  withStagedCards(run: AutomationRunCall, body: string): Promise<string>;
+  // A card or search document as a run reads it (ADR 027 §1.3): each card it
+  // staged as it staged it, and each it staged the removal of left out. The
+  // document is changed in place and returned.
+  withStagedCards<T>(run: AutomationRunCall, doc: T): Promise<T>;
   // Whether the run has staged a file or a removal in this realm; never for
   // a run that may only read it.
   runHasStaged(run: AutomationRunCall): Promise<boolean>;
   // The wait a report on the realm's index takes before reading it, and
   // whether indexing was still in flight when it stopped waiting (see
-  // `Realm.#drainForIndexReport`).
+  // `Realm.#drainForIndexReportWait`).
   drainForIndexReport(
     wait: IndexReportWait,
   ): Promise<{ indexPending: boolean }>;
@@ -557,6 +565,65 @@ export interface RealmProcedureHost {
     clearance: Clearance,
     batch: RunOperationsInput,
   ): Promise<BatchResults | Refusal>;
+  // How the realm presents itself, as its realm info file says.
+  realmInfo(): Promise<RealmInfo>;
+  // Every file the realm holds and doesn't ignore, by URL, with when it was
+  // last modified, in seconds.
+  fileMtimes(): Promise<Record<string, number>>;
+  // Whether the realm's startup (its first from-scratch index) settled by
+  // `deadline` (epoch ms).
+  startupSettledBy(deadline: number): Promise<boolean>;
+  // Whether the indexing this process has in flight for the realm, full or
+  // incremental, settled by `deadline` (epoch ms).
+  indexingSettledBy(deadline: number): Promise<boolean>;
+  // The index passes this process has in flight for the realm, for a log
+  // line.
+  describeIndexing(): string[];
+  // Whether the realm's index lane in the jobs table, narrowed to the jobs
+  // that write the index, drained within `timeoutMs`.
+  indexLaneSettled(timeoutMs: number): Promise<boolean>;
+  // The jobs holding that lane, read best-effort within `budgetMs`.
+  indexLaneHolders(budgetMs: number): Promise<LaneHoldersRead>;
+  // Why the realm's index was never built, where its newest from-scratch
+  // index job was rejected and no index was ever built; undefined otherwise.
+  unbuiltIndexFailure(): Promise<string | undefined>;
+  // Whether the published HTML of the realm's current generation became live
+  // within `timeoutMs`.
+  publishedHtmlReady(timeoutMs: number): Promise<boolean>;
+  // The realm's validated host route tree: the one it keeps, or, `fresh`,
+  // read from the index. Throws `HostRoutesReadError` where the index can't
+  // be read.
+  hostRoutes(fresh: boolean): Promise<HostRoutesValidation>;
+  // Writes a line at info level to the realm's own log.
+  info(message: string): void;
+  // What the realm's index says about its instances for a publishability
+  // report: each one's dependencies on private realms, followed through
+  // other realms' dependency reports, and its error documents.
+  publishabilityScan(): Promise<PublishabilityScan>;
+  // The operation core the realm's searches resolve declared queries and
+  // policy grants on.
+  operationCore(): OperationCore;
+  // Whether the realm names a policy.
+  hasPolicy(): Promise<boolean>;
+  // Whether a search would answer with at least one row, asked of the index
+  // without building anything an answer carries.
+  answersWithARow(query: SearchEntryQuery): Promise<boolean>;
+  // One page of the realm's index as `_search` answers it to the call the
+  // clearance was granted to: its links read as that caller may read other
+  // realms, and the markup rendered for visitors served to a caller who isn't
+  // signed in. A render's search skips the link assembly and keeps every
+  // format's markup, unless an OAuth caller sent it. `signal` stops a search
+  // cut off by its time budget.
+  searchIndex(
+    clearance: Clearance,
+    query: SearchEntryQuery,
+    read: {
+      duringPrerender: boolean;
+      links: LinkStrategy;
+      unshareableFormats: PrerenderedHtmlFormat[];
+      signal?: AbortSignal;
+    },
+  ): Promise<EntryCollectionDocument>;
   // An atomic batch (`POST /_atomic`), its shape already checked, as the call
   // the clearance was granted to, with what the batch reads of that call
   // (`write.call`): judged by the policy gate where the caller needs it,
