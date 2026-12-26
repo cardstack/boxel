@@ -1,6 +1,7 @@
 import GlimmerComponent from '@glimmer/component';
-import { eq, not } from '@cardstack/boxel-ui/helpers';
-import { BoxelInput } from '@cardstack/boxel-ui/components';
+import { eq, not } from '@cardstack/pretui/helpers';
+import { Field } from '@cardstack/pretui/components/field';
+import { Input } from '@cardstack/pretui/components/input';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import {
   Component,
@@ -219,19 +220,37 @@ export default class NumberField extends BaseNumberField {
     </template>
   };
 
+  // A text input rather than Pret UI's NumberInput: a number input reports
+  // text it can't parse, such as `-` or `3.`, as empty, so it couldn't say
+  // what is wrong with an entry.
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        @value={{this.textInputValidator.asString}}
-        @onInput={{this.textInputValidator.onInput}}
-        @errorMessage={{this.textInputValidator.errorMessage}}
-        @state={{if this.textInputValidator.isInvalid 'invalid' 'none'}}
-        @min={{numberOption @configuration 'min'}}
-        @max={{numberOption @configuration 'max'}}
-        @disabled={{not @canEdit}}
-        {{ignoredByPasswordManagers}}
-        data-test-number-input
-      />
+      <Field
+        @error={{this.textInputValidator.errorMessage}}
+        @announceErrors={{true}}
+        @reserveMessage={{false}}
+        class='number-field-edit'
+        as |controlId describedBy|
+      >
+        <Input
+          @controlId={{controlId}}
+          @describedBy={{if this.textInputValidator.isInvalid describedBy}}
+          @value={{this.textInputValidator.asString}}
+          @onInput={{this.textInputValidator.onInput}}
+          @invalid={{this.textInputValidator.isInvalid}}
+          @disabled={{not @canEdit}}
+          min={{numberOption @configuration 'min'}}
+          max={{numberOption @configuration 'max'}}
+          {{ignoredByPasswordManagers}}
+          data-test-number-input
+        />
+      </Field>
+      <style scoped>
+        .number-field-edit {
+          --pretui-field-h: var(--boxel-form-control-height);
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+      </style>
     </template>
 
     textInputValidator: TextInputValidator<number> = new TextInputValidator(

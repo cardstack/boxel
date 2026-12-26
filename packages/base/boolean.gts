@@ -5,15 +5,11 @@ import {
   FieldDef,
   emptyValue,
 } from './card-api';
-import { fn } from '@ember/helper';
-import { RadioInput } from '@cardstack/boxel-ui/components';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { Switch } from '@cardstack/pretui/components/switch';
+import { not } from '@cardstack/pretui/helpers';
 import ToggleLeftIcon from '@cardstack/boxel-icons/toggle-left';
 import { fieldSerializer } from '@cardstack/runtime-common';
-
-// this allows multiple radio groups rendered on the page
-// to stay independent of one another.
-let groupNumber = 0;
+import { startCase } from 'lodash-es';
 
 class View extends Component<typeof BooleanField> {
   <template>{{@model}}</template>
@@ -49,33 +45,21 @@ export default class BooleanField extends FieldDef {
   };
 
   static edit = class Edit extends Component<typeof this> {
-    <template>
-      <div data-test-radio-group={{@fieldName}}>
-        <RadioInput
-          @items={{this.items}}
-          @groupDescription='Boolean field'
-          name='{{this.radioGroup}}'
-          @checkedId={{this.checkedId}}
-          @hideBorder={{true}}
-          @disabled={{not @canEdit}}
-          as |item|
-        >
-          <item.component @onChange={{fn @set item.data.value}}>
-            {{item.data.text}}
-          </item.component>
-        </RadioInput>
-      </div>
-    </template>
-
-    private items = [
-      { id: 'false', value: false, text: 'False' },
-      { id: 'true', value: true, text: 'True' },
-    ];
-
-    private radioGroup = `__cardstack_bool${groupNumber++}__`;
-
-    get checkedId() {
-      return String(this.args.model);
+    // The card shows the field's label in a container that isn't a <label>,
+    // so the switch is named after its field in the same words.
+    get label() {
+      return typeof this.args.fieldName === 'string'
+        ? startCase(this.args.fieldName)
+        : 'Boolean field';
     }
+    <template>
+      <Switch
+        @checked={{if @model true false}}
+        @onCheckedChange={{@set}}
+        @disabled={{not @canEdit}}
+        @label={{this.label}}
+        data-test-boolean-switch={{@fieldName}}
+      />
+    </template>
   };
 }

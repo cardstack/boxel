@@ -15,15 +15,18 @@ export class FieldUsage extends Component {
   @tracked label = 'Full Name of the Issuer';
   @tracked hint = 'As printed on the certificate';
   @tracked error = '';
+  @tracked announceErrors = false;
   @tracked value = 'Gary Walker';
   setLabel = (v: string) => (this.label = v);
   setHint = (v: string) => (this.hint = v);
   setError = (v: string) => (this.error = v);
+  setAnnounceErrors = (v: boolean) => (this.announceErrors = v);
   setValue = (v: string) => (this.value = v);
   get usage() {
     let bits = [`@label='${this.label}'`];
     if (this.hint) bits.push(`@hint='${this.hint}'`);
     if (this.error) bits.push(`@error='${this.error}'`);
+    if (this.announceErrors) bits.push('@announceErrors={{true}}');
     return `<Field ${bits.join(' ')} as |controlId|>…</Field>`;
   }
   <template>
@@ -33,7 +36,13 @@ export class FieldUsage extends Component {
       @source={{this.usage}}
     >
       <:example>
-        <Field @label={{this.label}} @hint={{this.hint}} @error={{this.error}} as |controlId|>
+        <Field
+          @label={{this.label}}
+          @hint={{this.hint}}
+          @error={{this.error}}
+          @announceErrors={{this.announceErrors}}
+          as |controlId|
+        >
           <Input
             @controlId={{controlId}}
             @value={{this.value}}
@@ -59,6 +68,12 @@ export class FieldUsage extends Component {
           @value={{this.error}}
           @description='Error message — replaces hint on the reserved message line and paints the inner input invalid.'
           @onInput={{this.setError}}
+        />
+        <Args.Bool
+          @name='announceErrors'
+          @value={{this.announceErrors}}
+          @description='Announce the error when it appears, through a polite live region. For an error set on blur or a submit, or one of a few fixed messages shown while an entry is invalid, never for text that changes with each keystroke.'
+          @onInput={{this.setAnnounceErrors}}
         />
         <Args.Yield
           @description="Yield value or form field; yields the generated controlId — wire it to the control's @controlId for label association."

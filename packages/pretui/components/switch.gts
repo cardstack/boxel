@@ -104,6 +104,9 @@ export class Switch extends Component<SwitchSignature> {
           --_h: 1.44em;
           --_w: 2.4em;
           --_pad: 0.16em;
+          /* the ink that outlines the track and the resting thumb: --input
+             and --primary can each be too faint for a 3:1 edge */
+          --_edge: inset 0 0 0 1px var(--muted-foreground);
           position: relative;
           flex: none;
           box-sizing: border-box;
@@ -113,6 +116,7 @@ export class Switch extends Component<SwitchSignature> {
           background-color: var(--pretui-control-border, var(--input));
           cursor: pointer;
           border: 0;
+          box-shadow: var(--_edge);
           padding: 0;
           font-size: var(--pretui-size-m, 0.78rem);
           transition: background-color var(--pretui-dur-snap, 180ms)
@@ -143,10 +147,9 @@ export class Switch extends Component<SwitchSignature> {
           outline-offset: 2px;
         }
         .pretui-switch:active:not(:disabled) {
-          box-shadow: var(
-            --pretui-shadow-inset,
-            inset 0 1px 2px rgb(0 0 0 / 0.16)
-          );
+          box-shadow:
+            var(--_edge),
+            var(--pretui-shadow-inset, inset 0 1px 2px rgb(0 0 0 / 0.16));
         }
         .pretui-switch[data-state='checked'] {
           background-color: var(--primary);
@@ -175,15 +178,19 @@ export class Switch extends Component<SwitchSignature> {
           /* --background rather than --card, which in a dark theme sits
              too close to --input */
           background-color: var(--background);
-          /* the edge keeps the thumb visible in a theme whose --background
-             and --input meet; --foreground so it inverts in dark mode */
           box-shadow:
-            0 0 0 1px color-mix(in oklch, var(--foreground) 12%, transparent),
+            var(--_edge),
             0 1px 2px var(--shadow-ink-mid, rgb(0 0 0 / 0.08));
-          transition: transform var(--pretui-dur-snap, 180ms)
-            var(--pretui-ease-snap, ease);
+          transition:
+            transform var(--pretui-dur-snap, 180ms)
+              var(--pretui-ease-snap, ease),
+            background-color var(--pretui-dur-snap, 180ms)
+              var(--pretui-ease-snap, ease);
         }
         .pretui-switch[data-state='checked'] .pretui-switch-thumb {
+          /* --primary's own ink, which reads on it in any theme */
+          background-color: var(--primary-foreground);
+          box-shadow: none;
           transform: translateX(calc(var(--_w) - var(--_h)));
         }
         .pretui-switch[data-state='checked']:dir(rtl) .pretui-switch-thumb {

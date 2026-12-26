@@ -160,9 +160,7 @@ export class RadioGroup extends Component<RadioGroupSignature> {
           width: 6px;
           height: 6px;
           border-radius: 50%;
-          /* the Switch's white knob, not ink-on-highlight — one selected
-             language across toggles (boxel-ui paints this dark; deliberate
-             delta for consistency with our Switch) */
+          /* a card-colored dot, not boxel-ui's ink-on-highlight */
           background: var(--card);
           box-shadow: 0 0 0 1px rgb(0 0 0 / 0.12);
         }
