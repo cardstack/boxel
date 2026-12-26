@@ -4,6 +4,7 @@ import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
 import { realmPolicyRef } from '@cardstack/runtime-common';
+import type { VisitorAccessRule } from '@cardstack/runtime-common/realm-operations';
 
 import { realmConfigCardJSON, testRealmURL } from '../helpers';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
@@ -77,6 +78,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert
       .dom(`[data-test-visitor-access-private-card="${testRealmURL}Drafts/1"]`)
       .exists();
+    assert.dom('[data-test-visitor-access-found]').doesNotExist();
     assert.dom('[data-test-visitor-access-refused-links]').doesNotExist();
     assert.dom('[data-test-visitor-access-unjudged]').doesNotExist();
     assert
@@ -149,6 +151,69 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
 
     assert.dom('[data-test-home-page-not-viewable]').doesNotExist();
     assert.dom('[data-test-mount="boxel-space"]').isNotDisabled();
+  });
+
+  test('a type only a search on a page shows is opened when it is checked', async function (assert) {
+    let linked = fake.visitorAccessOptions.linked!;
+    let pet = {
+      targetType: { module: `${testRealmURL}pet`, name: 'Pet' },
+      included: false,
+      cards: [{ id: `${testRealmURL}Pet/mango`, title: 'Mango' }],
+      count: 1,
+      paths: ['Pet/'],
+    };
+    let petRule: VisitorAccessRule = {
+      targetType: pet.targetType,
+      paths: ['Pet/'],
+      grants: [
+        { operation: 'read', where: 'actor() == "anonymous"' },
+        { operation: 'read' },
+        { operation: 'query', where: 'actor() == "anonymous"' },
+        { operation: 'query' },
+      ],
+      source: 'host-urls-dialog',
+    };
+    linked.foundTypes = [pet];
+    fake.visitorAccessFor = (found) =>
+      found.includes(`${testRealmURL}pet/Pet`)
+        ? {
+            linked: {
+              rules: [...LINKED_RULES, petRule],
+              preview: {
+                ...linked.preview,
+                opened: [...linked.preview.opened, pet.cards[0]],
+                openedCount: 3,
+              },
+              foundTypes: [{ ...pet, included: true }],
+            },
+          }
+        : fake.visitorAccessOptions;
+    await openManager();
+    await waitFor('[data-test-visitor-access-found]');
+
+    assert
+      .dom('[data-test-visitor-access-found-type="Pet"]')
+      .hasText('Pet in Pet/: Mango. Any Pet added to Pet/ later is shown too.');
+    assert
+      .dom('[data-test-visitor-access-found-type="Pet"] input')
+      .isNotChecked('a found type is not opened unless it is checked');
+    assert
+      .dom(`[data-test-visitor-access-opened-card="${testRealmURL}Pet/mango"]`)
+      .doesNotExist();
+
+    await click('[data-test-visitor-access-found-type="Pet"] input');
+    await waitFor(
+      `[data-test-visitor-access-opened-card="${testRealmURL}Pet/mango"]`,
+    );
+    assert.deepEqual(fake.foundRequests.at(-1), [`${testRealmURL}pet/Pet`]);
+    assert.dom('[data-test-visitor-access-found-type="Pet"] input').isChecked();
+
+    await click('[data-test-visitor-access-save]');
+    await waitFor(
+      '[data-test-visitor-access-current]:not([data-test-visitor-access-current="private"])',
+    );
+    let policy = await readRealmJSON('policy.json');
+    assert.deepEqual(policy.data.attributes.rules, [...LINKED_RULES, petRule]);
   });
 
   test('the preview names linked cards left out for visitors, and rules it can not judge', async function (assert) {

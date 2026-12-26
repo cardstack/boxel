@@ -37,6 +37,11 @@ import {
   setupTestDatabaseTemplate,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+import {
+  prerenderedHtmlRowFor,
+  settlePrerenderHtmlJobs,
+} from './helpers/indexing.ts';
+import { installRealmServerAssertOwnRealmServerBypassPatch } from './helpers/prerender-page-patches.ts';
 
 // Realms that hold the same small site, readable only by their owner:
 // - Site names no policy. The tests read what it can open to visitors who
@@ -61,6 +66,7 @@ const OPENED = 'http://127.0.0.1:4444/visitor-opened/';
 const ROUTED = 'http://127.0.0.1:4444/visitor-routed/';
 const ROUTED_OPENED = 'http://127.0.0.1:4444/visitor-routed-opened/';
 const QUERYING = 'http://127.0.0.1:4444/visitor-querying/';
+const SEARCHING = 'http://127.0.0.1:4444/visitor-searching/';
 const OWNER = '@owner:localhost';
 // The address the realm server sets on a visitor's request. The realm refuses
 // a visitor who isn't signed in when the request has no address.
@@ -127,6 +133,44 @@ const QUERYING_HOME_MODULE = `
       <template>
         <h1><@fields.headline /></h1>
         <@fields.posts />
+      </template>
+    };
+  }
+`;
+
+// A home card whose template runs its own search for the authors, and so
+// draws the second author, whom nothing links to. Who asks decides what the
+// search returns: the realm's render reads every card, and a visitor reads
+// only what the policy opens.
+const SEARCHING_HOME_MODULE = `
+  import { contains, field, linksToMany, CardDef, Component } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  import { Post } from "./post";
+  export class Home extends CardDef {
+    @field headline = contains(StringField);
+    @field posts = linksToMany(Post);
+    static isolated = class Isolated extends Component<typeof this> {
+      get query() {
+        return {
+          filter: {
+            'item.on': {
+              module: new URL('./author', import.meta.url).href,
+              name: 'Author',
+            },
+          },
+          realms: [new URL('./', import.meta.url).href],
+        };
+      }
+      <template>
+        <h1><@fields.headline /></h1>
+        <@fields.posts />
+        {{#if @context.searchResultsComponent}}
+          <@context.searchResultsComponent @query={{this.query}} @mode="none" as |results|>
+            {{#each results.entries as |entry|}}
+              <span class="found">{{entry.id}}</span>
+            {{/each}}
+          </@context.searchResultsComponent>
+        {{/if}}
       </template>
     };
   }
@@ -322,6 +366,17 @@ module(basename(import.meta.filename), function (hooks) {
 
   setupCatalogTestSubset(hooks);
 
+  // The host checks that a search goes to the realm server it was configured
+  // with, and these realms are served from a test origin. The patch has to be
+  // in place before the realms first index, so a home card's search runs.
+  let pagePatch: { restore: () => Promise<void> } | undefined;
+  hooks.before(function () {
+    pagePatch = installRealmServerAssertOwnRealmServerBypassPatch();
+  });
+  hooks.after(async function () {
+    await pagePatch?.restore();
+  });
+
   function realm(url: string): Realm {
     return realms.find((candidate) => candidate.url === url)!;
   }
@@ -381,6 +436,14 @@ module(basename(import.meta.filename), function (hooks) {
               routedRealmJSON('Routed Opened', `${ROUTED_OPENED}policy`),
             ),
             'policy.json': policyJSON(routedRules(ROUTED_OPENED)),
+          },
+          permissions: { ...ownerOnly },
+        },
+        {
+          realmURL: new URL(SEARCHING),
+          fileSystem: {
+            ...siteFiles(realmConfigCardJSON({ name: 'Searching' })),
+            'home.gts': SEARCHING_HOME_MODULE,
           },
           permissions: { ...ownerOnly },
         },
@@ -472,6 +535,11 @@ module(basename(import.meta.filename), function (hooks) {
       'a card of an opened type in another folder stays private',
     );
     assert.deepEqual(linked.preview.refusedLinks, []);
+    assert.deepEqual(
+      linked.foundTypes,
+      [],
+      'an author reached through a post counts as linked, not found',
+    );
     assert.false(linked.preview.truncated);
     assert.strictEqual(linked.preview.unjudgedGrants, 0);
   });
@@ -621,6 +689,110 @@ module(basename(import.meta.filename), function (hooks) {
       1,
       'the grant whose condition the preview does not judge is counted',
     );
+  });
+
+  test("a search in the home card's template lists the types it finds, and opens one only when it is chosen", async function (assert) {
+    let searching = realm(SEARCHING);
+    await settlePrerenderHtmlJobs(db, SEARCHING, { timeout: 120_000 });
+    // Render the home card again now that every author has its HTML, so the
+    // search shows Bob from his HTML and the render loads no author, as on a
+    // running site.
+    await searching.write(
+      'index.json',
+      card(
+        './home',
+        'Home',
+        { headline: 'Welcome back' },
+        {
+          'posts.0': { links: { self: './posts/first' } },
+          'posts.1': { links: { self: './posts/second' } },
+        },
+      ),
+    );
+    await settlePrerenderHtmlJobs(db, SEARCHING, { timeout: 120_000 });
+    let home = await prerenderedHtmlRowFor(db, `${SEARCHING}index.json`);
+    let html = home?.isolated_html ?? '';
+    assert.true(
+      html.includes('Welcome back'),
+      `the home card rendered again: ${html}`,
+    );
+    assert.true(
+      html.includes(`${SEARCHING}secret/bob`),
+      `the render drew the author the search found: ${html}`,
+    );
+    assert.true(
+      (
+        (home?.diagnostics as { templateSearchResults?: string[] } | null)
+          ?.templateSearchResults ?? []
+      ).some((id) => id.endsWith('secret/bob')),
+      'the row records the author the search returned',
+    );
+    let author = { module: `${SEARCHING}author`, name: 'Author' };
+    let authorRule = (linked: { rules: VisitorAccessRule[] }) =>
+      linked.rules.find(({ targetType }) => targetType.name === 'Author');
+
+    let linked = (await visitorAccess(searching, db)).options.linked!;
+    assert.deepEqual(
+      linked.foundTypes,
+      [
+        {
+          targetType: author,
+          included: false,
+          cards: [{ id: `${SEARCHING}secret/bob`, title: 'Bob' }],
+          count: 1,
+          paths: ['secret/'],
+        },
+      ],
+      'only the author nothing links to is listed, and not chosen',
+    );
+    assert.deepEqual(
+      linked.preview.private.map(({ id }) => id),
+      [`${SEARCHING}secret/bob`],
+      'an author found only by the search stays private',
+    );
+    assert.deepEqual(
+      authorRule(linked),
+      {
+        targetType: author,
+        paths: ['people/'],
+        grants: grant('read'),
+        source: VISITOR_RULE_SOURCE,
+      },
+      'the linked author is opened to reads only',
+    );
+
+    let chosen = (
+      await visitorAccess(searching, db, [`${SEARCHING}author/Author`])
+    ).options.linked!;
+    assert.true(chosen.foundTypes[0]?.included, 'the author type is chosen');
+    assert.deepEqual(chosen.preview.private, []);
+    assert.deepEqual(
+      authorRule(chosen),
+      {
+        targetType: author,
+        paths: ['people/', 'secret/'],
+        grants: [...grant('read'), ...grant('query')],
+        source: VISITOR_RULE_SOURCE,
+      },
+      'the chosen type can be read and searched where its cards are stored',
+    );
+    assert.deepEqual(
+      chosen.rules.find(({ targetType }) => targetType.name === 'Post')?.grants,
+      grant('read'),
+      'a type reached only by links is not opened to searches',
+    );
+
+    await searching.write('policy.json', policyJSON(chosen.rules));
+    await searching.write(
+      'realm.json',
+      realmConfigCardJSON({ name: 'Searching', policy: `${SEARCHING}policy` }),
+    );
+    let saved = (await visitorAccess(searching, db)).options.linked!;
+    assert.true(
+      saved.foundTypes[0]?.included,
+      'a type the saved rules open to searches stays chosen',
+    );
+    assert.deepEqual(saved.rules, chosen.rules);
   });
 
   test("a card a visitor may read answers its query-backed fields with what the visitor's own search finds, and the proposed rules open what they name", async function (assert) {

@@ -913,6 +913,26 @@ function unresolvedLinkDiagnostics(
   };
 }
 
+// The diagnostics fields for the cards a search in a card's templates
+// returned, or `undefined` when no search returned any.
+function templateSearchDiagnostics(
+  card: RenderVisitResponse['card'],
+):
+  | Pick<
+      Diagnostics,
+      'templateSearchResults' | 'templateSearchResultsTruncated'
+    >
+  | undefined {
+  let results = card?.templateSearchResults;
+  if (!results?.ids.length) {
+    return undefined;
+  }
+  return {
+    templateSearchResults: results.ids,
+    ...(results.truncated ? { templateSearchResultsTruncated: true } : {}),
+  };
+}
+
 // Per-slot wall-clock of the visit's capture attempts, keyed by slot name —
 // assembled from the engine result's entries and errors (a failed attempt's
 // time was spent all the same). Carry-forwards and never-attempted slots
@@ -1333,8 +1353,14 @@ async function visitForPrerenderedHtml({
   if (parsedCardResource) {
     let card = response.card;
     // The card's links that didn't resolve belong to its instance row, an
-    // error row included (ADR 036 §1.8).
-    let linkDiagnostics = unresolvedLinkDiagnostics(card);
+    // error row included (ADR 036 §1.8), and so do the cards a search in its
+    // templates returned.
+    let unresolvedLinks = unresolvedLinkDiagnostics(card);
+    let searchResults = templateSearchDiagnostics(card);
+    let linkDiagnostics =
+      unresolvedLinks || searchResults
+        ? { ...unresolvedLinks, ...searchResults }
+        : undefined;
     let cardError = card?.error ?? response.pageUnusableError;
     if (cardError || !card) {
       let error = cardError?.error ?? {

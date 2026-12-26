@@ -442,6 +442,17 @@ export interface VisitorAccessPreview {
   unjudgedGrants: number;
 }
 
+// A type whose cards only a search in a card's template shows. The rules open
+// it only when it is chosen.
+export interface VisitorAccessFoundType {
+  targetType: { module: string; name: string };
+  included: boolean;
+  cards: VisitorAccessCard[];
+  count: number;
+  // Folders, or the file of a card at the realm's root.
+  paths: string[];
+}
+
 export interface VisitorAccessReport {
   homeCardId?: string;
   redirectTo?: string;
@@ -451,13 +462,20 @@ export interface VisitorAccessReport {
   options: Partial<
     Record<
       VisitorAccessOption,
-      { rules: VisitorAccessRule[]; preview: VisitorAccessPreview }
+      {
+        rules: VisitorAccessRule[];
+        preview: VisitorAccessPreview;
+        foundTypes: VisitorAccessFoundType[];
+      }
     >
   >;
 }
 
 export interface VisitorAccessInput {
   realmURL: string;
+  // The found types to open, by type key (`<module>/<name>`). Omit it to get
+  // the ones the dialog's saved rules open.
+  found?: string[];
 }
 
 // Asks what the Host URLs dialog can open to visitors who aren't signed in,
@@ -469,6 +487,10 @@ export const visitorAccess: RealmOperation<
 > = async (client, input) => {
   let url = new URL(`${hostURLEndpoint(client)}/visitor-access`);
   url.searchParams.set('realm', ensureTrailingSlash(input.realmURL));
+  if (input.found) {
+    // An empty value chooses none.
+    url.searchParams.set('found', input.found.join(' '));
+  }
   let response = await hostURLRequest(client, url.href, { method: 'GET' });
   let json = (await response.json()) as {
     data: { attributes: VisitorAccessReport };

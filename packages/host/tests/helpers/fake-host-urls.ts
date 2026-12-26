@@ -74,6 +74,7 @@ export function visitorAccessOptions(): VisitorAccessReport['options'] {
         truncated: false,
         unjudgedGrants: 0,
       },
+      foundTypes: [],
     },
   };
 }
@@ -95,6 +96,12 @@ export class FakeHostURLs {
   // Whether the realm's permissions let everyone read it.
   everyoneCanRead = false;
   visitorAccessOptions: VisitorAccessReport['options'] = visitorAccessOptions();
+  // The options to report for the found types the dialog asks to open, in
+  // place of `visitorAccessOptions`, and the choices it asked for.
+  visitorAccessFor:
+    | ((found: string[]) => VisitorAccessReport['options'])
+    | undefined;
+  foundRequests: (string[] | undefined)[] = [];
   // A policy card to report in place of the one realm.json names, for a
   // pointer to another realm.
   policyCardOverride: string | undefined;
@@ -122,24 +129,34 @@ export class FakeHostURLs {
     });
     // The policy pointer is read from the test realm's realm.json, so a test
     // sees the pointer the dialog writes.
-    stub('visitorAccess', async (): Promise<VisitorAccessReport> => {
-      let policyCard = this.policyCardOverride;
-      if (!policyCard) {
-        let { content } = await (getService('card-service') as any).getSource(
-          new URL('realm.json', testRealmURL),
-        );
-        let pointer = JSON.parse(content)?.data?.attributes?.policy;
-        policyCard =
-          typeof pointer === 'string' && pointer ? pointer : undefined;
-      }
-      return {
-        homeCardId: `${testRealmURL}index`,
-        everyoneCanRead: this.everyoneCanRead,
-        ...(policyCard ? { policyCard } : {}),
-        policyCardInRealm: Boolean(policyCard?.startsWith(testRealmURL)),
-        options: this.visitorAccessOptions,
-      };
-    });
+    stub(
+      'visitorAccess',
+      async (
+        _realmURL: string,
+        found?: string[],
+      ): Promise<VisitorAccessReport> => {
+        this.foundRequests.push(found);
+        let policyCard = this.policyCardOverride;
+        if (!policyCard) {
+          let { content } = await (getService('card-service') as any).getSource(
+            new URL('realm.json', testRealmURL),
+          );
+          let pointer = JSON.parse(content)?.data?.attributes?.policy;
+          policyCard =
+            typeof pointer === 'string' && pointer ? pointer : undefined;
+        }
+        return {
+          homeCardId: `${testRealmURL}index`,
+          everyoneCanRead: this.everyoneCanRead,
+          ...(policyCard ? { policyCard } : {}),
+          policyCardInRealm: Boolean(policyCard?.startsWith(testRealmURL)),
+          options:
+            found && this.visitorAccessFor
+              ? this.visitorAccessFor(found)
+              : this.visitorAccessOptions,
+        };
+      },
+    );
     stub('fetchBoxelClaimedDomain', async () => this.claimedDomain);
     // The realm's permission that lets everyone read it, which the realm
     // service changes.

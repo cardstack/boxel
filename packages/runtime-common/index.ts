@@ -22,6 +22,7 @@ import type {
 } from './capture-spec.ts';
 import type { ErrorEntry, RenderErrorSummary } from './error.ts';
 import type { UnresolvedHostRouteLinkRecord } from './host-route-link.ts';
+import type { TemplateSearchResults } from './dependency-tracker.ts';
 export { describeError } from './describe-error.ts';
 import {
   isPrefixForm,
@@ -670,6 +671,11 @@ export interface RenderResponse extends PrerenderMeta {
   // How many distinct links that didn't resolve were left out of
   // `unresolvedHostRouteLinks` because it was full. Absent when none were.
   unresolvedHostRouteLinksDropped?: number;
+  // The cards a search in the card's templates returned in its format
+  // renders, which a prerender-html visit stores on the card's
+  // `prerendered_html` row. Absent from a prerenderer that doesn't read them
+  // (the in-browser twin).
+  templateSearchResults?: TemplateSearchResults;
 }
 
 // `ErrorEntry` lives in `./error.ts` alongside the `SerializedError` it wraps;
@@ -1269,6 +1275,15 @@ export interface Diagnostics
   // when every link resolved.
   unresolvedHostRouteLinks?: UnresolvedHostRouteLinkRecord[];
   unresolvedHostRouteLinksDropped?: number;
+  // On a `prerendered_html` instance row: the cards a search in the card's
+  // templates returned in its format renders (`TemplateSearchResults`), as
+  // the search named them. A render records no dep for a result it shows
+  // from its prerendered HTML, so this is the only record that the card
+  // shows it. `templateSearchResultsTruncated` is true when results past
+  // `MAX_TEMPLATE_SEARCH_RESULTS` were left out. Both are absent when no
+  // search returned anything.
+  templateSearchResults?: string[];
+  templateSearchResultsTruncated?: boolean;
   invalidationId?: string;
   passId?: string;
   indexedAt?: number;
