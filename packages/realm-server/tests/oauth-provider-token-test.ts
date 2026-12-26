@@ -1819,7 +1819,8 @@ module(basename(import.meta.filename), function () {
         }
         return response.status;
       };
-      // The user asks something a moment after connecting.
+      // The code exchange took one of the grant's tokens, which has refilled
+      // by the time the user first asks for something.
       clock.tick(refillMs);
 
       let atOnce: number[] = [];

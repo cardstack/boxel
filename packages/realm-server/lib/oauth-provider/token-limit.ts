@@ -6,9 +6,10 @@
 //   connection's tool calls (`rate.call` in `@cardstack/mcp-server`'s
 //   `limits.ts`): 60 at once, refilling one a second. Some clients, ChatGPT
 //   among them, refresh before every tool call, however new their access
-//   token, so a refresh is never refused before the tool call it comes with
-//   would be. Not per address or per client: a hosted client refreshes every
-//   user's tokens from a few server addresses.
+//   token, so a refresh is refused no sooner than the tool call it comes
+//   with would be, except within a second of connecting, while the token the
+//   code exchange took refills. Not per address or per client: a hosted
+//   client refreshes every user's tokens from a few server addresses.
 // - Failed attempts, for requests that name no code or refresh token the
 //   provider issued to the client they name, name a code without the
 //   verifier its PKCE challenge needs or with another redirect URI, don't
