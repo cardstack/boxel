@@ -1,10 +1,21 @@
+import type Koa from 'koa';
 import { SupportedMimeType } from '@cardstack/runtime-common';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
-import { setContextResponse } from '../middleware/index.ts';
-import { callerTarget, type ServeCodec } from '../realm-procedures/http.ts';
-import type {
-  CreateStripeSessionInput,
-  StripeSession,
+import {
+  sendResponseForBadRequest,
+  setContextResponse,
+} from '../middleware/index.ts';
+import {
+  answeringFailures,
+  callerTarget,
+  serve,
+  type ServeCodec,
+} from '../realm-procedures/http.ts';
+import type { RealmServerDeps } from '../realm-procedures/server.ts';
+import {
+  createStripeSession,
+  type CreateStripeSessionInput,
+  type StripeSession,
 } from '../realm-procedures/procedures/stripe-session.ts';
 
 // `POST /_stripe-session`: a Stripe page for the caller to pay on. The
@@ -12,7 +23,7 @@ import type {
 // (`realm-procedures/procedures/stripe-session.ts`), which `serve` runs: the
 // call names nothing but its caller, its query parameters are handed to the
 // work as they came, which checks them, and the page is answered as JSON.
-export const createStripeSessionCodec: ServeCodec<
+const createStripeSessionCodec: ServeCodec<
   CreateStripeSessionInput,
   StripeSession,
   UserRequester
@@ -37,3 +48,19 @@ export const createStripeSessionCodec: ServeCodec<
     );
   },
 };
+
+// The route: what Stripe or the database fails at is answered 400, naming
+// what went wrong, as the route has always answered it.
+export function handleCreateStripeSessionRequest(
+  server: RealmServerDeps,
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  return answeringFailures(
+    serve(createStripeSession, server, createStripeSessionCodec),
+    async (ctxt, error) => {
+      await sendResponseForBadRequest(
+        ctxt,
+        `Failed to create Stripe session: ${(error as Error).message}`,
+      );
+    },
+  );
+}

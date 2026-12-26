@@ -32,7 +32,6 @@ import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts
 import { editWorkspaces } from './realm-procedures/procedures/edit-workspaces.ts';
 import { readUserDisplayName } from './realm-procedures/procedures/user-display-name.ts';
 import { createUser, fetchUser } from './realm-procedures/procedures/user.ts';
-import { createStripeSession } from './realm-procedures/procedures/stripe-session.ts';
 import { capture } from './realm-procedures/procedures/capture.ts';
 import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
 import { visitorAccess } from './realm-procedures/procedures/visitor-access.ts';
@@ -143,7 +142,7 @@ import {
   inviteCheckCodec,
 } from './handlers/handle-invite-check.ts';
 import { checkInvite } from './realm-procedures/procedures/invite-check.ts';
-import { createStripeSessionCodec } from './handlers/handle-create-stripe-session.ts';
+import { handleCreateStripeSessionRequest } from './handlers/handle-create-stripe-session.ts';
 import { requestForwardCodec } from './handlers/handle-request-forward.ts';
 import { requestForward } from './realm-procedures/procedures/request-forward.ts';
 import {
@@ -655,7 +654,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_stripe-session',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    serve(createStripeSession, server, createStripeSessionCodec),
+    handleCreateStripeSessionRequest(server),
   );
   router.get(
     '/_user',

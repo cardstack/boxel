@@ -60,9 +60,9 @@ export const createStripeSessionDescriptor = {
 type Reads = Pick<RealmServerDeps, 'dbAdapter'>;
 
 // A caller with no account is refused `not-found`, and a parameter that is
-// missing or names no plan or price `invalid-input`. Anything Stripe or the
-// database refuses or fails at is refused `invalid-input` too, naming what
-// went wrong, which the route has always answered as a bad request.
+// missing or names no plan or price `invalid-input`. What Stripe or the
+// database refuses or fails at throws, for the caller to answer: the route
+// answers it as a bad request (`handlers/handle-create-stripe-session.ts`).
 export const createStripeSession: ServerProcedure<
   CreateStripeSessionInput,
   StripeSession,
@@ -76,144 +76,137 @@ async function createStripeSessionRun(
   { dbAdapter }: Reads,
 ): Promise<StripeSession | Refusal> {
   let { requester } = clearance;
-  try {
-    let user = await getUserByMatrixUserId(dbAdapter, requester.bearer);
-    if (!user) {
-      return notFound(requester, 'user is not found');
+  let user = await getUserByMatrixUserId(dbAdapter, requester.bearer);
+  if (!user) {
+    return notFound(requester, 'user is not found');
+  }
+
+  const stripe = getStripe();
+
+  if (!input.returnUrl) {
+    return invalidInput(requester, 'returnUrl parameter is required');
+  }
+  let returnUrl = decodeURIComponent(input.returnUrl);
+
+  let stripeCustomerEmail = user.stripeCustomerEmail || input.email;
+  if (!stripeCustomerEmail) {
+    return invalidInput(requester, 'email parameter is required');
+  }
+
+  // A caller with a Stripe customer pays as it; anyone else gets one.
+  let stripeCustomerId = user.stripeCustomerId;
+  if (!stripeCustomerId) {
+    const customer = await stripe.customers.create({
+      email: stripeCustomerEmail,
+    });
+    stripeCustomerId = customer.id;
+
+    let { valueExpressions, nameExpressions } = asExpressions({
+      stripe_customer_id: stripeCustomerId,
+      stripe_customer_email: customer.email,
+    });
+    await query(dbAdapter, [
+      ...update('users', nameExpressions, valueExpressions),
+      ` WHERE id = `,
+      param(user.id),
+    ]);
+  }
+
+  let planName = input.plan;
+  if (planName) {
+    const plan = await getPlanByName(dbAdapter, planName);
+    if (!plan) {
+      return invalidInput(requester, `Invalid plan name: ${planName}`);
     }
 
-    const stripe = getStripe();
+    const subscriptions = await stripe.subscriptions.list({
+      customer: stripeCustomerId,
+      status: 'active',
+      limit: 1,
+    });
 
-    if (!input.returnUrl) {
-      return invalidInput(requester, 'returnUrl parameter is required');
-    }
-    let returnUrl = decodeURIComponent(input.returnUrl);
-
-    let stripeCustomerEmail = user.stripeCustomerEmail || input.email;
-    if (!stripeCustomerEmail) {
-      return invalidInput(requester, 'email parameter is required');
-    }
-
-    // A caller with a Stripe customer pays as it; anyone else gets one.
-    let stripeCustomerId = user.stripeCustomerId;
-    if (!stripeCustomerId) {
-      const customer = await stripe.customers.create({
-        email: stripeCustomerEmail,
-      });
-      stripeCustomerId = customer.id;
-
-      let { valueExpressions, nameExpressions } = asExpressions({
-        stripe_customer_id: stripeCustomerId,
-        stripe_customer_email: customer.email,
-      });
-      await query(dbAdapter, [
-        ...update('users', nameExpressions, valueExpressions),
-        ` WHERE id = `,
-        param(user.id),
-      ]);
-    }
-
-    let planName = input.plan;
-    if (planName) {
-      const plan = await getPlanByName(dbAdapter, planName);
-      if (!plan) {
-        return invalidInput(requester, `Invalid plan name: ${planName}`);
-      }
-
-      const subscriptions = await stripe.subscriptions.list({
+    if (subscriptions.data.length > 0) {
+      const portalSession = await stripe.billingPortal.sessions.create({
         customer: stripeCustomerId,
-        status: 'active',
-        limit: 1,
+        return_url: returnUrl,
       });
-
-      if (subscriptions.data.length > 0) {
-        const portalSession = await stripe.billingPortal.sessions.create({
-          customer: stripeCustomerId,
-          return_url: returnUrl,
-        });
-        return {
-          url: portalSession.url,
-          type: 'portal',
-          message:
-            'You already have an active subscription. Redirecting to manage your subscription...',
-        };
-      }
-
-      // The checkout charges the product's default price.
-      const product = await stripe.products.retrieve(plan.stripePlanId);
-
-      const session = await stripe.checkout.sessions.create({
-        customer: stripeCustomerId,
-        line_items: [
-          {
-            price: product.default_price as string,
-            quantity: 1,
-          },
-        ],
-        mode: 'subscription',
-        success_url: returnUrl,
-        cancel_url: returnUrl,
-        payment_method_data: {
-          allow_redisplay: 'always', // This is the important part - this is why we use a checkout session instead of payment links (to reuse payment methods previously used so that users don't have to re-enter their payment method)
-        },
-        metadata: {
-          plan_name: planName,
-          plan_id: plan.id,
-          user_id: user.id,
-        },
-      });
-      return { url: session.url, sessionId: session.id, type: 'checkout' };
+      return {
+        url: portalSession.url,
+        type: 'portal',
+        message:
+          'You already have an active subscription. Redirecting to manage your subscription...',
+      };
     }
 
-    let aiTokenAmount = input.aiTokenAmount;
-    if (!aiTokenAmount) {
-      return invalidInput(
-        requester,
-        'Either aiTokenAmount or plan parameter is required',
-      );
-    }
-
-    let priceInUsd = EXTRA_TOKENS_PRICING[parseInt(aiTokenAmount)];
-    if (!priceInUsd) {
-      return invalidInput(
-        requester,
-        `invalid aiTokenAmount. Valid values are: ${Object.keys(EXTRA_TOKENS_PRICING).join(', ')}`,
-      );
-    }
+    // The checkout charges the product's default price.
+    const product = await stripe.products.retrieve(plan.stripePlanId);
 
     const session = await stripe.checkout.sessions.create({
       customer: stripeCustomerId,
       line_items: [
         {
-          price_data: {
-            currency: 'usd',
-            product_data: {
-              name: `${Number(aiTokenAmount).toLocaleString('en-US')} AI credits`,
-            },
-            unit_amount: priceInUsd * 100,
-          },
+          price: product.default_price as string,
           quantity: 1,
         },
       ],
-      mode: 'payment',
+      mode: 'subscription',
       success_url: returnUrl,
       cancel_url: returnUrl,
-      payment_intent_data: {
-        setup_future_usage: 'off_session',
-      },
       payment_method_data: {
         allow_redisplay: 'always', // This is the important part - this is why we use a checkout session instead of payment links (to reuse payment methods previously used so that users don't have to re-enter their payment method)
       },
       metadata: {
-        credit_reload_amount: aiTokenAmount,
+        plan_name: planName,
+        plan_id: plan.id,
         user_id: user.id,
       },
     });
     return { url: session.url, sessionId: session.id, type: 'checkout' };
-  } catch (error: any) {
+  }
+
+  let aiTokenAmount = input.aiTokenAmount;
+  if (!aiTokenAmount) {
     return invalidInput(
       requester,
-      `Failed to create Stripe session: ${error.message}`,
+      'Either aiTokenAmount or plan parameter is required',
     );
   }
+
+  let priceInUsd = EXTRA_TOKENS_PRICING[parseInt(aiTokenAmount)];
+  if (!priceInUsd) {
+    return invalidInput(
+      requester,
+      `invalid aiTokenAmount. Valid values are: ${Object.keys(EXTRA_TOKENS_PRICING).join(', ')}`,
+    );
+  }
+
+  const session = await stripe.checkout.sessions.create({
+    customer: stripeCustomerId,
+    line_items: [
+      {
+        price_data: {
+          currency: 'usd',
+          product_data: {
+            name: `${Number(aiTokenAmount).toLocaleString('en-US')} AI credits`,
+          },
+          unit_amount: priceInUsd * 100,
+        },
+        quantity: 1,
+      },
+    ],
+    mode: 'payment',
+    success_url: returnUrl,
+    cancel_url: returnUrl,
+    payment_intent_data: {
+      setup_future_usage: 'off_session',
+    },
+    payment_method_data: {
+      allow_redisplay: 'always', // This is the important part - this is why we use a checkout session instead of payment links (to reuse payment methods previously used so that users don't have to re-enter their payment method)
+    },
+    metadata: {
+      credit_reload_amount: aiTokenAmount,
+      user_id: user.id,
+    },
+  });
+  return { url: session.url, sessionId: session.id, type: 'checkout' };
 }

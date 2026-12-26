@@ -364,7 +364,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(refusal.message, 'returnUrl parameter is required');
     });
 
-    test('Stripe failing is refused invalid-input, naming what went wrong', async function (assert) {
+    test('Stripe failing throws, rather than refusing the call', async function (assert) {
       let userId = `@stripe-${uuidv4()}:localhost`;
       await insertUser(db, userId, 'cus_down', 'down@example.test');
       stubs.push(
@@ -372,13 +372,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           .stub(getStripe().checkout.sessions, 'create')
           .rejects(new Error('Stripe is down')),
       );
-      let refusal = refusalOf(
-        await outcomeOf(createStripeSession, sessionOf(userId), params),
-      );
-      assert.deepEqual(refusal.reason, { code: 'invalid-input' });
-      assert.strictEqual(
-        refusal.message,
-        'Failed to create Stripe session: Stripe is down',
+      await assert.rejects(
+        outcomeOf(createStripeSession, sessionOf(userId), params),
+        /Stripe is down/,
       );
     });
 
