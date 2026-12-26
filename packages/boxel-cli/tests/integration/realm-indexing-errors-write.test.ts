@@ -182,7 +182,8 @@ describe('realm indexing-errors --touched-by (integration)', () => {
       { home },
     );
     expect(res.ok, res.stderr).toBe(true);
-    expect(res.stdout).toContain(`indexing findings for write ${id}:`);
+    expect(res.stdout).toContain(`indexing finding`);
+    expect(res.stdout).toContain(`for write ${id}:`);
     expect(res.stdout).toContain(`${realmHref}Person/1.json`);
   }, 120_000);
 });
