@@ -64,12 +64,12 @@ const PUBLIC_REALMS = ['public', 'archived-public'];
 // recording or to the inverse that moves these is a deliberate one,
 // re-counted here.
 const WORDED: Record<string, number> = {
-  'authentication-required': 1283,
-  archived: 169,
-  'token-refused': 202,
-  forbidden: 166,
-  'insufficient-scope': 146,
-  'shown as sign-in': 24,
+  'authentication-required': 1367,
+  archived: 189,
+  'token-refused': 222,
+  forbidden: 169,
+  'insufficient-scope': 152,
+  'shown as sign-in': 26,
 };
 
 // The recording names the realm `<realm>/` and the server `<origin>`. The
