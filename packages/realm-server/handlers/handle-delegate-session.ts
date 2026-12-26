@@ -6,7 +6,7 @@
 import { SupportedMimeType } from '@cardstack/runtime-common';
 import type { ServiceRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
-  fetchRequestFromContext,
+  readRequestText,
   sendResponseForBadRequest,
   sendResponseForError,
   setContextResponse,
@@ -24,7 +24,7 @@ export const delegateSessionCodec: ServeCodec<
 > = {
   target: serverTarget,
   async input(ctxt) {
-    return { body: await (await fetchRequestFromContext(ctxt)).text() };
+    return { body: await readRequestText(ctxt) };
   },
   async encode(ctxt, outcome) {
     switch (outcome.kind) {

@@ -38,6 +38,7 @@ function signedPost(
     signature?: string;
     omitTimestamp?: boolean;
     omitSignature?: boolean;
+    contentType?: string;
   } = {},
 ) {
   let timestamp = String(opts.timestamp ?? Date.now());
@@ -50,7 +51,7 @@ function signedPost(
     );
   let req = request
     .post('/_delegate-session')
-    .set('Content-Type', 'application/json');
+    .set('Content-Type', opts.contentType ?? 'application/json');
   if (!opts.omitTimestamp) {
     req = req.set(DELEGATED_USER_REALM_SESSION_TIMESTAMP_HEADER, timestamp);
   }
@@ -121,6 +122,20 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         claims.exp - claims.iat,
         30 * 60,
         'token lives for 30 minutes',
+      );
+    });
+
+    test('reads a signed body sent as octet-stream once, for the signature and the session alike', async function (assert) {
+      let response = await signedPost(
+        request,
+        JSON.stringify({ onBehalfOf, realm: testRealmHref }),
+        { contentType: 'application/octet-stream' },
+      );
+      assert.strictEqual(response.status, 200, 'HTTP 200');
+      assert.strictEqual(
+        response.body.realm,
+        testRealmHref,
+        'the procedure read the body the signature was checked over',
       );
     });
 

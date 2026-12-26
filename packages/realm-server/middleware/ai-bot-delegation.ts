@@ -7,8 +7,9 @@
 // with. Otherwise the caller is the ai-bot service, which the realm server's
 // Clear admits only on the route that names it.
 //
-// The signature covers the body, so this reads it; the codec reads it again
-// from the request's cached body (`fetchRequestFromContext`).
+// The signature covers the body, so this reads it with `readRequestText`,
+// which keeps the text on the context whatever its content type, and the
+// codec reads that same text.
 
 import type Koa from 'koa';
 import { logger } from '@cardstack/runtime-common';
@@ -19,7 +20,7 @@ import {
 } from '@cardstack/runtime-common/user-delegated-realm-server-session';
 import { tagGuard } from '../lib/route-guards.ts';
 import {
-  fetchRequestFromContext,
+  readRequestText,
   sendResponseForError,
   sendResponseForUnauthorizedRequest,
   setRequester,
@@ -40,12 +41,11 @@ export function aiBotDelegationAuthorization(
       );
       return;
     }
-    let request = await fetchRequestFromContext(ctxt);
     let auth = verifyDelegatedUserRealmSessionRequest({
       secret: aiBotDelegationSecret,
       timestamp: ctxt.get(DELEGATED_USER_REALM_SESSION_TIMESTAMP_HEADER),
       signature: ctxt.get(DELEGATED_USER_REALM_SESSION_SIGNATURE_HEADER),
-      rawBody: await request.text(),
+      rawBody: await readRequestText(ctxt),
       now: Date.now(),
     });
     if (!auth.ok) {
