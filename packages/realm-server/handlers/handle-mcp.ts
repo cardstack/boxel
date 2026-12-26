@@ -35,6 +35,7 @@ import type {
   Downloads,
   Limits,
   McpHandlerOptions,
+  McpResource,
   McpTool,
 } from '@cardstack/mcp-server/src/types';
 import {
@@ -71,6 +72,7 @@ export function mcpHandler({
   issuer,
   resource,
   tools,
+  resources,
   limits,
   takeCall,
   realmAccess,
@@ -81,6 +83,9 @@ export function mcpHandler({
   issuer: string;
   resource: OAuthResource;
   tools: readonly McpTool[];
+  // The resources it serves. Empty, it declares no `resources` capability,
+  // as when the probe is off (`lib/mcp-probe.ts`).
+  resources: readonly McpResource<RealmServerMcpCaller>[];
   // The size, time and rate limits each tool call is held to. The handler
   // applies the size and time limits, and takes each call's token from its
   // connection's `call` bucket through `takeCall`; `realmAccess` takes the
@@ -105,6 +110,7 @@ export function mcpHandler({
     hashInput: mcpInputHasher(realmSecretSeed),
     docs,
     tools,
+    ...(resources.length > 0 ? { resources } : {}),
     // A `boxel:write` connection reads too, as its ceiling does.
     scopeIncludes: includedScopes(resource.scopes),
   });

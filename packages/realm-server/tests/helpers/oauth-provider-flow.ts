@@ -104,6 +104,7 @@ export async function startOAuthProviderServer(
     mode,
     loopbackNetworkCheck,
     mcpTools,
+    mcpProbe,
     realmPath,
     extraFiles,
     permissions,
@@ -130,6 +131,8 @@ export async function startOAuthProviderServer(
     loopbackNetworkCheck?: LoopbackNetworkCheck;
     // Tools added to the MCP server at `/mcp`.
     mcpTools?: readonly McpTool[];
+    // Serves the MCP probe at `/mcp` (`lib/mcp-probe.ts`).
+    mcpProbe?: boolean;
     // Where the server's realm is mounted, such as `test/`: at the server's
     // root unless a test names a path. A server with a realm at its root
     // creates no other realm.
@@ -173,6 +176,7 @@ export async function startOAuthProviderServer(
     ...(testResources ? { oauthTestResources: testResources } : {}),
     ...(documentOrigins ? { oauthTestDocumentOrigins: documentOrigins } : {}),
     ...(mcpTools ? { mcpTestTools: mcpTools } : {}),
+    ...(mcpProbe ? { mcpProbe } : {}),
   });
   onRealm?.(testRealm);
   return testRealmHttpServer;

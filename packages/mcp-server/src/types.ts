@@ -7,7 +7,11 @@
 // tool may use, served call by call; the documentation is `Docs`
 // (`docs.ts`); the other collaborators are empty until a tool needs one.
 
-import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
+import type {
+  CallToolResult,
+  Resource,
+  Tool,
+} from '@modelcontextprotocol/sdk/types.js';
 import type { Outcome, RealmAccess, RealmRefusal } from './realm-access.ts';
 import type { Docs } from './docs.ts';
 
@@ -77,6 +81,43 @@ export interface TokenBucket {
 export interface Telemetry<C extends McpCaller = McpCaller> {
   toolCall(record: McpToolCallRecord, caller: C): void;
   toolThrew(tool: string, error: unknown, caller: C): void;
+  // Told of each `resources/read` request once, after it is answered, where
+  // the handler serves resources. None: such a read isn't recorded.
+  resourceRead?(record: McpResourceReadRecord, caller: C): void;
+}
+
+// One `resources/read` request, as `Telemetry.resourceRead` is told of it:
+// which resource, how it ended and how long it took, never its content.
+export interface McpResourceReadRecord {
+  // The resource's URI, only when it names one the handler serves, since it
+  // is text the client chose.
+  uri?: string;
+  scopes: readonly string[];
+  // `ok` when the resource was answered; `unknown-resource` when the URI
+  // names none the caller is served; `invalid-request` when it names one but
+  // the request was refused before it was read (a wrong `Accept`, say);
+  // `error` when its read threw.
+  outcome: 'ok' | 'unknown-resource' | 'invalid-request' | 'error';
+  latencyMs: number;
+}
+
+// A resource the handler serves through `resources/list` and
+// `resources/read`, such as an MCP Apps page (`ui://…`). Like a tool, it
+// names the scope it needs: it is listed and read only for a caller holding
+// that scope or one that includes it, and one that names none is never
+// served.
+export interface McpResource<C extends McpCaller = McpCaller> {
+  scope: string;
+  // What `resources/list` shows for it.
+  definition: Resource;
+  // Its content, read afresh for each `resources/read`.
+  read(caller: C): Promise<McpResourceContents>;
+}
+
+export interface McpResourceContents {
+  text: string;
+  // The contents item's `_meta`, such as an MCP Apps page's `ui.csp`.
+  _meta?: Record<string, unknown>;
 }
 
 // What the server knows of a request's caller, from whoever mounted it and
@@ -284,6 +325,10 @@ export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   // The tools served: exactly these when given, else the server's own
   // (`MCP_TOOLS`). The realm server passes its own plus any a test adds.
   tools?: readonly McpTool<C>[];
+  // The resources served. Given, `initialize` declares the `resources`
+  // capability and the handler answers `resources/list` and
+  // `resources/read`; not given, it declares and answers neither.
+  resources?: readonly McpResource<C>[];
   // The scopes each scope includes, by name: a caller holding a scope holds
   // each it includes too, for listing and running tools. Whoever mounts the
   // handler owns the scopes, so it says; on the realm server a `write` scope

@@ -1,5 +1,7 @@
-// The `boxel:mcp` channel: one JSON line for each tool call at `/mcp`, and one
-// for each call a rate bucket refused or that took from a prerender bucket. The
+// The `boxel:mcp` channel: one JSON line for each tool call at `/mcp`, one for
+// each resource read, one for each call a rate bucket refused or that took
+// from a prerender bucket, and, where the probe is on, one for each probe
+// record (`lib/mcp-probe.ts`). The
 // MCP server records the call (`McpToolCallRecord`) through
 // its `telemetry` collaborator; this adds who called, as the OAuth provider's
 // events name a caller: the client as `clientIdForLogs` names it, and the
@@ -17,9 +19,11 @@ import type { Requester } from '@cardstack/runtime-common/realm-procedures/reque
 import type { RateBucket } from '@cardstack/runtime-common/realm-procedures/contract';
 import type {
   McpCaller,
+  McpResourceReadRecord,
   McpToolCallRecord,
   Telemetry,
 } from '@cardstack/mcp-server/src/types';
+import type { ProbeResults } from '@cardstack/mcp-server/src/tools/probe';
 import { clientIdForLogs } from './oauth-provider/client-metadata-document.ts';
 import { pseudonym, type Pseudonym } from './oauth-provider/events.ts';
 
@@ -66,7 +70,61 @@ export const mcpTelemetry: Telemetry<RealmServerMcpCaller> = {
   toolThrew(tool, error) {
     Sentry.captureException(error, { tags: { mcpTool: tool } });
   },
+  resourceRead(record, { oauthCaller }) {
+    let event: McpResourceReadEvent = {
+      event: 'resource-read',
+      ...record,
+      client: clientIdForLogs(oauthCaller.clientId),
+      user: pseudonym(oauthCaller.userId),
+      grant: pseudonym(oauthCaller.grantId),
+    };
+    log[record.outcome === 'error' ? 'warn' : 'info'](
+      JSON.stringify({
+        channel: MCP_CHANNEL,
+        ...event,
+        message: `resource read: ${record.uri ?? 'an unknown resource'} ${record.outcome}, client ${event.client}, ${record.latencyMs}ms`,
+      }),
+    );
+  },
 };
+
+export interface McpResourceReadEvent extends McpResourceReadRecord {
+  event: 'resource-read';
+  client: string;
+  user: Pseudonym;
+  grant: Pseudonym;
+}
+
+// One `boxel_probe_record` call's results (`lib/mcp-probe.ts`). Each is a
+// value from the probe's fixed vocabulary, which the tool checked, so the
+// line holds nothing a card or the page chose freely.
+export interface McpProbeRecordEvent {
+  event: 'probe-record';
+  results: ProbeResults;
+  client: string;
+  user: Pseudonym;
+  grant: Pseudonym;
+}
+
+export function logProbeRecord(
+  results: ProbeResults,
+  { oauthCaller }: RealmServerMcpCaller,
+): void {
+  let event: McpProbeRecordEvent = {
+    event: 'probe-record',
+    results,
+    client: clientIdForLogs(oauthCaller.clientId),
+    user: pseudonym(oauthCaller.userId),
+    grant: pseudonym(oauthCaller.grantId),
+  };
+  log.info(
+    JSON.stringify({
+      channel: MCP_CHANNEL,
+      ...event,
+      message: `probe record: ${results.phase ?? 'no phase'}, client ${event.client}`,
+    }),
+  );
+}
 
 // The plain sentence a person reads, e.g. `tool call: boxel_read_card ok,
 // client boxel-cli, 12ms`, and for a write that was checked, `, check
