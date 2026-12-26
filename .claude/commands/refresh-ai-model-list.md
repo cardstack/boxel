@@ -1,0 +1,13 @@
+---
+description: Refresh the AI assistant's default model list in cardstack/boxel-catalog to the latest models from each lab, run the hello-world eval on every added model, and open a PR with the results. Usage /refresh-ai-model-list
+---
+
+Update the AI assistant's default model list in cardstack/boxel-catalog (`SystemCard/default.json` and its `ModelConfiguration` cards) using this rule: the 2–3 latest models from each major lab (such as Anthropic, OpenAI, Google, xAI, DeepSeek, Moonshot, Qwen and Mistral), plus a fast, cheap "goldilocks" model such as Haiku. Drop models OpenRouter no longer lists, and keep the old ModelConfiguration cards so users' own system cards that link to them still resolve. Each new card must link to an OpenRouterModel card that exists in production and staging.
+
+Show me the proposed list, marking which models it adds and which it removes, and wait for my approval before you edit anything.
+
+Then create a Linear ticket and open a boxel-catalog PR. The host refuses to open an assistant room on a model the list doesn't offer, so search the catalog for code that passes a removed model to `UseAiAssistantCommand` and fix it in the same PR. Run the hello-world eval (`pnpm eval:models` in packages/ai-assistant-evals, with the added models in `EVAL_MODELS`) on every added model against the local stack, using the PR's cards. The local stack serves the catalog from `packages/catalog/contents`: note its branch and stash any uncommitted changes before you switch it to the PR's branch, and put both back afterwards. Before you blame a model for a failure, read its room, and rerun each failure once. Drop a model only when both runs end in `model-failure` for the same reason; a host, bot or runner failure says nothing about the model, so report it instead. Put a results table in the PR description (result, model, turns, cost, time, notes) and say why each dropped model was dropped.
+
+This repo also names models that go stale with the list: `DEFAULT_FALLBACK_MODELS` in `packages/runtime-common/matrix-constants.ts`, the default models of the AI assistant evals (`DEFAULT_MODELS` in `run-eval.ts`, and the `EVAL_MODELS` default in `assistant-eval.spec.ts` and `progress-reporter.ts`), and the recommended models in `.claude/commands/run-ai-assistant-eval.md`. Update those that name a removed model in a boxel PR.
+
+If the picker doesn't offer a model locally, check that its OpenRouterModel card loads on the local realm server. If the card's file is missing from `packages/openrouter-realm/OpenRouterModel`, run `pnpm openrouter:sync` from the repo root and wait for the job to finish. If the file is there, a stale "deleted" row in the local index can hide it, and touching the file reindexes it.
