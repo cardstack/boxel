@@ -17,7 +17,8 @@ import { DBRateLimitStore } from '@cardstack/runtime-common';
 import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import Router from '@koa/router';
-import handleCreateSessionRequest from './handlers/handle-create-session.ts';
+import { serverSessionCodec } from './handlers/handle-create-session.ts';
+import { createServerSession } from './realm-procedures/procedures/create-server-session.ts';
 import type { CreateRealmDeps } from './handlers/create-realm.ts';
 import handleCreateRealmRequest from './handlers/handle-create-realm.ts';
 import handleDeleteRealm from './handlers/handle-delete-realm.ts';
@@ -62,7 +63,8 @@ import {
   handleSetPlatformSecret,
   handleShowPlatformSecret,
 } from './handlers/handle-platform-secrets.ts';
-import { handleDiagnosticRenderToken } from './handlers/handle-diagnostic-render-token.ts';
+import { diagnosticRenderTokenCodec } from './handlers/handle-diagnostic-render-token.ts';
+import { mintDiagnosticSessions } from './realm-procedures/procedures/mint-diagnostic-sessions.ts';
 import { catalogRealmsCodec } from './handlers/handle-fetch-catalog-realms.ts';
 import handlePrefixRealmsRequest from './handlers/handle-prefix-realms.ts';
 import { publicRealmsCodec } from './handlers/handle-fetch-public-realms.ts';
@@ -159,11 +161,14 @@ import handleOpenRouterPassthrough from './handlers/handle-openrouter-passthroug
 import { postDeploymentCodec } from './handlers/handle-post-deployment.ts';
 import { runPostDeployment } from './realm-procedures/procedures/post-deployment.ts';
 import { handleCheckBoxelDomainAvailabilityRequest } from './handlers/handle-check-boxel-domain-availability.ts';
-import handleRealmAuth from './handlers/handle-realm-auth.ts';
+import { realmAuthCodec } from './handlers/handle-realm-auth.ts';
+import { mintRealmSessions } from './realm-procedures/procedures/mint-realm-sessions.ts';
 import { realmEventRoomsCodec } from './handlers/handle-realm-event-rooms.ts';
 import { findRealmEventRooms } from './realm-procedures/procedures/realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
-import handleDelegateSession from './handlers/handle-delegate-session.ts';
+import { delegateSessionCodec } from './handlers/handle-delegate-session.ts';
+import { mintDelegatedSession } from './realm-procedures/procedures/mint-delegated-session.ts';
+import { aiBotDelegationAuthorization } from './middleware/ai-bot-delegation.ts';
 import {
   connectCodeCodec,
   connectPreviewCodec,
@@ -234,7 +239,8 @@ import {
   handleDeleteWebhookCommandRequest,
 } from './handlers/handle-webhook-commands.ts';
 import handleWebhookReceiverRequest from './handlers/handle-webhook-receiver.ts';
-import handleRunCommand from './handlers/handle-run-command.ts';
+import { runCommandCodec } from './handlers/handle-run-command.ts';
+import { runCommand } from './realm-procedures/procedures/run-command.ts';
 import { captureCodec } from './handlers/handle-capture.ts';
 import { buildCreatePrerenderAuth } from './prerender/auth.ts';
 import { buildCreateOAuthTabAuth } from './lib/oauth-tab-token.ts';
@@ -585,9 +591,12 @@ export function createRoutes(args: CreateRoutesArgs) {
     onlyForHostAppPage(serve(readHostAppShell, server, hostAppShellCodec)),
     args.serveFromRealm,
   );
+  // Signing in: the Matrix OpenID token in the body is what the procedure
+  // exchanges, so the route reads no credential and admits anyone.
   router.post(
     '/_server-session',
-    checksItself('Matrix OpenID challenge', handleCreateSessionRequest(args)),
+    identifiesAnyone(),
+    serve(createServerSession, server, serverSessionCodec),
   );
   router.post(
     '/_create-realm',
@@ -629,14 +638,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_run-command',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleRunCommand({
-      dbAdapter: args.dbAdapter,
-      matrixClient: args.matrixClient,
-      prerenderer: args.prerenderer,
-      createPrerenderAuth,
-      createOAuthTabAuth,
-      boxelApi,
-    }),
+    serve(runCommand, server, runCommandCodec),
   );
   router.post(
     '/_stripe-webhook',
@@ -1302,7 +1304,7 @@ export function createRoutes(args: CreateRoutesArgs) {
       'diagnostic-render',
       args.serverURL,
     ),
-    handleDiagnosticRenderToken(args),
+    serve(mintDiagnosticSessions, server, diagnosticRenderTokenCodec),
   );
 
   // Grafana operator-action endpoints. All POST-only with
@@ -1365,18 +1367,19 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_realm-auth',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleRealmAuth(args),
+    serve(mintRealmSessions, server, realmAuthCodec),
   );
   router.post(
     '/_realm-event-rooms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     serve(findRealmEventRooms, server, realmEventRoomsCodec),
   );
-  // Shared-secret authenticated (HMAC over body + timestamp); auth is handled
-  // inside the handler because the signature covers the request body.
+  // ai-bot signs the body and a timestamp; its Identify verifies the
+  // signature, and Clear admits only ai-bot here.
   router.post(
     '/_delegate-session',
-    checksItself('ai-bot delegation signature', handleDelegateSession(args)),
+    aiBotDelegationAuthorization(args.aiBotDelegationSecret),
+    serve(mintDelegatedSession, server, delegateSessionCodec),
   );
   // Handles a request from a worker container, which signs with the secret it
   // shares with the realm server, dispatched on its `type`. Shared-secret authenticated (HMAC over body +

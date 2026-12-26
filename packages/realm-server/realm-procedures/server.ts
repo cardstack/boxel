@@ -8,16 +8,14 @@
 
 import type { OAuthScope } from '@cardstack/runtime-common/oauth-route-admission';
 import type { CreateOAuthTabAuth } from '@cardstack/runtime-common/oauth-tab-token';
+import type { CreatePrerenderAuth } from '@cardstack/runtime-common/tasks/index';
 import {
   executeProcedure,
   type Executed,
   type LimitsStep,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
-import type {
-  RealmPermissions,
-  ReportRunChange,
-} from '@cardstack/runtime-common';
+import type { ReportRunChange } from '@cardstack/runtime-common';
 import type { RateLimitStore } from '@cardstack/runtime-common';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { clear, type ClearHost } from './clear.ts';
@@ -55,11 +53,9 @@ export type RealmServerDeps = CreateRoutesArgs & {
   federatedRealms: FederatedRealms;
   // Mints the sessions a prerender tab reads realms with as a user
   // (`prerender/auth.ts`): one per realm in `permissions`, claiming exactly
-  // those permissions.
-  createPrerenderAuth: (
-    userId: string,
-    permissions: RealmPermissions,
-  ) => string;
+  // those permissions, and good only in those realms for a command's tab
+  // (`commandSession`).
+  createPrerenderAuth: CreatePrerenderAuth;
   // The counters the client telemetry route rate-limits beacons from nobody
   // with (`procedures/client-telemetry.ts`).
   telemetryRateLimitStore: RateLimitStore;
@@ -67,7 +63,7 @@ export type RealmServerDeps = CreateRoutesArgs & {
   // (`procedures/validate-skills.ts`).
   skillValidations: SkillValidations;
   // Mints the tab tokens a prerender tab reads realms with for an OAuth
-  // caller (`lib/oauth-tab-token.ts`), bound to the caller's grant.
+  // caller (`runtime-common/oauth-tab-token.ts`), bounded by its grant.
   createOAuthTabAuth: CreateOAuthTabAuth;
 };
 
