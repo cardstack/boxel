@@ -1362,6 +1362,48 @@ module('recorder', (hooks) => {
     assert.strictEqual((await history()).length, 1);
   });
 
+  test('the HEAD check finds the furthest event by xid, not its text', async (assert) => {
+    let first = await event({
+      author: ALICE,
+      changes: [await put('a.json', '{"a":1}', 'A')],
+      occurredAt: at(0),
+    });
+    let second = await event({
+      author: BOB,
+      changes: [await put('b.json', '{"b":1}', 'A')],
+      occurredAt: at(500),
+    });
+    // "100" sorts before "99" as text.
+    for (let [appended, xid] of [
+      [first, '99'],
+      [second, '100'],
+    ] as const) {
+      await database.db.execute(
+        `UPDATE realm_change_events SET xid = $2::xid8 WHERE seq = $1`,
+        { bind: [appended.seq, xid] },
+      );
+      appended.xid = xid;
+    }
+    let target = recorder();
+    await feed(target, [first, second], T0 + 500 + quietPeriodMs);
+    await target.stop();
+    assert.strictEqual((await history()).length, 2);
+
+    // Postgres is behind the repo by both revisions.
+    await database.db.execute(
+      `UPDATE realm_history_state
+       SET cursor_xid = '0', cursor_seq = 0, head = NULL WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    await database.db.execute(
+      `DELETE FROM realm_history_path_state WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    await put('b.json', '{"b":2}');
+    await feed(recorder(), [first], T0 + 10_000);
+    assert.deepEqual(await cursorOf(), { xid: '100', seq: second.seq });
+  });
+
   test('a change to a path history cannot hold is left out, and the rest of its event is recorded', async (assert) => {
     let target = recorder();
     let batch = await event({

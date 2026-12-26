@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import {
   dbAdapterQuerier,
+  param,
   type ChangeEvent,
   type Querier,
 } from '@cardstack/runtime-common';
@@ -217,6 +218,34 @@ module('consumer', (hooks) => {
       'the realm gets its events in (xid, seq) order',
     );
     assert.deepEqual(restarted.position, newerAt);
+  });
+
+  test('events are read in xid order where the text order differs', async (assert) => {
+    // Both xids are below any transaction the database has open, and "10"
+    // sorts before "9" as text.
+    let seqs: number[] = [];
+    for (let xid of ['10', '9']) {
+      let [{ seq }] = await querier()([
+        `INSERT INTO realm_change_events
+           (realm_id, realm_url, author, channel, changes, xid)
+         VALUES (`,
+        param(realm.id),
+        ', ',
+        param(realm.url),
+        `, '@test-user:localhost', 'api', '[]'::jsonb, `,
+        param(xid),
+        `::xid8) RETURNING seq::text`,
+      ]);
+      seqs.push(Number(seq));
+    }
+    assert.strictEqual(await consumer.poll(), 2);
+    assert.deepEqual(
+      recorded.map(({ xid, seq }) => ({ xid, seq })),
+      [
+        { xid: '9', seq: seqs[1] },
+        { xid: '10', seq: seqs[0] },
+      ],
+    );
   });
 
   test("events for a realm the task doesn't record are passed over", async (assert) => {

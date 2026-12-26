@@ -286,7 +286,9 @@ export class Historian {
           if (this.#realmsStale || this.#shardsChanged()) {
             await this.#loadRealms();
           }
-          let readFrom = await databaseTime(db);
+          let readFrom =
+            (await databaseTime(db)) +
+            (testControlsOf(this)?.clockOffsetMs ?? 0);
           await this.#consumer!.poll(() => {
             this.#options.heartbeat.beat();
             return this.#running();

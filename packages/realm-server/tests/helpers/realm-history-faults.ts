@@ -6,22 +6,39 @@
 //   `Boxel-Journal-Seq` range, so no event was recorded twice or skipped;
 // * once recording is idle, the files on disk are the files at HEAD.
 
-import { join } from 'path';
-import { mkdtemp, readdir, readFile, rm } from 'fs/promises';
+import { dirname, join } from 'path';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'fs/promises';
 import { tmpdir } from 'os';
 import type { Test, SuperTest } from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import { PostgresChangeJournal } from '@cardstack/postgres';
 import {
+  appendStandaloneChangeEvent,
   computeContentHash,
   param,
   query,
   SupportedMimeType,
+  type ChangeJournal,
+  type Querier,
   type Realm,
+  type WriteChannel,
 } from '@cardstack/runtime-common';
+import { commitBatch } from '@cardstack/runtime-common/card-operations';
 import { Historian } from '@cardstack/realm-historian/src/historian';
+import { reconcileKind } from '@cardstack/realm-historian/src/reconciler';
 import { Heartbeat } from '@cardstack/realm-historian/src/health';
-import { DEFAULT_GROUPING_LIMITS } from '@cardstack/realm-historian/src/grouper';
+import {
+  DEFAULT_GROUPING_LIMITS,
+  type GroupingLimits,
+} from '@cardstack/realm-historian/src/grouper';
 import {
   parseJournalSeq,
   parseSizeOnlyMarker,
@@ -32,8 +49,9 @@ import {
   SIZE_ONLY_MARKER_NAME,
   type RevisionRecord,
 } from '@cardstack/realm-historian/src/repo-format';
-import { isSweptPath } from '@cardstack/realm-historian/src/sweeper';
+import { isSweptPath, sweepKind } from '@cardstack/realm-historian/src/sweeper';
 import {
+  __testOnlyAdvanceClock,
   __testOnlyBefore,
   type StepHook,
 } from '@cardstack/realm-historian/src/testing';
@@ -51,6 +69,38 @@ export const WAIT = { timeout: 20_000, interval: 50 };
 export const WRITER = '@writer:localhost';
 export const OTHER_WRITER = '@other-writer:localhost';
 
+// The write context a request names, as the host and the AI assistant name it.
+export const HOST = { 'X-Boxel-Write-Channel': 'host' };
+export function aiAssistant({
+  toolCall,
+  room = 'room-1',
+  agent = 'agent-1',
+}: {
+  toolCall: string;
+  room?: string;
+  agent?: string;
+}): Record<string, string> {
+  return {
+    'X-Boxel-Write-Channel': 'ai-assistant',
+    'X-Boxel-Write-Agent': agent,
+    'X-Boxel-Write-Room': room,
+    'X-Boxel-Write-Tool-Call': toolCall,
+  };
+}
+
+// The write context of one request of a `boxel realm push`. `final` marks the
+// push's last request.
+export function push(
+  id: string,
+  { final = false } = {},
+): Record<string, string> {
+  return {
+    'X-Boxel-Write-Channel': 'boxel-cli',
+    'X-Boxel-Push-Id': id,
+    ...(final ? { 'X-Boxel-Push-Final': 'true' } : {}),
+  };
+}
+
 export interface JournalEvent {
   seq: number;
   xid: string;
@@ -59,6 +109,10 @@ export interface JournalEvent {
 export interface RecordingRealmOptions {
   realmURL: URL;
   fileSystem?: Record<string, string>;
+  // The largest file the realm accepts, so a batch can fail partway.
+  fileSizeLimitBytes?: number;
+  // The journal the realm appends to, in place of the Postgres one.
+  journal?: ChangeJournal;
 }
 
 export class RecordingRealm {
@@ -114,15 +168,30 @@ export class RecordingRealm {
 
   // Starts a historian, as a new task would: from Postgres and the repos,
   // with no background work, so only the realm's events change its history.
+  // `limits` replace the harness's short grouping limits, and
+  // `sizeOnlyThresholdBytes` the size above which an appended change is
+  // recorded as a size-only entry. `reconcile` runs a reconcile pass when it
+  // starts, and `dropWakeups` drops every journal wakeup, so only the poll
+  // every `pollMs` reads new events. `sweep` runs the sweeps `sweep()` asks
+  // for, and the daily one, which a realm with a HEAD that was never swept is
+  // due at once.
   start(
-    controls: { before?: Partial<Record<RecorderStep, StepHook>> } = {},
+    controls: {
+      before?: Partial<Record<RecorderStep, StepHook>>;
+      limits?: Partial<GroupingLimits>;
+      sizeOnlyThresholdBytes?: number;
+      reconcile?: boolean;
+      pollMs?: number;
+      dropWakeups?: boolean;
+      sweep?: boolean;
+    } = {},
   ): Historian {
     let historian = new Historian({
-      db: this.db,
+      db: controls.dropWakeups ? withoutWakeups(this.db) : this.db,
       historyRoot: this.historyRoot,
       realmsRoot: this.realmsRoot,
       heartbeat: new Heartbeat(),
-      pollMs: 50,
+      pollMs: controls.pollMs ?? 50,
       lease: {
         shardCount: 1,
         taskCount: 1,
@@ -135,10 +204,21 @@ export class RecordingRealm {
           ...DEFAULT_GROUPING_LIMITS,
           quietPeriodMs: 100,
           maxAgeMs: 500,
+          ...controls.limits,
         },
         clockGraceMs: 0,
+        sizeOnlyThresholdBytes: controls.sizeOnlyThresholdBytes,
       },
-      background: { kinds: [] },
+      background: {
+        kinds: [
+          ...(controls.reconcile
+            ? [reconcileKind({ db: this.db, everyMs: 60 * 60_000 })]
+            : []),
+          ...(controls.sweep
+            ? [sweepKind({ db: this.db, pollEveryMs: 50 })]
+            : []),
+        ],
+      },
       retention: false,
     });
     for (let [step, hook] of Object.entries(controls.before ?? {})) {
@@ -184,14 +264,20 @@ export class RecordingRealm {
   async write(
     path: string,
     content: string,
-    { author = WRITER } = {},
+    {
+      author = WRITER,
+      headers = {},
+    }: { author?: string; headers?: Record<string, string> } = {},
   ): Promise<void> {
-    let response = await this.request
+    let req = this.request
       .post(`/${path}`)
       .set('Accept', SupportedMimeType.CardSource)
       .set('Content-Type', 'text/plain;charset=UTF-8')
-      .set('Authorization', this.auth(author))
-      .send(content);
+      .set('Authorization', this.auth(author));
+    for (let [name, value] of Object.entries(headers)) {
+      req = req.set(name, value);
+    }
+    let response = await req.send(content);
     if (response.status !== 204) {
       throw new Error(
         `writing ${path} answered ${response.status}: ${response.text}`,
@@ -199,16 +285,238 @@ export class RecordingRealm {
     }
   }
 
-  // The realm's events, in the order the journal is read.
+  // Deletes `path` through the realm server, which records one event.
+  async remove(path: string, { author = WRITER } = {}): Promise<void> {
+    let response = await this.request
+      .delete(`/${path}`)
+      .set('Accept', SupportedMimeType.CardSource)
+      .set('Authorization', this.auth(author));
+    if (response.status !== 204) {
+      throw new Error(
+        `deleting ${path} answered ${response.status}: ${response.text}`,
+      );
+    }
+  }
+
+  // Appends a `scan` event by `author`, as create-realm does for a new
+  // realm's seed files and `scripts/scan.ts` does after a deploy's rsync,
+  // which names the deploy's `source` and `commit`.
+  async scan({
+    author = WRITER,
+    channel = 'system',
+    source,
+    commit,
+  }: {
+    author?: string;
+    channel?: WriteChannel;
+    source?: string;
+    commit?: string;
+  } = {}): Promise<void> {
+    await this.db.withConnection(async (querier) => {
+      let appended = await appendStandaloneChangeEvent(
+        querier,
+        new PostgresChangeJournal(),
+        {
+          realmURL: this.realmURL.href,
+          author,
+          channel,
+          intent: {
+            kind: 'scan',
+            ...(source ? { source } : {}),
+            ...(commit ? { commit } : {}),
+          },
+          changes: [],
+        },
+      );
+      if (!appended) {
+        throw new Error('the journal took no scan event');
+      }
+    });
+  }
+
+  // Deletes the realm as the delete-realm handler does: its `delete-realm`
+  // event by `author` and the removal of its registry row commit in one
+  // transaction. The realm's files stay where they are.
+  async deleteRealm({ author = WRITER } = {}): Promise<void> {
+    await this.db.withConnection(async (querier) => {
+      await querier(['BEGIN']);
+      try {
+        let appended = await new PostgresChangeJournal().append(querier, {
+          realmURL: this.realmURL.href,
+          author,
+          channel: 'system',
+          intent: { kind: 'delete-realm' },
+          changes: [],
+        });
+        if (!appended) {
+          throw new Error('the journal took no delete-realm event');
+        }
+        await querier([
+          'DELETE FROM realm_registry WHERE id =',
+          param(this.realmId),
+          '::uuid',
+        ]);
+        await querier(['COMMIT']);
+      } catch (error) {
+        await querier(['ROLLBACK']);
+        throw error;
+      }
+    });
+  }
+
+  // What the realm's history holds: whether it has a repo and a state row,
+  // and how many path state rows.
+  async history(): Promise<{ repo: boolean; state: boolean; paths: number }> {
+    let [state] = await query(this.db, [
+      'SELECT count(*)::int AS count FROM realm_history_state WHERE realm_id =',
+      param(this.realmId),
+      '::uuid',
+    ]);
+    let [paths] = await query(this.db, [
+      'SELECT count(*)::int AS count FROM realm_history_path_state WHERE realm_id =',
+      param(this.realmId),
+      '::uuid',
+    ]);
+    let repo = await stat(this.gitDir).then(
+      () => true,
+      () => false,
+    );
+    return {
+      repo,
+      state: Number(state.count) > 0,
+      paths: Number(paths.count),
+    };
+  }
+
+  // Writes `files` in one `/_atomic` request, which records one event.
+  async batch(
+    files: Record<string, string>,
+    {
+      author = WRITER,
+      headers = {},
+    }: { author?: string; headers?: Record<string, string> } = {},
+  ): Promise<void> {
+    let req = this.request
+      .post('/_atomic')
+      .set('Accept', SupportedMimeType.JSONAPI)
+      .set('Authorization', this.auth(author));
+    for (let [name, value] of Object.entries(headers)) {
+      req = req.set(name, value);
+    }
+    let response = await req.send(
+      JSON.stringify({
+        'atomic:operations': Object.entries(files).map(([href, content]) => ({
+          op: 'add',
+          href,
+          data: { type: 'source', attributes: { content }, meta: {} },
+        })),
+      }),
+    );
+    if (response.status !== 201) {
+      throw new Error(
+        `writing a batch answered ${response.status}: ${response.text}`,
+      );
+    }
+  }
+
+  // Adds `line` to the end of `path` through the card operations' batch,
+  // the only way a realm appends, which records one appended change.
+  async append(path: string, line: string, { author = WRITER } = {}) {
+    await commitBatch(
+      this.realm.batchCore,
+      [
+        {
+          op: 'appendLine',
+          href: `${this.realm.url}${path}`,
+          params: { line },
+        },
+      ],
+      { actor: author },
+    );
+  }
+
+  // Writes `content` to `path` in the realm's directory, or deletes it when
+  // `content` is undefined, as an operator editing the volume would: with no
+  // event and no file meta.
+  async editOutOfBand(path: string, content: string | undefined) {
+    let file = join(this.directory, path);
+    if (content === undefined) {
+      await rm(file);
+    } else {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content);
+    }
+  }
+
+  // Asks the running historian, started with `sweep`, for a sweep.
+  async requestSweep(): Promise<void> {
+    await query(this.db, [
+      'UPDATE realm_history_state SET sweep_requested_at = clock_timestamp() WHERE realm_id =',
+      param(this.realmId),
+      '::uuid',
+    ]);
+  }
+
+  // Asks for a sweep, and waits for one whose walk started after the request
+  // to be recorded.
+  async sweep(): Promise<void> {
+    await this.requestSweep();
+    await waitUntil(
+      async () => {
+        let [row] = await query(this.db, [
+          'SELECT last_swept_at >= sweep_requested_at AS swept FROM realm_history_state WHERE realm_id =',
+          param(this.realmId),
+          '::uuid',
+        ]);
+        return row?.swept === true;
+      },
+      { ...WAIT, timeoutMessage: 'the sweep asked for was never recorded' },
+    );
+  }
+
+  // Opens a transaction on a connection of its own and takes its id, which
+  // holds the visibility horizon back until `commit`.
+  async openTransaction(): Promise<{
+    querier: Querier;
+    commit(): Promise<void>;
+  }> {
+    let release!: () => void;
+    let released = new Promise<void>((resolve) => (release = resolve));
+    let ready!: (querier: Querier) => void;
+    let opened = new Promise<Querier>((resolve) => (ready = resolve));
+    let done = this.db.withConnection(async (query) => {
+      await query(['BEGIN']);
+      await query(['SELECT pg_current_xact_id()']);
+      ready(query);
+      await released;
+      await query(['COMMIT']);
+    });
+    let querier = await opened;
+    return {
+      querier,
+      async commit() {
+        release();
+        await done;
+      },
+    };
+  }
+
+  // Moves the running historian's clock `ms` further ahead of the database's.
+  advanceClock(ms: number): void {
+    __testOnlyAdvanceClock(this.historian!, ms);
+  }
+
+  // The realm's events, in the order the journal is read. They are ordered
+  // by the `xid8` column, not its text, which sorts 1000 before 999.
   async events(): Promise<JournalEvent[]> {
     let rows = await query(this.db, [
-      'SELECT seq, xid::text AS xid FROM realm_change_events WHERE realm_id =',
+      'SELECT seq, xid::text AS xid_text FROM realm_change_events WHERE realm_id =',
       param(this.realmId),
       '::uuid ORDER BY xid, seq',
     ]);
     return rows.map((row) => ({
       seq: Number(row.seq),
-      xid: String(row.xid),
+      xid: String(row.xid_text),
     }));
   }
 
@@ -299,11 +607,17 @@ export class RecordingRealm {
     return covered;
   }
 
-  // Asserts that every event is covered by exactly one revision.
-  async assertExactlyOnce(assert: Assert): Promise<void> {
+  // Asserts that every event is covered by exactly one revision, except the
+  // events in `changedNothing`, which are covered by none: a group whose
+  // content equals HEAD, with no path superseded, records no revision.
+  async assertExactlyOnce(
+    assert: Assert,
+    { changedNothing = [] }: { changedNothing?: number[] } = {},
+  ): Promise<void> {
     let wrong: string[] = [];
     for (let [seq, revisions] of await this.coverage()) {
-      if (revisions.length !== 1) {
+      let expected = changedNothing.includes(seq) ? 0 : 1;
+      if (revisions.length !== expected) {
         wrong.push(`event ${seq} is covered by ${revisions.length} revisions`);
       }
     }
@@ -389,14 +703,17 @@ export class RecordingRealm {
   }
 
   // Both checks, once recording is idle.
-  async assertRecordedExactlyOnce(assert: Assert): Promise<void> {
+  async assertRecordedExactlyOnce(
+    assert: Assert,
+    options: { changedNothing?: number[] } = {},
+  ): Promise<void> {
     await this.recorded();
     assert.strictEqual(
       await readMain(this.gitDir),
       await this.head(),
       'the repo and Postgres name the same HEAD',
     );
-    await this.assertExactlyOnce(assert);
+    await this.assertExactlyOnce(assert, options);
     await this.assertDiskMatchesHead(assert);
     await runGit(this.gitDir, ['fsck', '--strict', '--no-dangling']);
   }
@@ -417,7 +734,10 @@ export function setupRecordingRealm(
       [OTHER_WRITER]: ['read', 'write'],
     },
     fileSystem: options.fileSystem ?? {},
-    history: { journal: new PostgresChangeJournal() },
+    ...(options.fileSizeLimitBytes !== undefined
+      ? { fileSizeLimitBytes: options.fileSizeLimitBytes }
+      : {}),
+    history: { journal: options.journal ?? new PostgresChangeJournal() },
     onRealmSetup(args: {
       testRealm: Realm;
       request: SuperTest<Test>;
@@ -451,4 +771,23 @@ export function setupRecordingRealm(
   });
 
   return recording;
+}
+
+// The database, with every journal wakeup dropped on its way to the
+// subscriber, as a lost NOTIFY would.
+function withoutWakeups(db: PgAdapter): PgAdapter {
+  return new Proxy(db, {
+    get(target, property) {
+      if (property === 'subscribe') {
+        return (channel: string, _onNotification: unknown, options: unknown) =>
+          (target.subscribe as (...args: unknown[]) => unknown)(
+            channel,
+            () => {},
+            options,
+          );
+      }
+      let value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
