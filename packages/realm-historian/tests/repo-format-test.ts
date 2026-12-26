@@ -1,6 +1,13 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { mkdtemp, rm } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BLOB_MODE, ObjectStore, TREE_MODE } from '../src/git-objects.ts';
@@ -70,6 +77,32 @@ module('repo format', (hooks) => {
     assert.strictEqual(await readMain(gitDir), undefined);
     await initRepo(gitDir);
     assert.strictEqual(await fsck(gitDir), '', 'a second init changes nothing');
+
+    // A process killed while it created HEAD could leave it empty.
+    await writeFile(join(gitDir, 'HEAD'), '');
+    await initRepo(gitDir);
+    assert.strictEqual(
+      (await git(gitDir, 'symbolic-ref', 'HEAD')).trim(),
+      'refs/heads/main',
+      'init replaces an empty HEAD',
+    );
+    assert.deepEqual(
+      (await readdir(gitDir)).filter((name) => name.includes('.tmp-')),
+      [],
+      'init leaves no temporary file',
+    );
+  });
+
+  test('init writes config only once HEAD is there', async (assert) => {
+    let unfinished = join(historyRoot, 'unfinished.git');
+    await mkdir(unfinished, { recursive: true });
+    // A dangling link, so creating HEAD fails.
+    await symlink('missing', join(unfinished, 'HEAD'));
+    await assert.rejects(initRepo(unfinished));
+    assert.false(
+      (await readdir(unfinished)).includes('config'),
+      'no config without HEAD',
+    );
   });
 
   test('main moves only from the commit it is expected to be at', async (assert) => {
