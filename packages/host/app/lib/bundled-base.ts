@@ -277,6 +277,7 @@ export const BUNDLED_BASE_MODULES: Record<
   'mp3-meta-extractor': () => import('@cardstack/base/mp3-meta-extractor'),
   'mp4-meta-extractor': () => import('@cardstack/base/mp4-meta-extractor'),
   'mp4-video-def': () => import('@cardstack/base/mp4-video-def'),
+  notification: () => import('@cardstack/base/notification'),
   number: () => import('@cardstack/base/number'),
   'number/components/badge-counter': () =>
     import('@cardstack/base/number/components/badge-counter'),

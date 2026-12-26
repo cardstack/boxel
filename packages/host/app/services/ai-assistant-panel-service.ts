@@ -4,6 +4,7 @@ import { service } from '@ember/service';
 import Service from '@ember/service';
 import { tracked } from '@glimmer/tracking';
 
+import { subMinutes } from 'date-fns';
 import { allSettled, didCancel, restartableTask } from 'ember-concurrency';
 import { timeout } from 'ember-concurrency';
 
@@ -48,6 +49,11 @@ import type { FileDef } from '@cardstack/base/file-api';
 // The name a session is created with. The bot renames a session once it has
 // answered in it.
 export const NEW_SESSION_NAME = 'New AI Assistant Chat';
+
+export interface UnseenReply {
+  roomId: string;
+  message: Message;
+}
 
 export interface SessionRoomData {
   roomId: string;
@@ -100,6 +106,48 @@ export default class AiAssistantPanelService extends Service {
 
   sessionStarted() {
     this.ensureRoomsLoaded();
+  }
+
+  /** The newest finished reply since then that the user hasn't seen. */
+  unseenReplySince(since: Date): UnseenReply | undefined {
+    let newest: UnseenReply | undefined;
+    for (let {
+      matrixRoom,
+      roomId,
+      messages,
+    } of this.matrixService.roomResources.values()) {
+      if (!matrixRoom || !roomId) {
+        continue;
+      }
+      let message = messages
+        .filter(({ isStreamingFinished }) => isStreamingFinished)
+        .at(-1);
+      if (
+        message &&
+        message.created > since &&
+        (!newest || message.created > newest.message.created) &&
+        !this.matrixService.currentUserEventReadReceipts.has(message.eventId)
+      ) {
+        newest = { roomId, message };
+      }
+    }
+    return newest;
+  }
+
+  // From shortly before this page opened, so a reply that came as it was
+  // reloaded still counts, and an old one never read doesn't.
+  private repliesSince = subMinutes(new Date(), 15);
+
+  /** A reply that waits for the user, for the assistant's button. */
+  get unseenReply(): UnseenReply | undefined {
+    return this.unseenReplySince(this.repliesSince);
+  }
+
+  openUnseenReply() {
+    if (this.unseenReply) {
+      this.localPersistenceService.setCurrentRoomId(this.unseenReply.roomId);
+    }
+    return this.openPanel();
   }
 
   // Enter a room if the panel is open and nothing is loaded/loading yet. Used

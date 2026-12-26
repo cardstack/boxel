@@ -24,6 +24,7 @@ import type { FederatedCardTypeSummaryEntry } from '@cardstack/runtime-common/do
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import { hostURLsOfRealms } from '../../lib/realm-host-urls.ts';
 import { getPublicReadableRealms } from '../../utils/realm-readability.ts';
+import { searchedTogether } from '../../lib/searched-together.ts';
 import { isAnonymousPending } from '../authorize-realms.ts';
 import type { ServerClearance } from '../clearance.ts';
 import type { FederatedRealm } from '../federated-realms.ts';
@@ -248,7 +249,8 @@ async function readCardTypeSummariesRun(
   clearance: Clearance,
   { dbAdapter, federatedRealms }: Pick<Reads, 'dbAdapter' | 'federatedRealms'>,
 ): Promise<CardTypeSummaries> {
-  let realmList = readableRealms(clearance);
+  // As a search does, so its type filter offers no type it has no rows of.
+  let realmList = await searchedTogether(dbAdapter, readableRealms(clearance));
   let [publicReadableRealms, mounted] = await Promise.all([
     getPublicReadableRealms(dbAdapter, realmList),
     mountRealms(realmList, federatedRealms, consumingRealm),

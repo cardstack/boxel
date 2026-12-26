@@ -6,6 +6,7 @@ import {
   fetchUserPermissions,
   param,
   query,
+  realmsThatOptOut,
   separatedByCommas,
   SESSION_TOKEN_TTL,
   SupportedMimeType,
@@ -48,7 +49,8 @@ export default function handleRealmAuth({
 
     // `?include-public=false` limits the response to the realms the user has
     // a permission row of their own for — the set the host lists as the
-    // user's workspaces. `?include-public=true` adds every world-readable
+    // user's workspaces, less those that hide from it
+    // (`RealmConfig.hiddenFromWorkspaceLists`). `?include-public=true` adds every world-readable
     // realm, for a client that wants a session for any realm it may read.
     // Without the parameter, public realms are included, which is what
     // clients that predate it rely on for their public-realm tokens.
@@ -60,6 +62,18 @@ export default function handleRealmAuth({
       includePublicRealms,
     });
     let accessibleRealmUrls = Object.keys(permissionsForAllRealms);
+    if (!includePublicRealms) {
+      // What the host lists as the user's workspaces leaves out a realm that
+      // says it isn't one. The full answer still carries its session.
+      let hidden = await realmsThatOptOut(
+        dbAdapter,
+        accessibleRealmUrls,
+        'hiddenFromWorkspaceLists',
+      );
+      accessibleRealmUrls = accessibleRealmUrls.filter(
+        (url) => !hidden.has(url),
+      );
+    }
 
     // Validate each accessible realm URL against the registry WITHOUT
     // mounting it. Unless `include-public=false`, the permissions include

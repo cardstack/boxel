@@ -13,7 +13,7 @@ import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
-import { format as formatDate, formatISO, isAfter, subMinutes } from 'date-fns';
+import { format as formatDate, formatISO, subMinutes } from 'date-fns';
 import { modifier } from 'ember-modifier';
 
 import { BoxelButton, IconButton } from '@cardstack/boxel-ui/components';
@@ -201,31 +201,12 @@ export default class AiAssistantToast extends Component<Signature> {
     roomId: string;
     message: Message;
   } | null {
-    let candidate: { roomId: string; message: Message } | null = null;
-    for (let resource of this.matrixService.roomResources.values()) {
-      if (!resource.matrixRoom || !resource.roomId) {
-        continue;
-      }
-      let finishedMessages = resource.messages.filter(
-        (m) => m.isStreamingFinished,
-      );
-      let lastMessage = finishedMessages[finishedMessages.length - 1];
-      if (!lastMessage) {
-        continue;
-      }
-      if (
-        this.matrixService.currentUserEventReadReceipts.has(lastMessage.eventId)
-      ) {
-        continue;
-      }
-      candidate = { roomId: resource.roomId, message: lastMessage };
-      break;
-    }
-
-    let fifteenMinutesAgo = subMinutes(new Date(), 15);
-    if (candidate && isAfter(candidate.message.created, fifteenMinutesAgo)) {
-      this.onMessageSeen(candidate.message.eventId ?? null);
-      return candidate;
+    let unseen = this.aiAssistantPanelService.unseenReplySince(
+      subMinutes(new Date(), 15),
+    );
+    if (unseen) {
+      this.onMessageSeen(unseen.message.eventId ?? null);
+      return unseen;
     }
     return null;
   }

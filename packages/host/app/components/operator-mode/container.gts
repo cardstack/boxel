@@ -54,6 +54,7 @@ import HostToaster from '../host-toaster';
 import MarkdownEmbedChooserModal from '../markdown-embed-chooser/modal';
 import CardContextSearchResults from '../search/card-context-search-results';
 import { Submodes } from '../submode-switcher';
+import ToastArea from '../toast-area';
 
 import CardHistory from './card-history';
 import CreateListingModal from './create-listing-modal';
@@ -283,6 +284,10 @@ export default class OperatorModeContainer extends Component<Signature> {
     }
   }
 
+  private get hasOneToastArea() {
+    return Boolean(config.featureFlags?.oneToastArea);
+  }
+
   private get isCodeMode() {
     return this.operatorModeStateService.state?.submode === Submodes.Code;
   }
@@ -300,11 +305,15 @@ export default class OperatorModeContainer extends Component<Signature> {
       <CardChooserModal />
       <MarkdownEmbedChooserModal />
       <FromElseWhere @name='modal-elsewhere' />
-      <HostToaster
-        @store={{this.actionFailures.toasts}}
-        @label='Notifications'
-        data-test-action-failure-toaster
-      />
+      {{#if this.hasOneToastArea}}
+        <ToastArea />
+      {{else}}
+        <HostToaster
+          @store={{this.actionFailures.toasts}}
+          @label='Notifications'
+          data-test-action-failure-toaster
+        />
+      {{/if}}
 
       {{#if
         this.operatorModeStateService.operatorModeController.accountSwitchFailed

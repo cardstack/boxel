@@ -100,6 +100,8 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=realm_event_rooms \
   --exclude-table-and-children=retired_realm_event_rooms \
   --exclude-table-and-children=realm_event_watchers \
+  --exclude-table-and-children=notification_threads \
+  --exclude-table-and-children=notification_log \
   --exclude-table-and-children=host_shell_generation \
   --exclude-table-and-children=crash_recovery_sentinels \
   --exclude-table-and-children=shadow_index \

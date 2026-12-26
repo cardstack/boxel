@@ -1,0 +1,40 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "Notifications overview",
+      "summary": "What a notification is, where it shows, and what sends one.",
+      "group": "Start here",
+      "body": "When something in Boxel needs your attention, all updates about that same piece of work are collected into a single record called a **thread**. For example, if a shared API key approaches its budget, reaches the limit, and later has its limit raised, Boxel records those three events as entries on one thread. The notification panel displays one row that reflects the current state instead of stacking three separate alerts.\n\nEach thread is a read-only card in a private realm of yours, with two logs beside it: what happened, and what you did about it. The realm server keeps a working copy in Postgres so the panel is fast, and tells your open browser tabs about each change as it happens.\n\n## Where notifications appear\n\n| Surface            | Purpose                                                                                                                                                                                              |\n| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |\n| Bell               | The button at the top right. A number counts the rows that need you, on red with a warning sign when something has stopped. A dot marks unread updates that need nothing from you |\n| Notification panel | Opens from the bell and lists one row per active thread, with what has stopped at the top. It stands beside your cards when there is room, and over them when there isn't. A click anywhere else closes it                                                                                                   |\n| Toast              | Appears at the top right when something needs you while the panel is closed. It disappears after 10 seconds, and the row stays in the panel                                                            |\n| Desktop banner     | An operating system notification shown when no Boxel tab is visible and you have turned desktop banners on                                                                                           |\n\n## What sends notifications\n\nTwo features in the realm server send notifications today:\n\n| Feature       | When it notifies you                                                                       | Available action                                   |\n| ------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------- |\n| Key limits    | A shared key nears or reaches its daily or monthly budget, or its limit is raised          | **Change the limit**, if you own the key           |\n| Key approvals | An automation cannot run until you approve its use of your key or share a key with it      | **Review** or **Share a key** in the secure window |\n\nNothing sends mentions yet, and cards or external scripts cannot create notifications.\n\n## Core design rules\n\n1. **Every row links back to its source.** **Open** works in every state, including after a thread is resolved, so you can always return to the card, workspace, or key settings it came from.\n2. **Dismissing and resolving mean different things.** Clicking the X records a thread as \"Dismissed\" without claiming the underlying issue was handled. Clicking **Resolve** records that you dealt with it.\n3. **Notifications mirror state rather than owning it.** Key limits and key approvals each store their authoritative records in dedicated tables. If a notification thread is lost, the underlying decision or limit remains intact.\n4. **Routine progress stays quiet.** Background progress entries never trigger toasts or desktop banners. Only items that require a decision or user attention can interrupt you.\n",
+      "samples": ["several", "clear"],
+      "pictures": [
+        {
+          "alt": "The bell in the top bar three ways: with nothing waiting, with a white 2, and with a red 3 beside a warning sign.",
+          "caption": "The bell: nothing waiting, two rows to look at, and something that has stopped."
+        },
+        {
+          "alt": "The notifications panel open beside a workspace, with a stopped key, an approval, a key near its limit and one folded update.",
+          "caption": "The panel beside a workspace, with a row in each group."
+        }
+      ]
+    },
+    "relationships": {
+      "pictures.0.image": {
+        "links": {
+          "self": "../notification-lab/pictures/bell.png"
+        }
+      },
+      "pictures.1.image": {
+        "links": {
+          "self": "../notification-lab/pictures/panel.png"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../notification-lab/page",
+        "name": "NotificationLabPage"
+      }
+    }
+  }
+}

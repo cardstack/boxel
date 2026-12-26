@@ -1132,8 +1132,11 @@ export default class InteractSubmode extends Component {
         background-size: cover;
         height: 100%;
       }
+      /* The open notifications stand beside the stacks. */
       .stacks {
         flex: 1;
+        min-width: 0;
+        margin-right: var(--notification-room, 0);
         height: 100%;
         display: flex;
         justify-content: center;
@@ -1182,7 +1185,7 @@ export default class InteractSubmode extends Component {
         display: none;
       }
       .stack-trigger-right {
-        right: 2px;
+        right: calc(2px + var(--notification-room, 0px));
       }
       .stack-trigger-left {
         left: 2px;

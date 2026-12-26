@@ -162,6 +162,8 @@ import { handleCheckBoxelDomainAvailabilityRequest } from './handlers/handle-che
 import handleRealmAuth from './handlers/handle-realm-auth.ts';
 import { realmEventRoomsCodec } from './handlers/handle-realm-event-rooms.ts';
 import { findRealmEventRooms } from './realm-procedures/procedures/realm-event-rooms.ts';
+import { addNotificationRoutes } from './handlers/handle-notifications.ts';
+import type { Notifications } from './lib/notifications/index.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
 import handleDelegateSession from './handlers/handle-delegate-session.ts';
 import {
@@ -385,6 +387,9 @@ import type { GrafanaIdentityVerifier } from './lib/grafana-identity.ts';
 import { realmServerRunChangeReporter } from './lib/run-change-reporter.ts';
 
 export type CreateRoutesArgs = {
+  // Users' notifications. Absent where the server has them off, and then so
+  // are their routes.
+  notifications?: Notifications;
   serverURL: string;
   dbAdapter: DBAdapter;
   definitionLookup: DefinitionLookup;
@@ -1372,6 +1377,9 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     serve(findRealmEventRooms, server, realmEventRoomsCodec),
   );
+  if (args.notifications) {
+    addNotificationRoutes(router, server);
+  }
   // Shared-secret authenticated (HMAC over body + timestamp); auth is handled
   // inside the handler because the signature covers the request body.
   router.post(

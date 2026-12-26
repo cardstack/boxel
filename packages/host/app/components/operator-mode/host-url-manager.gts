@@ -32,6 +32,7 @@ import DanglingRoutingWarning from '@cardstack/host/components/operator-mode/dan
 import HostURLVisitorAccess from '@cardstack/host/components/operator-mode/host-url-visitor-access';
 import config from '@cardstack/host/config/environment';
 
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type HostURLService from '@cardstack/host/services/host-url-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type RealmService from '@cardstack/host/services/realm';
@@ -103,6 +104,7 @@ interface MountTarget {
 // host URLs are kept in the host URL service, which the Open Site button
 // also reads, and each change goes through it.
 class HostURLs extends Component<{ Args: ContentArgs }> {
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private hostUrlService: HostURLService;
   @service declare private loaderService: LoaderService;
   @service declare private realm: RealmService;
@@ -127,7 +129,12 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   @tracked private newCanonicalId: string | undefined;
   // The v1 site whose removal waits for the user to confirm it.
   @tracked private removingV1Site: string | undefined;
-  private toasts = new ToastStore();
+  private hasOneToastArea = Boolean(config.featureFlags?.oneToastArea);
+  private ownToasts = new ToastStore();
+  // Shown in the app's one toast area, or, without it, in one of its own.
+  private get toasts() {
+    return this.hasOneToastArea ? this.actionFailures.toasts : this.ownToasts;
+  }
 
   constructor(owner: Owner, args: ContentArgs) {
     super(owner, args);
@@ -935,7 +942,9 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         </section>
       {{/if}}
     {{/if}}
-    <Toaster @store={{this.toasts}} data-test-host-url-toaster />
+    {{#unless this.hasOneToastArea}}
+      <Toaster @store={{this.toasts}} data-test-host-url-toaster />
+    {{/unless}}
 
     <style scoped>
       .muted {

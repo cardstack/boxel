@@ -36,6 +36,7 @@ import {
   describeOAuthKeys,
   type OAuthKeyDescription,
 } from '../lib/oauth.ts';
+import { followKeyRemoved } from '../lib/key-limits.ts';
 
 // The management API for the signed-in user's own keys. The shares API
 // (`handle-key-shares.ts`) answers with the same helpers. Every route answers
@@ -480,6 +481,7 @@ export function handleDeleteUserKey(args: CreateRoutesArgs): Handler {
       id: ctxt.params.keyId,
       ticket: ticketOf(body),
     });
+    followKeyRemoved({ kind: 'key', id: ctxt.params.keyId });
     await followEndedKeyApprovals(args, affected);
     await setContextResponse(ctxt, new Response(null, { status: 204 }));
   });

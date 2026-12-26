@@ -53,6 +53,7 @@ import {
   deleteRealmHostURLs,
   type HostURLResolver,
 } from '../lib/realm-host-urls.ts';
+import { followKeyRemoved } from '../lib/key-limits.ts';
 
 interface DeleteRealmJSON {
   data: {
@@ -217,6 +218,8 @@ export async function deleteSourceRealm(
   let hostURLHosts: string[] = [];
   // The automations whose runs read the source realm.
   let readers: RealmResourceIdentifier[] = [];
+  // The shares that go with the realm.
+  let shareIds: string[] = [];
 
   // Serialize concurrent writers for this source realm. Lock is on the
   // source URL — a concurrent unpublish of one of the associated
@@ -306,6 +309,12 @@ export async function deleteSourceRealm(
       ]);
 
       await removeRealmPermissions(dbAdapter, new URL(realmURL), txQuerier);
+      shareIds = (
+        await q([
+          `SELECT id FROM key_shares WHERE realm_url = `,
+          param(realmURL),
+        ])
+      ).map((row) => String(row.id));
       readers = await removeRealmDatabaseArtifacts({
         dbAdapter,
         realmURL,
@@ -314,6 +323,10 @@ export async function deleteSourceRealm(
       });
     }),
   );
+
+  for (let id of shareIds) {
+    followKeyRemoved({ kind: 'share', id });
+  }
 
   // FS removals run after the DB transaction commits. If a removeRealmFiles
   // throws here we capture it but don't re-throw — orphan disk files are
