@@ -45,7 +45,6 @@ import type { LoweredOperation } from '../lib/operation-ledger';
 import type CardService from './card-service';
 import type LoaderService from './loader-service';
 import type MatrixService from './matrix-service';
-import type NetworkService from './network';
 import type RealmService from './realm';
 import type StoreService from './store';
 
@@ -83,7 +82,6 @@ export default class OperationsService
   @service declare private cardService: CardService;
   @service declare private loaderService: LoaderService;
   @service declare private matrixService: MatrixService;
-  @service declare private network: NetworkService;
   @service declare private realm: RealmService;
   @service declare private store: StoreService;
 
@@ -601,11 +599,16 @@ export default class OperationsService
     headers: Record<string, string>,
     envelope: OperationsEnvelope,
   ): Promise<OperationsAnswer> {
-    let response = await this.network.authedFetch(`${realmURL}_operations`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(envelope),
-    });
+    // A batch is all-or-nothing, so one the realm turned away for now is sent
+    // again on the terms every write is (see `CardService#writeWithRetries`).
+    let response = await this.cardService.writeWithRetries(
+      `${realmURL}_operations`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(envelope),
+      },
+    );
     if (!response.ok) {
       throw await refusal(response);
     }

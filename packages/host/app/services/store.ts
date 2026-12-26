@@ -131,7 +131,7 @@ import {
   isRetryableUnavailable,
   MAX_UNAVAILABLE_RETRY_AFTER_SECONDS,
   retryAfterDelayMs,
-  unavailableReadRetryDelayMs,
+  unavailableRetryDelayMs,
 } from '../lib/retry-after';
 import { searchCacheKey } from '../lib/search-cache-key';
 import { searchInFlightKey } from '../lib/search-in-flight-key';
@@ -2424,11 +2424,11 @@ export default class StoreService extends Service implements StoreInterface {
       // A 503 that says when to come back is a search the realm could not
       // answer for now: a type definition the query needs could not be read
       // (`definition-not-ready`). It is sent again after the interval named,
-      // within the bounds `unavailableReadRetryDelayMs` sets, as a card read
+      // within the bounds `unavailableRetryDelayMs` sets, as a card read
       // is. A render tab does not wait: it holds a prerender slot, which the
       // definition render it would be waiting on may need.
       if (response.status === 503 && !inRender) {
-        let delayMs = unavailableReadRetryDelayMs(
+        let delayMs = unavailableRetryDelayMs(
           response.headers.get('Retry-After'),
           unavailableRetries,
           Date.now() - firstSentAt,

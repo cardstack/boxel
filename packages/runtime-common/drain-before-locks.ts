@@ -1,3 +1,49 @@
+import { StagingWaitTimeoutError } from './card-operations/types.ts';
+
+// The time one write may spend, in all, waiting for the indexing its staging
+// gates name. A write can drain several times — before taking its locks, again
+// on each turn `withLocksAfterDrain` hands them back, under the locks, and at
+// its commit's own gate — and all of them draw on one limit, so the bound holds
+// for the write rather than for each wait. Time spent on anything else, such as
+// queueing for the locks, does not count.
+//
+// Every drain comes before the write's first byte, so when the limit runs out
+// the write is refused with `StagingWaitTimeoutError` having written nothing.
+// The pass it gave up on carries on.
+export class StagingWaitLimit {
+  #limitMs: number;
+  #remainingMs: number;
+
+  constructor(limitMs: number) {
+    this.#limitMs = limitMs;
+    this.#remainingMs = limitMs;
+  }
+
+  // Waits for `pending` (a gate's promise, which never rejects) for as long
+  // as the limit has left, and throws the refusal if it is still pending then.
+  async wait(pending: Promise<void>): Promise<void> {
+    let startedAt = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      let settled = await Promise.race([
+        pending.then(() => true),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(
+            () => resolve(false),
+            Math.max(0, this.#remainingMs),
+          );
+        }),
+      ]);
+      if (!settled) {
+        throw new StagingWaitTimeoutError(this.#limitMs);
+      }
+    } finally {
+      clearTimeout(timer);
+      this.#remainingMs -= Date.now() - startedAt;
+    }
+  }
+}
+
 // How many times a writer drains and takes its locks before it stops handing
 // them back. Each extra turn needs a module or config pass to register in the
 // window between a drain settling and the locks being granted, so a second

@@ -322,6 +322,7 @@ import {
   DEFAULT_FILE_SIZE_LIMIT_BYTES,
   DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
   RESOURCE_ALREADY_EXISTS_TITLE,
+  STAGING_WAIT_LIMIT_MS,
 } from './constants.ts';
 import {
   persistFileMeta,
@@ -508,7 +509,7 @@ import {
   type TargetRealm,
 } from './card-operations/explain.ts';
 import type { CallApiSender } from './card-operations/call-api.ts';
-import { withLocksAfterDrain } from './drain-before-locks.ts';
+import { StagingWaitLimit, withLocksAfterDrain } from './drain-before-locks.ts';
 import {
   requestDefinitionLookup,
   requestModuleDefinitions,
@@ -561,6 +562,7 @@ import {
   travelsAsWrite,
   refusalForNonReader,
   refusalSeenBy,
+  StagingWaitTimeoutError,
   type EntryPosition,
   type OperationDefinition,
   type OperationError,
@@ -1765,6 +1767,19 @@ function indexWaitBudgetMs(): number {
     : DEFAULT_INDEX_WAIT_BUDGET_MS;
 }
 
+// How long a write route that waits for indexing waits, in all, for the
+// passes in flight that can move what it stages (`STAGING_WAIT_LIMIT_MS`).
+// Read per call, like the index-wait budget, so a test can shorten it.
+function stagingWaitLimitMs(): number {
+  let override = Number(
+    (globalThis as { process?: { env?: Record<string, string | undefined> } })
+      .process?.env?.STAGING_WAIT_LIMIT_MS,
+  );
+  return Number.isFinite(override) && override > 0
+    ? override
+    : STAGING_WAIT_LIMIT_MS;
+}
+
 // The operations envelope's codec (`runOperationsRead`, `runOperationsWrite`):
 // the body unread, whether its media type names the operations extension, and
 // what the batch reads of the request's headers, in; the batch's results, out.
@@ -1815,15 +1830,23 @@ function skipsIndexWait(request: Request): boolean {
 // bytes are durable. One that does not waits — for as long as the pass takes
 // on a route whose answer is read out of the index (a card+json POST or
 // PATCH), and for at most `indexWaitBudgetMs` on one whose answer is not
-// (`/_operations`, a card DELETE).
+// (`/_operations`, a card DELETE). Either way, the drain ahead of staging is
+// held to `stagingWaitLimitMs`.
 function indexWaitOptions(
   { skipsIndexWait }: Pick<WriteCall, 'skipsIndexWait'>,
   { bounded }: { bounded: boolean },
-): { waitForIndex?: false; indexWaitBudgetMs?: number } {
+): {
+  waitForIndex?: false;
+  indexWaitBudgetMs?: number;
+  stagingWaitLimitMs?: number;
+} {
   if (skipsIndexWait) {
     return { waitForIndex: false };
   }
-  return bounded ? { indexWaitBudgetMs: indexWaitBudgetMs() } : {};
+  return {
+    stagingWaitLimitMs: stagingWaitLimitMs(),
+    ...(bounded ? { indexWaitBudgetMs: indexWaitBudgetMs() } : {}),
+  };
 }
 
 // What a write reads of the HTTP request it came in on beyond its document
@@ -3229,9 +3252,12 @@ function cardSerializationRefusal(
       `Resource ${url.href} uses ${err.codeRef.name} from "${err.codeRef.module}", whose definition could not be read just now; retry shortly.${left}`,
       { status: 503, title: DEFINITION_NOT_READY_TITLE },
     );
+    // `modulesWritten` tells a client that resends a write the realm turned
+    // away for now that this one is not such a write: part of it landed.
     error.meta = {
       code: DEFINITION_NOT_READY_CODE,
       retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS,
+      ...(modulesWritten ? { modulesWritten: true } : {}),
     };
     return error;
   }
@@ -3281,6 +3307,20 @@ function atomicWriteErrorResponse(
     error,
     requestContext,
   );
+}
+
+// An operation refusal that says the realm can do this shortly, such as a
+// write that waited too long for indexing (`staging-wait-timeout`), as the
+// failure `/_atomic` answers with its status and `Retry-After`.
+function atomicUnavailable(error: OperationError): AtomicWriteFailure {
+  let cardError = new CardError(error.detail, {
+    status: error.status,
+    title: error.title,
+  });
+  if (error.meta) {
+    cardError.meta = error.meta;
+  }
+  return new AtomicWriteFailure(error.status, error.detail, cardError);
 }
 
 // Which ceiling a write is held to. A card's `.json` and a description of one
@@ -3515,9 +3555,15 @@ export interface WriteOptions {
   // Ignored when `waitForIndex` is false, which does not wait at all.
   //
   // Only the write's own pass is bounded. The drain ahead of staging, which
-  // waits for a module pass only until its definition phase has run, is
-  // awaited in full.
+  // waits for a module pass only until its definition phase has run, has its
+  // own limit (`stagingWaitLimit`).
   indexWaitBudgetMs?: number;
+  // The write's limit on the drain ahead of staging, shared with any drain
+  // its caller made before this commit. Past it the write is refused with
+  // `staging-wait-timeout` before any byte is written. Absent, the drain is
+  // awaited in full. Ignored when `waitForIndex` is false, which does not
+  // drain.
+  stagingWaitLimit?: StagingWaitLimit;
   // When false, the commit broadcasts none of its realm events — the
   // initiation, the file `update` and the `incremental` index event — while
   // writing and indexing exactly as it otherwise would. An index pass it
@@ -8313,11 +8359,15 @@ export class Realm {
   // as it runs. Draining first leaves the gate nothing to wait for in
   // the common case; see `withLocksAfterDrain` for the re-check that keeps it
   // so.
+  //
+  // `stagingWaitLimit`, when given, holds every drain outside the locks to it;
+  // the caller hands the same limit to its commit for the gate inside them.
   #withFileWriteLocksAfterDrain<T>(
     paths: LocalPath[],
     drains: () => boolean,
     fn: (releaseLocks: () => void) => Promise<T>,
     screen?: () => Promise<T | undefined>,
+    stagingWaitLimit?: StagingWaitLimit,
   ): Promise<T> {
     return withLocksAfterDrain({
       drain: () =>
@@ -8326,6 +8376,9 @@ export class Realm {
         this.#dbAdapter.withFileWriteLocks(this.url, paths, locked),
       run: fn,
       screen,
+      ...(stagingWaitLimit
+        ? { onDrain: (pending) => stagingWaitLimit.wait(pending) }
+        : {}),
     });
   }
 
@@ -8931,7 +8984,12 @@ export class Realm {
       options?.waitForIndex !== false &&
       (files.size > 0 || appends.size > 0)
     ) {
-      await this.incrementalIndexingAffectingStaging();
+      let pending = this.incrementalIndexingAffectingStaging();
+      if (pending) {
+        await (options?.stagingWaitLimit
+          ? options.stagingWaitLimit.wait(pending)
+          : pending);
+      }
       // A batch coordinator drains before it stages, and this gate drains
       // again. Both wait on the same set of passes, so they are one stage
       // reached twice rather than two stages, and they accumulate together —
@@ -10118,10 +10176,15 @@ export class Realm {
     if (!isOperationFailure(err)) {
       throw err;
     }
-    let { status, title, detail } = this.#refusalSeenBy(
+    let { status, title, detail, meta } = this.#refusalSeenBy(
       err.error,
       requestContext,
     );
+    // A refusal that says the realm can do this shortly is a failure of the
+    // server's, answered with the `Retry-After` it names.
+    if (status === 503 && typeof meta?.retryAfterSeconds === 'number') {
+      throw atomicUnavailable({ ...err.error, status, title, detail, meta });
+    }
     return atomicRefusal(clearance, status, [{ status, title, detail }]);
   }
 
@@ -10397,6 +10460,12 @@ export class Realm {
     // rather than while it does (see `withLocksAfterDrain`), and is screened
     // again on the turn that writes, since the files can change between turns.
     let { waitForIndex } = call;
+    // One limit for every drain this request makes, before its locks and at
+    // its commit's gate. Past it the request is refused with a 503 and
+    // `Retry-After`, having written nothing.
+    let stagingWaitLimit = waitForIndex
+      ? new StagingWaitLimit(stagingWaitLimitMs())
+      : undefined;
     let operations = filterAtomicOperations(atomicOperations);
     let files = new Map<LocalPath, string>();
     let screen = async (): Promise<Refusal | undefined> => {
@@ -10493,6 +10562,7 @@ export class Realm {
               clientRequestId: call.clientRequestId,
               serializeFile: true,
               waitForIndex,
+              ...(stagingWaitLimit ? { stagingWaitLimit } : {}),
               initiatingUser: requestContext.authenticatedUser ?? null,
               history: call.writeContext,
               broadcastRealmEvents: call.broadcastRealmEvents,
@@ -10505,6 +10575,9 @@ export class Realm {
           } catch (e: any) {
             if (e instanceof CardError) {
               return atomicCardErrorRefusal(clearance, e);
+            }
+            if (e instanceof StagingWaitTimeoutError) {
+              throw atomicUnavailable(e.error);
             }
             // Log the underlying exception before failing — otherwise
             // callers only see "Write Error" and the original stack trace
@@ -10546,6 +10619,7 @@ export class Realm {
         };
       },
       screen,
+      stagingWaitLimit,
     );
   }
 
@@ -10642,6 +10716,7 @@ export class Realm {
             broadcastRealmEvents: call.broadcastRealmEvents,
             // A run's overlay is never indexed, so there is nothing to wait for.
             waitForIndex: !run && call.waitForIndex,
+            stagingWaitLimitMs: stagingWaitLimitMs(),
             precondition: async () => {
               await admission.locked();
               refusedUnderLock = await checkErrors();
