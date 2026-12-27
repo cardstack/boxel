@@ -65,7 +65,7 @@ import {
 } from '../../search-entry.ts';
 import { SearchRequestError } from '../../search-utils.ts';
 import type { Clearance } from '../clearance.ts';
-import { defineProcedure } from '../contract.ts';
+import { defineProcedure, ProcedureFailure } from '../contract.ts';
 import type { Refusal } from '../refusal-value.ts';
 import { workRefusal } from '../work-refusal.ts';
 import type {
@@ -104,8 +104,33 @@ export type SearchRead =
   // own name, which no grant opens to such a caller, so they are told to
   // authenticate before the declaration is read.
   | { kind: 'sign-in' }
-  // Resolving the named query, or the policy's contribution, failed.
+  // Resolving the named query, or the policy's contribution, refused what the
+  // caller sent, at a 4xx. One the server couldn't serve is a
+  // `SearchFailure`.
   | { kind: 'failed'; error: OperationError };
+
+// A search the server couldn't serve (ADR 055 §1.3): resolving the named
+// query, or the policy's contribution, failed at a 5xx, such as a definition
+// that can't be read just now or a policy that did not compile. The route's
+// codec answers the error itself (`error`), in the search's error document.
+export class SearchFailure extends ProcedureFailure {
+  error: OperationError;
+  constructor(error: OperationError) {
+    super(error.status, error.detail, {
+      ...(error.meta ? { meta: error.meta } : {}),
+    });
+    this.error = error;
+  }
+}
+
+// `error` as the search answers it: thrown when the server couldn't serve the
+// call, and returned when the caller sent what can't be served.
+function failedWith(error: OperationError): SearchRead {
+  if (error.status >= 500) {
+    throw new SearchFailure(error);
+  }
+  return { kind: 'failed', error };
+}
 
 // A verified user the ACL refuses is admitted to the search whether or not
 // the realm names a policy, and a realm with none has no grant to admit them
@@ -203,7 +228,7 @@ async function search(
         if (!isOperationFailure(err)) {
           throw err;
         }
-        return { kind: 'failed', error: err.error };
+        return failedWith(err.error);
       }
     }
   }
@@ -234,15 +259,13 @@ async function search(
         }
         // A definition the policy names that can't be read just now is told
         // to this caller, who may not read the realm, without naming it. A
-        // policy that did not compile is refused with the 500 the gate gives
-        // every operation it would judge.
-        return {
-          kind: 'failed',
-          error:
-            err.error.code === 'definition-not-ready'
-              ? refusalForNonReader(err.error)
-              : err.error,
-        };
+        // policy that did not compile fails with the 500 the gate gives every
+        // operation it would judge.
+        return failedWith(
+          err.error.code === 'definition-not-ready'
+            ? refusalForNonReader(err.error)
+            : err.error,
+        );
       }
     }
     // Marked policy-scoped, so a client holding this realm's cards adds none

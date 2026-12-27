@@ -922,6 +922,7 @@ import {
   type PublishabilityScan,
 } from './realm-procedures/procedures/publishability.ts';
 import {
+  SearchFailure,
   searchRealm,
   type SearchInput,
   type SearchRead,
@@ -4909,6 +4910,23 @@ const readinessCodec: RealmCodec<ReadinessInput, Readiness> = {
     });
   },
 };
+
+// An error resolving a search's named query, or its policy's contribution, as
+// the search route answers it: the operation's own error document, at its
+// status, whether the caller's request was refused or the server failed.
+function searchOperationErrorResponse(
+  error: OperationError,
+  requestContext: RequestContext,
+): Response {
+  return createResponse({
+    body: JSON.stringify(errorsDocument(error), null, 2),
+    init: {
+      status: error.status,
+      headers: { 'content-type': SupportedMimeType.CardJson },
+    },
+    requestContext,
+  });
+}
 
 // The host routes route's codec around `readHostRoutes`. A render reads the
 // tree from the index, as does a caller that asks with `noCache` (see
@@ -24959,16 +24977,13 @@ export class Realm {
           case 'sign-in':
             return authenticationRequiredResponse(requestContext);
           case 'failed':
-            return createResponse({
-              body: JSON.stringify(errorsDocument(read.error), null, 2),
-              init: {
-                status: read.error.status,
-                headers: { 'content-type': SupportedMimeType.CardJson },
-              },
-              requestContext,
-            });
+            return searchOperationErrorResponse(read.error, requestContext);
         }
       },
+      failed: (failure, { requestContext }) =>
+        failure instanceof SearchFailure
+          ? searchOperationErrorResponse(failure.error, requestContext)
+          : undefined,
     };
   }
 

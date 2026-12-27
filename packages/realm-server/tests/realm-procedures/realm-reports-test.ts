@@ -41,6 +41,7 @@ import {
   type PublishabilityScan,
 } from '@cardstack/runtime-common/realm-procedures/procedures/publishability';
 import {
+  SearchFailure,
   searchRealm,
   type SearchInput,
 } from '@cardstack/runtime-common/realm-procedures/procedures/search';
@@ -861,22 +862,24 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           }),
         searchIndex: unexpected('searchIndex'),
       });
-      let { executed } = await execute(
-        searchRealm,
-        input({ payload: PERSON_SEARCH }),
-        host,
-        { coarse: DECLINED },
-      );
-      let read = resultOf(executed);
-      if (read.kind !== 'failed') {
-        throw new Error(`expected failed, got ${read.kind}`);
+      let failure: unknown;
+      try {
+        await execute(searchRealm, input({ payload: PERSON_SEARCH }), host, {
+          coarse: DECLINED,
+        });
+      } catch (e) {
+        failure = e;
       }
-      assert.strictEqual(read.error.code, 'definition-not-ready');
+      if (!(failure instanceof SearchFailure)) {
+        throw new Error(`expected a SearchFailure, got ${String(failure)}`);
+      }
+      assert.strictEqual(failure.status, 503, 'the server failed the call');
+      assert.strictEqual(failure.error.code, 'definition-not-ready');
       assert.false(
-        read.error.detail.includes('secret-module'),
+        failure.error.detail.includes('secret-module'),
         'the detail does not name the definition',
       );
-      assert.deepEqual(read.error.meta, { retryAfterSeconds: 5 });
+      assert.deepEqual(failure.error.meta, { retryAfterSeconds: 5 });
     });
 
     test("a run's search answers each card it staged as staged", async function (assert) {
