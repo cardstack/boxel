@@ -208,7 +208,10 @@ const PAGE_SCRIPT = String.raw`
   var privateMarker = 'private-' + Math.random().toString(16).slice(2, 8);
   var card;
   var shownAt;
-  var origin = location.origin;
+  // The frame's effective origin, which decides what storage and requests it
+  // shares; a srcdoc or sandboxed frame's URL origin can differ from it.
+  var origin = window.origin;
+  var urlOrigin = location.origin;
 
   function set(field, value, detail) {
     if (config.fields.indexOf(field) < 0) {
@@ -302,6 +305,7 @@ const PAGE_SCRIPT = String.raw`
         probeApi: config.probeApi,
         servedAt: new Date(config.servedAt).toISOString(),
         origin: origin,
+        urlOrigin: urlOrigin,
         card: card,
         marker: marker,
         privateMarker: privateMarker,
@@ -1216,7 +1220,7 @@ const PAGE_SCRIPT = String.raw`
       : /claude/.test(origin) ? 'claude'
       : /oaiusercontent|openai|chatgpt/.test(origin) ? 'chatgpt'
       : 'other';
-    set('originKind', kind, origin);
+    set('originKind', kind, origin + (urlOrigin !== origin ? '; URL origin ' + urlOrigin : ''));
     var hash = window.crypto && crypto.subtle
       ? crypto.subtle.digest('SHA-256', new TextEncoder().encode(origin)).then(
           function (digest) {
@@ -1449,7 +1453,7 @@ const PAGE_SCRIPT = String.raw`
         'ui/message',
         {
           role: 'user',
-          content: { type: 'text', text: 'The Boxel probe page sent this message.' },
+          content: [{ type: 'text', text: 'The Boxel probe page sent this message.' }],
         },
         60000,
       ).then(function (answer) {
