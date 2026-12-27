@@ -7,9 +7,9 @@ import FileTextIcon from '@cardstack/boxel-icons/file-text';
 
 import { gt } from '@cardstack/boxel-ui/helpers';
 import {
+  computeSkillSetContentToc,
+  computeSkillSetInstructions,
   computeTableOfContents,
-  getModeLabel,
-  normalizeHeaders,
   rri,
 } from '@cardstack/runtime-common';
 
@@ -118,140 +118,18 @@ export class SkillSet extends SkillPlus {
 
   @field contentToc = containsMany(TocItemField, {
     // Heading IDs come from this.toc (same dedup context as instructionsWithIds).
-    // normalizeHeaders gives accurate per-skill heading counts in the combined doc.
     computeVia: function (this: SkillSet) {
-      const allToc = this.toc as TocItemField[];
-      const frontCount = parseMarkdownHeaders(this.frontMatter).length;
-      const backCount = parseMarkdownHeaders(this.backMatter).length;
-      const contentHeadings = allToc.slice(
-        frontCount,
-        backCount > 0 ? allToc.length - backCount : undefined,
+      return computeSkillSetContentToc(this.toc as TocItemField[], this).map(
+        (item) => Object.assign(new TocItemField(), item),
       );
-
-      const items: TocItemField[] = [];
-      let headingIdx = 0;
-
-      for (let i = 0; i < (this.relatedSkills?.length ?? 0); i++) {
-        const skillRef = this.relatedSkills[i];
-        if (!skillRef) continue;
-        const topicName =
-          skillRef.topicName || skillRef.skill?.cardTitle || 'Untitled';
-        const sectionNumber = i + 1;
-        items.push(
-          Object.assign(new TocItemField(), {
-            level: 2,
-            text: topicName,
-            badge: String(sectionNumber),
-            id: `skill-divider-${i}`,
-          }),
-        );
-        const mode = skillRef.inclusionMode || 'link-only';
-        const rawContent =
-          mode === 'full' && skillRef.skill?.instructions
-            ? skillRef.skill.instructions
-            : mode === 'essential' && skillRef.essentials
-              ? skillRef.essentials
-              : '';
-        // Normalize before counting so the count matches the combined instructions
-        const skillHeadingCount = parseMarkdownHeaders(
-          normalizeHeaders(rawContent),
-        ).length;
-        for (let j = 0; j < skillHeadingCount; j++) {
-          const heading = contentHeadings[headingIdx++];
-          if (heading)
-            items.push(
-              Object.assign(new TocItemField(), {
-                level: heading.level + 1,
-                text: heading.text,
-                id: heading.id,
-              }),
-            );
-        }
-      }
-
-      return items;
     },
   });
 
   @field instructions = contains(MarkdownField, {
-    // Computed instructions with table-based skill dividers (NO TOC embedded)
+    // Computed instructions with skill dividers. The TOC is extracted from
+    // them, so it isn't part of them.
     computeVia: function (this: SkillSet) {
-      let result = '';
-
-      // Add front matter
-      if (this.frontMatter) {
-        result += this.frontMatter + '\n\n';
-      }
-
-      // REMOVED: Do NOT add tableOfContents here - breaks circular dependency
-      // TOC is extracted FROM instructions and displayed separately in template
-
-      // Add related skills with numbered dividers
-      if (this.relatedSkills && this.relatedSkills.length > 0) {
-        for (let i = 0; i < this.relatedSkills.length; i++) {
-          const skillRef = this.relatedSkills[i];
-          if (!skillRef) continue;
-
-          const sectionNumber = i + 1; // Number the dividers 1, 2, 3...
-          const mode = skillRef.inclusionMode || 'link-only';
-          const topicName = skillRef.topicName || 'Untitled';
-          const dividerAnchorId = `skill-divider-${i}`;
-
-          const skillURL = skillRef.skill?.id || ''; // ²³² Get skill URL
-
-          // Premium numbered divider - NO <a href>, clickable via CSS cursor
-          const dividerLines: string[] = [];
-
-          // Add data attribute for click handler, no href wrapper
-          if (skillURL) {
-            dividerLines.push(
-              `<div class="skill-divider skill-divider-clickable" id="${dividerAnchorId}" data-card-url="${skillURL}" role="button" tabindex="0" aria-label="Open ${topicName}">`,
-              `  <div class="divider-number">${sectionNumber}</div>`,
-              '  <div class="divider-content">',
-              `    <div class="divider-topic">${topicName}</div>`,
-            );
-          } else {
-            dividerLines.push(
-              `<div class="skill-divider" id="${dividerAnchorId}">`,
-              `  <div class="divider-number">${sectionNumber}</div>`,
-              '  <div class="divider-content">',
-              `    <div class="divider-topic">${topicName}</div>`,
-            );
-          }
-
-          if (skillRef.contentSummary) {
-            const indent = '    ';
-            dividerLines.push(
-              `${indent}<div class="divider-context">📖 Contains: ${skillRef.contentSummary}</div>`,
-            );
-          }
-          // Add inclusion mode badge to divider (pill-style)
-          const indent = '    ';
-          dividerLines.push(
-            `${indent}<div class="divider-mode divider-mode-${mode}">${getModeLabel(mode)}</div>`,
-          );
-
-          // Close divider tags (no closing </a>)
-          dividerLines.push('  </div>', '</div>');
-
-          result += '\n' + dividerLines.join('\n') + '\n\n'; // ²¹³ Blank line before HTML, two newlines after to ensure markdown parsing resumes
-
-          // Add skill content with header normalization
-          if (mode === 'full' && skillRef.skill?.instructions) {
-            result += normalizeHeaders(skillRef.skill.instructions) + '\n\n';
-          } else if (mode === 'essential' && skillRef.essentials) {
-            result += normalizeHeaders(skillRef.essentials) + '\n\n';
-          }
-        }
-      }
-
-      // Add back matter
-      if (this.backMatter) {
-        result += this.backMatter;
-      }
-
-      // Return pure markdown - MarkdownField will render it
-      return result || undefined;
+      return computeSkillSetInstructions(this);
     },
   });
 

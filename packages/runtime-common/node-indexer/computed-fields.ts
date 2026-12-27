@@ -69,6 +69,10 @@ export interface ComputedFieldFacts {
   // built from. They read as broken, so a comparison with the browser's row
   // skips the card.
   supersededReads: string[];
+  // The targets the indexing realm's identity couldn't read in a realm that
+  // names a policy, which the browser may have read. They read as broken, and
+  // a comparison sets the card aside.
+  unreadableUnderPolicyReads: string[];
 }
 
 export interface ComputedFieldsPassOptions
@@ -141,7 +145,10 @@ export class ComputedFieldsPass {
   // The targets of links whose field holds a file. Each is read from its
   // metadata document rather than its source.
   #files = new Set<string>();
+  // The file targets that couldn't be read, which are broken links.
+  #brokenFiles = new Set<string>();
   #superseded = new Set<string>();
+  #underPolicy = new Set<string>();
   // Whether a definition is a file's, by its key.
   #isFile = new Map<string, Promise<boolean>>();
 
@@ -184,7 +191,11 @@ export class ComputedFieldsPass {
       failedFields: evaluation.failedFields,
       linkedReads: reads.map((id) =>
         this.#files.has(id)
-          ? { kind: 'file', id }
+          ? {
+              kind: 'file',
+              id,
+              ...(this.#brokenFiles.has(id) ? { broken: true } : {}),
+            }
           : {
               kind: 'card',
               id,
@@ -194,6 +205,9 @@ export class ComputedFieldsPass {
             },
       ),
       supersededReads: reads.filter((id) => this.#superseded.has(id)),
+      unreadableUnderPolicyReads: reads.filter((id) =>
+        this.#underPolicy.has(id),
+      ),
     };
   }
 
@@ -225,6 +239,11 @@ export class ComputedFieldsPass {
       case 'superseded':
         this.#superseded.add(id);
         return { status: 'error' };
+      case 'error':
+        if (read.reason === 'unreadable-under-policy') {
+          this.#underPolicy.add(id);
+        }
+        return { status: 'error' };
       default:
         return { status: read.status };
     }
@@ -239,9 +258,14 @@ export class ComputedFieldsPass {
   ): Promise<LinkedCardRead> {
     let read = await links.readFile(id);
     if (read.status !== 'found') {
-      return read.status === 'not-found'
-        ? { status: 'not-found' }
-        : { status: 'error' };
+      this.#brokenFiles.add(id);
+      if (read.status === 'not-found') {
+        return { status: 'not-found' };
+      }
+      if (read.reason === 'unreadable-under-policy') {
+        this.#underPolicy.add(id);
+      }
+      return { status: 'error' };
     }
     let resource = (JSON.parse(read.content) as { data: LooseCardResource })
       .data;

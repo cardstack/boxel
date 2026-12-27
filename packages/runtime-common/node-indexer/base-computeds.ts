@@ -15,12 +15,11 @@ import {
 import type { CodeRef } from '../code-ref.ts';
 import { internalKeyOf } from '../internal-key.ts';
 import {
+  computeSkillSetContentToc,
+  computeSkillSetInstructions,
   computeTableOfContents,
-  getModeLabel,
   injectHeadingAnchors,
-  normalizeHeaders,
   parseMarkdownHeaders,
-  type TocItem,
 } from '../markdown-headings.ts';
 import { labelForCode } from '../metadata-vocabularies.ts';
 import {
@@ -211,8 +210,8 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
       let count = parseMarkdownHeaders(self.backMatter).length;
       return count > 0 ? self.toc.slice(-count) : [];
     },
-    contentToc: skillSetContentToc,
-    instructions: skillSetInstructions,
+    contentToc: (self) => computeSkillSetContentToc(self.toc, self),
+    instructions: (self) => computeSkillSetInstructions(self),
   },
   [`${realm}brand-guide/default`]: {
     cssVariables: brandGuideCssVariables,
@@ -400,107 +399,6 @@ function typographyVariables(
 // `mergeRuleMaps` in `packages/base/structured-theme.gts`.
 function mergeRules(...maps: CssRuleMap[]): CssRuleMap {
   return new Map(maps.flatMap((map) => [...map]));
-}
-
-// `SkillSet.contentToc` in `packages/base/skill-set.gts`. Heading ids come from
-// the skill set's `toc`, so they match the anchors in its instructions.
-function skillSetContentToc(self: any): TocItem[] {
-  let allToc: TocItem[] = self.toc;
-  let frontCount = parseMarkdownHeaders(self.frontMatter).length;
-  let backCount = parseMarkdownHeaders(self.backMatter).length;
-  let contentHeadings = allToc.slice(
-    frontCount,
-    backCount > 0 ? allToc.length - backCount : undefined,
-  );
-  let items: TocItem[] = [];
-  let headingIdx = 0;
-  for (let i = 0; i < (self.relatedSkills?.length ?? 0); i++) {
-    let skillRef = self.relatedSkills[i];
-    if (!skillRef) continue;
-    let topicName =
-      skillRef.topicName || skillRef.skill?.cardTitle || 'Untitled';
-    items.push({
-      level: 2,
-      text: topicName,
-      badge: String(i + 1),
-      id: `skill-divider-${i}`,
-    });
-    let mode = skillRef.inclusionMode || 'link-only';
-    let rawContent =
-      mode === 'full' && skillRef.skill?.instructions
-        ? skillRef.skill.instructions
-        : mode === 'essential' && skillRef.essentials
-          ? skillRef.essentials
-          : '';
-    let skillHeadingCount = parseMarkdownHeaders(
-      normalizeHeaders(rawContent),
-    ).length;
-    for (let j = 0; j < skillHeadingCount; j++) {
-      let heading = contentHeadings[headingIdx++];
-      if (heading) {
-        items.push({
-          level: heading.level + 1,
-          text: heading.text,
-          id: heading.id,
-        });
-      }
-    }
-  }
-  return items;
-}
-
-// `SkillSet.instructions` in the same module: the front matter, a numbered
-// divider for each related skill followed by as much of it as its inclusion
-// mode asks for, then the back matter.
-function skillSetInstructions(self: any): string | undefined {
-  let result = '';
-  if (self.frontMatter) {
-    result += self.frontMatter + '\n\n';
-  }
-  if (self.relatedSkills && self.relatedSkills.length > 0) {
-    for (let i = 0; i < self.relatedSkills.length; i++) {
-      let skillRef = self.relatedSkills[i];
-      if (!skillRef) continue;
-      let sectionNumber = i + 1;
-      let mode = skillRef.inclusionMode || 'link-only';
-      let topicName = skillRef.topicName || 'Untitled';
-      let dividerAnchorId = `skill-divider-${i}`;
-      let skillURL = skillRef.skill?.id || '';
-      let dividerLines: string[] = skillURL
-        ? [
-            `<div class="skill-divider skill-divider-clickable" id="${dividerAnchorId}" data-card-url="${skillURL}" role="button" tabindex="0" aria-label="Open ${topicName}">`,
-            `  <div class="divider-number">${sectionNumber}</div>`,
-            '  <div class="divider-content">',
-            `    <div class="divider-topic">${topicName}</div>`,
-          ]
-        : [
-            `<div class="skill-divider" id="${dividerAnchorId}">`,
-            `  <div class="divider-number">${sectionNumber}</div>`,
-            '  <div class="divider-content">',
-            `    <div class="divider-topic">${topicName}</div>`,
-          ];
-      let indent = '    ';
-      if (skillRef.contentSummary) {
-        dividerLines.push(
-          `${indent}<div class="divider-context">📖 Contains: ${skillRef.contentSummary}</div>`,
-        );
-      }
-      dividerLines.push(
-        `${indent}<div class="divider-mode divider-mode-${mode}">${getModeLabel(mode)}</div>`,
-      );
-      dividerLines.push('  </div>', '</div>');
-      result += '\n' + dividerLines.join('\n') + '\n\n';
-      if (mode === 'full' && skillRef.skill?.instructions) {
-        result += normalizeHeaders(skillRef.skill.instructions) + '\n\n';
-      } else if (mode === 'essential' && skillRef.essentials) {
-        result += normalizeHeaders(skillRef.essentials) + '\n\n';
-      }
-    }
-  }
-  if (self.backMatter) {
-    result += self.backMatter;
-  }
-  return result || undefined;
 }
 
 const sharedBrandVarsMap: Record<string, string> = {

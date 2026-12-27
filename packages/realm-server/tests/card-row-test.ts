@@ -1950,6 +1950,22 @@ export class Reader extends CardDef {
           assert.deepEqual(node.displayNames, row.display_names, file);
         }
         assert.deepEqual(node.supersededReads, [], file);
+        assert.deepEqual(node.unreadableUnderPolicyReads, [], file);
+        // A linked file that has no row is a broken link, so its type's module
+        // doesn't join the render edge.
+        if (file === 'brands/full.json') {
+          assert.deepEqual(
+            node.linkedReads.map((read) => [
+              read.id.replace(REALM, ''),
+              read.kind === 'file' && read.broken === true,
+            ]),
+            [
+              ['images/hero.svg', false],
+              ['images/lost.svg', true],
+            ],
+            `${file} file reads`,
+          );
+        }
         // The cards the browser's row depends on, which its formulas read.
         // A visit doesn't record a missing target that an earlier visit in
         // the same pass already failed to load, though the visit's own broken

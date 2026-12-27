@@ -111,16 +111,28 @@ export interface SkillSetEntry {
   topicName?: string | null;
   inclusionMode?: string | null;
   essentials?: string | null;
-  skill?: { cardTitle?: string | null; instructions?: string | null } | null;
+  contentSummary?: string | null;
+  skill?: {
+    id?: string;
+    cardTitle?: string | null;
+    instructions?: string | null;
+  } | null;
 }
 
-export function isFence(line: string): boolean {
+// What a skill set's combined instructions are built from.
+export interface SkillSetSections {
+  relatedSkills?: (SkillSetEntry | null | undefined)[] | null;
+  frontMatter?: string | null;
+  backMatter?: string | null;
+}
+
+function isFence(line: string): boolean {
   if (!line) return false;
   const c = line[0];
   return (c === '`' || c === '~') && line.startsWith(c.repeat(3));
 }
 
-export function getModeLabel(mode: string): string {
+function getModeLabel(mode: string): string {
   return mode === 'full'
     ? 'Full'
     : mode === 'essential'
@@ -131,7 +143,7 @@ export function getModeLabel(mode: string): string {
 // Normalize markdown header levels so the top-level header in any skill becomes H2.
 // Skips fenced code blocks. Used both for building instructions and for counting
 // how many headings a skill contributes to the combined document.
-export function normalizeHeaders(markdown: string): string {
+function normalizeHeaders(markdown: string): string {
   if (!markdown) return markdown;
 
   const lines = markdown.split('\n');
@@ -302,4 +314,116 @@ export function computeTableOfContents(
 
   const toc = tocLines.join('\n');
   return toc.length > 0 ? toc : undefined;
+}
+
+// A skill set's instructions: the front matter, a numbered divider for each
+// related skill followed by as much of it as its inclusion mode asks for, then
+// the back matter. The table of contents is built from these instructions, so
+// it isn't part of them.
+export function computeSkillSetInstructions({
+  relatedSkills,
+  frontMatter,
+  backMatter,
+}: SkillSetSections): string | undefined {
+  let result = '';
+  if (frontMatter) {
+    result += frontMatter + '\n\n';
+  }
+  let skills = relatedSkills ?? [];
+  for (let i = 0; i < skills.length; i++) {
+    let skillRef = skills[i];
+    if (!skillRef) continue;
+    let sectionNumber = i + 1;
+    let mode = skillRef.inclusionMode || 'link-only';
+    let topicName = skillRef.topicName || 'Untitled';
+    let dividerAnchorId = `skill-divider-${i}`;
+    let skillURL = skillRef.skill?.id || '';
+    // A divider is clickable through a data attribute rather than a link.
+    let dividerLines: string[] = skillURL
+      ? [
+          `<div class="skill-divider skill-divider-clickable" id="${dividerAnchorId}" data-card-url="${skillURL}" role="button" tabindex="0" aria-label="Open ${topicName}">`,
+          `  <div class="divider-number">${sectionNumber}</div>`,
+          '  <div class="divider-content">',
+          `    <div class="divider-topic">${topicName}</div>`,
+        ]
+      : [
+          `<div class="skill-divider" id="${dividerAnchorId}">`,
+          `  <div class="divider-number">${sectionNumber}</div>`,
+          '  <div class="divider-content">',
+          `    <div class="divider-topic">${topicName}</div>`,
+        ];
+    let indent = '    ';
+    if (skillRef.contentSummary) {
+      dividerLines.push(
+        `${indent}<div class="divider-context">📖 Contains: ${skillRef.contentSummary}</div>`,
+      );
+    }
+    dividerLines.push(
+      `${indent}<div class="divider-mode divider-mode-${mode}">${getModeLabel(mode)}</div>`,
+    );
+    dividerLines.push('  </div>', '</div>');
+    // A blank line before the HTML and two after it, so markdown parsing
+    // resumes after it.
+    result += '\n' + dividerLines.join('\n') + '\n\n';
+    if (mode === 'full' && skillRef.skill?.instructions) {
+      result += normalizeHeaders(skillRef.skill.instructions) + '\n\n';
+    } else if (mode === 'essential' && skillRef.essentials) {
+      result += normalizeHeaders(skillRef.essentials) + '\n\n';
+    }
+  }
+  if (backMatter) {
+    result += backMatter;
+  }
+  return result || undefined;
+}
+
+// The entries of a skill set's table of contents that its related skills
+// contribute: a divider for each, then the headings it includes one level
+// down. Heading ids come from `toc`, the skill set's headings in the same
+// order, so they match the anchors in its instructions.
+export function computeSkillSetContentToc(
+  toc: TocItem[],
+  { relatedSkills, frontMatter, backMatter }: SkillSetSections,
+): TocItem[] {
+  let frontCount = parseMarkdownHeaders(frontMatter ?? undefined).length;
+  let backCount = parseMarkdownHeaders(backMatter ?? undefined).length;
+  let contentHeadings = toc.slice(
+    frontCount,
+    backCount > 0 ? toc.length - backCount : undefined,
+  );
+  let items: TocItem[] = [];
+  let headingIdx = 0;
+  let skills = relatedSkills ?? [];
+  for (let i = 0; i < skills.length; i++) {
+    let skillRef = skills[i];
+    if (!skillRef) continue;
+    items.push({
+      level: 2,
+      text: skillRef.topicName || skillRef.skill?.cardTitle || 'Untitled',
+      badge: String(i + 1),
+      id: `skill-divider-${i}`,
+    });
+    let mode = skillRef.inclusionMode || 'link-only';
+    let rawContent =
+      mode === 'full' && skillRef.skill?.instructions
+        ? skillRef.skill.instructions
+        : mode === 'essential' && skillRef.essentials
+          ? skillRef.essentials
+          : '';
+    // Normalized first, so the count matches the combined instructions.
+    let skillHeadingCount = parseMarkdownHeaders(
+      normalizeHeaders(rawContent),
+    ).length;
+    for (let j = 0; j < skillHeadingCount; j++) {
+      let heading = contentHeadings[headingIdx++];
+      if (heading) {
+        items.push({
+          level: heading.level + 1,
+          text: heading.text,
+          id: heading.id,
+        });
+      }
+    }
+  }
+  return items;
 }
