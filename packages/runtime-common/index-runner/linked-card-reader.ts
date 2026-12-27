@@ -80,6 +80,10 @@ export interface LinkedCardReader {
   // registered prefix such as `@cardstack/base/`, with or without its
   // `.json` extension.
   read(id: string): Promise<LinkedCardSnapshotRead>;
+  // A linked file's metadata document, which the realm serves as its index
+  // row describes the file, read over HTTP as the browser's index visit reads
+  // it. `id` is the file's URL or prefix-form identifier.
+  readFile(id: string): Promise<LinkedFileRead>;
   // The ids read over HTTP from another server, outside the snapshot, in
   // the order first read. A difference that traces to one is `superseded`.
   readonly offSnapshotReads: readonly string[];
@@ -112,6 +116,13 @@ export interface LinkedCardReader {
   // together share a generation, which is why the second test needs it.
   readonly sameRealmReads: readonly SameRealmRead[];
 }
+
+// `content` is the file-meta document's JSON. A file the indexing realm's
+// identity can't read is `unreadable`; any other failure is `read-failed`.
+export type LinkedFileRead =
+  | { status: 'found'; fileURL: string; content: string }
+  | { status: 'not-found' }
+  | { status: 'error'; reason: 'unreadable' | 'read-failed' };
 
 export interface SameRealmRead {
   id: string;
@@ -219,6 +230,7 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
   // One answer per target for the life of the snapshot, so a target read
   // twice reads as the same bytes both times.
   #reads = new Map<string, Promise<LinkedCardSnapshotRead>>();
+  #fileReads = new Map<string, Promise<LinkedFileRead>>();
   #realms = new Map<string, Promise<TargetRealm>>();
 
   constructor(
@@ -269,6 +281,33 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     if (!read) {
       read = this.#read(cardURL);
       this.#reads.set(cardURL, read);
+    }
+    return read;
+  }
+
+  readFile(id: string): Promise<LinkedFileRead> {
+    let fileURL: string;
+    try {
+      let served = this.#virtualNetwork.toURL(id);
+      let url =
+        this.#virtualNetwork.mapURL(served, 'real-to-virtual') ?? served;
+      url.search = '';
+      url.hash = '';
+      fileURL = url.href;
+    } catch {
+      return Promise.resolve({ status: 'error', reason: 'read-failed' });
+    }
+    let read = this.#fileReads.get(fileURL);
+    if (!read) {
+      read = this.#fetchSource(fileURL, SupportedMimeType.FileMeta).then(
+        (file): LinkedFileRead =>
+          file.status === 'found'
+            ? { status: 'found', fileURL, content: file.content }
+            : file.status === 'not-found'
+              ? { status: 'not-found' }
+              : { status: 'error', reason: file.status },
+      );
+      this.#fileReads.set(fileURL, read);
     }
     return read;
   }
@@ -475,6 +514,7 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
 
   async #fetchSource(
     fileURL: string,
+    accept: string = SupportedMimeType.CardSource,
   ): Promise<
     | { status: 'found'; content: string; contentHash: string }
     | { status: 'not-found' }
@@ -490,7 +530,7 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     let response: Response;
     try {
       response = await this.#fetch(fileURL, {
-        headers: { Accept: SupportedMimeType.CardSource },
+        headers: { Accept: accept },
         signal,
       });
     } catch {

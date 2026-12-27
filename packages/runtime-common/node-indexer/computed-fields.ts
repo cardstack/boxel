@@ -123,6 +123,13 @@ export class ComputedFieldsPass {
   // By the key of the definition. A type that reaches itself is the same
   // object there.
   #types = new Map<string, LinkedCardType>();
+  // A type joins the map above before its fields are filled in, so that one
+  // which reaches itself finds itself. Types are built one at a time, so a
+  // card read beside a build never gets a type the build hasn't finished.
+  #typeBuilds: Promise<unknown> = Promise.resolve();
+  // The types the running build added, and those whose builds finished.
+  #building: { key: string; type: LinkedCardType }[] = [];
+  #complete = new WeakSet<LinkedCardType>();
   // By a type's fields, which are what a value the pass makes keeps of it.
   #definitions = new Map<LinkedFields, ResolvedDefinition>();
   // Each compound value as the pass holds it and as the row does.
@@ -131,8 +138,8 @@ export class ComputedFieldsPass {
   // What each card the pass holds was read from, by its id without `.json`:
   // the files of the linked cards it read, and the cards computed through it.
   #resources = new Map<string, LooseCardResource>();
-  // The targets of links whose field holds a file. The pass doesn't read
-  // files, so each reads as one that couldn't be loaded.
+  // The targets of links whose field holds a file. Each is read from its
+  // metadata document rather than its source.
   #files = new Set<string>();
   #superseded = new Set<string>();
   // Whether a definition is a file's, by its key.
@@ -195,8 +202,11 @@ export class ComputedFieldsPass {
   // file names.
   async #read(id: string): Promise<LinkedCardRead> {
     let { links, lookupDefinition } = this.#options;
-    if (!links || this.#files.has(id)) {
+    if (!links) {
       return { status: 'not-found' };
+    }
+    if (this.#files.has(id)) {
+      return await this.#readFile(id, links);
     }
     let read = await links.read(id);
     switch (read.status) {
@@ -218,6 +228,33 @@ export class ComputedFieldsPass {
       default:
         return { status: read.status };
     }
+  }
+
+  // Reads a linked file for the evaluation from its metadata document, which
+  // holds what the file's definition extracted from it, as the browser's store
+  // loads a linked file.
+  async #readFile(
+    id: string,
+    links: SnapshotLinkedCardReader,
+  ): Promise<LinkedCardRead> {
+    let read = await links.readFile(id);
+    if (read.status !== 'found') {
+      return read.status === 'not-found'
+        ? { status: 'not-found' }
+        : { status: 'error' };
+    }
+    let resource = (JSON.parse(read.content) as { data: LooseCardResource })
+      .data;
+    let context: CardContext = {
+      id: rri(read.fileURL),
+      lookupDefinition: this.#options.lookupDefinition,
+    };
+    let stored = await readStoredFields(resource, context);
+    return {
+      status: 'found',
+      type: await this.#typeOf(stored.definition, context),
+      fields: await this.#fieldsOf(stored, context),
+    };
   }
 
   // `path` is the value's path in the search doc, with a dot after it, or
@@ -294,15 +331,24 @@ export class ComputedFieldsPass {
   }
 
   // `context` is the card whose evaluation reached the type. The type is the
-  // same for every card.
+  // same for every card. `nested` is for a call from a type's build, which
+  // may reach a type that build hasn't finished, such as itself.
   async #typeOf(
     definition: ResolvedDefinition,
     context: CardContext,
+    nested = false,
   ): Promise<LinkedCardType> {
     let keys = typeKeys(definition);
     let known = this.#types.get(keys[0]);
-    if (known) {
+    if (known && (nested || this.#complete.has(known))) {
       return known;
+    }
+    if (!nested) {
+      let build = this.#typeBuilds.then(() =>
+        this.#buildType(definition, context),
+      );
+      this.#typeBuilds = build.catch(() => undefined);
+      return await build;
     }
     let fields: LinkedFields = {};
     let type: LinkedCardType = {
@@ -312,6 +358,7 @@ export class ComputedFieldsPass {
     };
     this.#types.set(keys[0], type);
     this.#definitions.set(fields, definition);
+    this.#building.push({ key: keys[0], type });
     for (let [name, id] of Object.entries(definition.fields)) {
       fields[name] = await this.#fieldOf(
         name,
@@ -321,6 +368,30 @@ export class ComputedFieldsPass {
       );
     }
     return type;
+  }
+
+  // Builds a type and every type it reaches that the pass doesn't have yet.
+  // Each is complete only once all of them are, since types can reach one
+  // another. A build that fails leaves none of them behind.
+  async #buildType(
+    definition: ResolvedDefinition,
+    context: CardContext,
+  ): Promise<LinkedCardType> {
+    try {
+      let type = await this.#typeOf(definition, context, true);
+      for (let { type: built } of this.#building) {
+        this.#complete.add(built);
+      }
+      return type;
+    } catch (error) {
+      for (let { key, type: built } of this.#building) {
+        this.#types.delete(key);
+        this.#definitions.delete(built.fields);
+      }
+      throw error;
+    } finally {
+      this.#building = [];
+    }
   }
 
   async #fieldOf(
@@ -338,7 +409,7 @@ export class ComputedFieldsPass {
     return {
       type: field.type,
       ...(isContained && !field.isPrimitive
-        ? await this.#typeNamed(field.fieldOrCard, context)
+        ? await this.#typeNamed(field.fieldOrCard, context, true)
         : {}),
       ...(empty?.kind === 'primitive' ? { emptyValue: empty.value } : {}),
       ...(field.query || field.computed?.tainted ? { tainted: true } : {}),
@@ -351,8 +422,13 @@ export class ComputedFieldsPass {
   async #typeNamed(
     codeRef: CodeRef,
     context: CardContext,
+    nested = false,
   ): Promise<LinkedCardType> {
-    return await this.#typeOf(await context.lookupDefinition(codeRef), context);
+    return await this.#typeOf(
+      await context.lookupDefinition(codeRef),
+      context,
+      nested,
+    );
   }
 
   async #computedOf(
@@ -404,7 +480,7 @@ export class ComputedFieldsPass {
       source: computed.source,
       helpers: reached,
       ...(computed.as
-        ? { as: await this.#typeNamed(computed.as, context) }
+        ? { as: await this.#typeNamed(computed.as, context, true) }
         : {}),
       translated:
         translation.status === 'translated' &&

@@ -868,6 +868,94 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
       team: link('../teams/none'),
     },
   ),
+  // The base realm's cards whose computed fields read linked cards and files.
+  'skills/basics.json': card('@cardstack/base/skill', 'Skill', {
+    cardInfo: { name: 'Basics' },
+    instructions:
+      '# Start\n\nRead this first.\n\n## Setup\n\nInstall.\n<!--more-->\n## Advanced\n\nLater.',
+  }),
+  'skills/notes.json': card('@cardstack/base/skill', 'Skill', {
+    cardTitle: 'Notes',
+    instructions: '## Notes\n\nNo marker here.',
+  }),
+  'skills/set.json': card(
+    '@cardstack/base/skill-set',
+    'SkillSet',
+    {
+      cardInfo: { name: 'The set' },
+      frontMatter: '# Front\n\nWelcome.',
+      backMatter: '## Back\n\nBye.',
+      relatedSkills: [
+        { inclusionMode: 'full' },
+        { inclusionMode: 'essential', contentSummary: 'setup steps' },
+        { alternateTitle: 'Notes, briefly' },
+        { inclusionMode: 'full' },
+      ],
+    },
+    {
+      'relatedSkills.0.skill': link('../skills/basics'),
+      'relatedSkills.1.skill': link('../skills/basics'),
+      'relatedSkills.2.skill': link('../skills/notes'),
+      'relatedSkills.3.skill': link('../skills/missing'),
+    },
+  ),
+  'skills/empty-set.json': card('@cardstack/base/skill-set', 'SkillSet'),
+  'skills/from-markdown.json': card(
+    '@cardstack/base/skill-plus',
+    'SkillPlusMarkdown',
+    {},
+    { instructionsSource: link('../docs/guide.md') },
+  ),
+  'skills/named-markdown.json': card(
+    '@cardstack/base/skill-plus',
+    'SkillPlusMarkdown',
+    { cardInfo: { name: 'Named' } },
+    { instructionsSource: link('../docs/guide.md') },
+  ),
+  'skills/no-markdown.json': card(
+    '@cardstack/base/skill-plus',
+    'SkillPlusMarkdown',
+  ),
+  'brands/full.json': card(
+    '@cardstack/base/brand-guide',
+    'default',
+    {
+      functionalPalette: {
+        primary: '#ff0000',
+        accent: '#0000ff',
+        light: '#fafafa',
+        dark: '#111111',
+      },
+      brandColorPalette: [{ name: 'Sky', value: '#00aaff' }],
+      typography: { body: { fontFamily: 'Inter, sans-serif' } },
+      markUsage: {
+        primaryMark1: 'https://example.com/mark-light.svg',
+        primaryMark2: 'https://example.com/mark-dark.svg',
+        socialMediaProfileIcon: 'https://example.com/icon.png',
+      },
+      rootVariables: { primaryForeground: '#eeeeee' },
+      customCssVariables: [
+        { name: 'gap', value: ' 4px ', darkValue: '8px' },
+        { name: 'radius', value: '2px' },
+      ],
+      brandImageAttachments: [{ name: 'Hero' }, { name: 'Lost' }],
+    },
+    {
+      'cardInfo.cardThumbnail': link('../images/hero.svg'),
+      'brandImageAttachments.0.image': link('../images/hero.svg'),
+      'brandImageAttachments.1.image': link('../images/lost.svg'),
+    },
+  ),
+  'brands/icon.json': card('@cardstack/base/brand-guide', 'default', {
+    markUsage: { socialMediaProfileIcon: 'https://example.com/icon.png' },
+  }),
+};
+
+// The files the fixture realm's cards link to.
+const FILES: Record<string, string> = {
+  'docs/guide.md': '# The guide\n\nIt opens here.\n\n## Part one\n\nText.\n',
+  'images/hero.svg':
+    '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"></svg>',
 };
 
 // The cards whose formulas read linked cards, with every target they read.
@@ -877,6 +965,10 @@ const LINKED_READS: Record<string, string[]> = {
   'projects/one.json': ['teams/core', 'people/ann', 'people/bob'],
   'projects/two.json': ['teams/unnamed', 'people/nobody', 'people/ann'],
   'projects/none.json': ['teams/none'],
+  'skills/set.json': ['skills/basics', 'skills/notes', 'skills/missing'],
+  'skills/from-markdown.json': ['docs/guide.md'],
+  'skills/named-markdown.json': ['docs/guide.md'],
+  'brands/full.json': ['images/hero.svg', 'images/lost.svg'],
 };
 
 // Serves the fixture realm's cards as the snapshot does, by their files.
@@ -916,6 +1008,10 @@ function linksOf(
             offSnapshot: false,
           }
         : { status: 'not-found' };
+    },
+    // Only the fixture realm serves its files' metadata.
+    async readFile() {
+      return { status: 'not-found' };
     },
   };
 }
@@ -992,21 +1088,6 @@ const UNDEFINED_READS: Record<string, string[]> = {
     'total',
   ],
 };
-
-// The base realm's computed fields that read linked cards.
-const READ_LINKED_CARDS = [
-  '@cardstack/base/brand-guide/default cardThumbnailURL',
-  '@cardstack/base/brand-guide/default cssVariables',
-  '@cardstack/base/skill-plus/SkillPlusMarkdown cardTitle',
-  '@cardstack/base/skill-plus/SkillPlusMarkdown instructions',
-  '@cardstack/base/skill-reference/SkillReference essentials',
-  '@cardstack/base/skill-reference/SkillReference topicName',
-  '@cardstack/base/skill-set/SkillSet backMatterToc',
-  '@cardstack/base/skill-set/SkillSet contentToc',
-  '@cardstack/base/skill-set/SkillSet frontMatterToc',
-  '@cardstack/base/skill-set/SkillSet instructions',
-  '@cardstack/base/skill-set/SkillSet tableOfContents',
-];
 
 function baseModulesWithComputeds(): string[] {
   let dir = REPO_REALMS['@cardstack/base/'];
@@ -1443,7 +1524,7 @@ export class Flags extends CardDef {
     ]);
   });
 
-  test('has every computed field of the base realm but those that read linked cards', async function (assert) {
+  test('has every computed field of the base realm', async function (assert) {
     let missing = new Set<string>();
     let context = contextFor(REALM, {});
     for (let file of baseModulesWithComputeds()) {
@@ -1469,7 +1550,7 @@ export class Flags extends CardDef {
         }
       }
     }
-    assert.deepEqual([...missing].sort(), READ_LINKED_CARDS);
+    assert.deepEqual([...missing], []);
   });
 
   test('reads computed fields one and two links away', async function (assert) {
@@ -1657,15 +1738,70 @@ export class Ring extends CardDef {
     assert.deepEqual(supersededReads, [`${REALM}teams/core`]);
   });
 
-  test("throws for a linked card's base computed field that the Node indexer can't compute", async function (assert) {
+  test("computes a skill set's sections from the skills it links to", async function (assert) {
+    let { attributes, linkedReads } = await linkedRowOf('skills/set.json');
+    let instructions = attributes.instructions as string;
+    assert.ok(instructions.startsWith('# Front\n\nWelcome.\n\n'));
+    assert.ok(instructions.endsWith('## Back\n\nBye.'));
+    assert.ok(
+      instructions.includes(
+        `id="skill-divider-0" data-card-url="${REALM}skills/basics"`,
+      ),
+      'a divider links to its skill',
+    );
+    assert.ok(
+      instructions.includes('<div class="skill-divider" id="skill-divider-3">'),
+      'a missing skill has a divider without a link',
+    );
+    assert.ok(
+      instructions.includes('📖 Contains: setup steps'),
+      'a summary shows in its divider',
+    );
+    // The essential section stops at the marker, and every section's top
+    // heading is level two.
+    let essential = instructions.slice(
+      instructions.indexOf('id="skill-divider-1"'),
+      instructions.indexOf('id="skill-divider-2"'),
+    );
+    assert.ok(essential.includes('## Start\n\nRead this first.'));
+    assert.ok(essential.includes('### Setup\n\nInstall.'));
+    assert.false(essential.includes('Advanced'));
+    let toc = (items: unknown) =>
+      (items as { level: number; text: string; badge?: string | null }[]).map(
+        ({ level, text, badge }) => [level, text, badge ?? null],
+      );
+    assert.deepEqual(toc(attributes.contentToc), [
+      [2, 'Basics', '1'],
+      [3, 'Start', null],
+      [4, 'Setup', null],
+      [4, 'Advanced', null],
+      [2, 'Basics', '2'],
+      [3, 'Start', null],
+      [4, 'Setup', null],
+      [2, 'Notes, briefly', '3'],
+      [2, 'Untitled Skill', '4'],
+    ]);
+    // The toc takes only second- and third-level headings.
+    assert.deepEqual(toc(attributes.frontMatterToc), []);
+    assert.deepEqual(toc(attributes.backMatterToc), [[2, 'Back', null]]);
+    assert.ok(
+      (attributes.tableOfContents as string).includes('Notes, briefly'),
+      'the table of contents names each section',
+    );
+    assert.deepEqual(
+      linkedReads.map(({ id }) => id.replace(REALM, '')),
+      ['skills/basics', 'skills/notes', 'skills/missing'],
+    );
+  });
+
+  test("computes a linked card's base computed fields", async function (assert) {
     let cards = {
-      'sets/one.json': card('@cardstack/base/skill-set', 'SkillSet'),
       'readers/one.json': card(
         '../reader',
         'Reader',
         {},
         {
-          set: link('../sets/one'),
+          set: link('../skills/set'),
         },
       ),
     };
@@ -1677,18 +1813,19 @@ import { bxl } from '@cardstack/bxl';
 export class Reader extends CardDef {
   @field set = linksTo(() => SkillSet);
   @field setTitle = contains(StringField, { computeVia: bxl\`.set.cardTitle\` });
+  @field firstTopic = contains(StringField, { computeVia: bxl\`.set.relatedSkills[0].topicName\` });
 }
 `,
     };
-    await assert.rejects(
-      linkedRowOf(
-        'readers/one.json',
-        passOf(linksOf(cards), modules),
-        cards['readers/one.json'],
-        modules,
-      ),
-      /the Node indexer cannot compute '\w+' of @cardstack\/base\/skill-/,
+    let { attributes, failedFields } = await linkedRowOf(
+      'readers/one.json',
+      passOf(linksOf({ ...CARDS, ...cards }), modules),
+      cards['readers/one.json'],
+      modules,
     );
+    assert.deepEqual(failedFields, []);
+    assert.strictEqual(attributes.setTitle, 'The set');
+    assert.strictEqual(attributes.firstTopic, 'Basics');
   });
 
   module('parity with the row a tab builds', function (hooks) {
@@ -1701,6 +1838,7 @@ export class Reader extends CardDef {
       fileSystem: {
         ...MODULES,
         ...(CARDS as Record<string, any>),
+        ...FILES,
       },
       onRealmSetup(args) {
         dbAdapter = args.dbAdapter;
