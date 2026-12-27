@@ -860,12 +860,14 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
                       data-json-cell='value'
                     />
                   {{else if (this.editingBool row)}}
-                    <Checkbox
-                      @label={{this.boolLabel row}}
-                      @checked={{this.isBoolTrue row}}
-                      @onCheckedChange={{fn this.setBool row}}
-                      data-json-cell='value'
-                    />
+                    {{! on a wrapper, so a click on the label text counts as one on the cell }}
+                    <span data-json-cell='value'>
+                      <Checkbox
+                        @label={{this.boolLabel row}}
+                        @checked={{this.isBoolTrue row}}
+                        @onCheckedChange={{fn this.setBool row}}
+                      />
+                    </span>
                   {{else}}
                     <span class='pretui-json-value' data-json-cell='value'>{{row.preview}}</span>
                     {{#if row.countLabel}}

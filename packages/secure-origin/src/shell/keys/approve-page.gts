@@ -737,48 +737,51 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                           data-test-approve-operation={{operation.name}}
                         >
                           <Checkbox
-                            class='tick'
                             @checked={{this.isTicked operation}}
                             @onCheckedChange={{fn this.toggle operation}}
                             data-test-approve-tick={{operation.name}}
                           >
-                            <span class='label' data-test-approve-label>
-                              {{operation.label}}
+                            <span class='tick'>
+                              <span class='label' data-test-approve-label>
+                                {{operation.label}}
+                              </span>
+                              {{#if operation.card}}
+                                <span
+                                  class='card-type'
+                                  data-test-approve-card-type
+                                >on
+                                  {{operation.card.name}}</span>
+                              {{/if}}
+                              {{#if (eq operation.status 'changed')}}
+                                <Chip
+                                  class='badge'
+                                  @tone='warning'
+                                  @label='Changed'
+                                  data-test-approve-changed
+                                />
+                              {{else if
+                                (eq operation.status 'automations-only')
+                              }}
+                                <Chip
+                                  class='badge'
+                                  @label='Approved for the schedule'
+                                  data-test-approve-automations-only
+                                />
+                              {{else if (eq operation.status 'automation')}}
+                                <Chip
+                                  class='badge'
+                                  @label='Needs approval for the automation'
+                                  data-test-approve-for-automation
+                                />
+                              {{/if}}
+                              {{#if (approvedForOpenCards operation)}}
+                                <Chip
+                                  class='badge'
+                                  @label='Approved for open cards'
+                                  data-test-approve-open-cards
+                                />
+                              {{/if}}
                             </span>
-                            {{#if operation.card}}
-                              <span
-                                class='card-type'
-                                data-test-approve-card-type
-                              >on
-                                {{operation.card.name}}</span>
-                            {{/if}}
-                            {{#if (eq operation.status 'changed')}}
-                              <Chip
-                                class='badge'
-                                @tone='warning'
-                                @label='Changed'
-                                data-test-approve-changed
-                              />
-                            {{else if (eq operation.status 'automations-only')}}
-                              <Chip
-                                class='badge'
-                                @label='Approved for the schedule'
-                                data-test-approve-automations-only
-                              />
-                            {{else if (eq operation.status 'automation')}}
-                              <Chip
-                                class='badge'
-                                @label='Needs approval for the automation'
-                                data-test-approve-for-automation
-                              />
-                            {{/if}}
-                            {{#if (approvedForOpenCards operation)}}
-                              <Chip
-                                class='badge'
-                                @label='Approved for open cards'
-                                data-test-approve-open-cards
-                              />
-                            {{/if}}
                           </Checkbox>
                           <Disclosure
                             class='request'
@@ -1093,10 +1096,15 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         gap: var(--boxel-sp-xs);
       }
       .operation {
+        --pretui-checkbox-align: baseline;
+        --pretui-checkbox-gap: var(--boxel-sp-xs);
         border-top: 1px solid var(--border);
         padding-top: var(--boxel-sp-xs);
       }
       .tick {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
         flex-wrap: wrap;
         gap: var(--boxel-sp-xs);
         align-items: baseline;

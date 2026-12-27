@@ -293,6 +293,8 @@ Group any of the health queries `by (matrix_user_id)` instead of the default agg
 
 _"The app broke."_ No freeze, no spinner — it just stopped working, or a tab went silent. This is the channel for that: `client-error` reports every uncaught exception and unhandled promise rejection a tab suffers, so a fault that would otherwise live only in the user's own console is attributable to their account.
 
+**One message is not a broken app.** `Could not sign the previous account out of Matrix after an account switch` is a failure the app handled and reported on purpose, with `kind="error"`. The user's app works. What it means is that the session of the account they switched _from_ may still be valid on the Matrix server. The event's `matrix_user_id` is the account they switched _to_.
+
 **Start from the account.** The **Errors by user** panel on the errors row is the pivot: it names the account and what broke for them. Or go straight to LogQL:
 
 ```logql

@@ -27,6 +27,7 @@ import type {
   FileWriteError,
   Refusal,
   RefusalReason,
+  RunRefusal,
   ShownAs,
 } from './refusal.ts';
 
@@ -147,6 +148,16 @@ export function httpResponseFor(
         },
         requestContext,
       });
+    case 'not-a-run':
+      return runErrorResponse(
+        {
+          status: 403,
+          code: 'not-a-run',
+          ...(reason.title ? { title: reason.title } : {}),
+          detail: message,
+        },
+        requestContext,
+      );
     case 'token-not-in-header':
       return oauthRefusal(requestContext, 400, 'invalid_request', {
         challenge: 'Bearer error="invalid_request"',
@@ -298,6 +309,19 @@ export function httpResponseFor(
         },
         requestContext,
       });
+    case 'invalid-automation-query':
+      return createResponse({
+        body: JSON.stringify({
+          errors: [{ status: '400', detail: message }],
+        }),
+        init: {
+          status: 400,
+          headers: { 'content-type': SupportedMimeType.JSON },
+        },
+        requestContext,
+      });
+    case 'run-refused':
+      return runErrorResponse(reason.error, requestContext);
     default: {
       let unknown: never = reason;
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
@@ -353,6 +377,31 @@ export function cardWriteCardError({
     error.meta = { included };
   }
   return error;
+}
+
+// A run route's JSON:API error, as the run routes answer theirs: a run reads
+// its `code`.
+function runErrorResponse(
+  { status, code, title, detail }: RunRefusal,
+  requestContext: RequestContext,
+): Response {
+  return createResponse({
+    body: JSON.stringify({
+      errors: [
+        {
+          status: String(status),
+          code,
+          ...(title ? { title } : {}),
+          detail,
+        },
+      ],
+    }),
+    init: {
+      status,
+      headers: { 'content-type': SupportedMimeType.JSONAPI },
+    },
+    requestContext,
+  });
 }
 
 // A file write's refusal, in the form its `FileWriteError` names: the

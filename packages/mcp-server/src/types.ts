@@ -103,7 +103,9 @@ export interface ToolContext<C extends McpCaller = McpCaller> {
   docs: Docs;
   // When the call's time limit passes, in milliseconds since the epoch: the
   // handler answers then whatever the tool is doing, so a tool that waits
-  // (the write core's check) waits no longer than this.
+  // (the write core's check) waits no longer than this. It moves up if the
+  // handler answers sooner by the clock, so a tool reads it from the context
+  // right before it writes, and passes the context on rather than a copy.
   deadline: number;
 }
 
@@ -163,6 +165,13 @@ export interface McpTool<C extends McpCaller = McpCaller> {
   // that is stopped may still be saved. A tool that names none is answered
   // `timed-out`.
   timedOut?(report: McpCallReport): CallToolResult;
+  // The `realm.*` calls of the app's script runner (`run-realm-code`) this
+  // tool stands in for, by the names the Boxel skills use, such as
+  // `cards.get`, and how it behaves differently from them. Only the
+  // `boxel-mcp` skill's call map reads them (`pnpm build:plugin` writes it);
+  // they are never sent to a client.
+  replaces?: readonly string[];
+  differs?: string;
 }
 
 // What a tool records about one call of it. Each value is an id or a flag,

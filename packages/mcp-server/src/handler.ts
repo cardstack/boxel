@@ -556,16 +556,27 @@ function buildServer<C extends McpCaller>(
       return refused;
     }
     // The time limit starts here, as `withinTimeLimit` starts its timer.
-    let deadline = Date.now() + limits.callTimeoutMs;
+    let toolContext: ToolContext<C> = {
+      ...context,
+      deadline: Date.now() + limits.callTimeoutMs,
+    };
     let result = await withinTimeLimit(
       tool,
       async (working) =>
-        await tool.call(request.params.arguments ?? {}, caller, working, {
-          ...context,
-          deadline,
-        }),
+        await tool.call(
+          request.params.arguments ?? {},
+          caller,
+          working,
+          toolContext,
+        ),
       report,
       limits.callTimeoutMs,
+      // The timer can fire a millisecond before the clock reaches the
+      // deadline. The deadline moves up to that moment, so a tool that checks
+      // it doesn't start a write the answer says was never made.
+      () => {
+        toolContext.deadline = Math.min(toolContext.deadline, Date.now());
+      },
       (error) => threw(telemetry, tool.definition.name, error, caller),
     );
     // A tool keeps its result within the size limit (`boundedResult`); one
@@ -603,18 +614,23 @@ function buildServer<C extends McpCaller>(
 // The tool's answer to a call, or the handler's once the call has run for
 // `timeoutMs`: the tool's own (`timedOut`), from what it has reported, or
 // `timed-out`. The call is not stopped: a write that is stopped may still
-// be saved, and the model would be told it failed. What it throws, in time or
-// after, goes to `threw`; in time, the call is answered `unavailable`.
+// be saved, and the model would be told it failed. `onTimeout` runs as the
+// time limit passes, before the call is answered. What the call throws, in
+// time or after, goes to `threw`; in time, it is answered `unavailable`.
 async function withinTimeLimit<C extends McpCaller>(
   tool: McpTool<C>,
   call: (report: McpCallReport) => Promise<CallToolResult>,
   report: McpCallReport,
   timeoutMs: number,
+  onTimeout: () => void,
   threw: (error: unknown) => void,
 ): Promise<CallToolResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), timeoutMs);
+    timer = setTimeout(() => {
+      onTimeout();
+      resolve(undefined);
+    }, timeoutMs);
   });
   // The tool reports into a report of its own, copied into the call's when
   // the call is answered, so a tool still running after its answer at the

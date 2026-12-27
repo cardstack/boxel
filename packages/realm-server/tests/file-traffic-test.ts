@@ -17,7 +17,11 @@ import {
   createAutomationRun,
   creditsHeldByUnchargedFileTraffic,
   dbAdapterQuerier,
+  forgetReleasedJob,
   insertPermissions,
+  JobReleasedError,
+  logger,
+  releaseJob,
   ri,
   rri,
   VirtualNetwork,
@@ -30,6 +34,7 @@ import {
   removeAutomation,
   switchOnAutomation,
 } from '@cardstack/runtime-common/automations';
+import { automationStorageCharge } from '@cardstack/runtime-common/tasks/automation-storage-charge';
 import { countFilesFor, recordFileTraffic } from '../lib/file-traffic.ts';
 import { createWriteStream } from '../lib/limited-fs.ts';
 import { meteredChargesFor } from '../lib/metered-charge.ts';
@@ -432,5 +437,87 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.deepEqual(await chargeThrough('2026-11-13'), [[broke, 'charged']]);
     assert.deepEqual((await ledger())[1], ['2026-11-13', broke, AUTOMATION, 5]);
+  });
+
+  async function chargeJob(day: string, adapter: PgAdapter = dbAdapter) {
+    let job = automationStorageCharge({
+      dbAdapter: adapter,
+      meteredCharges: meteredChargesFor(dbAdapter, testPricing),
+      log: logger('test'),
+      reportStatus: () => {},
+    } as unknown as Parameters<typeof automationStorageCharge>[0]);
+    await job({
+      day,
+      jobInfo: { jobId: 1, reservationId: 1 },
+    } as unknown as Parameters<typeof job>[0]);
+  }
+
+  // Runs the daily charge job with every query that contains `sql` failing.
+  async function chargeJobFailingOn(sql: string, day: string) {
+    let failing = new Proxy(dbAdapter, {
+      get(target, property) {
+        if (property === 'execute') {
+          return async (...args: Parameters<PgAdapter['execute']>) => {
+            if (args[0].includes(sql)) {
+              throw new Error(`refused a query of ${sql}`);
+            }
+            return await target.execute(...args);
+          };
+        }
+        let value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    await chargeJob(day, failing);
+  }
+
+  test('traffic is charged by a job that fails to measure storage', async function (assert) {
+    await counted('2026-11-10', PAYER, 1);
+    await assert.rejects(
+      chargeJobFailingOn('switched_on_at', '2026-11-10'),
+      /refused a query of switched_on_at/,
+    );
+    assert.deepEqual(await ledger(), [
+      ['2026-11-10', PAYER, AUTOMATION, Math.ceil(creditsPerGb())],
+    ]);
+  });
+
+  test('a job the queue released stops measuring storage', async function (assert) {
+    await dbAdapter.execute(
+      `UPDATE automations SET switched_on_at = '2026-11-10T08:00:00Z'`,
+    );
+    releaseJob(1);
+    try {
+      await assert.rejects(
+        chargeJob('2026-11-10'),
+        (error: unknown) => error instanceof JobReleasedError,
+      );
+    } finally {
+      forgetReleasedJob(1);
+    }
+    assert.deepEqual(
+      await dbAdapter.execute(`SELECT day FROM automation_storage_days`),
+      [],
+    );
+  });
+
+  test('storage is measured by a job that fails to charge traffic', async function (assert) {
+    await dbAdapter.execute(
+      `UPDATE automations SET switched_on_at = '2026-11-10T08:00:00Z'`,
+    );
+    await assert.rejects(
+      chargeJobFailingOn('automation_file_traffic_days', '2026-11-10'),
+      /refused a query of automation_file_traffic_days/,
+    );
+    assert.deepEqual(
+      await dbAdapter.execute(
+        `SELECT automation_id, to_char(day, 'YYYY-MM-DD') AS day
+         FROM automation_storage_days ORDER BY automation_id`,
+      ),
+      [AUTOMATION, OTHER].map((automation_id) => ({
+        automation_id,
+        day: '2026-11-10',
+      })),
+    );
   });
 });

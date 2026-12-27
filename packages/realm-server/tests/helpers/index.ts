@@ -1547,40 +1547,6 @@ export function setupSecretsKeyring(hooks: NestedHooks) {
   });
 }
 
-// Indexes the catalog's default system card, which lists the models the AI
-// assistant offers, with a model configuration for each of `modelIds`: the
-// models an automation run's AI requests may name besides the default
-// `realm.resolve` model.
-export async function insertAutomationModels(
-  dbAdapter: DBAdapter,
-  modelIds: string[],
-): Promise<void> {
-  let insert = async (url: string, doc: Record<string, unknown>) =>
-    await dbAdapter.execute(
-      `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, pristine_doc)
-       VALUES ($1, $2, 'instance', 1, $3, $4)`,
-      {
-        bind: [
-          `${url}.json`,
-          url,
-          localCatalogRealm,
-          JSON.stringify({ type: 'card', ...doc }),
-        ],
-      },
-    );
-  let relationships: Record<string, unknown> = {};
-  for (let [index, modelId] of modelIds.entries()) {
-    let slug = modelId.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
-    await insert(`${localCatalogRealm}ModelConfiguration/${slug}`, {
-      attributes: { modelId },
-    });
-    relationships[`modelConfigurations.${index}`] = {
-      links: { self: `../ModelConfiguration/${slug}` },
-    };
-  }
-  await insert(`${localCatalogRealm}SystemCard/default`, { relationships });
-}
-
 // Adds proxy endpoints as the application writes them, each key sealed under
 // the installed keyring.
 export async function insertProxyEndpoints(
@@ -2716,6 +2682,7 @@ export function setupPermissionedRealms(
   // environment (via register-realm-users.ts)
   let realms: PermissionedRealmsFixtureRealm[] = [];
   let _dbAdapter: PgAdapter;
+  let _runner: QueueRunner | undefined;
   setupDB(hooks, {
     templateDatabase: dbTemplateDatabase,
     [mode]: async (
@@ -2724,6 +2691,7 @@ export function setupPermissionedRealms(
       runner: QueueRunner,
     ) => {
       _dbAdapter = dbAdapter;
+      _runner = runner;
       ({ realms } = await startPermissionedRealmsFixture(
         dbAdapter,
         publisher,
@@ -2741,8 +2709,30 @@ export function setupPermissionedRealms(
   });
 
   hooks[mode === 'beforeEach' ? 'afterEach' : 'after'](async function () {
-    await teardownPermissionedRealmsFixture(realms);
-    realms = [];
+    // An index pass leaves its HTML rendering to a queue job, which can still
+    // be running when the test ends. The realms share one runner, so another
+    // realm's worker may be running it, reading this realm over HTTP. Let it
+    // finish while the servers are up: once they close, it retries each file it
+    // reads for about 11 seconds, and `setupDB` waits for it. The servers close
+    // even if the runner fails or a job overruns the wait, which is shorter
+    // than the hook's own time limit. Otherwise their ports would stay bound
+    // and the next test would fail too.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        _runner?.destroy(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 30_000);
+        }),
+      ]);
+    } catch {
+      // best-effort cleanup, as in `setupDB`
+    } finally {
+      clearTimeout(timer);
+      _runner = undefined;
+      await teardownPermissionedRealmsFixture(realms);
+      realms = [];
+    }
   });
 }
 

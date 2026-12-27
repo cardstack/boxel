@@ -170,11 +170,12 @@ module(basename(import.meta.filename), function () {
     assert.throws(() => versionOf(root), /can't hash the symlink/);
   });
 
-  test('covers bxl, the Module IR parser, the definition resolver, the Node indexer and the icons', function (assert) {
+  test('covers bxl, the Module IR parser, the definition resolver, the translator, the Node indexer and the icons', function (assert) {
     for (let path of [
       'packages/bxl/src',
       'packages/runtime-common/module-ir',
       'packages/runtime-common/definition-resolver',
+      'packages/runtime-common/translator',
       'packages/runtime-common/node-indexer',
       'packages/boxel-icons/src/icons',
       'packages/boxel-ui/src/icons',

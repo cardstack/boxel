@@ -130,6 +130,8 @@ export class Drawer extends Component<DrawerSignature> {
           gap: var(--space-4, 11px);
           padding: var(--_pretui-drawer-pad);
           height: 100%;
+          /* a bottom drawer has a max-height but no height, so 100% can't bound it */
+          max-height: inherit;
           box-sizing: border-box;
           align-content: start;
         }
@@ -159,6 +161,20 @@ export class Drawer extends Component<DrawerSignature> {
           gap: var(--space-3, 8px);
           border-top: 1px solid var(--border);
           padding-top: var(--space-4, 11px);
+        }
+        /* In a very short window a pinned title and footer leave a bottom
+           drawer's body almost no room, so the whole panel scrolls instead. */
+        @media (max-height: 20rem) {
+          .pretui-drawer[data-placement='bottom'] {
+            overscroll-behavior: contain;
+          }
+          .pretui-drawer[data-placement='bottom'] .pretui-drawer-inner {
+            max-height: none;
+          }
+          /* contain would keep the wheel from reaching the panel in Chrome */
+          .pretui-drawer[data-placement='bottom'] .pretui-drawer-body {
+            overscroll-behavior: auto;
+          }
         }
         @media (prefers-reduced-motion: reduce) {
           .pretui-drawer[open] {

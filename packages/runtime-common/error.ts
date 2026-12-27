@@ -61,11 +61,12 @@ export interface SerializedError {
   // affinity lane.
   consecutiveVisitFailures?: number;
   // How many renders of a module in a row have failed to finish (a render
-  // timeout, or a 502/503/504 from the prerender path), maintained by the
-  // definition cache on the module's error row: incremented while each
-  // successive render fails that way, and gone once the row is replaced by
-  // anything else. Past `TRANSIENT_MODULE_FAILURE_LIMIT` the row is read as an
-  // ordinary module error rather than a transient one.
+  // timeout, a fetch that failed at the network layer, or a 502/503/504 from
+  // the prerender path), maintained by the definition cache on the module's
+  // error row: incremented while each successive render fails that way, and
+  // gone once the row is replaced by anything else. Past
+  // `TRANSIENT_MODULE_FAILURE_LIMIT` the row is read as an ordinary module
+  // error rather than a transient one.
   consecutiveTransientFailures?: number;
   // Set on the 404 a realm returns for an instance whose source file is on
   // disk but which the index has no row for yet. The reference is sound and
@@ -78,12 +79,13 @@ export interface SerializedError {
   // that is not the content type the request asked for — rather than because
   // the card is broken. Stamped only at the fetch boundary that met the
   // failure (the render route's card-document fetch guard, and
-  // `CardError.fromFetchResponse` for a gateway status), never inferred from
-  // status: a card-originated failure can carry a gateway status too (a render
-  // timeout is a 504), so the marker, not the number, is what tells a network
-  // event apart from the card. The prerender classifier withholds a row whose
-  // failure carries this instead of latching the transient failure as the
-  // card's verdict.
+  // `CardError.fromFetchResponse` for a gateway status), or by the prerender
+  // server on a module render whose error carries Chrome's network-failure
+  // message. Never inferred from status: a card-originated failure can carry a
+  // gateway status too (a render timeout is a 504), so the marker, not the
+  // number, is what tells a network event apart from the card. The prerender
+  // classifier withholds a row whose failure carries this instead of latching
+  // the transient failure as the card's verdict.
   gatewayFailure?: true;
   // Set when a request was refused because the session it carried had expired
   // or been revoked (a 401 that says so): in both cases the session is over, and

@@ -55,6 +55,12 @@ export function formatDateRangeForMarkdown(
   if (!startText && !endText) {
     return '';
   }
+  if (!endText) {
+    return `From ${startText}`;
+  }
+  if (!startText) {
+    return `Until ${endText}`;
+  }
   // `–` (en-dash) would be nicer typography, but keep it ASCII-friendly so
   // downstream markdown tooling doesn't have to normalize. The `-` below is
   // literal; it's not at line start, so `markdownEscape`'s bullet-marker rule

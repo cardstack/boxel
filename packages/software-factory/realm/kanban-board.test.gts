@@ -1,5 +1,5 @@
 import { module, test } from 'qunit';
-import { click, settled, waitFor } from '@ember/test-helpers';
+import { click, waitFor } from '@ember/test-helpers';
 
 import { setupApplicationTest } from '@cardstack/host/tests/helpers/setup';
 import {
@@ -132,7 +132,6 @@ export function runTests() {
           .doesNotExist('empty done column is hidden');
 
         await click('[data-test-hide-empty-switch]');
-        await settled();
 
         assert
           .dom('[data-kanban-column]')

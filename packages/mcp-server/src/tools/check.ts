@@ -1,10 +1,11 @@
 // `boxel_check`: whether writes to one workspace indexed cleanly. A thin
 // wrapper over `RealmAccess.indexingErrors` (ADR 057 §1.1), through
-// `checkWrites`: the realm finds each write's indexing by its writeId and
-// reports how it went, the write's dependents included, and the tool passes
-// that on, or the realm's refusal (ADR 057 §1.2). The call names the
-// workspace with the writeIds, so the connector keeps nothing between calls
-// (ADR 057 §1.8).
+// `checkWrites`: in one call, the realm finds each write's indexing by its
+// writeId and reports how it went, the write's dependents included, and the
+// tool passes that on, or the realm's refusal (ADR 057 §1.2). With `deep`, it
+// also loads each module the writes' indexing rewrote through
+// `RealmAccess.prerenderModule`. The call names the workspace with the
+// writeIds, so the connector keeps nothing between calls (ADR 057 §1.8).
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { McpTool } from '../types.ts';
@@ -12,21 +13,23 @@ import type { JsonApiResource, RealmRefusal } from '../realm-access.ts';
 import { isRealmRefusal } from '../realm-access.ts';
 import { boundedResult } from '../limits.ts';
 import { refusedResult, toolResult } from '../tool-results.ts';
-import { checkReport, checkWrites } from '../write-check.ts';
+import { checkReport, checkWrites, MAX_DEEP_MODULES } from '../write-check.ts';
 
 export const CHECK_TOOL_NAME = 'boxel_check';
 
 // The time a call checks within, for all its writes together.
 export const CHECK_BUDGET_MS = 30_000;
 
-// The most writes one call checks, each asked about at once under the call's
-// one token (ADR 057 §1.8).
+// The most writes one call checks: the most one report of the realm is on
+// (ADR 057 §1.8).
 export const MAX_CHECKED_WRITES = 20;
 
 const BUDGET_SECONDS = CHECK_BUDGET_MS / 1000;
 
 export const checkTool: McpTool = {
   scope: 'boxel:read',
+  differs:
+    "No script call: a script reads the card again until it has indexed. Here, this says how a write's indexing went, by the writeIds the writes answered with.",
   definition: {
     name: CHECK_TOOL_NAME,
     title: 'Check writes',
@@ -44,7 +47,13 @@ export const checkTool: McpTool = {
       '`writes`, and what to do in `next`. Rules: never write again while a ' +
       'write is `pending`; fix `errors` at most three rounds, then show the ' +
       'user. Read-only, so it is safe to call again. Writes to several ' +
-      'workspaces take one call per workspace.',
+      'workspaces take one call per workspace. With `deep: true`, it also ' +
+      `loads up to ${MAX_DEEP_MODULES} of the modules the writes' indexing ` +
+      'rewrote, dependents included and deleted files left out, once ' +
+      'every write has finished, and answers `deep.modules`: each `ok`, ' +
+      '`error` (it threw while loading, `message` says what) or ' +
+      '`unavailable`, with `deep.skipped` counting the rest. Use it after ' +
+      'writing .gts or .ts files.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -59,6 +68,12 @@ export const checkTool: McpTool = {
           minItems: 1,
           maxItems: MAX_CHECKED_WRITES,
           description: 'The writeIds the writes answered with.',
+        },
+        deep: {
+          type: 'boolean',
+          description:
+            "Also load the modules the writes' indexing rewrote, to catch " +
+            'errors that only show when a module runs.',
         },
       },
       required: ['workspace', 'writeIds'],
@@ -77,13 +92,13 @@ export const checkTool: McpTool = {
     if (isRealmRefusal(input)) {
       return refusedResult(input, report);
     }
-    let { workspace, writeIds } = input;
+    let { workspace, writeIds, deep } = input;
     let started = performance.now();
     let checked = await checkWrites(
       realmAccess,
       caller,
       { workspace, writeIds },
-      { budgetMs: CHECK_BUDGET_MS },
+      { budgetMs: CHECK_BUDGET_MS, deep },
     );
     if (isRealmRefusal(checked)) {
       return refusedResult(checked, report);
@@ -124,8 +139,8 @@ export const checkTool: McpTool = {
 
 function inputOf(
   args: Record<string, unknown>,
-): { workspace: string; writeIds: string[] } | RealmRefusal {
-  let { workspace, writeIds, ...rest } = args;
+): { workspace: string; writeIds: string[]; deep: boolean } | RealmRefusal {
+  let { workspace, writeIds, deep, ...rest } = args;
   let invalid = (message: string): RealmRefusal => ({
     refused: 'invalid-input',
     message,
@@ -146,5 +161,12 @@ function inputOf(
       `writeIds must be from 1 to ${MAX_CHECKED_WRITES} writeIds.`,
     );
   }
-  return { workspace, writeIds: [...new Set(writeIds as string[])] };
+  if (deep !== undefined && deep !== null && typeof deep !== 'boolean') {
+    return invalid('deep must be true or false.');
+  }
+  return {
+    workspace,
+    writeIds: [...new Set(writeIds as string[])],
+    deep: deep === true,
+  };
 }

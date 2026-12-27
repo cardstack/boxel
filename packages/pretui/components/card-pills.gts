@@ -1,7 +1,7 @@
 // Pretui — CardPills: the cards a call found or touched, as pills or a grid, that open, select and fold.
 import Component from '@glimmer/component';
 import { StateGlyph } from './state-glyph';
-import { tracked } from '@glimmer/tracking';
+import { cached, tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { modifier } from 'ember-modifier';
@@ -81,7 +81,9 @@ export interface CardPillsSignature {
 export class CardPills extends Component<CardPillsSignature> {
   @tracked showAll = false;
   @tracked private innerSelected: string[] = [];
+  /** the pill last focused, by its place and its id */
   @tracked private focusIndex = 0;
+  @tracked private focusId: string | undefined;
   /** the pill being peeked at */
   @tracked private peekId: string | undefined;
   private list: HTMLElement | undefined;
@@ -96,6 +98,25 @@ export class CardPills extends Component<CardPillsSignature> {
   get shown(): CardPillItem[] {
     let { cards, limit } = this.args;
     return this.showAll || limit === undefined ? cards : cards.slice(0, limit);
+  }
+  /** keyed by id, so a pill keeps its element, and focus, when `@cards` is
+   * replaced */
+  get rows(): { key: string; card: CardPillItem }[] {
+    return this.shown.map((card) => ({ key: this.idOf(card), card }));
+  }
+  /** the set's one tab stop: the pill last focused, wherever a new `@cards`
+   * puts it, else the pill now in its place. Every pill reads it, so it is
+   * worked out once per change. */
+  @cached
+  private get stop(): number {
+    let { rows, focusIndex, focusId } = this;
+    if (rows[focusIndex]?.key === focusId) {
+      return focusIndex;
+    }
+    let moved = rows.findIndex((row) => row.key === focusId);
+    return moved === -1
+      ? Math.max(0, Math.min(focusIndex, rows.length - 1))
+      : moved;
   }
   get hidden(): number {
     return this.args.cards.length - this.shown.length;
@@ -127,7 +148,7 @@ export class CardPills extends Component<CardPillsSignature> {
       : this.isOpen(card)
         ? 'true'
         : 'false';
-  tabIndexOf = (index: number) => (index === this.focusIndex ? '0' : '-1');
+  tabIndexOf = (index: number) => (index === this.stop ? '0' : '-1');
   stateOf = (card: CardPillItem) =>
     this.isPicked(card) ? 'picked' : this.isOpen(card) ? 'open' : undefined;
 
@@ -136,8 +157,12 @@ export class CardPills extends Component<CardPillsSignature> {
     this.args.onSelectionChange?.(ids);
   }
 
-  press = (card: CardPillItem, index: number) => {
+  hold = (card: CardPillItem, index: number) => {
     this.focusIndex = index;
+    this.focusId = this.idOf(card);
+  };
+  press = (card: CardPillItem, index: number) => {
+    this.hold(card, index);
     if (this.args.selectable) {
       let id = this.idOf(card);
       let ids = this.selectedIds;
@@ -198,10 +223,7 @@ export class CardPills extends Component<CardPillsSignature> {
   clear = () => this.setSelected([]);
   use = () => this.args.onUseSelection?.(this.pickedCards);
   expand = () => (this.showAll = true);
-  collapse = () => {
-    this.showAll = false;
-    this.focusIndex = Math.min(this.focusIndex, (this.args.limit ?? 1) - 1);
-  };
+  collapse = () => (this.showAll = false);
   /** one button folds and unfolds, so focus stays on it when its words
    * change */
   toggleAll = () => (this.showAll ? this.collapse() : this.expand());
@@ -211,10 +233,11 @@ export class CardPills extends Component<CardPillsSignature> {
     if (!n) {
       return;
     }
-    this.focusIndex = Math.min(Math.max(index, 0), n - 1);
+    let next = Math.min(Math.max(index, 0), n - 1);
+    this.hold(this.shown[next]!, next);
     let buttons =
       this.list?.querySelectorAll<HTMLButtonElement>('[data-card-pill]');
-    buttons?.[this.focusIndex]?.focus();
+    buttons?.[next]?.focus();
   }
   /** the grid's columns, for Up and Down */
   private columns(): number {
@@ -232,7 +255,7 @@ export class CardPills extends Component<CardPillsSignature> {
   }
   keydown = (e: Event) => {
     let event = e as KeyboardEvent;
-    let i = this.focusIndex;
+    let i = this.stop;
     let cols = this.layout === 'grid' ? this.columns() : 1;
     let next: number | undefined;
     switch (event.key) {
@@ -305,82 +328,85 @@ export class CardPills extends Component<CardPillsSignature> {
         {{this.setupList}}
         {{on 'keydown' this.keydown}}
       >
-        {{#each this.shown as |card index|}}
-          {{! the item holds the pill and its peek, so moving the pointer or
-              focus from one to the other keeps the peek open }}
-          {{! template-lint-disable no-invalid-interactive no-positive-tabindex }}
-          <li
-            class='pretui-cardpill-item'
-            {{on 'pointerenter' (fn this.startPeek card)}}
-            {{on 'pointerleave' (fn this.endPeek card)}}
-            {{on 'focusin' (fn this.startPeek card)}}
-            {{on 'focusout' (fn this.endPeek card)}}
-          >
-            <button
-              type='button'
-              class='pretui-cardpill'
-              title={{if card.kind card.kind}}
-              {{! a roving tabindex: 0 for the set's one stop, -1 for the rest }}
-              tabindex={{this.tabIndexOf index}}
-              aria-pressed={{this.pressedOf card}}
-              aria-describedby={{if (this.isPeeking card) (this.peekIdOf card)}}
-              data-card-pill
-              data-state={{this.stateOf card}}
-              {{on 'click' (fn this.press card index)}}
-              data-test-pretui-card-pill={{card.title}}
+        {{#each this.rows key='key' as |row index|}}
+          {{#let row.card as |card|}}
+            {{! the item holds the pill and its peek, so moving the pointer or
+                focus from one to the other keeps the peek open }}
+            {{! template-lint-disable no-invalid-interactive no-positive-tabindex }}
+            <li
+              class='pretui-cardpill-item'
+              {{on 'pointerenter' (fn this.startPeek card)}}
+              {{on 'pointerleave' (fn this.endPeek card)}}
+              {{on 'focusin' (fn this.hold card index)}}
+              {{on 'focusin' (fn this.startPeek card)}}
+              {{on 'focusout' (fn this.endPeek card)}}
             >
-              <span
-                class='pretui-cardpill-mark'
-                aria-hidden='true'
-              >{{#if (this.isPicked card)}}<StateGlyph
-                    @glyph='done'
-                    @size={{10}}
-                  />{{else if card.image}}<img
-                    class='pretui-cardpill-image'
-                    src={{card.image}}
-                    alt=''
-                    data-test-pretui-card-pill-image
-                  />{{else}}{{this.initial card}}{{/if}}</span>
-              <span class='pretui-cardpill-text'>
-                <span class='pretui-cardpill-title'>{{card.title}}</span>
-                {{#if card.sub}}<span
-                    class='pretui-cardpill-sub'
-                  >{{card.sub}}</span>{{/if}}
-              </span>
-              {{#if (this.isOpen card)}}<span
-                  class='pretui-cardpill-open'
-                  data-test-pretui-card-pill-open
-                >open</span>{{/if}}
-            </button>
-            {{#if (this.isPeeking card)}}
-              <div
-                class='pretui-cardpill-peek'
-                id={{this.peekIdOf card}}
-                role='group'
-                aria-label={{card.title}}
-                data-test-pretui-card-pill-peek={{card.title}}
+              <button
+                type='button'
+                class='pretui-cardpill'
+                title={{if card.kind card.kind}}
+                {{! a roving tabindex: 0 for the set's one stop, -1 for the rest }}
+                tabindex={{this.tabIndexOf index}}
+                aria-pressed={{this.pressedOf card}}
+                aria-describedby={{if (this.isPeeking card) (this.peekIdOf card)}}
+                data-card-pill
+                data-state={{this.stateOf card}}
+                {{on 'click' (fn this.press card index)}}
+                data-test-pretui-card-pill={{card.title}}
               >
-                <div class='pretui-cardpill-peek-card'>{{yield
-                    card
-                    to='peek'
-                  }}</div>
-                <div class='pretui-cardpill-peek-actions'>
-                  {{#if @onOpen}}<button
-                      type='button'
-                      class='pretui-cardpills-act'
-                      data-test-pretui-card-pill-peek-open
-                      {{on 'click' (fn this.openFromPeek card)}}
-                    >Open on stack</button>{{/if}}
-                  {{#if @onExpand}}<button
-                      type='button'
-                      class='pretui-cardpills-act'
-                      data-test-pretui-card-pill-peek-expand
-                      {{on 'click' (fn this.expandFromPeek card)}}
-                    >Show here</button>{{/if}}
+                <span
+                  class='pretui-cardpill-mark'
+                  aria-hidden='true'
+                >{{#if (this.isPicked card)}}<StateGlyph
+                      @glyph='done'
+                      @size={{10}}
+                    />{{else if card.image}}<img
+                      class='pretui-cardpill-image'
+                      src={{card.image}}
+                      alt=''
+                      data-test-pretui-card-pill-image
+                    />{{else}}{{this.initial card}}{{/if}}</span>
+                <span class='pretui-cardpill-text'>
+                  <span class='pretui-cardpill-title'>{{card.title}}</span>
+                  {{#if card.sub}}<span
+                      class='pretui-cardpill-sub'
+                    >{{card.sub}}</span>{{/if}}
+                </span>
+                {{#if (this.isOpen card)}}<span
+                    class='pretui-cardpill-open'
+                    data-test-pretui-card-pill-open
+                  >open</span>{{/if}}
+              </button>
+              {{#if (this.isPeeking card)}}
+                <div
+                  class='pretui-cardpill-peek'
+                  id={{this.peekIdOf card}}
+                  role='group'
+                  aria-label={{card.title}}
+                  data-test-pretui-card-pill-peek={{card.title}}
+                >
+                  <div class='pretui-cardpill-peek-card'>{{yield
+                      card
+                      to='peek'
+                    }}</div>
+                  <div class='pretui-cardpill-peek-actions'>
+                    {{#if @onOpen}}<button
+                        type='button'
+                        class='pretui-cardpills-act'
+                        data-test-pretui-card-pill-peek-open
+                        {{on 'click' (fn this.openFromPeek card)}}
+                      >Open on stack</button>{{/if}}
+                    {{#if @onExpand}}<button
+                        type='button'
+                        class='pretui-cardpills-act'
+                        data-test-pretui-card-pill-peek-expand
+                        {{on 'click' (fn this.expandFromPeek card)}}
+                      >Show here</button>{{/if}}
+                  </div>
                 </div>
-              </div>
-            {{/if}}
-          </li>
+              {{/if}}
+            </li>
+          {{/let}}
         {{/each}}
       </ul>
       {{#if this.folds}}

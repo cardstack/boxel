@@ -71,12 +71,33 @@ export class AgentQuestion extends Component<AgentQuestionSignature> {
     return this.args.answered ?? this.localPicked;
   }
   /** the choice picked but not yet confirmed (with @confirm) */
-  @tracked selected?: AgentChoice;
+  @tracked private lastPicked?: AgentChoice;
+  /** found by its value once `@choices` is replaced, so the pick outlives that;
+   * the choice itself comes first, since two may report the same value */
+  get selected(): AgentChoice | undefined {
+    let picked = this.lastPicked;
+    if (!picked) {
+      return undefined;
+    }
+    let choices = this.args.choices ?? [];
+    return (
+      choices.find((c) => c === picked) ??
+      choices.find((c) => choiceValue(c) === choiceValue(picked))
+    );
+  }
   /** the settled answer as words: a choice's label, not its value */
   get pickedLabel(): string | undefined {
     let picked = this.picked;
     let choice = this.args.choices?.find((c) => choiceValue(c) === picked);
     return choice?.label ?? picked;
+  }
+  /** keyed by what each choice reports, so it keeps its button, and focus,
+   * when `@choices` is replaced */
+  get rows(): { key: string; choice: AgentChoice }[] {
+    return (this.args.choices ?? []).map((choice) => ({
+      key: choiceValue(choice),
+      choice,
+    }));
   }
   get confirmLabel(): string {
     let choice = this.selected;
@@ -87,13 +108,13 @@ export class AgentQuestion extends Component<AgentQuestionSignature> {
       ? `Use ${choice.label}`
       : `Choose ${choice.label}`;
   }
-  isSelected = (choice: AgentChoice) => this.selected === choice;
+  isSelected = (choice: AgentChoice) => choice === this.selected;
   pick = (choice: AgentChoice) => {
     if (this.args.readonly || this.args.pending) {
       return;
     }
     if (this.args.confirm) {
-      this.selected = choice;
+      this.lastPicked = choice;
       return;
     }
     this.settle(choiceValue(choice));
@@ -163,39 +184,41 @@ export class AgentQuestion extends Component<AgentQuestionSignature> {
               data-layout={{if @layout @layout 'cards'}}
               data-test-pretui-agent-choices
             >
-              {{#each @choices as |choice|}}
-                <button
-                  type='button'
-                  class='pretui-qchoice'
-                  style={{swatchStyle choice}}
-                  aria-pressed={{if
-                    @confirm
-                    (if (this.isSelected choice) 'true' 'false')
-                  }}
-                  {{on 'click' (fn this.pick choice)}}
-                  data-test-pretui-agent-choice={{choice.label}}
-                >
-                  {{#if (has-block 'choice')}}
-                    <span class='pretui-qchoice-content'>{{yield
-                        choice
-                        to='choice'
-                      }}</span>
-                  {{else if choice.image}}<img
-                      class='pretui-qchoice-image'
-                      src={{choice.image}}
-                      alt=''
-                      data-test-pretui-agent-choice-image
-                    />{{/if}}
-                  {{#if choice.swatch}}<span
-                      class='pretui-qchoice-swatch'
-                      aria-hidden='true'
-                      data-test-pretui-agent-choice-swatch
-                    ></span>{{/if}}
-                  <span class='pretui-qchoice-label'>{{choice.label}}</span>
-                  {{#if choice.sub}}<span
-                      class='pretui-qchoice-sub'
-                    >{{choice.sub}}</span>{{/if}}
-                </button>
+              {{#each this.rows key='key' as |row|}}
+                {{#let row.choice as |choice|}}
+                  <button
+                    type='button'
+                    class='pretui-qchoice'
+                    style={{swatchStyle choice}}
+                    aria-pressed={{if
+                      @confirm
+                      (if (this.isSelected choice) 'true' 'false')
+                    }}
+                    {{on 'click' (fn this.pick choice)}}
+                    data-test-pretui-agent-choice={{choice.label}}
+                  >
+                    {{#if (has-block 'choice')}}
+                      <span class='pretui-qchoice-content'>{{yield
+                          choice
+                          to='choice'
+                        }}</span>
+                    {{else if choice.image}}<img
+                        class='pretui-qchoice-image'
+                        src={{choice.image}}
+                        alt=''
+                        data-test-pretui-agent-choice-image
+                      />{{/if}}
+                    {{#if choice.swatch}}<span
+                        class='pretui-qchoice-swatch'
+                        aria-hidden='true'
+                        data-test-pretui-agent-choice-swatch
+                      ></span>{{/if}}
+                    <span class='pretui-qchoice-label'>{{choice.label}}</span>
+                    {{#if choice.sub}}<span
+                        class='pretui-qchoice-sub'
+                      >{{choice.sub}}</span>{{/if}}
+                  </button>
+                {{/let}}
               {{/each}}
             </div>
             {{#if @confirm}}

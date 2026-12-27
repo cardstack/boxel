@@ -43,12 +43,21 @@ import {
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
 const NOTES = 'https://boxel.example/u/notes/';
 
+// What the realm reports on writes asked about together: one outcome for
+// each id `touchedBy` names.
 function reportOn(
-  touchedBy: string,
+  touchedBy: string | string[] | undefined,
   outcome: string,
   data: JsonApiResource[] = [],
 ): JsonApiDocument {
-  return { data, meta: { write: { touchedBy, outcome } } };
+  return {
+    data,
+    meta: {
+      writes: [touchedBy ?? []]
+        .flat()
+        .map((id) => ({ touchedBy: id, outcome })),
+    },
+  };
 }
 
 type CheckAnswer = (input: IndexingErrorsInput) => Outcome<JsonApiDocument>;
@@ -63,7 +72,7 @@ interface Saved {
 async function write({
   files = [{ path: 'Person/ada.json', bytes: 100 }],
   kind = 'card',
-  check = (input) => reportOn(input.touchedBy!, 'clean'),
+  check = (input) => reportOn(input.touchedBy, 'clean'),
   save = async (_writeId, urls) => urls.map((url) => ({ path: url })),
   limits = DEFAULT_LIMITS,
   workspace = NOTES,
@@ -122,7 +131,7 @@ test('mints a writeId, saves with it, and checks the write by it in the workspac
   assert.deepEqual(urls, [`${NOTES}Person/ada.json`]);
   assert.deepEqual(
     asked.map(({ realm, touchedBy }) => ({ realm, touchedBy })),
-    [{ realm: NOTES, touchedBy: writeId }],
+    [{ realm: NOTES, touchedBy: [writeId] }],
   );
   assert.equal(report.writeId, writeId);
   assert.equal(result.isError, undefined);
@@ -164,7 +173,7 @@ test('reports that the budget ran out when the check is still pending at its end
     limits: { ...DEFAULT_LIMITS, callTimeoutMs: 2_300 },
     check: ((input: IndexingErrorsInput) =>
       new Promise((resolve) =>
-        setTimeout(() => resolve(reportOn(input.touchedBy!, 'clean')), 1_000),
+        setTimeout(() => resolve(reportOn(input.touchedBy, 'clean')), 1_000),
       )) as unknown as CheckAnswer,
   });
   assert.equal(answer.checks, 'pending');
@@ -184,7 +193,7 @@ test('reports that the budget ran out when the check is still pending at its end
 
 test("a write whose indexing hasn't started is pending, but its budget didn't run out", async () => {
   let { report } = await write({
-    check: (input) => reportOn(input.touchedBy!, 'no-index-pass'),
+    check: (input) => reportOn(input.touchedBy, 'no-index-pass'),
   });
   assert.equal(report.write?.checks, 'pending');
   assert.equal(report.write?.cause, 'not-started');
@@ -300,7 +309,7 @@ test('answers each check with what the model does next, the findings last', asyn
     let { answer, saved } = await write({
       check: (input) =>
         reportOn(
-          input.touchedBy!,
+          input.touchedBy,
           outcome,
           outcome === 'errors' ? [finding] : [],
         ),
@@ -569,7 +578,7 @@ test("a call whose time limit passes while it saves answers saved: 'unknown' wit
   let handler = createMcpHandler({
     realmAccess: realmAccessWith({
       async indexingErrors(input) {
-        return reportOn(input.touchedBy!, 'clean');
+        return reportOn(input.touchedBy, 'clean');
       },
     }),
     outcomes: {},
@@ -653,6 +662,8 @@ test('refuses a path no write names before anything is sent', async () => {
     '%252Ehistory/a.json',
     'Person\\..\\..\\other.json',
     '.his\ttory/a.json',
+    // Read the way the realm reads a path, this names the folder `Person/`.
+    'Person\\',
   ]) {
     let { result, answer, saved, report } = await write({
       files: [
@@ -665,6 +676,18 @@ test('refuses a path no write names before anything is sent', async () => {
     assert.equal(typeof answer.next, 'string');
     assert.equal(saved.length, 0, `${JSON.stringify(path)} was not sent`);
     assert.equal(report.writeId, undefined, 'no write was made');
+  }
+});
+
+test('refuses a workspace URL inside `.history/` or `.git/` before anything is sent', async () => {
+  for (let workspace of [`${NOTES}.git/`, `${NOTES}.history/Person/`]) {
+    let { answer, saved } = await write({
+      workspace,
+      kind: 'source',
+      files: [{ path: 'HEAD', bytes: 1 }],
+    });
+    assert.equal(answer.refused, 'invalid-input', workspace);
+    assert.equal(saved.length, 0, `${workspace} was not sent`);
   }
 });
 

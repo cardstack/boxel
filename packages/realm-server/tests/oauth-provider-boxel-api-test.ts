@@ -1090,6 +1090,42 @@ module(basename(import.meta.filename), function (hooks) {
       assert.notStrictEqual(unwritten.text, '# Changed by a tab');
     });
 
+    test('a module check’s never writes, whatever its grant allows', async function (assert) {
+      let { token } = await tabToken(OWNER, { purpose: 'module-check' });
+      assert.strictEqual((await readCardWith(token)).status, 200);
+      let refused = await writeSourceWith(token);
+      assert.strictEqual(refused.status, 403, refused.text);
+      let challenge = refused.headers['www-authenticate'] ?? '';
+      assert.true(
+        /error="insufficient_scope"/.test(challenge),
+        `refused by the module check's purpose: ${challenge}`,
+      );
+      assert.false(
+        /scope=/.test(challenge),
+        `no sign-in can change what a module check may do, so the challenge names no scope: ${challenge}`,
+      );
+      let unwritten = await request()
+        .get('/notes.md')
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', token);
+      assert.notStrictEqual(unwritten.text, '# Changed by a tab');
+    });
+
+    test('from an /mcp grant’s module check reads as its grant’s user, never writes, and is refused on its next use once the app is disconnected', async function (assert) {
+      let { token, grantId } = await tabToken(OWNER, {
+        resource: OAUTH_TEST_MCP,
+        scope: 'boxel:read',
+        purpose: 'module-check',
+      });
+      assert.strictEqual((await readCardWith(token)).status, 200);
+      assert.strictEqual((await federatedInfoWith(token)).status, 200);
+      let refused = await writeSourceWith(token);
+      assert.true(refusedAsClientError(refused), refused.text);
+      await endGrant(dbAdapter, grantId, 'user');
+      assertNoCredential(assert, await readCardWith(token), 'realm');
+      assertInvalidToken(assert, await federatedInfoWith(token), 'federated');
+    });
+
     test('from an /mcp grant’s command meets /mcp’s route map, which maps no write', async function (assert) {
       let { token } = await tabToken(OWNER, { resource: OAUTH_TEST_MCP });
       assert.strictEqual((await readCardWith(token)).status, 200);
@@ -1501,17 +1537,16 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(providerCalls, []);
     });
 
-    test('a capture’s tab token never spends, whatever its grant holds', async function (assert) {
-      let { token } = await tabToken(OWNER, {
-        scope: SPEND,
-        purpose: 'capture',
-      });
-      assertInvalidToken(assert, await forward(token), 'forward');
-      assertInvalidToken(
-        assert,
-        await passthrough(`Bearer ${token}`),
-        'passthrough',
-      );
+    test('a capture’s or module check’s tab token never spends, whatever its grant holds', async function (assert) {
+      for (let purpose of ['capture', 'module-check'] as const) {
+        let { token } = await tabToken(OWNER, { scope: SPEND, purpose });
+        assertInvalidToken(assert, await forward(token), `${purpose} forward`);
+        assertInvalidToken(
+          assert,
+          await passthrough(`Bearer ${token}`),
+          `${purpose} passthrough`,
+        );
+      }
       assert.deepEqual(providerCalls, []);
     });
 

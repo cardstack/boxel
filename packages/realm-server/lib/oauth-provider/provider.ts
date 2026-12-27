@@ -58,10 +58,10 @@ import {
   type GrantTerms,
 } from './grants.ts';
 import {
-  CHECKS_PROPERTY,
   clientIdForLogs,
   clientMetadataDocuments,
   DOCUMENT_CACHE_SECONDS,
+  EXTRA_CLIENT_PROPERTIES,
   MAX_DOCUMENT_BYTES,
   type ClientMetadataDocuments,
 } from './client-metadata-document.ts';
@@ -652,7 +652,7 @@ export function createOAuthProvider({
           // Run for every client the library builds: Boxel's checks apply
           // only to one identified by a metadata document.
           extraClientMetadata: {
-            properties: [CHECKS_PROPERTY],
+            properties: EXTRA_CLIENT_PROPERTIES,
             validator: (
               ctx: KoaContextWithOIDC | undefined,
               key: string,

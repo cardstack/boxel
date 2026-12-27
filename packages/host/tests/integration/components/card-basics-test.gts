@@ -1666,6 +1666,12 @@ module('Integration | card-basics', function (hooks) {
           '[data-test-ref] [data-test-boxel-input-validation-state="invalid"]',
         )
         .exists('code ref is invalid');
+      assert
+        .dom('[data-test-ref] [data-test-boxel-input-error-message]')
+        .hasText(
+          '@cardstack/boxel-host/commands/save-card has no export named doesNotExist.',
+          'says the module has no such export',
+        );
 
       assert.deepEqual(
         driver.ref,
@@ -1675,6 +1681,27 @@ module('Integration | card-basics', function (hooks) {
         },
         'code ref field value is correct',
       );
+    });
+
+    test('a CodeRef entry without a module says how to write one', async function (assert) {
+      class DriverCard extends CardDef {
+        @field ref = contains(CodeRefField);
+        static edit = class Edit extends Component<typeof this> {
+          <template>
+            <div data-test-ref><@fields.ref /></div>
+          </template>
+        };
+      }
+      let driver = new DriverCard();
+      await renderCard(loader, driver, 'edit');
+      await fillIn('[data-test-ref] input', 'Person');
+      await waitFor('[data-test-hasValidated]');
+      assert
+        .dom('[data-test-ref] [data-test-boxel-input-error-message]')
+        .hasText(
+          'Enter the module, a slash, then the export name, like ./post/Post.',
+        );
+      assert.strictEqual(driver.ref, undefined, 'nothing is stored');
     });
 
     test('can edit a CodeRef field with an invalid URL-like code ref', async function (assert) {
@@ -1707,6 +1734,12 @@ module('Integration | card-basics', function (hooks) {
           '[data-test-ref] [data-test-boxel-input-validation-state="invalid"]',
         )
         .exists('code ref is invalid');
+      assert
+        .dom('[data-test-ref] [data-test-boxel-input-error-message]')
+        .hasText(
+          `Can't load the module ${testModuleRealm}doesNotExist. Check the path, or open the module to see its error.`,
+          'says the module would not load',
+        );
       assert.deepEqual(
         driver.ref,
         {

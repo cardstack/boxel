@@ -281,9 +281,9 @@ export function registerBrowseCommand(program: Command): void {
   program
     .command('browse')
     .description(
-      'Open the Boxel app in your browser already signed in as your active ' +
-        'profile or the one --profile names (a published-realm card URL opens ' +
-        'directly, no sign-in needed)',
+      'Open the Boxel app in your browser, which asks once to sign in as your ' +
+        'active profile or the one --profile names (a published-realm card URL ' +
+        'opens directly, no sign-in needed)',
     )
     .addHelpText('after', OAUTH_HELP_NOTES.browse)
     .argument(

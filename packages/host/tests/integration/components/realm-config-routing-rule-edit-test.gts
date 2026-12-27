@@ -2040,12 +2040,12 @@ module(
           .hostRoutingRules;
       };
 
-      await waitFor('[data-test-route="2"] [data-test-route-alias] input');
+      await waitFor('[data-test-route="2"] [data-test-route-alias]');
       assert
-        .dom('[data-test-route="3"] [data-test-route-alias] input')
+        .dom('[data-test-route="3"] [data-test-route-alias]')
         .isChecked('a route written with 301 is an alias');
 
-      await click('[data-test-route="2"] [data-test-route-alias] input');
+      await click('[data-test-route="2"] [data-test-route-alias]');
       await waitForAsync(
         async () => (await storedRules())[1].statusCode !== undefined,
       );

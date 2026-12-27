@@ -10,6 +10,7 @@
 // hands it callers ready-made.
 
 import type { McpCaller } from './types.ts';
+import { MAX_CHECKED_WRITES } from './tools/check.ts';
 import {
   BodyRefused,
   REALM_ACCESS_CALLS,
@@ -20,6 +21,7 @@ import {
   type CardDocument,
   type CheckCapabilitiesInput,
   type CreateWorkspaceInput,
+  type ListDirectoryInput,
   type LintReport,
   type OperationsResults,
   type Outcome,
@@ -304,6 +306,42 @@ export function realmAccessContract<C extends McpCaller>(
       );
     };
     tests[
+      'indexingErrors: a filter to a list of writes is answered as a report on each, in order'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      // As many writes as one `boxel_check` asks about, named in reverse and
+      // with one named twice.
+      let ids = Array.from(
+        { length: MAX_CHECKED_WRITES },
+        () => `no-such-write-${unique()}`,
+      );
+      let named = [...ids].reverse();
+      let outcome = await harness
+        .access()
+        .indexingErrors(
+          { realm: url, touchedBy: [...named, named[0]], waitMs: 0 },
+          reader,
+        );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let document = outcome as {
+        data: unknown[];
+        meta?: {
+          write?: unknown;
+          writes?: { touchedBy?: string; outcome?: string }[];
+        };
+      };
+      assert.deepEqual(document.data, [], 'no findings for unknown writes');
+      assert.strictEqual(document.meta?.write, undefined);
+      assert.deepEqual(
+        document.meta?.writes?.map(({ touchedBy, outcome }) => ({
+          touchedBy,
+          outcome,
+        })),
+        named.map((touchedBy) => ({ touchedBy, outcome: 'no-index-pass' })),
+        'one report per write, in the order first named',
+      );
+    };
+    tests[
       'indexingErrors: a filter that is not well formed is refused invalid-input'
     ] = async (assert) => {
       let { url, reader } = await readWorkspace();
@@ -312,6 +350,14 @@ export function realmAccessContract<C extends McpCaller>(
         { touchedBy: 'client-request-1', waitMs: -1 },
         { touchedBy: 'client-request-1', waitMs: 50_001 },
         { touchedBy: '' },
+        { touchedBy: [] },
+        { touchedBy: ['client-request-1', ''] },
+        {
+          touchedBy: Array.from(
+            { length: MAX_CHECKED_WRITES + 1 },
+            (_, n) => `client-request-${n}`,
+          ),
+        },
       ]) {
         let outcome = await harness
           .access()
@@ -595,10 +641,11 @@ export function realmAccessContract<C extends McpCaller>(
       assert.strictEqual(data.attributes.firstName, READ_WORKSPACE.firstName);
     };
     tests[
-      'readFile: a file longer than maxBytes is its first bytes, truncated, with no version'
+      "readFile: a file longer than maxBytes is its first bytes, truncated, with the whole file's version"
     ] = async (assert) => {
       let { url, reader } = await readWorkspace();
       let file = fileIn(url);
+      let whole = await harness.access().readFile({ url: file }, reader);
       let outcome = await harness
         .access()
         .readFile({ url: file, maxBytes: 3 }, reader);
@@ -607,12 +654,41 @@ export function realmAccessContract<C extends McpCaller>(
       assert.strictEqual(read.url, file);
       assert.strictEqual(read.content, READ_WORKSPACE.fileContent.slice(0, 3));
       assert.strictEqual(read.truncated, true);
-      assert.strictEqual(read.version, undefined, 'no base for a write');
+      assert.ok(
+        read.version === undefined ||
+          read.version === (whole as SourceFile).version,
+        `a version, where given, is the whole file's: ${read.version}`,
+      );
       assert.ok(
         read.size === undefined ||
           read.size === Buffer.byteLength(READ_WORKSPACE.fileContent),
         `size, where known, is the whole file's: ${read.size}`,
       );
+    };
+    tests[
+      'readFile: a read from offset is the page there, truncated only where the file goes on'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let file = fileIn(url);
+      let middle = await harness
+        .access()
+        .readFile({ url: file, offset: 2, maxBytes: 3 }, reader);
+      assert.ok(!isRealmRefusal(middle), JSON.stringify(middle));
+      assert.strictEqual(
+        (middle as SourceFile).content,
+        READ_WORKSPACE.fileContent.slice(2, 5),
+      );
+      assert.strictEqual((middle as SourceFile).truncated, true);
+      let last = await harness
+        .access()
+        .readFile({ url: file, offset: 5, maxBytes: 100 }, reader);
+      assert.ok(!isRealmRefusal(last), JSON.stringify(last));
+      assert.strictEqual(
+        (last as SourceFile).content,
+        READ_WORKSPACE.fileContent.slice(5),
+      );
+      assert.strictEqual((last as SourceFile).truncated, undefined);
+      assert.ok((last as SourceFile).version !== undefined);
     };
     tests['readFile: a file within maxBytes is read whole'] = async (
       assert,
@@ -639,6 +715,13 @@ export function realmAccessContract<C extends McpCaller>(
         await refusedAs(
           assert,
           harness.access().readFile({ url: fileIn(url), maxBytes }, reader),
+          'invalid-input',
+        );
+      }
+      for (let offset of [-1, 1.5]) {
+        await refusedAs(
+          assert,
+          harness.access().readFile({ url: fileIn(url), offset }, reader),
           'invalid-input',
         );
       }
@@ -678,6 +761,56 @@ export function realmAccessContract<C extends McpCaller>(
       assert.deepEqual(await entries(`${url}${READ_WORKSPACE.directory}/`), [
         READ_WORKSPACE.file,
       ]);
+    };
+    tests[
+      'listDirectory: a page of a directory answers its total, without the names left out, and without dates when asked'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let listed = async (input: Omit<ListDirectoryInput, 'url'>) => {
+        let outcome = await harness
+          .access()
+          .listDirectory({ url, ...input }, reader);
+        assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+        let { data, meta } = outcome as {
+          data: { relationships: Record<string, { meta?: object }> };
+          meta?: { total?: number };
+        };
+        return { relationships: data.relationships, total: meta?.total };
+      };
+      let whole = await listed({});
+      assert.strictEqual(
+        whole.total,
+        undefined,
+        'an unpaged listing has no total',
+      );
+      let names = Object.keys(whole.relationships);
+      assert.ok(
+        names.length >= 2,
+        'the workspace root holds at least two entries',
+      );
+      let pages = [];
+      for (let number of [0, 1]) {
+        let page = await listed({ page: { number, size: 1 } });
+        assert.strictEqual(page.total, names.length);
+        pages.push(...Object.keys(page.relationships));
+      }
+      assert.deepEqual(pages, names.slice(0, 2), 'each page is the next slice');
+      let without = await listed({
+        page: { number: 0, size: names.length },
+        omitNames: [READ_WORKSPACE.directory],
+        omitDates: true,
+      });
+      assert.strictEqual(without.total, names.length - 1);
+      assert.deepEqual(
+        Object.keys(without.relationships),
+        names.filter((name) => name !== `${READ_WORKSPACE.directory}/`),
+      );
+      for (let [name, entry] of Object.entries(without.relationships)) {
+        assert.ok(
+          !(entry.meta && 'lastModified' in entry.meta),
+          `${name} carries no date`,
+        );
+      }
     };
     tests[
       'listDirectory: a directory the workspace does not hold is not found'
@@ -941,11 +1074,10 @@ export function realmAccessContract<C extends McpCaller>(
     };
   }
 
-  // The module check, where the implementation serves it. The connector's
-  // callers are all OAuth callers, and a module check runs code the caller
-  // chose under the user's permissions, which only a tab token could hold to
-  // the grant (ADR 021 §1.5): until the route has a tab-token path, a module
-  // in a workspace the caller reads is refused for the render.
+  // The module check, where the implementation serves it: each way it is
+  // refused before anything is loaded. Loading a module needs a renderer,
+  // which the implementation's own tests bring; there an OAuth caller's
+  // render holds tab tokens its grant bounds (ADR 021 §1.5).
   if (served.has('prerenderModule')) {
     let check = (caller: C, url: string) =>
       harness.access().prerenderModule({ url }, caller);
@@ -965,14 +1097,10 @@ export function realmAccessContract<C extends McpCaller>(
         );
       };
     tests[
-      'prerenderModule: a module in a workspace the caller reads is refused render-credential-unavailable'
+      'prerenderModule: a module in a workspace the caller may not read is forbidden'
     ] = async (assert) => {
-      let { url, reader } = await readWorkspace();
-      await refusedAs(
-        assert,
-        check(reader, `${url}person.gts`),
-        'render-credential-unavailable',
-      );
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(assert, check(stranger, `${url}person.gts`), 'forbidden');
     };
   }
 

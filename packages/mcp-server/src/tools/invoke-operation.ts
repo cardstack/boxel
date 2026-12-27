@@ -39,6 +39,7 @@ import { isHttpURL } from '../paths.ts';
 import { refusedResult, toolResult } from '../tool-results.ts';
 import { boundedResult, longestFitting } from '../limits.ts';
 import {
+  droppedFieldsOf,
   saveThenCheck,
   writeTimedOut,
   type SaveAnswer,
@@ -111,6 +112,11 @@ interface Target {
 
 export const invokeOperationTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['operations.invoke'],
+  differs:
+    'Runs one operation on a card (`card`) or on a type (`type` with `workspace`), with its params in `payload`; `boxel_card_schema` lists them. ' +
+    'Operations that send a request to a service outside Boxel are refused `forbidden`. ' +
+    'Not safe to retry: read the target before running it again.',
   definition: {
     name: INVOKE_OPERATION_TOOL_NAME,
     title: TITLE,
@@ -616,6 +622,7 @@ function writeAnswerOf(
     saved.push({
       path: fileOf(data.id),
       ...(typeof version === 'string' ? { contentVersion: version } : {}),
+      ...droppedFieldsOf(data.meta),
     });
     // A plain write answers the resource it saved with its id, type and
     // version alone. Anything more is an answer an `output` projected, which

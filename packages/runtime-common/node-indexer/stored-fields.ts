@@ -43,7 +43,8 @@ export interface StoredFields {
   // file says so.
   definition: ResolvedDefinition;
   isCard: boolean;
-  // By field name, without the computed fields. A primitive or a link the file
+  // By field name. The file has no computed fields: `evaluateComputedFields`
+  // adds those that have a value. A primitive or a link the file
   // doesn't have is left out, where one it holds `null` for is `null`. A
   // missing compound value is present, as an empty one, and a missing
   // `containsMany` as an empty list.
@@ -288,7 +289,7 @@ function nestedRelationships(
 
 // What card-api gives for a field the file doesn't have, or undefined for one
 // that has no value.
-async function missingValue(
+export async function missingValue(
   name: string,
   field: FieldDefinition,
   context: CardContext,
@@ -401,16 +402,22 @@ async function lookup(
   ref: CodeRef,
   context: CardContext,
 ): Promise<ResolvedDefinition> {
-  return await context.lookupDefinition(
-    mapModule(ref, (module) => {
-      // A file names a module by URL, by prefix or by a path that starts with
-      // a dot or slash. Anything else is a package, which no realm serves.
-      if (!isUrlLike(module) && !isPrefixForm(module)) {
-        throw new Error(`Cannot resolve bare package specifier "${module}"`);
-      }
-      return resolveRRIReference(module, context.id);
-    }),
-  );
+  return await context.lookupDefinition(absoluteRef(ref, context.id));
+}
+
+// A ref that a card's file names, with its module absolute.
+export function absoluteRef(
+  ref: CodeRef,
+  cardId: RealmResourceIdentifier,
+): CodeRef {
+  return mapModule(ref, (module) => {
+    // A file names a module by URL, by prefix or by a path that starts with
+    // a dot or slash. Anything else is a package, which no realm serves.
+    if (!isUrlLike(module) && !isPrefixForm(module)) {
+      throw new Error(`Cannot resolve bare package specifier "${module}"`);
+    }
+    return resolveRRIReference(module, cardId);
+  });
 }
 
 export function mapModule(
@@ -423,7 +430,7 @@ export function mapModule(
 }
 
 // The keys of a definition's type and of each type it adopts from.
-function typeKeys(definition: ResolvedDefinition): string[] {
+export function typeKeys(definition: ResolvedDefinition): string[] {
   return [definition.codeRef, ...definition.extends].map((ref) =>
     internalKeyOf(ref),
   );

@@ -488,12 +488,23 @@ export class MockClient implements ExtendedClient {
     throw new Error('Method not implemented.');
   }
 
+  loginRequest(data: {
+    type: string;
+    token?: string;
+    device_id?: string;
+  }): Promise<MatrixSDK.LoginResponse> {
+    return this.login(data.type, data);
+  }
+
   logout(_stopClient?: boolean | undefined): Promise<{}> {
     if (_stopClient) {
       this.stopClient();
     }
     this.clientOpts.userId = undefined;
-    return Promise.resolve({});
+    return (
+      this.sdkOpts.logoutInterceptor?.(this.clientOpts.accessToken) ??
+      Promise.resolve({})
+    );
   }
 
   roomState(_roomId: string): Promise<MatrixSDK.IStateEventWithRoomId[]> {

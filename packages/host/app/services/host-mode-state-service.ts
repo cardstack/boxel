@@ -22,6 +22,14 @@ interface InitializeOptions {
 
 type SerializedStack = string[];
 
+export const HOST_MODE_TRAIL_MESSAGE = 'boxel-host-mode-trail';
+
+export interface HostModeTrailMessage {
+  type: typeof HOST_MODE_TRAIL_MESSAGE;
+  primaryCardId: string | null;
+  stack: string[];
+}
+
 export default class HostModeStateService extends Service {
   @service declare router: RouterService;
   @service declare realm: RealmService;
@@ -92,6 +100,22 @@ export default class HostModeStateService extends Service {
       this.stackCardItems.splice(0, this.stackCardItems.length, ...stack);
     }
     this.currentRoutePath = routePath;
+    this.reportTrailToParent();
+  }
+
+  // Host submode previews the site in a frame on the app's own origin, and
+  // follows the cards a person opens in it. The target origin keeps the
+  // message from a page that frames a site from anywhere else.
+  private reportTrailToParent() {
+    if (window.parent === window) {
+      return;
+    }
+    let message: HostModeTrailMessage = {
+      type: HOST_MODE_TRAIL_MESSAGE,
+      primaryCardId: this.primaryCardItem,
+      stack: [...this.stackCardItems],
+    };
+    window.parent.postMessage(message, window.location.origin);
   }
 
   get stackItems() {

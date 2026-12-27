@@ -1515,6 +1515,10 @@ export type ModulePrerenderArgs = {
   url: string;
   auth: string;
   renderOptions?: RenderRouteOptions;
+  // Renders in a tab that serves only renders that ask for this, so that what
+  // the render does to its tab, such as `clearCache`, costs the realm's other
+  // renders nothing.
+  separateTab?: boolean;
   // Worker-job priority threaded through from the producer side.
   // Higher priority requests dequeue ahead of lower-priority pending
   // work on the prerender server (per-tab queues + per-affinity file-
@@ -2183,6 +2187,8 @@ export * from './commands.ts';
 export * from './realm-identifiers.ts';
 export * from './realm-prefixes.ts';
 export * from './bfm-card-references.ts';
+export * from './markdown-headings.ts';
+export * from './metadata-vocabularies.ts';
 export * from './bfm-math-render.ts';
 export * from './bfm-mermaid-render.ts';
 export * from './constants.ts';

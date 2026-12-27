@@ -73,6 +73,7 @@ import { UPLOAD_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/upload-fi
 import { EDIT_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/edit-file';
 import { INVOKE_OPERATION_TOOL_NAME } from '@cardstack/mcp-server/src/tools/invoke-operation';
 import { UPDATE_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/update-cards';
+import { DELETE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/delete';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   MCP_RESOURCE_PATH,
@@ -414,6 +415,7 @@ module(basename(import.meta.filename), function (hooks) {
           EDIT_FILE_TOOL_NAME,
           INVOKE_OPERATION_TOOL_NAME,
           UPDATE_CARDS_TOOL_NAME,
+          DELETE_TOOL_NAME,
           'test_write',
           'test_echo',
           'test_requester',

@@ -11,10 +11,11 @@
 // lists or enters a `.history/` folder, whatever the realm holds, as ADR 057
 // §1.6 says. The realm hides `.git/` itself, so the tool leaves that to it.
 //
-// The realm's listing answers a whole folder, so each page lists the folder
-// again and answers its own slice. That listing reads two dates for every
-// file in it, which the tool doesn't answer, so a page of a folder of N files
-// costs about 2N reads, and paging through all of it about N²/50.
+// The realm pages the listing: the tool asks for one page, without the file
+// dates it doesn't answer, and with the hidden folders left out before the
+// realm counts the folder, so every page but the last holds a full page and
+// `total` counts only what the tool lists. The tool still leaves out a hidden
+// folder the realm answers.
 
 import type { McpTool } from '../types.ts';
 import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
@@ -47,6 +48,10 @@ export interface FileEntry {
 
 export const listFilesTool: McpTool = {
   scope: 'boxel:read',
+  replaces: ['fs.list', 'fs.exists'],
+  differs:
+    `Lists one folder of a workspace by its URL, ${LIST_FILES_PAGE_SIZE} entries a page with the folder's \`total\`, and never lists \`.history/\`. ` +
+    'To ask whether one file exists, list its folder, or `fetch` it.',
   definition: {
     name: LIST_FILES_TOOL_NAME,
     title: TITLE,
@@ -58,6 +63,7 @@ export const listFilesTool: McpTool = {
       "- A card is stored as `<path>.json`; its URL is the workspace URL followed by its path without `.json`. A card's definition is a `.gts` module.",
       "- Refused `not-found`: the folder is not there, or you may not list this workspace's files. Refused `forbidden`: you may not list this workspace's files. A workspace that shares only some of its cards with you keeps its files to itself.",
       `- A page holds ${LIST_FILES_PAGE_SIZE} entries. \`total\` is how many the folder holds: when it is more, call again with \`page\` + 1. Pages start at 0.`,
+      '- If you add or delete files in the folder, or `total` changes between pages, start again from page 0: entries may have been skipped or repeated.',
       "- `truncated` is true when the page was cut short to fit the result's size limit, and `cut` lists the paths left out.",
       '- Safe to call again: it changes nothing.',
     ].join('\n'),
@@ -96,11 +102,19 @@ export const listFilesTool: McpTool = {
     if ('refused' in target) {
       return refusedResult(target, report);
     }
-    let outcome = await realmAccess.listDirectory({ url: target.url }, caller);
+    let outcome = await realmAccess.listDirectory(
+      {
+        url: target.url,
+        page: { number: target.page, size: LIST_FILES_PAGE_SIZE },
+        omitDates: true,
+        omitNames: HIDDEN_FOLDERS,
+      },
+      caller,
+    );
     if (isRealmRefusal(outcome)) {
       return refusedResult(outcome, report);
     }
-    let { data } = outcome;
+    let { data, meta } = outcome;
     let listed = data && !Array.isArray(data) ? data : undefined;
     // The folder the realm says it listed is checked too, so no reading of
     // the URL the realm makes that the check above missed lists one.
@@ -115,12 +129,18 @@ export const listFilesTool: McpTool = {
       );
     }
     let entries = entriesOf(listed?.relationships, target.path);
+    // A listing without a total is the whole folder, which the tool pages
+    // itself, so a page never holds more than a page's entries.
+    let total = meta?.total;
     let start = target.page * LIST_FILES_PAGE_SIZE;
     return boundedResult<'entries', FileEntry>(
       {
         url: typeof listed?.id === 'string' ? listed.id : target.url,
-        entries: entries.slice(start, start + LIST_FILES_PAGE_SIZE),
-        total: entries.length,
+        entries:
+          typeof total === 'number'
+            ? entries
+            : entries.slice(start, start + LIST_FILES_PAGE_SIZE),
+        total: typeof total === 'number' ? total : entries.length,
         page: target.page,
       },
       'entries',

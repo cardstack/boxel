@@ -1,3 +1,4 @@
+import { PACKAGES_FAKE_ORIGIN } from './host-package-names.ts';
 import { rri } from './realm-identifiers.ts';
 import { logger, trimExecutableExtension } from './index.ts';
 
@@ -23,7 +24,7 @@ function trimModuleIdentifier(moduleIdentifier: string): string {
   return trimExecutableExtension(rri(moduleIdentifier));
 }
 
-export const PACKAGES_FAKE_ORIGIN = 'https://packages/';
+export { PACKAGES_FAKE_ORIGIN };
 
 // Marker key the strict-namespace Proxy honors — modules tagged with
 // this opt out of the missing-export check. Useful for modules whose

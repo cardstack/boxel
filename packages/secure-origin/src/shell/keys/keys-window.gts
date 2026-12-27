@@ -222,7 +222,11 @@ export default class KeysWindow extends Component<Signature> {
         --pretui-control-checked-border: var(--primary-ink);
         --pretui-radio-checked-fill: var(--primary-ink);
         --pretui-choice-card-tone: var(--primary-ink);
-        /* Pret UI's controls set their text in the panel's sizes. */
+        /* Pret UI's controls set their text in the panel's sizes: the
+           --pretui-size-* steps, and --text-ui-* for those that don't read
+           the steps yet. */
+        --pretui-size-m: var(--boxel-font-size-sm);
+        --pretui-size-s: var(--boxel-font-size-xs);
         --text-ui-md: var(--boxel-font-size-sm);
         --text-ui-sm: var(--boxel-font-size-xs);
         flex: 1;

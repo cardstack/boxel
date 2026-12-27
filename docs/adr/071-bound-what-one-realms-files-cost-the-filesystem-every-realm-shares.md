@@ -8,7 +8,9 @@ scope:
   - packages/realm-server/lib/realm-policy-pointer.ts
   - packages/realm-server/lib/realm-registry-backfill.ts
   - packages/realm-server/handlers/handle-publish-realm.ts
+  - packages/realm-server/realm-procedures/procedures/publish-realm.ts
   - packages/realm-server/handlers/handle-download-realm.ts
+  - packages/realm-server/realm-procedures/procedures/download-realm.ts
   - packages/realm-server/scripts/start-*.sh
   - packages/postgres/pg-adapter.ts
   - packages/runtime-common/directory-view-refresher.ts

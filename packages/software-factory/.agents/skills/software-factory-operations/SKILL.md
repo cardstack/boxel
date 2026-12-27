@@ -269,6 +269,23 @@ boxel lint --realm http://localhost:4201/alice/my-realm/   # whole realm
 Exit code is non-zero when any error-severity violation exists.
 Pass `--json` for a structured result you can pipe through `jq`.
 
+**Card definition warnings.** Lint can pass, with exit code 0, and still
+print warnings from `@cardstack/boxel/definition-syntax`. Each one means the
+realm server can't read that card or field definition without running it.
+Most such cards still work, but they are indexed in a browser, which is
+slow, and a later rollout stage will reject the form. A mistake inside a BXL
+formula gets one too, and can stop the module from loading.
+
+- Fix each one in code you added or changed before you mark the Issue done.
+  The message says what to change and ends with a reason code and a link to the
+  code's entry, such as `js-compute` for a JavaScript `computeVia`, which
+  becomes a BXL formula.
+- The line number is from the file as lint formats it, so in an unformatted
+  file find the form the message describes.
+- Leave the rest alone, and never disable the rule.
+- A warning doesn't fail validation: the `LintResult` card's `status` is
+  still `"passed"`.
+
 ### `boxel parse [path]`
 
 Type-checks `.gts` / `.gjs` / `.ts` via glint (template-aware

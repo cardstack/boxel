@@ -106,21 +106,17 @@ export type StripeCheckoutSessionCompletedWebhookEvent = StripeEvent & {
 // Invoice immediately (when prorating): CHECKED
 // When switching to a cheaper subscription -> WAIT UNTIL END OF BILLING PERIOD TO UPDATE
 
-export default async function stripeWebhookHandler({
-  dbAdapter,
-  request,
-  sendMatrixEvent,
-}: {
-  dbAdapter: DBAdapter;
-  request: Request;
-  sendMatrixEvent: (matrixUserId: string, eventType: string) => Promise<void>;
-}): Promise<Response> {
+// Whether a webhook delivery is Stripe's: its signature over its body,
+// under the webhook secret. Undefined for one that verifies, and otherwise
+// the 400 it is refused with. A delivery without a signature, or with one
+// that doesn't verify, is the caller's fault, not the server's: it is
+// refused as Stripe's own examples refuse it, and nothing is reported to
+// Sentry or logged as an error. The body is read from a clone, so the
+// request can be read again.
+export async function refusedStripeDelivery(
+  request: Request,
+): Promise<Response | undefined> {
   let signature = request.headers.get('stripe-signature');
-
-  // A delivery without a signature, or with one that doesn't verify, is the
-  // caller's fault, not the server's: it is refused 400, as Stripe's own
-  // examples refuse it, and nothing is reported to Sentry or logged as an
-  // error.
   if (!signature) {
     return refuseDelivery('Missing Stripe-Signature header');
   }
@@ -129,14 +125,12 @@ export default async function stripeWebhookHandler({
     throw new Error('STRIPE_WEBHOOK_SECRET is not set');
   }
 
-  let event: StripeEvent;
-
   try {
-    event = Stripe.webhooks.constructEvent(
-      await request.text(),
+    Stripe.webhooks.constructEvent(
+      await request.clone().text(),
       signature,
       process.env.STRIPE_WEBHOOK_SECRET,
-    ) as StripeEvent;
+    );
   } catch (error) {
     if (error instanceof Stripe.errors.StripeSignatureVerificationError) {
       // A wrong STRIPE_WEBHOOK_SECRET refuses every real delivery here too,
@@ -149,10 +143,22 @@ export default async function stripeWebhookHandler({
       cause: error,
     });
   }
+  return undefined;
+}
 
-  let type = event.type;
-
-  switch (type) {
+// Applies a delivered event whose signature verified
+// (`refusedStripeDelivery`). Events of other types are acknowledged and
+// ignored.
+export async function handleStripeEvent({
+  dbAdapter,
+  event,
+  sendMatrixEvent,
+}: {
+  dbAdapter: DBAdapter;
+  event: StripeEvent;
+  sendMatrixEvent: (matrixUserId: string, eventType: string) => Promise<void>;
+}): Promise<void> {
+  switch (event.type) {
     // These handlers should eventually become jobs which workers will process asynchronously
     case 'invoice.payment_succeeded': {
       await handlePaymentSucceeded(
@@ -192,7 +198,6 @@ export default async function stripeWebhookHandler({
       break;
     }
   }
-  return new Response('ok');
 }
 
 function refuseDelivery(message: string): Response {
