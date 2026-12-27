@@ -665,6 +665,30 @@ module(basename(import.meta.filename), function (hooks) {
       'and only its relationship stays, so each other link reads as empty',
     );
 
+    // Asked for only its links' ids, the read side-loads no linked card, so
+    // the relationships alone could name the cards they may not have.
+    let idsOnly = await request
+      .get(path)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('X-Boxel-Link-Shape', 'links-only');
+    assert.strictEqual(idsOnly.status, 200, idsOnly.text);
+    let idsOnlyIncluded = idsOnly.body.included ?? [];
+    assert.deepEqual(
+      idsOnlyIncluded,
+      [],
+      'read for ids only, no linked card is side-loaded',
+    );
+    let idsOnlyLinks = Object.keys(idsOnly.body.data.relationships ?? {});
+    assert.true(
+      idsOnlyLinks.includes('kept'),
+      'read for ids only, the link to a card they may read stays',
+    );
+    assert.deepEqual(
+      idsOnlyLinks.filter((link) => ['pick', 'vaulted'].includes(link)),
+      [],
+      'read for ids only, no relationship names a card they may not read or load',
+    );
+
     let owner = await request
       .get(path)
       .set('Accept', SupportedMimeType.CardJson)
