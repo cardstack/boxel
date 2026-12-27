@@ -21,6 +21,7 @@ const CALLER: McpCaller = { scopes: ['boxel:read'] };
 function tools() {
   let recorded: ProbeResults[] = [];
   let [show, record] = probeTools({
+    realmServerURL: 'https://realms.example.test/',
     record: (results) => recorded.push(results),
     now: () => 1_000,
   }) as [McpTool, McpTool];
@@ -55,6 +56,15 @@ test('the probe record takes each field only with a value it allows', () => {
       },
     },
   );
+  // A page reopened two days after it was shown, or cached for two days,
+  // still records its age.
+  let twoDays = 2 * 24 * 60 * 60 * 1000;
+  assert.deepEqual(
+    probeResultsOf({ shownToFirstScriptMs: twoDays, pageAgeAtShowMs: twoDays }),
+    {
+      results: { shownToFirstScriptMs: twoDays, pageAgeAtShowMs: twoDays },
+    },
+  );
   for (let [args, field] of [
     [{ origin: 'https://example.test' }, 'origin'],
     [{ evalCall: 'maybe' }, 'evalCall'],
@@ -62,7 +72,7 @@ test('the probe record takes each field only with a value it allows', () => {
     [{ cspUnsafeEval: 'works' }, 'cspUnsafeEval'],
     [{ handshakeMs: -1 }, 'handshakeMs'],
     [{ handshakeMs: 1.5 }, 'handshakeMs'],
-    [{ handshakeMs: 24 * 60 * 60 * 1000 + 1 }, 'handshakeMs'],
+    [{ handshakeMs: 365 * 24 * 60 * 60 * 1000 + 1 }, 'handshakeMs'],
     [{ handshakeMs: '12' }, 'handshakeMs'],
     [{ cardModuleDeps: 100_001 }, 'cardModuleDeps'],
     [{ originHash: '0123456789ABCDEF' }, 'originHash'],
@@ -117,7 +127,14 @@ test('the show tool names the probe page, and answers a card URL with when it wa
     shownAt: 1_000,
     probeApi: PROBE_API,
   });
-  for (let card of [undefined, 'not a url', 'javascript:alert(1)']) {
+  for (let card of [
+    undefined,
+    'not a url',
+    'javascript:alert(1)',
+    'https://elsewhere.example.test/catalog/Card/1',
+    'http://realms.example.test/catalog/Card/1',
+    'http://169.254.169.254/latest/meta-data',
+  ]) {
     let refused = await call(show, card === undefined ? {} : { card });
     assert.equal(refused.result.isError, true, String(card));
     assert.equal(refused.report.refused, 'invalid-input', String(card));
@@ -141,7 +158,13 @@ test('the probe page is read with its policy, and embeds its configuration where
   assert.equal(resource.definition.uri, PROBE_RESOURCE_URI);
   assert.equal(resource.definition.mimeType, 'text/html;profile=mcp-app');
   let { text, _meta } = await resource.read(CALLER);
-  assert.deepEqual(_meta, { ui: { csp, prefersBorder: true } });
+  assert.deepEqual(_meta, {
+    ui: {
+      csp,
+      prefersBorder: true,
+      availableDisplayModes: ['inline', 'fullscreen', 'pip'],
+    },
+  });
   let config = text.match(
     /<script type="application\/json" id="boxel-probe-config">(.*?)<\/script>/s,
   );

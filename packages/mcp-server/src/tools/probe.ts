@@ -31,7 +31,7 @@ const VERDICT = ['works', 'refused', 'asks', 'not-available', 'error'] as const;
 const YES_NO = ['yes', 'no', 'unknown'] as const;
 
 // Every field `boxel_probe_record` takes: a list of the values it may hold, or
-// `ms`, a whole number of milliseconds up to a day, or `count`, a whole number
+// `ms`, a whole number of milliseconds up to a year, or `count`, a whole number
 // up to 100,000. `phase` says which send this is: `ping` times a round trip
 // and carries nothing else, `results` carries the automatic checks, and
 // `manual` carries the automatic checks again with the manual steps done so
@@ -154,7 +154,9 @@ export const PROBE_FIELDS = {
 export type ProbeField = keyof typeof PROBE_FIELDS;
 export type ProbeResults = Partial<Record<ProbeField, string | number>>;
 
-const MAX_MS = 24 * 60 * 60 * 1000;
+// A year, so a page reopened in an old conversation, or a cached copy, still
+// records how old its `shownAt` or `servedAt` is.
+const MAX_MS = 365 * 24 * 60 * 60 * 1000;
 const MAX_COUNT = 100_000;
 // An origin's hash, as the page writes it: 16 hex characters of its SHA-256.
 const HASH = /^[0-9a-f]{16}$/;
@@ -204,14 +206,18 @@ export function probeResultsOf(
 }
 
 // The probe's tools. `record` is told of each `boxel_probe_record` call's
-// results, with its caller, and must not throw.
+// results, with its caller, and must not throw. The show tool takes only a
+// card on `realmServerURL`'s origin, the one origin the page reads cards from.
 export function probeTools<C extends McpCaller>({
+  realmServerURL,
   record,
   now = () => Date.now(),
 }: {
+  realmServerURL: string;
   record: (results: ProbeResults, caller: C) => void;
   now?: () => number;
 }): McpTool<C>[] {
+  let realmOrigin = new URL(realmServerURL).origin;
   let show: McpTool<C> = {
     scope: 'boxel:read',
     definition: {
@@ -221,7 +227,7 @@ export function probeTools<C extends McpCaller>({
         'Shows the Boxel probe for one public card: a test page that checks ' +
         "what this app's widget sandbox lets Boxel do. Use it only when the " +
         'user asks to run the Boxel probe. Takes `card`, the URL of a card ' +
-        'in a public workspace.',
+        `in a public workspace on ${realmOrigin}.`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -245,11 +251,11 @@ export function probeTools<C extends McpCaller>({
     async call(args, _caller, report): Promise<CallToolResult> {
       let card = typeof args.card === 'string' ? args.card : undefined;
       let url = card ? URL.parse(card) : null;
-      if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+      if (!url || url.origin !== realmOrigin) {
         return refusedResult(
           {
             refused: 'invalid-input',
-            message: '`card` must be the http(s) URL of a card',
+            message: `\`card\` must be the URL of a card on ${realmOrigin}`,
           },
           report,
         );

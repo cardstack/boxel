@@ -63,7 +63,13 @@ export function probeResource<C extends McpCaller>({
     async read() {
       return {
         text: probePage({ realmServerURL, assetsURL, csp, servedAt: now() }),
-        _meta: { ui: { csp, prefersBorder: true } },
+        _meta: {
+          ui: {
+            csp,
+            prefersBorder: true,
+            availableDisplayModes: ['inline', 'fullscreen', 'pip'],
+          },
+        },
       };
     },
   };
@@ -803,6 +809,11 @@ const PAGE_SCRIPT = String.raw`
           return { prefix: entry.id, realmURL: entry.attributes.realmURL };
         });
         var url = moduleURL(module, prefixes, base);
+        if (!onRealmServer(url)) {
+          var offServer = new Error(url + ' is not on ' + realmOrigin);
+          offServer.offServer = true;
+          throw offServer;
+        }
         return fetchChecked(url, { headers: { Accept: '*/*' } }).then(function (response) {
           if (!response.ok) {
             throw new Error(url + ' answered ' + response.status);
@@ -827,10 +838,50 @@ const PAGE_SCRIPT = String.raw`
           }
         },
         function (e) {
-          set('cardModuleFetch', verdictOf(e), messageOf(e));
+          set('cardModuleFetch', e && e.offServer ? 'not-available' : verdictOf(e), messageOf(e));
           set('cardModuleDefine', 'not-available');
         },
       );
+  }
+
+  // The page fetches and runs card markup, modules and injectors only from
+  // the realm server, so a card URL can't point it at another origin's code.
+  var realmOrigin = new URL(config.realmServerURL).origin;
+  function onRealmServer(href) {
+    try {
+      return new URL(href).origin === realmOrigin;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // The card's markup with nothing in it that runs: no script or embedding
+  // elements, no event handler attributes and no javascript: URLs. It is
+  // parsed in a separate document, where nothing runs or loads.
+  function inertMarkup(html) {
+    var parsed = new DOMParser().parseFromString(html, 'text/html');
+    parsed.querySelectorAll('script, iframe, object, embed, frame, frameset, base, meta').forEach(
+      function (element) {
+        element.remove();
+      },
+    );
+    parsed.querySelectorAll('*').forEach(function (element) {
+      Array.prototype.slice.call(element.attributes).forEach(function (attribute) {
+        var name = attribute.name.toLowerCase();
+        if (
+          name.indexOf('on') === 0 ||
+          (/^(href|src|action|formaction|xlink:href)$/.test(name) &&
+            /^\s*javascript:/i.test(attribute.value))
+        ) {
+          element.removeAttribute(attribute.name);
+        }
+      });
+    });
+    var fragment = document.createDocumentFragment();
+    Array.prototype.slice.call(parsed.body.childNodes).forEach(function (node) {
+      fragment.appendChild(document.importNode(node, true));
+    });
+    return fragment;
   }
 
   // Runs one scoped-CSS injector, a script that adds its style element to the
@@ -851,6 +902,15 @@ const PAGE_SCRIPT = String.raw`
   }
 
   function cardChecks(url) {
+    if (!onRealmServer(url)) {
+      var why = url + ' is not on ' + realmOrigin;
+      ['realmAuthPreflight', 'cardHtmlFetch', 'cardStyles', 'cardModuleFetch', 'cardModuleDefine', 'realmModuleScript', 'realmModuleImport'].forEach(
+        function (field) {
+          set(field, 'not-available', why);
+        },
+      );
+      return Promise.resolve();
+    }
     var htmlURL = new URL(url);
     htmlURL.searchParams.set('format', 'isolated');
     htmlURL.searchParams.set('fields', 'html');
@@ -878,17 +938,25 @@ const PAGE_SCRIPT = String.raw`
           var html = included.filter(function (resource) {
             return resource.type === 'html';
           })[0];
-          var styles = included
+          var hrefs = included
             .filter(function (resource) {
               return resource.type === 'css';
             })
             .map(function (resource) {
               return resource.attributes.href;
             });
+          var styles = hrefs.filter(onRealmServer);
           if (!html) {
             throw new Error('no html resource in the answer');
           }
-          set('cardHtmlFetch', 'works', styles.length + ' stylesheets');
+          set(
+            'cardHtmlFetch',
+            'works',
+            styles.length + ' stylesheets' +
+              (styles.length < hrefs.length
+                ? '; skipped ' + (hrefs.length - styles.length) + ' not on ' + realmOrigin
+                : ''),
+          );
           return { html: html.attributes, styles: styles };
         },
         function (e) {
@@ -919,7 +987,7 @@ const PAGE_SCRIPT = String.raw`
             (details.cardStyles ? '; ' + details.cardStyles : ''),
         );
         set('cardStylesCount', count);
-        document.getElementById('probe-card').innerHTML = found.html.html;
+        document.getElementById('probe-card').replaceChildren(inertMarkup(found.html.html));
         return delay(3000).then(function () {
           set('cardBlockedLoads', violations.length - before);
         });
@@ -944,7 +1012,7 @@ const PAGE_SCRIPT = String.raw`
             set('realmModuleScript', 'refused', messageOf(e));
           },
         ),
-        importChecked(found.styles[1], 'realmModuleImport'),
+        importChecked(found.styles[0] && found.styles[0] + '#import', 'realmModuleImport'),
       ]);
     });
     return Promise.all([preflight, shown, code, realmModules]).catch(function (e) {
@@ -1024,7 +1092,7 @@ const PAGE_SCRIPT = String.raw`
   function networkChecks() {
     var assets = fetchChecked(config.assetsURL)
       .then(function (response) {
-        set('assetCors', 'yes');
+        set('assetCors', 'yes', response.ok ? undefined : 'answered ' + response.status);
         return response.text();
       })
       .then(
@@ -1083,6 +1151,9 @@ const PAGE_SCRIPT = String.raw`
     });
     var fetchedData = fetchChecked(config.assetsURL + 'boxel-favicon.png')
       .then(function (response) {
+        if (!response.ok) {
+          throw new Error('answered ' + response.status);
+        }
         return response.blob();
       })
       .then(

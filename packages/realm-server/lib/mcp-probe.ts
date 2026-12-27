@@ -9,7 +9,7 @@
 // tool only the model, so the probe can check that an AI host refuses a page
 // that calls a tool meant for the model.
 
-import type { DBAdapter } from '@cardstack/runtime-common';
+import { logger, type DBAdapter } from '@cardstack/runtime-common';
 import type { McpResource, McpTool } from '@cardstack/mcp-server/src/types';
 import {
   PROBE_RECORD_TOOL_NAME,
@@ -21,6 +21,8 @@ import { appName } from './oauth-provider/app-name.ts';
 import { PRE_REGISTERED_CLIENTS } from './oauth-provider/pre-registered-clients.ts';
 
 export const MCP_PROBE_VAR = 'BOXEL_MCP_PROBE';
+
+const log = logger('realm:mcp-probe');
 
 // On only where the flag is exactly `true`.
 export function readMcpProbeEnabled(
@@ -56,10 +58,11 @@ export function withMcpProbe(
     resourceDomains: [...connectDomains, IMAGE_SERVER_ORIGIN, ...FONT_ORIGINS],
   };
   let probe = probeTools<RealmServerMcpCaller>({
+    realmServerURL: serverURL.href,
     record: (results, caller) =>
-      void appBehind(dbAdapter, caller).then((app) =>
-        logProbeRecord(results, caller, app),
-      ),
+      void appBehind(dbAdapter, caller)
+        .then((app) => logProbeRecord(results, caller, app))
+        .catch((error) => log.warn('could not log a probe record', error)),
   });
   return {
     tools: [...tools, ...(probe as McpTool[])].map(withVisibility),

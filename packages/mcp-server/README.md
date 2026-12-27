@@ -202,12 +202,16 @@ records what an AI host's MCP Apps sandbox lets a Boxel widget do: which
 policy it applies, whether card code runs through the inline-script
 evaluator, whether a card's prerendered markup and scoped CSS show, which
 requests pass, and what the host offers. `boxel_probe_show` (`boxel:read`)
-takes a public card's URL, and its definition names the probe page
+takes the URL of a public card on the realm server, and refuses one on any
+other origin. Its definition names the probe page
 (`ui://boxel/probe/v1`, one HTML document with its script inline, built with
 no build step), which the AI host draws. The page reads the card itself,
 without a credential, through the realm's card+html read
 (`GET <card>?format=isolated&fields=html`, `Accept:
-application/vnd.card+html`), runs its checks, lists the steps a tester does by
+application/vnd.card+html`). It fetches markup, modules and scoped-CSS
+injectors only from the realm server's origin, and inserts the markup with its
+scripts, event handler attributes and `javascript:` URLs removed. It runs its
+checks, lists the steps a tester does by
 hand, and sends its results to `boxel_probe_record` (`boxel:read`). That tool
 takes only the fields in `PROBE_FIELDS`, each a value from a fixed list, a
 whole number in a fixed range, or a hash, and hands them to whoever built the
