@@ -113,7 +113,7 @@ export function watchContentSize(
     childList: true,
     subtree: true,
     characterData: true,
-    attributeFilter: ['disabled', 'tabindex'],
+    attributeFilter: ['disabled', 'href', 'tabindex'],
   });
   return () => {
     observer.disconnect();
