@@ -3377,6 +3377,11 @@ function computeContentSize(content: string | Uint8Array): number {
 // in bounded ranges where the stat and the opened file agree on the length,
 // since the ranges are read against it, and from the opened bytes otherwise.
 // Either way `content` is read at most once, since it is single-use.
+//
+// One stale stat gets past this: when another host has replaced the file and
+// the stat still reports the recorded length, the record is accepted without
+// opening the file. That lasts only until the stat refreshes, and opening
+// every file to catch it would cost every read the fast path saves.
 async function contentMetaOf(
   ref: FileRef,
   recorded: {
