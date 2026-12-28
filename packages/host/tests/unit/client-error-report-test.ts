@@ -1,4 +1,5 @@
 import {
+  reportFromCaughtError,
   reportFromErrorEvent,
   reportFromRejectionEvent,
   type ErrorReport,
@@ -540,6 +541,25 @@ module('Unit | lib | client-error-report', function () {
         asRejection.signature,
         'an uncaught throw and a rejection of the same error are not one group',
       );
+    });
+
+    test('a caught error reports what its rejection would, under its own kind', function (assert) {
+      for (let thrown of [
+        errorWithStack('m'.repeat(5_000), frames(40)),
+        { message: 'error-shaped' },
+        'a string',
+        undefined,
+      ]) {
+        let caught = reportFromCaughtError(thrown);
+        let rejected = reportFromRejectionEvent(rejectionEvent(thrown));
+        assert.strictEqual(caught.kind, 'caught');
+        assert.notStrictEqual(caught.signature, rejected.signature);
+        assert.deepEqual(
+          { ...caught, kind: rejected.kind, signature: rejected.signature },
+          rejected,
+          'every other field is the same, bounds included',
+        );
+      }
     });
   });
 });

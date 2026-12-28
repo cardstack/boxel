@@ -5,6 +5,7 @@ import Service, { service } from '@ember/service';
 import { isTesting } from '@embroider/macros';
 
 import {
+  reportFromCaughtError,
   reportFromErrorEvent,
   reportFromRejectionEvent,
   type ClientErrorKind,
@@ -180,7 +181,7 @@ export interface KeepaliveEvent extends BaseEvent {
 export interface ClientErrorEvent extends BaseEvent {
   event_type: 'client-error';
   // Which channel surfaced the failure: a `window` error event (an uncaught
-  // throw) or an unhandled promise rejection.
+  // throw), an unhandled promise rejection, or an error the app caught.
   kind: ClientErrorKind;
   message: string;
   // Low-cardinality grouping key: the message with the parts that vary per
@@ -469,6 +470,12 @@ export default class ClientTelemetryService
       // Telemetry must never break the path that emitted the event.
       console.error('client-telemetry recordEvent failed', e);
     }
+  }
+
+  // Reports an error the app caught and handled, which raises no `error` or
+  // `unhandledrejection` event for the instrument to hear.
+  reportCaughtError(error: unknown): void {
+    this.#reportError(() => reportFromCaughtError(error));
   }
 
   // Builds and records a server-request event from a completed fetch. Called
@@ -800,7 +807,7 @@ export default class ClientTelemetryService
     this.#errorEventsSinceFlush = this.#errorDedup.size;
   }
 
-  // ── Uncaught errors ──────────────────────────────────────────────────────
+  // ── Errors ───────────────────────────────────────────────────────────────
   #onWindowError(event: Event): void {
     // Only an ErrorEvent describes a throw. A failed subresource dispatches a
     // plain Event at its element, and those reach a window listener only in the

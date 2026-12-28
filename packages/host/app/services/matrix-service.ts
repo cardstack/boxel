@@ -145,6 +145,7 @@ import { getRoom } from '../resources/room';
 
 import type { RoomResource } from '../resources/room';
 import type CardService from './card-service';
+import type ClientTelemetryService from './client-telemetry';
 import type LoaderService from './loader-service';
 import type LocalPersistenceService from './local-persistence-service';
 import type {
@@ -258,6 +259,7 @@ export default class MatrixService extends Service {
   @service declare private loaderService: LoaderService;
   @service declare private loggerService: LoggerService;
   @service declare private cardService: CardService;
+  @service declare private clientTelemetry: ClientTelemetryService;
   @service declare private toolService: ToolService;
   @service declare private realm: RealmService;
   @service declare private matrixSdkLoader: MatrixSDKLoader;
@@ -1145,11 +1147,11 @@ export default class MatrixService extends Service {
           // reported earlier would be lost. When the boot fails, telemetry
           // stays off and the report reaches only the browser console.
           await bootEnded.promise;
-          reportError(
-            new Error(
-              `Could not sign the previous account out of Matrix after an account switch: ${e}`,
-            ),
+          let error = new Error(
+            `Could not sign the previous account out of Matrix after an account switch: ${e}`,
           );
+          console.error(error);
+          this.clientTelemetry.reportCaughtError(error);
         },
       },
       ...(handoff.handoff?.keepWindows
