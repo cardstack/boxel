@@ -337,10 +337,13 @@ export default class ToolCallTelemetry {
     this.record({
       event_type: 'tool-call',
       step,
-      tool_call_id: id,
+      tool_call_id: asLabel(id, 'invalid-id'),
       room_id: trace.roomId,
       event_id: trace.eventId,
-      tool_name: trace.toolName,
+      tool_name:
+        trace.toolName === null
+          ? null
+          : asLabel(trace.toolName, 'invalid-name'),
       call_agent_id: trace.callAgentId,
       waiting_on:
         step === 'waiting' || step === 'still-waiting' ? trace.waitingOn : null,
@@ -351,4 +354,11 @@ export default class ToolCallTelemetry {
       replayed: trace.replayed,
     });
   }
+}
+
+// A tool call's id and name come from the room event as the model (or any
+// member of the room) wrote them, so either is recorded only when it is shaped
+// like an id or a tool name, and as a fixed placeholder otherwise.
+function asLabel(value: string, placeholder: string): string {
+  return /^[\w.:-]{1,128}$/.test(value) ? value : placeholder;
 }

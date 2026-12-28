@@ -133,6 +133,8 @@ module(basename(import.meta.filename), function () {
         }).send(
           JSON.stringify({
             matrix_user_id: AUTHED_USER,
+            agent_id: '7f3c2a1e-0b4d-4c9a-8e21-5d6f7a8b9c0d',
+            browser: 'chrome',
             events: [{ event_type: 'keepalive' }],
           }),
         );
@@ -143,6 +145,11 @@ module(basename(import.meta.filename), function () {
           lines[0].matrix_user_id,
           null,
           'a forged session attributes the beacon to nobody',
+        );
+        assert.deepEqual(
+          [lines[0].agent_id, lines[0].browser],
+          [null, null],
+          'a beacon without a session names no tab',
         );
       });
     });

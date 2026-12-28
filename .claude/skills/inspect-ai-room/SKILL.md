@@ -129,11 +129,21 @@ aws --profile claude-production logs filter-log-events \
 jq -r 'sort_by(.[0]) | map(.[1] | fromjson) | . as $f | range(1; length) as $i
   | $f[$i-1] as $a | $f[$i] as $b
   | ([range(0; [($a.messages | length), ($b.messages | length)] | min)]
-     | map(select($a.messages[.] != $b.messages[.])) | first // "none") as $changed
+     | map(select($a.messages[.] != $b.messages[.])) | first // "none")
+     as $diff | (if $a.messages == null or $b.messages == null then "unknown (no key)" else $diff end) as $changed
   | "\($b.generationId) \($b.purpose) provider=\($b.provider) cached=\($b.cachedTokens) written=\($b.cacheWriteTokens) firstChangedMessage=\($changed) tools=\(if $a.tools == $b.tools then "same" else "changed" end) settings=\(if $a.settings == $b.settings then "same" else "changed" end) markers=\($b.cacheMarkers | join(","))"'
 ```
 
+Not every request leaves a line: a reply stopped or failed before the
+provider reported usage leaves none, and room-title requests are not
+fingerprinted. So the line before a request is the last request that
+reported usage, which may not be the one sent just before it.
+
 Read each request against the one before it:
+
+- `firstChangedMessage=unknown (no key)`: one of the two lines was logged
+  without the secret, so its hashes are null and the comparison says nothing
+  about the messages.
 
 - `firstChangedMessage=<n>`: our request changed at message `n`, so the
   cache could only match up to the last marker before it. Look at what the

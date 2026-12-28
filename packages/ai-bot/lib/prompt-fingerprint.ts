@@ -19,7 +19,9 @@ const log = logger('boxel:ai-prompt');
 
 // The fingerprint key is derived from the secret ai-bot shares with the realm
 // server for delegated sessions, under a label of its own, so neither use can
-// stand in for the other.
+// stand in for the other. A log reader who knows one message of a room can
+// test guesses at that secret against its hash offline, so the secret must be
+// a long random value (32 random bytes), never a chosen phrase.
 const KEY_LABEL = 'boxel:ai-prompt message hash';
 
 let cachedKey: { secret: string; key: Buffer } | undefined;

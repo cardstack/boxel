@@ -194,9 +194,11 @@ async function recordClientTelemetryRun(
   let sessionId = json.session_id;
   // The host tab's agent id (the one its Matrix events carry) and browser
   // family. Self-reported like the session id, so kept only when shaped like
-  // what the host sends.
-  let agentId = envelopeLabel(json.agent_id);
-  let browser = envelopeLabel(json.browser);
+  // what the host sends, and only from a beacon with a session: only the host
+  // sends them, and a caller who isn't signed in must not be able to put lines
+  // under a tab's agent id.
+  let agentId = user ? envelopeLabel(json.agent_id) : null;
+  let browser = user ? envelopeLabel(json.browser) : null;
   let env = json.env;
   let appVersion = json.app_version;
 

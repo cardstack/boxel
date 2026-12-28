@@ -444,6 +444,8 @@ export default class ClientTelemetryService
   #profilerSampled: boolean | undefined;
   #visibilityHandler: (() => void) | undefined;
   #pagehideHandler: ((event?: Event) => void) | undefined;
+  // The page unloaded (a pagehide it won't come back from).
+  #closed = false;
   #errorHandler: ((event: Event) => void) | undefined;
   #rejectionHandler: ((event: Event) => void) | undefined;
 
@@ -1441,12 +1443,15 @@ export default class ClientTelemetryService
       // A page kept in the back-forward cache may be shown again; its hiding
       // was already recorded.
       if (!(event as PageTransitionEvent | undefined)?.persisted) {
+        this.#closed = true;
         this.recordEvent({ event_type: 'tab', state: 'closed' });
       }
       this.#flush('pagehide');
     };
     this.#visibilityHandler = () => {
-      if (typeof document === 'undefined') {
+      // An unloading page fires visibilitychange after pagehide: its last
+      // event stays `closed`, and nothing is left to send.
+      if (typeof document === 'undefined' || this.#closed) {
         return;
       }
       if (document.visibilityState === 'hidden') {
