@@ -22,9 +22,14 @@ import type {
 } from '../definition-resolver/types.ts';
 import type {
   LinkedCardReader as SnapshotLinkedCardReader,
+  LinkCheck,
   LinkedFileRead,
   LinkStatus,
 } from '../index-runner/linked-card-reader.ts';
+import type {
+  ErrorRowRead,
+  UnreadLinkCheck,
+} from '../index-runner/compare-index-results.ts';
 import { internalKeyOf } from '../internal-key.ts';
 import { isPlainObject } from '../is-plain-object.ts';
 import type { BrokenLinkSummary } from '../index.ts';
@@ -35,6 +40,7 @@ import type { LinkedRead } from './index-deps.ts';
 import {
   buildSearchDoc,
   MAX_COMPUTED_DEPTH,
+  settleBranches,
   type WalkedCard,
 } from './search-doc.ts';
 import {
@@ -68,7 +74,10 @@ export interface ComputedFieldFacts {
   // See `NodeIndexResultFacts.unexpandedLinks`.
   unexpandedLinks: string[];
   // Every broken link in the card's stored values, whether or not anything
-  // read it, then those the evaluation met in the linked cards it read.
+  // read it, then those the evaluation met in the linked cards it read. Each
+  // target is among `linkedReads`, so an entry goes once its target is mended.
+  // A link nothing reads that breaks later is listed only when the card is next
+  // indexed for another reason.
   brokenLinks: BrokenLinkSummary[];
   // See `NodeIndexResultFacts.undefinedReads`.
   undefinedReads: string[];
@@ -80,8 +89,9 @@ export interface ComputedFieldFacts {
   // other fails to index the card.
   failedFields: { field: string; error: string }[];
   // Every link target the card's computed fields and searchable routes read,
-  // found, missing or broken, in the order first read, as `computeCardDeps`
-  // takes them. Each joins the row's index deps.
+  // found, missing or broken, in the order first read, then the target of each
+  // broken link that nothing read, as `computeCardDeps` takes them. Each joins
+  // the row's index deps.
   linkedReads: LinkedRead[];
   // The targets whose files no longer hold the bytes their committed rows were
   // built from. They read as broken, so a comparison with the browser's row
@@ -92,7 +102,9 @@ export interface ComputedFieldFacts {
   // a comparison sets the card aside.
   unreadableUnderPolicyReads: string[];
   // See `NodeIndexResultFacts.errorRowReads`.
-  errorRowReads: string[];
+  errorRowReads: ErrorRowRead[];
+  // See `NodeIndexResultFacts.linkChecks`.
+  linkChecks: UnreadLinkCheck[];
 }
 
 export interface ComputedFieldsPassOptions
@@ -133,13 +145,21 @@ interface CardEvaluation {
   undefinedReads: Set<string>;
   nulledFields: ComputedFieldFacts['nulledFields'];
   failedFields: ComputedFieldFacts['failedFields'];
-  reads: Set<string>;
+  // The targets read, each with the paths of the fields and links that read it.
+  reads: Map<string, Set<string>>;
 }
 
 // A card, or a file, as the pass holds it.
 interface HeldCard extends WalkedCard {
   card: LinkedCard;
   resource: LooseCardResource;
+}
+
+function noteRead({ reads }: CardEvaluation, id: string, path: string) {
+  if (!reads.has(id)) {
+    reads.set(id, new Set());
+  }
+  reads.get(id)!.add(path);
 }
 
 // The computed fields of one index pass. Cards computed through the same pass
@@ -238,7 +258,7 @@ export class ComputedFieldsPass {
       undefinedReads: new Set(),
       nulledFields: [],
       failedFields: [],
-      reads: new Set(),
+      reads: new Map(),
     };
     await this.#evaluate(evaluation, card, stored, undefined, '', 0);
     let unexpandedLinks: string[] = [];
@@ -248,8 +268,8 @@ export class ComputedFieldsPass {
       follow: (...args) => this.#follow(evaluation, ...args),
       leaveUnexpanded: (path) => unexpandedLinks.push(path),
     });
-    let brokenLinks = await this.#brokenLinksOf(evaluation);
-    let reads = [...evaluation.reads];
+    let { brokenLinks, linkChecks } = await this.#brokenLinksOf(evaluation);
+    let reads = [...evaluation.reads.keys()];
     return {
       searchDoc,
       unexpandedLinks: unexpandedLinks.sort(),
@@ -257,28 +277,44 @@ export class ComputedFieldsPass {
       undefinedReads: [...evaluation.undefinedReads].sort(),
       nulledFields: evaluation.nulledFields,
       failedFields: evaluation.failedFields,
-      linkedReads: reads.map((id) =>
-        this.#files.has(id)
-          ? {
-              kind: 'file',
-              id,
-              ...(this.#broken.has(id) ? { broken: true } : {}),
-            }
-          : {
-              kind: 'card',
-              id,
-              ...(id === root.id
-                ? { resource: root.resource }
-                : this.#held.has(id)
-                  ? { resource: this.#held.get(id)!.resource }
-                  : {}),
-            },
-      ),
+      linkedReads: [
+        ...reads.map(
+          (id): LinkedRead =>
+            this.#files.has(id)
+              ? {
+                  kind: 'file',
+                  id,
+                  ...(this.#broken.has(id) ? { broken: true } : {}),
+                }
+              : {
+                  kind: 'card',
+                  id,
+                  ...(id === root.id
+                    ? { resource: root.resource }
+                    : this.#held.has(id)
+                      ? { resource: this.#held.get(id)!.resource }
+                      : {}),
+                },
+        ),
+        ...linkChecks
+          .filter(({ status }) => status !== 'found')
+          .map(
+            ({ id }): LinkedRead =>
+              this.#files.has(id)
+                ? { kind: 'file', id, broken: true }
+                : { kind: 'card', id },
+          ),
+      ],
       supersededReads: reads.filter((id) => this.#superseded.has(id)),
       unreadableUnderPolicyReads: reads.filter((id) =>
         this.#underPolicy.has(id),
       ),
-      errorRowReads: reads.filter((id) => this.#errorRows.has(id)),
+      errorRowReads: reads.flatMap((id) =>
+        this.#errorRows.has(id)
+          ? [{ id, fields: [...evaluation.reads.get(id)!].sort() }]
+          : [],
+      ),
+      linkChecks,
     };
   }
 
@@ -321,9 +357,10 @@ export class ComputedFieldsPass {
     evaluation: CardEvaluation,
     reference: string,
     field: ResolvedFieldDefinition,
+    path: string,
   ): Promise<HeldCard | undefined> {
     let id = await this.#idOfTarget(reference, field);
-    evaluation.reads.add(id);
+    noteRead(evaluation, id, path);
     if (id === evaluation.root.id) {
       return evaluation.root;
     }
@@ -334,11 +371,12 @@ export class ComputedFieldsPass {
   // The broken links `getBrokenLinks` in `packages/base/field-support.ts` finds
   // in the browser's card, which has tried only the links something read, and
   // every other one in the card's own data. A linked card's links count only
-  // when the evaluation read them.
-  async #brokenLinksOf({
-    reads,
-    root,
-  }: CardEvaluation): Promise<BrokenLinkSummary[]> {
+  // when the evaluation read them. `linkChecks` holds what was found of the
+  // targets nothing read.
+  async #brokenLinksOf({ reads, root }: CardEvaluation): Promise<{
+    brokenLinks: BrokenLinkSummary[];
+    linkChecks: UnreadLinkCheck[];
+  }> {
     let links: { id: string; fieldName: string; reference: string }[] = [];
     let visited = new Set<StoredFields>();
     let visit = async (stored: StoredFields, isOwn: boolean) => {
@@ -386,18 +424,23 @@ export class ComputedFieldsPass {
       [...new Set(links.map(({ id }) => id))],
       reads,
     );
-    return links.flatMap(({ id, fieldName, reference }) => {
-      let kind = statuses.get(id)!;
-      return kind === 'found' ? [] : [{ fieldName, reference, kind }];
-    });
+    return {
+      brokenLinks: links.flatMap(({ id, fieldName, reference }) => {
+        let kind = statuses.get(id)!.status;
+        return kind === 'found' ? [] : [{ fieldName, reference, kind }];
+      }),
+      linkChecks: [...statuses].flatMap(([id, check]) =>
+        reads.has(id) ? [] : [{ id, ...check }],
+      ),
+    };
   }
 
   // A target the card read has the status that read gave. Any other has the
   // status of its row, even when another card in the pass read it.
   async #statusesOf(
     ids: string[],
-    reads: Set<string>,
-  ): Promise<Map<string, LinkStatus>> {
+    reads: CardEvaluation['reads'],
+  ): Promise<Map<string, LinkCheck>> {
     let unread = ids.filter((id) => !reads.has(id));
     let checked =
       (await this.#options.links?.linkStatuses(
@@ -405,12 +448,12 @@ export class ComputedFieldsPass {
           id,
           kind: this.#files.has(id) ? 'file' : 'card',
         })),
-      )) ?? unread.map(() => 'not-found' as const);
+      )) ?? unread.map(() => ({ status: 'not-found' as const }));
     let statuses = new Map(unread.map((id, i) => [id, checked[i]]));
     return new Map(
       ids.map((id) => [
         id,
-        statuses.get(id) ?? this.#broken.get(id) ?? 'found',
+        statuses.get(id) ?? { status: this.#broken.get(id) ?? 'found' },
       ]),
     );
   }
@@ -614,7 +657,7 @@ export class ComputedFieldsPass {
     // The browser runs a field before it finds that it read a query's
     // results, so what it read is still a dependency.
     for (let read of cardsRead) {
-      evaluation.reads.add(read);
+      noteRead(evaluation, read, path);
     }
     if (tainted) {
       return 'omitted';
@@ -831,7 +874,7 @@ export class ComputedFieldsPass {
         case 'compounds':
           fields[name] =
             value.values &&
-            (await Promise.all(
+            (await settleBranches(
               value.values.map((item) => this.#compoundOf(item, context)),
             ));
           break;
@@ -839,7 +882,7 @@ export class ComputedFieldsPass {
           fields[name] = await targetOf(value.reference);
           break;
         case 'links':
-          fields[name] = await Promise.all(value.references.map(targetOf));
+          fields[name] = await settleBranches(value.references.map(targetOf));
           break;
       }
     }

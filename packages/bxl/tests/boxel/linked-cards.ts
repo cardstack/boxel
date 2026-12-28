@@ -1451,6 +1451,50 @@ await check('{ as } makes instances of its type', async () => {
   strictEqual(many[1], null);
 });
 
+await check('a read that fails leaves none of the others running', async () => {
+  const type: LinkedCardType = {
+    fields: {
+      first: { type: 'linksTo' },
+      second: { type: 'linksTo' },
+      both: {
+        type: 'contains',
+        computed: { mode: 'jq', source: '[.first.name, .second.name]' },
+      },
+    },
+  };
+  const started: string[] = [];
+  let running = 0;
+  const p = createLinkedEvaluationPass({
+    async read(id) {
+      started.push(id);
+      running++;
+      try {
+        if (id === 'c/fails') {
+          throw new Error('the read failed');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { status: 'not-found' };
+      } finally {
+        running--;
+      }
+    },
+  });
+  const card = {
+    id: 'i/1',
+    type,
+    fields: { first: 'c/fails', second: 'c/slow' },
+  };
+  let error: unknown;
+  try {
+    await p.evaluateField(card, 'both');
+  } catch (e) {
+    error = e;
+  }
+  strictEqual((error as Error | undefined)?.message, 'the read failed');
+  deepStrictEqual(started.sort(), ['c/fails', 'c/slow']);
+  strictEqual(running, 0);
+});
+
 console.log(`BXL link evaluation: ${pass}/${pass + fail} cases passed`);
 if (fail > 0) {
   console.log('Failures:');

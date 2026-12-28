@@ -5,6 +5,7 @@ import type { PgAdapter } from '@cardstack/postgres';
 import { computeContentHash, VirtualNetwork } from '@cardstack/runtime-common';
 import {
   withLinkedCardSnapshot,
+  type LinkCheck,
   type LinkedCardSnapshot,
 } from '@cardstack/runtime-common/index-runner/linked-card-reader';
 import { setupDB } from './helpers/index.ts';
@@ -46,7 +47,10 @@ module(basename(import.meta.filename), function () {
     let files: Map<string, { status: number; body?: string; hang?: true }>;
     let fetched: string[];
 
-    let fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    let fetch: typeof globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
       let url = String(input);
       fetched.push(url);
       let file = files.get(url) ?? { status: 404 };
@@ -405,7 +409,7 @@ module(basename(import.meta.filename), function () {
             expected.map(([id]) => ({ id, kind })),
           );
           assert.deepEqual(
-            expected.map(([id], i) => [id, statuses[i]]),
+            expected.map(([id], i) => [id, statuses[i].status]),
             expected,
           );
         };
@@ -425,6 +429,27 @@ module(basename(import.meta.filename), function () {
           [`${REALM}Person/mango.json`, 'not-found'],
         ]);
         assert.deepEqual(fetched, [], 'no file is read on this server');
+        let reasons = await links.linkStatuses(
+          [
+            `${REALM}Person/bad`,
+            `${PRIVATE_REALM}Person/bob`,
+            `${ARCHIVED_REALM}Person/kept`,
+            `${OTHER_SERVER}Person/down`,
+          ].map((id) => ({ id, kind: 'card' as const })),
+        );
+        assert.deepEqual(
+          reasons.map(({ reason, row, offSnapshot }) => [
+            reason,
+            row?.inIndexingRealm,
+            offSnapshot,
+          ]),
+          [
+            ['error-row', true, undefined],
+            ['unreadable', undefined, undefined],
+            ['archived', undefined, undefined],
+            ['read-failed', undefined, true],
+          ],
+        );
         await assertStatuses('card', [
           [`${OTHER_SERVER}Person/far`, 'found'],
           [`${OTHER_SERVER}Person/gone`, 'not-found'],
@@ -436,6 +461,70 @@ module(basename(import.meta.filename), function () {
       });
     });
 
+    test("says how new a checked link's row is", async function (assert) {
+      await indexCard(REALM, `${REALM}Person/mango`, 'x', {
+        generation: 4,
+        indexedAt: 1000,
+      });
+      await recordCommit(REALM, 4, 2000);
+      await indexCard(PUBLIC_REALM, `${PUBLIC_REALM}Person/ann`, 'x', {
+        generation: 9,
+        indexedAt: 3000,
+        deleted: true,
+      });
+      await snapshot(async ({ links }) => {
+        assert.deepEqual(
+          await links.linkStatuses([
+            { id: `${REALM}Person/mango`, kind: 'card' },
+            { id: `${PUBLIC_REALM}Person/ann`, kind: 'card' },
+            { id: `${REALM}Person/missing`, kind: 'card' },
+          ]),
+          [
+            {
+              status: 'found',
+              row: { inIndexingRealm: true, generation: 4, writtenAt: 2000 },
+            },
+            {
+              status: 'not-found',
+              row: { inIndexingRealm: false, generation: 9, writtenAt: 3000 },
+            },
+            { status: 'not-found' },
+          ],
+        );
+      });
+    });
+
+    test('fetches ten files at a time from other servers', async function (assert) {
+      let running = 0;
+      let most = 0;
+      let answer = fetch;
+      fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        running--;
+        return await answer(input, init);
+      }) as typeof globalThis.fetch;
+      try {
+        await snapshot(async ({ links }) => {
+          let ids = Array.from(
+            { length: 25 },
+            (_, i) => `${OTHER_SERVER}Person/${i}`,
+          );
+          for (let id of ids) {
+            files.set(`${id}.json`, { status: 200, body: id });
+          }
+          let reads = await Promise.all([
+            ...ids.map((id) => links.read(id)),
+            ...ids.map((id) => links.readFile(`${id}.json`)),
+          ]);
+          assert.true(reads.every(({ status }) => status === 'found'));
+          assert.strictEqual(most, 10);
+        });
+      } finally {
+        fetch = answer;
+      }
+    });
+
     test('stops checking links to a server that gave no answer', async function (assert) {
       files.set(`${OTHER_SERVER}Person/a.json`, { status: 200, hang: true });
       files.set(`${OTHER_SERVER}Person/b.json`, { status: 200, body: 'x' });
@@ -445,9 +534,36 @@ module(basename(import.meta.filename), function () {
         ]);
       await snapshot(
         async ({ links }) => {
-          assert.deepEqual(await check(links, 'a'), ['error']);
-          assert.deepEqual(await check(links, 'b'), ['error']);
+          let failed: LinkCheck[] = [
+            { status: 'error', reason: 'read-failed', offSnapshot: true },
+          ];
+          assert.deepEqual(await check(links, 'a'), failed);
+          assert.deepEqual(await check(links, 'b'), failed);
           assert.deepEqual(fetched, [`${OTHER_SERVER}Person/a.json`]);
+        },
+        { fetchTimeoutMs: 50 },
+      );
+    });
+
+    test('stops reading targets on a server that gave no answer', async function (assert) {
+      let ids = Array.from(
+        { length: 30 },
+        (_, i) => `${OTHER_SERVER}Person/${i}`,
+      );
+      for (let id of ids) {
+        files.set(`${id}.json`, { status: 200, hang: true });
+      }
+      await snapshot(
+        async ({ links }) => {
+          let reads = await Promise.all(ids.map((id) => links.read(id)));
+          assert.true(
+            reads.every(
+              (read) =>
+                read.status === 'error' && read.reason === 'read-failed',
+            ),
+          );
+          assert.strictEqual(fetched.length, 10, 'only the first ten');
+          assert.strictEqual(links.offSnapshotReads.length, 30);
         },
         { fetchTimeoutMs: 50 },
       );
@@ -561,6 +677,12 @@ module(basename(import.meta.filename), function () {
           await links.read(`${POLICY_REALM}Person/1`),
           { status: 'error', reason: 'unreadable-under-policy' },
           'a realm that names a policy, which may open the card to the anonymous browser read',
+        );
+        assert.deepEqual(
+          await links.linkStatuses([
+            { id: `${POLICY_REALM}Person/1`, kind: 'card' },
+          ]),
+          [{ status: 'error', reason: 'unreadable-under-policy' }],
         );
       });
       assert.deepEqual(fetched, [], 'its file is never fetched');

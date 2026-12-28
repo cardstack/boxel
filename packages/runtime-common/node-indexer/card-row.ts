@@ -52,10 +52,8 @@ const baseDefKey = '@cardstack/base/card-api/BaseDef';
 // which says nothing about its value.
 export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
   let stored = await readStoredFields(input.resource, input);
-  let { searchDoc, undefinedReads, ...facts } = await evaluateComputedFields(
-    stored,
-    input,
-  );
+  let { searchDoc, undefinedReads, errorRowReads, ...facts } =
+    await evaluateComputedFields(stored, input);
   let { codeRef, extends: ancestors, displayNames } = stored.definition;
   let types = [codeRef, ...ancestors].map((ref) => internalKeyOf(ref));
   if (types[types.length - 1] !== baseDefKey) {
@@ -85,10 +83,18 @@ export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
       _cardType: cardTypeName(stored.definition),
       ...('cardTitle' in searchDoc ? { _title: searchDoc.cardTitle } : {}),
     },
-    undefinedReads: undefinedReads.includes('cardTitle')
-      ? ['_title', ...undefinedReads]
-      : undefinedReads,
+    undefinedReads: withTitle(undefinedReads),
+    errorRowReads: errorRowReads.map(({ id, fields }) => ({
+      id,
+      fields: withTitle(fields),
+    })),
   };
+}
+
+// Field paths, with that of the search doc's `_title` when the title it copies is
+// one of them.
+function withTitle(paths: readonly string[]): string[] {
+  return paths.includes('cardTitle') ? ['_title', ...paths] : [...paths];
 }
 
 // The type's display name, or its class name when that is `Card`, as

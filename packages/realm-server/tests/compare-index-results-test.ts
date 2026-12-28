@@ -514,6 +514,37 @@ module(basename(import.meta.filename), function () {
       });
     });
 
+    test('the Node dep on the target of a broken link it adds is extra-broken-links', function (assert) {
+      let browser = cardResult();
+      let depOn = (id: string) =>
+        cardResult({
+          brokenLinks: [unloaded],
+          deps: [...browser.deps, `${id}.json`],
+        });
+      assert.deepEqual(compare(browser, depOn(unloaded.reference)), {
+        verdict: 'match',
+        differences: [
+          {
+            column: 'deps',
+            path: '',
+            url: `${unloaded.reference}.json`,
+            code: 'extra-broken-links',
+          },
+          {
+            column: 'diagnostics.brokenLinks',
+            path: 'bestFriend',
+            url: unloaded.reference,
+            code: 'extra-broken-links',
+          },
+        ],
+      });
+      assert.strictEqual(
+        compare(browser, depOn(`${realm}Person/7`)).verdict,
+        'mismatch',
+        'a dep on any other card',
+      );
+    });
+
     test('a broken link whose target the browser loaded is a mismatch', function (assert) {
       let loadedTarget = {
         fieldName: 'friend',
@@ -1285,7 +1316,7 @@ module(basename(import.meta.filename), function () {
         cardResult({ brokenLinks: [{ fieldName: 'friend', reference, kind }] });
       let { verdict, differences } = compare(brokenAs('not-found'), {
         ...brokenAs('error'),
-        errorRowReads: [reference],
+        errorRowReads: [{ id: reference, fields: ['friend'] }],
       });
       assert.strictEqual(verdict, 'superseded');
       assert.true(differences.some(({ code }) => code === 'error-row-read'));
@@ -1299,10 +1330,127 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(
         compare(brokenAs('error'), {
           ...brokenAs('error'),
-          errorRowReads: [reference],
+          errorRowReads: [{ id: reference, fields: ['friend'] }],
         }).verdict,
         'match',
         'a result that agrees still matches',
+      );
+    });
+
+    test('only the differences that trace to a target with an error row are set aside', function (assert) {
+      let id = `${realm}Person/bad`;
+      let base = cardResult();
+      let document = (attributes: Record<string, unknown>) => {
+        let { data } = base.serialized as { data: Record<string, any> };
+        return {
+          data: { ...data, attributes: { ...data.attributes, ...attributes } },
+        };
+      };
+      let browser = cardResult({
+        serialized: document({ pets: [{ owner: 'Bad' }] }),
+        searchDoc: {
+          ...(base.searchDoc as object),
+          friend: { id, name: 'Bad' },
+          pets: [{ owner: 'Bad' }],
+        },
+        deps: [...base.deps, `${id}.json`, `${realm}Person/of-bad.json`],
+      });
+      let node = (name: string) => ({
+        ...cardResult({
+          serialized: document({ pets: [{ owner: null }] }),
+          searchDoc: {
+            ...(base.searchDoc as object),
+            name,
+            friend: { id },
+            pets: [{ owner: null }],
+          },
+          brokenLinks: [
+            { fieldName: 'friend', reference: id, kind: 'error' as const },
+          ],
+          deps: [...base.deps, `${id}.json`],
+        }),
+        errorRowReads: [{ id, fields: ['friend', 'pets[0].owner'] }],
+      });
+      let traced = compare(browser, node('Mango'));
+      assert.strictEqual(traced.verdict, 'superseded');
+      assert.deepEqual(
+        traced.differences.map(({ column, path, url, code }) => [
+          column,
+          url ?? path,
+          code,
+        ]),
+        [
+          ['pristine_doc', 'data.attributes.pets[0].owner', 'error-row-read'],
+          ['search_doc', 'friend.name', 'error-row-read'],
+          ['search_doc', 'pets[0].owner', 'error-row-read'],
+          ['deps', `${realm}Person/of-bad.json`, 'error-row-read'],
+          ['diagnostics.brokenLinks', id, 'error-row-read'],
+        ],
+      );
+      let { verdict, differences } = compare(browser, node('Other'));
+      assert.strictEqual(verdict, 'mismatch', 'a field that read no such card');
+      assert.deepEqual(
+        differences.filter(({ code }) => !code),
+        [{ column: 'search_doc', path: 'name' }],
+      );
+    });
+
+    test('what a link nothing read was checked against explains only a difference in that link', function (assert) {
+      let id = `${realm}Person/bad`;
+      let brokenAs = (kind: 'error' | 'not-found') =>
+        cardResult({
+          brokenLinks: [{ fieldName: 'friend', reference: id, kind }],
+          visitStartedAt: 5000,
+          indexedAt: 5000,
+          generation: 7,
+        });
+      let sameRealm = (generation: number, writtenAt: number) => ({
+        row: { inIndexingRealm: true, generation, writtenAt },
+      });
+      let otherRealm = (writtenAt: number) => ({
+        row: { inIndexingRealm: false, generation: 99, writtenAt },
+      });
+      for (let [check, code] of [
+        [{ reason: 'error-row' }, 'error-row-read'],
+        [{ reason: 'unreadable-under-policy' }, 'unreadable-under-policy'],
+        [{ offSnapshot: true }, 'off-snapshot-read'],
+        [sameRealm(8, 6000), 'stale-same-realm-read'],
+        [otherRealm(6000), 'stale-cross-realm-read'],
+        [{ reason: 'archived' }, undefined],
+        [sameRealm(7, 4000), undefined],
+        [otherRealm(4000), undefined],
+      ] as const) {
+        let linkChecks = [{ id, status: 'error' as const, ...check }];
+        let { verdict, differences } = compare(brokenAs('not-found'), {
+          ...brokenAs('error'),
+          linkChecks,
+        });
+        assert.strictEqual(
+          verdict,
+          code ? 'superseded' : 'mismatch',
+          JSON.stringify(check),
+        );
+        assert.deepEqual(
+          differences.map((d) => d.code),
+          [code, 'extra-broken-links'],
+        );
+        assert.strictEqual(
+          compare(brokenAs('error'), {
+            ...brokenAs('error'),
+            searchDoc: { name: 'Other' },
+            linkChecks,
+          }).verdict,
+          'mismatch',
+          'a difference in a field',
+        );
+      }
+      assert.strictEqual(
+        compare(brokenAs('not-found'), {
+          ...cardResult(),
+          linkChecks: [{ id, status: 'found', ...sameRealm(8, 6000) }],
+        }).verdict,
+        'superseded',
+        "a target created after the browser's visit",
       );
     });
 

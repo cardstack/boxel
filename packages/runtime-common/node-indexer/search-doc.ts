@@ -35,11 +35,12 @@ export interface SearchDocSource<Card extends WalkedCard> {
     name: string,
     path: string,
   ): Promise<StoredValue | 'omitted' | undefined>;
-  // The target of a link that a route names, given its absolute reference and
-  // the field that declares it. Undefined when the link is broken.
+  // The target of a link that a route names, given its absolute reference, the
+  // field that declares it and its path. Undefined when the link is broken.
   follow(
     reference: string,
     field: ResolvedFieldDefinition,
+    path: string,
   ): Promise<Card | undefined>;
   // Called with the path of each link the doc holds only the reference of.
   leaveUnexpanded(path: string): void;
@@ -107,7 +108,7 @@ async function writeValue<Card extends WalkedCard>(
   let stack = [{ id, stored }, ...at.stack];
   // Fields are written side by side, so that the targets of independent links
   // load together.
-  let entries = await Promise.all(
+  let entries = await settleBranches(
     Object.entries(declared.fields).map(
       async ([name, fieldId]): Promise<[string, unknown] | undefined> => {
         let field = declared.fieldDefs[fieldId];
@@ -179,7 +180,9 @@ async function writeField<Card extends WalkedCard>(
   };
   let link = async (reference: string, path: string) => {
     let absolute = resolveRRIReference(reference, owner.base);
-    let target = matched ? await source.follow(absolute, field) : undefined;
+    let target = matched
+      ? await source.follow(absolute, field, path)
+      : undefined;
     if (!target) {
       source.leaveUnexpanded(path);
       return { id: absolute };
@@ -211,7 +214,7 @@ async function writeField<Card extends WalkedCard>(
               .map((item) => queryableValue(field, item, at.stack))
               .filter((item) => item != null)
           : value?.kind === 'compounds'
-            ? await Promise.all(
+            ? await settleBranches(
                 (value.values ?? []).map((item, i) =>
                   compound(item, `${at.path}[${i}]`),
                 ),
@@ -230,7 +233,7 @@ async function writeField<Card extends WalkedCard>(
           ? value.references.filter((reference) => reference !== null)
           : [];
       return references.length > 0
-        ? await Promise.all(
+        ? await settleBranches(
             references.map((reference, i) =>
               link(reference, `${at.path}[${i}]`),
             ),
@@ -238,6 +241,14 @@ async function writeField<Card extends WalkedCard>(
         : null;
     }
   }
+}
+
+// What the branches give, once every one has ended. A branch that fails leaves
+// none of the others running, since those could query the snapshot after its
+// connection is released.
+export async function settleBranches<T>(branches: Promise<T>[]): Promise<T[]> {
+  await Promise.allSettled(branches);
+  return await Promise.all(branches);
 }
 
 function queryableValue(

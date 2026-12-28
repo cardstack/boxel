@@ -533,7 +533,11 @@ class Pass implements LinkedEvaluationPass {
             break;
         }
       }
-      await Promise.all([...this.#queued.values()].map((run) => run()));
+      // All of them end before one's failure is thrown, so none still uses the
+      // reader once the evaluation has failed.
+      let runs = [...this.#queued.values()].map((run) => run());
+      await Promise.allSettled(runs);
+      await Promise.all(runs);
       leaf = next;
     }
   }

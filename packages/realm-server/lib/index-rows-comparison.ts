@@ -329,7 +329,10 @@ export function compareIndexRows(
 // doesn't report `undefinedReads` or `unexpandedLinks`, so a second comparison
 // names every field that differs as both: `compareIndexResults` then codes
 // `undefined-read` and `loaded-link-spelling` on exactly the differences that
-// have one of their shapes.
+// have one of their shapes. In a search doc that shape is `{ id }` on both
+// sides, the ids differing only by a `.json`, so data that isn't a link and
+// changes that way is taken for one. The rows can't rule it out: a link inside
+// an expanded card is in neither the row's links nor its deps.
 function compareRows(
   was: BrowserIndexResult,
   is: BrowserIndexResult,

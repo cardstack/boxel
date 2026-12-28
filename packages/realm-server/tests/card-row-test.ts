@@ -1197,14 +1197,11 @@ function linksOf(
       checked.push(targets.map(({ id }) => id));
       return targets.map(({ id, kind }) => {
         let path = id.replace(REALM, '');
-        if (kind === 'file') {
-          return path in FILES ? 'found' : 'not-found';
+        if (kind === 'card' && status[path] === 'error') {
+          return { status: 'error', reason: 'error-row' };
         }
-        return status[path] === 'error'
-          ? 'error'
-          : `${path}.json` in cards
-            ? 'found'
-            : 'not-found';
+        let exists = kind === 'file' ? path in FILES : `${path}.json` in cards;
+        return { status: exists ? 'found' : 'not-found' };
       });
     },
   };
@@ -2243,7 +2240,11 @@ export class Ring extends CardDef {
       assert.deepEqual(b.brokenLinks, [
         { fieldName: 'next', reference: `${REALM}rings/a`, kind: 'error' },
       ]);
-      assert.deepEqual(b.errorRowReads, [`${REALM}rings/a`]);
+      assert.deepEqual(
+        b.errorRowReads,
+        [{ id: `${REALM}rings/a`, fields: ['nextLabel', 'round'] }],
+        'with the fields that read it',
+      );
     }
   });
 
@@ -2290,11 +2291,15 @@ export class Ring extends CardDef {
     );
   });
 
-  test('every target a searchable route leads to joins the reads, and no other does', async function (assert) {
-    let readsOf = async (file: string) =>
-      (await linkedRowOf(file)).linkedReads
+  test('every target a searchable route leads to joins the reads, and no other that is found does', async function (assert) {
+    let readsOf = async (file: string) => {
+      let { linkedReads, linkChecks } = await linkedRowOf(file);
+      let unread = linkChecks.map(({ id }) => id);
+      return linkedReads
+        .filter(({ id }) => !unread.includes(id))
         .map(({ id }) => id.replace(REALM, ''))
         .sort();
+    };
     assert.deepEqual(await readsOf('trips/loop.json'), [
       'images/hero.svg',
       'people/ann',
@@ -2353,17 +2358,63 @@ export class Ring extends CardDef {
 
   test('checks a link nothing reads without reading its target', async function (assert) {
     let links = linksOf(CARDS, { 'stops/lost': 'error' });
-    let { brokenLinks, linkedReads } = await linkedRowOf(
-      'trips/loop.json',
-      passOf(links),
-    );
+    let { brokenLinks, linkedReads, linkChecks, errorRowReads } =
+      await linkedRowOf('trips/loop.json', passOf(links));
     assert.deepEqual(
       brokenLinks.filter(({ fieldName }) => fieldName === 'others'),
       [{ fieldName: 'others', reference: `${REALM}stops/lost`, kind: 'error' }],
     );
     assert.false(links.asked.includes(`${REALM}stops/lost`));
     assert.strictEqual(links.checked.length, 1, 'all such links together');
-    assert.false(linkedReads.some(({ id }) => id === `${REALM}stops/lost`));
+    assert.deepEqual(errorRowReads, []);
+    assert.deepEqual(
+      linkChecks.find(({ id }) => id === `${REALM}stops/lost`),
+      { id: `${REALM}stops/lost`, status: 'error', reason: 'error-row' },
+      'with the reason it is broken',
+    );
+    // The row lists each broken one, so mending it has to index the card again.
+    let broken = linkChecks.filter(({ status }) => status !== 'found');
+    for (let { id } of broken) {
+      let read = linkedReads.find((read) => read.id === id);
+      assert.ok(read, `${id} joins the deps`);
+      assert.false('resource' in read!, `${id} has nothing read from it`);
+    }
+    let found = await linkedRowOf('bookings/led.json');
+    for (let { id, status } of found.linkChecks) {
+      assert.strictEqual(
+        found.linkedReads.some((read) => read.id === id),
+        status !== 'found',
+        `${id} is ${status}`,
+      );
+    }
+  });
+
+  test('a failed evaluation leaves no read running', async function (assert) {
+    // Formulas read some of these, and only the search doc's walk the others.
+    let all = linksOf();
+    await linkedRowOf('trips/loop.json', passOf(all));
+    for (let failing of new Set(all.asked)) {
+      let links = linksOf();
+      let read = links.read.bind(links);
+      let running = 0;
+      links.read = async (id) => {
+        running++;
+        try {
+          if (id === failing) {
+            throw new Error('the read failed');
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return await read(id);
+        } finally {
+          running--;
+        }
+      };
+      await assert.rejects(
+        linkedRowOf('trips/loop.json', passOf(links)),
+        /the read failed/,
+      );
+      assert.strictEqual(running, 0, failing);
+    }
   });
 
   module('parity with the row a tab builds', function (hooks) {
@@ -2549,10 +2600,10 @@ export class Ring extends CardDef {
           node.linkedReads,
           graph,
         );
-        let broken = brokenLinks.flatMap(({ reference }) => [
-          reference,
-          `${reference}.json`,
-        ]);
+        // The Node row has those of the broken links no tab tried, too.
+        let broken = [...brokenLinks, ...node.brokenLinks].flatMap(
+          ({ reference }) => [reference, `${reference}.json`],
+        );
         let nodeTargets = deps.filter(isTarget).sort();
         let browserTargets = row.deps.filter(isTarget).sort();
         assert.deepEqual(
