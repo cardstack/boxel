@@ -202,8 +202,7 @@ file that crosses the threshold is stored as a blob, then as a size-only
 entry. They don't cover appends through the HTTP API, several appends folded
 into one revision, an append and a write to one file in one batch,
 supersession of an appended path, the real 5 MB threshold, or appends during a
-sweep or after a crash. **Pending:** those tests are not merged yet, and
-their PR goes in Sources when it opens.
+sweep or after a crash (#8541).
 
 ### 2.3. The capture check's accepted limits
 
@@ -298,6 +297,8 @@ amend ADR 034 §1.7.
   check, and `packages/realm-historian/src/health.ts`, its one endpoint.
 - #8253, the crash-at-every-step tests and
   `packages/realm-server/tests/helpers/realm-history-faults.ts`.
+- #8541, the fault-injection tests for the other recording themes, the
+  append tests among them.
 - #6825–#6837, the Deck stack with `deckd`, kept unmerged as reference
   material; #6834 commits every save to history.
 - Luke Melia, December 2026: the capture fingerprint risk accepted.
