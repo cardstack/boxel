@@ -719,6 +719,7 @@ export default class Workspace extends Component<Signature> {
         left: var(--_workspace-control-inset);
       }
       .menu-btn {
+        --pretui-menu-icon-color: var(--popover-foreground);
         right: var(--_workspace-control-inset);
       }
       .workspace.is-selected :is(.favorite-btn, .menu-btn),
@@ -1317,6 +1318,7 @@ export default class Workspace extends Component<Signature> {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-5xs);
+        color: var(--muted-foreground);
       }
       .menu-footer:not(:first-child) {
         margin-block-start: var(--boxel-sp-xs);

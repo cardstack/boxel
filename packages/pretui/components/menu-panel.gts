@@ -334,7 +334,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
         .pretui-menuicon {
           width: 14px;
           height: 14px;
-          color: var(--muted-foreground);
+          color: var(--pretui-menu-icon-color, var(--muted-foreground));
         }
         .pretui-menuitem[data-destructive='true'] .pretui-menuicon {
           color: inherit;
