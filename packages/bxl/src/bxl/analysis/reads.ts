@@ -154,6 +154,7 @@ const CONSTANTS = new Set([
   'input_filename/0',
   'input_line_number/0',
   'inputs/0',
+  'js_null/0',
   'modulemeta/0',
   'nan/0',
   'now/0',

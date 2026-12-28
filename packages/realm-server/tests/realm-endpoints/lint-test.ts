@@ -19,6 +19,7 @@ import {
   LINT_THREAD_START_TIMEOUT_MS,
   LintThread,
   type LintProgress,
+  type LintResult,
 } from '@cardstack/runtime-common/tasks/lint';
 import { setupPermissionedRealmCached, createJWT } from '../helpers/index.ts';
 import {
@@ -878,6 +879,31 @@ export class Person extends CardDef {
   static embedded = <template><@fields.greeting /></template>;
 }
 `;
+      // Autofix and Prettier would each change this, and template lint reports
+      // its image.
+      const UNFORMATTED = `import { CardDef, contains, field } from '@cardstack/base/card-api';
+import StringField from "@cardstack/base/string";
+import {bxl} from '@cardstack/bxl';
+export class Person extends CardDef { static displayName='Person';
+      @field name = contains(StringField);
+
+
+  @field greeting = contains(StringField, {computeVia: function (this: Person) { return 'x' }});
+  @field loud = contains(StringField, {computeVia: bxl('UPPER(Name)')});
+  static embedded = <template><img src='x' /><@fields.greeting /></template>;
+}
+`;
+      const RULE = '@cardstack/boxel/definition-syntax';
+      const REFERENCE =
+        'https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md';
+
+      function withoutMessageText(result: LintResult) {
+        return {
+          ...result,
+          messages: result.messages.map(({ message: _, ...rest }) => rest),
+        };
+      }
+
       let stage: string | undefined;
       hooks.beforeEach(function () {
         stage = process.env.INDEXING_STAGE;
@@ -945,7 +971,327 @@ export class Person extends CardDef {
             await thread.terminate();
           }
         });
+
+        test(`a check reports it where it was written, with severity ${severity} in the ${value} stage`, async function (assert) {
+          process.env.INDEXING_STAGE = value;
+          let thread = new LintThread();
+          try {
+            assert.deepEqual(
+              withoutMessageText(
+                await lintArgs(
+                  {
+                    source: UNFORMATTED,
+                    filename: 'person.gts',
+                    check: 'definitions',
+                  },
+                  thread,
+                ),
+              ),
+              {
+                passed: severity === 1,
+                output: UNFORMATTED,
+                fixed: false,
+                messages: [
+                  {
+                    ruleId: RULE,
+                    severity,
+                    line: 8,
+                    column: 56,
+                    endLine: 8,
+                    endColumn: 94,
+                    source: 'eslint',
+                    code: 'js-compute',
+                    url: `${REFERENCE}#js-compute`,
+                    fixable: false,
+                  },
+                  {
+                    ruleId: RULE,
+                    severity,
+                    line: 9,
+                    column: 56,
+                    endLine: 9,
+                    endColumn: 69,
+                    source: 'eslint',
+                    code: 'bxl-string-form',
+                    url: `${REFERENCE}#bxl-string-form`,
+                    fixable: true,
+                  },
+                ],
+                stage: value,
+              },
+            );
+
+            let fixing = await lintArgs(
+              { source: UNFORMATTED, filename: 'person.gts' },
+              thread,
+            );
+            assert.true(
+              fixing.output.includes('computeVia: bxl`UPPER(Name)`'),
+              'a lint without the check repairs what the check calls fixable',
+            );
+            assert.deepEqual(
+              withoutMessageText(fixing).messages,
+              [
+                {
+                  ruleId: RULE,
+                  severity,
+                  line: 9,
+                  column: 17,
+                  endLine: 11,
+                  endColumn: 6,
+                  source: 'eslint',
+                },
+                {
+                  ruleId: 'require-valid-alt-text',
+                  severity: 2,
+                  line: 14,
+                  column: 30,
+                  endLine: 14,
+                  endColumn: 45,
+                  source: 'template-lint',
+                },
+              ],
+              'and gives the lines of the text it returns, with no code, link or fixable mark',
+            );
+            assert.false('stage' in fixing, 'nor does it name the stage');
+          } finally {
+            await thread.terminate();
+          }
+        });
       }
+
+      test('a check of a source that does not parse gives its parse error', async function (assert) {
+        process.env.INDEXING_STAGE = 'browser-fallback';
+        let thread = new LintThread();
+        try {
+          for (let [name, source, line, column] of [
+            [
+              'an unfinished class',
+              `${UNFORMATTED}export class Broken extends {\n`,
+              12,
+              31,
+            ],
+            // ESLint's parser accepts these two. The one that reads
+            // definitions doesn't.
+            [
+              'a name imported twice',
+              `import { field } from '@cardstack/base/card-api';\n${UNFORMATTED}`,
+              2,
+              29,
+            ],
+            [
+              'a class declared twice',
+              `${UNFORMATTED}export class Person extends CardDef {}\n`,
+              12,
+              14,
+            ],
+          ] as const) {
+            let result = await lintArgs(
+              { source, filename: 'person.gts', check: 'definitions' },
+              thread,
+            );
+            assert.false(result.passed, name);
+            assert.strictEqual(result.output, source, name);
+            assert.strictEqual(result.stage, 'browser-fallback', name);
+            assert.deepEqual(
+              result.messages.map(
+                ({ ruleId, severity, line, column, code }) => ({
+                  ruleId,
+                  severity,
+                  line,
+                  column,
+                  code,
+                }),
+              ),
+              [{ ruleId: null, severity: 2, line, column, code: undefined }],
+              name,
+            );
+          }
+        } finally {
+          await thread.terminate();
+        }
+      });
+
+      test('a check of a source that does not import a platform name it uses says so, and nothing else', async function (assert) {
+        process.env.INDEXING_STAGE = 'node-only';
+        let thread = new LintThread();
+        try {
+          for (let [imported, names, line, column] of [
+            // Without `field` no definition is recognized, and without
+            // `contains` every field looks like it has the wrong value.
+            ['CardDef, contains', ['field'], 5, 8],
+            ['CardDef, field', ['contains'], 5, 21],
+            ['CardDef', ['field', 'contains'], 5, 8],
+          ] as const) {
+            let source = UNFORMATTED.replace(
+              'CardDef, contains, field',
+              imported,
+            );
+            let { messages, ...result } = await lintArgs(
+              { source, filename: 'person.gts', check: 'definitions' },
+              thread,
+            );
+            assert.deepEqual(
+              result,
+              {
+                passed: false,
+                output: source,
+                fixed: false,
+                stage: 'node-only',
+              },
+              imported,
+            );
+            assert.deepEqual(
+              messages.map(({ ruleId, severity, line, column, code }) => ({
+                ruleId,
+                severity,
+                line,
+                column,
+                code,
+              })),
+              [
+                {
+                  ruleId: '@cardstack/boxel/missing-card-api-import',
+                  severity: 2,
+                  line,
+                  column,
+                  code: undefined,
+                },
+              ],
+              imported,
+            );
+            assert.true(
+              messages[0].message.endsWith(
+                `Not imported: ${names.map((name) => `\`${name}\``).join(', ')}.`,
+              ),
+              messages[0].message,
+            );
+          }
+
+          // No definition is read from the class a template extends.
+          let source = UNFORMATTED.replace(
+            'static embedded = ',
+            'static embedded = class extends Component<typeof Person> {}; static atom = ',
+          );
+          let { messages } = await lintArgs(
+            { source, filename: 'person.gts', check: 'definitions' },
+            thread,
+          );
+          assert.deepEqual(
+            messages.map(({ code }) => code),
+            ['js-compute', 'bxl-string-form'],
+          );
+
+          // An import can't be added to a namespace import.
+          let namespace = `import * as api from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+export class Person extends api.CardDef {
+  @api.field greeting = api.contains(StringField, { computeVia: () => 'x' });
+  static embedded = class extends Component<typeof Person> {};
+}
+`;
+          let checked = await lintArgs(
+            { source: namespace, filename: 'person.gts', check: 'definitions' },
+            thread,
+          );
+          assert.deepEqual(
+            checked.messages.map(({ code, line }) => ({ code, line })),
+            [{ code: 'js-compute', line: 4 }],
+          );
+        } finally {
+          await thread.terminate();
+        }
+      });
+
+      test('a check leaves out what ESLint says about directive comments for other rules', async function (assert) {
+        process.env.INDEXING_STAGE = 'browser-fallback';
+        let thread = new LintThread();
+        try {
+          let source = `/* eslint no-console: "bogus" */
+// eslint-disable-next-line import/no-unresolved
+export const answer = 42;
+`;
+          assert.deepEqual(
+            await lintArgs(
+              { source, filename: 'answer.gts', check: 'definitions' },
+              thread,
+            ),
+            {
+              passed: true,
+              output: source,
+              fixed: false,
+              messages: [],
+              stage: 'browser-fallback',
+            },
+          );
+        } finally {
+          await thread.terminate();
+        }
+      });
+
+      async function postLint(path: string, source: string) {
+        let response = await request
+          .post(path)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+          )
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('Accept', 'application/json')
+          .set('X-Filename', 'person.gts')
+          .send(source);
+        if (response.status !== 200) {
+          throw new Error(
+            `_lint answered ${response.status}: ${response.text}`,
+          );
+        }
+        return JSON.parse(response.text) as LintResult;
+      }
+
+      test('_lint?check=definitions reports nothing in the shadow stage, and names it', async function (assert) {
+        assert.deepEqual(
+          await postLint('/_lint?check=definitions', UNFORMATTED),
+          {
+            passed: true,
+            output: UNFORMATTED,
+            fixed: false,
+            messages: [],
+            stage: 'shadow',
+          },
+        );
+      });
+
+      test('_lint without a check it knows fixes the source, and names no stage', async function (assert) {
+        let result = await postLint('/_lint', UNFORMATTED);
+        assert.deepEqual(Object.keys(result).sort(), [
+          'fixed',
+          'messages',
+          'output',
+          'passed',
+        ]);
+        assert.true(result.fixed);
+        assert.deepEqual(
+          result.messages.map(({ ruleId }) => ruleId),
+          ['require-valid-alt-text'],
+        );
+        assert.deepEqual(
+          await postLint('/_lint?check=spelling', UNFORMATTED),
+          result,
+        );
+      });
+
+      test('a check of a source over the lint size limit answers as a lint does, and names the stage', async function (assert) {
+        let source = UNFORMATTED + '\n'.repeat(MAX_LINT_SOURCE_BYTES);
+        let result = await postLint('/_lint', source);
+        assert.deepEqual(
+          result.messages.map(({ ruleId }) => ruleId),
+          [LINT_NOT_RUN_RULE_IDS.tooLarge],
+        );
+        assert.deepEqual(await postLint('/_lint?check=definitions', source), {
+          ...result,
+          stage: 'shadow',
+        });
+      });
     });
 
     test('no-whitespace-for-layout is not reported for realm content', async function (assert) {
@@ -1970,6 +2316,44 @@ export class MyCard${i} extends CardDef {
       }
     });
 
+    test('ESLint messages have the lines of the returned source when a template fix removes lines', async function (assert) {
+      let thread = new LintThread();
+      try {
+        let result = await lintArgs(
+          {
+            filename: 'a.gts',
+            source: `<template>
+  <button
+    type='button'
+    accesskey='s'
+    class='a-class-name-long-enough-to-wrap-this-tag'
+  >Save</button>
+</template>
+
+export function answer() {
+  let unused = 1;
+  return 42;
+}
+`,
+          },
+          thread,
+        );
+        assert.notOk(
+          result.output.includes('accesskey'),
+          'the template fix removed the attribute',
+        );
+        let lines = result.output.split('\n');
+        assert.deepEqual(
+          result.messages
+            .filter((m) => m.source === 'eslint')
+            .map((m) => [m.ruleId, lines[m.line - 1]?.trim()]),
+          [['@typescript-eslint/no-unused-vars', 'let unused = 1;']],
+        );
+      } finally {
+        await thread.terminate();
+      }
+    });
+
     test('a thread that does not load its engines in time is stopped, and the lints waiting on it fail', async function (assert) {
       let thread = new LintThread(undefined, undefined, { startTimeoutMs: 1 });
       try {
@@ -2060,6 +2444,38 @@ export class MyCard${i} extends CardDef {
         'one error, tagged so a caller can tell it from one in the source',
       );
     });
+
+    // ESLint and ember-template-lint each parse with their own content-tag, and
+    // ember-template-lint's overflows at a depth ESLint's still reads.
+    for (let [engine, depth] of [
+      ['eslint', 1000],
+      ['template-lint', 600],
+    ] as const) {
+      test(`a source nested too deeply for ${engine} to parse fails only its own lint`, async function (assert) {
+        let thread = new LintThread();
+        let hello = `export const Hello = <template>hello</template>;\n`;
+        try {
+          let nested = await thread.lint(
+            `export const nested = ${'['.repeat(depth)}${']'.repeat(depth)};\n${hello}`,
+            'nested.gts',
+          );
+          assert.true(
+            nested.messages.some(
+              (m) =>
+                m.source === engine &&
+                m.message.includes('memory access out of bounds'),
+            ),
+            `the nested source crashes the parser ${engine} uses`,
+          );
+
+          let next = await thread.lint(hello, 'hello.gts');
+          assert.true(next.passed, 'the next source on the thread passes');
+          assert.deepEqual(next.messages, [], 'with nothing to report');
+        } finally {
+          await thread.terminate();
+        }
+      });
+    }
 
     test('a lint that runs out of the thread heap limit fails only itself, with a warning', async function (assert) {
       // The loaded engines alone need far more than 64 MB, so this thread

@@ -4,6 +4,9 @@ date: 2026-12-21
 scope:
   - packages/bxl/src/bxl/bridge/card-input.ts
   - packages/bxl/src/bxl/bridge/js-semantics-native.ts
+  - packages/bxl/src/bxl/bridge/linked-cards.ts
+  - packages/bxl/src/jqtools/evaluate/undefinedReads.ts
+  - packages/runtime-common/node-indexer/computed-fields.ts
   - packages/runtime-common/translator/**
   - packages/runtime-common/index-runner/compare-index-results.ts
   - packages/runtime-common/helpers/row-parity.ts
@@ -49,12 +52,28 @@ result, such as `RATES[this.kind] ?? 0`.
 
 ### 1.3. The Node indexer reports the reads
 
-For each computed field translated from JavaScript, the Node indexer MUST
-report in `undefinedReads` the field's search-doc path, without array
-indices, when a value the JavaScript saw as `undefined` reached its value.
-Such a value reaches it when a `js_*` conversion or operator takes it, or
-when the body returns it, directly or through another computed field. A value
-read only through `??`, `||` or a truthiness test MUST NOT be reported.
+The Node indexer MUST report in `undefinedReads` the search-doc path, without
+array indices, of each computed field translated from JavaScript when a value
+the JavaScript saw as `undefined` reached its value. Such a value reaches it
+when a `js_*` conversion or operator takes it, or when the body returns it,
+directly or through another computed field. A value read only through `??`,
+`||` or a truthiness test MUST NOT be reported.
+
+It MUST also report a computed field of any other kind, such as a formula its
+author wrote in BXL, when the field reads a translated one whose value an
+`undefined` changed. The browser gives such a field the JavaScript's value to
+work from, and Node the translation's.
+
+A `null` the JavaScript wrote itself MUST NOT count as an `undefined`: a body
+that returns one leaves the field `null`, where one that returns `undefined`
+leaves it its type's empty value. The formula the evaluator runs MUST therefore
+tell the two apart. The one the codemod writes needn't, since BXL gives both
+the same value.
+
+In the evaluation that reports the reads, `new Date(value)` MUST give an
+invalid date for an `undefined`, as JavaScript does, and not the date it gives
+for `null`. A field that then has no value the browser could write MUST be
+reported as failed.
 
 ### 1.4. Row parity codes only the divergence's shapes
 
@@ -120,6 +139,11 @@ the divergence can produce. Without a report, one of those shapes is as
 consistent with a wrong translation as with an `undefined` read, so it can't
 count as a match on its own.
 
+A date is held to JavaScript's answer because `new Date(null)` is 1970-01-01.
+That is an ordinary date, so nothing in the row would show it is wrong, and a
+number or a comparison worked out from it has a shape §1.4 allows. An invalid
+date is a value BXL already has, not a sentinel: `new Date('soon')` gives one.
+
 A "NaN" in text faces a number for the reason a bare `NaN` does:
 `Number(this.price).toFixed(2)` with `price` omitted is "NaN" in JavaScript and
 "0.00" in BXL. Like the bare shape, it can't show that the number is the right
@@ -150,7 +174,7 @@ one, only that the text around it is.
 
 Once the codemod commits a translation, the card shows BXL's value: "null"
 where it printed "undefined", a number where it computed or printed `NaN`,
-and, for a comparison feeding a condition, the other branch. A shadow mismatch
+1970-01-01 where `new Date` of an unset field gave an invalid date, and, for a comparison feeding a condition, the other branch. A shadow mismatch
 on a field that read an omitted field or an empty link can be this divergence
 rather than a translator bug.
 

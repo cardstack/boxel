@@ -162,6 +162,7 @@ class DefinitionResolver {
         ...baseDefDefinition(),
         extends: [],
         displayNames: [],
+        typeName: BASE_DEF_DISPLAY_NAME,
         helpers: {},
         route: 'browser',
         translation: { status: 'authored' },
@@ -193,6 +194,9 @@ class DefinitionResolver {
           : []),
       ],
       displayNames: displayNamesOf(lineage, depth),
+      typeName:
+        displayNameOf(lineage) ??
+        (lineage.end === 'base-def' ? BASE_DEF_DISPLAY_NAME : null),
       ...(serializerName ? { serializerName } : {}),
       ...(icon ? { icon } : {}),
       route: 'browser',
@@ -209,6 +213,7 @@ class DefinitionResolver {
   async #computedFieldsOf({
     definition,
     lineage,
+    refs,
     fields,
     refOf,
   }: Shape): Promise<
@@ -229,9 +234,16 @@ class DefinitionResolver {
       if (computed && isUnread(fields.get(name)!.field.options.computeVia)) {
         translated.push(name);
       }
+      let platformOwner = await this.#formulas.platformOwner(lineage, name);
       entries.push([
         name,
-        { ...definition.fieldDefs[id], ...(computed ? { computed } : {}) },
+        {
+          ...definition.fieldDefs[id],
+          ...(computed ? { computed } : {}),
+          ...(platformOwner === undefined
+            ? {}
+            : { computedBy: refs[platformOwner] }),
+        },
       ]);
     }
     return {
@@ -473,13 +485,7 @@ class DefinitionResolver {
     visited = new Set<unknown>(),
   ) {
     visited.add(lineage.classes[0].cls);
-    lineageReasons(
-      lineage,
-      refs,
-      (name) => fields.get(name)?.owner,
-      through,
-      reasons,
-    );
+    lineageReasons(lineage, refs, through, reasons);
     for (let [name, { field, owner, type }] of fields) {
       let { ir } = lineage.classes[owner];
       for (let reason of await this.#formulas.reasons(lineage, name)) {
@@ -565,6 +571,9 @@ function displayNameOf({ classes }: Lineage): string | null {
   }
   return null;
 }
+
+// What `BaseDef` declares, which a lineage doesn't hold.
+const BASE_DEF_DISPLAY_NAME = 'Base';
 
 // The names the base classes declare, which say nothing about a class that
 // inherits one.

@@ -124,18 +124,14 @@ export function isInTemplate(scope: Scope, name: string): boolean {
   return !!scope.getData(TEMPLATE_NAMES)?.has(name);
 }
 
-// Whether a module's code only reads the table `value`, given every place it
-// names it. The modules that import an exported table are checked in turn.
-export function isTableOnlyRead(
-  references: NodePath[],
-  value: ConstantValue,
-): boolean {
-  return references.every(
-    (path) =>
-      path.isExportDeclaration() ||
-      path.parentPath?.isExportSpecifier() ||
-      path.parentPath?.isExportDefaultDeclaration() ||
-      isOnlyRead(path, [value]),
+// Whether a module only reads the table `value` at `path`, a place that names
+// it. The modules that import an exported table are checked in turn.
+export function isTableOnlyRead(path: NodePath, value: ConstantValue): boolean {
+  return (
+    path.isExportDeclaration() ||
+    !!path.parentPath?.isExportSpecifier() ||
+    !!path.parentPath?.isExportDefaultDeclaration() ||
+    isOnlyRead(path, [value])
   );
 }
 

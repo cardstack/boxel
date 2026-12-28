@@ -48,6 +48,10 @@ export interface FileEntry {
 
 export const listFilesTool: McpTool = {
   scope: 'boxel:read',
+  replaces: ['fs.list', 'fs.exists'],
+  differs:
+    `Lists one folder of a workspace by its URL, ${LIST_FILES_PAGE_SIZE} entries a page with the folder's \`total\`, and never lists \`.history/\`. ` +
+    'To ask whether one file exists, list its folder, or `fetch` it.',
   definition: {
     name: LIST_FILES_TOOL_NAME,
     title: TITLE,

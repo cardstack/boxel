@@ -402,6 +402,25 @@ module('Integration | Service | client-telemetry', function (hooks) {
     );
   });
 
+  test('records a client-error event for a caught error, counting repeats', function (assert) {
+    let svc = telemetry();
+    svc.enableForTest();
+    svc.drainBufferForTest();
+
+    let error = errorWithStack('handled', [
+      '    at save (https://realm.example/my-realm/store.gts:9:15)',
+    ]);
+    svc.reportCaughtError(error);
+    svc.reportCaughtError(error);
+
+    let errors = clientErrors(svc);
+    assert.strictEqual(errors.length, 1);
+    assert.strictEqual(errors[0].kind, 'caught');
+    assert.strictEqual(errors[0].message, 'Error: handled');
+    assert.strictEqual(errors[0].top_frame_function, 'save');
+    assert.strictEqual(errors[0].dedup_count, 2);
+  });
+
   test('an error storm reports one event with a count and leaves other signals alone', function (assert) {
     let svc = telemetry();
     svc.enableForTest();

@@ -21,11 +21,14 @@ export interface ModuleReason {
 
 // Starts every comment the codemod writes, and no other: a later run finds
 // its own comments by it.
-const MARKER = '@boxel-codemod';
-const IS_CODEMOD_COMMENT = new RegExp(`^\\s*${MARKER}(?!\\S)`);
+export const CODEMOD_MARKER = '@boxel-codemod';
+const IS_CODEMOD_COMMENT = new RegExp(`^\\s*${CODEMOD_MARKER}(?!\\S)`);
 
 const HEADING =
   "Boxel's BXL codemod couldn't convert the code below. From rollout stage 3 (Node only) on, cards that use it won't be indexed. What to change:";
+// For code that only keeps a field elsewhere from being converted.
+const TABLE_HEADING =
+  "The code below keeps Boxel's BXL codemod from converting a computed field that reads the same data. From rollout stage 3 (Node only) on, cards with that field won't be indexed. What to change:";
 
 const LINE_WIDTH = 80;
 
@@ -181,8 +184,11 @@ function commentFor(
 ): string {
   let width = LINE_WIDTH - indent.length - ' * '.length;
   let messages = codes.map((code) => ({ code, ...messageFor(code) }));
+  let heading = codes.every((code) => code === 'table-changed')
+    ? TABLE_HEADING
+    : HEADING;
   let lines = [
-    ...wrap(HEADING, width),
+    ...wrap(heading, width),
     ...messages.flatMap(({ code, text, link }, i) => [
       '',
       ...wrap(`${code}: ${text}`, width),
@@ -191,7 +197,7 @@ function commentFor(
     ]),
   ];
   return [
-    `/* ${MARKER}`,
+    `/* ${CODEMOD_MARKER}`,
     ...lines.map((line) => `${indent} *${line && ` ${line}`}`),
     `${indent} */`,
   ].join(newline);

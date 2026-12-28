@@ -141,7 +141,10 @@ export interface WriteRequest {
 export interface SaveAnswer {
   saved: SavedFile[];
   workspace: string;
-  // What the model is told where the save can't say what it wrote.
+  // What the save itself has to tell the model about what it saved: that it
+  // can't say what it wrote, or what lint found in it. It takes the place of
+  // the check's word where the check found nothing, and goes before it
+  // otherwise.
   next?: string;
   more?: Record<string, unknown>;
 }
@@ -201,16 +204,17 @@ export const RESULT_LEFT_OUT =
 const REFUSED_FOLDERS: readonly string[] = ['.history', '.git'];
 
 export async function saveThenCheck<C extends McpCaller>(
-  { realmAccess, limits, deadline }: ToolContext<C>,
+  context: ToolContext<C>,
   caller: C,
   report: McpCallReport,
   request: WriteRequest,
 ): Promise<CallToolResult> {
+  let { realmAccess, limits } = context;
   let targets = checkBeforeSending(request, limits);
   if (isRealmRefusal(targets)) {
     return refusedResult(targets, report);
   }
-  if (Date.now() >= deadline) {
+  if (Date.now() >= context.deadline) {
     // The handler has answered this call already, saying nothing was written
     // and to call the tool again (`writeTimedOut`), so the write is not
     // started: it would land after the model was told to retry.
@@ -281,7 +285,7 @@ export async function saveThenCheck<C extends McpCaller>(
     0,
     Math.min(
       WRITE_CHECK_BUDGET_MS[request.kind],
-      deadline - Date.now() - ANSWER_MARGIN_MS,
+      context.deadline - Date.now() - ANSWER_MARGIN_MS,
     ),
   );
   let checked: WriteCheck | RealmRefusal;
@@ -337,9 +341,10 @@ export async function saveThenCheck<C extends McpCaller>(
   // The findings go last, so a list cut to the size limit is cut at the end
   // of the answer.
   let { errors, ...rest } = check;
-  // A save that can't say what it wrote, such as an operation whose answer
-  // names no card, says so: in place of the check's word where the check
-  // found nothing, and before it otherwise.
+  // A save with something to tell the model about what it saved says it in
+  // place of the check's word where the check found nothing, and before it
+  // otherwise: an operation whose answer names no card can't say what it
+  // wrote, and a module can be saved with lint findings to fix.
   let saveNext = Array.isArray(answered) ? undefined : answered.next;
   if (saveNext) {
     rest.next = rest.checks === 'ok' ? saveNext : `${saveNext} ${rest.next}`;

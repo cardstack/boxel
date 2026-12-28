@@ -210,10 +210,24 @@ module('Acceptance | prerender | html', function (hooks) {
       };
     }
 
+    // A card whose instance sits beside its module under the same name, so
+    // the instance's extensionless id also names the module.
+    class Greeting extends CardDef {
+      static displayName = 'Greeting';
+      @field message = contains(StringField);
+    }
+
     await setupAcceptanceTestRealm({
       mockMatrixUtils,
       contents: {
         ...SYSTEM_CARD_FIXTURE_CONTENTS,
+        'Greeting/greeting.gts': { Greeting },
+        'Greeting/greeting.json': {
+          data: {
+            attributes: { message: 'Hello from the instance' },
+            meta: { adoptsFrom: { module: './greeting', name: 'Greeting' } },
+          },
+        },
         'person.gts': { Person },
         'pet.gts': { Pet },
         'cat.gts': { Cat },
@@ -714,6 +728,20 @@ module('Acceptance | prerender | html', function (hooks) {
       getComputedStyle(narrowProbe!).color,
       'rgb(1, 1, 1)',
       'container query does not fire at 150px: probe is not red',
+    );
+  });
+
+  test('prerenders a card by its extensionless id when its module shares that path', async function (assert) {
+    // A capture renders a card by its id, which has no `.json`. Resolved as a
+    // file, `Greeting/greeting` names the module `Greeting/greeting.gts` first,
+    // so the render must read the instance file rather than the bare id.
+    let url = `${testRealmURL}Greeting/greeting`;
+    await visit(renderPath(url, '/html/isolated/0'));
+    let { status, value } = await capturePrerenderResult('innerHTML');
+    assert.strictEqual(status, 'ready', 'the render reaches ready');
+    assert.ok(
+      value.includes('Hello from the instance'),
+      `the instance's field renders in isolated HTML: ${value.slice(0, 500)}`,
     );
   });
 

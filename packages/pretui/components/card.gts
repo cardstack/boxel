@@ -546,7 +546,7 @@ export class Card extends Component<CardSignature> {
           );
         }
         /* Selection reads in greyscale: a rule on the inline start, not the
-           tint alone. Same recipe as List. */
+           tint alone. */
         .pretui-card[data-selected='true'] {
           position: relative;
         }

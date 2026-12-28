@@ -25,16 +25,61 @@ A lint message says what to change, then gives the reason code and a link to the
 
 > `computeVia` must be a BXL formula written here with `bxl`, not a function, a constant or a bare `fx` or `jq` literal. (js-compute: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#js-compute)
 
-Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
+Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reports on one module at a time, and of its classes only what its exported definitions use. The `_lint` endpoint also looks up what that module's definitions import, to judge their parents, field types and helpers. An editor doesn't. Lint says nothing of an import it can't follow, so a module with no messages can still use a rejected form. [What lint can't tell](#what-lint-cant-tell) says when.
 
 A message about what a formula says points at the word at fault, or at the whole formula or helper when lint can't tell which word that is.
 
-Some messages depend on where lint runs, on what it can see or on what it can fix:
+Through Boxel's MCP connector, `boxel_create_files` and `boxel_edit_file` save the module and return these messages in the answer's `definitionSyntax`. A module lint skipped, as too large or for want of memory, is named in `notLinted` instead, with the reason in its `message`. `boxel_create_files` lints every file before it saves any, so it doesn't check what a file imports from another file created in the same call.
 
-- A formula that passes a helper from another module is checked in part, because lint doesn't read that helper's source. It reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs.
-- A fault inside a helper is reported in the helper's own module when a computed field there uses it, and once however many do.
-- `with-key-mismatch` needs the name after `def` in the helper. For a helper from another module, the `_lint` endpoint reads that module as it is saved in the realm, if you may read it, so save that module first. Otherwise the key isn't checked, and no message says so. An editor checks only helpers written in the same module.
-- `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`, so a clean `boxel lint` doesn't mean the saved file is fixed. When the message stays, rewrite the formula by hand.
+Where a message appears depends on where the problem is and on what lint can fix:
+
+- A fault inside a helper is reported in the helper's own module when a computed field there uses it, and once however many do. When the helper comes from another module, the fault is reported at the helper's key in `bxl.with` too, and most of those messages start with `In the helper`. Fix it in the helper's module.
+- What is wrong with a class in another module, such as an `extends` or a `displayName` that can't be read, is reported only in that module, though it affects each definition that uses the class. So is a helper exported under another name than its `def`.
+- `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`. Otherwise it reports the problem and marks it `[fixable]`. When the message stays after a fix, rewrite the formula by hand.
+
+### In the Boxel CLI
+
+`boxel lint` checks a realm, or one file in it, and `boxel file lint` checks one file, which can be a local one. Both give each problem on this page at its line in the file as it is, whether or not the file is formatted:
+
+> warning 10:56 A BXL formula must be a tagged literal: … (bxl-string-form: https://…#bxl-string-form) (@cardstack/boxel/definition-syntax) [fixable]
+
+- `boxel file lint --fix` repairs the problems marked `[fixable]`, and fixes and formats the rest of the file. It then lists what is left, at the lines of the file it saved. That can include a problem not listed before: what is wrong inside a formula written as a string is reported only once the formula is a tagged literal. When a problem is marked, the output ends with this command.
+- Messages from other lint rules keep the lines of the text after fixing and formatting.
+- A warning leaves the exit code at 0.
+- With `--json`, each of these problems also has its `code`, its `url` and `fixable`, and the result has the `stage`. At `shadow` the rule is off, so no problem listed doesn't mean there is none. With neither `stage` nor `definitionsNotChecked`, the realm server doesn't have the check: the lines are those after fixing and formatting, and what a fix would repair isn't listed. (`boxel lint` also gives neither for a realm with no modules.)
+- When a file can't be checked as it is, for example because it imports a name twice or doesn't import `field`, `definitionsNotChecked` in the JSON says why, and so does a note on stderr unless a listed message already does. Any of these problems listed for that file are at their lines after fixing and formatting.
+
+### What lint can't tell
+
+The `_lint` endpoint reads the modules a definition's imports lead to as they are saved in their realms. It says nothing of an import when:
+
+- the module isn't saved yet, so save the modules a file imports from before you lint it
+- you may not read the module, or one it re-exports from or extends a class from
+- a module on the way doesn't parse or doesn't export the name, or a class in one leads back to itself through what it extends
+- the lookup takes longer than five seconds, or a realm answers one of its reads with an error, in which case nothing that needs another realm module is reported, and `importsNotChecked` in the result says why
+- the lint is part of an automation run, whose own writes are staged, so the modules the realm serves may not be the ones it would import
+- it is a class of the base realm, since nearly all of those can be a parent or a field type. `contains(Component)` can't, and lint doesn't say so.
+
+An editor looks up no realm module. It reports a class or helper that comes from a package or a module the app provides, since the import alone shows that. It says nothing of one imported from a URL, such as a CDN's, because a realm's module has a URL too.
+
+Of a formula that passes a helper lint couldn't look up, it reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs. Only a lookup that was given up on is mentioned, in `importsNotChecked`: lint again in a moment, and the imports may be checked. The Boxel CLI says so in a note, and Boxel's MCP connector names the file in its answer's `importsNotChecked`.
+
+### Checking a file without changing it
+
+`_lint` normally fixes and formats the source, then lints the result. The lines it reports are those of the text it returns, and it leaves out what it fixed. That suits a tool that saves the returned text. A tool that doesn't asks for a check instead, with `_lint?check=definitions`:
+
+|                      | `_lint`                      | `_lint?check=definitions`                               |
+| -------------------- | ---------------------------- | ------------------------------------------------------- |
+| Changes the source   | Fixes and formats it         | Never                                                   |
+| Lines and columns    | Those of the text it returns | Those of the source it was sent                         |
+| Reports              | Every lint rule              | The codes on this page, or why it can't read the source |
+| A problem it can fix | Fixed, and not reported      | Reported, with `fixable: true`                          |
+| Reason code and link | In the message               | In the message, and as its `code` and `url`             |
+| Stage                | Not given                    | `stage`, one of the values of `INDEXING_STAGE`          |
+
+A source can't be read when it doesn't parse, or when it uses a platform name that it doesn't import and that `_lint` would import for it, such as `field` or `StringField`. `Component` and `enumConfig` are exceptions, because no definition is read from them. The check then gives only that reason, as an error with no `code`.
+
+A check in stage 1 reports none of the codes. An answer with no `stage` came from a realm server that doesn't have the check, and holds an ordinary lint. A source too large to lint gets the same warning either way.
 
 ## How to read an entry
 
@@ -210,7 +255,7 @@ export class Ticket extends withTimestamps(CardDef) {
 
 ### `class-factory`
 
-A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name.
+A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name. A parent or a field's type follows the same rule, so it can't be a function, a constant that holds a class, or a class that extends no card or field class.
 
 **Allowed**
 
@@ -228,7 +273,19 @@ import { statusField } from './status-field';
 export const Status = markDefinition(statusField(['open', 'closed']));
 ```
 
-**Fix:** if the function calls `enumField`, call `enumField` directly instead. Otherwise write the class out as `export class Status extends FieldDef { … }`.
+**Rejected**
+
+```ts
+class Dimensions {
+  width = 0;
+}
+
+export class Parcel extends CardDef {
+  @field size = contains(Dimensions);
+}
+```
+
+**Fix:** if the function calls `enumField`, call `enumField` directly instead. Otherwise write the class out as `export class Status extends FieldDef { … }`. If a parent or field type is a class that extends no card or field class, make it extend `FieldDef` or `CardDef` and declare its properties with `@field`. If it is a constant or a function, name the class itself.
 
 ### `non-realm-definition`
 

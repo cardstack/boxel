@@ -232,6 +232,9 @@ export type ServeIndexDeps = {
 export type ServeIndexHandlers = {
   serveIndex: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>;
   serveHostApp: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>;
+  // The host app's page `serveHostApp` answers, which `/_standby`'s procedure
+  // answers too (`realm-procedures/procedures/host-app-shell.ts`).
+  hostAppShell: (requestURL: URL, onHostURL: boolean) => Promise<HostAppShell>;
   // Exposed for tests that exercise the index-HTML rewriting in
   // isolation. Same closure backs `serveIndex` / `serveHostApp` so the
   // production cache behaviour is preserved.
@@ -270,6 +273,41 @@ const REVALIDATE = 'max-age=0, must-revalidate';
 function isDocumentEmbedRequest(ctxt: Koa.Context): boolean {
   let destination = ctxt.header['sec-fetch-dest'];
   return destination === 'embed' || destination === 'object';
+}
+
+// Whether a request asks for the host app's page: a `HEAD`, or a request
+// that accepts HTML, unless it is a document embed's load.
+export function isHostAppPageRequest(ctxt: Koa.Context): boolean {
+  if (isDocumentEmbedRequest(ctxt)) {
+    return false;
+  }
+  return (
+    ctxt.method === 'HEAD' ||
+    (ctxt.header.accept ?? '').toLowerCase().includes('text/html')
+  );
+}
+
+// The host app's page, as `hostAppShell` builds it.
+export interface HostAppShell {
+  html: string;
+  // The request is on a host that a host URL could be on, but names neither
+  // a host URL nor a realm: the page answers 404, uncached (ADR 033 §1.3).
+  noSite: boolean;
+}
+
+// Answers the host app's page. The page still carries the app, which shows
+// its not-found page where there is no site. That answer isn't stored, so a
+// host URL added there later is served at once.
+export function answerHostAppShell(
+  ctxt: Koa.Context,
+  { html, noSite }: HostAppShell,
+): void {
+  ctxt.type = 'html';
+  ctxt.body = html;
+  if (noSite) {
+    ctxt.status = 404;
+    ctxt.set('Cache-Control', 'no-store');
+  }
 }
 
 // A capture URL — `{realm}_capture/…`, or the legacy `{realm}_screenshot/…`
@@ -1603,33 +1641,38 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     }
   };
 
-  let serveHostApp = async (ctxt: Koa.Context, next: Koa.Next) => {
-    let acceptHeader = (ctxt.header.accept ?? '').toLowerCase();
-    let isHead = ctxt.method === 'HEAD';
-    if (isDocumentEmbedRequest(ctxt)) {
-      return next();
-    }
-    if (!isHead && !acceptHeader.includes('text/html')) {
-      return next();
-    }
-
-    ctxt.type = 'html';
-    ctxt.body = injectHeadHTML(
+  // The host app's page, with Boxel's own title and icons, for `requestURL`;
+  // and whether the request is on a host that is no site (`answerNoSite`).
+  // `onHostURL` is whether it came in on a host URL.
+  let hostAppShell = async (
+    requestURL: URL,
+    onHostURL: boolean,
+  ): Promise<HostAppShell> => {
+    let html = injectHeadHTML(
       await retrieveIndexHTML(),
       `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
     );
-    let requestURL = fullRequestURL(ctxt);
-    if (
-      isOnHostURLDomain(ctxt, requestURL) &&
-      !(await findOrMountRealm(requestURL, routingDeps))
-    ) {
-      answerNoSite(ctxt);
+    let noSite =
+      !onHostURL &&
+      hostURLDomains.mayHaveHostURLs(hostKey(requestURL)) &&
+      !(await findOrMountRealm(requestURL, routingDeps));
+    return { html, noSite };
+  };
+
+  let serveHostApp = async (ctxt: Koa.Context, next: Koa.Next) => {
+    if (!isHostAppPageRequest(ctxt)) {
+      return next();
     }
+    answerHostAppShell(
+      ctxt,
+      await hostAppShell(fullRequestURL(ctxt), !!requestHostURL(ctxt)),
+    );
   };
 
   return {
     serveIndex: withHostRouteTelemetry(serveIndex),
     serveHostApp,
+    hostAppShell,
     retrieveIndexHTML,
   };
 }

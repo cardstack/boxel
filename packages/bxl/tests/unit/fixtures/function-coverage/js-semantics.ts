@@ -990,6 +990,13 @@ export const jsSemanticsCases: CoverageCase[] = [
     input: { later: date, earlier: new Date('2026-12-20T15:30:00Z') },
     expected: (date as any) - (new Date('2026-12-20T15:30:00Z') as any),
   },
+  { covers: 'js_null/0', source: 'js_null', input: 5, expected: null },
+  {
+    covers: 'js_null/0',
+    source: 'if .a == null then js_null else .a end',
+    input: {},
+    expected: null,
+  },
   {
     covers: 'js_lt/2',
     // `>` is `js_lt` with its sides swapped, nested as a translation does.

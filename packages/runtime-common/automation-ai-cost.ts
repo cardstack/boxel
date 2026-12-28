@@ -34,6 +34,9 @@ export interface AIModelPrice {
   // charged in place of the rates above when its conditions hold: a prompt of
   // more than `minPromptTokens` tokens, or a time of day or week.
   tiers?: AIModelPriceTier[];
+  // What the model can output, such as `text` or `image`, when its card
+  // lists it.
+  outputModalities?: string[];
 }
 
 type AIModelRates = Pick<
@@ -155,6 +158,7 @@ export function readOpenRouterModelPrice(
       requestUsd: tierRequest,
     });
   }
+  let outputModalities = record(attributes.architecture).outputModalities;
   return {
     modelId: attributes.modelId,
     promptUsdPerToken,
@@ -165,6 +169,9 @@ export function readOpenRouterModelPrice(
       tokenLimit(attributes.contextLength) ??
       tokenLimit(record(attributes.topProvider).contextLength),
     tiers,
+    ...(Array.isArray(outputModalities)
+      ? { outputModalities: outputModalities.map(String) }
+      : {}),
   };
 }
 
@@ -197,7 +204,10 @@ export function readOpenRouterModelPrice(
 //   a request can be sent, or a batch's requests worked through, at any time.
 //
 // Output is priced at the completion rate, so a request asking for audio or
-// image output, which bills at other rates, is refused.
+// image output, which bills at other rates, is refused. So is any request to
+// a model that lists an output other than text: some image models return
+// images when the body doesn't ask for them, and the output-token limit
+// doesn't bound what those images bill.
 export function aiRequestCostCeiling(
   body: string,
   price: AIModelPrice,
@@ -227,7 +237,7 @@ export function aiRequestCostCeiling(
       `An AI request priced at ${price.modelId} must name that model alone`,
     );
   }
-  let unpriced = unpricedInput(request) ?? unpricedOutput(request);
+  let unpriced = unpricedInput(request) ?? unpricedOutput(request, price);
   if (unpriced) {
     return refuse(
       'unpriced-input',
@@ -283,8 +293,15 @@ export function aiRequestCostCeiling(
   };
 }
 
-// What, if anything, the request asks for that bills outside text output.
-function unpricedOutput(request: Record<string, unknown>): string | undefined {
+// What, if anything, the request asks for, or the model can return, that
+// bills outside text output.
+function unpricedOutput(
+  request: Record<string, unknown>,
+  price: AIModelPrice,
+): string | undefined {
+  if (price.outputModalities?.some((modality) => modality !== 'text')) {
+    return `a model that outputs ${price.outputModalities.filter((modality) => modality !== 'text').join(' and ')}`;
+  }
   if (
     request.audio !== undefined ||
     (Array.isArray(request.modalities) &&
@@ -295,10 +312,18 @@ function unpricedOutput(request: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+// Models that search the web on every request, whatever the body asks, and
+// bill each search at their listing's web search price. Many models list that
+// price for a search the body has to ask for, so the listing alone doesn't
+// tell these apart.
+const WEB_SEARCH_MODEL_PREFIXES = ['perplexity/'];
+
 // What, if anything, the request carries that bills outside its text tokens.
 function unpricedInput(request: Record<string, unknown>): string | undefined {
+  let model = typeof request.model === 'string' ? request.model : '';
   if (
-    (typeof request.model === 'string' && request.model.endsWith(':online')) ||
+    model.endsWith(':online') ||
+    WEB_SEARCH_MODEL_PREFIXES.some((prefix) => model.startsWith(prefix)) ||
     request.web_search_options !== undefined ||
     (Array.isArray(request.plugins) && request.plugins.length > 0)
   ) {

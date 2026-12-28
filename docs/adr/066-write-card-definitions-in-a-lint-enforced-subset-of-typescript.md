@@ -7,7 +7,8 @@ scope:
   - packages/runtime-common/translator/reasons.ts
   - packages/eslint-plugin-boxel/lib/rules/definition-*.js
   - packages/eslint-plugin-boxel/lib/utils/bxl-string-form.js
-  - packages/eslint-plugin-boxel/lib/utils/helper-names.js
+  - packages/eslint-plugin-boxel/lib/utils/definition-reference.js
+  - packages/eslint-plugin-boxel/lib/utils/imported-targets.js
   - packages/runtime-common/tasks/lint*.ts
   - packages/runtime-common/etc/indexing-stage.cjs
   - packages/runtime-common/realm.ts
@@ -18,6 +19,7 @@ scope:
   - packages/bxl/src/bxl/analysis/**
   - packages/bxl/src/bxl/ast/index.ts
   - packages/bxl/README.md
+  - packages/ai-assistant-evals/eval-realm/**
   - docs/card-definition-syntax.md
   - docs/computed-fields.md
   - docs/card-def-field-def-relationships.md
@@ -248,7 +250,8 @@ for it. The codes have these owners:
   `with-key-mismatch`, `unknown-helper`, `recursive-helper`, `bxl-syntax` and
   the `derive` profile's codes, and `bxl-options` for an `as` that names no
   definition it can refer to. Lint SHOULD report them too, as far as the
-  module it reads shows them. It MUST decide what is wrong in a formula with
+  module it reads, and the modules it can look up from there, show them. It
+  MUST decide what is wrong in a formula with
   the resolver's own code, and MUST NOT report one that a helper it can't
   read could make valid.
 - **Translator:** why a JavaScript `computeVia`, or a function it calls,
@@ -268,8 +271,10 @@ lint rule and the reference's documentation entry (§1.12).
 One lint engine MUST check the subset wherever authors write code: the realm's
 `_lint` endpoint, which the Boxel CLI and code mode call, and editors through
 `eslint-plugin-boxel`. It MUST report each rejecting form with its reason code
-and source span. Its severity MUST come from the same rollout-stage setting
-that routes definitions between the Node indexer and the browser, never from a
+and source span. A tool that doesn't save the source `_lint` returns SHOULD ask
+for a check instead (`_lint?check=definitions`), whose spans are in the source
+it was sent. Lint's severity MUST come from the same rollout-stage setting that
+routes definitions between the Node indexer and the browser, never from a
 severity written into the rule. That setting is `INDEXING_STAGE`, read through
 `packages/runtime-common/etc/indexing-stage.cjs`:
 

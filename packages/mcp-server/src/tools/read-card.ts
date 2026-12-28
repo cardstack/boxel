@@ -35,6 +35,10 @@ export const AFTER_WRITE_BUDGET_MS = 5_000;
 
 export const readCardTool: McpTool = {
   scope: 'boxel:read',
+  replaces: ['cards.get', 'operations.capabilities'],
+  differs:
+    'Reads a card by its URL, and answers its `etag` and `contentVersion` for a later write. `can` says whether you may `update` or `delete` that one card, and is advisory; it asks about no other operation. ' +
+    "Instead of reading again until a new card indexes, pass the write's writeId as `afterWrite`. A card that failed to index answers its `error` rather than failing.",
   definition: {
     name: READ_CARD_TOOL_NAME,
     title: 'Read a card',

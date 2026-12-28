@@ -86,6 +86,20 @@ module('Pretui | ThemeFrame', function (hooks) {
       .hasAttribute('data-theme', 'light', 'light mode stamps light');
   });
 
+  test('a click on the sun or the moon toggles dark mode', async function (assert) {
+    await render(<template><ThemeFrame @theme={{THEME}} /></template>);
+
+    await click('[data-test-pretui-theme-mode-moon]');
+    assert
+      .dom('[data-test-pretui-theme-frame]')
+      .hasAttribute('data-theme', 'dark');
+
+    await click('[data-test-pretui-theme-mode-sun]');
+    assert
+      .dom('[data-test-pretui-theme-frame]')
+      .hasAttribute('data-theme', 'light');
+  });
+
   test('the active theme cssImports render as @import inside the frame', async function (assert) {
     let urls = [
       'https://fonts.googleapis.com/css2?family=Lora:wght@400;700',

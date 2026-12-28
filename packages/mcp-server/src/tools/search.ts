@@ -24,6 +24,10 @@ const TITLE = 'Search';
 
 export const searchTool: McpTool = {
   scope: 'boxel:read',
+  replaces: ['entries.search'],
+  differs:
+    `Matches text, not a card query, across your workspaces, and answers up to ${MAX_SEARCH_RESULTS} cards, specs and files, best match first, each with a link that opens it in the app. ` +
+    "It doesn't search the catalog or any realm outside your workspaces. For a card query, or a Spec in the catalog, use `boxel_search_cards`.",
   definition: {
     name: SEARCH_TOOL_NAME,
     title: TITLE,

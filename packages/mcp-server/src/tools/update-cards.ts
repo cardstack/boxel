@@ -66,6 +66,11 @@ interface UpdateCardsInput {
 
 export const updateCardsTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['cards.update'],
+  differs:
+    `Updates up to ${MAX_UPDATES} cards in one call, all or none, each from the \`contentVersion\` you read it at: a card that changed since refuses the whole call \`version-conflict\`, with its new version in \`stale\`. ` +
+    'It merges as the runner does: a nested object merges, an array replaces. ' +
+    'Unlike the runner, it also sets links (`links.self`, and a list of links in full as `field.0`, `field.1`, …), so a link change needs no file edit.',
   definition: {
     name: UPDATE_CARDS_TOOL_NAME,
     title: 'Update cards',

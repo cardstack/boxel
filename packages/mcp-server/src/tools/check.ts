@@ -28,6 +28,8 @@ const BUDGET_SECONDS = CHECK_BUDGET_MS / 1000;
 
 export const checkTool: McpTool = {
   scope: 'boxel:read',
+  differs:
+    "No script call: a script reads the card again until it has indexed. Here, this says how a write's indexing went, by the writeIds the writes answered with.",
   definition: {
     name: CHECK_TOOL_NAME,
     title: 'Check writes',

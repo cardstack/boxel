@@ -824,30 +824,46 @@ test("with deep, a renderer that couldn't finish is unavailable, not an error to
   );
 });
 
-test('with deep, no render starts once the time has run out', async () => {
-  let person = `${NOTES}person.gts`;
-  let loaded: string[] = [];
-  let access = realmWithModules(
-    { w1: reportOn('clean', { indexedURLs: [person] }) },
-    { [person]: moduleResult(person) },
-    loaded,
-  );
-  let result = await checkWrites(
-    { ...access, readFile: () => NEVER() },
-    READER,
-    { workspace: NOTES, writeIds: ['w1'] },
-    { budgetMs: 50, deep: true },
-  );
-  assert.ok(!('refused' in result));
-  assert.deepEqual(loaded, [], 'no render is taken past the time');
-  assert.deepEqual(result.deep?.modules, [
-    {
-      module: person,
-      status: 'unavailable',
-      message: "It didn't load within the check's time.",
-    },
-  ]);
-});
+// The budget's timer and the clock don't agree to the millisecond, so each
+// runs out here while the other still has time left.
+for (let first of ['timer', 'clock'] as const) {
+  test(`with deep, no render starts once the time has run out, by the ${first} first`, async (t) => {
+    let person = `${NOTES}person.gts`;
+    let loaded: string[] = [];
+    let access = realmWithModules(
+      { w1: reportOn('clean', { indexedURLs: [person] }) },
+      { [person]: moduleResult(person) },
+      loaded,
+    );
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    let result = await checkWrites(
+      {
+        ...access,
+        readFile(input, caller) {
+          if (first === 'clock') {
+            t.mock.timers.setTime(50);
+            return access.readFile(input, caller);
+          }
+          t.mock.timers.tick(50);
+          t.mock.timers.setTime(49);
+          return NEVER();
+        },
+      },
+      READER,
+      { workspace: NOTES, writeIds: ['w1'] },
+      { budgetMs: 50, deep: true },
+    );
+    assert.ok(!('refused' in result));
+    assert.deepEqual(loaded, [], 'no render is taken past the time');
+    assert.deepEqual(result.deep?.modules, [
+      {
+        module: person,
+        status: 'unavailable',
+        message: "It didn't load within the check's time.",
+      },
+    ]);
+  });
+}
 
 test("with deep, a module that doesn't load within the budget is unavailable", async () => {
   let person = `${NOTES}person.gts`;

@@ -66,7 +66,6 @@ function hasTemplates(source: string): boolean {
 // content-tag must be loaded already (see `contentTagPreprocessor`).
 export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
   let contentHash = computeContentHash(source);
-  let file: t.File;
   let program: NodePath<t.Program>;
   let templates: Templates = new Map();
   let js = source;
@@ -74,11 +73,7 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
     if (hasTemplates(source)) {
       js = blankTemplates(source, templates);
     }
-    file = babelParse(js, {
-      ...getBabelOptions(),
-      tokens: false,
-    });
-    program = programPath(file);
+    program = programPath(parseScript(js));
   } catch (error) {
     let parseError = parseErrorOf(error, source);
     if (!parseError) {
@@ -161,6 +156,37 @@ function blankTemplates(source: string, templates: Templates): string {
   return output + source.slice(offset);
 }
 
+// Parses a module whose templates are blanked. No one Babel plugin reads every
+// decorator the compiler accepts: `decorators-legacy` rejects one after
+// `export`, and `decorators` rejects one on a parameter. A module with both gets
+// a parse error, though it compiles. When neither plugin reads a module, the
+// first one's error says what is wrong with it, unless that error is about a
+// decorator.
+function parseScript(js: string): t.File {
+  let options = { ...getBabelOptions(), tokens: false };
+  try {
+    return babelParse(js, options);
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw error;
+    }
+    try {
+      return babelParse(js, {
+        ...options,
+        plugins: options.plugins.map((plugin) =>
+          plugin === 'decorators-legacy' ? 'decorators' : plugin,
+        ),
+      });
+    } catch (retryError) {
+      if (retryError instanceof RangeError) {
+        throw retryError;
+      }
+      let { pos } = error as { pos?: number };
+      throw pos !== undefined && js[pos] === '@' ? retryError : error;
+    }
+  }
+}
+
 // The program of a module that parses, with its scope tracked. Every offset in
 // it is an offset into the authored source. `templates` holds the contents of
 // each template, which the program doesn't have.
@@ -173,9 +199,7 @@ export async function parseProgram(
     await loadContentTag();
     js = blankTemplates(source, templates);
   }
-  let program = programPath(
-    babelParse(js, { ...getBabelOptions(), tokens: false }),
-  );
+  let program = programPath(parseScript(js));
   return {
     program,
     templates: [...templates.values()].map((t) => t.contents),

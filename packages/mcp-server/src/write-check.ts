@@ -196,8 +196,15 @@ export async function checkWrites<C extends McpCaller>(
     Math.min(MAX_WRITE_WAIT_MS, Math.floor(budgetMs - WAIT_MARGIN_MS)),
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timerFired = false;
   let stopped = new Promise<typeof STOPPED>((resolve) => {
-    timer = setTimeout(() => resolve(STOPPED), Math.max(0, budgetMs));
+    timer = setTimeout(
+      () => {
+        timerFired = true;
+        resolve(STOPPED);
+      },
+      Math.max(0, budgetMs),
+    );
   });
   try {
     // The in-process call can't be stopped, so the check stops waiting for it.
@@ -263,7 +270,11 @@ export async function checkWrites<C extends McpCaller>(
       ],
       stopped,
     );
-    let loaded = await loadModules(access, caller, held, deadline, stopped);
+    // A timer can fire a millisecond before the clock reaches the deadline,
+    // and a busy process can pass the deadline before its timer fires. Either
+    // one ends the budget.
+    let outOfTime = timerFired || Date.now() >= deadline;
+    let loaded = await loadModules(access, caller, held, outOfTime, stopped);
     return {
       ...combined,
       next:
@@ -322,10 +333,9 @@ async function loadModules<C extends McpCaller>(
   access: RealmAccess<C>,
   caller: C,
   modules: readonly string[],
-  deadline: number,
+  outOfTime: boolean,
   stopped: Promise<typeof STOPPED>,
 ): Promise<ModuleCheck[]> {
-  let outOfTime = Date.now() >= deadline;
   return await Promise.all(
     modules.map(async (module): Promise<ModuleCheck> => {
       if (outOfTime) {

@@ -64,6 +64,22 @@ export function cleanLintFilename(
   return stripped ? stripped : undefined;
 }
 
+// `_lint?check=definitions` checks a module's definitions as written instead of
+// fixing, formatting and linting it (`LintArgs.check`). It is a query parameter
+// rather than a header because a browser may send one to a realm server that
+// doesn't know it: that server lints as it always did, and its answer names no
+// `stage`.
+export const LINT_CHECK_PARAM = 'check';
+
+export type LintCheck = 'definitions';
+
+// Undefined for any other value, which lints as if nothing was asked for.
+export function parseLintCheck(url: string): LintCheck | undefined {
+  return new URL(url).searchParams.get(LINT_CHECK_PARAM) === 'definitions'
+    ? 'definitions'
+    : undefined;
+}
+
 // The largest source, in UTF-8 bytes, that `_lint` runs the lint engines on.
 // Lint cost grows with the file: ESLint, Prettier and ember-template-lint each
 // parse the whole module, and a dense 900 KB card module needs over 600 MB of

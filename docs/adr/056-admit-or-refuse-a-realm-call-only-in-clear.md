@@ -166,10 +166,16 @@ the run is running and owned by its token's attempt, as that person, and the
 person is a direct writer of its realm (ADR 026 §1.5). Clear MUST stop a run
 it refuses because its person is no longer a direct writer, as a realm's Clear
 does, and MUST admit a run only for a call whose target is its caller. A
-worker job, whose signature the realm server verified before Clear, acts for
-the platform and names no user. Clear MUST admit one only where the posture
-names it as the one caller, and MUST NOT ask the target's ACL about it; the
-archived seal applies to it as to any caller. It MUST
+service (an operator token, the monitor, the deploy, Stripe) is identified by
+the middleware that verifies its own credential, as a `ServiceRequester`.
+Clear MUST admit a service only for a call whose target is the server, and
+only on a route whose posture names that service (and, for an operator token,
+the scope it names). A worker job, whose signature the realm server verified
+before Clear, acts for the platform and names no user. Clear MUST admit one
+only where the posture names it as the one caller, and MUST NOT ask the
+target's ACL about it; the archived seal applies to it as to any caller. A
+call about the server MUST admit nobody but the service or the worker job its
+posture names. Clear MUST
 NOT ask a realm's policy: a call a policy could admit reaches the realm, which
 judges it. So where a call names several realms and its posture carries the
 ones the caller can't read, Clear MUST leave a caller with no credential who

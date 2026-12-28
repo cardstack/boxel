@@ -10,6 +10,7 @@ import type {
   Unread,
 } from '../module-ir/types.ts';
 import { HelperTranslator } from '../translator/helpers.ts';
+import { asTrackedBxl } from '../translator/translate.ts';
 import {
   canonical,
   exportedRefOf,
@@ -50,9 +51,10 @@ interface ReadFormula {
 type RefOf = (target: Target) => CodeRef | undefined;
 
 // The helpers of one definition. Helpers are the same entry when they have the
-// same declaration and call the same entries: what a helper calls comes from
-// the formula's `bxl.with`, so one declaration can call different helpers in
-// two formulas.
+// same declaration and source and call the same entries: what a helper calls
+// comes from the formula's `bxl.with`, so one declaration can call different
+// helpers in two formulas, and a helper the translator gives has `js_null`
+// where the one a codemod wrote under its name has `null`.
 export class HelperTable {
   entries: { [key: string]: ResolvedHelper } = {};
   #keys = new Map<string, string>();
@@ -75,7 +77,12 @@ export class HelperTable {
       this.add(callee, helpers, helperCalls, added),
     );
     let { defined, mode, source } = helpers.get(name)!;
-    let identity = JSON.stringify([defined.module, defined.name, calls]);
+    let identity = JSON.stringify([
+      defined.module,
+      defined.name,
+      source,
+      calls,
+    ]);
     let key = this.#keys.get(identity);
     if (key === undefined) {
       key = name;
@@ -93,7 +100,8 @@ export class HelperTable {
 // Reads the BXL formulas of computed fields: the helpers they reach, the paths
 // they read, why one can't be a computed field, and whether one depends on a
 // query's results. A JavaScript body is read as the formula the translator
-// gives for it, which is the one the codemod writes in its place.
+// gives for it, which is the one the codemod writes in its place but for
+// `js_null`, which says that a `null` is the JavaScript's own.
 export class FormulaResolver {
   #graph: ClassGraph;
   #translator: HelperTranslator;
@@ -101,8 +109,10 @@ export class FormulaResolver {
 
   constructor(graph: ClassGraph) {
     this.#graph = graph;
-    this.#translator = new HelperTranslator((specifier, from) =>
-      graph.importedModule(specifier, from),
+    this.#translator = new HelperTranslator(
+      (specifier, from) => graph.importedModule(specifier, from),
+      [],
+      asTrackedBxl,
     );
   }
 
@@ -154,6 +164,21 @@ export class FormulaResolver {
       reads,
       ...(tainted ? { tainted } : {}),
     };
+  }
+
+  // The index in the lineage of the base realm class whose JavaScript computes
+  // the field, or undefined when that isn't how the field is computed.
+  async platformOwner(
+    lineage: Lineage,
+    name: string,
+  ): Promise<number | undefined> {
+    let { field, owner } = (await this.#graph.fields(lineage)).get(name)!;
+    let { computeVia } = field.options;
+    return isUnread(computeVia) &&
+      computeVia.reason === 'js-compute' &&
+      inBaseRealm(lineage.classes[owner].ir)
+      ? owner
+      : undefined;
   }
 
   async #read(
@@ -264,8 +289,10 @@ export class FormulaResolver {
     }
     let { ir } = lineage.classes[owner];
     if (isUnread(computeVia) && inBaseRealm(ir)) {
-      // The base realm's JavaScript is platform code, which reads no query
-      // field.
+      // What the base realm's JavaScript reads isn't known here. It reads no
+      // query field of its own, but a subclass can override a field it does
+      // read with one that depends on a query. The evaluator finds that when
+      // the field runs.
       return undefined;
     }
     // A field with no formula to evaluate has no value to read, even though

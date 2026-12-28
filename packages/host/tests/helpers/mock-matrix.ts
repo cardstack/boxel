@@ -58,6 +58,8 @@ export interface Config {
     token: string,
     deviceId?: string,
   ) => Promise<import('matrix-js-sdk').LoginResponse>;
+  // Answers the server's sign-out of the session holding `accessToken`.
+  logoutInterceptor?: (accessToken?: string) => Promise<{}>;
 }
 
 export function setupMockMatrix(

@@ -27,6 +27,10 @@ const RESULT_OVERHEAD_BYTES = 2048;
 
 export const fetchTool: McpTool = {
   scope: 'boxel:read',
+  replaces: ['fs.readText', 'fs.exists'],
+  differs:
+    "Reads any file by its URL as it is saved, a card's `.json` file included, cut to fit a result, with its `etag`. " +
+    'A binary file answers its metadata, not its bytes. A file that does not exist is refused `not-found`, which is how to ask whether it exists.',
   definition: {
     name: FETCH_TOOL_NAME,
     title: 'Fetch a file',
