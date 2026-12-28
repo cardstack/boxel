@@ -508,6 +508,138 @@ module('Acceptance | host URL manager', function (hooks) {
     }
   });
 
+  // Runs `fn` with the test realm's info listing these sites published with
+  // v1, as the realm server reports them in `lastPublishedAt`.
+  async function withV1Sites(urls: string[], fn: () => Promise<void>) {
+    let realmService = getService('realm') as RealmService;
+    await realmService.ensureRealmMeta(testRealmURL);
+    let resource = (realmService as any).realms.get(testRealmURL);
+    let previousInfo = resource.info;
+    resource.info = new TrackedObject({
+      ...previousInfo,
+      lastPublishedAt: Object.fromEntries(
+        urls.map((url) => [url, String(TEST_CLOCK_INSTANT)]),
+      ),
+    });
+    try {
+      await fn();
+    } finally {
+      resource.info = previousInfo;
+    }
+  }
+
+  const NOT_VIEWABLE = {
+    ...VIEWABLE,
+    homeCardReadable: false,
+    homeCardStatus: 401,
+    anonymousCanView: false,
+  };
+
+  test('a v1 site that can keep its address waits for step 1, and its address is offered only as its migration', async function (assert) {
+    fake.homePage = NOT_VIEWABLE;
+    fake.v1Sites = [{ url: SPACE_URL, canKeepAddress: true }];
+    await withV1Sites([SPACE_URL], async () => {
+      await openManager();
+      assert
+        .dom('[data-test-v1-notice]')
+        .containsText('This workspace has a site published the old way')
+        .containsText('migrate your site:')
+        .containsText('Your old site keeps working as it is.');
+      assert.dom('[data-test-v1-step-to-do]').exists();
+      assert.dom('[data-test-v1-step-done]').doesNotExist();
+      assert.dom(`[data-test-migrate-v1-site="${SPACE_URL}"]`).isDisabled();
+      assert.dom(`[data-test-v1-site-needs-step-1="${SPACE_URL}"]`).exists();
+      assert
+        .dom('[data-test-mount-target="boxel-space"]')
+        .doesNotExist('the copy’s address is offered as its migration');
+    });
+  });
+
+  test('migrates a v1 site to its address, and lists the address as mounted', async function (assert) {
+    fake.v1Sites = [{ url: SPACE_URL, canKeepAddress: true }];
+    await withV1Sites([SPACE_URL], async () => {
+      await openManager();
+      assert.dom('[data-test-v1-step-done]').exists();
+      assert.dom(`[data-test-migrate-v1-site="${SPACE_URL}"]`).isEnabled();
+
+      await click(`[data-test-migrate-v1-site="${SPACE_URL}"]`);
+      await waitFor(`[data-test-host-url="${SPACE_URL}"]`);
+      await waitFor(`[data-test-v1-site="${SPACE_URL}"]`, { count: 0 });
+      assert.deepEqual(fake.calls, [`migrate ${SPACE_URL}`]);
+      assert
+        .dom(
+          `[data-test-host-url="${SPACE_URL}"] [data-test-host-url-canonical]`,
+        )
+        .exists();
+      assert.dom('[data-test-v1-notice]').doesNotExist();
+    });
+  });
+
+  test('a v1 site migrated beside a canonical host URL says its pages will redirect there', async function (assert) {
+    let siteURL = `https://shop.${siteDomain}/`;
+    fake.hostURLs = [
+      { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
+    ];
+    fake.v1Sites = [{ url: siteURL, canKeepAddress: true }];
+    await withV1Sites([siteURL], async () => {
+      await openManager();
+      assert
+        .dom(`[data-test-v1-site-redirect-note="${siteURL}"]`)
+        .containsText(SPACE_URL.replace('https://', ''));
+    });
+  });
+
+  test('shows why a migration was refused, and keeps the v1 site listed', async function (assert) {
+    fake.v1Sites = [{ url: SPACE_URL, canKeepAddress: true }];
+    let refusal = 'Another realm is mounted at the address';
+    fake.refusal = refusal;
+    await withV1Sites([SPACE_URL], async () => {
+      await openManager();
+      await click(`[data-test-migrate-v1-site="${SPACE_URL}"]`);
+      await waitFor(`[data-test-v1-site-error="${SPACE_URL}"]`);
+      assert.dom(`[data-test-v1-site-error="${SPACE_URL}"]`).hasText(refusal);
+      assert.dom(`[data-test-v1-site="${SPACE_URL}"]`).exists();
+    });
+  });
+
+  test('a v1 site that can’t keep its address gets no Migrate site, and says what to do instead', async function (assert) {
+    let unlistedURL = `https://testuser.${spaceDomain}/k3j4h5g6/`;
+    fake.v1Sites = [{ url: unlistedURL, canKeepAddress: false }];
+    await withV1Sites([unlistedURL], async () => {
+      await openManager();
+      assert.dom(`[data-test-migrate-v1-site="${unlistedURL}"]`).doesNotExist();
+      assert
+        .dom(`[data-test-v1-site-cannot-keep-address="${unlistedURL}"]`)
+        .containsText('can’t carry over');
+      assert
+        .dom('[data-test-v1-notice-cannot-keep]')
+        .containsText('mount the workspace at a new address');
+      assert.dom('[data-test-v1-step="1"]').doesNotExist();
+    });
+  });
+
+  test('with several v1 sites, the notice reads for all of them and each site has its own Migrate site', async function (assert) {
+    let siteURL = `https://shop.${siteDomain}/`;
+    let unlistedURL = `https://testuser.${spaceDomain}/k3j4h5g6/`;
+    fake.v1Sites = [
+      { url: SPACE_URL, canKeepAddress: true },
+      { url: siteURL, canKeepAddress: true },
+      { url: unlistedURL, canKeepAddress: false },
+    ];
+    await withV1Sites([SPACE_URL, siteURL, unlistedURL], async () => {
+      await openManager();
+      assert
+        .dom('[data-test-v1-notice]')
+        .containsText('This workspace has sites published the old way')
+        .containsText('migrate your sites:')
+        .containsText('Your old sites keep working as they are.');
+      assert.dom('[data-test-migrate-v1-site]').exists({ count: 2 });
+      assert
+        .dom(`[data-test-v1-site-cannot-keep-address="${unlistedURL}"]`)
+        .exists();
+    });
+  });
+
   test('claims a site name and mounts the realm there', async function (assert) {
     let realmServer = getService('realm-server') as any;
     let claimed: string[] = [];

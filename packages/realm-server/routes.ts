@@ -180,6 +180,7 @@ import {
   handleHostURLHomePageCheck,
   visitorAccessCodec,
   handleListHostURLs,
+  handleMigrateV1Site,
   handleMountHostURL,
   handleUnmountHostURL,
   handleUpdateHostURL,
@@ -1428,6 +1429,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_host-urls',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleMountHostURL(server),
+  );
+  router.post(
+    '/_host-urls/migrate-v1-site',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleMigrateV1Site(server),
   );
   router.patch(
     '/_host-urls/:id',

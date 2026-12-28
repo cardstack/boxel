@@ -275,12 +275,23 @@ export interface HostURL {
   isCanonical: boolean;
 }
 
+// A site the realm published with v1, and whether migrating it to a host URL
+// keeps its address. A site at the root of a Space, or published under
+// another name than the realm's (an Unlisted Link), can't keep it.
+export interface V1Site {
+  url: string;
+  canKeepAddress: boolean;
+}
+
 export interface HostURLList {
   hostURLs: HostURL[];
   // The Boxel Space URL the realm can be mounted at, in the Space of the
   // realm owner. Absent when the realm has no owner or the server has no
   // Boxel Space domain.
   boxelSpaceURL?: string;
+  // The sites the realm published with v1. Absent from a server that
+  // doesn't list them.
+  v1Sites?: V1Site[];
 }
 
 interface HostURLResource {
@@ -371,12 +382,14 @@ export const listHostURLs: RealmOperation<
   let response = await hostURLRequest(client, url.href, { method: 'GET' });
   let json = (await response.json()) as {
     data?: HostURLResource[];
-    meta?: { boxelSpaceURL?: unknown };
+    meta?: { boxelSpaceURL?: unknown; v1Sites?: unknown };
   };
   let boxelSpaceURL = json.meta?.boxelSpaceURL;
+  let v1Sites = json.meta?.v1Sites;
   return {
     hostURLs: (json.data ?? []).map(hostURLFromResource),
     ...(typeof boxelSpaceURL === 'string' ? { boxelSpaceURL } : {}),
+    ...(Array.isArray(v1Sites) ? { v1Sites: v1Sites as V1Site[] } : {}),
   };
 };
 
@@ -499,6 +512,42 @@ export const mountHostURL: RealmOperation<MountHostURLInput, HostURL> = async (
       },
     }),
   });
+  let json = (await response.json()) as { data: HostURLResource };
+  return hostURLFromResource(json.data);
+};
+
+export interface MigrateV1SiteInput {
+  realmURL: string;
+  // The site's URL, as the realm's info lists it.
+  publishedRealmURL: string;
+}
+
+// Moves a site the realm published with v1 to a host URL at the site's
+// address with `POST /_host-urls/migrate-v1-site`: the realm is served there,
+// and the copy is deleted once every server process serves the address from
+// the realm, which takes about half a minute. The server refuses when the
+// site can't keep its address, or when a visitor who is not signed in can't
+// view the realm's home page, and then changes nothing.
+export const migrateV1Site: RealmOperation<
+  MigrateV1SiteInput,
+  HostURL
+> = async (client, input) => {
+  let response = await hostURLRequest(
+    client,
+    `${hostURLEndpoint(client)}/migrate-v1-site`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        data: {
+          type: 'v1-site-migration',
+          attributes: {
+            realmURL: ensureTrailingSlash(input.realmURL),
+            publishedRealmURL: ensureTrailingSlash(input.publishedRealmURL),
+          },
+        },
+      }),
+    },
+  );
   let json = (await response.json()) as { data: HostURLResource };
   return hostURLFromResource(json.data);
 };

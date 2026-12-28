@@ -3,6 +3,7 @@ import { getService } from '@universal-ember/test-support';
 import type {
   HostURL,
   HostURLHomePage,
+  V1Site,
   VisitorAccessReport,
   VisitorAccessRule,
 } from '@cardstack/runtime-common/realm-operations';
@@ -87,6 +88,9 @@ export type FakeHostURL = Omit<HostURL, 'realmURL'>;
 export class FakeHostURLs {
   hostURLs: FakeHostURL[] = [];
   boxelSpaceURL: string | undefined = SPACE_URL;
+  // The sites the realm published with v1, as the server lists them. The
+  // dialog's rows come from the realm's info (`lastPublishedAt`).
+  v1Sites: V1Site[] = [];
   homePage: HostURLHomePage = VIEWABLE;
   calls: string[] = [];
   listCalls = 0;
@@ -114,6 +118,7 @@ export class FakeHostURLs {
       return {
         hostURLs: this.hostURLs.map((h) => ({ realmURL, ...h })),
         boxelSpaceURL: this.boxelSpaceURL,
+        v1Sites: this.v1Sites,
       };
     });
     stub('checkHomePage', async () => {
@@ -169,6 +174,23 @@ export class FakeHostURLs {
         isCanonical: this.hostURLs.length === 0,
       };
       this.hostURLs.push(hostURL);
+      return { realmURL, ...hostURL };
+    });
+    // A migration mounts the realm at the site's address and deletes the
+    // copy, as the server does.
+    stub('migrateV1Site', async (realmURL: string, url: string) => {
+      this.calls.push(`migrate ${url}`);
+      if (this.refusal) {
+        throw new HostURLRequestError(422, this.refusal);
+      }
+      let hostURL: FakeHostURL = {
+        id: `host-url-${this.#nextId++}`,
+        url,
+        kind: url.includes(spaceDomain) ? 'boxel-space' : 'site-name',
+        isCanonical: this.hostURLs.length === 0,
+      };
+      this.hostURLs.push(hostURL);
+      this.v1Sites = this.v1Sites.filter((site) => site.url !== url);
       return { realmURL, ...hostURL };
     });
     stub('setCanonicalHostURL', async (id: string) => {

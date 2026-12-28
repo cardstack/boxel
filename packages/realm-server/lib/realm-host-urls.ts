@@ -129,6 +129,12 @@ export class HostURLResolver {
     this.#now = opts.now ?? Date.now;
   }
 
+  // How long a process trusts a host's cached entries without hearing of a
+  // change to them.
+  get ttlMs(): number {
+    return this.#ttlMs;
+  }
+
   // The host URL the request falls under, the one with the longest path
   // prefix when more than one does. Undefined when none does.
   async resolve(requestURL: URL): Promise<HostURLMatch | undefined> {

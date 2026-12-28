@@ -44,6 +44,7 @@ import {
 import {
   checkHostURLHomePage as checkHostURLHomePageOperation,
   listHostURLs as listHostURLsOperation,
+  migrateV1Site as migrateV1SiteOperation,
   mountHostURL as mountHostURLOperation,
   RealmOperationError,
   refusalReason,
@@ -2036,6 +2037,16 @@ export default class RealmServerService
     return this.hostURLOperation(mountHostURLOperation, {
       realmURL,
       url: hostURL,
+    });
+  }
+
+  async migrateV1Site(
+    realmURL: string,
+    publishedRealmURL: string,
+  ): Promise<HostURL> {
+    return this.hostURLOperation(migrateV1SiteOperation, {
+      realmURL,
+      publishedRealmURL,
     });
   }
 

@@ -7,6 +7,7 @@ import { ensureTrailingSlash } from '@cardstack/runtime-common';
 import type {
   HostURL,
   HostURLList,
+  V1Site,
 } from '@cardstack/runtime-common/realm-operations';
 
 import type RealmServerService from '@cardstack/host/services/realm-server';
@@ -18,6 +19,8 @@ export interface HostURLState {
   hostURLs: HostURL[];
   // The Boxel Space URL the realm can be mounted at, in its owner's Space.
   boxelSpaceURL: string | undefined;
+  // The sites the realm published with v1.
+  v1Sites: V1Site[];
   loadError: string | undefined;
 }
 
@@ -102,6 +105,7 @@ export default class HostURLService extends Service {
         this.states.set(key, {
           hostURLs: previous?.hostURLs ?? [],
           boxelSpaceURL: previous?.boxelSpaceURL,
+          v1Sites: previous?.v1Sites ?? [],
           loadError: error instanceof Error ? error.message : String(error),
         });
       }
@@ -110,6 +114,7 @@ export default class HostURLService extends Service {
     let state: HostURLState = {
       hostURLs: list.hostURLs,
       boxelSpaceURL: list.boxelSpaceURL,
+      v1Sites: list.v1Sites ?? [],
       loadError: undefined,
     };
     if (this.requestIds.get(key) === requestId) {
@@ -120,6 +125,21 @@ export default class HostURLService extends Service {
 
   async mount(realmURL: string, url: string): Promise<void> {
     await this.realmServer.mountHostURL(realmURL, url);
+    await this.refresh(realmURL);
+  }
+
+  // Moves a site the realm published with v1 to a host URL at its address,
+  // and deletes the copy. Reads the list again, also after a refusal, since a
+  // migration that stopped after storing the host URL keeps it.
+  async migrateV1Site(realmURL: string, publishedRealmURL: string) {
+    try {
+      await this.realmServer.migrateV1Site(realmURL, publishedRealmURL);
+    } catch (error) {
+      await this.refresh(realmURL).catch(() => {
+        // The refusal is what the caller needs to show.
+      });
+      throw error;
+    }
     await this.refresh(realmURL);
   }
 

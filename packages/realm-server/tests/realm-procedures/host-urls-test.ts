@@ -21,6 +21,7 @@ import {
 import {
   checkHostURLHomePage,
   listHostURLs,
+  migrateV1Site,
   mountHostURL,
   unmountHostURL,
   updateHostURL,
@@ -137,6 +138,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       [mountHostURL, 'write'],
       [updateHostURL, 'write'],
       [unmountHostURL, 'write'],
+      [migrateV1Site, 'write'],
     ] as const) {
       let { descriptor } = procedure;
       assert.strictEqual(descriptor.level, level, descriptor.name);
@@ -166,6 +168,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           connect: false,
         },
       ],
+      v1Sites: [],
     });
 
     let refused = await run(listHostURLs, session(writer), target, {});

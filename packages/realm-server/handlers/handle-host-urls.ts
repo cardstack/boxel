@@ -35,6 +35,7 @@ import {
 import {
   checkHostURLHomePage,
   listHostURLs,
+  migrateV1Site,
   mountHostURL,
   unmountHostURL,
   updateHostURL,
@@ -43,6 +44,7 @@ import {
   type HostURL,
   type HostURLList,
   type MountHostURLInput,
+  type MigrateV1SiteInput,
   type MountHostURLOutcome,
   type UnmountHostURLInput,
   type UpdateHostURLInput,
@@ -59,13 +61,17 @@ import {
 //
 //   GET    /_host-urls?realm=<realm URL>  the realm's host URLs, with the
 //                                         Boxel Space URL it can be mounted
-//                                         at as `meta.boxelSpaceURL`
+//                                         at as `meta.boxelSpaceURL`, and
+//                                         its v1 sites as `meta.v1Sites`
 //   GET    /_host-urls/home-page-check?realm=<realm URL>
 //                                         whether the realm can be mounted
 //   GET    /_host-urls/visitor-access?realm=<realm URL>
 //                                         what the realm can open to
 //                                         visitors who aren't signed in
 //   POST   /_host-urls                    mount: add a host URL
+//   POST   /_host-urls/migrate-v1-site    move a site the realm published
+//                                         with v1 to a host URL at its
+//                                         address, and delete the copy
 //   PATCH  /_host-urls/:id                mark a host URL canonical, or turn
 //                                         its Connect switch on or off
 //   DELETE /_host-urls/:id                unmount: remove a host URL
@@ -86,6 +92,7 @@ import {
 const log = logger('realm-server:host-urls');
 
 const HOST_URL_TYPE = 'host-url';
+const V1_SITE_MIGRATION_TYPE = 'v1-site-migration';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -101,10 +108,10 @@ export function handleListHostURLs(server: RealmServerDeps): Handler {
     async input() {
       return {};
     },
-    async encode(ctxt, { hostURLs, boxelSpaceURL }) {
+    async encode(ctxt, { hostURLs, boxelSpaceURL, v1Sites }) {
       await sendDocument(ctxt, 200, {
         data: hostURLs.map(resource),
-        meta: boxelSpaceURL ? { boxelSpaceURL } : {},
+        meta: { ...(boxelSpaceURL ? { boxelSpaceURL } : {}), v1Sites },
       });
     },
   };
@@ -206,6 +213,43 @@ export function handleMountHostURL(server: RealmServerDeps): Handler {
   return answeringFailures(
     serve(mountHostURL, server, codec),
     answerFailure('Error mounting a host URL:'),
+  );
+}
+
+// `POST /_host-urls/migrate-v1-site`: move the site the body names, which the
+// realm it names published with v1, to a host URL at the site's address. The
+// body is a `v1-site-migration` resource with the attributes `realmURL` and
+// `publishedRealmURL`; the answer is the host URL, as a mount's is.
+export function handleMigrateV1Site(server: RealmServerDeps): Handler {
+  let codec: ServeCodec<
+    MigrateV1SiteInput,
+    MountHostURLOutcome,
+    UserRequester
+  > = {
+    async target(ctxt, deps) {
+      let read = await migrationAttributes(ctxt);
+      if ('refused' in read) {
+        return read.refused;
+      }
+      return await registeredTarget(ctxt, deps, read.realmURL.href);
+    },
+    async input(ctxt) {
+      let read = await migrationAttributes(ctxt);
+      return 'refused' in read
+        ? read.refused
+        : { publishedRealmURL: read.publishedRealmURL.href };
+    },
+    async encode(ctxt, outcome) {
+      if ('checkUnavailable' in outcome) {
+        await sendCheckUnavailable(ctxt, outcome);
+        return;
+      }
+      await sendDocument(ctxt, 201, { data: resource(outcome.mounted) });
+    },
+  };
+  return answeringFailures(
+    serve(migrateV1Site, server, codec),
+    answerFailure('Error migrating a v1 site to a host URL:'),
   );
 }
 
@@ -404,6 +448,35 @@ async function mountAttributes(
   return { realmURL, url };
 }
 
+// A migration's body: the realm URL and the v1 site it names, or why it names
+// none.
+async function migrationAttributes(
+  ctxt: Koa.Context,
+): Promise<{ realmURL: URL; publishedRealmURL: URL } | { refused: Refusal }> {
+  let body = await jsonBody(ctxt);
+  if ('refused' in body) {
+    return body;
+  }
+  let attributes = resourceAttributes(body.json, V1_SITE_MIGRATION_TYPE);
+  let realmURL =
+    typeof attributes?.realmURL === 'string'
+      ? normalizeRealmURL(attributes.realmURL)
+      : null;
+  let publishedRealmURL =
+    typeof attributes?.publishedRealmURL === 'string'
+      ? normalizeRealmURL(attributes.publishedRealmURL)
+      : null;
+  if (!realmURL || !publishedRealmURL) {
+    return {
+      refused: invalid(
+        ctxt,
+        `The request body must be a ${V1_SITE_MIGRATION_TYPE} resource with the URL attributes realmURL and publishedRealmURL`,
+      ),
+    };
+  }
+  return { realmURL, publishedRealmURL };
+}
+
 // An update's body: what to change, or why it names nothing to change.
 async function updateAttributes(
   ctxt: Koa.Context,
@@ -464,12 +537,13 @@ async function parseJSONBody(ctxt: Koa.Context): Promise<JSONBody> {
 
 function resourceAttributes(
   body: Record<string, unknown>,
+  type = HOST_URL_TYPE,
 ): Record<string, unknown> | undefined {
   let data = body.data as Record<string, unknown> | undefined;
   if (
     !data ||
     typeof data !== 'object' ||
-    data.type !== HOST_URL_TYPE ||
+    data.type !== type ||
     !data.attributes ||
     typeof data.attributes !== 'object'
   ) {

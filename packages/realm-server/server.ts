@@ -818,6 +818,7 @@ export class RealmServer {
     accountSwitcherEnabled = false,
     googleSignIn,
     connectEnabled = false,
+    hostURLCacheTTLMs,
     oauthProvider,
     oauthNewClientLimit,
     oauthUnconnectedClientCap,
@@ -911,6 +912,11 @@ export class RealmServer {
     googleSignIn?: GoogleSignInConfig;
     // Turns Boxel Connect on (see `lib/boxel-connect.ts`). Off unless set.
     connectEnabled?: boolean;
+    // How long a process trusts a host's cached host URLs without hearing of
+    // a change (`HostURLResolver`). Unset, the resolver's default. A test sets
+    // it short, since a v1 site's migration waits this long before it deletes
+    // the copy.
+    hostURLCacheTTLMs?: number;
     // Turns on Boxel's OAuth provider (see `lib/oauth-provider/`), whose
     // pages are on the secure origin, so it needs `secureOriginURL` too.
     // Unset, the provider is off and none of its routes are served.
@@ -1003,6 +1009,7 @@ export class RealmServer {
     );
     this.hostURLResolver = new HostURLResolver(this.dbAdapter, {
       mayHaveHostURLs: hostURLDomainFilter(this.hostURLDomains),
+      ...(hostURLCacheTTLMs !== undefined ? { ttlMs: hostURLCacheTTLMs } : {}),
     });
     // Pass-by-reference: handlers and the reconciler both mutate this
     // array. Copying it would create two divergent views of mounted

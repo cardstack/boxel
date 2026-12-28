@@ -1,6 +1,8 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { basename, join } from 'path';
+import fsExtra from 'fs-extra';
+import { v4 as uuidv4 } from 'uuid';
 import type { SuperTest, Test } from 'supertest';
 import type { Realm, RealmAdapter } from '@cardstack/runtime-common';
 import {
@@ -21,6 +23,9 @@ import {
   testRealmURL,
 } from './helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
+import { upsertPublishedRealmInRegistry } from '../lib/realm-registry-writes.ts';
+
+const { ensureDirSync, pathExistsSync, writeFileSync } = fsExtra;
 import {
   testOAuthProviderConfig,
   testOAuthSecureOriginURL,
@@ -64,6 +69,7 @@ module(basename(import.meta.filename), function () {
     let request: SuperTest<Test>;
     let dbAdapter: PgAdapter;
     let realmId: string;
+    let realmsRootPath: string;
     let previousOverrides: string | undefined;
 
     // The server reads the custom domains it allows when it starts.
@@ -109,7 +115,11 @@ module(basename(import.meta.filename), function () {
         testRealmAdapter = args.testRealmAdapter;
         request = args.request;
         dbAdapter = args.dbAdapter;
+        realmsRootPath = join(args.dir.name, 'realm_server_1');
       },
+      // A v1 site's migration waits this long, and a second more, before it
+      // deletes the copy.
+      hostURLCacheTTLMs: 0,
     });
 
     hooks.beforeEach(async function () {
@@ -219,6 +229,56 @@ module(basename(import.meta.filename), function () {
         param(Math.floor(Date.now() / 1000)),
         `)`,
       ]);
+    }
+
+    // A copy of the realm published with v1 at `url`, as publishing leaves
+    // one: its files under the published directory, a `published` registry
+    // row naming the realm as its source, and its permissions.
+    async function publishV1Copy(url: string): Promise<string> {
+      let diskId = uuidv4();
+      let copyDir = join(realmsRootPath, '_published', diskId);
+      ensureDirSync(copyDir);
+      writeFileSync(
+        join(copyDir, 'realm.json'),
+        realmConfigCardJSON({ name: 'Test' }),
+      );
+      writeFileSync(join(copyDir, 'hello.txt'), 'hello from the old copy');
+      await upsertPublishedRealmInRegistry(dbAdapter, {
+        publishedRealmURL: url,
+        publishedRealmId: diskId,
+        ownerUsername: 'mango',
+        sourceRealmURL: REALM_URL,
+        lastPublishedAt: Date.now(),
+      });
+      await insertPermissions(dbAdapter, new URL(url), {
+        '*': ['read'],
+        [OWNER]: ['read', 'realm-owner'],
+      });
+      return copyDir;
+    }
+
+    function migrate(publishedRealmURL: string, caller: Caller = OWNER) {
+      return request
+        .post('/_host-urls/migrate-v1-site')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Content-Type', 'application/json')
+        .set('Authorization', auth(caller))
+        .send(
+          JSON.stringify({
+            data: {
+              type: 'v1-site-migration',
+              attributes: { realmURL: REALM_URL, publishedRealmURL },
+            },
+          }),
+        );
+    }
+
+    async function isPublished(url: string): Promise<boolean> {
+      let rows = await query(dbAdapter, [
+        `SELECT 1 FROM realm_registry WHERE kind = 'published' AND url =`,
+        param(url),
+      ]);
+      return rows.length > 0;
     }
 
     async function claimOf(hostname: string) {
@@ -712,6 +772,126 @@ module(basename(import.meta.filename), function () {
         null,
         'the site name is free to claim again',
       );
+    });
+
+    test('migrates a v1 site in the owner’s Space to its address, which serves throughout, and deletes the copy', async function (assert) {
+      let copyDir = await publishV1Copy(SPACE_URL);
+      let listed = await list();
+      assert.deepEqual(listed.body.meta.v1Sites, [
+        { url: SPACE_URL, canKeepAddress: true },
+      ]);
+      let before = await getOnHost('mango.localhost', '/test/hello.txt');
+      assert.strictEqual(before.text, 'hello from the old copy');
+
+      let migration = migrate(SPACE_URL).then((response) => response);
+      let settled = false;
+      migration.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      let served: string[] = [];
+      while (!settled) {
+        let response = await getOnHost('mango.localhost', '/test/hello.txt');
+        served.push(`${response.status} ${response.text}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      let response = await migration;
+
+      assert.strictEqual(response.status, 201, 'HTTP 201 status');
+      assert.deepEqual(response.body.data.attributes, {
+        realmURL: REALM_URL,
+        url: SPACE_URL,
+        kind: 'boxel-space',
+        isCanonical: true,
+        connect: false,
+      });
+      assert.true(served.length > 1, 'the address was read while it ran');
+      assert.deepEqual(
+        served.filter(
+          (line) =>
+            line !== '200 hello from the old copy' &&
+            line !== '200 hello from the realm',
+        ),
+        [],
+        'every read while it ran got the copy or the realm',
+      );
+      let after = await getOnHost('mango.localhost', '/test/hello.txt');
+      assert.strictEqual(after.text, 'hello from the realm');
+      assert.false(await isPublished(SPACE_URL), 'the copy is unregistered');
+      assert.false(pathExistsSync(copyDir), 'the copy’s files are gone');
+      assert.deepEqual((await list()).body.meta.v1Sites, []);
+    });
+
+    test('migrating a v1 site at an unclaimed site name claims the name for the caller', async function (assert) {
+      let siteURL = 'http://oldshop.localhost/';
+      await publishV1Copy(siteURL);
+
+      let response = await migrate(siteURL);
+      assert.strictEqual(response.status, 201, 'HTTP 201 status');
+      assert.strictEqual(response.body.data.attributes.kind, 'site-name');
+      let claim = await claimOf('oldshop.localhost');
+      assert.strictEqual(claim?.realm_id, realmId, 'the claim is the realm’s');
+      assert.strictEqual(claim?.removed_at, null);
+      assert.false(await isPublished(siteURL));
+    });
+
+    test('refuses to migrate a v1 site while a visitor who is not signed in can’t view the home page, and the copy keeps serving', async function (assert) {
+      await publishV1Copy(SPACE_URL);
+      await query(dbAdapter, [
+        `DELETE FROM realm_user_permissions WHERE username = '*' AND realm_url =`,
+        param(REALM_URL),
+      ]);
+
+      let response = await migrate(SPACE_URL);
+      assert.strictEqual(response.status, 422, 'HTTP 422 status');
+      assert.true(
+        response.body.errors[0].startsWith("The site can't be migrated yet"),
+        response.body.errors[0],
+      );
+      assert.strictEqual((await list()).body.data.length, 0, 'no host URL');
+      assert.true(await isPublished(SPACE_URL), 'the copy stays');
+      let served = await getOnHost('mango.localhost', '/test/hello.txt');
+      assert.strictEqual(served.text, 'hello from the old copy');
+    });
+
+    test('a v1 site that can’t keep its address is listed as such, and its migration is refused', async function (assert) {
+      let unlistedURL = 'http://mango.localhost/k3j4h5g6/';
+      await publishV1Copy(unlistedURL);
+
+      assert.deepEqual((await list()).body.meta.v1Sites, [
+        { url: unlistedURL, canKeepAddress: false },
+      ]);
+      let response = await migrate(unlistedURL);
+      assert.strictEqual(response.status, 422, 'HTTP 422 status');
+      assert.true(
+        response.body.errors[0].includes("can't keep its address"),
+        response.body.errors[0],
+      );
+      assert.true(await isPublished(unlistedURL), 'the copy stays');
+    });
+
+    test('a migration that stopped after storing the host URL is finished by migrating again', async function (assert) {
+      await publishV1Copy(SPACE_URL);
+      let [{ id }] = (await query(dbAdapter, [
+        `INSERT INTO realm_host_urls (realm_id, kind, host, path_prefix, is_canonical, created_by) VALUES (`,
+        param(realmId),
+        `, 'boxel-space', 'mango.localhost', '/test/', true,`,
+        param(OWNER),
+        `) RETURNING id`,
+      ])) as { id: string }[];
+
+      let response = await migrate(SPACE_URL);
+      assert.strictEqual(response.status, 201, 'HTTP 201 status');
+      assert.strictEqual(response.body.data.id, id, 'the stored host URL');
+      assert.false(await isPublished(SPACE_URL), 'the copy is deleted');
+    });
+
+    test('only an administrator of the realm may migrate its v1 site, and only one it published', async function (assert) {
+      await publishV1Copy(SPACE_URL);
+      assert.strictEqual((await migrate(SPACE_URL, READER)).status, 403);
+      let notACopy = await migrate('http://mango.localhost/elsewhere/');
+      assert.strictEqual(notACopy.status, 404, 'HTTP 404 status');
+      assert.true(await isPublished(SPACE_URL), 'the copy stays');
     });
 
     // boxel-cli calls these routes with a Boxel API OAuth token. Each scope's

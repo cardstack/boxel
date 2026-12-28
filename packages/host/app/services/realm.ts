@@ -862,16 +862,7 @@ class RealmResource {
     try {
       this._unPublishingRealms.push(url);
       await this.realmServer.unpublishRealm(url);
-      if (
-        this.info &&
-        this.info.lastPublishedAt &&
-        typeof this.info.lastPublishedAt === 'object'
-      ) {
-        delete this.info.lastPublishedAt[url];
-        this.info = {
-          ...this.info,
-        };
-      }
+      this.forgetPublishedRealm(url);
     } catch (error) {
       // Log for observability, then propagate so callers (e.g.
       // UnpublishRealmTool) can report the failure.
@@ -879,6 +870,20 @@ class RealmResource {
       throw error;
     } finally {
       this._unPublishingRealms.splice(this._unPublishingRealms.indexOf(url), 1);
+    }
+  }
+
+  // Drops a published realm from the realm's info once the server deleted it.
+  forgetPublishedRealm(url: string) {
+    if (
+      this.info &&
+      this.info.lastPublishedAt &&
+      typeof this.info.lastPublishedAt === 'object'
+    ) {
+      delete this.info.lastPublishedAt[url];
+      this.info = {
+        ...this.info,
+      };
     }
   }
 
@@ -1787,6 +1792,14 @@ export default class RealmService extends Service {
   async unpublish(realmURL: string, publishedRealmURL: string) {
     let resource = this.getOrCreateRealmResource(realmURL);
     return await resource.unpublish(publishedRealmURL);
+  }
+
+  // Drops a site the realm published with v1 from the realm's info, once a
+  // migration to a host URL deleted it.
+  forgetV1Site(realmURL: string, publishedRealmURL: string) {
+    this.getOrCreateRealmResource(
+      ensureTrailingSlash(realmURL),
+    ).forgetPublishedRealm(publishedRealmURL);
   }
 
   async cancelIndexingJob(realmURL: string): Promise<void> {

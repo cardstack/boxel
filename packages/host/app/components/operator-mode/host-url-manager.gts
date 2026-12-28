@@ -55,7 +55,8 @@ const HOME_PAGE_RECHECK_ATTEMPTS = 20;
 // (its host URLs), mounts it at more, marks one canonical and unmounts them
 // (ADR 033). A host URL serves the realm live, so there is nothing to publish
 // and no progress to show. Sites published with v1 are frozen copies: the
-// dialog lists them with one action, Remove.
+// dialog lists them with Remove, and with Migrate site when the realm can
+// take over the site's address. A message at the top explains the move.
 
 interface ContentArgs {
   realmURL: string;
@@ -127,6 +128,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   @tracked private newCanonicalId: string | undefined;
   // The v1 site whose removal waits for the user to confirm it.
   @tracked private removingV1Site: string | undefined;
+  // The v1 site being migrated.
+  @tracked private migratingURL: string | undefined;
   private toasts = new ToastStore();
 
   constructor(owner: Owner, args: ContentArgs) {
@@ -233,7 +236,11 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         url: this.customDomainURL,
       });
     }
-    return targets.filter(({ url }) => !this.isMounted(url));
+    // A v1 site's address that the realm can take over is offered as its
+    // migration instead: the server refuses a mount while the copy is there.
+    return targets.filter(
+      ({ url }) => !this.isMounted(url) && !this.isMigratableV1Site(url),
+    );
   }
 
   private get hasMountTargets() {
@@ -253,6 +260,92 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     return this.hostURLs.some(
       (hostURL) => hostAndPath(hostURL.url) === address,
     );
+  }
+
+  // ── Sites published with v1 ──
+
+  // Whether migrating the v1 site keeps its address, as the server lists it.
+  // A site the list doesn't name yet, or a server that doesn't say, gets no
+  // Migrate site button.
+  private canKeepAddress = (url: string): boolean => {
+    let address = hostAndPath(url);
+    let v1Sites = this.hostUrlService.stateFor(this.args.realmURL)?.v1Sites;
+    return Boolean(
+      v1Sites?.some(
+        (site) => site.canKeepAddress && hostAndPath(site.url) === address,
+      ),
+    );
+  };
+
+  private isMigratableV1Site(url: string): boolean {
+    let address = hostAndPath(url);
+    return this.args.v1SiteURLs.some(
+      (v1URL) => hostAndPath(v1URL) === address && this.canKeepAddress(v1URL),
+    );
+  }
+
+  private get hasMigratableV1Site(): boolean {
+    return this.args.v1SiteURLs.some((url) => this.canKeepAddress(url));
+  }
+
+  private get hasSeveralV1Sites(): boolean {
+    return this.args.v1SiteURLs.length > 1;
+  }
+
+  private get v1NoticeTitle(): string {
+    return this.hasSeveralV1Sites
+      ? 'This workspace has sites published the old way'
+      : 'This workspace has a site published the old way';
+  }
+
+  private get canonicalHostURL(): HostURL | undefined {
+    return this.hostURLs.find(({ isCanonical }) => isCanonical);
+  }
+
+  private isMigrating = (url: string) => this.migratingURL === url;
+
+  private isRemovingV1Site = (url: string) =>
+    this.isPending(url) && !this.isMigrating(url);
+
+  // A migration waits for step 1: the server refuses one until visitors who
+  // aren't signed in can view the home page.
+  private isMigrateDisabled = (url: string) =>
+    !this.canMount || (this.pendingURL !== undefined && !this.isMigrating(url));
+
+  private isRemoveV1SiteDisabled = (url: string) =>
+    this.pendingURL !== undefined && !this.isRemovingV1Site(url);
+
+  private migrateV1SiteTask = task(async (url: string) => {
+    this.removingV1Site = undefined;
+    this.setError(url, undefined);
+    let migrated = false;
+    this.migratingURL = url;
+    try {
+      await this.changing(url, async () => {
+        try {
+          await this.hostUrlService.migrateV1Site(this.args.realmURL, url);
+          migrated = true;
+        } catch (error) {
+          this.setError(url, error);
+        }
+      });
+    } finally {
+      this.migratingURL = undefined;
+    }
+    if (migrated) {
+      this.realm.forgetV1Site(this.args.realmURL, url);
+      this.toasts.show({
+        title: `${displayURL(url)} now serves this workspace`,
+        message:
+          'The old copy is deleted. The site now updates by itself as you edit.',
+        tone: 'success',
+      });
+    }
+  });
+
+  @action
+  private migrateV1Site(url: string) {
+    this.migrateV1SiteTask.perform(url);
   }
 
   private errorFor = (url: string) => this.errors.get(url);
@@ -588,6 +681,66 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         </:action>
       </Alert>
     {{else}}
+      {{#if @v1SiteURLs.length}}
+        <Alert
+          class='v1-notice'
+          @tone='info'
+          @title={{this.v1NoticeTitle}}
+          data-test-v1-notice
+        >
+          <p class='notice-text'>
+            Until now, you had to publish again every time you made changes.
+            With the new way, your site updates by itself as you edit. That
+            includes unfinished changes, so visitors may see those too.
+          </p>
+          {{#if this.hasMigratableV1Site}}
+            <p class='notice-text'>
+              To start using it, migrate your
+              {{if this.hasSeveralV1Sites 'sites' 'site'}}:
+            </p>
+            <ol class='steps'>
+              <li data-test-v1-step='1'>
+                <strong>Step 1:</strong>
+                Choose what visitors can see, and save.
+                {{#if this.canMount}}
+                  <Chip
+                    @label='Done'
+                    @tone='success'
+                    @dot={{false}}
+                    data-test-v1-step-done
+                  />
+                {{else}}
+                  <span class='step-status' data-test-v1-step-to-do>
+                    Not done yet: visitors who aren’t signed in can’t view the
+                    home page. Choose under “Who can see it”.
+                  </span>
+                {{/if}}
+              </li>
+              <li data-test-v1-step='2'>
+                <strong>Step 2:</strong>
+                Press
+                <strong>Migrate site</strong>. Your workspace takes over the
+                same address, and the old copy is deleted. This can’t be undone.
+              </li>
+            </ol>
+            <p class='notice-text'>
+              Not ready? Your old
+              {{if this.hasSeveralV1Sites 'sites keep' 'site keeps'}}
+              working as
+              {{if this.hasSeveralV1Sites 'they are' 'it is'}}.
+            </p>
+          {{else}}
+            <p class='notice-text' data-test-v1-notice-cannot-keep>
+              {{if this.hasSeveralV1Sites 'Their addresses' 'Its address'}}
+              can’t carry over to the new way. To start using it, mount the
+              workspace at a new address below. Your old
+              {{if this.hasSeveralV1Sites 'sites keep' 'site keeps'}}
+              working until you remove
+              {{if this.hasSeveralV1Sites 'them' 'it'}}.
+            </p>
+          {{/if}}
+        </Alert>
+      {{/if}}
       <DanglingRoutingWarning @rules={{this.danglingRules}} />
       <section class='section' aria-labelledby='host-urls-mounted'>
         <h3 id='host-urls-mounted' class='section-title'>Mounted at</h3>
@@ -873,16 +1026,68 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
                   >{{displayURL url}}</Link>
                 </div>
                 <div class='row-actions'>
+                  {{#if (this.canKeepAddress url)}}
+                    <Button
+                      @tone='primary'
+                      @appearance='accent'
+                      @size='sm'
+                      @busy={{this.isMigrating url}}
+                      @disabled={{this.isMigrateDisabled url}}
+                      {{on 'click' (fn this.migrateV1Site url)}}
+                      data-test-migrate-v1-site={{url}}
+                    >Migrate site</Button>
+                  {{/if}}
                   <Button
                     @tone='neutral'
                     @appearance='outlined'
                     @size='sm'
-                    @busy={{this.isPending url}}
-                    @disabled={{this.waitsForOther url}}
+                    @busy={{this.isRemovingV1Site url}}
+                    @disabled={{this.isRemoveV1SiteDisabled url}}
                     {{on 'click' (fn this.askToRemoveV1Site url)}}
                     data-test-remove-v1-site={{url}}
                   >Remove</Button>
                 </div>
+                {{#if (this.canKeepAddress url)}}
+                  {{#if (this.isMigrating url)}}
+                    <p
+                      class='row-note muted'
+                      role='status'
+                      data-test-v1-site-migrating={{url}}
+                    >
+                      Migrating. The address keeps working while the workspace
+                      takes over, which takes about half a minute.
+                    </p>
+                  {{else if this.canMount}}
+                    {{#if this.canonicalHostURL}}
+                      <p
+                        class='row-note muted'
+                        data-test-v1-site-redirect-note={{url}}
+                      >
+                        The workspace’s canonical address is
+                        {{displayURL this.canonicalHostURL.url}}, so once
+                        migrated, pages opened here redirect there. You can make
+                        this address canonical instead.
+                      </p>
+                    {{/if}}
+                  {{else}}
+                    <p
+                      class='row-note muted'
+                      data-test-v1-site-needs-step-1={{url}}
+                    >
+                      Do step 1 first: visitors who aren’t signed in must be
+                      able to view the home page.
+                    </p>
+                  {{/if}}
+                {{else}}
+                  <p
+                    class='row-note muted'
+                    data-test-v1-site-cannot-keep-address={{url}}
+                  >
+                    This address can’t carry over to the new way. Mount the
+                    workspace at a new address instead. This site keeps working
+                    until you remove it.
+                  </p>
+                {{/if}}
                 {{#let (this.errorFor url) as |error|}}
                   {{#if error}}
                     <p
@@ -1016,6 +1221,27 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       }
       .confirm-text {
         margin: 0 0 var(--boxel-sp-xs);
+        overflow-wrap: break-word;
+      }
+      .v1-notice {
+        margin-bottom: var(--boxel-sp-lg);
+      }
+      .notice-text {
+        margin: 0 0 var(--boxel-sp-xs);
+      }
+      .steps {
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-xxs);
+        margin: 0 0 var(--boxel-sp-xs);
+        padding: 0;
+        list-style: none;
+      }
+      .step-status {
+        display: block;
+      }
+      .row-note {
+        grid-column: 1 / -1;
         overflow-wrap: break-word;
       }
     </style>
