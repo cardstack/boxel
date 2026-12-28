@@ -16,15 +16,23 @@ const agents = readFileSync(
   join(import.meta.dirname, '..', 'AGENTS.md'),
   'utf8',
 );
-const tags = [
+const links = [
   ...agents.matchAll(
-    /https:\/\/(?:raw\.githubusercontent\.com\/cardstack\/boxel-skills\/(?:refs\/tags\/)?|github\.com\/cardstack\/boxel-skills\/(?:blob|tree)\/)([^/\s)]+)\//g,
+    /https:\/\/(?:raw\.githubusercontent\.com\/cardstack\/boxel-skills\/(?:refs\/tags\/)?|github\.com\/cardstack\/boxel-skills\/(?:blob|tree)\/)([^/\s)]+)\/(\S*[^\s).,;`>])/g,
   ),
-].map(([, tag]) => tag);
-
-if (tags.length === 0) {
+];
+const tags = links.map(([, tag]) => tag);
+// The files Code Review Rules tells Codex to read.
+const REQUIRED = [
+  'skills/boxel-ui-guidelines/references/ui-review-procedure.md',
+  'skills/boxel-ui-guidelines/references/checklist.md',
+  'skills/boxel-ui-guidelines/references/theme-token-contract.md',
+];
+const linkedPaths = new Set(links.map(([, , path]) => path));
+const missing = REQUIRED.filter((path) => !linkedPaths.has(path));
+if (missing.length > 0) {
   process.stderr.write(
-    'check-boxel-skills-links: AGENTS.md has no boxel-skills links. Code Review Rules should link the boxel-ui-guidelines files at the pinned tag.\n',
+    `check-boxel-skills-links: AGENTS.md's Code Review Rules should link boxel-skills' ${missing.join(', ')} at the pinned tag.\n`,
   );
   process.exit(1);
 }
