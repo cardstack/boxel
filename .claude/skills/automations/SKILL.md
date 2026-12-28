@@ -1105,7 +1105,8 @@ And the run's reads:
   (`Realm.#stagedRenderingRefusal`), since indexing never sees the overlay.
 - **Realm-wide reports** (`_types`, `_publishability`, `_indexing-errors`,
   `_host-routes`): refused (406) once the run has staged anything in the
-  realm (`Realm.#unlessRunStaged`).
+  realm (each report's procedure returns `runStagedRefusal`, in
+  `realm-procedures/procedures/indexing-errors.ts`).
 - **`_mtimes`** lists the run's staged files and leaves out its removals, and
   a card+source read with no extension resolves among the files the run
   sees.
