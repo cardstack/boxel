@@ -22,6 +22,7 @@ import {
   TS_FILE_DEF,
   VISITOR_RULE_SOURCE,
   visitorAccess,
+  type VisitorAccessFoundType,
   type VisitorAccessRule,
 } from '../lib/visitor-access.ts';
 import { visitorHostRouteLookups } from '../lib/host-route-lookups.ts';
@@ -58,6 +59,8 @@ import { installRealmServerAssertOwnRealmServerBypassPatch } from './helpers/pre
 //   dialog proposes for it.
 // - Querying holds the site with a home card whose query-backed field names
 //   the second author, and its policy lets a visitor read the home card.
+// - Getting holds the site with a home card that lists every author with
+//   `getCards`, and a third author beside the linked one in `people/`.
 //
 // The home card links to two posts, each post links to its author, and a
 // draft post and a second author are linked from nothing.
@@ -68,6 +71,7 @@ const ROUTED_OPENED = 'http://127.0.0.1:4444/visitor-routed-opened/';
 const QUERYING = 'http://127.0.0.1:4444/visitor-querying/';
 const SEARCHING = 'http://127.0.0.1:4444/visitor-searching/';
 const SEARCHING_LINKS = 'http://127.0.0.1:4444/visitor-searching-links/';
+const GETTING = 'http://127.0.0.1:4444/visitor-getting/';
 const OWNER = '@owner:localhost';
 // The address the realm server sets on a visitor's request. The realm refuses
 // a visitor who isn't signed in when the request has no address.
@@ -172,6 +176,39 @@ const SEARCHING_HOME_MODULE = `
             {{/each}}
           </@context.searchResultsComponent>
         {{/if}}
+      </template>
+    };
+  }
+`;
+
+// A home card whose template lists every author with `getCards`: Ada, whom
+// its posts link to, and Bob and Carol, whom nothing links to. Carol is
+// stored beside Ada in `people/`.
+const GETTING_HOME_MODULE = `
+  import { contains, field, linksToMany, CardDef, Component } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  import { Post } from "./post";
+  export class Home extends CardDef {
+    @field headline = contains(StringField);
+    @field posts = linksToMany(Post);
+    static isolated = class Isolated extends Component<typeof this> {
+      authors = this.args.context?.getCards
+        ? this.args.context.getCards(
+            this,
+            () => ({
+              filter: {
+                type: { module: new URL('./author', import.meta.url).href, name: 'Author' },
+              },
+            }),
+            () => [new URL('./', import.meta.url).href],
+          )
+        : undefined;
+      <template>
+        <h1><@fields.headline /></h1>
+        <@fields.posts />
+        {{#each this.authors.instances as |author|}}
+          <span class="found">{{author.id}}</span>
+        {{/each}}
       </template>
     };
   }
@@ -511,6 +548,15 @@ module(basename(import.meta.filename), function (hooks) {
               { headline: 'Third' },
               { author: { links: { self: '../secret/bob' } } },
             ),
+          },
+          permissions: { ...ownerOnly },
+        },
+        {
+          realmURL: new URL(GETTING),
+          fileSystem: {
+            ...siteFiles(realmConfigCardJSON({ name: 'Getting' })),
+            'home.gts': GETTING_HOME_MODULE,
+            'people/carol.json': card('../author', 'Author', { name: 'Carol' }),
           },
           permissions: { ...ownerOnly },
         },
@@ -955,6 +1001,57 @@ module(basename(import.meta.filename), function (hooks) {
       },
       'its type is opened to searches, so the search shows a visitor the linked author',
     );
+  });
+
+  test('a card getCards lists is found, and a found card in a folder the linked cards open is shown with no choice', async function (assert) {
+    let getting = realm(GETTING);
+    await settlePrerenderHtmlJobs(db, GETTING, { timeout: 120_000 });
+    let home = await prerenderedHtmlRowFor(db, `${GETTING}index.json`);
+    let searched =
+      (home?.diagnostics as { templateSearchResults?: string[] } | null)
+        ?.templateSearchResults ?? [];
+    assert.true(
+      searched.some((id) => id.endsWith('secret/bob')),
+      `the row records the authors getCards returned: ${searched}`,
+    );
+    let summary = (types: VisitorAccessFoundType[]) =>
+      types.map(({ targetType, cards, paths }) => ({
+        name: targetType.name,
+        ids: cards.map(({ id }) => id),
+        paths,
+      }));
+    let authorRule = (linked: { rules: VisitorAccessRule[] }) =>
+      linked.rules.find(({ targetType }) => targetType.name === 'Author');
+
+    let linked = (await visitorAccess(getting, db)).options.linked!;
+    assert.deepEqual(
+      summary(linked.foundTypes),
+      [{ name: 'Author', ids: [`${GETTING}secret/bob`], paths: ['secret/'] }],
+      "only the author outside the linked authors' folder is a choice",
+    );
+    assert.deepEqual(
+      summary(linked.foundInOpenFolders),
+      [{ name: 'Author', ids: [`${GETTING}people/carol`], paths: ['people/'] }],
+      "the author in the linked authors' folder is listed as shown anyway",
+    );
+    assert.deepEqual(authorRule(linked)?.paths, ['people/']);
+    assert.true(
+      linked.preview.private.some(({ id }) => id === `${GETTING}secret/bob`),
+      'the unchosen author stays private',
+    );
+
+    // Saving the unchosen proposal leaves the type unchosen.
+    await getting.write('policy.json', policyJSON(linked.rules));
+    await getting.write(
+      'realm.json',
+      realmConfigCardJSON({ name: 'Getting', policy: `${GETTING}policy` }),
+    );
+    let saved = (await visitorAccess(getting, db)).options.linked!;
+    assert.false(
+      saved.foundTypes[0]?.included,
+      'a folder opened for the linked authors does not choose the type',
+    );
+    assert.deepEqual(saved.rules, linked.rules);
   });
 
   test("a card a visitor may read answers its query-backed fields with what the visitor's own search finds, and the proposed rules open what they name", async function (assert) {

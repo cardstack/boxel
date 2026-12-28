@@ -467,6 +467,9 @@ export interface VisitorAccessReport {
         rules: VisitorAccessRule[];
         preview: VisitorAccessPreview;
         foundTypes: VisitorAccessFoundType[];
+        // Found cards in a folder the rules open for the linked cards of
+        // their type: they are opened whatever is chosen.
+        foundInOpenFolders: VisitorAccessFoundType[];
       }
     >
   >;

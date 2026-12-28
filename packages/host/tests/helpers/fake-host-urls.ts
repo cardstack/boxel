@@ -75,6 +75,7 @@ export function visitorAccessOptions(): VisitorAccessReport['options'] {
         unjudgedGrants: 0,
       },
       foundTypes: [],
+      foundInOpenFolders: [],
     },
   };
 }

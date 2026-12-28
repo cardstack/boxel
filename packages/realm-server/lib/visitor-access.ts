@@ -45,9 +45,11 @@ import { realmHoldsExtensionlessSourceModule } from './realm-routing.ts';
 // home card or a route is a found card. Its type is not opened unless the
 // person opening the site chooses it: the report lists each such type with
 // its found cards, and the walk leaves out the found cards of the types not
-// chosen, with the cards only they link to. When nothing is chosen, the
-// realm's own rules decide: a type stays chosen when the dialog's saved rules
-// open it to searches in every folder its found cards are stored in.
+// chosen, with the cards only they link to. A found card in a folder the
+// rules open for the linked cards of its type is opened anyway, so it is
+// listed apart, as no choice. When nothing is chosen, the realm's own rules
+// decide: a type stays chosen when the dialog's saved rules open it to
+// searches in any folder its found cards are stored in.
 //
 // Nothing narrower is offered. A visitor's read leaves out the linked cards
 // they may not read (ADR 062 §1.5), so opening only the home card would show
@@ -161,6 +163,9 @@ export interface VisitorAccessProposal {
   rules: VisitorAccessRule[];
   preview: VisitorAccessPreview;
   foundTypes: VisitorAccessFoundType[];
+  // The found cards in a folder the rules open for the linked cards of their
+  // type, which the rules open whatever is chosen, by type.
+  foundInOpenFolders: VisitorAccessFoundType[];
 }
 
 export interface VisitorAccessReport {
@@ -232,29 +237,72 @@ export async function visitorAccess(
     return links;
   };
   let queryTargets = async (id: string) => (await linksOf(id)).queryResults;
+  // Each walk reads every card's modules, and a proposal walks more than
+  // once, so each card's are read once.
+  let modulesByCard = new Map<string, Promise<string[]>>();
+  let modulesOf = (id: string) => {
+    let modules = modulesByCard.get(id);
+    if (!modules) {
+      modules = cardModules(realm, id);
+      modulesByCard.set(id, modules);
+    }
+    return modules;
+  };
 
   let seeds = [
     homeCardId,
     ...routes.cardIds,
     ...routeServedCards(realm, rows, routes),
   ];
-  let fullReach = await reach(realm, rows, seeds, queryTargets);
+  let fullReach = await reach(realm, rows, seeds, queryTargets, modulesOf);
+  let walk = (skip: Set<string>) =>
+    skip.size > 0
+      ? reach(realm, rows, seeds, queryTargets, modulesOf, skip)
+      : Promise.resolve(fullReach);
   // The found cards: what a template's search returned that no link and no
   // query-backed field leads to from the seeds. A card a found card links to
-  // is not found itself: it is walked when the found card is.
+  // is not found itself: it is walked when the found card is. A found card
+  // past the walk's limit is found too, so it is never opened unchosen.
   let linked = await linkedFromSeeds(rows, seeds, fullReach, linksOf);
-  let found = [...searchResults(realm, rows, fullReach)]
+  let found = [...searchResults(realm, rows, fullReach.cards)]
     .filter((id) => !linked.has(id))
     .sort();
-  let foundByType = new Map<string, string[]>();
-  for (let id of found) {
-    let typeKey = rows.get(id)!.typeKey;
-    if (typeKey) {
-      foundByType.set(typeKey, [...(foundByType.get(typeKey) ?? []), id]);
+  // A rule names folders, so a found card in a folder the rules open for the
+  // other cards of its type is opened whatever is chosen. Only the found
+  // cards outside those folders are a choice. Opening a folder can walk more
+  // cards, which open more folders, so this repeats until nothing changes.
+  let inOpenFolder = new Set<string>();
+  let unchosenReach: Reach;
+  for (;;) {
+    let choosable = found.filter((id) => !inOpenFolder.has(id));
+    unchosenReach = await walk(new Set(choosable));
+    let open = cardPathsByType(realm, rows, unchosenReach, routes.typeKeys);
+    let more = choosable.filter((id) =>
+      open
+        .get(rows.get(id)!.typeKey ?? '')
+        ?.has(pathFor(cardLocalPath(realm, id))),
+    );
+    if (more.length === 0) {
+      break;
     }
+    more.forEach((id) => inOpenFolder.add(id));
   }
+  let byType = (ids: string[]) => {
+    let result = new Map<string, string[]>();
+    for (let id of ids) {
+      let typeKey = rows.get(id)!.typeKey;
+      if (typeKey) {
+        result.set(typeKey, [...(result.get(typeKey) ?? []), id]);
+      }
+    }
+    return result;
+  };
+  let foundByType = byType(found.filter((id) => !inOpenFolder.has(id)));
   let foundPaths = (ids: string[]) =>
     new Set(ids.map((id) => pathFor(cardLocalPath(realm, id))));
+  // With nothing chosen, a type stays chosen when the dialog's saved rules
+  // open it to searches in any of its found cards' folders. A found card in
+  // a folder they don't open yet is opened when the rules are saved again.
   let chosen = new Set(
     [...foundByType]
       .filter(([key, ids]) => {
@@ -264,47 +312,57 @@ export async function visitorAccess(
         let searchedPaths = kept.searchedByDialog.get(key);
         return (
           searchedPaths !== undefined &&
-          [...foundPaths(ids)].every((path) => searchedPaths.has(path))
+          [...foundPaths(ids)].some((path) => searchedPaths.has(path))
         );
       })
       .map(([key]) => key),
   );
   // The walk again, without the found cards of the types not chosen.
   let skipped = new Set(
-    found.filter((id) => !chosen.has(rows.get(id)!.typeKey ?? '')),
+    [...foundByType]
+      .filter(([key]) => !chosen.has(key))
+      .flatMap(([, ids]) => ids),
   );
-  let linkedReach =
-    skipped.size > 0
-      ? await reach(realm, rows, seeds, queryTargets, skipped)
-      : fullReach;
+  let linkedReach = chosen.size > 0 ? await walk(skipped) : unchosenReach;
   // A template's search shows a visitor only what a `query` grant opens, so
   // every type whose search results the rules open is opened to searches:
-  // the chosen found types, and a type whose results are all linked.
+  // the chosen found types, and a type whose results are linked.
   let searchedTypes = new Set<string>();
-  for (let id of searchResults(realm, rows, linkedReach)) {
+  for (let id of searchResults(realm, rows, linkedReach.cards)) {
     let typeKey = rows.get(id)!.typeKey;
-    if (typeKey) {
+    if (typeKey && linkedReach.cards.has(id)) {
       searchedTypes.add(typeKey);
     }
   }
   let linkedRules = rulesFor(realm, rows, linkedReach, routes, searchedTypes);
-  let foundTypes: VisitorAccessFoundType[] = [];
-  for (let [typeKey, ids] of foundByType) {
-    let ref = codeRefFromInternalKey(typeKey);
-    if (!ref) {
-      continue;
+  let foundTypesOf = (
+    ids: Map<string, string[]>,
+    included: (typeKey: string) => boolean,
+  ) => {
+    let result: VisitorAccessFoundType[] = [];
+    for (let [typeKey, typeIds] of ids) {
+      let ref = codeRefFromInternalKey(typeKey);
+      if (!ref) {
+        continue;
+      }
+      result.push({
+        targetType: { module: ref.module, name: ref.name },
+        included: included(typeKey),
+        cards: typeIds.slice(0, MAX_CARDS_LISTED).map((id) => ({
+          id,
+          ...(rows.get(id)?.title ? { title: rows.get(id)!.title } : {}),
+        })),
+        count: typeIds.length,
+        paths: sortedPaths(foundPaths(typeIds)),
+      });
     }
-    foundTypes.push({
-      targetType: { module: ref.module, name: ref.name },
-      included: chosen.has(typeKey),
-      cards: ids.slice(0, MAX_CARDS_LISTED).map((id) => ({
-        id,
-        ...(rows.get(id)?.title ? { title: rows.get(id)!.title } : {}),
-      })),
-      count: ids.length,
-      paths: sortedPaths(foundPaths(ids)),
-    });
-  }
+    return result;
+  };
+  let foundTypes = foundTypesOf(foundByType, (key) => chosen.has(key));
+  let foundInOpenFolders = foundTypesOf(
+    byType(found.filter((id) => inOpenFolder.has(id))),
+    () => true,
+  );
 
   return {
     ...base,
@@ -320,6 +378,7 @@ export async function visitorAccess(
           policyCard,
         }),
         foundTypes,
+        foundInOpenFolders,
       },
     },
   };
@@ -637,6 +696,7 @@ async function reach(
   rows: Map<string, IndexRow>,
   seeds: string[],
   queryTargets: (id: string) => Promise<IndexRow[]>,
+  modulesOf: (id: string) => Promise<string[]>,
   skip: Set<string> = new Set(),
 ): Promise<Reach> {
   let result: Reach = {
@@ -656,7 +716,7 @@ async function reach(
       break;
     }
     result.cards.add(id);
-    for (let module of await cardModules(realm, id)) {
+    for (let module of await modulesOf(id)) {
       result.modules.add(module);
     }
     let row = rows.get(id)!;
@@ -741,19 +801,20 @@ async function cardLinks(
   return targets;
 }
 
-// The cards in this realm that a search in the template of a card the walk
-// reached returned when the card's HTML was rendered.
+// The cards in this realm that a search in the template of one of the `cards`
+// returned when the card's HTML was rendered, whether or not a walk reached
+// them.
 function searchResults(
   realm: Realm,
   rows: Map<string, IndexRow>,
-  reached: Reach,
+  cards: Iterable<string>,
 ): Set<string> {
   let result = new Set<string>();
-  for (let id of reached.cards) {
+  for (let id of cards) {
     for (let searched of rows.get(id)!.searched) {
       let url = depURL(realm, searched);
       let row = url ? rowFor(rows, url) : undefined;
-      if (row?.kind === 'instance' && reached.cards.has(row.url.href)) {
+      if (row?.kind === 'instance') {
         result.add(row.url.href);
       }
     }
@@ -830,22 +891,14 @@ function cardLocalPath(realm: Realm, id: string): string {
   return `${realm.paths.local(new URL(id))}.json`;
 }
 
-function rulesFor(
+// The paths the card rules name for each type, by type key: the folders the
+// reached cards are stored in.
+function cardPathsByType(
   realm: Realm,
   rows: Map<string, IndexRow>,
   reached: Reach,
-  { typeKeys: routeTypes, folders: routeFolders }: RouteSeeds,
-  // The types a template's search shows: a search runs only under a `query`
-  // grant, so without one the search finds nothing when the page is drawn
-  // for a visitor.
-  searchedTypes: Set<string>,
-): VisitorAccessRule[] {
-  let grant = (operation: 'read' | 'query' | 'readSource') => [
-    { operation, where: ANONYMOUS_VISITOR },
-    { operation },
-  ];
-
-  // Card rules, one for each type, naming where its cards are stored.
+  routeTypes: string[],
+): Map<string, Set<string>> {
   let pathsByType = new Map<string, Set<string>>();
   let addPath = (typeKey: string, path: string) => {
     let paths = pathsByType.get(typeKey) ?? new Set<string>();
@@ -868,6 +921,26 @@ function rulesFor(
       }
     }
   }
+  return pathsByType;
+}
+
+function rulesFor(
+  realm: Realm,
+  rows: Map<string, IndexRow>,
+  reached: Reach,
+  { typeKeys: routeTypes, folders: routeFolders }: RouteSeeds,
+  // The types a template's search shows: a search runs only under a `query`
+  // grant, so without one the search finds nothing when the page is drawn
+  // for a visitor.
+  searchedTypes: Set<string>,
+): VisitorAccessRule[] {
+  let grant = (operation: 'read' | 'query' | 'readSource') => [
+    { operation, where: ANONYMOUS_VISITOR },
+    { operation },
+  ];
+
+  // Card rules, one for each type, naming where its cards are stored.
+  let pathsByType = cardPathsByType(realm, rows, reached, routeTypes);
   let rules: VisitorAccessRule[] = [];
   for (let [typeKey, paths] of [...pathsByType].sort(([a], [b]) =>
     a.localeCompare(b),
