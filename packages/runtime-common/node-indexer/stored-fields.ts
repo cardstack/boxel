@@ -43,15 +43,23 @@ export interface StoredFields {
   // file says so.
   definition: ResolvedDefinition;
   isCard: boolean;
+  // The id of the card whose file holds the value, which its references are
+  // relative to. A formula can put a compound value of a linked card in
+  // another card's field.
+  base: RealmResourceIdentifier;
   // By field name. The file has no computed fields: `evaluateComputedFields`
   // adds those that have a value. A primitive or a link the file
   // doesn't have is left out, where one it holds `null` for is `null`. A
+  // computed primitive that is `undefined` in JavaScript is present, as that. A
   // missing compound value is present, as an empty one, and a missing
   // `containsMany` as an empty list.
   values: Map<string, StoredValue>;
   // The subtypes the file names for contained values, by field name, or
   // `field.N` for an item of a list.
   subtypes: Map<string, ResolvedDefinition>;
+  // The computed fields that have no value because it would depend on a
+  // query's results. Empty until `evaluateComputedFields` runs.
+  queryDependent: Set<string>;
 }
 
 export type StoredValue =
@@ -108,7 +116,14 @@ async function readFields(
       }
     }
   }
-  return { definition, isCard, values, subtypes };
+  return {
+    definition,
+    isCard,
+    base: context.id,
+    values,
+    subtypes,
+    queryDependent: new Set(),
+  };
 }
 
 // The resource's own links by field name, those of a `linksToMany` gathered
