@@ -15,6 +15,7 @@ import {
 import type { ModuleIR } from '../module-ir/types.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
+import { definitionHash, sourceHash } from './definition-hashes.ts';
 
 // What a Node build stores for a module: this file shapes the entry, so
 // `indexer_version` hashes it, and everything it needs from outside the hash
@@ -139,17 +140,30 @@ export async function buildDefinitionEntry(
     let status = culprit === 'missing' ? 404 : culprit?.parseError ? 406 : 500;
     return errorEntry(error.message, status);
   }
+  // Every definition of the module is built from all it reached, so each
+  // records the same sources.
+  let sources = sourceHash(
+    new Map(
+      [...reached].map(([dep, ir]) => [
+        dep,
+        ir === 'missing' ? ir : ir.contentHash,
+      ]),
+    ),
+  );
   let definitions: DefinitionBuildResult['definitions'] = {};
   if ('definitions' in resolved) {
     for (let [name, entry] of Object.entries(resolved.definitions)) {
       if ('definition' in entry) {
+        let types = typesOf(entry.definition).map(keyFor);
         definitions[
           keyFor({ module: trimExecutableExtension(identifier), name })
         ] = {
           type: 'definition',
           definition: entry.definition,
           moduleURL: trimExecutableExtension(moduleURL),
-          types: typesOf(entry.definition).map(keyFor),
+          types,
+          sourceHash: sources,
+          definitionHash: definitionHash(entry.definition, types),
         };
       }
     }

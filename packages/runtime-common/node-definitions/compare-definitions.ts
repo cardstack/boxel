@@ -7,6 +7,7 @@ import type {
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import { joinKey } from '../index-runner/compare-index-results.ts';
 import { isPlainObject } from '../is-plain-object.ts';
+import { DEFINITION_CODES, FIELD_CODES } from './definition-hashes.ts';
 
 // How the definition the Node builder resolves for an export compares with the
 // one a prerender tab builds.
@@ -18,26 +19,6 @@ import { isPlainObject } from '../is-plain-object.ts';
 export type DefinitionVerdict = 'match' | 'mismatch' | 'rejected';
 
 // What about a definition, or about one of its fields, differs.
-const DEFINITION_CODES = {
-  type: 'kind',
-  codeRef: 'code-ref',
-  displayName: 'display-name',
-  operations: 'operations',
-} as const satisfies Record<
-  Exclude<keyof Definition, 'fields' | 'fieldDefs'>,
-  string
->;
-
-const FIELD_CODES = {
-  type: 'field-kind',
-  isPrimitive: 'is-primitive',
-  isComputed: 'is-computed',
-  fieldOrCard: 'field-type',
-  serializerName: 'serializer-name',
-  query: 'query',
-  searchable: 'searchable',
-} as const satisfies Record<keyof FieldDefinition, string>;
-
 export type DefinitionDifferenceCode =
   | (typeof DEFINITION_CODES)[keyof typeof DEFINITION_CODES]
   | (typeof FIELD_CODES)[keyof typeof FIELD_CODES]

@@ -1,0 +1,97 @@
+---
+status: proposed
+date: 2026-12-28
+scope:
+  - packages/runtime-common/node-definitions/**
+  - packages/runtime-common/definition-lookup.ts
+---
+
+# 075. Trust a Node definition on its last match, and keep that trust through edits
+
+The Node builder resolves a module's definitions from source, and the shadow
+compares each with the one a prerender tab builds and records a verdict in
+`shadow_definitions`. Readers may use Node's definition in place of the
+browser's only where it is trusted. This ADR says when it is: a definition is
+trusted on its last `match`, keeps that trust while the shadow checks an edit,
+and loses it when the check finds a difference or when the builder, not the
+card, changed. Verdicts are recorded by what was checked, so they outlive a
+cache clear, a restart and a deploy that leave definitions as they were.
+
+## 1. Decision
+
+### 1.1. One function decides
+
+Code that chooses between a Node definition and the browser's MUST ask
+`definitionTrust` (`node-definitions/definition-trust.ts`), and MUST NOT read
+`shadow_definitions` to decide on its own. It MUST use Node's definition only
+where the answer is trusted.
+
+### 1.2. What is trusted
+
+A definition MUST be trusted only when its last verdict is `match`, recorded
+with the hashes of what it checked, and the Node builder's current definition
+isn't `rejected`. A definition with no verdict, or one without hashes, MUST NOT
+be trusted.
+
+### 1.3. Verdicts record what was checked
+
+A verdict MUST record two hashes: one of the sources the Node build read (the
+module and every module its definitions reach, by content hash) and one of
+everything parity compares in Node's definition, its `types` included. Each
+definition in a Node entry MUST carry the same two hashes. A verdict MUST NOT
+depend on a `modules` row still existing.
+
+### 1.4. An edit keeps the trust until it is checked
+
+When the sources changed since a `match`, the definition MUST stay trusted and
+be due a check. The shadow SHOULD check modules with definitions due a check
+before others. A check that finds a difference MUST end the trust.
+
+### 1.5. A builder change ends the trust until a check
+
+When the sources are the same but the definition differs from the one checked,
+the definition MUST NOT be trusted until a new verdict, and that MUST be
+recorded so that a later edit doesn't bring the trust back.
+
+### 1.6. The shadow builds in a tab only what it can learn from
+
+The shadow MUST pass over a module whose verdicts all hold for its Node entry,
+without a tab build. It MUST keep a module's verdicts while neither side can
+build the module. Before a `match` counts for a module that reaches another
+realm, a tab MUST build the module from the current modules of every realm.
+
+## 2. Rationale
+
+Promotion replaces the tab's definition with Node's wherever Node's has
+matched. Waiting for the shadow's check after each edit would be safer, but
+every edit would then index the definition's cards in the browser again, just
+when its author is waiting for the result. Keeping the trust through an edit
+makes edits fast; the cost is that a bug in the Node builder can reach readers
+until the check, which the shadow runs soon after the edit's index pass.
+
+A deploy is different. It can change the builder for every definition at once
+without any author having touched one, so a definition the same sources now
+build differently isn't trusted until it is checked.
+
+The `modules` table is a cache: a realm server start, the post-deployment step
+and a full reindex clear it. Verdicts tied to its rows would stop applying each
+time, although no definition changed, and every deploy would send every
+definition back to a prerender tab.
+
+## 3. Considered options
+
+- **Keep the trust through an edit, end it on a builder change (chosen).**
+  Fast edits, and a deploy can't silently change many definitions.
+- **Wait for the check after every edit.** Safest, but each edit re-indexes the
+  definition's cards in the browser while its author waits.
+- **Tie a verdict to the `modules` entry it checked.** Every cache clear and
+  deploy would undo every verdict, though nothing changed.
+- **Hash each definition's own sources rather than the module's.** The resolver
+  reads a module's imports once for all its definitions, so it doesn't know
+  which definition reached which module. The module's sources are a superset,
+  so an edit to an import one definition doesn't use only makes that definition
+  due a check sooner than it needs to be.
+
+## 4. Remediation
+
+Known gaps are listed in [remediation/075.md](remediation/075.md).
