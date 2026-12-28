@@ -1185,6 +1185,39 @@ export interface IndexVisitClientTimings {
   bookkeeping?: number;
 }
 
+// Where the Node indexer spent its time on one file, and how much of the work
+// was already done. The phases don't overlap: `linksMs` leaves out the
+// definitions of the linked cards, and `evaluationMs` the links and definitions
+// a formula waited for. What `totalMs` has beyond them is reading the card's
+// stored fields, serializing it, its search doc and its dependencies.
+export interface NodeIndexVisitTimings {
+  // From the start of the file's read to the row being ready: the Node
+  // indexer's per-card cost. The time the read then waited for its visit isn't
+  // in it.
+  totalMs: number;
+  fileReadMs: number;
+  // Looking up definitions and the modules behind them.
+  definitionsMs: number;
+  // The definitions the visit used: those that were ready, in the definition
+  // cache or from an earlier visit of the pass, and those it had to build.
+  definitionHits: number;
+  definitionMisses: number;
+  // Running the formulas of the card's computed fields, and of those it reads
+  // from linked cards.
+  evaluationMs: number;
+  // Computed fields evaluated, and reads of one that an earlier evaluation in
+  // the pass answered.
+  evaluations: number;
+  memoHits: number;
+  // Reading linked cards and files, and checking the links nothing reads.
+  linksMs: number;
+  // Linked cards and files read, without those an earlier visit of the pass
+  // had read.
+  linkLoads: number;
+  // The file row's extract.
+  fileExtractMs: number;
+}
+
 // The shape persisted to the `diagnostics` columns — `boxel_index` for the
 // index visit's breakdown, `prerendered_html` for the prerender-html visit's
 // (the two visits' costs are independently queryable per row; join them on
@@ -1428,6 +1461,8 @@ export interface Diagnostics
   // `indexVisitClientMs.read` split into its spans. See
   // `IndexVisitReadTimings`. Omitted when the visit made no read.
   indexVisitReadMs?: IndexVisitReadTimings;
+  // Set on a row the Node indexer computed. See `NodeIndexVisitTimings`.
+  nodeVisit?: NodeIndexVisitTimings;
 }
 
 // Flatten a prerender `response.meta` block into the shape persisted to

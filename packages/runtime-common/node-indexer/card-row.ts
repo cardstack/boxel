@@ -1,5 +1,7 @@
 import type { SerializeOpts } from '@cardstack/base/card-api';
 
+import type { CodeRef } from '../code-ref.ts';
+import { baseRef } from '../constants.ts';
 import type { ResolvedDefinition } from '../definition-resolver/types.ts';
 import type { SingleCardDocument } from '../document-types.ts';
 import { internalKeyOf } from '../internal-key.ts';
@@ -37,8 +39,6 @@ export interface CardRow extends ComputedFieldFacts {
   displayNames: string[];
 }
 
-const baseDefKey = '@cardstack/base/card-api/BaseDef';
-
 // Computes a card's row without loading its code. It writes the document the
 // browser's index visit does (`packages/host/app/routes/render/meta.ts`,
 // through `serializeCard` in `packages/base/card-serialization.ts`), but for
@@ -54,11 +54,6 @@ export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
   let stored = await readStoredFields(input.resource, input);
   let { searchDoc, undefinedReads, errorRowReads, ...facts } =
     await evaluateComputedFields(stored, input);
-  let { codeRef, extends: ancestors, displayNames } = stored.definition;
-  let types = [codeRef, ...ancestors].map((ref) => internalKeyOf(ref));
-  if (types[types.length - 1] !== baseDefKey) {
-    types.push(baseDefKey);
-  }
   let { attributes, relationships, meta } = serializeFields(stored, {
     id: input.id,
     relativize: (reference) => relativeTo(input, reference),
@@ -73,8 +68,8 @@ export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
         meta: { ...meta, realmURL: input.realmURL.href },
       },
     } as SingleCardDocument,
-    types,
-    displayNames,
+    types: typesOf(stored.definition),
+    displayNames: stored.definition.displayNames,
     ...facts,
     // What the browser's index visit adds to every card's search doc, so that
     // one search can match the types and titles of cards and files alike.
@@ -89,6 +84,21 @@ export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
       fields: withTitle(fields),
     })),
   };
+}
+
+// A definition's own type, then each type it adopts from, through `BaseDef`.
+export function lineageOf({
+  codeRef,
+  extends: ancestors,
+}: ResolvedDefinition): CodeRef[] {
+  let refs = [codeRef, ...ancestors];
+  return internalKeyOf(refs.at(-1)!) === internalKeyOf(baseRef)
+    ? refs
+    : [...refs, baseRef];
+}
+
+export function typesOf(definition: ResolvedDefinition): string[] {
+  return lineageOf(definition).map((ref) => internalKeyOf(ref));
 }
 
 // Field paths, with that of the search doc's `_title` when the title it copies is
