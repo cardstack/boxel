@@ -1121,8 +1121,26 @@ export class Flyer extends CardDef {}
       import { CardDef } from "@cardstack/base/card-api";
       export class SomethingElse extends CardDef {}
     `;
+    const TALLY = { module: `${EDUCATION}tally`, name: 'Tally' };
+    // A tally labelled "boom" fails to index: its computed field throws.
+    const TALLY_MODULE = `
+      import { contains, field, CardDef } from "@cardstack/base/card-api";
+      import StringField from "@cardstack/base/string";
+      export class Tally extends CardDef {
+        @field label = contains(StringField);
+        @field shout = contains(StringField, {
+          computeVia: function (this: Tally) {
+            if (this.label === 'boom') {
+              throw new Error('a tally cannot shout boom');
+            }
+            return this.label;
+          },
+        });
+      }
+    `;
     // Memos are written and read, and the memo module's source is written
-    // and read, but nothing else is.
+    // and read. Tallies are written and read, but their stored documents are
+    // not. Nothing else is.
     const CHECK_RULES: Rule[] = [
       {
         targetType: MEMO,
@@ -1140,13 +1158,38 @@ export class Flyer extends CardDef {}
           { operation: 'readSource', paths: ['memo.gts'] },
         ],
       },
+      {
+        targetType: TALLY,
+        grants: [
+          { operation: 'create' },
+          { operation: 'update' },
+          { operation: 'read' },
+        ],
+      },
     ];
+    // The same, but a memo or a tally is read only where a condition on it
+    // holds.
+    const CONDITIONAL_READ_RULES: Rule[] = CHECK_RULES.map((rule) => ({
+      ...rule,
+      grants: rule.grants.map((grant) =>
+        grant.operation !== 'read'
+          ? grant
+          : {
+              ...grant,
+              where:
+                rule.targetType === MEMO
+                  ? '.body == "Hello"'
+                  : '.label == "boom"',
+            },
+      ),
+    }));
 
     hooks.beforeEach(async function () {
       await org.write('policies/checks.json', policyCard(CHECK_RULES));
       await org.indexing();
       await education.write('memo.gts', MEMO_MODULE);
       await education.write('memo-board.gts', BOARD_MODULE);
+      await education.write('tally.gts', TALLY_MODULE);
       await education.write(
         'memos/m0.json',
         card({ module: '../memo', name: 'Memo' }, { body: 'Hello' }),
@@ -1172,6 +1215,42 @@ export class Flyer extends CardDef {}
         'X-Boxel-Client-Request-Id',
         id,
       );
+    }
+
+    // A tally the teacher creates, and then saves labelled "boom", so the
+    // save (`teacher-tally`) leaves it failing to index. The realm refuses a
+    // create whose card does not index, so the card is created clean first.
+    // A type declared as the tally is declared, with any `relationships`,
+    // fails the same way.
+    async function brokenTally(
+      assert: Assert,
+      type: { module: string; name: string } = TALLY,
+      relationships?: Record<string, unknown>,
+    ): Promise<string> {
+      let tally = (label: string) =>
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { label },
+            ...(relationships ? { relationships } : {}),
+            meta: { adoptsFrom: type },
+          },
+        });
+      let created = await request
+        .post(new URL(EDUCATION).pathname)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Authorization', AUTH.teacher())
+        .send(tally('fine'));
+      assert.strictEqual(created.status, 201, status(created));
+      let id = (created.body as { data: { id: string } }).data.id;
+      let saved = await write(
+        `${new URL(id).pathname.slice(new URL(EDUCATION).pathname.length)}.json`,
+        AUTH.teacher(),
+        tally('boom'),
+        'teacher-tally',
+      );
+      assert.strictEqual(saved.status, 204, status(saved));
+      return id;
     }
 
     // The report on one write, on a list of writes (`touchedBy` repeated),
@@ -1274,8 +1353,8 @@ export class Flyer extends CardDef {}
         'errors',
         'the write still reads as having errors',
       );
-      // A card that fails to index names a type the policy can't match, so
-      // the writer may not read it, though the memo was theirs to read before.
+      // The memo's class is gone, and the policy's rule on it went with it, so
+      // no grant reaches the memo, though it was theirs to read before.
       assert.deepEqual(body.data, [], 'no finding is on a path they may read');
       assert.strictEqual(body.meta.write.withheld, whole.data.length);
       assert.deepEqual(
@@ -1299,6 +1378,294 @@ export class Flyer extends CardDef {}
         listed.body.meta.writes,
         [{ ...body.meta.write, touchedBy: 'teacher-module' }],
         'and counts what it withholds for each write',
+      );
+    });
+
+    test('a policy-only writer sees the error on a card it saved that failed to index, though it may not read the card’s source', async function (assert) {
+      let id = await brokenTally(assert);
+
+      let response = await report(AUTH.teacher(), 'teacher-tally');
+      assert.strictEqual(response.status, 200, status(response));
+      let body = response.body as Report;
+      assert.strictEqual(body.meta.write.outcome, 'errors');
+      assert.deepEqual(
+        body.data.map(({ type, attributes }) => `${type} ${attributes.url}`),
+        [`indexing-error ${id}.json`],
+        'the error on the card they saved is reported',
+      );
+      assert.strictEqual(body.meta.write.withheld, undefined);
+      assert.deepEqual(body.meta.write.indexedURLs, [`${id}.json`]);
+
+      let source = await request
+        .get(`${new URL(id).pathname}.json`)
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', AUTH.teacher());
+      assert.strictEqual(
+        source.status,
+        404,
+        `the card's stored document stays closed to them: ${status(source)}`,
+      );
+    });
+
+    test('a conditional read is judged against a broken card’s stored document, and admits no card whose type no longer loads', async function (assert) {
+      await org.write(
+        'policies/conditional.json',
+        policyCard(CONDITIONAL_READ_RULES),
+      );
+      await org.indexing();
+      await pointAt('policies/conditional');
+
+      let id = await brokenTally(assert);
+      let tally = (await report(AUTH.teacher(), 'teacher-tally'))
+        .body as Report;
+      assert.deepEqual(
+        tally.data.map(({ type, attributes }) => `${type} ${attributes.url}`),
+        [`indexing-error ${id}.json`],
+        'the tally’s type still loads, so the condition holds on its stored document',
+      );
+
+      let written = await write(
+        'memo.gts',
+        AUTH.teacher(),
+        BROKEN_MEMO_MODULE,
+        'teacher-module',
+      );
+      assert.strictEqual(written.status, 204, status(written));
+      let memo = (await report(AUTH.teacher(), 'teacher-module'))
+        .body as Report;
+      assert.notOk(
+        memo.data.some(
+          ({ attributes }) => attributes.url === `${EDUCATION}memos/m0.json`,
+        ),
+        'the memo’s type no longer loads, so nothing can judge the condition on it',
+      );
+      assert.ok(
+        (memo.meta.write.withheld ?? 0) > 0,
+        'and it is counted as withheld',
+      );
+    });
+
+    const PINNED = { module: `${EDUCATION}pinned`, name: 'Pinned' };
+    const PLAN_LINK = { plan: { links: { self: `${EDUCATION}plans/p1` } } };
+    type Finding = {
+      url: string;
+      withheldErrors?: number;
+      errorDoc: {
+        message: string;
+        deps?: string[];
+        additionalErrors: unknown[] | null;
+      };
+    };
+
+    // A plan whose private module throws when it loads, and a pinned card,
+    // declared as the tally is, that links to it. The teacher may create,
+    // update and read pinned cards, and nothing else.
+    async function pinnedAndPlan() {
+      await education.write(
+        'private-plan.gts',
+        `
+        import { CardDef } from "@cardstack/base/card-api";
+        throw new Error('the private plan is a secret');
+        export class Plan extends CardDef {}
+      `,
+      );
+      await education.write(
+        'plans/p1.json',
+        card({ module: '../private-plan', name: 'Plan' }, {}),
+      );
+      await education.write(
+        'pinned.gts',
+        TALLY_MODULE.replace(
+          'export class Tally extends CardDef {',
+          `export class Pinned extends CardDef {
+      // Searchable, so indexing loads the plan, and records its error.
+      @field plan = linksTo(CardDef, { searchable: true });`,
+        )
+          .replace(
+            'contains, field, CardDef',
+            'contains, field, linksTo, CardDef',
+          )
+          .replace('this: Tally', 'this: Pinned'),
+      );
+      await education.indexing();
+      await org.write(
+        'policies/pinned.json',
+        policyCard([
+          {
+            targetType: PINNED,
+            grants: [
+              { operation: 'create' },
+              { operation: 'update' },
+              { operation: 'read' },
+            ],
+          },
+        ]),
+      );
+      await org.indexing();
+      await pointAt('policies/pinned');
+      // The plan module's error rides along on another error only once the
+      // definition cache holds it.
+      await education.operationCore.definitionLookup
+        .lookupDefinition({
+          module: rri(`${EDUCATION}private-plan`),
+          name: 'Plan',
+        })
+        .catch(() => undefined);
+    }
+
+    test('a broken card’s error shows them nothing of a module its links reach that they may not read', async function (assert) {
+      await pinnedAndPlan();
+      let id = await brokenTally(assert, PINNED, PLAN_LINK);
+      let reader = await report(AUTH.reader(), 'teacher-tally');
+      assert.strictEqual(reader.status, 200, status(reader));
+      let shown = (reader.body as Report).data[0].attributes as Finding;
+      assert.ok(
+        shown.errorDoc.deps?.includes(`${EDUCATION}private-plan`),
+        `a reader of the realm is shown the plan module among its dependencies: ${JSON.stringify(shown.errorDoc.deps)}`,
+      );
+
+      let response = await report(AUTH.teacher(), 'teacher-tally');
+      assert.strictEqual(response.status, 200, status(response));
+      let body = response.body as Report;
+      assert.deepEqual(
+        body.data.map(({ type, attributes }) => `${type} ${attributes.url}`),
+        [`indexing-error ${id}.json`],
+        'the error on the card they saved is reported',
+      );
+      let text = JSON.stringify(body);
+      let named = /private-plan|plans\/p1/.test(text);
+      assert.false(named, `nothing names the plan or its module: ${text}`);
+      assert.notOk(
+        text.includes('the private plan is a secret'),
+        `nor shows the module's error: ${text}`,
+      );
+      let finding = body.data[0].attributes as Finding;
+      assert.strictEqual(
+        finding.errorDoc.additionalErrors,
+        null,
+        'no other error rides along',
+      );
+      let shownErrors = shown.errorDoc.additionalErrors?.length ?? 0;
+      assert.ok(
+        shownErrors > 0,
+        'a reader of the realm is shown the plan module’s error among the others',
+      );
+      assert.strictEqual(
+        finding.withheldErrors,
+        shownErrors,
+        'and the teacher is told how many are left out',
+      );
+      assert.strictEqual(
+        finding.errorDoc.message,
+        'a tally cannot shout boom',
+        'the card’s own error is kept',
+      );
+    });
+
+    test('a broken card whose type declares its read non-grantable stays withheld, though a grant reads the type', async function (assert) {
+      const SEALED = {
+        module: `${EDUCATION}sealed-tally`,
+        name: 'SealedTally',
+      };
+      await education.write(
+        'sealed-tally.gts',
+        TALLY_MODULE.replace(
+          'export class Tally extends CardDef {',
+          `export class SealedTally extends CardDef {
+        @operation static read = { base: 'read', nonGrantable: true };`,
+        )
+          .replace(
+            'import StringField from "@cardstack/base/string";',
+            `import StringField from "@cardstack/base/string";
+      import { operation } from "@cardstack/base/operations";`,
+          )
+          .replace('this: Tally', 'this: SealedTally'),
+      );
+      await education.indexing();
+      await org.write(
+        'policies/sealed.json',
+        policyCard([
+          {
+            targetType: SEALED,
+            grants: [
+              { operation: 'create' },
+              { operation: 'update' },
+              { operation: 'read' },
+            ],
+          },
+        ]),
+      );
+      await org.indexing();
+      await pointAt('policies/sealed');
+
+      await brokenTally(assert, SEALED);
+      let response = await report(AUTH.teacher(), 'teacher-tally');
+      assert.strictEqual(response.status, 200, status(response));
+      let body = response.body as Report;
+      assert.strictEqual(body.meta.write.outcome, 'errors');
+      assert.deepEqual(body.data, [], 'the card’s error is not reported');
+      assert.strictEqual(
+        body.meta.write.withheld,
+        1,
+        'and is counted as withheld',
+      );
+    });
+
+    test('a card whose class its writer’s module write removed stays withheld, though a grant reads the type it descends from', async function (assert) {
+      const NOTE = { module: `${EDUCATION}note`, name: 'Note' };
+      await education.write(
+        'note.gts',
+        `
+          import { contains, field, CardDef } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          export class Note extends CardDef {
+            @field body = contains(StringField);
+          }
+        `,
+      );
+      await education.write(
+        'jotting.gts',
+        `
+          import { Note } from "./note";
+          export class Jotting extends Note {}
+        `,
+      );
+      await education.write(
+        'jottings/j0.json',
+        card({ module: '../jotting', name: 'Jotting' }, { body: 'Hello' }),
+      );
+      await education.indexing();
+      // Notes are read, and the jotting module's source is written. The
+      // removed class can't be read for a `nonGrantable` read, so the grant on
+      // Note can't admit the jotting.
+      await org.write(
+        'policies/notes.json',
+        policyCard([
+          { targetType: NOTE, grants: [{ operation: 'read' }] },
+          {
+            targetType: GTS_FILE_DEF,
+            grants: [{ operation: 'update', paths: ['jotting.gts'] }],
+          },
+        ]),
+      );
+      await org.indexing();
+      await pointAt('policies/notes');
+
+      let written = await write(
+        'jotting.gts',
+        AUTH.teacher(),
+        BROKEN_MEMO_MODULE,
+        'teacher-jotting',
+      );
+      assert.strictEqual(written.status, 204, status(written));
+      let response = await report(AUTH.teacher(), 'teacher-jotting');
+      assert.strictEqual(response.status, 200, status(response));
+      let body = response.body as Report;
+      assert.strictEqual(body.meta.write.outcome, 'errors');
+      assert.deepEqual(body.data, [], 'nothing it broke is reported');
+      assert.ok(
+        (body.meta.write.withheld ?? 0) > 0,
+        'the jotting’s error is counted as withheld',
       );
     });
 
