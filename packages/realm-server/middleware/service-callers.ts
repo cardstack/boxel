@@ -159,6 +159,12 @@ export function incomingWebhookAuthorization(dbAdapter: DBAdapter): Middleware {
       return;
     }
     let webhook = rows[0];
+    // Both reads are needed. `readRequestText` keeps the body on the context
+    // whatever its content type, so the codec reads the same body later;
+    // without it an `application/octet-stream` delivery's body is the live
+    // stream, which this read consumes and leaves the codec empty. Reading it
+    // back as `Request.text()` strips a leading byte-order mark, which the
+    // signature is checked without.
     await readRequestText(ctxt);
     let body = await (await fetchRequestFromContext(ctxt)).text();
     let verified: boolean;
