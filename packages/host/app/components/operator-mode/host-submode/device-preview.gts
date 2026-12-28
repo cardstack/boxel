@@ -336,8 +336,10 @@ export default class DevicePreview extends Component<Signature> {
         ]
       : [];
     if (this.args.visitor) {
+      // "Fill the pane" is the picker's command; the caption describes
+      // what is on screen.
       if (!this.size) {
-        parts.push(this.label);
+        parts.push('Full width');
       }
       parts.push('as a visitor who isn’t signed in');
     }
