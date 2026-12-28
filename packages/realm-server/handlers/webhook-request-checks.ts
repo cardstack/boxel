@@ -23,8 +23,7 @@ export async function readRequestDocument(
   }
 }
 
-// A JSON-API document with `data`, pretty-printed as these routes always
-// answered.
+// A JSON-API document with `data`, pretty-printed, as these routes answer.
 export async function sendJSONAPIData(
   ctxt: Koa.Context,
   status: number,

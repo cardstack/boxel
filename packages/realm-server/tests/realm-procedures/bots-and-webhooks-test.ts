@@ -9,6 +9,8 @@ import type {
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import { noLimits } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { PgAdapter } from '@cardstack/postgres';
+import type { QueuePublisher } from '@cardstack/runtime-common';
+import type { ServiceRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import { execute } from '../../realm-procedures/server.ts';
 import type { ServerProcedure } from '../../realm-procedures/procedure.ts';
 import {
@@ -32,6 +34,7 @@ import {
   deleteWebhookCommand,
   listWebhookCommands,
 } from '../../realm-procedures/procedures/webhook-commands.ts';
+import { receiveWebhookDelivery } from '../../realm-procedures/procedures/webhook-delivery.ts';
 import { insertUser, setupDB, setupSecretsKeyring } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
 import type { RequestDocument } from '../../realm-procedures/procedures/bot-and-webhook-checks.ts';
@@ -98,13 +101,15 @@ const BODY_PROCEDURES: ServerProcedure<
 
 module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
   let db: PgAdapter;
+  let queue: QueuePublisher;
 
   // Creating a webhook seals its signing secret.
   setupSecretsKeyring(hooks);
 
   setupDB(hooks, {
-    beforeEach: async (dbAdapter) => {
+    beforeEach: async (dbAdapter, publisher) => {
       db = dbAdapter;
+      queue = publisher;
       await insertUser(db, OWNER, 'cus_owner', 'owner@example.com');
       await insertUser(db, OTHER, 'cus_other', 'other@example.com');
     },
@@ -187,8 +192,8 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     }
   });
 
-  // The routes answered "user is not found" before they parsed the body, so
-  // a caller with no account who sends no JSON is told the former.
+  // The account check comes before the body is parsed, so a caller with no
+  // account who sends no JSON is told "user is not found".
   test('a caller with no Boxel account is refused before the body is validated', async function (assert) {
     for (let procedure of BODY_PROCEDURES) {
       assert.deepEqual(
@@ -400,6 +405,95 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       await result(deleteIncomingWebhook, OWNER, byId),
       undefined,
       'deleting it again succeeds',
+    );
+  });
+
+  test('a delivery enqueues its own webhook’s commands, as the webhook’s owner', async function (assert) {
+    async function webhookWithCommand(user: string, command: string) {
+      let webhook = await result(createIncomingWebhook, user, {
+        body: {
+          json: {
+            data: {
+              type: 'incoming-webhook',
+              attributes: {
+                verificationType: 'HMAC_SHA256_HEADER',
+                verificationConfig: { header: 'X-Signature', encoding: 'hex' },
+              },
+            },
+          },
+        },
+      });
+      await result(addWebhookCommand, user, {
+        body: {
+          json: {
+            data: {
+              type: 'webhook-command',
+              attributes: { incomingWebhookId: webhook.row.id, command },
+            },
+          },
+        },
+      });
+      return webhook.row;
+    }
+    let owners = await webhookWithCommand(
+      OWNER,
+      'http://localhost:4201/commands/on-push',
+    );
+    await webhookWithCommand(OTHER, 'http://localhost:4201/commands/other');
+
+    let sender: ServiceRequester = {
+      kind: 'service',
+      service: 'webhook',
+      webhook: {
+        id: owners.id,
+        path: owners.webhook_path,
+        owner: OWNER,
+      },
+    };
+    let executed = await execute(
+      {
+        ...clearedDepsFor(db, SERVER),
+        dbAdapter: db,
+        queue,
+        reconciler: { lookupOrMount: async () => undefined },
+      } as any,
+      receiveWebhookDelivery,
+      {
+        requester: sender,
+        target: { kind: 'server' },
+        input: async () => ({
+          body: JSON.stringify({ ref: 'main' }),
+          headers: { 'content-type': 'application/json' },
+        }),
+        transport: 'http',
+      },
+      noLimits,
+    );
+    assert.deepEqual(isRefusal(executed) ? executed : executed.result, {
+      kind: 'received',
+      commandsExecuted: 1,
+      automationRunsStarted: 0,
+    });
+    let jobs = await db.execute(
+      `SELECT args FROM jobs WHERE job_type = 'run-command'`,
+    );
+    assert.deepEqual(
+      jobs.map(({ args }) => {
+        let { command, runAs, realmUsername, commandInput } = args as Record<
+          string,
+          unknown
+        >;
+        return { command, runAs, realmUsername, commandInput };
+      }),
+      [
+        {
+          command: 'http://localhost:4201/commands/on-push',
+          runAs: OWNER,
+          realmUsername: OWNER,
+          commandInput: { payload: { ref: 'main' } },
+        },
+      ],
+      'only the delivered webhook’s command runs, as its owner',
     );
   });
 });

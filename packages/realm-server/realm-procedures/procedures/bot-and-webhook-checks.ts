@@ -1,7 +1,7 @@
 // The checks the bot and webhook procedures share (`bot-registrations.ts`,
 // `bot-commands.ts`, `incoming-webhooks.ts`, `webhook-commands.ts`). Each
-// returns a refusal as a value, worded as the routes have always worded it,
-// or throws a `ProcedureFailure` where the database can't be read.
+// returns a refusal as a value, worded as the routes answer it, or throws
+// a `ProcedureFailure` where the database can't be read.
 //
 // Every one of these procedures first checks that the caller has a Boxel
 // account, and only then reads what the call sent. So the codecs hand the

@@ -159,6 +159,8 @@ export function incomingWebhookAuthorization(dbAdapter: DBAdapter): Middleware {
       return;
     }
     let webhook = rows[0];
+    await readRequestText(ctxt);
+    let body = await (await fetchRequestFromContext(ctxt)).text();
     let verified: boolean;
     try {
       verified = verifyWebhookSignature(
@@ -167,7 +169,7 @@ export function incomingWebhookAuthorization(dbAdapter: DBAdapter): Middleware {
         readIncomingWebhookSecret(
           webhook as unknown as IncomingWebhookSecretRow,
         ),
-        await readRequestText(ctxt),
+        body,
         ctxt.req.headers,
       );
     } catch (_error) {

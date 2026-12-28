@@ -1,6 +1,6 @@
 import type { ServiceRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
-  readRequestText,
+  fetchRequestFromContext,
   sendResponseForSystemError,
   setContextResponse,
 } from '../middleware/index.ts';
@@ -21,7 +21,7 @@ export const webhookDeliveryCodec: ServeCodec<
 > = {
   target: serverTarget,
   input: async (ctxt) => ({
-    body: await readRequestText(ctxt),
+    body: await (await fetchRequestFromContext(ctxt)).text(),
     headers: ctxt.req.headers,
   }),
   encode: async (ctxt, outcome) => {
