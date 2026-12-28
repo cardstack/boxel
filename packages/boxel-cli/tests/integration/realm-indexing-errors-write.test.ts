@@ -19,9 +19,9 @@ import { runBoxel } from '../helpers/run-boxel.ts';
 
 // `boxel file write` prints the client request id it sent, and
 // `boxel realm indexing-errors --touched-by <id>` reports on that one write.
-// The realm indexes for real here (a browser-backed prerenderer), so a broken
-// module's error and the errors it causes on the cards adopting from it are
-// the realm's own.
+// The realm indexes for real here (a browser-backed prerenderer), so the
+// errors a broken module causes on the cards adopting from it are the realm's
+// own.
 
 const ownerUserId = '@cli-test:localhost';
 const realmURL = new URL(`${TEST_REALM_SERVER_URL}/test/`);
@@ -35,8 +35,8 @@ export class Person extends CardDef {
 }
 `;
 
-// Imports a module that isn't there, so it fails to index, and so does every
-// card adopting from it.
+// Imports a module that isn't there. The module's own row indexes, and the
+// unresolvable import surfaces as an error on every card adopting from it.
 const brokenPerson = `
 import { CardDef } from '@cardstack/base/card-api';
 import { Missing } from './does-not-exist';
@@ -162,7 +162,7 @@ describe('realm indexing-errors --touched-by (integration)', () => {
     expect(document.data).toEqual([]);
   }, 120_000);
 
-  it("reports a broken module's errors and its dependents' errors", async () => {
+  it('reports the errors a broken module causes on the cards adopting from it', async () => {
     let id = await writeFile('person.gts', brokenPerson);
 
     let document = await reportJSON(id, 50);
