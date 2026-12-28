@@ -285,6 +285,14 @@ export default class Room extends Component<Signature> {
               </Alert>
             {{/if}}
 
+            {{#if @roomResource.llmSwitchError}}
+              <Alert @type='error' data-test-llm-switch-error as |Alert|>
+                <Alert.Messages
+                  @messages={{array @roomResource.llmSwitchError}}
+                />
+              </Alert>
+            {{/if}}
+
           {{/if}}
         </AiAssistantConversation>
 
@@ -2157,6 +2165,7 @@ export default class Room extends Component<Signature> {
       typedByUser = true,
     ) => {
       this.unknownMessageSendError = undefined;
+      this.args.roomResource.clearLLMSwitchError();
       const isRetry = keepInputAndAttachments;
       const roomId = this.args.roomId;
 
@@ -2587,6 +2596,7 @@ export default class Room extends Component<Signature> {
       last?.eventId,
       last?.body?.length ?? 0,
       (last?.tools ?? []).map((t) => t.status).join(','),
+      this.args.roomResource.llmSwitchError,
     ].join('|');
   }
 

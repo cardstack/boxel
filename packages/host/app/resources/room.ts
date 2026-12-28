@@ -16,6 +16,7 @@ import {
   isCardInstance,
   logger,
   rri,
+  stringifyErrorForLog,
   type LooseSingleCardDocument,
 } from '@cardstack/runtime-common';
 
@@ -188,6 +189,7 @@ export class RoomResource extends Resource<Args> {
   @tracked private llmModeBeingActivated: LLMMode | undefined;
   // A model write may still change the room, so `activeLLM` can be out of date.
   private hasUnconfirmedLLMWrite = false;
+  @tracked private failedLLM: string | undefined;
   @service declare private matrixService: MatrixService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private toolService: ToolService;
@@ -621,7 +623,19 @@ export class RoomResource extends Resource<Args> {
     return usedLLMsFromEvents(this.events);
   }
 
+  // A save that failed here can still land later, and then there is no error.
+  get llmSwitchError(): string | undefined {
+    return this.failedLLM && this.failedLLM !== this.activeLLM
+      ? "Couldn't switch models. Try again."
+      : undefined;
+  }
+
+  clearLLMSwitchError() {
+    this.failedLLM = undefined;
+  }
+
   activateLLMTask = restartableTask(async (key: string) => {
+    this.clearLLMSwitchError();
     // The key is one of the picker's options, which come from the card that is
     // active now. The key and the model's configuration both resolve against
     // this card: a card that loads while this runs may not have the key, or
@@ -677,6 +691,12 @@ export class RoomResource extends Resource<Args> {
         throw new Error('Failed to activate LLM');
       }
       this.hasUnconfirmedLLMWrite = false;
+    } catch (e) {
+      // A message waiting behind this save still goes out, on the model the
+      // room is on: the picker shows that model again, and a failed setting
+      // must not hold back or lose what the user wrote.
+      console.error(`Failed to switch models: ${stringifyErrorForLog(e)}`);
+      this.failedLLM = key;
     } finally {
       this.llmBeingActivated = undefined;
     }

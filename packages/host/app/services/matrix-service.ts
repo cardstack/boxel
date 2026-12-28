@@ -208,8 +208,10 @@ const UNREACHABLE_RETRY_INTERVAL_MS = 10_000;
 const MAX_UNREACHABLE_RETRY_ATTEMPTS = 6;
 // How long logout waits for pending card saves before signing out anyway.
 const LOGOUT_SAVE_FLUSH_TIMEOUT_MS = 5_000;
-// How long a room state write may take. It holds the room's lock, so one that
-// never answers would block every later write to the room.
+// How long a room state read or write may take. It holds the room's lock, so
+// one that never answers would block every later write to the room. Giving up on
+// a write doesn't cancel it on the server: it can still land after a newer one,
+// and the room then stays on the older value.
 const STATE_EVENT_TIMEOUT_MS = 10_000;
 
 // Whether Get started's steps are open, and if so minimized.
@@ -3237,8 +3239,19 @@ export default class MatrixService extends Service {
     eventType: string,
     stateKey: string = '',
   ) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await this.client.getStateEvent(roomId, eventType, stateKey);
+      // The SDK's `getStateEvent` takes no request options, so the limit is a
+      // race. An answer or a rejection that comes after it is ignored.
+      return await Promise.race([
+        this.client.getStateEvent(roomId, eventType, stateKey),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Timed out reading ${eventType}`)),
+            STATE_EVENT_TIMEOUT_MS,
+          );
+        }),
+      ]);
     } catch (e: unknown) {
       if (e instanceof Error && 'errcode' in e && e.errcode === 'M_NOT_FOUND') {
         // this is fine, it just means the state event doesn't exist yet
@@ -3246,6 +3259,8 @@ export default class MatrixService extends Service {
       } else {
         throw e;
       }
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -3536,7 +3551,7 @@ export default class MatrixService extends Service {
   }
 
   async sendLLMModeEvent(roomId: string, mode: LLMMode) {
-    await this.client.sendStateEvent(roomId, APP_BOXEL_LLM_MODE, { mode });
+    await this.sendStateEvent(roomId, APP_BOXEL_LLM_MODE, { mode });
   }
 
   private async addRoomEvent(event: TempEvent, oldEventId?: string) {

@@ -1,4 +1,11 @@
-import { click, find, settled, waitFor, waitUntil } from '@ember/test-helpers';
+import {
+  click,
+  find,
+  settled,
+  triggerEvent,
+  waitFor,
+  waitUntil,
+} from '@ember/test-helpers';
 
 import GlimmerComponent from '@glimmer/component';
 
@@ -10,6 +17,7 @@ import type { Loader } from '@cardstack/runtime-common/loader';
 
 import {
   APP_BOXEL_ACTIVE_LLM,
+  APP_BOXEL_LLM_MODE,
   DEFAULT_FALLBACK_MODELS,
 } from '@cardstack/runtime-common/matrix-constants';
 
@@ -17,6 +25,7 @@ import OperatorMode from '@cardstack/host/components/operator-mode/container';
 
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
+import SetActiveLLMTool from '@cardstack/host/tools/set-active-llm';
 
 import {
   testRealmURL,
@@ -68,8 +77,12 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
     })(),
   });
 
-  let { createAndJoinRoom, getRoomState, simulateRemoteMessage } =
-    mockMatrixUtils;
+  let {
+    createAndJoinRoom,
+    getRoomEvents,
+    getRoomState,
+    simulateRemoteMessage,
+  } = mockMatrixUtils;
 
   setupRealmCacheTeardown(hooks);
 
@@ -347,17 +360,19 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
       (m) => m.modelId,
     );
 
-    let sendStateEvent = MockClient.prototype.sendStateEvent;
+    let { sendStateEvent, getStateEvent } = MockClient.prototype;
     let releaseFirstWrite: () => void;
     let requestedModels: string[];
 
     hooks.beforeEach(function () {
       requestedModels = [];
+      releaseFirstWrite = () => {};
     });
 
     hooks.afterEach(function () {
       releaseFirstWrite();
       MockClient.prototype.sendStateEvent = sendStateEvent;
+      MockClient.prototype.getStateEvent = getStateEvent;
     });
 
     // Holds the first model write until `releaseFirstWrite()`. With
@@ -456,6 +471,137 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
       await settled();
       await waitUntil(() => modelOf(roomId) === ORIGINAL);
       assert.deepEqual(requestedModels, [FIRST, ORIGINAL]);
+    });
+
+    test('a model is saved when a skills read before it never answers', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      let rejectRead: ((e: Error) => void) | undefined;
+      MockClient.prototype.getStateEvent = () =>
+        new Promise((_, reject) => (rejectRead = reject));
+
+      let read = getMatrixService()
+        .updateSkillsAndToolsIfNeeded(roomId)
+        .then(
+          () => 'answered',
+          () => 'gave up',
+        );
+      await waitUntil(() => rejectRead);
+      await pickModel(FIRST);
+
+      try {
+        // The read gives up after 10 seconds.
+        await waitUntil(() => modelOf(roomId) === FIRST, { timeout: 15_000 });
+      } finally {
+        // QUnit fails the test if this late rejection is unhandled.
+        rejectRead!(new Error('late rejection'));
+      }
+      assert.strictEqual(await read, 'gave up');
+      await settled();
+      assert.dom('[data-test-llm-switch-error]').doesNotExist();
+    });
+
+    test('a failed switch tells the user, and a message waiting behind it is sent', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      let failFirstWrite: ((e: Error) => void) | undefined;
+      MockClient.prototype.sendStateEvent = async function (
+        this: MockClient,
+        ...args: any[]
+      ) {
+        if (args[1] === APP_BOXEL_ACTIVE_LLM && !failFirstWrite) {
+          await new Promise((_, reject) => (failFirstWrite = reject));
+        }
+        return (sendStateEvent as any).apply(this, args);
+      } as typeof sendStateEvent;
+      let sentMessages = () =>
+        getRoomEvents(roomId).filter((e) => e.type === 'm.room.message').length;
+
+      await pickModel(FIRST);
+      await waitUntil(() => failFirstWrite);
+      let sent = getMatrixService().sendMessage(roomId, 'Hello');
+      assert.strictEqual(sentMessages(), 0, 'the message waits for the save');
+      failFirstWrite!(new Error('write failed'));
+      await sent;
+      await settled();
+
+      assert.strictEqual(sentMessages(), 1, 'the message is sent');
+      assert.strictEqual(modelOf(roomId), ORIGINAL);
+      assert
+        .dom('[data-test-llm-select-selected]')
+        .hasAttribute('data-test-llm-select-selected', ORIGINAL);
+      assert
+        .dom('[data-test-llm-switch-error]')
+        .includesText("Couldn't switch models. Try again.");
+      assert
+        .dom('[aria-live="polite"] [data-test-llm-switch-error]')
+        .exists('the message is added to a region screen readers announce');
+
+      await pickModel(FIRST);
+      await settled();
+      assert.strictEqual(modelOf(roomId), FIRST);
+      assert.dom('[data-test-llm-switch-error]').doesNotExist();
+    });
+
+    test('an Ask/Act save waits for the model save before it', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      holdFirstModelWrite();
+      let modeOf = () => getRoomState(roomId, APP_BOXEL_LLM_MODE, '')?.mode;
+
+      let model = getMatrixService().sendActiveLLMEvent(roomId, FIRST);
+      await waitUntil(() => requestedModels.length === 1);
+      let mode = getMatrixService().sendLLMModeEvent(roomId, 'act');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.notStrictEqual(modeOf(), 'act', 'the mode waits');
+
+      releaseFirstWrite();
+      await Promise.all([model, mode]);
+      assert.strictEqual(modeOf(), 'act');
+
+      await new SetActiveLLMTool(
+        getService('tool-service').toolContext,
+      ).execute({ roomId, model: SECOND, mode: 'ask' });
+      assert.strictEqual(modelOf(roomId), SECOND);
+      assert.strictEqual(modeOf(), 'ask', 'one call can save both');
+    });
+
+    test('a failed switch is in view at the end of a long chat, and pointed to from further up', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      for (let i = 0; i < 15; i++) {
+        await getMatrixService().sendMessage(roomId, `Message ${i}`);
+      }
+      await settled();
+      // Late enough for the picker to show the pick first.
+      MockClient.prototype.sendStateEvent = () =>
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('write failed')), 200),
+        );
+      let error = '[data-test-llm-switch-error]';
+      let viewport = find(
+        '[data-test-ai-assistant-conversation] [data-test-pretui-stick-to-bottom-viewport]',
+      )!;
+      let isInView = () =>
+        find(error)!.getBoundingClientRect().bottom <=
+        viewport.getBoundingClientRect().bottom;
+
+      await pickModel(FIRST);
+      await waitFor(error);
+      await settled();
+      assert.true(isInView(), 'the chat follows to the message');
+
+      await getMatrixService().sendMessage(roomId, 'One more');
+      getMatrixService().roomResources.get(roomId)!.clearLLMSwitchError();
+      await settled();
+      await triggerEvent(viewport, 'wheel', { deltaY: -400 });
+      viewport.scrollTop = 0;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      assert.dom('[data-test-unread-messages-button]').doesNotExist();
+
+      await pickModel(FIRST);
+      await waitFor(error);
+      assert.false(isInView(), 'the reader stays where they are');
+      await waitFor('[data-test-unread-messages-button]');
+      assert
+        .dom('[data-test-unread-messages-button]')
+        .includesText('New below');
     });
   });
 });
