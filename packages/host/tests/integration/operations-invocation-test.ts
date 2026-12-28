@@ -1,6 +1,9 @@
+import { settled } from '@ember/test-helpers';
+
 import { CardDef } from '@cardstack/base/card-api';
 import { FileDef } from '@cardstack/base/file-api';
 import StringField from '@cardstack/base/string';
+
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -16,6 +19,8 @@ import type {
 import { isCardErrorJSONAPI } from '@cardstack/runtime-common/error';
 import type { CardErrorJSONAPI } from '@cardstack/runtime-common/error';
 import type { Loader } from '@cardstack/runtime-common/loader';
+
+import type CapabilitiesService from '@cardstack/host/services/capabilities';
 
 import {
   setupCardLogs,
@@ -541,7 +546,7 @@ module('Integration | operations invocation', function (hooks) {
       );
     });
 
-    // Mounts a second workspace and opens a card of it on the stack, as a
+    // Mounts a second workspace and opens a card of it on the stack, where a
     // button on that card would be clicked. Mounting a realm resets the
     // loader, so the module is read again after it.
     async function openSecondWorkspace(
@@ -592,7 +597,7 @@ module('Integration | operations invocation', function (hooks) {
       assert.strictEqual(
         getService('realm').defaultWritableRealm?.path,
         testRealmURL,
-        'the session writes to the other realm by default',
+        'the realm the session writes to by default is the first one',
       );
       // The type's module is in the first realm: the card lands in the
       // workspace that is open, not the one its code comes from.
@@ -617,6 +622,34 @@ module('Integration | operations invocation', function (hooks) {
       assert.ok(
         addedId?.startsWith(testRealm2URL),
         `a card the store creates with no realm lands there too: ${addedId}`,
+      );
+
+      // Whether the button may create is asked of the same realm the create
+      // lands in.
+      let network = getService('network');
+      let asked: string[] = [];
+      let real = network.authedFetch;
+      Object.defineProperty(network, 'authedFetch', {
+        configurable: true,
+        value: async (url: string, init?: RequestInit) => {
+          if (url.endsWith('_capabilities')) {
+            asked.push(url);
+          }
+          return await real(url, init);
+        },
+      });
+      try {
+        (
+          getService('capabilities') as unknown as CapabilitiesService
+        ).canInvoke('create', Activity);
+        await settled();
+      } finally {
+        delete (network as unknown as { authedFetch?: unknown }).authedFetch;
+      }
+      assert.deepEqual(
+        asked,
+        [`${testRealm2URL}_capabilities`],
+        'the capability check for that create asks the open workspace',
       );
 
       let named = (await (operations(Activity) as any).create(

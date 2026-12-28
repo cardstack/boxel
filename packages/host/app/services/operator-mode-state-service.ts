@@ -1784,8 +1784,9 @@ export default class OperatorModeStateService extends Service {
   // operation and the capability check for that operation all read this, so
   // the three agree on where such a card lands. Unlike `getWritableRealmURL`,
   // an open workspace this session can't write to does not fall back to the
-  // workspace opened before it. Where no workspace is open, as on a published
-  // site, this is the default.
+  // workspace opened before it. Where nothing on screen names a realm, the
+  // open workspace is the one last opened, as `openRealmURL` reads it; where
+  // none has been opened, as on a published site, this is the default.
   get defaultCreateRealmURL(): string | undefined {
     let open = this.openRealmURL;
     if (open && this.realm.canWrite(open)) {

@@ -116,7 +116,8 @@ export interface OperationsAnswer {
 //
 // `defaultWritableRealm` sits here rather than arriving separately because a
 // class-scoped create has no instance to take a realm from, and the realm one
-// defaults to is a property of the session the transport already speaks for.
+// defaults to is the host's to pick: the session the transport speaks for, and
+// in the app, the workspace that is open.
 //
 // `search` is the other way an operation is carried out, and it is optional
 // because it is the one an environment can genuinely lack: a saved search runs
