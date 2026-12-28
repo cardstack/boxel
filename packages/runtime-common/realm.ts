@@ -3365,28 +3365,69 @@ function computeContentSize(content: string | Uint8Array): number {
   return new TextEncoder().encode(content).byteLength;
 }
 
-// A file's content hash and size from the file itself, for one whose record
-// can't vouch for them (see `recordedContentMetaFor`). The hash is read in
-// bounded ranges where the adapter serves them, and from the whole content
-// otherwise; the size is the adapter's stat where it reports one. `content`
-// is single-use, so it is read at most once.
-async function contentMetaFromDisk(ref: FileRef): Promise<{
+// The content hash and size of the file `ref` opened: the realm's record of
+// it where the record describes a file of its length (see
+// `recordedContentMetaFor`), and read from the file otherwise.
+//
+// `ref.size` comes from a path stat, which on a network filesystem can report
+// the length a file had before another host rewrote it (see the Node
+// adapter's `openFile`). So a record the stat disagrees with is checked again
+// against the length of the opened file before it is passed over. A record
+// that still disagrees describes bytes that are gone, and the file is hashed:
+// in bounded ranges where the stat and the opened file agree on the length,
+// since the ranges are read against it, and from the opened bytes otherwise.
+// Either way `content` is read at most once, since it is single-use.
+async function contentMetaOf(
+  ref: FileRef,
+  recorded: {
+    contentHash: string | undefined;
+    contentSize: number | undefined;
+  },
+): Promise<{
   contentHash: string | undefined;
   contentSize: number | undefined;
 }> {
-  // A ranged hash needs the size, so one is always there beside it.
-  let rangedHash = await contentHashFromRanges(ref);
-  if (rangedHash !== undefined) {
-    return { contentHash: rangedHash, contentSize: ref.size };
+  let vouched = recordedContentMetaFor(recorded, ref.size);
+  if (vouched) {
+    return vouched;
+  }
+  let opened = ref.openContent
+    ? await ref.openContent()
+    : { content: ref.content, size: ref.size };
+  if (!opened) {
+    return { contentHash: undefined, contentSize: undefined };
+  }
+  if (opened.size !== undefined) {
+    let vouchedByOpen = recordedContentMetaFor(recorded, opened.size);
+    let rangedHash =
+      vouchedByOpen || opened.size !== ref.size
+        ? undefined
+        : await contentHashFromRanges(ref);
+    if (vouchedByOpen || rangedHash !== undefined) {
+      discardContent(opened.content);
+      return (
+        vouchedByOpen ?? { contentHash: rangedHash, contentSize: ref.size }
+      );
+    }
   }
   try {
-    let bytes = await fileContentToBytes({ content: ref.content });
+    let bytes = await fileContentToBytes({ content: opened.content });
     return {
       contentHash: computeContentHash(bytes),
-      contentSize: ref.size ?? bytes.byteLength,
+      contentSize: bytes.byteLength,
     };
   } catch {
-    return { contentHash: undefined, contentSize: ref.size };
+    return { contentHash: undefined, contentSize: undefined };
+  }
+}
+
+// Releases content that was opened and won't be read, so an adapter's open
+// file isn't held until the stream is collected.
+function discardContent(content: FileRef['content']): void {
+  if (content instanceof ReadableStream) {
+    content.cancel().catch(() => {});
+  } else if (typeof content !== 'string' && !(content instanceof Uint8Array)) {
+    content.destroy();
   }
 }
 
@@ -21746,11 +21787,10 @@ export class Realm {
       return undefined;
     }
     let createdAt = await this.getCreatedTime(localPath);
-    let { contentHash, contentSize } =
-      recordedContentMetaFor(
-        await this.#recordedContentMeta(localPath),
-        fileRef.size,
-      ) ?? (await contentMetaFromDisk(fileRef));
+    let { contentHash, contentSize } = await contentMetaOf(
+      fileRef,
+      await this.#recordedContentMeta(localPath),
+    );
     return await this.#fileMetaDocumentOf(localPath, {
       lastModified: fileRef.lastModified,
       createdAt: createdAt ?? fileRef.lastModified,
@@ -21865,22 +21905,21 @@ export class Realm {
     // fallbacks for files whose bytes were never hashed at write time.
     //
     // A record is checked against the file's size on disk first, which costs
-    // a stat. One that disagrees describes bytes replaced without the realm
-    // writing them, and so may the indexed values, which an index pass takes
-    // from the record where it can: both are passed over for values read from
-    // the file.
+    // a stat (`contentMetaOf`). One that disagrees describes bytes replaced
+    // without the realm writing them, and so may the indexed values, which an
+    // index pass takes from the record where it can: both are passed over for
+    // values read from the file.
     let recorded = await this.#recordedContentMeta(localPath);
     let fileRef =
       recorded.contentHash !== undefined || recorded.contentSize !== undefined
         ? await this.#adapter.openFile(localPath)
         : undefined;
-    let { contentHash, contentSize } =
-      fileRef && !recordedContentMetaFor(recorded, fileRef.size)
-        ? await contentMetaFromDisk(fileRef)
-        : {
-            contentHash: recorded.contentHash ?? searchHash,
-            contentSize: recorded.contentSize ?? searchSize,
-          };
+    let { contentHash, contentSize } = fileRef
+      ? await contentMetaOf(fileRef, recorded)
+      : {
+          contentHash: recorded.contentHash ?? searchHash,
+          contentSize: recorded.contentSize ?? searchSize,
+        };
     let adoptsFrom =
       codeRefFromInternalKey(fileEntry.types?.[0]) ??
       (isCodeRef(fileEntry.resource?.meta?.adoptsFrom)
