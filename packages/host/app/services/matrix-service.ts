@@ -1705,12 +1705,6 @@ export default class MatrixService extends Service {
       // from the previous run, so a fresh attempt that fails before completing
       // would wrongly skip logout and leave revoked auth in storage.
       let loginCompletedThisRun = false;
-      // Leaving the page aborts its requests, and their failures still reach
-      // the catch below. They say nothing about the session, which the next
-      // page boots from.
-      let isLeavingPage = false;
-      let onPageHide = () => (isLeavingPage = true);
-      window.addEventListener('pagehide', onPageHide);
 
       try {
         let deviceId = this.client.getDeviceId();
@@ -2013,13 +2007,8 @@ export default class MatrixService extends Service {
         // already populated and resets postLoginCompleted, which would strand
         // the index route on the login form.
         if (!loginCompletedThisRun) {
-          if (isLeavingPage) {
-            return;
-          }
           await this.logout();
         }
-      } finally {
-        window.removeEventListener('pagehide', onPageHide);
       }
 
       let indexController = getOwner(this)!.lookup(
