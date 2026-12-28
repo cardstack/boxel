@@ -1494,6 +1494,7 @@ export class Flyer extends CardDef {}
         plan: { links: { self: `${EDUCATION}plans/p1` } },
       });
       type Finding = {
+        url: string;
         withheldErrors?: number;
         errorDoc: {
           message: string;
