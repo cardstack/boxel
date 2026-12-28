@@ -95,7 +95,7 @@ Hand-authored / generated from the Commander tree by `pnpm build:plugin`. These 
 
 ### Skills from `cardstack/boxel-skills`
 
-Authored in [`cardstack/boxel-skills`](https://github.com/cardstack/boxel-skills) and installed as the `boxel-skills` plugin (`/boxel-skills:<name>`). Its [`index.md`](https://github.com/cardstack/boxel-skills/blob/main/index.md) lists every skill. The release users get is the `ref` of the `boxel-skills` entry in the repo-root `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`; move both together to ship a newer release.
+Authored in [`cardstack/boxel-skills`](https://github.com/cardstack/boxel-skills) and installed as the `boxel-skills` plugin (`/boxel-skills:<name>`). Its [`index.md`](https://github.com/cardstack/boxel-skills/blob/main/index.md) lists every skill. The release users get is the `ref` of the `boxel-skills` entry in the repo-root `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`; AGENTS.md's "Boxel skills pin" paragraph says what else moves with them.
 
 ## Versioning
 
@@ -132,7 +132,7 @@ Each version file only bumps if the PR touched its surface:
 | CLI bug fix without Commander surface change (`fix:` in `src/lib/`) | bump (patch)   | —                                   |
 | `chore:` / `docs:` housekeeping                                     | —              | —                                   |
 
-Moving the `boxel-skills` pin touches only the repo-root marketplace files, so it bumps neither version: Claude Code keys the `boxel-skills` plugin on the pinned commit, and Codex on the `version` in boxel-skills' own `.codex-plugin/plugin.json`.
+Moving the `boxel-skills` pin touches only repo-root files (the marketplaces and AGENTS.md's "Boxel skills pin" steps), so it bumps neither version: Claude Code keys the `boxel-skills` plugin on the pinned commit, and Codex on the `version` in boxel-skills' own `.codex-plugin/plugin.json`.
 
 ## Releasing
 

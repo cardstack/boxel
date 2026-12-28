@@ -143,10 +143,11 @@ export async function convertRealm({
           new Set([...(needs.get(moduleURL) ?? []), ...added, ...earlier]),
         );
       }
-      for (let { definition, field, constants } of converted) {
+      for (let { definition, field, constants, differences } of converted) {
         let report = definitions.field(moduleURL, definition, field);
         report.outcome = 'converted';
         report.inlined = sortBy(constants, ['module', 'name']);
+        report.differsWhenEmpty = differences;
       }
     }
   } while (conversions.some(({ converted }) => converted.length > 0));
@@ -348,6 +349,7 @@ class DefinitionReports {
       outcome: 'left',
       reasons: [],
       inlined: [],
+      differsWhenEmpty: [],
     };
     fields.set(field, found);
     return found;
