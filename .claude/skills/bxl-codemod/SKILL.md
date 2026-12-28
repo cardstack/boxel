@@ -95,16 +95,16 @@ A converted definition has nothing left for the codemod to do. That doesn't prom
 
 ### Guard what can be empty
 
-A converted field can give a different value from its JavaScript when something it reads is empty, and the report doesn't say which fields can. BXL reads a value the card's JSON omits as `null`, where the JavaScript read `undefined`.
+A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The report lists the converted fields where that happens, in two sections:
 
-So before `--write`, read the JavaScript of each field under "What the codemod converts", and of the functions it calls. Where a card can leave out the value, guard these forms:
+- **Fields that give a wrong value when an input is empty.** The formula gives a date, a number or an order that looks right, such as 1970 for `new Date(this.due)`. Guard every one before `--write`.
+- **Fields that say "null" when an input is empty.** The text says "null" where it said "undefined". Guard the ones whose text people read.
 
-- **A date:** `new Date(this.due)` becomes 1970, where JavaScript gives an invalid date. Return first: `if (!this.due) { return null; }`.
-- **Arithmetic or a comparison:** `this.price + this.tax` and `this.price < 5` count the missing number as 0, where JavaScript gives `NaN` and `false`. Write `this.price ?? 0`.
-- **A sort key:** `a.rank - b.rank` counts a missing rank as 0, where JavaScript gives `NaN`. Write `(a.rank ?? 0) - (b.rank ?? 0)`.
-- **Text:** `String(this.note)`, `${this.note}` and `'Note: ' + this.note` say "null", where JavaScript says "undefined". Write `this.note ?? ''`.
+The report shows the guard for each kind. "Because of" a file means a shared function there converts the value, so guard it in that function or in the call. In the JSON the list is `differsWhenEmpty`, on each field.
 
-These are the common ones. ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) lists every known difference, including values that make the formula fail. Read it before converting a realm.
+A field whose code already handles the empty value, with `??`, a condition or an early return, isn't listed. Some guards aren't recognized, such as filtering out empty items before adding them up. Leave a field like that as it is.
+
+The two sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
 
 A guard also changes what the field gives today for an empty value, so pick the value its readers should see, and list the guarded fields in the pull request. Then do the dry run again.
 

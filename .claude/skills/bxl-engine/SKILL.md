@@ -1231,10 +1231,38 @@ A definition's `outcome` is one of:
 A field's `outcome` is `converted` or `left`, with its `reasons`, and `inlined`,
 the `module` and `name` of each constant whose value its formula or a helper it
 calls was written with. A later edit to one doesn't reach the field. A converted
-field can have reasons too, for another of its options. A reason is a `code`,
+field also has `differsWhenEmpty`, described below, and can have reasons too, for
+another of its options. A reason is a `code`,
 and a `module` when it isn't in the definition's own: the module of a shared
 function that can't be translated, the one that may change a table, or the one
 that needs the helper.
+
+`differsWhenEmpty` says how a converted field's value can differ from the
+JavaScript's when the card's JSON omits something it reads. Each entry has a
+`kind`, and a `module` when a shared function in another module does it:
+
+- `date`, `number`, `comparison` and `sort`: the formula makes 1970 or 0 of the
+  value, where JavaScript has an invalid date or `NaN`.
+- `text`: the formula says "null" where JavaScript says "undefined".
+
+The translator finds them (`differences` on its result) as it translates. It
+lists a field only when no guard rules the empty value out and the result can
+differ, because most converted fields read something that could be empty and a
+list of them all would bury the few to fix:
+
+- **It follows guards:** `??`, `||`, `&&`, `?:`, an `if` around the code, and one
+  that returns or continues before it. `Translator.present` holds the paths that
+  can't be empty at the point it has reached.
+- **It skips a use that gives the same result for `NaN` and 0,** such as
+  `this.price > 0` or a product that is only tested (`zeroAlike`).
+- **It follows a value through shared functions,** as an argument, an item of a
+  list, or a result (`Held.omitted`), so a function is listed only for a call
+  that can give it an empty value.
+- **It doesn't follow a guard that depends on which items a list holds,** such as
+  a `filter` on a property before a sum, so a few listed fields need no change.
+
+A stored report without `differsWhenEmpty` was made before the codemod checked
+for it, which doesn't mean there is nothing to list.
 
 Its tests are in `realm-server/tests/convert-realm-test.ts`, and need no stack.
 

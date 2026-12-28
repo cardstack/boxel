@@ -292,7 +292,19 @@ SELECT state, skip_reason, translator_version, to_timestamp(dry_run_at / 1000) A
 
 No row means no dry run has finished for the realm. A row describes the realm's files as they were at `dry_run_at`. Published copies have rows of their own.
 
-**A `converted` field or state doesn't prove that values stay the same.** It says the translator found nothing it can't express. A formula can still give another value than the JavaScript did, mostly for an input the card leaves unset, and the report has no reason for it. With `due`, `note` or a sort key `rank` unset, `new Date(this.due).getTime()` gives 0 (1970) instead of `NaN`, `String(this.note)` gives `"null"` instead of `"undefined"`, and a sort by `a.rank - b.rank` takes the missing key as 0. "Where a translation can still differ" in the `bxl-engine` skill's `references/translator-reasons.md` lists the cases and the guards that avoid them.
+**A `converted` field or state doesn't prove that values stay the same.** It says the translator found nothing it can't express. A formula can still give another value than the JavaScript did, mostly for an input the card leaves unset. The report lists the converted fields where no guard prevents that, with the `kind` of difference: `date`, `number`, `comparison` and `sort` for a wrong value that looks right, such as 0 (1970) for `new Date(this.due).getTime()`, and `text` for "null" in place of "undefined".
+
+```sql
+SELECT d->>'module' AS module, d->>'definition' AS definition, f->>'field' AS field,
+       e->>'kind' AS kind, e->>'module' AS because_of
+  FROM realm_codemods c,
+       jsonb_array_elements(c.report->'definitions') AS d,
+       jsonb_array_elements(d->'fields') AS f,
+       jsonb_array_elements(f->'differsWhenEmpty') AS e
+ WHERE c.realm_url = '<realmURL>';
+```
+
+A report whose fields have no `differsWhenEmpty` was stored before the codemod checked, so no rows from it says nothing. Run the dry run again for that realm. "Where a translation can still differ" in the `bxl-engine` skill's `references/translator-reasons.md` has the other cases.
 
 ### Why wasn't a definition converted?
 
