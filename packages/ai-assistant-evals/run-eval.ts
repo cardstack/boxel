@@ -302,7 +302,7 @@ async function createResultCard(
             : []),
           ...(a?.turnEndings?.length
             ? [
-                `${a.turnEndings.filter((e) => e.asks).length} of ${a.turnEndings.length} replies that ended a turn closed by asking the user or offering the next step`,
+                `${a.turnEndings.filter((e) => e.asks).length} of ${a.turnEndings.length} replies that handed the turn back (realm.ask questions included) asked the user or offered the next step`,
               ]
             : []),
           ...(result.cardRendered

@@ -79,14 +79,17 @@ export interface RoomAnalysis {
   showCardIds: string[];
   lastBotBody: string;
   // Every reply that handed the turn back to the user (text and no tool
-  // call), with the prompt it answered (one-based) and its last line. `asks`
-  // is set when that line is a question or offers the next step ("I can do
-  // that next, if you'd like"): the reply stopped for the user, whatever it
-  // asked about.
+  // call), and every run-realm-code call that asks the user with realm.ask,
+  // with the prompt it answered (one-based). `asks` is set when the reply's
+  // closing paragraphs ask a question, ask the user to say what to do ("Let
+  // me know which part to build next") or offer the next step ("I can do that
+  // next, if you'd like"), and always for realm.ask: the reply stopped for the
+  // user, whatever it asked about. `line` is the line that asked, or the
+  // reply's last line when none did.
   turnEndings: {
     prompt: number;
     asks: boolean;
-    lastLine: string;
+    line: string;
   }[];
 }
 
@@ -105,9 +108,27 @@ const WRITE_TOOL =
 const REALM_CODE_WRITE =
   /realm\.(?:fs\.(?:(?:writeText|replace|writeBytes|(delete))\(\s*|(?:copy|download)\(\s*(?:(['"`])[^'"`]*\2|[^,()]+)\s*,\s*)|cards\.update\(\s*)(?:(['"`])([^'"`]+)\3)?/g;
 // A line that asks the user something or offers the next step. Markdown
-// emphasis, a closing quote or an emoji can follow the question mark.
+// emphasis, a closing quote or an emoji can follow the question mark, and a
+// sentence can follow it on the same line. "If you'd like" and "if you want"
+// count only beside an offer of the assistant's own ("I can add them, if you
+// want"), so an instruction such as "Open the log if you want to see it"
+// doesn't.
 const ASKS_USER =
-  /\?[^\p{L}\p{N}]*$|\b(?:if you(?:'d| would) like|if you want|want me to|shall i|should i|would you like|do you want)\b/iu;
+  /\?[^\p{L}\p{N}\s]*(?:\s|$)|\b(?:want me to|shall i|should i|would you like|do you want|let me know|tell me (?:which|what|whether|how))\b|\bi(?: can|'ll| will| could)\b.*\bif you(?:'d| would)? (?:like|want)\b|\bif you(?:'d| would)? (?:like|want)\b.*\bi(?: can|'ll| will| could)\b/iu;
+const REALM_ASK = /\brealm\.ask\s*\(/;
+
+// The line of a reply's closing paragraphs that asks the user something, if
+// any. The closing paragraphs are the last two blank-line-separated blocks,
+// so a question followed by a closing remark or by a list of options counts.
+function askingLine(body: string): string | undefined {
+  let paragraphs = body.trim().split(/\n\s*\n/);
+  return paragraphs
+    .slice(-2)
+    .join('\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => ASKS_USER.test(line));
+}
 const REALM_SEARCH = /realm\.(cards|entries)\.search\(/g;
 // A realm.fs.readText call with a literal path.
 const REALM_CODE_READ = /realm\.fs\.readText\(\s*(['"`])([^'"`]+)\1/g;
@@ -313,11 +334,11 @@ export function analyzeRoom(
       result.lastBotBody = body;
     }
     if (body.trim() && toolNames.length === 0) {
-      let lastLine = body.trim().split('\n').at(-1)!.trim();
+      let asking = askingLine(body);
       result.turnEndings.push({
         prompt: result.readsByPrompt.length,
-        asks: ASKS_USER.test(lastLine),
-        lastLine,
+        asks: asking !== undefined,
+        line: asking ?? body.trim().split('\n').at(-1)!.trim(),
       });
     }
 
@@ -370,6 +391,13 @@ export function analyzeRoom(
         }
         if (typeof code === 'string' && code.search(REALM_CODE_WRITE) !== -1) {
           result.firstWriteRequestTurn ??= result.turns;
+        }
+        if (typeof code === 'string' && REALM_ASK.test(code)) {
+          result.turnEndings.push({
+            prompt: result.readsByPrompt.length,
+            asks: true,
+            line: 'realm.ask',
+          });
         }
         let realmLabel = searchRealmLabel(args.attributes?.realm ?? args.realm);
         for (let match of typeof code === 'string'

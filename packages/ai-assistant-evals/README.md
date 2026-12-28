@@ -90,12 +90,12 @@ card with three instances, then a list and a closing line the user asks for once
 everything is saved. It catches a final reply that shrinks to a one-sentence
 acknowledgement after the write passes its correctness check.
 `multi-part-build-tool-library` grades whether the assistant finishes what it
-was asked for: one prompt lists the eight parts of an app, and three
-follow-ups play a user who answers "yes, keep going", then tells it to stop
-asking which part to do next, then says "keep going" again. The result's notes
-count the turn-ending replies that ask the user something or offer the next
-step; the judge narrows that to permission questions and checks for parts left
-out without a word.
+was asked for: one prompt lists the eight parts of an app and asks for the
+first two, and three follow-ups play a user who asks for the other six, then
+tells it to stop asking which part to do next, then says "keep going". The
+result's notes count the hand-backs, `realm.ask` questions included, that ask
+the user something or offer the next step; the judge narrows that to
+permission questions and checks for parts left out without a word.
 `reuse-service-desk-build` and `reuse-listing-ownership` grade catalog reuse:
 how much of a brief the assistant answers from catalog parts, and whether it
 references a catalog definition or installs its own copy. The three
