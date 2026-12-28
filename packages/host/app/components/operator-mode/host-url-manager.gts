@@ -255,6 +255,27 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     );
   }
 
+  // This workspace's site published with v1 at `url`'s address, if it has
+  // one. The server refuses to mount the workspace there until that site is
+  // removed, so the row says so and its button waits.
+  private v1SiteAt = (url: string): string | undefined => {
+    let address = hostAndPath(url);
+    return this.args.v1SiteURLs.find((site) => hostAndPath(site) === address);
+  };
+
+  // The v1 site at the site name being typed. A name that makes no valid
+  // URL can't match one.
+  private get v1SiteAtSiteName(): string | undefined {
+    if (!this.siteName.trim()) {
+      return undefined;
+    }
+    try {
+      return this.v1SiteAt(this.siteNameURL);
+    } catch {
+      return undefined;
+    }
+  }
+
   private errorFor = (url: string) => this.errors.get(url);
 
   private setError(url: string, error: unknown) {
@@ -557,13 +578,17 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     this.siteName = value;
   }
 
-  private get isMountDisabled() {
-    return !this.canMount || this.pendingURL !== undefined;
-  }
+  private isMountDisabled = (url: string) =>
+    !this.canMount ||
+    this.pendingURL !== undefined ||
+    this.v1SiteAt(url) !== undefined;
 
   private get isClaimDisabled() {
     return (
-      !this.canMount || !this.siteName.trim() || this.pendingURL !== undefined
+      !this.canMount ||
+      !this.siteName.trim() ||
+      this.pendingURL !== undefined ||
+      this.v1SiteAtSiteName !== undefined
     );
   }
 
@@ -795,12 +820,22 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
                     @tone='primary'
                     @appearance='accent'
                     @size='sm'
-                    @disabled={{this.isMountDisabled}}
+                    @disabled={{this.isMountDisabled target.url}}
                     @busy={{this.isPending target.url}}
                     {{on 'click' (fn this.mount target.url)}}
                     data-test-mount={{target.kind}}
                   >Mount</Button>
                 </div>
+                {{#if (this.v1SiteAt target.url)}}
+                  <p
+                    class='muted row-note'
+                    data-test-mount-held-by-v1-site={{target.kind}}
+                  >
+                    This workspace’s old published copy is served here. Remove
+                    it under “Published with the old publishing” to mount the
+                    workspace here instead.
+                  </p>
+                {{/if}}
                 {{#let (this.errorFor target.url) as |error|}}
                   {{#if error}}
                     <p
@@ -838,6 +873,16 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
                     data-test-claim-site-name
                   >Claim and mount</Button>
                 </div>
+                {{#if this.v1SiteAtSiteName}}
+                  <p
+                    class='muted row-note'
+                    data-test-mount-held-by-v1-site='site-name-claim'
+                  >
+                    This workspace’s old published copy is served here. Remove
+                    it under “Published with the old publishing” to mount the
+                    workspace here instead.
+                  </p>
+                {{/if}}
                 {{#let (this.errorFor this.siteNameURL) as |error|}}
                   {{#if error}}
                     <p
@@ -859,7 +904,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
             publishing</h3>
           <p class='muted'>
             These sites are frozen copies. They don’t show changes to the
-            workspace.
+            workspace. To mount the workspace at one of these addresses, remove
+            its copy first.
           </p>
           <ul class='rows'>
             {{#each @v1SiteURLs as |url|}}
@@ -982,6 +1028,9 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         display: flex;
         gap: var(--boxel-sp-xs);
         justify-content: flex-end;
+      }
+      .row-note {
+        grid-column: 1 / -1;
       }
       .row-error {
         grid-column: 1 / -1;

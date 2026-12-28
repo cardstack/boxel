@@ -508,6 +508,49 @@ module('Acceptance | host URL manager', function (hooks) {
     }
   });
 
+  test('says when an old published copy holds an address it offers, and waits for the copy to be removed', async function (assert) {
+    let siteURL = `https://shop.${siteDomain}/`;
+    let realmService = getService('realm') as RealmService;
+    await realmService.ensureRealmMeta(testRealmURL);
+    let resource = (realmService as any).realms.get(testRealmURL);
+    let previousInfo = resource.info;
+    resource.info = new TrackedObject({
+      ...previousInfo,
+      lastPublishedAt: {
+        [SPACE_URL]: String(TEST_CLOCK_INSTANT),
+        [siteURL]: String(TEST_CLOCK_INSTANT),
+      },
+    });
+    try {
+      await openManager();
+      assert
+        .dom('[data-test-mount-held-by-v1-site="boxel-space"]')
+        .containsText('old published copy is served here');
+      assert.dom('[data-test-mount="boxel-space"]').isDisabled();
+
+      await fillIn('[data-test-site-name-input]', 'other');
+      assert
+        .dom('[data-test-mount-held-by-v1-site="site-name-claim"]')
+        .doesNotExist('no copy holds a name nothing was published at');
+      assert.dom('[data-test-claim-site-name]').isEnabled();
+      await fillIn('[data-test-site-name-input]', 'shop');
+      assert
+        .dom('[data-test-mount-held-by-v1-site="site-name-claim"]')
+        .exists();
+      assert.dom('[data-test-claim-site-name]').isDisabled();
+
+      await click(`[data-test-remove-v1-site="${SPACE_URL}"]`);
+      await click('[data-test-confirm-remove-v1-site-button]');
+      await waitFor('[data-test-mount-held-by-v1-site="boxel-space"]', {
+        count: 0,
+      });
+      assert.dom('[data-test-mount="boxel-space"]').isEnabled();
+      assert.deepEqual(fake.calls, [`unpublish ${SPACE_URL}`]);
+    } finally {
+      resource.info = previousInfo;
+    }
+  });
+
   test('claims a site name and mounts the realm there', async function (assert) {
     let realmServer = getService('realm-server') as any;
     let claimed: string[] = [];
