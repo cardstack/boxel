@@ -190,9 +190,10 @@ export interface FoundDifference extends ValueDifference {
   when: Omitted;
 }
 
-// Part of what a call passes a helper: the argument at an index, or an item of
-// the list it is.
-export type ArgumentPart = `${number}` | `${number}[]`;
+// Part of what a call passes a helper: the argument at an index, an item of the
+// list it is, or an item of a list in that list. The last stands for anything
+// further in too.
+export type ArgumentPart = `${number}` | `${number}[]` | `${number}[][]`;
 
 // When a value can be the `undefined` of something the card's JSON omits:
 // whatever the function is given, or when one of these parts of its arguments
@@ -1406,7 +1407,10 @@ class Translator {
       if (param.type !== 'AssignmentPattern') {
         values[index].omitted = [`${index}`];
       }
-      values[index].items = { omitted: [`${index}[]`] };
+      values[index].items = {
+        omitted: [`${index}[]`],
+        items: { omitted: [`${index}[][]`] },
+      };
       if (param.type === 'ObjectPattern') {
         // JavaScript can't destructure `undefined`.
         this.needs.add(index);
@@ -2562,7 +2566,12 @@ class Translator {
     return new Set([
       ...this.present,
       ...(alwaysReturns([consequent])
-        ? this.presentWhere(test, false, scope)
+        ? [
+            ...this.presentWhere(test, false, scope),
+            ...(alternate?.type === 'IfStatement'
+              ? this.presentAfter(alternate, scope)
+              : []),
+          ]
         : []),
       ...(alternate && alwaysReturns([alternate])
         ? this.presentWhere(test, true, scope)
@@ -3080,6 +3089,8 @@ class Translator {
       return {
         ...memberOf(value, key),
         ...item,
+        // The list may end before the index.
+        ...(typeof key === 'number' ? { omitted: true } : {}),
         missing: value.missing || item?.missing || !!item?.among,
       };
     }
@@ -3546,12 +3557,16 @@ class Translator {
     params.forEach((_param, index) => {
       let arg = args[index]?.out;
       let whole = arg ? !isNonNull(arg) && arg.omitted : true;
-      let item = arg && itemsOf(arg)?.omitted;
+      let item = arg && itemsOf(arg);
+      let inner = item && omittedWithin(item);
       if (whole) {
         given.set(`${index}`, whole);
       }
-      if (item) {
-        given.set(`${index}[]`, item);
+      if (item?.omitted) {
+        given.set(`${index}[]`, item.omitted);
+      }
+      if (inner) {
+        given.set(`${index}[][]`, inner);
       }
     });
     // A helper's own reads can throw, and its result can be used in any way.
@@ -3886,6 +3901,17 @@ class Translator {
       if (held?.missing && builtin !== 'js_truthy') {
         this.reject(fn, 'computed-member');
       }
+      if (
+        (method === 'map' || method === 'flatMap') &&
+        (builtin === 'js_number' || builtin === 'js_string')
+      ) {
+        // The other methods only ask whether what it gives is truthy, and
+        // `parseFloat` gives `NaN` for `null` too.
+        this.differs(builtin === 'js_number' ? 'number' : 'text', {
+          ...item,
+          ...held,
+        });
+      }
       result = call(builtin, item);
       if (builtin === 'js_truthy') {
         result.kind = 'bool';
@@ -4188,19 +4214,44 @@ class Translator {
     index.nonNull = index.primitive = index.number = true;
     let outerCard = this.card;
     let card = (this.card ??= {});
+    let cardVariable = card.variable;
     let body: Out;
+    let callCount = this.calls.length;
+    let reasonCount = this.reasons.length;
+    let constantCount = this.constantBindings.length;
+    let constants = new Map(this.constants);
+    let usedNames = new Set(this.usedNames);
+    // When the accumulator is `undefined`, from the initial value and what the
+    // callback gives. The callback is translated again until that holds for
+    // every item, as a loop's body is in `iterate`.
+    let known = omissionsOf(start);
     try {
-      let result = this.applyCallback(
-        fn,
-        helper,
-        [accumulator, item, index, value],
-        scope,
-      );
-      if (result.missing) {
+      for (;;) {
+        if (++this.loopPasses > MAX_LOOP_PASSES) {
+          throw new TooLarge();
+        }
+        body = this.applyCallback(
+          fn,
+          helper,
+          [{ ...accumulator, ...known }, item, index, value],
+          scope,
+        );
+        let after = omissionsOf(shallow(either(known, body), MAX_HELD_DEPTH));
+        if (isEqual(after, known)) {
+          break;
+        }
+        known = after;
+        this.calls.length = callCount;
+        this.reasons.length = reasonCount;
+        this.constantBindings.length = constantCount;
+        this.constants = new Map(constants);
+        this.usedNames = new Set(usedNames);
+        card.variable = cardVariable;
+      }
+      if (body.missing) {
         // The next call may convert it.
         this.reject(fn, 'computed-member');
       }
-      body = result;
     } finally {
       this.card = outerCard;
     }
@@ -4227,6 +4278,7 @@ class Translator {
       kind: 'value',
       cheap: false,
       hidesUndefined: hidesUndefined(start) || hidesUndefined(body),
+      ...known,
     };
   }
 
@@ -5218,6 +5270,17 @@ function anyOmitted(...all: (Omitted | undefined)[]): Omitted | undefined {
   return parts.size > 0 ? [...parts].sort() : undefined;
 }
 
+// When something in a list, or in a list it holds, is `undefined`.
+function omittedWithin(list: Held): Omitted | undefined {
+  let items = itemsOf(list);
+  return items && anyOmitted(items.omitted, omittedWithin(items));
+}
+
+// What is known of when `held` and its items are `undefined`, and nothing else.
+function omissionsOf({ omitted, items }: Held): Held {
+  return { omitted, items: items && omissionsOf(items) };
+}
+
 // When a value in a helper is `undefined`, for a call that gives it `given`.
 export function omittedGiven(
   omitted: Omitted | undefined,
@@ -5251,18 +5314,20 @@ export function distinctDifferences(
   return sortBy(uniqWith(one, isEqual), ['kind', 'module']);
 }
 
-// Whether a comparison with a number is false for 0, given what is known of its
-// operands.
+// Whether a comparison with a number, or with text JavaScript converts to one,
+// is false for 0, given what is known of its operands.
 function isFalseForZero(
   operator: string,
   left: unknown,
   right: unknown,
 ): boolean {
-  if (typeof left !== 'number' && typeof right !== 'number') {
+  let isKnown = (value: unknown) =>
+    typeof value === 'number' || typeof value === 'string';
+  if (!isKnown(left) && !isKnown(right)) {
     return false;
   }
-  let a = typeof left === 'number' ? left : 0;
-  let b = typeof right === 'number' ? right : 0;
+  let a = isKnown(left) ? Number(left) : 0;
+  let b = isKnown(right) ? Number(right) : 0;
   switch (operator) {
     case '<':
       return !(a < b);

@@ -516,6 +516,11 @@ has the value that causes it:
   `undefined` the code makes is rejected where it could tell `undefined` from
   `null`, as `unassigned-variable`, `missing-argument` or `missing-return` (ADR
   069 §1.2).
+- **An empty search argument looks for "null", not "undefined".** With `term`
+  omitted, `this.title.includes(this.term)` on "null and void" is `false` in
+  JavaScript and `true` in BXL. `startsWith`, `endsWith`, `indexOf` and the text
+  `replace` looks for do the same. They differ only when the text holds one of
+  those words, or part of one, so `differsWhenEmpty` leaves them out.
 - **A property of `null` reads as `null`.** Where `this.customer.name`
   throws in JavaScript because `customer` is empty, the translation reads
   `null` and goes on, since a formula can't raise an error.

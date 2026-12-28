@@ -652,6 +652,7 @@ export class Fee extends FieldDef {}`,
       },
       helpers: {},
       constants: [],
+      differences: [],
     });
     let [result] = await convertModules(
       [await moduleOf(source)],
@@ -688,6 +689,7 @@ export class Fee extends FieldDef {}`,
         },
         helpers: {},
         constants: [],
+        differences: [],
       });
       let [result] = await convertModules(
         [await moduleOf(source)],

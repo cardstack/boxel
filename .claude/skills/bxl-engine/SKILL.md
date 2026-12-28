@@ -1254,10 +1254,18 @@ list of them all would bury the few to fix:
   that returns or continues before it. `Translator.present` holds the paths that
   can't be empty at the point it has reached.
 - **It skips a use that gives the same result for `NaN` and 0,** such as
-  `this.price > 0` or a product that is only tested (`zeroAlike`).
+  `this.price > 0`, `this.due > '2024-01-01'` or a product that is only tested
+  (`zeroAlike`).
 - **It follows a value through shared functions,** as an argument, an item of a
   list, or a result (`Held.omitted`), so a function is listed only for a call
   that can give it an empty value.
+- **It doesn't follow a guard on another name for the value.** These are listed
+  though they need no change: `const p = this.price; if (!p) { return 0; }`
+  before a use of `this.price`, a test held in a variable
+  (`const has = !!this.price`), and a `case` of a `switch`.
+- **It doesn't follow a guard on how long a list is,** such as
+  `this.tags.length > 0` before `this.tags[0]`. Any item read by its index can be
+  past the end.
 - **It doesn't follow a guard that depends on which items a list holds,** such as
   a `filter` on a property before a sum, so a few listed fields need no change.
 

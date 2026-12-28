@@ -4082,6 +4082,146 @@ const differsWhenEmpty: Record<
     input: { items: [{ price: 2 }, {}] },
     kinds: [],
   },
+  'an index past the end of a list a function takes': {
+    modules: { card: 'const first = (list) => list?.[0];' },
+    source: 'function () { return first(this.nums) + 1; }',
+    input: { nums: [] },
+    kinds: ['number'],
+  },
+  'an index past the end of a list with fallbacks': {
+    source:
+      'function () { return this.items.map((i) => i.price ?? 0).sort((a, b) => b - a)[0] * 2; }',
+    input: { items: [] },
+    kinds: ['number'],
+  },
+  'an index past the end of a list, with a fallback': {
+    source:
+      'function () { return (this.items.map((i) => i.price ?? 0)[0] ?? 0) * 2; }',
+    input: { items: [] },
+    kinds: [],
+  },
+  'items that Number converts': {
+    source:
+      'function () { return [this.price, this.tax].map(Number).reduce((total, n) => total + n, 0); }',
+    input: { price: 2 },
+    kinds: ['number'],
+  },
+  'items that Number converts, with fallbacks': {
+    source:
+      'function () { return [this.price ?? 0, this.tax ?? 0].map(Number).reduce((total, n) => total + n, 0); }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'items that parseFloat converts': {
+    source: 'function () { return [this.price, this.tax].map(parseFloat); }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'items that String converts': {
+    source:
+      "function () { return this.items.map((i) => i.name).map(String).join(' '); }",
+    input: { items: [{ name: 'a' }, {}] },
+    kinds: ['text'],
+  },
+  'items that Number only tests': {
+    source: 'function () { return [this.price, this.tax].filter(Number); }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'the last value a reduce gives': {
+    source:
+      'function () { return this.items.reduce((last, i) => i.price, 0) + 1; }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: ['number'],
+  },
+  'the last value a reduce gives, with a fallback': {
+    source:
+      'function () { return this.items.reduce((last, i) => i.price ?? last, 0) + 1; }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: [],
+  },
+  'the greatest value a reduce finds': {
+    source:
+      'function () { return this.items.reduce((most, i) => (i.price && i.price > most ? i.price : most), 0) + 1; }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: [],
+  },
+  'the items of a list a reduce builds': {
+    source:
+      'function () { return this.items.reduce((list, i) => [...list, i.price], []).reduce((total, n) => total + n, 0); }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: ['number'],
+  },
+  'a value a reduce passes to its next item': {
+    source:
+      "function () { return this.items.reduce((name, i) => (i.last ? `${name}!` : i.name), ''); }",
+    input: { items: [{}, { last: true }] },
+    kinds: ['text'],
+  },
+  'a value a reduce passes to its next item, with a fallback': {
+    source:
+      "function () { return this.items.reduce((name, i) => (i.last ? `${name}!` : i.name ?? ''), ''); }",
+    input: { items: [{}, { last: true }] },
+    kinds: [],
+  },
+  'the items of the lists in a list a function adds': {
+    modules: {
+      card: 'const sum = (rows) => rows.flat().reduce((total, n) => total + n, 0);',
+    },
+    source: 'function () { return sum([[this.price, this.tax]]); }',
+    input: { price: 2 },
+    kinds: ['number'],
+  },
+  'the items of the lists in a list a function loops over': {
+    modules: {
+      card: 'const sum = (rows) => { let total = 0; for (const row of rows) { for (const n of row) { total += n; } } return total; };',
+    },
+    source: 'function () { return sum([[this.price, this.tax]]); }',
+    input: { price: 2 },
+    kinds: ['number'],
+  },
+  'the items of the lists in a list a function adds, with fallbacks': {
+    modules: {
+      card: 'const sum = (rows) => rows.flat().reduce((total, n) => total + n, 0);',
+    },
+    source: 'function () { return sum([[this.price ?? 0, this.tax ?? 0]]); }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'a date after an else if that returns without one': {
+    source:
+      "function () { if (this.done) { return 'x'; } else if (!this.due) { return ''; } return new Date(this.due).getTime(); }",
+    input: {},
+    kinds: [],
+  },
+  'a sum after an else if for each part': {
+    source:
+      'function () { if (!this.price) { return 0; } else if (!this.tax) { return 1; } return this.price + this.tax; }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'a date after an else if that goes on to it': {
+    source:
+      "function () { if (this.done) { return 'x'; } else if (!this.due) { console.log('none'); } return new Date(this.due).getTime(); }",
+    input: {},
+    kinds: ['date'],
+  },
+  'a date after an if that goes on past its else if': {
+    source:
+      "function () { if (this.open) { console.log('open'); } else if (!this.due) { return ''; } return new Date(this.due).getTime(); }",
+    input: { open: true },
+    kinds: ['date'],
+  },
+  'a comparison with text that is not a number': {
+    source: "function () { return this.due > '2024-01-01'; }",
+    input: {},
+    kinds: [],
+  },
+  'a comparison with the text of a number': {
+    source: "function () { return this.price < '5'; }",
+    input: {},
+    kinds: ['comparison'],
+  },
   'a comparator from another module': {
     modules: {
       card: "import { byRank } from './order';",

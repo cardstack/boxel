@@ -130,7 +130,7 @@ const WAITING_MESSAGES: Record<WaitingCode, string> = {
 const DIFFERENCE_MESSAGES: Record<DifferenceKind, string> = {
   date: 'JavaScript gives an invalid date, and the formula gives 1970. Return first, as in `if (!this.due) { return null; }`.',
   number:
-    'JavaScript gives `NaN`, and the formula counts the empty value as 0. Write `this.price ?? 0`.',
+    'JavaScript gives `NaN`, and the formula counts the empty value as 0. Write `this.price ?? 0`. Where `+` joins text, they say "undefined" and "null", so write `this.first ?? \'\'`.',
   comparison:
     'JavaScript gives `false`, and the formula compares the empty value as 0. Write `this.price ?? 0`, or test for the value first.',
   sort: 'JavaScript leaves an item with an empty key out of order, and the formula sorts the key as 0. Write `(a.rank ?? 0) - (b.rank ?? 0)`.',

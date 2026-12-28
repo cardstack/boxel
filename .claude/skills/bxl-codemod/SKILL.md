@@ -102,7 +102,13 @@ A card can leave out a value that a field reads. The JavaScript reads that as `u
 
 The report shows the guard for each kind. "Because of" a file means a shared function there converts the value, so guard it in that function or in the call. In the JSON the list is `differsWhenEmpty`, on each field.
 
-A field whose code already handles the empty value, with `??`, a condition or an early return, isn't listed. Some guards aren't recognized, such as filtering out empty items before adding them up. Leave a field like that as it is.
+A field whose code already handles the empty value, with `??`, a condition or an early return, isn't listed. Some guards aren't recognized, so a field that has one is listed though it needs no change. Leave it as it is:
+
+- a filter that takes out the empty items before they are added up;
+- a test of the list's length before `this.tags[0]`;
+- a test of another name for the value, such as `const p = this.price; if (!p) { return 0; }` before a use of `this.price`;
+- a test held in a variable, such as `const has = !!this.price`;
+- a `case` of a `switch`.
 
 The two sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
 
