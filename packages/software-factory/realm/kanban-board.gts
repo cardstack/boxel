@@ -223,15 +223,17 @@ class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
         </div>
         <div class='toolbar-right'>
           {{#if this.columns.length}}
-            <div class='kanban-column-visibility-toggle'>
-              <span class='kanban-header-label'>Hide empty</span>
+            <label class='kanban-column-visibility-toggle'>
+              <span class='kanban-header-label' data-test-hide-empty-label>Hide
+                empty</span>
+              {{! aria-label, because the wrapping label's text overrides @label }}
               <Switch
                 @checked={{this.hideEmpty}}
                 @onCheckedChange={{this.toggleHideEmptyColumns}}
-                @label='Hide empty columns'
+                aria-label='Hide empty columns'
                 data-test-hide-empty-switch
               />
-            </div>
+            </label>
           {{/if}}
           <Tooltip @placement='bottom'>
             <:trigger>
@@ -377,6 +379,7 @@ class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
         display: flex;
         align-items: center;
         gap: 0.5rem;
+        cursor: pointer;
       }
       .kanban-header-label {
         font-size: 0.75rem;

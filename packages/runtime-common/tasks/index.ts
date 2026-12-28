@@ -38,6 +38,7 @@ export * from './scoped-css-gc.ts';
 export * from './prerender-html.ts';
 export * from './prerender-html-reconcile.ts';
 export * from './shadow-index.ts';
+export * from './codemod-dry-run.ts';
 export * from './run-command.ts';
 export * from './run-automation.ts';
 export * from './capture.ts';

@@ -31,9 +31,7 @@ function workRefusal(
     kind: 'final',
     reason,
     requester,
-    ...(requester.kind === 'user' || requester.kind === 'run'
-      ? { effectiveUser: requester.bearer }
-      : {}),
+    ...('bearer' in requester ? { effectiveUser: requester.bearer } : {}),
     message,
   };
 }

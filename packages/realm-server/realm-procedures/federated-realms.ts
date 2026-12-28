@@ -70,4 +70,8 @@ export interface FederatedRealm {
     request: Request,
     caller: AnonymousCaller,
   ): Promise<AnonymousCount>;
+  // The ids of its grants whose blocklists let a caller `admitAnonymousSearch`
+  // admitted read a card, load its code or search, which decide what a search
+  // sends them.
+  anonymousVisitorGrants(caller: AnonymousCaller): Promise<string[]>;
 }

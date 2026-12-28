@@ -3,6 +3,7 @@ import './setup-logger.ts'; // This should be first
 import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
 import { readConnectEnabled } from './lib/boxel-connect.ts';
+import { readMcpProbeEnabled } from './lib/mcp-probe.ts';
 import {
   ACCOUNT_SETUP_LIMIT,
   ACCOUNT_SETUP_LIMIT_VAR,
@@ -1132,6 +1133,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     accountSwitcherEnabled: ACCOUNT_SWITCHER_ENABLED,
     ...(googleSignIn ? { googleSignIn } : {}),
     connectEnabled,
+    mcpProbe: readMcpProbeEnabled(process.env),
     ...(oauthProvider
       ? {
           oauthProvider,
