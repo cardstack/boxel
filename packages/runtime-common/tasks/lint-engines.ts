@@ -113,6 +113,8 @@ interface LoadedESLint {
   eslint: any;
   // The plugin's, for the rule that checks what a module imports.
   withHelperNames<T>(names: ImportedHelperNames | undefined, lint: () => T): T;
+  // The plugin's, for `no-unused-imports` in a final source (`LintArgs.final`).
+  withFinalSource<T>(lint: () => T): T;
   definitionReferenceURL(code: string): string;
 }
 
@@ -217,11 +219,16 @@ async function initESLint(): Promise<LoadedESLint> {
         // appears (`restorableImports`); an invokable comes back only from a
         // use inside `<template>`. Any other unused import, such as a
         // sibling module or a Pret UI component, is kept and not reported.
-        // Unused *variables* stay reported via
-        // @typescript-eslint/no-unused-vars — deleting those would change
-        // behavior. Whole declarations are deleted only for platform module
-        // namespaces that are known side-effect-free; any other module keeps
-        // a bare side-effect import so its top-level code still runs.
+        // The card compiler drops an import none of whose bindings is used,
+        // so a kept import doesn't evaluate its module until something uses
+        // it; a module imported for its effects alone is imported bare. A
+        // final source (`LintArgs.final`, as a submission is linted) has no
+        // edit to come, so there every unused import is removed. Unused
+        // *variables* stay reported via @typescript-eslint/no-unused-vars —
+        // deleting those would change behavior. A removed declaration is
+        // deleted whole only for platform module namespaces that are known
+        // side-effect-free; any other module keeps a bare side-effect import
+        // so its top-level code still runs.
         '@cardstack/boxel/no-unused-imports': [
           'error',
           {
@@ -312,6 +319,7 @@ export async function lintOne(
   filename: string,
   onPass: (pass: LintPass) => void = () => {},
   helperNames?: ImportedHelperNames,
+  final?: boolean,
 ): Promise<LintResult> {
   const ext = extname(filename).toLowerCase();
   const messages: LintMessage[] = [];
@@ -322,7 +330,7 @@ export async function lintOne(
   if (ESLINT_EXTENSIONS.has(ext)) {
     // 1. ESLint autofix — dedup imports, inject missing card-api imports,
     //    resolve template invokables, etc.
-    const fixed = await runESLint(working, filename, helperNames);
+    const fixed = await runESLint(working, filename, helperNames, final);
     onPass('eslint-fix');
     if (typeof fixed.output === 'string' && fixed.output !== working) {
       working = fixed.output;
@@ -337,7 +345,7 @@ export async function lintOne(
     }
     // 3. Settle any fixes Prettier's reflow re-triggered, and collect the
     //    residual messages against the final formatted output.
-    const settled = await runESLint(working, filename, helperNames);
+    const settled = await runESLint(working, filename, helperNames, final);
     onPass('eslint-settle');
     if (typeof settled.output === 'string' && settled.output !== working) {
       working = settled.output;
@@ -358,7 +366,7 @@ export async function lintOne(
       // The fixes can move the code ESLint reported on, so its messages are
       // collected again from the source this lint returns.
       if (eslintMessages.length > 0) {
-        const moved = await runESLint(working, filename, helperNames);
+        const moved = await runESLint(working, filename, helperNames, final);
         onPass('eslint-settle');
         working = moved.output ?? working;
         eslintMessages = moved.messages;
@@ -527,16 +535,18 @@ async function runESLint(
   source: string,
   filename: string,
   helperNames: ImportedHelperNames | undefined,
+  final?: boolean,
 ): Promise<{ output?: string; messages: Linter.LintMessage[] }> {
-  const { eslint, withHelperNames } = await getESLint();
+  const { eslint, withHelperNames, withFinalSource } = await getESLint();
   let filePath = resolve(LINT_ANCHOR, filename);
   // Host config has no .gjs parser override; lint as .gts (same parser).
   if (filePath.endsWith('.gjs')) {
     filePath = `${filePath.slice(0, -4)}.gts`;
   }
   try {
+    const lint = () => eslint.lintText(source, { filePath });
     const results = await withHelperNames(helperNames, () =>
-      eslint.lintText(source, { filePath }),
+      final ? withFinalSource(lint) : lint(),
     );
     const r = results[0] ?? {};
     return { output: r.output, messages: r.messages ?? [] };

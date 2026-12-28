@@ -7,6 +7,7 @@ const {
 } = require('../../runtime-common/etc/indexing-stage.cjs');
 const { definitionReferenceURL } = require('./utils/definition-reference');
 const { withHelperNames } = require('./utils/helper-names');
+const { withFinalSource } = require('./utils/final-source');
 const pkg = require('../package.json');
 
 const plugin = {
@@ -15,7 +16,7 @@ const plugin = {
     version: pkg.version,
   },
   rules: requireIndex(`${__dirname}/rules`),
-  utils: { definitionReferenceURL, withHelperNames },
+  utils: { definitionReferenceURL, withHelperNames, withFinalSource },
   processors: {
     // https://eslint.org/docs/developer-guide/working-with-plugins#file-extension-named-processor
     noop,

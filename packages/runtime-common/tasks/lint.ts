@@ -70,6 +70,10 @@ export interface LintArgs {
   // in the source as written, or why its definitions can't be read. Nothing is
   // fixed or formatted, so each line and column is the source's own.
   check?: LintCheck;
+  // The source is final: no later edit will come to use an import it doesn't
+  // use yet, as with a submission. Lint then removes every unused import,
+  // including the ones it keeps for an edit to come.
+  final?: boolean;
 }
 
 export interface LintResult {
@@ -207,6 +211,7 @@ export class LintThread {
     onProgress?: (progress: LintProgress) => void,
     helperNames?: ImportedHelperNames,
     check?: LintCheck,
+    final?: boolean,
   ): Promise<LintResult> {
     clearTimeout(this.#idleTimer);
     let worker = this.#worker ?? this.#start();
@@ -222,6 +227,7 @@ export class LintThread {
         filename,
         helperNames,
         check,
+        final,
       } satisfies LintThreadRequest);
     });
   }
@@ -582,6 +588,7 @@ async function lintInThread(
       onProgress,
       await lookUpHelperNames?.(),
       args.check,
+      args.final,
     );
   } catch (e) {
     if (e instanceof LintThreadOutOfMemoryError) {

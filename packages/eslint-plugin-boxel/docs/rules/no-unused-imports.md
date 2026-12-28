@@ -16,7 +16,7 @@ Importing a module executes its top-level code, so an import declaration whose b
 
 A binding counts as used when it has any reference, including references from a `<template>` tag recorded by ember-eslint-parser.
 
-With the `restorableImports` option, only the bindings it names are removed. Any other binding is kept and marked used, so `no-unused-vars` doesn't report it either. Use it when a rule that injects missing imports runs alongside this one and each edit to a file is linted on its own: an edit can add an import that only a later edit uses, and removing it in between would leave that usage undefined unless the injecting rule puts it back.
+With the `restorableImports` option, only the bindings it names are removed. Any other binding is kept and marked used, so `no-unused-vars` doesn't report it either. Use it when a rule that injects missing imports runs alongside this one and each edit to a file is linted on its own: an edit can add an import that only a later edit uses, and removing it in between would leave that usage undefined unless the injecting rule puts it back. A lint run inside the plugin's `utils.withFinalSource` ignores the option and removes every unused binding, for a module no later edit will change, such as a submission.
 
 Examples of **incorrect** code for this rule:
 

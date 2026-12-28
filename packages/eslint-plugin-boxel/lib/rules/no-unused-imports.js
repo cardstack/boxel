@@ -24,9 +24,13 @@
  * imports puts that one back when a usage appears. Any other binding is kept
  * and marked used, so `no-unused-vars` doesn't report it either. An edit that
  * adds an import and a later edit that uses it are each linted on their own,
- * and removing the import in between would leave the usage undefined.
+ * and removing the import in between would leave the usage undefined. A lint
+ * run with `withFinalSource` (the plugin's `utils`) ignores the option: no
+ * later edit is coming, so every unused binding is removed.
  */
 'use strict';
+
+const { isFinalSource } = require('../utils/final-source');
 
 //------------------------------------------------------------------------------
 // Rule Definition
@@ -85,15 +89,15 @@ module.exports = {
 
     /**
      * Whether the option names this binding: its local name maps to the
-     * export it imports from its module. Without the option every binding
-     * may be removed.
+     * export it imports from its module. Without the option, or in a final
+     * module, every binding may be removed.
      * @param {object} spec - The import specifier.
      * @param {string} source - The import source string.
      * @returns {boolean} Whether removing the binding can be undone by
      * injecting it again.
      */
     function isRestorable(spec, source) {
-      if (!restorableImports) {
+      if (!restorableImports || isFinalSource()) {
         return true;
       }
       const entry = Object.hasOwn(restorableImports, spec.local.name)

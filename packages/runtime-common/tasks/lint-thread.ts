@@ -23,6 +23,7 @@ export interface LintThreadRequest {
   filename: string;
   helperNames?: ImportedHelperNames;
   check?: LintCheck;
+  final?: boolean;
 }
 
 // A step of the thread's start: when it completed (epoch ms), and the CPU time
@@ -63,7 +64,14 @@ let enginesLoaded = loadEngines((stage) => {
 
 parentPort?.on(
   'message',
-  async ({ id, source, filename, helperNames, check }: LintThreadRequest) => {
+  async ({
+    id,
+    source,
+    filename,
+    helperNames,
+    check,
+    final,
+  }: LintThreadRequest) => {
     let response: LintThreadResponse;
     try {
       await enginesLoaded;
@@ -76,6 +84,7 @@ parentPort?.on(
               filename,
               (pass) => post({ id, pass }),
               helperNames,
+              final,
             ),
       };
     } catch (e) {

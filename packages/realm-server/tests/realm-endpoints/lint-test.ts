@@ -588,7 +588,7 @@ export class MyCard extends CardDef {
         .set('Accept', 'application/json')
         .set('X-Filename', 'unused-imports.gts')
         .send(`import { CardDef, FieldDef, linksToMany } from '@cardstack/base/card-api';
-import type DateField from '@cardstack/base/date';
+import type { fn } from '@ember/helper';
 import StringField from '@cardstack/base/string';
 
 export class MyCard extends CardDef {}
@@ -714,6 +714,39 @@ export class Tracker extends CardDef {
           [],
           `nothing is reported for ${kind}`,
         );
+      }
+    });
+
+    test('a final source, such as a submission, loses an unused import lint would otherwise keep', async function (assert) {
+      let source = `import { CardDef } from '@cardstack/base/card-api';
+import { Chart } from './chart';
+
+export class Tracker extends CardDef {}
+`;
+      let thread = new LintThread();
+      try {
+        let kept = await lintArgs({ source, filename: 'tracker.gts' }, thread);
+        assert.strictEqual(
+          kept.output,
+          source,
+          'an edit keeps the import for a later edit to use',
+        );
+        let final = await lintArgs(
+          { source, filename: 'tracker.gts', final: true },
+          thread,
+        );
+        assert.strictEqual(
+          final.output,
+          `import { CardDef } from '@cardstack/base/card-api';
+import './chart';
+
+export class Tracker extends CardDef {}
+`,
+          'a final source drops the binding nothing uses',
+        );
+        assert.deepEqual(final.messages, [], 'nothing is reported');
+      } finally {
+        await thread.terminate();
       }
     });
 
