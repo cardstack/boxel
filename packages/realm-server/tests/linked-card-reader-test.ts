@@ -495,6 +495,136 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(fetched, [], 'its file is never fetched');
     });
 
+    test("reads a linked file's metadata document once its committed file row passes the checks a card's does", async function (assert) {
+      // A committed file row for the file at `fileURL`, and the metadata
+      // document the realm serves for it.
+      async function indexFile(
+        realmURL: string,
+        fileURL: string,
+        opts: { error?: boolean; generation?: number; deleted?: boolean } = {},
+      ) {
+        await dbAdapter.execute(
+          `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, has_error, error_doc, is_deleted)
+           VALUES ($1, $1, 'file', $2, $3, $4, $5::jsonb, $6)`,
+          {
+            bind: [
+              fileURL,
+              opts.generation ?? 1,
+              realmURL,
+              Boolean(opts.error),
+              opts.error ? JSON.stringify(BROKEN) : null,
+              Boolean(opts.deleted),
+            ],
+          },
+        );
+        files.set(fileURL, { status: 200, body: `{"data":"${fileURL}"}` });
+      }
+      await indexFile(REALM, `${REALM}images/hero.svg`, { generation: 3 });
+      await recordCommit(REALM, 3, 2_000);
+      await indexFile(REALM, `${REALM}images/gone.svg`, { deleted: true });
+      await indexFile(REALM, `${REALM}images/broken.svg`, { error: true });
+      await indexFile(PUBLIC_REALM, `${PUBLIC_REALM}images/shared.svg`);
+      await indexFile(ARCHIVED_REALM, `${ARCHIVED_REALM}images/kept.svg`);
+      await indexFile(PRIVATE_REALM, `${PRIVATE_REALM}images/secret.svg`);
+      await indexFile(POLICY_REALM, `${POLICY_REALM}images/secret.svg`);
+      await dbAdapter.execute(
+        `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, pristine_doc)
+         VALUES ($1, $2, 'instance', 1, $3, $4::jsonb)`,
+        {
+          bind: [
+            `${POLICY_REALM}realm.json`,
+            `${POLICY_REALM}realm`,
+            POLICY_REALM,
+            JSON.stringify({ attributes: { policy: 'Policy/main' } }),
+          ],
+        },
+      );
+      // A card's instance row is not a file's.
+      await indexCard(REALM, `${REALM}Person/card`, cardFile('Card'));
+      files.set(`${OTHER_SERVER}images/remote.svg`, {
+        status: 200,
+        body: '{"data":"remote"}',
+      });
+
+      await snapshot(async ({ links }) => {
+        assert.deepEqual(await links.readFile(`${REALM}images/hero.svg`), {
+          status: 'found',
+          fileURL: `${REALM}images/hero.svg`,
+          content: `{"data":"${REALM}images/hero.svg"}`,
+        });
+        assert.deepEqual(
+          await links.readFile(`${PUBLIC_REALM}images/shared.svg`),
+          {
+            status: 'found',
+            fileURL: `${PUBLIC_REALM}images/shared.svg`,
+            content: `{"data":"${PUBLIC_REALM}images/shared.svg"}`,
+          },
+        );
+        for (let [id, read, message] of [
+          [`${REALM}images/missing.svg`, { status: 'not-found' }, 'no row'],
+          [`${REALM}images/gone.svg`, { status: 'not-found' }, 'deleted'],
+          [`${REALM}Person/card.json`, { status: 'not-found' }, 'a card row'],
+          [
+            `${REALM}images/broken.svg`,
+            { status: 'error', reason: 'error-row', error: BROKEN },
+            'an error row',
+          ],
+          [
+            `${ARCHIVED_REALM}images/kept.svg`,
+            { status: 'error', reason: 'archived' },
+            'an archived realm',
+          ],
+          [
+            `${PRIVATE_REALM}images/secret.svg`,
+            { status: 'error', reason: 'unreadable' },
+            'an unreadable realm',
+          ],
+          [
+            `${POLICY_REALM}images/secret.svg`,
+            { status: 'error', reason: 'unreadable-under-policy' },
+            'an unreadable realm that names a policy',
+          ],
+        ] as const) {
+          assert.deepEqual(await links.readFile(id), read, message);
+        }
+        assert.deepEqual(
+          await links.readFile(`${OTHER_SERVER}images/remote.svg`),
+          {
+            status: 'found',
+            fileURL: `${OTHER_SERVER}images/remote.svg`,
+            content: '{"data":"remote"}',
+          },
+        );
+        assert.deepEqual(links.sameRealmReads, [
+          { id: `${REALM}images/hero.svg`, generation: 3, writtenAt: 2_000 },
+          {
+            id: `${REALM}images/missing.svg`,
+            generation: null,
+            writtenAt: null,
+          },
+          { id: `${REALM}images/gone.svg`, generation: 1, writtenAt: null },
+          { id: `${REALM}Person/card.json`, generation: null, writtenAt: null },
+          { id: `${REALM}images/broken.svg`, generation: 1, writtenAt: null },
+        ]);
+        assert.deepEqual(
+          links.crossRealmReads.map(({ id }) => id),
+          [`${PUBLIC_REALM}images/shared.svg`],
+        );
+        assert.deepEqual(links.offSnapshotReads, [
+          `${OTHER_SERVER}images/remote.svg`,
+        ]);
+      });
+      assert.deepEqual(
+        fetched.sort(),
+        [
+          `${REALM}images/hero.svg`,
+          `${PUBLIC_REALM}images/shared.svg`,
+          `${OTHER_SERVER}images/remote.svg`,
+        ],
+        'only a file whose row passes is fetched',
+      );
+    });
+
     test('reads a target on another server over HTTP and reports it as off-snapshot', async function (assert) {
       let content = cardFile('Remote');
       files.set(`${OTHER_SERVER}Person/1.json`, { status: 200, body: content });

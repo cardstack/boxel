@@ -125,6 +125,8 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/metadata-vocabularies.ts',
   'packages/runtime-common/tool-function-name.ts',
   'packages/runtime-common/utils.ts',
+  'packages/boxel-ui/src/helpers/color-tools.ts',
+  'packages/boxel-ui/src/helpers/contrast-color.ts',
   'packages/boxel-ui/src/helpers/generate-css-variables.ts',
   'packages/boxel-ui/src/helpers/string.ts',
   'packages/boxel-ui/src/helpers/theme-css.ts',

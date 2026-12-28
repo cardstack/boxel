@@ -1,3 +1,4 @@
+import { getContrastColor } from '../../boxel-ui/src/helpers/contrast-color.ts';
 import { generateCssVariables } from '../../boxel-ui/src/helpers/generate-css-variables.ts';
 import {
   buildCssGroups,
@@ -14,6 +15,9 @@ import {
 import type { CodeRef } from '../code-ref.ts';
 import { internalKeyOf } from '../internal-key.ts';
 import {
+  computeSkillSetContentToc,
+  computeSkillSetInstructions,
+  computeTableOfContents,
   injectHeadingAnchors,
   parseMarkdownHeaders,
 } from '../markdown-headings.ts';
@@ -175,8 +179,49 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
       injectHeadingAnchors(instructions),
     toc: ({ instructions }) => parseMarkdownHeaders(instructions),
   },
+  [`${realm}skill-plus/SkillPlusMarkdown`]: {
+    instructions: ({ instructionsSource }) => instructionsSource?.content,
+    cardTitle: ({ cardInfo, instructionsSource }) =>
+      cardInfo?.name ?? instructionsSource?.title ?? 'Untitled Skill',
+  },
+  [`${realm}skill-reference/SkillReference`]: {
+    topicName: (self) =>
+      self.alternateTitle || self.skill?.cardInfo?.name || 'Untitled Skill',
+    essentials: (self) => {
+      let instructions = self.skill?.instructions;
+      if (!instructions) {
+        return undefined;
+      }
+      let moreMarkerIndex = instructions.indexOf('<!--more-->');
+      return moreMarkerIndex === -1
+        ? instructions
+        : instructions.substring(0, moreMarkerIndex).trim();
+    },
+  },
   [`${realm}skill-set/SkillSet`]: {
     cardTitle: ({ cardInfo }) => cardInfo?.name || 'Untitled Skill Set',
+    tableOfContents: ({ relatedSkills }) =>
+      computeTableOfContents(relatedSkills),
+    frontMatterToc: (self) => {
+      let count = parseMarkdownHeaders(self.frontMatter).length;
+      return self.toc.slice(0, count);
+    },
+    backMatterToc: (self) => {
+      let count = parseMarkdownHeaders(self.backMatter).length;
+      return count > 0 ? self.toc.slice(-count) : [];
+    },
+    contentToc: (self) => computeSkillSetContentToc(self.toc, self),
+    instructions: (self) => computeSkillSetInstructions(self),
+  },
+  [`${realm}brand-guide/default`]: {
+    cssVariables: brandGuideCssVariables,
+    cardThumbnailURL: (self) => {
+      let thumbnailURL =
+        self.cardInfo?.cardThumbnail?.url ?? self.cardInfo?.cardThumbnailURL;
+      return thumbnailURL?.length
+        ? thumbnailURL
+        : self.markUsage?.socialMediaProfileIcon;
+    },
   },
   [`${realm}spec/Spec`]: {
     isField: ({ specType }) => specType === 'field',
@@ -354,4 +399,190 @@ function typographyVariables(
 // `mergeRuleMaps` in `packages/base/structured-theme.gts`.
 function mergeRules(...maps: CssRuleMap[]): CssRuleMap {
   return new Map(maps.flatMap((map) => [...map]));
+}
+
+const sharedBrandVarsMap: Record<string, string> = {
+  '--primary': '--brand-primary',
+  '--secondary': '--brand-secondary',
+  '--accent': '--brand-accent',
+};
+const rootToBrandVariableMapping: Record<string, string> = {
+  '--background': '--brand-light',
+  '--foreground': '--brand-dark',
+  ...sharedBrandVarsMap,
+};
+const darkToBrandVariableMapping: Record<string, string> = {
+  '--background': '--brand-dark',
+  '--foreground': '--brand-light',
+  ...sharedBrandVarsMap,
+};
+
+// `BrandGuide.cssVariables` in `packages/base/brand-guide.gts`.
+function brandGuideCssVariables(self: any): string {
+  let brandRules = brandRuleMap(self);
+  let darkBrandRules = brandRuleMap(self, { darkMode: true });
+  let markMap = brandRulesOf(self.markUsage);
+  let toUrlValue = (url?: string) => (url ? `url(${url})` : undefined);
+  let aliases = (dark: boolean) =>
+    new Map(
+      [
+        ['--brand-primary-mark', 'primary-mark'],
+        ['--brand-secondary-mark', 'secondary-mark'],
+        ['--brand-primary-mark-greyscale', 'primary-mark-greyscale'],
+        ['--brand-secondary-mark-greyscale', 'secondary-mark-greyscale'],
+      ]
+        .map(([alias, mark]) => [
+          alias,
+          toUrlValue(
+            (dark ? markMap.get(`--brand-${mark}-2`) : undefined) ??
+              markMap.get(`--brand-${mark}-1`),
+          ),
+        ])
+        .concat([
+          [
+            '--brand-social-media-profile-icon',
+            toUrlValue(markMap.get('--brand-social-media-profile-icon')),
+          ],
+        ])
+        .filter(([, v]) => v) as [string, string][],
+    );
+  let rootRules = mergeRuleMaps(
+    calculatedBrandRules(self),
+    brandRules,
+    aliases(false),
+  );
+  let darkRules = mergeRuleMaps(
+    calculatedBrandRules(self, { darkMode: true }),
+    darkBrandRules,
+    aliases(true),
+  );
+  return generateCssVariables(
+    buildCssGroups([
+      { selector: ':root', rules: rootRules },
+      { selector: '.dark', rules: darkRules },
+    ]),
+  );
+}
+
+// `cssRuleMap` of `BrandFunctionalPalette` and of `BrandLogo`.
+function brandRulesOf(value: object | undefined): CssRuleMap {
+  return entriesToCssRuleMap(
+    storedEntries(value).map(([name, entry]) => ({
+      name: buildCssVariableName(name, { prefix: 'brand' }),
+      value: entry,
+    })),
+  );
+}
+
+// `BrandGuide.appendRules`.
+function appendRules(source: CssRuleMap | undefined, target: CssRuleMap): void {
+  for (let [name, value] of source ?? []) {
+    if (name && value && !target.has(name)) {
+      target.set(name, value);
+    }
+  }
+}
+
+// `BrandGuide.calculateBrandRuleMap`.
+function brandRuleMap(
+  self: any,
+  opts?: { darkMode: true },
+): CssRuleMap | undefined {
+  let brandRules: CssRuleMap = new Map();
+  appendRules(brandRulesOf(self.functionalPalette), brandRules);
+  if (self.brandColorPalette?.length) {
+    for (let [name, value] of entriesToCssRuleMap(self.brandColorPalette)) {
+      if (name && value) {
+        brandRules.set(buildCssVariableName(name), value);
+      }
+    }
+  }
+  appendRules(
+    entriesToCssRuleMap(typographyVariables(self.typography)),
+    brandRules,
+  );
+  for (let [name, value] of brandRulesOf(self.markUsage)) {
+    if (name && value && !brandRules.has(name) && !/-(1|2)$/.test(name)) {
+      brandRules.set(name, value);
+    }
+  }
+  for (let item of self.brandImageAttachments ?? []) {
+    let name = item.name?.trim();
+    let url = item.image?.url;
+    if (!name || !url) continue;
+    let varName = buildCssVariableName(name);
+    if (!brandRules.has(varName)) brandRules.set(varName, `url(${url})`);
+  }
+  for (let entry of self.customCssVariables ?? []) {
+    let name = entry.name?.trim();
+    let value = (
+      opts?.darkMode ? entry.darkValue?.trim() || entry.value : entry.value
+    )?.trim();
+    if (!name || !value) continue;
+    let varName = buildCssVariableName(name);
+    if (!brandRules.has(varName)) brandRules.set(varName, value);
+  }
+  return brandRules.size ? brandRules : undefined;
+}
+
+// `BrandGuide.calculatedRules`.
+function calculatedBrandRules(
+  self: any,
+  opts?: { darkMode: true },
+): CssRuleMap | undefined {
+  let rootRules = themeRules(
+    opts?.darkMode ? self.darkModeVariables : self.rootVariables,
+  );
+  let functionalRules = brandRulesOf(self.functionalPalette);
+  let combinedRules: CssRuleMap = new Map(rootRules);
+  let variablesMap = opts?.darkMode
+    ? darkToBrandVariableMapping
+    : rootToBrandVariableMapping;
+  for (let [rootName, brandName] of Object.entries(variablesMap)) {
+    let calculatedValue =
+      rootRules.get(rootName) ?? functionalRules.get(brandName);
+    if (!calculatedValue) {
+      continue;
+    }
+    combinedRules.set(rootName, calculatedValue);
+    if (['--primary', '--secondary', '--accent'].includes(rootName)) {
+      let fgName = `${rootName}-foreground`;
+      let fgValue =
+        rootRules.get(fgName) ||
+        getContrastColor(calculatedValue, '#000000', '#ffffff', {
+          isSmallText: true,
+        });
+      if (fgValue) {
+        combinedRules.set(fgName, fgValue);
+      }
+    }
+  }
+  let fontSans =
+    rootRules.get('--font-sans') ?? self.typography?.body?.fontFamily;
+  if (fontSans) {
+    combinedRules.set('--font-sans', fontSans);
+  }
+  return combinedRules.size ? combinedRules : undefined;
+}
+
+// `mergeRuleMaps` in `packages/base/structured-theme.gts`.
+function mergeRuleMaps(
+  ...maps: (CssRuleMap | undefined)[]
+): CssRuleMap | undefined {
+  let combined: CssRuleMap | undefined;
+  for (let map of maps) {
+    if (!map?.size) {
+      continue;
+    }
+    if (!combined) {
+      combined = new Map(map);
+      continue;
+    }
+    for (let [name, value] of map) {
+      if (name && value) {
+        combined.set(name, value);
+      }
+    }
+  }
+  return combined;
 }
