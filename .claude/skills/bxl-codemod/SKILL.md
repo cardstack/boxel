@@ -6,7 +6,8 @@ description: >-
   repo, such as `packages/experiments-realm` or a boxel-catalog checkout, or a
   workspace synced with the Boxel CLI. Covers finding the realms to convert, the
   dry run and its report, mapping the other realms the modules import
-  (`--map`), writing the result (`--write`, `--allow-dirty`), what to do about
+  (`--map`), guarding fields whose value would change when an input is empty,
+  writing the result (`--write`, `--allow-dirty`), what to do about
   each `@boxel-codemod` comment and each reason code, showing that the realm's
   cards still index the same, and linting the result. Also covers a synced
   workspace whose realm the platform converted already: pull first, then convert
@@ -92,6 +93,21 @@ Then:
 
 A converted definition has nothing left for the codemod to do. That doesn't promise the Node indexer handles its cards, which depends on everything they reach. `bxl-engine` ("Converting a whole realm, and its report") documents every field of the JSON.
 
+### Guard what can be empty
+
+A converted field can give a different value from its JavaScript when something it reads is empty, and the report doesn't say which fields can. BXL reads a value the card's JSON omits as `null`, where the JavaScript read `undefined`.
+
+So before `--write`, read the JavaScript of each field under "What the codemod converts", and of the functions it calls. Where a card can leave out the value, guard these forms:
+
+- **A date:** `new Date(this.due)` becomes 1970, where JavaScript gives an invalid date. Return first: `if (!this.due) { return null; }`.
+- **Arithmetic or a comparison:** `this.price + this.tax` and `this.price < 5` count the missing number as 0, where JavaScript gives `NaN` and `false`. Write `this.price ?? 0`.
+- **A sort key:** `a.rank - b.rank` counts a missing rank as 0, where JavaScript gives `NaN`. Write `(a.rank ?? 0) - (b.rank ?? 0)`.
+- **Text:** `String(this.note)`, `${this.note}` and `'Note: ' + this.note` say "null", where JavaScript says "undefined". Write `this.note ?? ''`.
+
+These are the common ones. ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) lists every known difference, including values that make the formula fail. Read it before converting a realm.
+
+A guard also changes what the field gives today for an empty value, so pick the value its readers should see, and list the guarded fields in the pull request. Then do the dry run again.
+
 ## 4. Write
 
 ```sh
@@ -127,12 +143,21 @@ A hand-written formula has no check that it gives what the JavaScript did. Compa
 
 Record the realm's index rows before writing, then reindex and compare after, with `mise run index-rows`. Mode U of `indexing-diagnostics` has the steps. This part needs a local stack that serves the files you changed, so coordinate through `agent-peer-collaboration` when others use it.
 
-Two differences are expected, and the pull request lists each one:
+These differences are expected, and the pull request lists each one:
 
-- the `undefined` shapes [ADR 069](../../../docs/adr/069-read-javascripts-undefined-as-null-in-translated-computed-fields.md) §1.4 names, which the comparison lists "To confirm";
-- `null` where a `catch` returned fallback text.
+- the `undefined` shapes [ADR 069](../../../docs/adr/069-read-javascripts-undefined-as-null-in-translated-computed-fields.md) §1.4 names, which the comparison lists "To confirm". Check that each new value is right for its card. One that isn't, such as a year of 1970, needs a guard;
+- `null` where a `catch` returned fallback text;
+- the value a guard you added gives for an empty input.
 
-Any other difference is a wrong translation or a wrong formula. "Where a translation can still differ" in `translator-reasons.md` names the known causes. Report a wrong translation as a translator bug instead of patching its output.
+For any other difference in a field the codemod converted, look for its cause in "Where a translation can still differ":
+
+- **A listed cause with a guard:** put the field's JavaScript back, add the guard, and convert it again.
+- **A listed cause without one:** rewrite the field so it doesn't depend on that behavior, or leave it in JavaScript.
+- **A cause that isn't listed** is a translator bug. Report it instead of patching the formula.
+
+In a formula you wrote by hand, fix the formula.
+
+**A clean comparison covers only the values the realm's cards have.** If every card has a `due`, it says nothing about the first card without one, so it doesn't replace the check for empty values in section 3.
 
 ## 7. Lint
 
