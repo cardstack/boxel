@@ -11,7 +11,7 @@
 // Run with `boxel test` from this directory; deployment leaves `*.test.gts`
 // off the realm.
 import { module, test } from 'qunit';
-import { render, focus, triggerKeyEvent } from '@ember/test-helpers';
+import { render, focus, settled, triggerKeyEvent } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { keyboardNudge } from './internal/design-tools';
@@ -333,6 +333,54 @@ module('Pretui | reorder | render', function (hooks) {
       'the list is unchanged',
     );
     assert.strictEqual(handles()[1]?.tabIndex, 0, 'and the tab stop travelled instead');
+  });
+
+  test('the list keeps its tab stop when it shrinks past the focused row', async function (assert) {
+    let state = new ReorderState();
+    await render(
+      <template>
+        <Reorder
+          @items={{state.items}}
+          @keyFor={{state.keyFor}}
+          @labelFor={{state.labelFor}}
+          @onReorder={{state.onReorder}}
+          as |tea|
+        >{{tea}}</Reorder>
+      </template>,
+    );
+    await focus(handles()[0] as HTMLElement);
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'End');
+    state.items = state.items.slice(0, 2);
+    await settled();
+    assert.deepEqual(
+      handles().map((h) => h.tabIndex),
+      [-1, 0],
+      'the last row left takes the tab stop',
+    );
+    await triggerKeyEvent(handles()[1] as HTMLElement, 'keydown', 'Enter');
+    assert.strictEqual(handles()[1]?.getAttribute('aria-pressed'), 'true', 'and its handle still picks it up');
+  });
+
+  test('a list that shrinks leaves focus on the control the reader moved to', async function (assert) {
+    let state = new ReorderState();
+    await render(
+      <template>
+        <Reorder
+          @items={{state.items}}
+          @keyFor={{state.keyFor}}
+          @labelFor={{state.labelFor}}
+          @onReorder={{state.onReorder}}
+          as |tea|
+        ><button type='button' data-test-row-control>{{tea}}</button></Reorder>
+      </template>,
+    );
+    await focus(handles()[0] as HTMLElement);
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'End');
+    let control = root().querySelector('[data-test-row-control]') as HTMLElement;
+    await focus(control);
+    state.items = state.items.slice(0, 2);
+    await settled();
+    assert.strictEqual(document.activeElement, control);
   });
 
   test('a disabled list refuses the keyboard path too', async function (assert) {

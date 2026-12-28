@@ -243,6 +243,10 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
   get count(): number {
     return this.order.length;
   }
+  /** `focusIndex` clamped: the caller may have shortened the list since */
+  private get focusedRow(): number {
+    return clampIndex(this.focusIndex, this.count);
+  }
 
   private labelAt(item: T, index: number): string {
     if (this.args.labelFor) {
@@ -260,6 +264,7 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
   get rows(): ReorderRow<T>[] {
     let verb = this.args.handleVerb ?? 'Reorder';
     let total = this.count;
+    let focused = this.focusedRow;
     return this.order.map((item, index) => {
       let label = this.labelAt(item, index);
       let grabbed = this.grabbed === index;
@@ -272,8 +277,8 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
           verb + ' ' + label + ', position ' + (index + 1) + ' of ' + total,
         grabbed,
         grabbedAttr: grabbed ? ('true' as const) : ('false' as const),
-        isFocus: index === this.focusIndex,
-        takesFocus: index === this.focusIndex && this.navigating,
+        isFocus: index === focused,
+        takesFocus: index === focused && this.navigating,
       };
     });
   }
@@ -356,7 +361,7 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
       return;
     }
     let key = event.key;
-    let index = this.focusIndex;
+    let index = this.focusedRow;
 
     if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
       event.preventDefault();
@@ -407,6 +412,15 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
     let index = Number(raw);
     if (Number.isFinite(index) && this.grabbed === undefined) {
       this.focusIndex = index;
+    }
+  };
+
+  /** Focus that went to another control stays there when the rows re-render.
+   * A handle blurred by its own row moving in the DOM has no relatedTarget. */
+  onHandleBlur = (event: Event) => {
+    let next = (event as FocusEvent).relatedTarget as HTMLElement | null;
+    if (next && !next.closest('[data-reorder-handle]')) {
+      this.navigating = false;
     }
   };
 
@@ -492,6 +506,7 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
               {{focusWhen row.takesFocus}}
               {{on 'keydown' this.onHandleKeydown}}
               {{on 'focus' this.onHandleFocus}}
+              {{on 'blur' this.onHandleBlur}}
             ><span class='pretui-reorder-grip' aria-hidden='true'></span></button>
             <div class='pretui-reorder-content'>{{yield row.item row.index}}</div>
           </li>
