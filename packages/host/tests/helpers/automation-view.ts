@@ -389,6 +389,12 @@ export interface AutomationViewContext {
   // While set, a status read that asks for key approvals waits on it, as a
   // slow key check does.
   holdKeyedReads: Promise<void> | undefined;
+  // What the realm server answers for the approval the viewer gives: the
+  // lines and the code the popup shows too, the status it fails with, or
+  // undefined when the viewer has none to give.
+  approval: { lines: string[]; code: string } | { status: number } | undefined;
+  // The automation each read of that approval named, in order.
+  askedApprovals: (string | null)[];
   realm: Realm;
   mockMatrixUtils: MockUtils;
 }
@@ -476,6 +482,47 @@ export function setupAutomationView(hooks: NestedHooks): AutomationViewContext {
     view.asked = [];
     view.askedKeyApprovals = [];
     view.holdKeyedReads = undefined;
+    view.approval = {
+      lines: ['First approval', 'New call: Inbox list'],
+      code: 'K7-4QF',
+    };
+    view.askedApprovals = [];
+    getService('network').virtualNetwork.mount(
+      async (request: Request) => {
+        let url = new URL(request.url);
+        if (!url.pathname.endsWith('/_key-bindings/waiting')) {
+          return null;
+        }
+        let automation = url.searchParams.get('automation');
+        view.askedApprovals.push(automation);
+        if (view.approval && 'status' in view.approval) {
+          return new Response(
+            JSON.stringify({ errors: [{ detail: 'The server is busy' }] }),
+            { status: view.approval.status },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              type: 'waiting-automation-approvals',
+              attributes: {
+                realm: url.searchParams.get('realm'),
+                automations: view.approval
+                  ? [{ id: automation, title: 'Nightly import' }]
+                  : [],
+                changes: view.approval
+                  ? { ...view.approval, digest: 'digest' }
+                  : null,
+                operations: [],
+                remaining: 0,
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      },
+      { prepend: true },
+    );
     // An in-browser test realm has no storage or cost route either. A test
     // that reads either mounts its own answer ahead of this one; every other
     // test answers as the route answers a viewer it refuses, so the view
