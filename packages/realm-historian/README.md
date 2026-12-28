@@ -135,8 +135,10 @@ A realm whose repo is in the SHA-1 object format, recorded before history repos
 were SHA-256, stalls with `is not a SHA-256 repo`, and the reader answers
 `history-unavailable` for it. Setting `status` back to `ok` stalls it again.
 To start its history over, delete its repo directory and its
-`realm_history_state` and `realm_history_path_state` rows, then turn recording
-back on with `scripts/enable.ts`: the recorder takes a new initial snapshot.
+`realm_history_state` and `realm_history_path_state` rows, turn recording back
+on with `scripts/enable.ts`, then restart realm-historian: a running task keeps
+the stalled recorder, which drops the realm's writes. The new task takes a new
+initial snapshot.
 The path-state rows go too, because they hold SHA-1 object ids. The revisions
 the old repo recorded are lost.
 

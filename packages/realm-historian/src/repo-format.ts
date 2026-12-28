@@ -20,7 +20,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { SYSTEM_AUTHOR, TRAILERS } from '@cardstack/runtime-common';
+import { logger, SYSTEM_AUTHOR, TRAILERS } from '@cardstack/runtime-common';
 import {
   BLOB_MODE,
   isDotGitName,
@@ -28,6 +28,8 @@ import {
   NULL_OBJECT_ID,
   type ObjectStore,
 } from './git-objects.ts';
+
+const log = logger('realm-historian:repo-format');
 
 const execFileAsync = promisify(execFile);
 
@@ -202,8 +204,9 @@ export async function isInOtherObjectFormat(gitDir: string): Promise<boolean> {
 // checks this when it starts, and reads and writes no history without it
 // (ADR 034 §1.7).
 export async function gitSupportsSha256(): Promise<boolean> {
-  let directory = await mkdtemp(join(tmpdir(), 'realm-history-sha256-'));
+  let directory: string | undefined;
   try {
+    directory = await mkdtemp(join(tmpdir(), 'realm-history-sha256-'));
     let gitDir = join(directory, 'probe.git');
     await execFileAsync('git', [
       'init',
@@ -218,10 +221,13 @@ export async function gitSupportsSha256(): Promise<boolean> {
       '--show-object-format',
     ]);
     return stdout.trim() === 'sha256';
-  } catch {
+  } catch (error) {
+    log.error('could not make a SHA-256 repo to probe git with', error);
     return false;
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    if (directory) {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 }
 
