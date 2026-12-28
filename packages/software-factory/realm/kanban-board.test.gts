@@ -144,6 +144,26 @@ export function runTests() {
           .doesNotExist('hidden-columns tray is gone');
       });
 
+      test('a click on the "Hide empty" text toggles the switch once', async function (assert) {
+        await visitOperatorMode({
+          stacks: [[{ id: boardId, format: 'isolated' }]],
+        });
+        await waitFor('[data-kanban-column]');
+
+        await click('[data-test-hide-empty-label]');
+        assert
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'true')
+          .hasAria('label', 'Hide empty columns');
+        assert.dom('[data-kanban-column]').exists({ count: 1 });
+
+        await click('[data-test-hide-empty-label]');
+        assert
+          .dom('[data-test-hide-empty-switch]')
+          .hasAttribute('aria-checked', 'false');
+        assert.dom('[data-kanban-column]').exists({ count: 2 });
+      });
+
       test('sidebar toggle is disabled for empty columns when hide-empty is on and cannot re-show them', async function (assert) {
         await visitOperatorMode({
           stacks: [[{ id: boardId, format: 'isolated' }]],

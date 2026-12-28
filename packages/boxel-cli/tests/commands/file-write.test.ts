@@ -31,6 +31,27 @@ describe('file write result', () => {
     });
   });
 
+  it('sends a fresh client request id with each write and returns it', async () => {
+    let sent: (string | null)[] = [];
+    let authenticator: RealmAuthenticator = {
+      authedRealmFetch: async (_input, init) => {
+        sent.push(new Headers(init?.headers).get('X-Boxel-Client-Request-Id'));
+        return new Response(null, { status: 204 });
+      },
+    };
+    let first = await write(REALM_URL, 'hello.gts', 'export {};', {
+      authenticator,
+    });
+    let second = await write(REALM_URL, 'hello.gts', 'export {};', {
+      authenticator,
+    });
+
+    expect(first.ok).toBe(true);
+    expect(first.clientRequestId).toBeTruthy();
+    expect(sent).toEqual([first.clientRequestId, second.clientRequestId]);
+    expect(second.clientRequestId).not.toBe(first.clientRequestId);
+  });
+
   it('reports the status and body of a refused write', async () => {
     let result = await write(REALM_URL, 'hello.gts', 'export {};', {
       authenticator: authenticatorAnswering(

@@ -15,7 +15,8 @@
 // (`{ noAccount }`), which the route's codec answers as its 403.
 
 import {
-  UNVERIFIED_OPENID_TOKEN,
+  signInWithOpenIdToken,
+  type MatrixSignIn,
   type SessionRequest,
 } from '../../matrix-backend-authentication.ts';
 import type { RealmPermissions } from '../../index.ts';
@@ -49,10 +50,7 @@ export type SessionCreated =
   // server; the message says so.
   | { noAccount: string };
 
-type Reads = Pick<
-  RealmProcedureHost,
-  'ensureMatrixLogin' | 'verifyOpenIdToken' | 'sessionRoomOf' | 'mintSession'
->;
+type Reads = Pick<RealmProcedureHost, keyof MatrixSignIn | 'mintSession'>;
 
 export const createSession: RealmProcedure<
   CreateSessionInput,
@@ -65,30 +63,21 @@ async function create(
   clearance: Clearance,
   host: Reads,
 ): Promise<SessionCreated | Refusal> {
-  // The realm's own Matrix client signs in before a malformed body is
-  // refused, so a sign-in that fails answers before the refusal does, and it
-  // must be signed in to ask a homeserver about the token.
-  await host.ensureMatrixLogin();
-  if ('malformed' in input) {
-    return invalidInput(clearance, input.malformed);
+  // The sign-in the realm server's own session route runs too, with the
+  // realm's Matrix client.
+  let signedIn = await signInWithOpenIdToken(input, host);
+  if ('invalid' in signedIn) {
+    return invalidInput(clearance, signedIn.invalid);
+  }
+  if ('noAccount' in signedIn) {
+    return signedIn;
   }
   // A realm session's lifetime is the realm's own: an extended lifetime is a
   // request the realm doesn't grant, so `extendedLifetime` is not read.
-  let user = await host.verifyOpenIdToken(
-    input.openIdToken,
-    input.matrixServerName,
-  );
-  if (!user) {
-    return invalidInput(clearance, UNVERIFIED_OPENID_TOKEN);
-  }
-  let room = await host.sessionRoomOf(user);
-  if ('noAccount' in room) {
-    return { noAccount: room.noAccount };
-  }
   return {
     issued: await host.mintSession({
-      user,
-      sessionRoom: room.room,
+      user: signedIn.user,
+      sessionRoom: signedIn.sessionRoom,
       rows: clearance.rows,
     }),
   };
