@@ -18,7 +18,7 @@ import { checkReport, checkWrites, MAX_DEEP_MODULES } from '../write-check.ts';
 export const CHECK_TOOL_NAME = 'boxel_check';
 
 // The time a call checks within, for all its writes together.
-export const CHECK_BUDGET_MS = 30_000;
+export const CHECK_BUDGET_MS = 40_000;
 
 // The most writes one call checks: the most one report of the realm is on
 // (ADR 057 §1.8).

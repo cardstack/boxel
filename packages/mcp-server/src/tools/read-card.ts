@@ -31,7 +31,7 @@ export const CAN_OPERATIONS = ['update', 'delete'] as const;
 
 // How long a read after a write waits for the write's check: the budget for
 // reading card data back.
-export const AFTER_WRITE_BUDGET_MS = 5_000;
+export const AFTER_WRITE_BUDGET_MS = 10_000;
 
 export const readCardTool: McpTool = {
   scope: 'boxel:read',
@@ -51,7 +51,7 @@ export const readCardTool: McpTool = {
       '- A card that failed to index answers its `error` instead of its fields. Read its file with `fetch`, fix it, and read the card again.',
       '- A workspace may reshape what a read of its cards answers. Then `projected` is true, and `card` is the card as the workspace gave it, which may lack any of the members above.',
       '- A card too large for a result is refused `result-too-large`, with its `contentVersion`. Read its `.json` file with `fetch`, a page at a time; to update it, send that `contentVersion`.',
-      '- After writing the card, pass the writeId the write answered as `afterWrite`. The read waits up to 5 seconds for the write to index, and `check` says how it went, as `boxel_check` answers it.',
+      `- After writing the card, pass the writeId the write answered as \`afterWrite\`. The read waits up to ${AFTER_WRITE_BUDGET_MS / 1000} seconds for the write to index, and \`check\` says how it went, as \`boxel_check\` answers it.`,
       "- For a file, or a card's `.json` file as it is saved, use `fetch`.",
     ].join('\n'),
     inputSchema: {

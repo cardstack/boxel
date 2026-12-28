@@ -246,7 +246,7 @@ module(basename(import.meta.filename), function (hooks) {
         },
       );
       assert.ok(checkBudgetMs > 0, `budget ${checkBudgetMs}`);
-      assert.ok(checkBudgetMs <= 20_000, `budget ${checkBudgetMs}`);
+      assert.ok(checkBudgetMs <= 40_000, `budget ${checkBudgetMs}`);
       assert.ok(indexWaitMs >= 0, `waited ${indexWaitMs}`);
       assert.ok(indexWaitMs <= checkBudgetMs, `waited ${indexWaitMs}`);
     }

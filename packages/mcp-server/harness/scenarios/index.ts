@@ -20,10 +20,10 @@ import {
   type PetData,
 } from './pets.ts';
 
-// How long the indexing hold lasts: past a write's own wait (5 s for cards,
-// 20 s for source) and three 30-second `boxel_check` calls' worth of most of
+// How long the indexing hold lasts: past a write's own wait (10 s for cards,
+// 40 s for source) and three 40-second `boxel_check` calls' worth of most of
 // a session.
-const HOLD_MS = 90_000;
+const HOLD_MS = 120_000;
 
 const createCard: Scenario = {
   name: 'create-card',
