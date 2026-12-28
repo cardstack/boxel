@@ -10,6 +10,7 @@ import { on } from '@ember/modifier';
 import {
   render,
   click,
+  settled,
   triggerEvent,
   triggerKeyEvent,
   waitUntil,
@@ -430,5 +431,232 @@ module('Pretui | overlay naming and focus', function (hooks) {
       .dom('[data-test-pop6-inside]')
       .isNotFocused('an open the parent starts later leaves focus where it is');
     assert.dom('[data-test-pop6-elsewhere]').isFocused();
+  });
+});
+
+class Reorder {
+  @tracked ids = ['a', 'b'];
+  @tracked open = false;
+  @tracked nestedOpen = false;
+  @tracked outsideOpen = false;
+  show = () => (this.open = true);
+  hide = () => (this.open = false);
+  showNested = () => (this.nestedOpen = true);
+  hideNested = () => (this.nestedOpen = false);
+  showOutside = () => (this.outsideOpen = true);
+  hideOutside = () => (this.outsideOpen = false);
+  // Sorting `b` ahead moves `a`, the item that holds the modal.
+  move = async () => {
+    this.ids = ['b', 'a'];
+    await settled();
+  };
+}
+
+const isA = (id: string) => id === 'a';
+
+module('Pretui | a modal whose ancestor moves', function (hooks) {
+  setupCardTest(hooks);
+
+  function assertModalOnTop(assert: Assert, selector: string, message: string) {
+    let el = q(selector) as HTMLDialogElement;
+    assert.true(el.matches(':modal'), `${message}: it is modal`);
+    let { left, top, width, height } = el.getBoundingClientRect();
+    assert.true(
+      el.contains(
+        document.elementFromPoint(left + width / 2, top + height / 2),
+      ),
+      `${message}: it is on top`,
+    );
+  }
+
+  test('Dialog stays modal, with its focus, and says nothing about it', async function (assert) {
+    let state = new Reorder();
+    let events: string[] = [];
+    let note = (e: Event) => events.push(e.type);
+    await render(
+      <template>
+        <button type='button' data-test-behind>Behind</button>
+        <ul>
+          {{#each state.ids key='@identity' as |id|}}
+            <li data-test-item={{id}}>
+              {{#if (isA id)}}
+                <button
+                  type='button'
+                  data-test-opener
+                  {{on 'click' state.show}}
+                >Open</button>
+                <Dialog
+                  @open={{state.open}}
+                  @onClose={{state.hide}}
+                  @label='Rename'
+                  {{on 'close' note}}
+                  {{on 'cancel' note}}
+                >
+                  <button type='button'>First</button>
+                  <input aria-label='Name' data-test-name />
+                </Dialog>
+              {{/if}}
+            </li>
+          {{/each}}
+        </ul>
+      </template>,
+    );
+    let opener = q('[data-test-opener]')!;
+    opener.focus();
+    await click(opener);
+    q('[data-test-name]')!.focus();
+    let item = q('[data-test-item="a"]')!;
+
+    // `boxel test` loads no scoped styles, so the opening transition is here.
+    let style = document.createElement('style');
+    style.textContent = `
+      [data-test-pretui-dialog] { transition: opacity 10s; }
+      @starting-style { [data-test-pretui-dialog][open] { opacity: 0; } }`;
+    item.append(style);
+
+    let moved: Node[] = [];
+    let watcher = new MutationObserver((records) =>
+      moved.push(...records.flatMap((r) => [...r.addedNodes])),
+    );
+    watcher.observe(item.parentElement!, { childList: true });
+    await state.move();
+    watcher.disconnect();
+
+    assert.true(
+      moved.includes(item),
+      'the list moved the item with the dialog',
+    );
+    assertModalOnTop(assert, '[data-test-pretui-dialog]', 'after the move');
+    assert.dom('[data-test-name]').isFocused('focus is where it was');
+    let dialog = q('[data-test-pretui-dialog]')!;
+    assert.strictEqual(
+      getComputedStyle(dialog).opacity,
+      '1',
+      'the opening transition does not play again',
+    );
+    q('[data-test-behind]')!.focus();
+    assert
+      .dom('[data-test-behind]')
+      .isNotFocused('the page behind it is still inert');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(events, [], 'no close or cancel event fired');
+
+    state.hide();
+    await settled();
+    assert.dom('[data-test-opener]').isFocused('closing returns focus');
+  });
+
+  test('dialogs opened on top of a moved one stay on top', async function (assert) {
+    let state = new Reorder();
+    let closed = 0;
+    let onClosed = () => closed++;
+    await render(
+      <template>
+        <button type='button' data-test-opener>Open</button>
+        <Dialog
+          @open={{state.outsideOpen}}
+          @label='Outside the list'
+          data-test-outside
+          {{on 'close' onClosed}}
+        >
+          <input aria-label='Outside' data-test-outside-input />
+        </Dialog>
+        {{#each state.ids key='@identity' as |id|}}
+          <div>
+            {{#if (isA id)}}
+              <Dialog @open={{state.open}} @label='Outer' data-test-outer>
+                <button type='button'>First</button>
+                <button type='button' data-test-outer-button>Outer</button>
+                <Dialog
+                  @open={{state.nestedOpen}}
+                  @label='Nested'
+                  data-test-nested
+                >
+                  <input aria-label='Nested' data-test-nested-input />
+                </Dialog>
+              </Dialog>
+            {{/if}}
+          </div>
+        {{/each}}
+      </template>,
+    );
+    q('[data-test-opener]')!.focus();
+    state.show();
+    await settled();
+    q('[data-test-outer-button]')!.focus();
+    state.showNested();
+    await settled();
+
+    state.showOutside();
+    await settled();
+
+    await state.move();
+    assertModalOnTop(assert, '[data-test-outside]', 'outside the list');
+    assert.dom('[data-test-outside-input]').isFocused();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.strictEqual(closed, 0, 'its close listener hears nothing');
+
+    state.hideOutside();
+    await settled();
+    assertModalOnTop(assert, '[data-test-nested]', 'nested');
+    assert.dom('[data-test-nested-input]').isFocused();
+    assert.true(q('[data-test-outer]')!.matches(':modal'), 'outer is modal');
+
+    state.hideNested();
+    await settled();
+    assert.dom('[data-test-outer-button]').isFocused('focus returns to outer');
+    state.hide();
+    await settled();
+    assert.dom('[data-test-opener]').isFocused('focus returns to the page');
+  });
+
+  test('a dialog the browser closed counts as newly opened next time', async function (assert) {
+    let state = new Reorder();
+    await render(
+      <template>
+        <Dialog @open={{state.outsideOpen}} @label='Outside' data-test-outside>
+          <input aria-label='Outside' />
+        </Dialog>
+        {{#each state.ids key='@identity' as |id|}}
+          <div>
+            {{#if (isA id)}}
+              <Dialog @open={{state.open}} @label='Moved'>
+                <input aria-label='Moved' />
+              </Dialog>
+            {{/if}}
+          </div>
+        {{/each}}
+      </template>,
+    );
+    state.showOutside();
+    await settled();
+    // What Chrome does with an Escape it doesn't let the page cancel.
+    (q('[data-test-outside]') as HTMLDialogElement).close();
+    state.hideOutside();
+    await settled();
+    state.show();
+    await settled();
+    state.showOutside();
+    await settled();
+
+    await state.move();
+    assertModalOnTop(assert, '[data-test-outside]', 'the last one opened');
+  });
+
+  test('Drawer stays modal', async function (assert) {
+    let state = new Reorder();
+    await render(
+      <template>
+        {{#each state.ids key='@identity' as |id|}}
+          <div>
+            {{#if (isA id)}}
+              <Drawer @open={{true}} @label='Filters'>Panel</Drawer>
+            {{/if}}
+          </div>
+        {{/each}}
+      </template>,
+    );
+    await state.move();
+    assert.true(q('[data-test-pretui-drawer]')!.matches(':modal'));
   });
 });

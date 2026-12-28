@@ -13,6 +13,8 @@ The one non-obvious decision: **the dialog is strictly controlled, and the platf
 
 The second decision: `showModal()` is driven from a modifier rather than from a template `{{on}}` handler, because the kit's lint rule `no-invalid-interactive` rejects listeners on `<dialog>`. The modifier syncs `open`→`showModal()` / `!open`→`close()` on every re-render, and owns the `cancel`, `pointerdown`, and `click` listeners with matching teardown.
 
+The dialog stays modal when its caller's markup moves. Moving an open `<dialog>`, as a keyed `{{#each}}` does when it reorders, makes the browser drop it from the top layer while `open` stays set. The modifier notices before the next paint and calls `showModal()` again, with focus back where it was, no `close` event, and no replay of the opening motion. Dialogs opened on top of it stay on top. The dialog renders in place, so it keeps its caller's theme.
+
 Backdrop detection is a nice trick worth understanding: the inner wrapper covers the whole dialog box, so a `click` whose `target === currentTarget` (the `<dialog>` itself) is either a click on the `::backdrop` or a drag that crossed the dialog's edge. A drag that started inside, such as a text selection, doesn't dismiss, so `pointerdown` records where the press began. No hit-testing, no extra scrim element.
 
 ## Prior art
@@ -23,7 +25,7 @@ Pretui differs on two axes deliberately.
 
 _Default polarity._ Web Awesome makes light dismiss **opt-in** (`light-dismiss`); Pretui makes it **opt-out** (`@dismissible` defaults to `true`). Modals in this kit are overwhelmingly confirmations, and the safe-by-default reading is that a user can always get out; the rare "you must answer this" dialog pays the extra arg.
 
-_Native top layer instead of a JS overlay stack._ Radix and Spectrum re-implement focus trapping, stacking and inertness in JavaScript because they target a portalled `<div>`. Pretui rides `showModal()`, which gives focus trapping, Escape via `cancel`, `::backdrop`, correct stacking of nested dialogs, and `inert` background _from the browser_, with no dismissible-stack bookkeeping and nothing to leak on teardown. That is a smaller, more correct implementation — the platform maintains it.
+_Native top layer instead of a JS overlay stack._ Radix and Spectrum re-implement focus trapping, stacking and inertness in JavaScript because they target a portalled `<div>`. Pretui rides `showModal()`, which gives focus trapping, Escape via `cancel`, `::backdrop`, correct stacking of nested dialogs, and `inert` background _from the browser_. The one piece of bookkeeping left is the list of open modals, which the modifier needs to restore them in order after a move. That is a smaller, more correct implementation — the platform maintains the rest.
 
 Entry/exit motion is pure CSS via `@starting-style`, so open state is encoded in the DOM rather than in an animation controller, and `prefers-reduced-motion: reduce` drops straight to the end state.
 
