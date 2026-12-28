@@ -126,6 +126,14 @@ const WAITING_MESSAGES: Record<WaitingCode, string> = {
     "These fields call a function whose file the codemod couldn't write correctly.",
 };
 
+// The heading of each kind of difference that gives a wrong value.
+const DIFFERENCE_TITLES: Record<Exclude<DifferenceKind, 'text'>, string> = {
+  comparison: 'Comparisons',
+  date: 'Dates',
+  number: 'Numbers',
+  sort: 'Sort orders',
+};
+
 // What each kind of difference gives, and how to guard against it.
 const DIFFERENCE_MESSAGES: Record<DifferenceKind, string> = {
   date: 'JavaScript gives an invalid date, and the formula gives 1970. Return first, as in `if (!this.due) { return null; }`.',
@@ -216,20 +224,21 @@ export function realmReportMarkdown(report: RealmReport): string {
       }
     }
   }
-  let differing = new Map<DifferenceKind, string[]>();
+  let differing = new Map<keyof typeof DIFFERENCE_TITLES, string[]>();
+  let nulls: string[] = [];
   for (let { module, definition, fields } of definitions) {
     for (let { field, differsWhenEmpty } of fields) {
       for (let { kind, module: from } of differsWhenEmpty) {
         let because = from ? `, because of ${name(from)}` : '';
-        differing.set(kind, [
-          ...(differing.get(kind) ?? []),
-          `- ${code(`${definition}.${field}`)} in ${name(module)}${because}`,
-        ]);
+        let line = `- ${code(`${definition}.${field}`)} in ${name(module)}${because}`;
+        if (kind === 'text') {
+          nulls.push(line);
+        } else {
+          differing.set(kind, [...(differing.get(kind) ?? []), line]);
+        }
       }
     }
   }
-  let nulls = differing.get('text') ?? [];
-  differing.delete('text');
   let section = (title: string, intro: string, body: string[]) =>
     body.length === 0 ? [] : [`## ${title}`, intro, ...body];
   let list = (lines: string[]) => (lines.length ? [lines.join('\n')] : []);
@@ -260,7 +269,7 @@ export function realmReportMarkdown(report: RealmReport): string {
         [...differing]
           .sort(byKey)
           .flatMap(([kind, lines]) => [
-            `### ${kind}`,
+            `### ${DIFFERENCE_TITLES[kind]}`,
             DIFFERENCE_MESSAGES[kind],
             lines.join('\n'),
           ]),

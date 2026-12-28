@@ -759,13 +759,13 @@ export class Card extends CardDef {
       'Fields that give a wrong value when an input is empty',
     )!;
     assert.true(
-      /### date\n[^#]*- `Card\.year` in `card\.gts`, because of `dates\.ts`\n/.test(
+      /### Dates\n[^#]*- `Card\.year` in `card\.gts`, because of `dates\.ts`\n/.test(
         wrong,
       ),
       wrong,
     );
     assert.true(
-      /### number\n[^#]*- `Card\.total` in `card\.gts`\n/.test(wrong),
+      /### Numbers\n[^#]*- `Card\.total` in `card\.gts`\n/.test(wrong),
       wrong,
     );
     assert.false(

@@ -304,7 +304,7 @@ SELECT d->>'module' AS module, d->>'definition' AS definition, f->>'field' AS fi
  WHERE c.realm_url = '<realmURL>';
 ```
 
-A report whose fields have no `differsWhenEmpty` was stored before the codemod checked, so no rows from it says nothing. Run the dry run again for that realm. "Where a translation can still differ" in the `bxl-engine` skill's `references/translator-reasons.md` has the other cases.
+Only a report from before the codemod is applied lists these fields: once they are formulas, a dry run has nothing to convert and doesn't check them. A report whose fields have no `differsWhenEmpty` was stored before the codemod checked, so no rows from it says nothing. Run the dry run again for that realm. "Where a translation can still differ" in the `bxl-engine` skill's `references/translator-reasons.md` has the other cases.
 
 ### Why wasn't a definition converted?
 
