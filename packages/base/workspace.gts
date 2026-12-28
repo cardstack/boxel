@@ -4040,7 +4040,11 @@ export class Workspace extends CardDef {
 
     // The pressed button goes with its row. Focus left on the body would let
     // the next Escape leave the edit view.
-    removePin = (index: number) => (event: Event) => {
+    // The pin is found by key, not by row: a move shows its own order, and a
+    // pin can load during it.
+    removePin = (pin: unknown) => (event: Event) => {
+      let key = this.pinKey(pin);
+      let index = this.pins.findIndex((saved) => this.pinKey(saved) === key);
       let editor = (event.currentTarget as HTMLElement).closest(
         '[data-card-field]',
       );
@@ -4329,7 +4333,7 @@ export class Workspace extends CardDef {
                             @label='Remove {{this.pinLabel pin}}'
                             @appearance='plain'
                             @size='s'
-                            {{on 'click' (this.removePin index)}}
+                            {{on 'click' (this.removePin pin)}}
                             data-remove-pin
                             data-test-remove={{index}}
                           />

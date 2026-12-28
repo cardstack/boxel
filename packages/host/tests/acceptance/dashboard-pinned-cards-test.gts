@@ -2300,6 +2300,33 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       .isFocused('focus moves to "Add cards" when no pin is left');
   });
 
+  test('the Workspace edit view removes the pin being moved, not the one saved in that place', async function (assert) {
+    await editPins(['./roadmap', './notes', './missing']);
+    const HANDLE = `${PINS_SETTING} [data-test-pretui-reorder-handle]`;
+    await waitUntil(() => findAll(HANDLE).length === 3);
+
+    await focus(HANDLE);
+    await triggerKeyEvent(HANDLE, 'keydown', 'Enter');
+    await triggerKeyEvent(document.activeElement!, 'keydown', 'ArrowDown');
+    await click(
+      `${PINS_SETTING} [data-test-item="1"] [data-test-remove="1"][aria-label="Remove Roadmap"]`,
+    );
+
+    assert.deepEqual(await savedPins(3), ['./notes', './missing', undefined]);
+    assert.deepEqual(
+      findAll(HANDLE).map((handle) => [
+        handle.getAttribute('aria-label'),
+        handle.getAttribute('aria-pressed'),
+      ]),
+      [
+        ['Reorder Notes, position 1 of 2', 'false'],
+        [`Reorder ${realmURL}missing, position 2 of 2`, 'false'],
+      ],
+      'the list shows the pins left, none of them grabbed',
+    );
+    assert.dom(`${PINS_SETTING} [data-test-remove="0"]`).isFocused();
+  });
+
   test('the Workspace edit view reorders pins from the keyboard and keeps one whose card is missing', async function (assert) {
     await editPins(['./roadmap', './missing', './notes']);
     const HANDLE = `${PINS_SETTING} [data-test-pretui-reorder-handle]`;
