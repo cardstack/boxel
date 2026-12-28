@@ -413,12 +413,6 @@ export default class MessageTool {
     if (!this.toolResultFileDef) {
       return undefined;
     }
-    let roomResource = this.matrixService.roomResources.get(
-      this.message.roomId,
-    );
-    if (!roomResource) {
-      return undefined;
-    }
     try {
       if (!this.toolResultFileDef) {
         return undefined;

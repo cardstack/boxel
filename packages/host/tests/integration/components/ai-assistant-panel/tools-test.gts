@@ -4282,6 +4282,132 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
     );
   }
 
+  // The result card's resource re-runs whenever anything upstream of the
+  // tool row changes, which in a busy room is nearly every event. A long room
+  // must not download and deserialize every result again each time, and a
+  // new result file must still replace the card.
+  test('a tool result card is loaded once while other events arrive', async function (assert) {
+    let roomId = await renderAiAssistantPanel();
+    // A card deleted since the call ran, so the result shows the room's copy
+    let deletedCardId = `${testRealmURL}Person/deleted-since`;
+    let matrixService = getService('matrix-service');
+    let originalDownload =
+      matrixService.downloadCardFileDef.bind(matrixService);
+    let downloads: string[] = [];
+    matrixService.downloadCardFileDef = async (serializedFile) => {
+      let firstName = serializedFile.url.match(/result-(\w+)$/)?.[1];
+      if (!firstName) {
+        return originalDownload(serializedFile);
+      }
+      downloads.push(firstName);
+      return {
+        data: {
+          id: deletedCardId,
+          type: 'card',
+          attributes: { firstName },
+          meta: {
+            adoptsFrom: { module: `${testRealmURL}person`, name: 'Person' },
+          },
+        },
+      } as unknown as LooseSingleCardDocument;
+    };
+    let store = getService('store');
+    let originalAdd = store.addWithoutPersisting.bind(store);
+    let deserializations: string[] = [];
+    store.addWithoutPersisting = (async (
+      ...args: Parameters<typeof originalAdd>
+    ) => {
+      let doc = args[0] as { data?: { attributes?: { firstName?: string } } };
+      let firstName = doc?.data?.attributes?.firstName;
+      if (firstName === 'First' || firstName === 'Second') {
+        deserializations.push(firstName);
+      }
+      return originalAdd(...args);
+    }) as typeof store.addWithoutPersisting;
+
+    let commandRequestId = 'deleted-card-request-id';
+    simulateRemoteMessage(roomId, '@aibot:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'Showing the card',
+      format: 'org.matrix.custom.html',
+      isStreamingFinished: true,
+      [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+        {
+          id: commandRequestId,
+          name: 'showCard',
+          arguments: JSON.stringify({
+            attributes: { cardId: deletedCardId },
+          }),
+        },
+      ],
+    });
+    let postResult = (firstName: string) =>
+      simulateRemoteMessage(
+        roomId,
+        '@aibot:localhost',
+        {
+          msgtype: APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
+          commandRequestId,
+          'm.relates_to': {
+            rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+            key: 'applied',
+            event_id: 'bot-message-event-id',
+          },
+          data: {
+            card: {
+              url: `mxc://mock-server/result-${firstName}`,
+              sourceUrl: deletedCardId,
+              name: firstName,
+              contentType: 'application/vnd.card+json',
+            },
+          },
+        },
+        { type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE },
+      );
+    postResult('First');
+    await waitForToolResult('[data-test-boxel-tool-call-result]');
+    await settled();
+
+    simulateRemoteMessage(roomId, '@testuser:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'Another message in the same room',
+      format: 'org.matrix.custom.html',
+    });
+    await settled();
+    let otherRoomId = createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'another room',
+    });
+    simulateRemoteMessage(otherRoomId, '@aibot:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'A message in another room',
+      format: 'org.matrix.custom.html',
+    });
+    await settled();
+
+    assert.deepEqual(downloads, ['First'], 'the result is downloaded once');
+    assert.deepEqual(
+      deserializations,
+      ['First'],
+      'the result card is deserialized once',
+    );
+    assert
+      .dom('[data-test-boxel-tool-call-result]')
+      .containsText('First', 'the tool result still shows its card');
+
+    postResult('Second');
+    await waitUntil(() =>
+      document
+        .querySelector('[data-test-boxel-tool-call-result]')
+        ?.textContent?.includes('Second'),
+    );
+    assert.deepEqual(
+      deserializations,
+      ['First', 'Second'],
+      'a new result file loads its own card',
+    );
+  });
+
   test<TestContextWithSave>('rendering a tool result that snapshots a card already in the store leaves the live instance untouched', async function (assert) {
     let roomId = await renderAiAssistantPanel(`${testRealmURL}Person/fadhlan`);
     await waitFor('[data-test-person="Fadhlan"]');
