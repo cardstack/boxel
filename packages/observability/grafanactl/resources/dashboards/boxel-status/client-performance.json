@@ -272,7 +272,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "Uncaught exceptions and unhandled promise rejections reported by browser tabs within the last 5 minutes of the selected time range \u2014 the number is the latest 5-minute count, the sparkline is how errors were distributed across the range. This counts events, not occurrences: a tab throwing the same error in a loop reports one event carrying a dedup_count, so read the client-error row for the true volume.",
+        "description": "Uncaught exceptions, unhandled promise rejections and failed card menu actions reported by browser tabs within the last 5 minutes of the selected time range \u2014 the number is the latest 5-minute count, the sparkline is how errors were distributed across the range. This counts events, not occurrences: a tab throwing the same error in a loop reports one event carrying a dedup_count, so read the client-error row for the true volume.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2311,7 +2311,7 @@
               "type": "loki",
               "uid": "loki"
             },
-            "description": "Left axis: client-error events per interval, split by kind \u2014 error is an uncaught throw, unhandledrejection is a promise nobody caught. Right axis: occurrences, the summed dedup_count. The two diverge under a storm: a render loop throwing the same error hundreds of times reports one event per interval with a large count, so a flat event line over a climbing occurrence line is a loop, not a quiet period. One caveat when reading occurrences: past a per-window event budget, distinct errors fold onto one event whose folded_signatures is nonzero, and that event\u2019s count spans a group rather than one repeated error.",
+            "description": "Left axis: client-error events per interval, split by kind \u2014 error is an uncaught throw, unhandledrejection is a promise nobody caught, caught is an error the app caught and handled, such as a failed card menu action. Right axis: occurrences, the summed dedup_count. The two diverge under a storm: a render loop throwing the same error hundreds of times reports one event per interval with a large count, so a flat event line over a climbing occurrence line is a loop, not a quiet period. One caveat when reading occurrences: past a per-window event budget, distinct errors fold onto one event whose folded_signatures is nonzero, and that event\u2019s count spans a group rather than one repeated error.",
             "fieldConfig": {
               "defaults": {
                 "color": {
@@ -2713,7 +2713,7 @@
             "type": "logs"
           }
         ],
-        "title": "client-error (uncaught exceptions & unhandled rejections)",
+        "title": "client-error (uncaught exceptions, unhandled rejections & caught failures)",
         "type": "row"
       },
       {
