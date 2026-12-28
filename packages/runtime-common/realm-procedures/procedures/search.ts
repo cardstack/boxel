@@ -327,6 +327,11 @@ async function search(
         duringPrerender: input.duringPrerender,
         links,
         unshareableFormats,
+        // One whom only the realm's policy admits is sent only the linked
+        // cards they may read (ADR 062 §1.5).
+        ...(policyScope && clearance.anonymousCaller
+          ? { anonymousVisitor: clearance.anonymousCaller }
+          : {}),
         ...(signal ? { signal } : {}),
       });
     let doc = markPolicyScoped(
