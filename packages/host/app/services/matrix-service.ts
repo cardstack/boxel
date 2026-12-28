@@ -2609,11 +2609,17 @@ export default class MatrixService extends Service {
       };
     }
     try {
-      return await this.sendEvent(
+      let response = await this.sendEvent(
         params.roomId,
         APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
         content,
       );
+      this.clientTelemetry.toolCalls.answered(
+        params.roomId,
+        params.toolCallId,
+        params.status,
+      );
+      return response;
     } catch (e) {
       throw new Error(
         `Error sending command result event: ${

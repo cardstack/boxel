@@ -203,10 +203,12 @@ module(basename(import.meta.filename), function () {
         let response = await post().send(
           JSON.stringify({
             session_id: 'sess-1',
+            agent_id: '7f3c2a1e-0b4d-4c9a-8e21-5d6f7a8b9c0d',
+            browser: 'safari',
             env: 'test',
             events: [
               { event_type: 'card-load', card_id: 'a', settle_ms: 5 },
-              { event_type: 'wedge', blocked_ms: 10 },
+              { event_type: 'wedge', blocked_ms: 10, agent_id: 'forged' },
             ],
           }),
         );
@@ -221,6 +223,28 @@ module(basename(import.meta.filename), function () {
         assert.true(
           lines.every((l) => l.session_id === 'sess-1'),
           'the envelope session id is stamped on each line',
+        );
+        assert.deepEqual(
+          lines.map((l) => [l.agent_id, l.browser]),
+          [
+            ['7f3c2a1e-0b4d-4c9a-8e21-5d6f7a8b9c0d', 'safari'],
+            ['7f3c2a1e-0b4d-4c9a-8e21-5d6f7a8b9c0d', 'safari'],
+          ],
+          'the envelope agent id and browser are stamped on each line, over an event of its own',
+        );
+
+        await post().send(
+          JSON.stringify({
+            agent_id: 'not an id <script>',
+            browser: 'x'.repeat(65),
+            events: [{ event_type: 'keepalive' }],
+          }),
+        );
+        let [last] = perfLines(captured).slice(-1);
+        assert.deepEqual(
+          [last.agent_id, last.browser],
+          [null, null],
+          'an agent id or browser not shaped like one is dropped',
         );
       });
     });
