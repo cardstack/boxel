@@ -50,6 +50,10 @@ const CREATE_NEXT: Partial<Record<RealmRefusal['refused'], string>> = {
 
 export const createWorkspaceTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['workspaces.create'],
+  differs:
+    "Takes the same `name` and optional `endpoint`, but `name` is required. It answers the new workspace's URL as `workspace`. " +
+    'An endpoint that exists is refused `already-exists`, so a retry is safe.',
   definition: {
     name: CREATE_WORKSPACE_TOOL_NAME,
     title: 'Create workspace',

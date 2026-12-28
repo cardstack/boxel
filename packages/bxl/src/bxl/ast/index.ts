@@ -302,6 +302,11 @@ export interface BxlProfileIssue {
   severity: 'error' | 'warning';
   message: string;
   nodeType?: string;
+  /**
+   * How the source spells what the issue is about, such as a function's name
+   * or `try`. Only issues the `derive` profile can report have it.
+   */
+  name?: string;
 }
 
 export interface BxlProfileValidationOptions {
@@ -475,6 +480,7 @@ function validateSandboxProfileNode(
       severity: 'error',
       message: `${profileMessagePrefix(profile)} does not allow recursive descent.`,
       nodeType: node.type,
+      name: '..',
     });
   }
 
@@ -488,6 +494,7 @@ function validateSandboxProfileNode(
       severity: 'error',
       message: `${profileMessagePrefix(profile)} does not allow jq assignment operator ${node.operator}.`,
       nodeType: node.type,
+      name: node.operator,
     });
   }
 
@@ -497,6 +504,7 @@ function validateSandboxProfileNode(
       severity: 'error',
       message: `${profileMessagePrefix(profile)} does not allow jq try/catch error masking.`,
       nodeType: node.type,
+      name: 'try',
     });
   }
 
@@ -506,6 +514,7 @@ function validateSandboxProfileNode(
       severity: 'error',
       message: `${profileMessagePrefix(profile)} does not allow jq label/break control flow.`,
       nodeType: node.type,
+      name: node.type,
     });
   }
 
@@ -515,6 +524,7 @@ function validateSandboxProfileNode(
       severity: 'error',
       message: `${profileMessagePrefix(profile)} does not allow jq format filters.`,
       nodeType: node.type,
+      name: node.name,
     });
   }
 }
@@ -716,6 +726,7 @@ function validateDeriveNode(
       severity: 'error',
       message: `Profile.derive is for deterministic write/index-time computation and cannot use request or environment context ${node.root}.`,
       nodeType: node.type,
+      name: node.root,
     });
   }
 
@@ -727,6 +738,7 @@ function validateDeriveNode(
         severity: 'error',
         message: `Profile.derive is for deterministic write/index-time computation and cannot use call ${node.name}${decision.message ? `: ${decision.message}` : ''}.`,
         nodeType: node.type,
+        name: node.name,
       });
     }
   }

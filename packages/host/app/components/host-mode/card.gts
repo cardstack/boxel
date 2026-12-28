@@ -1,11 +1,8 @@
-import { on } from '@ember/modifier';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
 import { bool } from '@cardstack/pretui/helpers';
-
-import { BoxelButton } from '@cardstack/boxel-ui/components';
 
 import { cn } from '@cardstack/boxel-ui/helpers';
 
@@ -23,10 +20,6 @@ interface Signature {
     cardId: string | null;
     displayBoundaries?: boolean;
     isPrimary?: boolean;
-    // Only the host *submode* can offer this: it renders inside operator mode,
-    // where switching submodes is possible. A standalone host-mode page (a
-    // published site) leaves it undefined and so shows the empty state alone.
-    openInteractSubmode?: () => void;
   };
 }
 
@@ -161,12 +154,6 @@ export default class HostModeCard extends Component<Signature> {
       {{else if this.shouldShowEmptyMessage}}
         <div class='message' data-test-host-mode-empty>
           <p>No card selected.</p>
-          {{#if @openInteractSubmode}}
-            <BoxelButton
-              {{on 'click' @openInteractSubmode}}
-              data-test-switch-to-interact
-            >View in Interact mode</BoxelButton>
-          {{/if}}
         </div>
       {{/if}}
     </CardContainer>
@@ -180,9 +167,9 @@ export default class HostModeCard extends Component<Signature> {
         flex: 1;
         z-index: 0;
         overflow: auto;
-        /* This is the scroller in host submode, so it owns the rubber-band.
-           Without this, overscrolling past either end chains out to the
-           document and bounces the UA canvas into view behind the card. */
+        /* This is the page's scroller, so it owns the rubber-band. Without
+           this, overscrolling past either end chains out to the document and
+           bounces the UA canvas into view behind the card. */
         overscroll-behavior: none;
         position: relative;
       }

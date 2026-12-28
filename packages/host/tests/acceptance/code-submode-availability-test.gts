@@ -1,4 +1,4 @@
-import { click, fillIn, waitFor } from '@ember/test-helpers';
+import { click, fillIn, triggerEvent, waitFor } from '@ember/test-helpers';
 
 import { CardsGrid } from '@cardstack/base/cards-grid';
 import { getService } from '@universal-ember/test-support';
@@ -28,12 +28,14 @@ const unreadableRealmURL = testRealmURL;
 const readableRealmURL = 'http://test-realm/test2/';
 
 const petSource = `
-  import { contains, field, CardDef } from "@cardstack/base/card-api";
+  import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+  import { FileDef } from "@cardstack/base/file-api";
   import StringField from "@cardstack/base/string";
 
   export class Pet extends CardDef {
     static displayName = 'Pet';
     @field name = contains(StringField);
+    @field notes = linksTo(FileDef);
     @field cardTitle = contains(StringField, {
       computeVia: function (this: Pet) {
         return this.name;
@@ -57,10 +59,12 @@ function contents(name: string) {
     'index.json': new CardsGrid(),
     'realm.json': realmConfigCardJSON({ name }),
     'pet.gts': petSource,
+    'notes.txt': 'Mango likes carrots.',
     'Pet/mango.json': {
       data: {
         type: 'card',
         attributes: { name: 'Mango' },
+        relationships: { notes: { links: { self: '../notes.txt' } } },
         meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
       },
     },
@@ -174,6 +178,55 @@ module('Acceptance | code submode availability', function (hooks) {
     assert.dom('[data-test-error-details]').exists();
     assert.dom('[data-test-view-in-code-mode-button]').doesNotExist();
   });
+
+  async function openFileMenu(realmURL: string) {
+    let fileId = `${realmURL}notes.txt`;
+    await visitOperatorMode({
+      stacks: [[{ id: fileId, format: 'isolated', type: 'file' }]],
+    });
+    await click(
+      `[data-test-stack-card="${fileId}"] [data-test-more-options-button]`,
+    );
+    await waitFor('[data-test-boxel-menu-item-text="Copy File URL"]');
+  }
+
+  async function openLinkedFileMenu(realmURL: string) {
+    let fileId = `${realmURL}notes.txt`;
+    let cardId = `${realmURL}Pet/mango`;
+    await visitOperatorMode({ stacks: [[{ id: cardId, format: 'isolated' }]] });
+    await triggerEvent(
+      `[data-test-stack-card="${cardId}"] [data-test-card="${fileId}"]`,
+      'mouseenter',
+    );
+    await click(
+      `[data-test-overlay-card="${fileId}"] [data-test-overlay-more-options]`,
+    );
+    await waitFor('[data-test-boxel-menu-item-text="Copy File URL"]');
+  }
+
+  test("a file's menu offers code mode in a realm the user can read", async function (assert) {
+    await openFileMenu(readableRealmURL);
+    assert.dom('[data-test-boxel-menu-item-text="Open in Code Mode"]').exists();
+
+    await openLinkedFileMenu(readableRealmURL);
+    await click('[data-test-boxel-menu-item-text="Open in Code Mode"]');
+    let { state } = getService('operator-mode-state-service');
+    assert.strictEqual(state.submode, 'code');
+    assert.strictEqual(state.codePath, `${readableRealmURL}notes.txt`);
+  });
+
+  test("a file's menu does not offer code mode in a realm the user cannot read", async function (assert) {
+    await openFileMenu(unreadableRealmURL);
+    assert
+      .dom('[data-test-boxel-menu-item-text="Open in Code Mode"]')
+      .doesNotExist();
+
+    await openLinkedFileMenu(unreadableRealmURL);
+    assert
+      .dom('[data-test-boxel-menu-item-text="Open in Code Mode"]')
+      .doesNotExist();
+  });
+
   // A card the assistant panel attaches from the open stack, once sent, is a
   // pill whose menu can open it in code mode.
   async function openSentCardMenu(cardId: string) {

@@ -9,7 +9,8 @@
 // No assertion touches a computed style: the component's own `<style scoped>`
 // is inert in this harness.
 import { module, test } from 'qunit';
-import { render, click } from '@ember/test-helpers';
+import { render, click, settled } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { FilterChips } from './filter-chips';
 import type { FilterChipOption } from './filter-chips';
@@ -257,5 +258,31 @@ module('Pretui | components/filter-chips', function (hooks) {
     await render(<template><FilterChips @options={{STATES}} @visibleCount={{1}} /></template>);
     assert.strictEqual(inputs().length, 3);
     assert.notOk(root().querySelector('[data-test-pretui-filter-chips-more]'));
+  });
+
+  test('focus stays on its chip when @options is replaced', async function (assert) {
+    class State {
+      @tracked options = STATES;
+      @tracked multiple = false;
+    }
+    let state = new State();
+    await render(<template><FilterChips @options={{state.options}} @multiple={{state.multiple}} /></template>);
+    for (let multiple of [false, true]) {
+      state.options = STATES;
+      state.multiple = multiple;
+      await settled();
+      let focused = inputs()[1]!;
+      focused.focus();
+
+      state.options = STATES.map((option) => ({ ...option, count: 7 }));
+      await settled();
+      assert.strictEqual(document.activeElement, focused, 'equal options in new objects');
+      assert.dom(focused.closest('label')).hasText(/Blocked\s*7/, 'which shows its new count');
+
+      state.options = [{ ...STATES[2]! }, { ...STATES[1]! }, { ...STATES[1]! }];
+      await settled();
+      assert.strictEqual(document.activeElement, focused, 'the options around it reordered, removed and repeated');
+      assert.deepEqual(inputs().map((i) => i.value), ['shipped', 'blocked', 'blocked'], 'each still draws a chip');
+    }
   });
 });

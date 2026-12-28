@@ -19,6 +19,8 @@ import type {
   McpCaller,
   McpCallReport,
   McpHandler,
+  McpResource,
+  McpResourceReadRecord,
   McpScopeRefusal,
   McpTool,
   McpToolCallRecord,
@@ -28,6 +30,7 @@ import type {
 import { DEFAULT_LIMITS } from '../src/limits.ts';
 import { NO_DOCS } from '../src/docs.ts';
 import { realmAccessWith, type RealmRefusal } from '../src/realm-access.ts';
+import { saveThenCheck } from '../src/write-core.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { LIST_FILES_TOOL_NAME } from '../src/tools/list-files.ts';
 import { CARD_SCHEMA_TOOL_NAME } from '../src/tools/card-schema.ts';
@@ -36,6 +39,7 @@ import { CREATE_CARDS_TOOL_NAME } from '../src/tools/create-cards.ts';
 import { EDIT_FILE_TOOL_NAME } from '../src/tools/edit-file.ts';
 import { INVOKE_OPERATION_TOOL_NAME } from '../src/tools/invoke-operation.ts';
 import { UPDATE_CARDS_TOOL_NAME } from '../src/tools/update-cards.ts';
+import { DELETE_TOOL_NAME } from '../src/tools/delete.ts';
 import { FETCH_TOOL_NAME } from '../src/tools/fetch.ts';
 import { READ_CARD_TOOL_NAME } from '../src/tools/read-card.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
@@ -213,6 +217,7 @@ test("tools/list lists the server's own tools", async () => {
     EDIT_FILE_TOOL_NAME,
     INVOKE_OPERATION_TOOL_NAME,
     UPDATE_CARDS_TOOL_NAME,
+    DELETE_TOOL_NAME,
   ]);
 });
 
@@ -1121,6 +1126,57 @@ test('a tool still running at the time limit answers with what it knows, when it
   });
 });
 
+test('a write is not sent once its call is answered at the time limit, though the clock has a millisecond left', async (t) => {
+  let start!: () => void;
+  let started = new Promise<void>((resolve) => (start = resolve));
+  let proceed!: () => void;
+  let ready = new Promise<void>((resolve) => (proceed = resolve));
+  let end!: (result: CallToolResult) => void;
+  let ended = new Promise<CallToolResult>((resolve) => (end = resolve));
+  let saves = 0;
+  let handler = buildHandler(
+    [
+      {
+        ...testTool('test_slow_write', 'boxel:write'),
+        async call(_args, caller, report, context) {
+          start();
+          await ready;
+          let result = await saveThenCheck(context, caller, report, {
+            workspace: 'https://boxel.example/u/notes/',
+            kind: 'source',
+            files: [{ path: 'a.md', bytes: 1 }],
+            async save() {
+              saves++;
+              return [{ path: 'a.md' }];
+            },
+          });
+          end(result);
+          return result;
+        },
+      },
+    ],
+    NO_TELEMETRY,
+    undefined,
+    { ...DEFAULT_LIMITS, callTimeoutMs: 20 },
+  );
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let answer = rpc(handler, 'tools/call', {
+    name: 'test_slow_write',
+    arguments: {},
+  });
+  await started;
+  // The timer fires with the clock at 19 of the call's 20 ms.
+  let now = t.mock.method(Date, 'now', () => 19);
+  t.mock.timers.tick(20);
+  let { body } = await answer;
+  assert.equal(body.result.structuredContent.refused, 'timed-out');
+  proceed();
+  let late = await ended;
+  now.mock.restore();
+  assert.equal(saves, 0, 'nothing is written after the answer');
+  assert.equal(late.isError, true);
+});
+
 test('a result over the size limit is refused result-too-large, and recorded as truncated', async () => {
   let { calls, telemetry } = recording();
   let handler = buildHandler(
@@ -1377,3 +1433,172 @@ test('a call its connection is over the rate for is answered with the refusal, i
     ],
   );
 });
+
+// A resource needing `scope`, whose read answers `text` with `_meta`, or
+// throws when `text` is an Error.
+function testResource(
+  uri: string,
+  scope: string,
+  text: string | Error = `the text of ${uri}`,
+): McpResource {
+  return {
+    scope,
+    definition: { uri, name: uri, mimeType: 'text/html;profile=mcp-app' },
+    async read() {
+      if (text instanceof Error) {
+        throw text;
+      }
+      return { text, _meta: { ui: { csp: { connectDomains: [uri] } } } };
+    },
+  };
+}
+
+function resourceHandler(
+  resources: McpResource[],
+  telemetry: Telemetry = NO_TELEMETRY,
+): McpHandler {
+  return handlerOf({
+    realmAccess: realmAccessWith({}),
+    outcomes: {},
+    limits: DEFAULT_LIMITS,
+    telemetry,
+    docs: NO_DOCS,
+    tools: TEST_TOOLS,
+    resources,
+  });
+}
+
+const TEST_RESOURCES = [
+  testResource('ui://test/read', 'boxel:read'),
+  testResource('ui://test/write', 'boxel:write'),
+  testResource('ui://test/unscoped', ''),
+];
+
+test('a handler built without resources answers resources/list as a method it does not have', async () => {
+  let { body } = await rpc(buildHandler(TEST_TOOLS), 'resources/list');
+  assert.equal(body.error?.code, ErrorCode.MethodNotFound);
+});
+
+test('a handler built with resources declares the resources capability, and lists those whose scope the caller holds', async () => {
+  let handler = resourceHandler(TEST_RESOURCES);
+  let { body: init } = await rpc(handler, 'initialize', {
+    protocolVersion: LATEST_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: { name: 'test-client', version: '1.0.0' },
+  });
+  assert.deepEqual(init.result.capabilities, { tools: {}, resources: {} });
+  let { body: read } = await rpc(handler, 'resources/list', {}, READER);
+  assert.deepEqual(
+    read.result.resources.map((resource: { uri: string }) => resource.uri),
+    ['ui://test/read'],
+  );
+  let { body: write } = await rpc(handler, 'resources/list', {}, WRITER);
+  assert.deepEqual(
+    write.result.resources.map((resource: { uri: string }) => resource.uri),
+    ['ui://test/read', 'ui://test/write'],
+  );
+});
+
+test('resources/read answers with the text, MIME type and _meta of a resource the caller holds, and records the read', async () => {
+  let { telemetry, reads } = recordingReads();
+  let handler = resourceHandler(TEST_RESOURCES, telemetry);
+  let { body } = await rpc(
+    handler,
+    'resources/read',
+    { uri: 'ui://test/read' },
+    READER,
+  );
+  assert.deepEqual(body.result.contents, [
+    {
+      uri: 'ui://test/read',
+      mimeType: 'text/html;profile=mcp-app',
+      text: 'the text of ui://test/read',
+      _meta: { ui: { csp: { connectDomains: ['ui://test/read'] } } },
+    },
+  ]);
+  assert.equal(reads.length, 1);
+  let { latencyMs, ...record } = reads[0]!;
+  assert.ok(latencyMs >= 0);
+  assert.deepEqual(record, {
+    uri: 'ui://test/read',
+    outcome: 'ok',
+    scopes: ['boxel:read'],
+  });
+});
+
+test("a read of a resource outside the caller's scopes, unknown, or naming no scope is answered not found and recorded so, naming only a URI the handler serves", async () => {
+  let { telemetry, reads } = recordingReads();
+  let handler = resourceHandler(TEST_RESOURCES, telemetry);
+  for (let uri of [
+    'ui://test/write',
+    'ui://test/nothing',
+    'ui://test/unscoped',
+  ]) {
+    let { body } = await rpc(handler, 'resources/read', { uri }, READER);
+    assert.equal(body.error?.code, -32002, uri);
+    assert.equal(body.result, undefined, uri);
+  }
+  assert.deepEqual(
+    reads.map(({ uri, outcome }) => ({ uri, outcome })),
+    [
+      { uri: 'ui://test/write', outcome: 'unknown-resource' },
+      { uri: undefined, outcome: 'unknown-resource' },
+      { uri: undefined, outcome: 'unknown-resource' },
+    ],
+  );
+});
+
+test('a read that throws is answered as an internal error, with nothing it threw, which goes to toolThrew under its URI', async () => {
+  let { telemetry, reads, thrown } = recordingReads();
+  let handler = resourceHandler(
+    [testResource('ui://test/broken', 'boxel:read', new Error('secret'))],
+    telemetry,
+  );
+  let { body } = await rpc(
+    handler,
+    'resources/read',
+    { uri: 'ui://test/broken' },
+    READER,
+  );
+  assert.equal(body.error?.code, ErrorCode.InternalError);
+  assert.doesNotMatch(JSON.stringify(body), /secret/);
+  assert.deepEqual(
+    thrown.map(({ tool, error }) => [tool, (error as Error).message]),
+    [['ui://test/broken', 'secret']],
+  );
+  assert.deepEqual(
+    reads.map(({ uri, outcome }) => ({ uri, outcome })),
+    [{ uri: 'ui://test/broken', outcome: 'error' }],
+  );
+});
+
+test('no other request is recorded as a read, and a read is not recorded as a tool call', async () => {
+  let { telemetry, reads, calls } = recordingReads();
+  let handler = resourceHandler(TEST_RESOURCES, telemetry);
+  await rpc(handler, 'resources/list', {}, READER);
+  await rpc(handler, 'tools/call', { name: 'test_read', arguments: {} });
+  await rpc(handler, 'resources/read', { uri: 'ui://test/read' }, READER);
+  assert.equal(reads.length, 1);
+  assert.deepEqual(
+    calls.map(({ tool }) => tool),
+    ['test_read'],
+  );
+});
+
+function recordingReads() {
+  let reads: McpResourceReadRecord[] = [];
+  let calls: McpToolCallRecord[] = [];
+  let thrown: { tool: string; error: unknown }[] = [];
+  let telemetry: Telemetry = {
+    toolCall(record) {
+      calls.push(record);
+    },
+    toolThrew(tool, error) {
+      thrown.push({ tool, error });
+    },
+    resourceRead(record) {
+      reads.push(record);
+    },
+  };
+  return { telemetry, reads, calls, thrown };
+}

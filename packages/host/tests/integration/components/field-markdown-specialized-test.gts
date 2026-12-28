@@ -170,6 +170,28 @@ module('Integration | field markdown specialized', function (hooks) {
     );
   });
 
+  test('DateRangeField markdown names the one date of an open range', async function (assert) {
+    class Sample extends CardDef {
+      @field from = contains(DateRangeField);
+      @field until = contains(DateRangeField);
+      static isolated = class extends Component<typeof this> {
+        <template>
+          <div data-test-md><@fields.from @format='markdown' />
+            /
+            <@fields.until @format='markdown' /></div>
+        </template>
+      };
+    }
+    let card = new Sample({
+      from: new DateRangeField({ start: new Date(2026, 3, 1) }),
+      until: new DateRangeField({ end: new Date(2026, 3, 30) }),
+    });
+    await renderCard(loader, card, 'isolated');
+    assert
+      .dom('[data-test-md]')
+      .hasText('From Apr 1, 2026 / Until Apr 30, 2026');
+  });
+
   // ---- Simple scalars --------------------------------------------------
 
   test('BooleanField markdown emits the boolean literal', async function (this: RenderingTestContext, assert) {

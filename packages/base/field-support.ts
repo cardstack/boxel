@@ -64,10 +64,14 @@ const deserializedData = initSharedState(
   'deserializedData',
   () => new WeakMap<BaseDef, Map<string, any>>(),
 );
-// Cache for resolved field configurations per instance/field
+// Cache for resolved field configurations per instance/field. Keyed by the field
+// itself, not its name: the fields inside a card's contained fields and linked
+// cards resolve against that same card, and may share a name with one of its own
+// fields. The inner map is weak because `getField` builds a new `Field` on every
+// lookup of a polymorphic field.
 const fieldConfigurationCache = initSharedState(
   'fieldConfigurationCache',
-  () => new WeakMap<BaseDef, Map<string, FieldConfiguration | undefined>>(),
+  () => new WeakMap<BaseDef, WeakMap<Field, FieldConfiguration | undefined>>(),
 );
 const fieldDescriptions = initSharedState(
   'fieldDescriptions',
@@ -384,10 +388,10 @@ export function resolveFieldConfiguration(
 
   let cacheForInstance = fieldConfigurationCache.get(instance);
   if (!cacheForInstance) {
-    cacheForInstance = new Map();
+    cacheForInstance = new WeakMap();
     fieldConfigurationCache.set(instance, cacheForInstance);
   }
-  let cached = cacheForInstance.get(field.name);
+  let cached = cacheForInstance.get(field);
   if (cached !== undefined) {
     return cached;
   }
@@ -419,7 +423,7 @@ export function resolveFieldConfiguration(
     fromFieldUsage,
   );
   // Cache result for this tick; will be invalidated on notifyCardTracking
-  cacheForInstance.set(field.name, merged);
+  cacheForInstance.set(field, merged);
   return merged;
 }
 
@@ -931,21 +935,20 @@ export function relationshipStateForEntry<T extends CardDef>(
 // A count-shaped rollup sidesteps all of it by reading `totalMatchCount` and
 // never touching the rows:
 //
-//   @field activityCount = contains(NumberField, {
-//     computeVia: function (this: Classroom) {
-//       let { totalMatchCount } = getRelationshipMembershipState(
-//         this,
-//         'everyActivity',
-//       );
-//       // `undefined` is unknown, not zero — see below. Returning it leaves the
-//       // field empty, which reads as "no answer"; `?? 0` would render a
-//       // confident nought over a set nobody counted.
-//       return totalMatchCount;
-//     },
-//   });
+//   get activityCount() {
+//     // `undefined` is unknown, not zero — see below. Returning it renders
+//     // nothing, which reads as "no answer"; `?? 0` would render a confident
+//     // nought over a set nobody counted.
+//     return getRelationshipMembershipState(this, 'everyActivity')
+//       .totalMatchCount;
+//   }
 //
-// Both are query-only. A declared link holds exactly what its document names,
-// so it reports `totalMatchCount: undefined` and `isPartial: false`.
+// It is a getter because a `computeVia` is a BXL formula, which can't call this
+// function, and indexing leaves out a field computed from a query-backed one.
+//
+// `isPartial` and `totalMatchCount` are query-only. A declared link holds
+// exactly what its document names, so it reports `totalMatchCount: undefined`
+// and `isPartial: false`.
 export interface RelationshipStatus<T extends CardDef = CardDef> {
   isLoading: boolean;
   isLoaded: boolean;

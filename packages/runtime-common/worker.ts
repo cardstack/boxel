@@ -8,7 +8,6 @@ import {
   fetcher,
   RealmPaths,
   SupportedMimeType,
-  fileContentToText,
   fileContentToBytes,
   unixTime,
   logger,
@@ -33,7 +32,12 @@ import type { AIBatchSettlement } from './ai-batches.ts';
 import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
 import type { NodeDefinitions } from './node-definitions/node-definitions.ts';
 import * as Tasks from './tasks/index.ts';
-import type { WorkerArgs, TaskArgs, MintRunToken } from './tasks/index.ts';
+import type {
+  WorkerArgs,
+  TaskArgs,
+  MintRunToken,
+  RewriteRealmFiles,
+} from './tasks/index.ts';
 import type { CreateOAuthTabAuth } from './oauth-tab-token.ts';
 import type { AutomationAdmissionChecks } from './automation-admission.ts';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
@@ -265,6 +269,10 @@ export class Worker {
   #createIndexVisitProducer: CreateIndexVisitProducer | undefined;
   // See `TaskArgs.nodeDefinitions`.
   readonly nodeDefinitions: NodeDefinitions | undefined;
+  // See `TaskArgs.definitionLookup`. It has no realm registered, so a process
+  // that builds with it outside an index pass tells it of invalidations
+  // through a `ModuleCacheInvalidationListener`.
+  readonly definitionLookup: CachingDefinitionLookup;
   #queuePublisher: QueuePublisher;
   #virtualNetwork: VirtualNetwork;
   #matrixURL: URL;
@@ -275,6 +283,7 @@ export class Worker {
   #reportStatus: ((args: StatusArgs) => void) | undefined;
   #reportProgress: ((event: IndexingProgressEvent) => void) | undefined;
   #reportRealmEvent: ((event: RealmEventContent) => void) | undefined;
+  #rewriteRealmFiles: RewriteRealmFiles | undefined;
   #realmServerMatrixUsername;
   #indexJobsOnly: boolean;
   #shadowIndexOnly: boolean;
@@ -301,6 +310,7 @@ export class Worker {
     reportStatus,
     reportProgress,
     reportRealmEvent,
+    rewriteRealmFiles,
     prerenderer,
     createIndexVisitProducer,
     createNodeDefinitions,
@@ -338,6 +348,8 @@ export class Worker {
     reportStatus?: (args: StatusArgs) => void;
     reportProgress?: (event: IndexingProgressEvent) => void;
     reportRealmEvent?: (event: RealmEventContent) => void;
+    // See `TaskArgs.rewriteRealmFiles`.
+    rewriteRealmFiles?: RewriteRealmFiles;
     // When true, register handlers only for INDEX_JOB_TYPES so this worker
     // is a dedicated indexing lane — see INDEX_JOB_TYPES above.
     indexJobsOnly?: boolean;
@@ -371,6 +383,7 @@ export class Worker {
     this.#reportStatus = reportStatus;
     this.#reportProgress = reportProgress;
     this.#reportRealmEvent = reportRealmEvent;
+    this.#rewriteRealmFiles = rewriteRealmFiles;
     this.#realmServerMatrixUsername = realmServerMatrixUsername;
     this.#dbAdapter = dbAdapter;
     this.#queuePublisher = queuePublisher;
@@ -390,15 +403,15 @@ export class Worker {
     this.nodeDefinitions = createNodeDefinitions?.({
       getAuthedFetch: this.makeAuthedFetch.bind(this),
     });
+    this.definitionLookup = new CachingDefinitionLookup(
+      dbAdapter,
+      prerenderer,
+      virtualNetwork,
+      createPrerenderAuth,
+    );
   }
 
   async run() {
-    let definitionLookup = new CachingDefinitionLookup(
-      this.#dbAdapter,
-      this.#prerenderer,
-      this.#virtualNetwork,
-      this.#createPrerenderAuth,
-    );
     let taskArgs: TaskArgs = {
       getReader,
       log: this.#log,
@@ -408,7 +421,7 @@ export class Worker {
       indexWriter: this.#indexWriter,
       prerenderer: this.#prerenderer,
       createIndexVisitProducer: this.#createIndexVisitProducer,
-      definitionLookup,
+      definitionLookup: this.definitionLookup,
       nodeDefinitions: this.nodeDefinitions,
       virtualNetwork: this.#virtualNetwork,
       queuePublisher: this.#queuePublisher,
@@ -416,6 +429,7 @@ export class Worker {
       reportStatus: this.reportStatus.bind(this),
       reportProgress: this.reportProgress.bind(this),
       reportRealmEvent: this.reportRealmEvent.bind(this),
+      rewriteRealmFiles: this.#rewriteRealmFiles,
       createPrerenderAuth: this.#createPrerenderAuth,
       createOAuthTabAuth: this.#createOAuthTabAuth,
       mintRunToken: this.#mintRunToken,
@@ -457,6 +471,11 @@ export class Worker {
         this.#queue.register(`media-cache-gc`, Tasks['mediaCacheGc'](taskArgs)),
       'scoped-css-gc': () =>
         this.#queue.register(`scoped-css-gc`, Tasks['scopedCssGc'](taskArgs)),
+      'job-queue-cleanup': () =>
+        this.#queue.register(
+          `job-queue-cleanup`,
+          Tasks['jobQueueCleanup'](taskArgs),
+        ),
       'oauth-provider-cleanup': () =>
         this.#queue.register(
           `oauth-provider-cleanup`,
@@ -867,28 +886,33 @@ export function getReader(
   };
 
   // The body half of a read: a response that serves the file at `url` is
-  // read to text; any other response reads as no file.
+  // read to text, with the byte length it was decoded from; any other
+  // response reads as no file.
   let readServedContent = async (
     url: URL,
     response: ResponseWithNodeStream,
     watchdog: StallWatchdog,
     progress: AttemptProgress,
     opts: ReadFileOptions | undefined,
-  ): Promise<string | undefined> => {
+  ): Promise<{ content: string; size: number } | undefined> => {
     if (!servesFileAt(url, response)) {
       opts?.onNoFile?.(response.status);
       await releaseBody(response);
       return undefined;
     }
     let content: string;
+    let size: number;
     try {
       if ('nodeStream' in response && response.nodeStream) {
         // An in-process realm's body is a local file stream with no
-        // network beneath it to stall.
+        // network beneath it to stall. A byte order mark stays in the
+        // text, as Node's own UTF-8 decoding of a buffer keeps it.
         watchdog.stop();
-        content = await fileContentToText({
+        let bytes = await fileContentToBytes({
           content: response.nodeStream,
         });
+        size = bytes.byteLength;
+        content = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
       } else if (response.body) {
         progress.phase = 'body';
         let bytes: Uint8Array;
@@ -902,8 +926,10 @@ export function getReader(
           progress.failedInTransfer = true;
           throw error;
         }
+        size = bytes.byteLength;
         content = new TextDecoder().decode(bytes);
       } else {
+        size = 0;
         content = '';
       }
     } catch (err: any) {
@@ -922,7 +948,7 @@ export function getReader(
       }
       throw err;
     }
-    return content;
+    return { content, size };
   };
 
   let reader: Reader = {
@@ -942,9 +968,9 @@ export function getReader(
           }
         }
         let bodyStart = Date.now();
-        let content: string | undefined;
+        let served: { content: string; size: number } | undefined;
         try {
-          content = await readServedContent(
+          served = await readServedContent(
             url,
             response,
             watchdog,
@@ -956,7 +982,7 @@ export function getReader(
             timings.bodyMs += Date.now() - bodyStart;
           }
         }
-        if (content === undefined) {
+        if (served === undefined) {
           return undefined;
         }
         let metadataStart = Date.now();
@@ -970,7 +996,8 @@ export function getReader(
         }
         let { lastModified, created, path } = metadata;
         return {
-          content,
+          content: served.content,
+          size: served.size,
           lastModified,
           created,
           path,

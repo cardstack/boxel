@@ -255,7 +255,7 @@ function summaryOf(
 // or a name in prefix form as given. Undefined for a module that isn't a URL,
 // or that still names a dot segment once its escapes are decoded, which the
 // lookup could resolve differently from the spelling the realm checked.
-function normalizedModule(
+export function normalizedModule(
   module: RealmResourceIdentifier,
 ): RealmResourceIdentifier | undefined {
   let normalized: string = module;
@@ -312,7 +312,7 @@ function causeOf(error: Error): string {
   return error.message;
 }
 
-function refusal(
+export function refusal(
   clearance: Clearance,
   reason: RefusalReason,
   message: string,

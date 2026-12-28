@@ -20,7 +20,8 @@ import {
   MINTED_UNKNOWN_NEXT,
   createCardsTool,
 } from '../src/tools/create-cards.ts';
-import { RETRY_NEXT, UNKNOWN_NEXT } from '../src/write-core.ts';
+import { DROPPED_NEXT, RETRY_NEXT, UNKNOWN_NEXT } from '../src/write-core.ts';
+import { CHECK_NEXT } from '../src/write-check.ts';
 import { createMcpHandler } from '../src/handler.ts';
 
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -73,7 +74,11 @@ async function create(
       async indexingErrors(input) {
         return {
           data: [],
-          meta: { write: { touchedBy: input.touchedBy, outcome: 'clean' } },
+          meta: {
+            writes: [input.touchedBy ?? []]
+              .flat()
+              .map((touchedBy) => ({ touchedBy, outcome: 'clean' })),
+          },
         };
       },
     }),
@@ -404,6 +409,50 @@ test('answers each saved card at the path the call named, unescaped', async () =
   assert.deepEqual(answer.saved, [
     { path: 'People/Ada Lovelace.json', contentVersion: 'v1' },
   ]);
+});
+
+test('names on each saved card the fields the realm left out, and says to fix them after how the check went', async () => {
+  let { answer } = await create(LINKED, [
+    ({ body, writeId }) => ({
+      'atomic:results': (body['boxel:operations'] as any[]).map(
+        (entry, index) => ({
+          data: {
+            id: `${NOTES}${entry['boxel:creationPath']}`,
+            lid: entry.data.lid,
+            meta: {
+              version: 'v1',
+              generation: null,
+              ...(index === 1
+                ? {
+                    droppedAttributes: ['firstNam', 'address.stret'],
+                    droppedRelationships: ['frends'],
+                  }
+                : {}),
+            },
+          },
+        }),
+      ),
+      writeId,
+      realm: NOTES,
+    }),
+  ]);
+  assert.deepEqual(answer.saved, [
+    { path: 'Person/ada.json', contentVersion: 'v1' },
+    {
+      path: 'Person/bob.json',
+      contentVersion: 'v1',
+      droppedAttributes: ['firstNam', 'address.stret'],
+      droppedRelationships: ['frends'],
+    },
+  ]);
+  assert.equal(answer.next, `${CHECK_NEXT.ok} ${DROPPED_NEXT}`);
+
+  let { answer: clean } = await create(LINKED);
+  assert.equal(
+    clean.next,
+    CHECK_NEXT.ok,
+    'a write that dropped nothing says nothing of it',
+  );
 });
 
 test('a card already at its path is refused already-exists, telling a retry to read, and is not sent again', async () => {

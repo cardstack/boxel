@@ -86,6 +86,10 @@ export default class Monaco extends Modifier<Signature> {
           this.sentContent = this.sentContent.slice(sentIndex + 1);
         } else if (content !== this.model.getValue()) {
           this.lastContent = content;
+          // Nothing sent before this change still comes back as a save's
+          // echo. The same text coming back later is a change of its own, as
+          // when an edit whose save was refused is shown again.
+          this.sentContent = [];
           this.model.setValue(content);
         }
       }

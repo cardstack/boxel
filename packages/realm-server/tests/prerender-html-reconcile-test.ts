@@ -19,6 +19,7 @@ import {
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
   STALE_SHELL_FAILURE_RETRY_CAP,
   findPrerenderHtmlRejectionStreaks,
+  findStalePrerenderedHtmlRows,
   getQueueJobCoalesceHandler,
   insert,
   insertPermissions,
@@ -28,6 +29,7 @@ import {
   prerenderHtmlRepairBackoffMs,
   prerenderHtmlReconcile,
   query,
+  sweepQuery,
 } from '@cardstack/runtime-common';
 import { prerenderHtmlConcurrencyGroup } from '@cardstack/runtime-common/jobs/prerender-html';
 
@@ -65,12 +67,13 @@ module(basename(import.meta.filename), function (hooks) {
   function runReconcile(
     skipPrerenderHtmlRealms?: string[],
     args: { transientOnly?: boolean } = {},
+    adapter: PgAdapter = dbAdapter,
   ) {
     return prerenderHtmlReconcile({
       skipPrerenderHtmlRealms,
       reportStatus: () => {},
       log: logger('prerender-html-reconcile-test'),
-      dbAdapter,
+      dbAdapter: adapter,
       queuePublisher,
       indexWriter: null as unknown as IndexWriter,
       prerenderer: null as unknown as Prerenderer,
@@ -241,6 +244,193 @@ module(basename(import.meta.filename), function (hooks) {
     }
     return rows;
   }
+
+  test('Postgres cancels a sweep read that runs past its timeout', async function (assert) {
+    let started = Date.now();
+    let error = await sweepQuery(
+      dbAdapter,
+      'slow read',
+      ['SELECT pg_sleep(5)'],
+      0.2,
+    ).then(
+      () => undefined,
+      (e: { code?: string }) => e,
+    );
+    assert.strictEqual(error?.code, '57014', 'cancelled at its timeout');
+    assert.ok(Date.now() - started < 4000, 'before the read finished');
+  });
+
+  test('a sweep whose retry-lane read is cancelled still repairs absent HTML', async function (assert) {
+    const realmURL = 'http://example.com/a/';
+    await seedOwner(realmURL);
+    await seedRealmGeneration(realmURL, 5, 'epoch-a');
+    await seedIndexRow({
+      url: `${realmURL}absent.json`,
+      realmURL,
+      generation: 5,
+    });
+    // An adapter on which the retry-lane read is cancelled at its timeout.
+    let cancellingRetries = new Proxy(dbAdapter, {
+      get(target, prop) {
+        if (prop === 'withTransaction') {
+          return (fn: unknown, opts?: { label?: string }) =>
+            opts?.label?.includes('rendering retries')
+              ? Promise.reject(
+                  Object.assign(
+                    new Error('canceling statement due to statement timeout'),
+                    { code: '57014' },
+                  ),
+                )
+              : target.withTransaction(
+                  fn as Parameters<PgAdapter['withTransaction']>[0],
+                  opts,
+                );
+        }
+        let value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    let result = await runReconcile(undefined, {}, cancellingRetries);
+    assert.deepEqual(
+      result,
+      { realmsRepaired: 1, urlsEnqueued: 1, realmsInBackoff: 0 },
+      'the absent row was repaired',
+    );
+  });
+
+  // The two tables are the largest in the schema, so the stale-rows reads
+  // must read the indexes migration `add-prerender-reconcile-indexes` built
+  // for them, whose predicates are the reads' own text. Sequential scans are
+  // switched off because the tables here are small enough for one to win.
+  test('the stale-rows reads use their indexes', async function (assert) {
+    let plans: string[] = [];
+    let explaining = Object.create(dbAdapter, {
+      withTransaction: {
+        value: (
+          fn: (
+            querier: (expression: Expression) => Promise<unknown>,
+          ) => unknown,
+          options: unknown,
+        ) =>
+          dbAdapter.withTransaction(
+            async (txQuerier) =>
+              await fn(async (expression) => {
+                if (String(expression[0]).startsWith('SET LOCAL')) {
+                  return await txQuerier(expression);
+                }
+                await txQuerier(['SET LOCAL enable_seqscan = off']);
+                plans.push(
+                  JSON.stringify(
+                    await txQuerier([
+                      'EXPLAIN (FORMAT JSON)',
+                      ...expression,
+                    ] as Expression),
+                  ),
+                );
+                return [];
+              }),
+            options as Parameters<PgAdapter['withTransaction']>[1],
+          ),
+      },
+    }) as PgAdapter;
+
+    await findStalePrerenderedHtmlRows(explaining);
+
+    let [behind, retries] = plans;
+    assert.ok(
+      behind?.includes('"boxel_index_live_generation_index"'),
+      'the generation comparison reads the live index rows from their index',
+    );
+    assert.ok(
+      behind?.includes('"prerendered_html_generation_index"'),
+      'the generation comparison reads the renderings from their index',
+    );
+    assert.ok(
+      retries?.includes('"prerendered_html_retry_lanes_index"'),
+      'the retry lanes read the renderings that carry a marker',
+    );
+  });
+
+  // The retry-lane read only sees renderings inside its index's predicate, so
+  // each condition of that predicate is checked here on a rendering carrying
+  // only it: one that dropped out of the predicate would still use the index,
+  // but its lane would stop retrying.
+  test('every retry-lane marker brings its rendering back to the sweep', async function (assert) {
+    const realmURL = 'http://example.com/markers/';
+    let markers: Record<
+      string,
+      {
+        errorDoc?: Record<string, unknown>;
+        diagnostics?: Record<string, unknown>;
+      }
+    > = {
+      'render-timeout': {
+        errorDoc: { message: 'timed out', renderTimeout: true },
+      },
+      'renderer-crashed': {
+        errorDoc: { message: 'crashed', rendererCrashed: true },
+      },
+      'visit-request-failure': {
+        errorDoc: {
+          message: 'aborted',
+          visitRequestFailure: true,
+          consecutiveVisitFailures: 1,
+        },
+      },
+      'gateway-error': {
+        errorDoc: { message: 'bad gateway', gatewayFailure: true },
+      },
+      'session-expired': {
+        errorDoc: { message: 'expired', sessionExpired: true },
+      },
+      'legacy-timeout-title': {
+        errorDoc: { title: 'Render timeout', message: 'timed out' },
+      },
+      'legacy-timeout-message': {
+        errorDoc: { message: 'Render timed-out after 30000 ms' },
+      },
+      'legacy-session-expiry': {
+        errorDoc: { status: 401, message: 'Refused: Token expired' },
+      },
+      'capture-errors': {
+        diagnostics: {
+          captureErrors: [{ name: 'hero', consecutiveFailures: 1 }],
+          captureFailureRenders: 1,
+        },
+      },
+      'stale-shell': {
+        diagnostics: { staleShellFailure: [{}], staleShellFailureRenders: 1 },
+      },
+      'gateway-withheld': {
+        diagnostics: { gatewayFailure: [{}], gatewayFailureRenders: 1 },
+      },
+      // A deterministic render error is the recorded outcome, not a retry.
+      control: { errorDoc: { message: 'the card threw' } },
+    };
+    for (let [name, { errorDoc, diagnostics }] of Object.entries(markers)) {
+      let url = `${realmURL}${name}.json`;
+      await seedIndexRow({ url, realmURL, generation: 5 });
+      await seedPrerenderedHtmlRow({
+        url,
+        realmURL,
+        generation: 5,
+        errorDoc,
+        diagnostics,
+        renderedMinutesAgo: 60,
+      });
+    }
+
+    let found = (await findStalePrerenderedHtmlRows(dbAdapter))
+      .map(({ url }) => url.slice(realmURL.length, -'.json'.length))
+      .sort();
+    assert.deepEqual(
+      found,
+      Object.keys(markers)
+        .filter((name) => name !== 'control')
+        .sort(),
+    );
+  });
 
   test('enqueues repair for stale and absent HTML rows, skipping fresh, deleted, and errored rows', async function (assert) {
     const realmURL = 'http://example.com/a/';
@@ -1738,10 +1928,11 @@ module(basename(import.meta.filename), function (hooks) {
         transientRenderFailure: ['file'],
         transientRenderFailureRenders: renders,
       });
+    let hourAgo = Date.now() - 60 * 60 * 1000;
     for (let [name, renders, indexedAt] of [
-      ['due.jsonl', 1, 0],
+      ['due.jsonl', 1, hourAgo],
       ['backing-off.jsonl', 2, Date.now()],
-      ['exhausted.jsonl', TRANSIENT_RENDER_FAILURE_RETRY_CAP + 1, 0],
+      ['exhausted.jsonl', TRANSIENT_RENDER_FAILURE_RETRY_CAP + 1, hourAgo],
     ] as const) {
       await dbAdapter.execute(
         `INSERT INTO boxel_index (url, file_alias, realm_url, type, generation, diagnostics, indexed_at)
@@ -1807,7 +1998,7 @@ module(basename(import.meta.filename), function (hooks) {
     // An index row whose visit timed out, due its first retry.
     await dbAdapter.execute(
       `INSERT INTO boxel_index (url, file_alias, realm_url, type, generation, diagnostics, indexed_at)
-       VALUES ($1, $1, $2, 'file', 1, $3::jsonb, 0)`,
+       VALUES ($1, $1, $2, 'file', 1, $3::jsonb, $4)`,
       {
         bind: [
           `${realmURL}log.jsonl`,
@@ -1816,6 +2007,7 @@ module(basename(import.meta.filename), function (hooks) {
             transientRenderFailure: ['file'],
             transientRenderFailureRenders: 1,
           }),
+          Date.now() - 60 * 60 * 1000,
         ],
       },
     );

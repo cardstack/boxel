@@ -799,6 +799,10 @@ export class RunRealmCodeResult extends CardDef {
   // or `Switched on <card> (active)`. Each spends, and stays done when the
   // run fails later.
   @field automationActions = containsMany(StringField);
+  // What the script's `realm.hostURLs` calls changed, in order, one line
+  // each, such as `Mounted <url>`. Each changes what visitors can open, and
+  // stays done when the run fails later.
+  @field hostURLActions = containsMany(StringField);
   // The `realm.index` calls the script made, in order, such as `reindex` or
   // `invalidate <paths>`. The realm server does the indexing after each call.
   @field indexActions = containsMany(StringField);
@@ -840,6 +844,7 @@ export class RunRealmCodeResult extends CardDef {
       !this.createdWorkspaces?.length &&
       !this.deletedWorkspaces?.length &&
       !this.automationActions?.length &&
+      !this.hostURLActions?.length &&
       !this.failedUiActions.length &&
       !this.showError
     );
@@ -884,6 +889,12 @@ export class RunRealmCodeResult extends CardDef {
         {{/each}}
         {{#each @model.automationActions as |line|}}
           <div class='line' data-test-realm-code-automation-action>
+            <span class='glyph done' aria-hidden='true'>✓</span>
+            <span class='text'>{{line}}</span>
+          </div>
+        {{/each}}
+        {{#each @model.hostURLActions as |line|}}
+          <div class='line' data-test-realm-code-host-url-action>
             <span class='glyph done' aria-hidden='true'>✓</span>
             <span class='text'>{{line}}</span>
           </div>

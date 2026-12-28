@@ -52,4 +52,29 @@ module(basename(import.meta.filename), function () {
       await pool.close();
     }
   });
+
+  test('a module nested too deeply to parse fails only its own compile', async function (assert) {
+    let pool = new ModuleCompilePool({ threads: 1 });
+    try {
+      let depth = 1000;
+      await assert.rejects(
+        pool.compile(
+          `export const nested = ${'['.repeat(depth)}${']'.repeat(depth)};`,
+          '/nested.gts',
+        ),
+        /memory access out of bounds/,
+        "the nested module crashes the thread's parser",
+      );
+      let { code } = await pool.compile(
+        `export const Hello = <template>hello</template>;`,
+        '/hello.gts',
+      );
+      assert.true(
+        code.includes('hello'),
+        'the next module on the thread compiles',
+      );
+    } finally {
+      await pool.close();
+    }
+  });
 });

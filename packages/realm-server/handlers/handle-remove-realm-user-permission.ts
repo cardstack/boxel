@@ -83,7 +83,7 @@ export default function handleRemoveRealmUserPermission({
     if (currentPermissions[user]?.includes('realm-owner')) {
       await sendResponseForBadRequest(
         ctxt,
-        `cannot remove permissions of the realm owner ${user}`,
+        `cannot remove permissions of ${user}, the user this realm is indexed as`,
       );
       return;
     }

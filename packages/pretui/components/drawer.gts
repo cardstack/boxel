@@ -1,8 +1,11 @@
 // Pretui — Drawer: a slide-over panel on the native <dialog> top layer.
 import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
 import { guidFor } from '@ember/object/internals';
+import { modifier } from 'ember-modifier';
 import { provide } from 'ember-provide-consume-context';
 import { POPUPS_IN_PLACE, ModalDismiss, resolveDrawerPlacement, modalBehavior } from '../internal/overlay';
+import { watchContentSize } from '../internal/structure-scroll';
 import type { PlacementArgs, DrawerPlacement, OpenArgs } from '../internal/overlay';
 
 // An agent asking for a "Sheet" means THIS component (shadcn's Sheet is a
@@ -36,6 +39,42 @@ export class Drawer extends Component<DrawerSignature> {
   get placement(): DrawerPlacement {
     return resolveDrawerPlacement(this.args);
   }
+  /** The body takes a tab stop while it scrolls, whatever it holds: a control
+   * in it may be one Tab skips, or one that keeps the scroll keys to itself. */
+  @tracked bodyTakesFocus = false;
+  watchBody = modifier((body: HTMLElement, [open]: [boolean | undefined]) => {
+    if (!open) {
+      // off before the next showModal(), which would focus the body
+      if (body.hasAttribute('tabindex')) {
+        this.bodyTakesFocus = false;
+      }
+      return;
+    }
+    let update = () => {
+      // a focused body keeps its stop, since losing the tabindex can drop focus
+      let takesFocus =
+        body.scrollHeight - body.clientHeight > 1 ||
+        body.scrollWidth - body.clientWidth > 1 ||
+        (this.bodyTakesFocus && document.activeElement === body);
+      // setting a tracked field to the same value still renders again
+      if (takesFocus !== this.bodyTakesFocus) {
+        this.bodyTakesFocus = takesFocus;
+      }
+    };
+    // a frame later, because closing the drawer can blur the body mid-render
+    let frame = 0;
+    let onBlur = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    };
+    body.addEventListener('blur', onBlur);
+    let unwatch = watchContentSize(body, update);
+    return () => {
+      body.removeEventListener('blur', onBlur);
+      cancelAnimationFrame(frame);
+      unwatch();
+    };
+  });
   <template>
     {{! before ...attributes, so a caller's own aria-labelledby wins; it outranks an aria-label attribute, so name with @label }}
     <dialog
@@ -58,7 +97,21 @@ export class Drawer extends Component<DrawerSignature> {
               to='title'
             }}</header>
         {{/if}}
-        <div class='pretui-drawer-body' data-test-pretui-drawer-body>{{yield}}</div>
+        <div
+          class='pretui-drawer-body'
+          role={{if this.bodyTakesFocus 'region'}}
+          tabindex={{if this.bodyTakesFocus '0'}}
+          aria-label={{if
+            this.bodyTakesFocus
+            (if @label @label (unless (has-block 'title') 'Drawer content'))
+          }}
+          aria-labelledby={{if
+            this.bodyTakesFocus
+            (unless @label (if (has-block 'title') this.titleId))
+          }}
+          data-test-pretui-drawer-body
+          {{this.watchBody this.modal.open}}
+        >{{yield}}</div>
         {{#if (has-block 'footer')}}
           <footer class='pretui-drawer-footer'>{{yield to='footer'}}</footer>
         {{/if}}
@@ -122,6 +175,7 @@ export class Drawer extends Component<DrawerSignature> {
         }
         .pretui-drawer-inner {
           --_pretui-drawer-pad: var(--space-6, 19px);
+          --_pretui-drawer-ring-room: var(--boxel-sp-3xs);
 
           display: grid;
           /* an auto track would grow to the title's longest word, past the drawer */
@@ -130,6 +184,8 @@ export class Drawer extends Component<DrawerSignature> {
           gap: var(--space-4, 11px);
           padding: var(--_pretui-drawer-pad);
           height: 100%;
+          /* a bottom drawer has a max-height but no height, so 100% can't bound it */
+          max-height: inherit;
           box-sizing: border-box;
           align-content: start;
         }
@@ -143,7 +199,10 @@ export class Drawer extends Component<DrawerSignature> {
           /* The body reaches into the shell's inline-end padding, so the
              scrollbar sits at the drawer edge and the content keeps that
              padding as clearance; a stable gutter stops the width jumping
-             when the body starts to scroll. */
+             when the body starts to scroll. The small inline-start reach
+             keeps the focus ring off the text. */
+          margin-inline-start: calc(-1 * var(--_pretui-drawer-ring-room));
+          padding-inline-start: var(--_pretui-drawer-ring-room);
           margin-inline-end: calc(-1 * var(--_pretui-drawer-pad));
           padding-inline-end: var(--_pretui-drawer-pad);
           overflow-y: auto;
@@ -152,6 +211,11 @@ export class Drawer extends Component<DrawerSignature> {
           color: var(--muted-foreground);
           line-height: calc(var(--leading-body, 24px) / var(--text-body, 15px));
         }
+        /* inset, because the drawer's edge clips a ring drawn outside */
+        .pretui-drawer-body:focus-visible {
+          outline: 2px solid var(--ring);
+          outline-offset: -2px;
+        }
         .pretui-drawer-footer {
           display: flex;
           flex-wrap: wrap;
@@ -159,6 +223,20 @@ export class Drawer extends Component<DrawerSignature> {
           gap: var(--space-3, 8px);
           border-top: 1px solid var(--border);
           padding-top: var(--space-4, 11px);
+        }
+        /* In a very short window a pinned title and footer leave a bottom
+           drawer's body almost no room, so the whole panel scrolls instead. */
+        @media (max-height: 20rem) {
+          .pretui-drawer[data-placement='bottom'] {
+            overscroll-behavior: contain;
+          }
+          .pretui-drawer[data-placement='bottom'] .pretui-drawer-inner {
+            max-height: none;
+          }
+          /* contain would keep the wheel from reaching the panel in Chrome */
+          .pretui-drawer[data-placement='bottom'] .pretui-drawer-body {
+            overscroll-behavior: auto;
+          }
         }
         @media (prefers-reduced-motion: reduce) {
           .pretui-drawer[open] {

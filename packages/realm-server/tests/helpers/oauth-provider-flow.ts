@@ -104,6 +104,7 @@ export async function startOAuthProviderServer(
     mode,
     loopbackNetworkCheck,
     mcpTools,
+    mcpProbe,
     realmPath,
     extraFiles,
     permissions,
@@ -130,6 +131,8 @@ export async function startOAuthProviderServer(
     loopbackNetworkCheck?: LoopbackNetworkCheck;
     // Tools added to the MCP server at `/mcp`.
     mcpTools?: readonly McpTool[];
+    // Serves the MCP probe at `/mcp` (`lib/mcp-probe.ts`).
+    mcpProbe?: boolean;
     // Where the server's realm is mounted, such as `test/`: at the server's
     // root unless a test names a path. A server with a realm at its root
     // creates no other realm.
@@ -173,6 +176,7 @@ export async function startOAuthProviderServer(
     ...(testResources ? { oauthTestResources: testResources } : {}),
     ...(documentOrigins ? { oauthTestDocumentOrigins: documentOrigins } : {}),
     ...(mcpTools ? { mcpTestTools: mcpTools } : {}),
+    ...(mcpProbe ? { mcpProbe } : {}),
   });
   onRealm?.(testRealm);
   return testRealmHttpServer;
@@ -180,8 +184,8 @@ export async function startOAuthProviderServer(
 
 // An access token as the provider stores one, without running a flow: its
 // hash, bound to one resource, on a grant of its own that holds `scope` at
-// that resource. A negative `expiresInSeconds` gives a token already
-// expired.
+// that resource, issued to `boxel-cli`, which may revoke it. A negative
+// `expiresInSeconds` gives a token already expired.
 export async function mintOAuthToken(
   dbAdapter: PgAdapter,
   {
@@ -208,12 +212,35 @@ export async function mintOAuthToken(
       bind: [grantId, userId, JSON.stringify({ [resource]: scope.split(' ') })],
     },
   );
+  // The payload the library stores with a token it issues, so the client
+  // that holds the token can revoke it.
+  let now = Math.floor(Date.now() / 1000);
+  let payload = {
+    kind: 'AccessToken',
+    iat: now,
+    exp: now + expiresInSeconds,
+    accountId: userId,
+    clientId: 'boxel-cli',
+    grantId,
+    aud: resource,
+    scope,
+    gty: 'authorization_code',
+  };
   await dbAdapter.execute(
     `INSERT INTO oauth_provider_tokens
        (id_hash, kind, grant_id, resource, scope, payload, expires_at)
-       VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, $4, '{}'::jsonb,
+       VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, $4, $6::jsonb,
                now() + make_interval(secs => $5))`,
-    { bind: [sha256Hex(token), grantId, resource, scope, expiresInSeconds] },
+    {
+      bind: [
+        sha256Hex(token),
+        grantId,
+        resource,
+        scope,
+        expiresInSeconds,
+        JSON.stringify(payload),
+      ],
+    },
   );
   return { token, grantId };
 }
@@ -467,16 +494,20 @@ export function refreshOAuthTokens(
 }
 
 // A request to the revocation endpoint (RFC 7009), as an app sends one when
-// it gives up a token. Each param left undefined is left out.
+// it gives up a token. Each param left undefined is left out. It is sent to
+// `host`, the issuer's, which is the default test server's unless a test
+// starts its server elsewhere.
 export function revokeOAuthToken(
   server: Server,
   params: { client_id?: string; token?: string; token_type_hint?: string },
   {
     origin,
     path = '/_oauth-provider/token/revocation',
+    host = OAUTH_TEST_SERVER_URL.host,
   }: {
     origin?: string;
     path?: string;
+    host?: string;
   } = {},
 ): supertest.Test {
   let body = new URLSearchParams();
@@ -487,7 +518,7 @@ export function revokeOAuthToken(
   }
   let request = supertest(server)
     .post(path)
-    .set('Host', OAUTH_TEST_SERVER_URL.host)
+    .set('Host', host)
     .set('Content-Type', 'application/x-www-form-urlencoded');
   if (origin) {
     request = request.set('Origin', origin);

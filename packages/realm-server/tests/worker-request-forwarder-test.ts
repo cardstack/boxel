@@ -7,14 +7,17 @@ import {
   dispatchWorkerRequest,
   encodeWorkerRequestIpc,
   forwardWorkerRealmEvent,
+  requestRealmRewrite,
   resolveWorkerRealmEventTarget,
   WORKER_REQUEST_IPC_PREFIX,
 } from '../lib/worker-request-forwarder.ts';
 import {
   BROADCAST_REALM_EVENT,
+  REWRITE_REALM_FILES,
   verifyWorkerRequest,
   WORKER_REQUEST_SIGNATURE_HEADER,
   WORKER_REQUEST_TIMESTAMP_HEADER,
+  type RewriteRealmFilesAnswer,
   type WorkerRequestBody,
 } from '@cardstack/runtime-common/worker-request';
 
@@ -195,6 +198,111 @@ module(basename(import.meta.filename), function () {
         ),
         undefined,
       );
+    });
+  });
+
+  module('requestRealmRewrite', function () {
+    let files = [
+      { path: 'person.gts', content: 'new', baseContentHash: 'abc' },
+    ];
+
+    test('signs the rewrite, sends it to the realm by its canonical URL, and returns the answer', async function (assert) {
+      let answer: RewriteRealmFilesAnswer = {
+        kind: 'rewritten',
+        written: [{ path: 'person.gts', contentHash: 'def' }],
+        alreadyApplied: [],
+        conflicts: [],
+      };
+      let { fetch, calls } = recordingFetch(() => ({
+        body: JSON.stringify(answer),
+      }));
+
+      assert.deepEqual(
+        await requestRealmRewrite({
+          realmURL: 'https://app.example/base/',
+          files,
+          urlMappings,
+          secret,
+          fetch,
+        }),
+        answer,
+      );
+
+      assert.strictEqual(calls.length, 1);
+      assert.strictEqual(calls[0].url, 'https://app.example/_worker-request');
+      let headers = calls[0].init.headers as Record<string, string>;
+      let rawBody = calls[0].init.body as string;
+      assert.true(
+        verifyWorkerRequest({
+          secret,
+          timestamp: headers[WORKER_REQUEST_TIMESTAMP_HEADER],
+          signature: headers[WORKER_REQUEST_SIGNATURE_HEADER],
+          rawBody,
+          now: Date.now(),
+        }).ok,
+        'the signature is valid',
+      );
+      assert.deepEqual(JSON.parse(rawBody), {
+        type: REWRITE_REALM_FILES,
+        payload: { realmURL: 'https://cardstack.com/base/', files },
+      });
+    });
+
+    test('a refusal is an answer, whatever its status', async function (assert) {
+      let refusal: RewriteRealmFilesAnswer = {
+        kind: 'refused',
+        code: 'archived',
+        message: 'the realm is archived',
+      };
+      let { fetch } = recordingFetch(() => ({
+        status: 403,
+        body: JSON.stringify(refusal),
+      }));
+      assert.deepEqual(
+        await requestRealmRewrite({
+          realmURL: 'https://app.example/experiments/',
+          files,
+          urlMappings,
+          secret,
+          fetch,
+        }),
+        refusal,
+      );
+    });
+
+    test('anything short of an answer throws, with the status and the body', async function (assert) {
+      for (let [response, expected] of [
+        [{ status: 502, body: '<h1>Bad Gateway</h1>' }, /502: <h1>Bad Gateway/],
+        [{ status: 401, body: '{"errors":["no"]}' }, /401: \{"errors"/],
+        [{ status: 200, body: 'null' }, /200: null/],
+        [{ throw: new Error('socket hang up') }, /socket hang up/],
+      ] as const) {
+        await assert.rejects(
+          requestRealmRewrite({
+            realmURL: 'https://app.example/experiments/',
+            files,
+            urlMappings,
+            secret,
+            fetch: recordingFetch(() => response).fetch,
+          }),
+          expected,
+        );
+      }
+    });
+
+    test('a realm on no configured origin throws without any HTTP call', async function (assert) {
+      let { fetch, calls } = recordingFetch(() => ({}));
+      await assert.rejects(
+        requestRealmRewrite({
+          realmURL: 'https://unmanaged.example/foo/',
+          files,
+          urlMappings,
+          secret,
+          fetch,
+        }),
+        /no realm server is configured/,
+      );
+      assert.strictEqual(calls.length, 0);
     });
   });
 

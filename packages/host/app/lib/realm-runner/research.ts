@@ -38,8 +38,8 @@ const MAX_WAIT_FOR_MS = 5_000;
 const MAX_METADATA_STRING_CHARS = 2_000;
 
 // A `realm.resolve` request's sizes. A request that names no model is held
-// to the first set; one that names a model (an automation run's, from the
-// models the AI assistant offers) to the second, which leaves the model's own
+// to the first set; one that names a model (an automation run's, any model
+// Boxel lists a price for) to the second, which leaves the model's own
 // context window and output limit to bound it: OpenRouter refuses a request
 // past either before the model is run, and a refused request costs nothing.
 export interface ResolveLimits {
@@ -875,8 +875,8 @@ const RESOLVE_OPTIONS = [
   'webSearch',
 ];
 // The options that choose the model and shape the request around it. Only
-// an automation run takes them: its requests are held to the models the AI
-// assistant offers and to the run's AI spending cap.
+// an automation run takes them: its requests are held to the models Boxel
+// lists a price for and to the run's AI spending cap.
 const RESOLVE_MODEL_OPTIONS = [
   'model',
   'reasoning',
@@ -927,7 +927,7 @@ export function resolveRequest(
       !RESOLVE_MODEL_ID.test(model))
   ) {
     throw new TypeError(
-      "realm.resolve model must be an OpenRouter model id, such as 'anthropic/claude-haiku-5.5'",
+      "realm.resolve model must be an exact OpenRouter model id, such as 'anthropic/claude-haiku-5.5'. A '~' alias such as '~anthropic/claude-opus-latest' isn't accepted, since the model it points to can change",
     );
   }
   let limits = modelNamed ? RESOLVE_MODEL_LIMITS : RESOLVE_LIMITS;
@@ -935,7 +935,7 @@ export function resolveRequest(
   // told how much more naming one allows.
   let orNameAModel = (larger: string) =>
     modelOptions && !modelNamed
-      ? `. To send more, name a model in the model option: a request that names one takes ${larger}, and realm.resolve refuses a model the AI assistant doesn't offer with the list of the ones it does`
+      ? `. To send more, name a model in the model option: a request that names one takes ${larger}, and realm.resolve takes any model Boxel lists a price for, by its exact id`
       : '';
 
   let effort: ResolveReasoningEffort | undefined;

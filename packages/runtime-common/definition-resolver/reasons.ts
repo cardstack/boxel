@@ -11,16 +11,16 @@ import {
   moduleOf,
   type ClassNode,
   type Lineage,
+  type ModuleAddress,
 } from './class-graph.ts';
 import type { RejectReason } from './types.ts';
 
 // Base realm modules are platform code, which the supported syntax doesn't
 // govern (ADR 066 §1.1). These markers in one leave nothing out of a
-// definition: a JavaScript computed field is recorded as computed, and an
-// option that isn't a literal is a description. Any other marker there hides
-// part of the definition, so it rejects as it does anywhere else.
+// definition: an option that isn't a literal is a description. Any other
+// marker there hides part of the definition, so it rejects as it does anywhere
+// else.
 const HARMLESS_IN_BASE = new Set<UnreadReason>([
-  'js-compute',
   'non-literal-option',
   'platform-name-not-static',
 ]);
@@ -32,7 +32,10 @@ export class ReasonList {
   #seen = new Set<string>();
 
   // `ir` is the module the span is in.
-  add(ir: ModuleIR, { code, field, at, span }: Omit<RejectReason, 'module'>) {
+  add(
+    ir: ModuleAddress,
+    { code, field, at, span }: Omit<RejectReason, 'module'>,
+  ) {
     let module = moduleOf(ir);
     let key = [module, code, span.start, span.end].join(' ');
     if (this.#seen.has(key)) {
@@ -128,6 +131,9 @@ export function lineageReasons(
     let nearer = lineage.classes.slice(0, i).map((node) => node.cls);
     for (let marker of ir.unread) {
       if (
+        // A JavaScript body has the translator's reasons, if any, which come
+        // with the formulas'.
+        marker.reason === 'js-compute' ||
         !(contains(cls.span, marker.span) || hidesMembers(marker, ir)) ||
         (inBaseRealm(ir) && HARMLESS_IN_BASE.has(marker.reason))
       ) {

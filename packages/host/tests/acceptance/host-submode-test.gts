@@ -41,7 +41,6 @@ import {
   visitOperatorMode,
   testRealmInfo,
   realmConfigCardJSON,
-  fixtureImageURL,
 } from '../helpers';
 
 // Per-user published-realm URL host. Standard mode: `localhost:4201`;
@@ -80,6 +79,12 @@ const personCardSource = `
     };
   }
 `;
+
+// The address the host submode preview frame loads.
+function frameURL(): URL {
+  let frame = find('[data-test-device-preview-frame]') as HTMLIFrameElement;
+  return new URL(frame.getAttribute('src')!);
+}
 
 function withUpdatedTestRealmInfo(
   updates: Partial<typeof testRealmInfo>,
@@ -696,10 +701,10 @@ module('Acceptance | host submode', function (hooks) {
       });
 
       assert
-        .dom('[data-test-host-mode-empty]')
-        .containsText('No card selected');
+        .dom('[data-test-device-preview-empty]')
+        .containsText('Open a card');
       assert
-        .dom('[data-test-host-mode-empty]')
+        .dom('[data-test-device-preview-empty]')
         .doesNotContainText(
           'publishable',
           'having nothing to render is not a publishability problem',
@@ -714,21 +719,10 @@ module('Acceptance | host submode', function (hooks) {
 
       await click('[data-test-submode-switcher] button');
       await click('[data-test-boxel-menu-item-text="Host"]');
-      assert.dom('[data-test-host-mode-card]').exists();
-      assert.dom('[data-test-host-mode-card]').hasText('Title: A B');
-    });
-
-    test('entering from code mode shows the index card', async function (assert) {
-      await visitOperatorMode({
-        submode: 'code',
-        codePath: `${testRealmURL}Person/1.json`,
-      });
-
-      await click('[data-test-submode-switcher] button');
-      await click('[data-test-boxel-menu-item-text="Host"]');
-      assert.dom('[data-test-host-mode-card]').exists();
-      // CardsGrid should be rendered (index card)
-      assert.dom('.boxel-card-container').exists();
+      assert.strictEqual(
+        frameURL().pathname,
+        new URL(`${testRealmURL}Person/1`).pathname,
+      );
     });
 
     test('entering from code mode with card instance shows the same card', async function (assert) {
@@ -739,350 +733,123 @@ module('Acceptance | host submode', function (hooks) {
 
       await click('[data-test-submode-switcher] button');
       await click('[data-test-boxel-menu-item-text="Host"]');
-      assert.dom('[data-test-host-mode-card]').exists();
-      assert.dom('[data-test-host-mode-card]').hasText('Title: A B');
-    });
-
-    test('clicking a card in card list stacks it', async function (assert) {
-      await visitOperatorMode({
-        submode: 'host',
-        trail: [`${testRealmURL}index.json`], // CardsGrid with Person cards
-      });
-
-      await click('[data-test-boxel-filter-list-button="All Cards"]');
-      // Wait for the cards grid to render
-      await waitFor('[data-test-cards-grid-item]');
-
-      // Verify the person card is not in the stack initially
-      assert
-        .dom(`[data-test-host-mode-stack-item="${testRealmURL}Person/1"]`)
-        .doesNotExist();
-
-      // Click on the first person card in the list
-      await click(`[data-test-cards-grid-item="${testRealmURL}Person/1"]`);
-
-      // Wait for the card to be added to the stack
-      await waitFor(
-        `[data-test-host-mode-stack-item="${testRealmURL}Person/1"]`,
+      assert.strictEqual(
+        frameURL().pathname,
+        new URL(`${testRealmURL}Person/1`).pathname,
       );
-
-      // Verify the card is now in the stack
-      assert
-        .dom(`[data-test-host-mode-stack-item="${testRealmURL}Person/1"]`)
-        .exists();
-
-      // Verify the card content is rendered
-      assert
-        .dom(`[data-test-host-mode-stack-item="${testRealmURL}Person/1"]`)
-        .hasText('Title: A B');
     });
 
-    test('wide format cards use full width', async function (assert) {
-      await visitOperatorMode({
-        submode: 'host',
-        trail: [`${testRealmURL}index.json`], // CardsGrid has prefersWideFormat = true
-      });
-
-      assert.dom('.host-mode-content').hasClass('is-wide');
-      // The width is applied via CSS class, not inline style
-      assert.dom('.host-mode-content.is-wide').exists();
-    });
-
-    test('regular format cards use standard width', async function (assert) {
+    test('every size shows the page in one frame, so a change of size keeps the page', async function (assert) {
       await visitOperatorMode({
         submode: 'host',
         trail: [`${testRealmURL}Person/1.json`],
       });
+      assert
+        .dom('[data-test-device-preview="fill"]')
+        .exists('Fill is the default');
+      let frame = find('[data-test-device-preview-frame]') as HTMLIFrameElement;
+      let src = frameURL();
+      assert.strictEqual(
+        src.origin,
+        window.location.origin,
+        'the frame loads the app on its own origin',
+      );
+      assert.strictEqual(
+        src.pathname,
+        new URL(`${testRealmURL}Person/1`).pathname,
+        "at the card's path, without .json",
+      );
+      assert.strictEqual(
+        src.searchParams.get('hostModeOrigin'),
+        new URL(testRealmURL).origin,
+        "rendered as host mode for the card's origin",
+      );
+      assert.dom('[data-test-device-preview-caption]').doesNotExist();
 
-      assert.dom('.host-mode-content').doesNotHaveClass('is-wide');
-      // The width is applied via CSS class, not inline style
-      assert.dom('.host-mode-content:not(.is-wide)').exists();
+      await click(
+        '[data-test-preview-size] [data-test-pretui-segmented-option="phone"]',
+      );
+      assert.dom('[data-test-device-preview="phone"]').exists();
+      assert.strictEqual(
+        find('[data-test-device-preview-frame]'),
+        frame,
+        'a phone shows the same frame',
+      );
+      assert.strictEqual(frame.style.width, '390px');
+      assert.strictEqual(frame.style.height, '844px');
+      assert
+        .dom('[data-test-device-preview-caption]')
+        .includesText('Phone · 390 × 844');
+
+      await click(
+        '[data-test-preview-size] [data-test-pretui-segmented-option="desktop"]',
+      );
+      assert.strictEqual(frame.style.width, '1440px');
+
+      await click(
+        '[data-test-preview-size] [data-test-pretui-segmented-option="fill"]',
+      );
+      assert.strictEqual(
+        find('[data-test-device-preview-frame]'),
+        frame,
+        'going back to fill keeps the frame too',
+      );
+      assert.strictEqual(frame.style.width, '');
     });
 
-    test('a default width card keeps the realm background and its border', async function (assert) {
-      await visitOperatorMode({
-        submode: 'host',
-        trail: [`${testRealmURL}Person/1.json`],
-      });
-      await waitFor(`[data-test-host-mode-card="${testRealmURL}Person/1"]`);
-
-      assert.dom('[data-test-host-mode-content]').hasStyle({
-        'background-image': `url("${fixtureImageURL(
-          '/test-fixtures/realm-images/pawel-czerwinski-Ly-ZLa-A5jti-Y-unsplash.jpg',
-        )}")`,
-      });
-      assert
-        .dom('[data-test-host-mode-primary-card]')
-        .hasStyle({ 'border-radius': '20px' });
-      assert
-        .dom('[data-test-host-mode-primary-card]')
-        .doesNotHaveStyle({ 'box-shadow': 'none' });
-    });
-
-    test('viewCard stacks the linked card in host submode', async function (assert) {
-      let targetStackId = `${testRealmURL}ViewCardDemo/2`;
-
-      await visitOperatorMode({
-        submode: 'host',
-        trail: [`${testRealmURL}ViewCardDemo/1.json`],
-      });
-
-      assert
-        .dom(`[data-test-host-mode-stack-item="${targetStackId}"]`)
-        .doesNotExist();
-
-      await waitFor('[data-test-view-card-demo-button]');
-      await click('[data-test-view-card-demo-button]');
-      await waitFor(`[data-test-host-mode-stack-item="${targetStackId}"]`);
-
-      assert
-        .dom(`[data-test-host-mode-stack-item="${targetStackId}"]`)
-        .exists();
-    });
-
-    test('a card opened in host submode appears in Recents, and going back to one keeps its place', async function (assert) {
+    test('a card opened in the preview becomes the trail without loading the page again', async function (assert) {
       let primaryCardId = `${testRealmURL}ViewCardDemo/1`;
       let stackCardId = `${testRealmURL}ViewCardDemo/2`;
+      let operatorModeStateService = getService('operator-mode-state-service');
       let recentCards = getService('recent-cards-service');
 
       await visitOperatorMode({
         submode: 'host',
         trail: [`${primaryCardId}.json`],
       });
-      assert.strictEqual(recentCards.recentCardIds[0], primaryCardId);
+      let frame = find('[data-test-device-preview-frame]') as HTMLIFrameElement;
+      let src = frame.getAttribute('src');
 
-      await click(
-        `[data-test-host-mode-card="${primaryCardId}"] [data-test-view-card-demo-button]`,
-      );
-      await waitFor(`[data-test-host-mode-stack-item="${stackCardId}"]`);
-      assert.strictEqual(recentCards.recentCardIds[0], stackCardId);
-
-      await click(`[data-test-host-mode-breadcrumb="${primaryCardId}"]`);
-      await waitUntil(
-        () =>
-          !document.querySelector(
-            `[data-test-host-mode-stack-item="${stackCardId}"]`,
-          ),
-      );
-      assert.strictEqual(recentCards.recentCardIds[0], stackCardId);
-    });
-
-    test('viewCard tabs maintain state after stacking and closing cards', async function (assert) {
-      let primaryCardId = `${testRealmURL}ViewCardDemo/1`;
-      let firstStackCardId = `${testRealmURL}ViewCardDemo/2`;
-      let secondStackCardId = `${testRealmURL}ViewCardDemo/3`;
-
-      await visitOperatorMode({
-        submode: 'host',
-        trail: [`${primaryCardId}.json`],
-      });
-
-      let primaryCardSelector = `[data-test-host-mode-card="${primaryCardId}"]`;
-      await waitFor(
-        `${primaryCardSelector} [data-test-view-card-demo-active-tab]`,
-      );
-      await waitFor(`${primaryCardSelector} [data-test-view-card-demo-button]`);
-      assert
-        .dom(`${primaryCardSelector} [data-test-view-card-demo-active-tab]`)
-        .hasAttribute('data-test-view-card-demo-active-tab', 'overview');
-
-      await click(
-        `${primaryCardSelector} [data-test-view-card-demo-tab="details"]`,
-      );
-
-      assert
-        .dom(`${primaryCardSelector} [data-test-view-card-demo-active-tab]`)
-        .hasAttribute('data-test-view-card-demo-active-tab', 'details');
-
-      await click(`${primaryCardSelector} [data-test-view-card-demo-button]`);
-
-      let firstStackSelector = `[data-test-host-mode-stack-item="${firstStackCardId}"]`;
-      await waitFor(
-        `${firstStackSelector} [data-test-view-card-demo-active-tab]`,
-      );
-      await waitFor(`${firstStackSelector} [data-test-view-card-demo-button]`);
-      await waitFor(firstStackSelector);
-
-      assert
-        .dom(`${firstStackSelector} [data-test-view-card-demo-active-tab]`)
-        .hasAttribute('data-test-view-card-demo-active-tab', 'overview');
-
-      await click(
-        `${firstStackSelector} [data-test-view-card-demo-tab="history"]`,
-      );
-
-      assert
-        .dom(`${firstStackSelector} [data-test-view-card-demo-active-tab]`)
-        .hasAttribute('data-test-view-card-demo-active-tab', 'history');
-
-      await click(`${firstStackSelector} [data-test-view-card-demo-button]`);
-
-      let secondStackSelector = `[data-test-host-mode-stack-item="${secondStackCardId}"]`;
-      await waitFor(`${secondStackSelector} [data-test-view-card-demo-button]`);
-      await waitFor(secondStackSelector);
-
-      await click(`[data-test-host-mode-breadcrumb="${firstStackCardId}"]`);
-
-      await waitUntil(() => {
-        return !document.querySelector(secondStackSelector);
-      });
-
-      assert
-        .dom(`${firstStackSelector} [data-test-view-card-demo-active-tab]`)
-        .hasAttribute('data-test-view-card-demo-active-tab', 'history');
-
-      await click(`[data-test-host-mode-breadcrumb="${primaryCardId}"]`);
-
-      await waitUntil(() => {
-        return !document.querySelector(firstStackSelector);
-      });
-
-      assert
-        .dom(`${primaryCardSelector} [data-test-view-card-demo-active-tab]`)
-        .hasAttribute('data-test-view-card-demo-active-tab', 'details');
-    });
-
-    // Submode counterpart, through operator-mode-state-service. ViewCardDemo
-    // cycles 1 → 2 → 3 → 1, so 1 above 2 is an "up" link (CS-12434).
-    test('viewing a card already in the trail unwinds to it', async function (assert) {
-      let belowCardId = `${testRealmURL}ViewCardDemo/2`;
-      let topCardId = `${testRealmURL}ViewCardDemo/1`;
-
-      // 3 as primary keeps both stack cards off the root, so this takes the
-      // unwind branch rather than the close-everything one.
-      await visitOperatorMode({
-        submode: 'host',
-        trail: [
-          `${testRealmURL}ViewCardDemo/3.json`,
-          `${belowCardId}.json`,
-          `${topCardId}.json`,
-        ],
-      });
-
-      let topSelector = `[data-test-host-mode-stack-item="${topCardId}"]`;
-      let belowSelector = `[data-test-host-mode-stack-item="${belowCardId}"]`;
-      await waitFor(`${topSelector} [data-test-view-card-demo-button]`);
-
-      await click(`${topSelector} [data-test-view-card-demo-button]`);
-
-      await waitUntil(() => !document.querySelector(topSelector));
-      assert
-        .dom(belowSelector)
-        .exists('unwinds to the targeted card rather than stacking a copy');
-    });
-
-    test('clicking the scrim closes the top card of the trail', async function (assert) {
-      let belowCardId = `${testRealmURL}ViewCardDemo/2`;
-      let topCardId = `${testRealmURL}ViewCardDemo/3`;
-
-      await visitOperatorMode({
-        submode: 'host',
-        trail: [
-          `${testRealmURL}ViewCardDemo/1.json`,
-          `${belowCardId}.json`,
-          `${topCardId}.json`,
-        ],
-      });
-
-      let topSelector = `[data-test-host-mode-stack-item="${topCardId}"]`;
-      await waitFor(topSelector);
-
-      await click('[data-test-host-mode-stack]');
-
-      await waitUntil(() => !document.querySelector(topSelector));
-      assert
-        .dom(`[data-test-host-mode-stack-item="${belowCardId}"]`)
-        .exists('only the top card closes');
-    });
-
-    test('breadcrumbs can close stacked cards', async function (assert) {
-      let card1Id = `${testRealmURL}Person/1`;
-      let card2Id = `${testRealmURL}index`;
-      let card3Id = `${testRealmURL}Person/2`;
-
-      await visitOperatorMode({
-        submode: 'host',
-        trail: [`${card1Id}.json`, `${card2Id}.json`, `${card3Id}.json`],
-      });
-
-      await waitFor(`[data-test-host-mode-card="${card1Id}"]`);
-
-      assert.dom('[data-test-host-mode-breadcrumb]').exists({ count: 3 });
-      assert.dom(`[data-test-host-mode-stack-item="${card2Id}"]`).exists();
-      assert.dom(`[data-test-host-mode-stack-item="${card3Id}"]`).exists();
-
-      await click(`[data-test-host-mode-breadcrumb="${card2Id}"]`);
-
-      await waitUntil(() => {
-        return !document.querySelector(
-          `[data-test-host-mode-stack-item="${card3Id}"]`,
+      let report = (source: Window | null) => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'boxel-host-mode-trail',
+              primaryCardId,
+              stack: [stackCardId],
+            },
+            origin: window.location.origin,
+            source,
+          }),
         );
-      });
-
-      assert.dom('[data-test-host-mode-breadcrumb]').exists({ count: 2 });
-      assert.dom(`[data-test-host-mode-card="${card1Id}"]`).exists();
-      assert.dom(`[data-test-host-mode-stack-item="${card2Id}"]`).exists();
-
-      await click(`[data-test-host-mode-breadcrumb="${card1Id}"]`);
-
-      await waitUntil(() => {
-        return !document.querySelector('[data-test-host-mode-stack-item]');
-      });
-
-      assert.dom(`[data-test-host-mode-card="${card1Id}"]`).exists();
-      assert.dom('[data-test-host-mode-breadcrumb]').doesNotExist();
-      assert.dom('[data-test-host-mode-breadcrumbs]').doesNotExist();
-    });
-
-    test('breadcrumb item shows loading state before card is available', async function (assert) {
-      let card1Id = `${testRealmURL}Person/1`;
-      let card2Id = `${testRealmURL}index`;
-      let card3Id = `${testRealmURL}Person/2`;
-      let network = getService('network');
-
-      let handler = async (request: Request) => {
-        if (request.url.includes(card3Id)) {
-          await waitFor(`[data-test-host-mode-breadcrumb="${card3Id}"]`);
-          assert
-            .dom(`[data-test-host-mode-breadcrumb="${card3Id}"] .label`)
-            .hasText('Loading…');
-          return null;
-        }
-        return null;
       };
-      network.mount(handler, { prepend: true });
 
-      try {
-        await visitOperatorMode({
-          submode: 'host',
-          trail: [`${card1Id}.json`, `${card2Id}.json`, `${card3Id}.json`],
-        });
+      report(window);
+      await settled();
+      assert.deepEqual(
+        operatorModeStateService.hostModeStack,
+        [],
+        'a message from any other window is not the preview',
+      );
 
-        await waitUntil(() => {
-          let label = document
-            .querySelector(
-              `[data-test-host-mode-breadcrumb="${card3Id}"] .label`,
-            )
-            ?.textContent?.trim();
-          return label === 'B C';
-        });
-
-        assert
-          .dom(`[data-test-host-mode-breadcrumb="${card3Id}"] .label`)
-          .hasText('B C');
-      } finally {
-        network.resetState();
-      }
-    });
-
-    test('shows error state when card is not found', async function (assert) {
-      await visitOperatorMode({
-        submode: 'host',
-        trail: [`${testRealmURL}nonexistent.json`],
-      });
-
-      await waitFor('[data-test-host-mode-404]');
-      assert.dom('[data-test-host-mode-404]').exists();
+      report(frame.contentWindow);
+      await settled();
+      assert.strictEqual(
+        operatorModeStateService.hostModePrimaryCard,
+        primaryCardId,
+      );
+      assert.deepEqual(operatorModeStateService.hostModeStack, [stackCardId]);
+      assert.strictEqual(recentCards.recentCardIds[0], stackCardId);
+      assert.strictEqual(
+        find('[data-test-device-preview-frame]'),
+        frame,
+        'the frame stays',
+      );
+      assert.strictEqual(
+        frame.getAttribute('src'),
+        src,
+        'the frame already shows the card, so it does not load again',
+      );
     });
 
     test('ai assistant is not displayed in host submode', async function (assert) {

@@ -153,6 +153,8 @@ export class Consumer {
     );
   }
 
+  // Ordered by the table's `xid`, not the text alias the row carries it as,
+  // which would sort 1000 before 999.
   async #readBatch(): Promise<ChangeEvent[]> {
     let rows = await this.#db.execute(
       `SELECT seq, xid::text AS xid, realm_id, realm_url, occurred_at, author,
@@ -161,7 +163,7 @@ export class Consumer {
        FROM realm_change_events
        WHERE (xid, seq) > ($1::xid8, $2::bigint)
          AND xid < pg_snapshot_xmin(pg_current_snapshot())
-       ORDER BY xid, seq
+       ORDER BY realm_change_events.xid, seq
        LIMIT $3`,
       {
         bind: [this.#position.xid, this.#position.seq, this.#batchSize],

@@ -2330,6 +2330,33 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
+      test('a redirect rule keeps a simulated host mode on a target of its own origin, and only there', async function (assert) {
+        let hostModeOrigin = encodeURIComponent('https://site.example');
+        let local = await request
+          .get(`${publishedRealmPath}tos?hostModeOrigin=${hostModeOrigin}`)
+          .set('Host', publishedRealmHost)
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(local.status, 302);
+        assert.strictEqual(
+          local.headers['location'],
+          `http://${publishedRealmHost}${publishedRealmPath}terms?hostModeOrigin=${hostModeOrigin}`,
+          'the target on the same origin still simulates host mode',
+        );
+
+        let external = await request
+          .get(`${publishedRealmPath}external?hostModeOrigin=${hostModeOrigin}`)
+          .set('Host', publishedRealmHost)
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(external.status, 302);
+        assert.strictEqual(
+          external.headers['location'],
+          'https://example.com/landing',
+          'a third-party target is not handed the param',
+        );
+      });
+
       test('a redirect rule drops a query string made up entirely of the host app’s params', async function (assert) {
         let response = await request
           .get(`${publishedRealmPath}tos?hostModeStack=%5B%5D`)

@@ -11,6 +11,7 @@ import {
   MCP_RESOURCE_PATH,
   OAUTH_SIGN_IN_TOKEN_PATH,
   OPENROUTER_PASSTHROUGH_PATH,
+  PLATFORM_OAUTH_CLIENTS_PATH,
   PLATFORM_SECRETS_PATH,
   REQUEST_FORWARD_PATH,
   SECURE_SESSION_PATH,
@@ -38,6 +39,7 @@ import { testOAuthSecureOriginURL } from '../helpers/oauth-provider.ts';
 import {
   prepareCredentials,
   REALM_KINDS,
+  realmURLOf,
   Recording,
   runMatrix,
   setupMatrixServer,
@@ -113,8 +115,15 @@ const SERVER_PROBES: ServerProbe[] = [
     contentType: SupportedMimeType.JSON,
     body: 'not json',
   },
-  // The sample of the routes a user's own token reaches behind
-  // `jwtMiddleware` alone, with a write scope over OAuth.
+  // The samples of the routes a user's own token reaches behind
+  // `jwtMiddleware` alone, with a read and a write scope over OAuth.
+  {
+    label: 'GET /_user-display-name (read)',
+    lands: 'GET /_user-display-name',
+    method: 'GET',
+    path: '/_user-display-name',
+    accept: SupportedMimeType.JSONAPI,
+  },
   {
     label: 'PATCH /_user-realms (write)',
     lands: 'PATCH /_user-realms',
@@ -147,6 +156,15 @@ const SERVER_PROBES: ServerProbe[] = [
     lands: 'POST /_prerender-module',
     method: 'POST',
     path: '/_prerender-module',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    label: 'POST /_prerender-card (render)',
+    lands: 'POST /_prerender-card',
+    method: 'POST',
+    path: '/_prerender-card',
     accept: SupportedMimeType.JSONAPI,
     contentType: SupportedMimeType.JSON,
     body: 'not json',
@@ -193,6 +211,28 @@ const SERVER_PROBES: ServerProbe[] = [
     method: 'GET',
     path: '/_system-keys',
     accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'POST /_system-keys',
+    lands: 'POST /_system-keys',
+    method: 'POST',
+    path: '/_system-keys',
+    contentType: SupportedMimeType.JSON,
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: `GET ${PLATFORM_OAUTH_CLIENTS_PATH}`,
+    lands: `GET ${PLATFORM_OAUTH_CLIENTS_PATH}`,
+    method: 'GET',
+    path: PLATFORM_OAUTH_CLIENTS_PATH,
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'GET /_standby',
+    lands: 'GET /_standby',
+    method: 'GET',
+    path: '/_standby',
+    accept: 'text/html',
   },
   {
     label: 'POST /_delegate-session',
@@ -246,6 +286,13 @@ const SERVER_PROBES: ServerProbe[] = [
     lands: 'GET /_data-keys',
     method: 'GET',
     path: '/_data-keys',
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'POST /_data-keys/reseal',
+    lands: 'POST /_data-keys/reseal',
+    method: 'POST',
+    path: '/_data-keys/reseal',
     accept: SupportedMimeType.JSON,
   },
   {
@@ -409,6 +456,38 @@ const SERVER_PROBES: ServerProbe[] = [
     path: `${OAUTH_INTERACTION_PATH}/nope/finish?ticket=nope`,
   },
   {
+    // Cleared at write for the realm's administrators alone, as unarchive,
+    // delete, publish and unpublish are. The body names the public realm,
+    // which the work refuses to archive, so an administrator is answered
+    // 422 and nothing is archived.
+    label: 'POST /_archive-realm (write, administrators)',
+    lands: 'POST /_archive-realm',
+    method: 'POST',
+    path: '/_archive-realm',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: JSON.stringify({ data: { type: 'realm', id: realmURLOf('public') } }),
+  },
+  {
+    // No OAuth scope maps it; the body names no realm.
+    label: 'POST /_unlisted-realm-path (administer)',
+    lands: 'POST /_unlisted-realm-path',
+    method: 'POST',
+    path: '/_unlisted-realm-path',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    // A user's list, which no OAuth scope maps, as `POST
+    // /_realm-event-rooms` is cleared.
+    label: 'GET /_public-realms (read, no OAuth scope maps it)',
+    lands: 'GET /_public-realms',
+    method: 'GET',
+    path: '/_public-realms',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     label: 'GET /_catalog-realms',
     lands: 'GET /_catalog-realms',
     method: 'GET',
@@ -420,13 +499,32 @@ const SERVER_PROBES: ServerProbe[] = [
 // Routes that name a realm, sent once for each kind of realm.
 const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
   {
-    // The realm server looks the realm up in its registry, then checks that
-    // the caller administers it.
+    // The realm server looks the realm up in its registry, then Clear checks
+    // that the caller administers it, holding an OAuth token to read.
     label: 'GET /_host-urls (realm-owner)',
     lands: 'GET /_host-urls',
     method: 'GET',
     path: '/_host-urls?realm=<realm-encoded>',
     accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // The realm is read from the body, then Clear checks that the caller
+    // administers it, holding an OAuth token to write. The host URL isn't
+    // http or https, so a caller it admits is answered 422 and nothing is
+    // mounted.
+    label: 'POST /_host-urls (realm-owner, write)',
+    lands: 'POST /_host-urls',
+    method: 'POST',
+    path: '/_host-urls',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: {
+          type: 'host-url',
+          attributes: { realmURL, url: 'ftp://nowhere.example/' },
+        },
+      }),
   },
   {
     // A declared procedure: the server clears the caller to administer the

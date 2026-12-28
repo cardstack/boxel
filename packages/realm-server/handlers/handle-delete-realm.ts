@@ -3,17 +3,11 @@ import type { DBAdapter, VirtualNetwork } from '@cardstack/runtime-common';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
   asExpressions,
-  logger,
   dbAdapterQuerier,
-  fetchRealmPermissions,
-  isRealmAdministrator,
-  namedRealmUsers,
   notifyAllFileChanges,
   param,
   PUBLISHED_DIRECTORY_NAME,
-  query,
   removeRealmPermissions,
-  ri,
   SupportedMimeType,
   update,
   withChangeEvent,
@@ -21,23 +15,29 @@ import {
   type ChangeJournal,
   type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
-import { pauseReadersOfRealm } from '@cardstack/runtime-common/automations';
 import { join } from 'path';
 import * as Sentry from '@sentry/node';
+import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   fetchRequestFromContext,
-  sendResponseForBadRequest,
-  sendResponseForError,
-  sendResponseForForbiddenRequest,
-  sendResponseForNotFound,
   sendResponseForSystemError,
-  sendResponseForUnprocessableEntity,
   setContextResponse,
-  requestUser,
-  isOAuthRequest,
 } from '../middleware/index.ts';
-import { notifyRealmsListUpdated } from './archive-realm-utils.ts';
-import type { CreateRoutesArgs } from '../routes.ts';
+import {
+  answeringFailures,
+  registeredRealm,
+  serve,
+  targetRefusal,
+  type ServeCodec,
+} from '../realm-procedures/http.ts';
+import type { ClearHost } from '../realm-procedures/clear.ts';
+import type { Target } from '../realm-procedures/clearance.ts';
+import {
+  deleteRealm,
+  type DeletedRealm,
+} from '../realm-procedures/procedures/delete-realm.ts';
+import type { RealmServerDeps } from '../realm-procedures/server.ts';
 import {
   removeRealmDatabaseArtifacts,
   removeRealmFiles,
@@ -46,11 +46,6 @@ import {
   deletePublishedRowsBySourceUrl,
   deleteRegistryRowByUrl,
 } from '../lib/realm-registry-writes.ts';
-import { normalizeRealmURL } from '../utils/realm-url.ts';
-import {
-  realmServerAutomationChangeReporter,
-  realmServerRunChangeReporter,
-} from '../lib/run-change-reporter.ts';
 import { realmEventDispatcher } from '../realm-event-dispatcher.ts';
 import { retireRealmEventRoom } from '../realm-event-rooms.ts';
 import {
@@ -58,13 +53,6 @@ import {
   deleteRealmHostURLs,
   type HostURLResolver,
 } from '../lib/realm-host-urls.ts';
-import {
-  addToWorkspaceList,
-  removeFromWorkspaceList,
-  WorkspaceListEditError,
-} from '../lib/workspace-list.ts';
-
-const log = logger('realm-server');
 
 interface DeleteRealmJSON {
   data: {
@@ -73,220 +61,92 @@ interface DeleteRealmJSON {
   };
 }
 
+// `DELETE /_delete-realm`: the codec and adapter of the route served from
+// the `deleteRealm` procedure (`realm-procedures/procedures/delete-realm.ts`).
+// The codec reads the realm from the body before Clear and refuses what this
+// route never deletes: a bootstrap realm, which is the platform's whatever
+// writes its permissions grant, and a published realm, which unpublishing
+// removes.
 export default function handleDeleteRealm(
-  args: CreateRoutesArgs,
+  server: RealmServerDeps,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  let { dbAdapter, matrixClient, sendEvent, serverURL } = args;
-  return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    let user = requestUser(ctxt);
-    if (!user) {
-      await sendResponseForSystemError(
-        ctxt,
-        'token is required to delete realm',
-      );
-      return;
-    }
-
-    let request = await fetchRequestFromContext(ctxt);
-    let body = await request.text();
-    let json: Record<string, unknown>;
-    try {
-      json = JSON.parse(body);
-    } catch (_error) {
-      await sendResponseForBadRequest(
-        ctxt,
-        'Request body is not valid JSON-API - invalid JSON',
-      );
-      return;
-    }
-
-    try {
-      assertIsDeleteRealmJSON(json);
-    } catch (error: any) {
-      await sendResponseForBadRequest(
-        ctxt,
-        `Request body is not valid JSON-API - ${error.message}`,
-      );
-      return;
-    }
-
-    let parsedRealmURL = normalizeRealmURL(json.data.id);
-    if (!parsedRealmURL) {
-      await sendResponseForBadRequest(
-        ctxt,
-        `Invalid realm URL supplied: ${json.data.id}`,
-      );
-      return;
-    }
-    let realmURL = parsedRealmURL.href;
-
-    try {
-      // Phase 3 PR 2: source-realm existence and disk location come from
-      // realm_registry, not from realms[]. The handler is stateless — it
-      // doesn't read or mutate realms[]/virtualNetwork. The reconciler
-      // does the unmount on every instance after the registry DELETE +
-      // NOTIFY.
-      let sourceRow = (await query(dbAdapter, [
-        `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
-        param(realmURL),
-      ])) as { id: string; disk_id: string; kind: string }[];
-      if (sourceRow.length === 0) {
-        await sendResponseForNotFound(ctxt, `Realm not found: ${realmURL}`);
-        return;
-      }
-      // Only a source realm is deleted here. A published realm is removed by
-      // unpublishing it, and a bootstrap realm (base, catalog, skills and the
-      // like) is the platform's, whatever writes its permissions grant.
-      if (sourceRow[0].kind === 'bootstrap') {
-        await sendResponseForUnprocessableEntity(
-          ctxt,
-          `Realm ${realmURL} is a bootstrap realm and cannot be deleted`,
-        );
-        return;
-      }
-
-      // SELECT 1 is aliased to AS found rather than relying on Postgres's
-      // default `?column?` unnamed-column label, which isn't portable
-      // across SQL adapters.
-      let publishedRealmMatch = (await query(dbAdapter, [
-        `SELECT 1 AS found FROM realm_registry WHERE kind = 'published' AND url =`,
-        param(realmURL),
-      ])) as { found: number }[];
-      if (publishedRealmMatch.length > 0) {
-        await sendResponseForUnprocessableEntity(
-          ctxt,
-          'Published realms cannot be deleted directly',
-        );
-        return;
-      }
-
-      let permissions = await fetchRealmPermissions(dbAdapter, parsedRealmURL);
-      let ownerUserId = user;
-      if (
-        !isRealmAdministrator(
-          permissions,
-          ownerUserId,
-          matrixClient.serverName,
-          parsedRealmURL,
-          new URL(serverURL),
-        )
-      ) {
-        await sendResponseForForbiddenRequest(
-          ctxt,
-          `${ownerUserId} does not have enough permission to delete this realm`,
-        );
-        return;
-      }
-
-      // For a caller with an OAuth token the realm leaves the workspace list
-      // here, so that the delete and the list edit succeed or fail together.
-      // The list edit comes first, since the delete can't be undone and the
-      // list edit can: a list that can't be edited deletes nothing, and a
-      // delete that fails puts the realm back on the list it was on. A caller
-      // with a session token edits the list itself after the delete, as the
-      // app and every boxel-cli signed in to Matrix do, and would report a
-      // realm it found already gone as a failure.
-      let putBack = async () => {
-        try {
-          await addToWorkspaceList(args, ownerUserId, realmURL);
-        } catch (restoreError: any) {
-          log.error(
-            `${realmURL} was not deleted, and could not be put back on ${ownerUserId}'s workspace list: ${restoreError?.message ?? restoreError}`,
-          );
-          Sentry.captureException(restoreError);
-        }
-      };
-      let listEdit = { changed: false };
-      try {
-        if (isOAuthRequest(ctxt)) {
-          listEdit = await removeFromWorkspaceList(args, ownerUserId, realmURL);
-        }
-      } catch (error: any) {
-        log.error(
-          `could not remove ${realmURL} from ${ownerUserId}'s workspace list, so it was not deleted: ${error?.message ?? error}`,
-        );
-        Sentry.captureException(error);
-        // The removal may have reached the list before Matrix stopped
-        // answering, and the realm stays, so it goes back on the list.
-        if (error instanceof WorkspaceListEditError && error.mayHaveChanged) {
-          await putBack();
-        }
-        await sendResponseForError(
-          ctxt,
-          503,
-          'Service Unavailable',
-          'The workspace was not deleted, because your workspace list could not be updated. Try again.',
-        );
-        return;
-      }
-
-      let readers: RealmResourceIdentifier[];
-      try {
-        readers = await deleteSourceRealm(args, {
-          realmURL,
-          registryId: sourceRow[0].id,
-          diskId: sourceRow[0].disk_id,
-          deletedBy: ownerUserId,
-        });
-      } catch (error) {
-        if (listEdit.changed) {
-          await putBack();
-        }
-        throw error;
-      }
-
-      // The automations in other realms whose runs read the realm stop, paused
-      // with `read-realm-deleted`. The delete already took the realm from
-      // what their payers agreed to, so a pause that fails here is reported,
-      // and the next run's admission pauses the automation instead.
-      try {
-        await pauseReadersOfRealm(
-          dbAdapter,
-          ri(args.virtualNetwork.unresolveURL(realmURL)),
-          { reason: 'read-realm-deleted', automationIds: readers },
-          {
-            reportRunChange: realmServerRunChangeReporter({
-              dbAdapter,
-              virtualNetwork: args.virtualNetwork,
-              reconciler: args.reconciler,
-            }),
-            reportAutomationChange: realmServerAutomationChangeReporter({
-              virtualNetwork: args.virtualNetwork,
-              reconciler: args.reconciler,
-            }),
-          },
-        );
-      } catch (error: any) {
-        log.error(
-          `couldn't pause the automations that read ${realmURL} after deleting it: ${error?.message ?? error}`,
-        );
-        Sentry.captureException(error);
-      }
-
-      await setContextResponse(
-        ctxt,
-        new Response(null, {
-          status: 204,
-          headers: {
-            'content-type': SupportedMimeType.JSONAPI,
-          },
-        }),
-      );
-
-      // Tell everyone the realm named that their realm list changed, so a
-      // session viewing the workspace chooser drops the deleted realm without a
-      // reload. Best-effort: the realm is already gone, so a failed notify must
-      // not turn a successful delete into an error.
-      try {
-        await notifyRealmsListUpdated(sendEvent, namedRealmUsers(permissions));
-      } catch (error) {
-        Sentry.captureException(error);
-      }
-    } catch (error: any) {
+  return answeringFailures(
+    serve(deleteRealm, server, deleteRealmCodec),
+    async (ctxt, error: any) => {
       Sentry.captureException(error);
       await sendResponseForSystemError(ctxt, error.message, error);
-    }
-  };
+    },
+  );
+}
+
+export const deleteRealmCodec: ServeCodec<
+  Record<string, never>,
+  DeletedRealm,
+  UserRequester
+> = {
+  target: deleteRealmTarget,
+  async input() {
+    return {};
+  },
+  async encode(ctxt) {
+    await setContextResponse(
+      ctxt,
+      new Response(null, {
+        status: 204,
+        headers: {
+          'content-type': SupportedMimeType.JSONAPI,
+        },
+      }),
+    );
+  },
+};
+
+async function deleteRealmTarget(
+  ctxt: Koa.Context,
+  { dbAdapter }: ClearHost,
+): Promise<Target | Refusal> {
+  let request = await fetchRequestFromContext(ctxt);
+  let body = await request.text();
+  let json: Record<string, unknown>;
+  try {
+    json = JSON.parse(body);
+  } catch (_error) {
+    return targetRefusal(
+      ctxt,
+      { code: 'invalid-input' },
+      'Request body is not valid JSON-API - invalid JSON',
+    );
+  }
+
+  try {
+    assertIsDeleteRealmJSON(json);
+  } catch (error: any) {
+    return targetRefusal(
+      ctxt,
+      { code: 'invalid-input' },
+      `Request body is not valid JSON-API - ${error.message}`,
+    );
+  }
+
+  let found = await registeredRealm(dbAdapter, json.data.id);
+  if ('refused' in found) {
+    return targetRefusal(ctxt, found.refused, found.message);
+  }
+  if (found.registry.kind === 'bootstrap') {
+    return targetRefusal(
+      ctxt,
+      { code: 'unprocessable' },
+      `Realm ${found.realm} is a bootstrap realm and cannot be deleted`,
+    );
+  }
+  if (found.registry.kind === 'published') {
+    return targetRefusal(
+      ctxt,
+      { code: 'unprocessable' },
+      'Published realms cannot be deleted directly',
+    );
+  }
+  return found;
 }
 
 export interface SourceRealmDeletionDeps {

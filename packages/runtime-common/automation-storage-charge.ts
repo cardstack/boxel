@@ -27,7 +27,7 @@
 
 import { getAutomationStorage } from './automation-files.ts';
 import type { DBAdapter } from './db.ts';
-import { param, query } from './index.ts';
+import { JobReleasedError, param, query } from './index.ts';
 import {
   BYTES_PER_GB,
   type MeteredChargeResult,
@@ -71,10 +71,14 @@ interface AutomationToCharge {
 // through `day`, a UTC YYYY-MM-DD date that has ended. One automation's
 // failure doesn't stop the others; it is reported in `failed`, and the next
 // day's charge covers its span, which still starts after its last charge.
+// `onProgress` is called as each automation's files are measured. When it
+// throws a `JobReleasedError`, the charge stops there, since the next copy of
+// the job measures what is left.
 export async function chargeAutomationStorage(
   dbAdapter: DBAdapter,
   meteredCharges: MeteredCharges,
   day: string,
+  { onProgress }: { onProgress?: () => void } = {},
 ): Promise<{
   charges: AutomationStorageCharge[];
   failed: { automationId: RealmResourceIdentifier; error: unknown }[];
@@ -95,8 +99,13 @@ export async function chargeAutomationStorage(
   let failed: { automationId: RealmResourceIdentifier; error: unknown }[] = [];
   for (let automation of automations) {
     try {
-      charges.push(await chargeOne(dbAdapter, meteredCharges, automation, day));
+      charges.push(
+        await chargeOne(dbAdapter, meteredCharges, automation, day, onProgress),
+      );
     } catch (error: unknown) {
+      if (error instanceof JobReleasedError) {
+        throw error;
+      }
       failed.push({
         automationId: automation.automation_id as RealmResourceIdentifier,
         error,
@@ -111,6 +120,7 @@ async function chargeOne(
   meteredCharges: MeteredCharges,
   automation: AutomationToCharge,
   day: string,
+  onProgress?: () => void,
 ): Promise<AutomationStorageCharge> {
   let automationId = automation.automation_id as RealmResourceIdentifier;
   // The span starts the day after the last charge, unless the automation was
@@ -134,7 +144,9 @@ async function chargeOne(
     '::date',
   ]);
   if (!measuredAlready) {
-    let storage = await getAutomationStorage(dbAdapter, automationId);
+    let storage = await getAutomationStorage(dbAdapter, automationId, {
+      onProgress,
+    });
     await query(dbAdapter, [
       'INSERT INTO automation_storage_days (automation_id, day, realm, file_bytes, index_bytes) VALUES (',
       param(automationId),

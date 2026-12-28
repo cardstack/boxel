@@ -78,10 +78,13 @@ import {
   exitCall,
   isRuntimeAbort,
 } from './runtimeState.ts';
+import type { UndefinedReads } from './undefinedReads.ts';
 
 interface Var<T = any> {
   scope: Environment | null;
   value: T;
+  // As on `Item`.
+  fromUndefined?: boolean;
 }
 
 function* chargeEach<T>(values: Iterable<T>): IterableIterator<T> {
@@ -166,9 +169,13 @@ export function* evaluateWithRegistry(
   ast: ProgAst,
   input: EvaluateInput,
   registry: ResolvedBuiltinRegistry,
+  undefinedReads?: UndefinedReads,
 ): EvaluateOutput {
-  const env = new Environment(null, registry);
-  yield* generateValues(env.evaluate(ast.expr, generateItems(input)));
+  const env = new Environment(null, registry, undefinedReads);
+  for (const item of env.evaluate(ast.expr, generateItems(input))) {
+    undefinedReads?.returned(item);
+    yield item.value;
+  }
 }
 
 /**
@@ -225,19 +232,74 @@ class Environment {
   private readonly vars: Record<string, Var>;
   private parent: Environment | null;
   private readonly builtins: ResolvedBuiltinRegistry;
+  private readonly undefinedReads: UndefinedReads | undefined;
 
   constructor(
     parent: Environment | null = null,
     builtins: ResolvedBuiltinRegistry = parent?.builtins ??
       resolveCoreRegistry(),
+    undefinedReads: UndefinedReads | undefined = parent?.undefinedReads,
   ) {
     this.parent = parent;
     this.builtins = builtins;
+    this.undefinedReads = undefinedReads;
     this.vars = Object.create(this.parent ? this.parent.vars : null);
   }
 
   extend() {
     return new Environment(this, this.builtins);
+  }
+
+  // The item a variable gives, or a `null` written in the formula.
+  private boundItem(value: any, fromUndefined?: boolean): Item {
+    const item: Item = createItem(value);
+    if (this.undefinedReads && fromUndefined) {
+      item.fromUndefined = true;
+    }
+    return item;
+  }
+
+  private readStaticPath(item: Item, path: string[]): Item {
+    return this.undefinedReads
+      ? this.undefinedReads.readPath(item, path)
+      : createItem(
+          accessStaticStringPath(item.value, path),
+          appendStaticPath(item.path, path),
+        );
+  }
+
+  // `value`, which `container` holds at `key`.
+  private heldItem(container: any, path: Path, key: any, value: any): Item {
+    const item: Item = createItem(value, [...path, key]);
+    if (
+      this.undefinedReads &&
+      value == null &&
+      this.undefinedReads.isUndefined(container, key)
+    ) {
+      item.fromUndefined = true;
+    }
+    return item;
+  }
+
+  private readIndex(target: Item, index: any): Item {
+    return this.heldItem(
+      target.value,
+      target.path,
+      index,
+      access(target.value, index),
+    );
+  }
+
+  private readVar(name: string): Item {
+    const { value, fromUndefined } = this.getVar(name);
+    return this.boundItem(value, fromUndefined);
+  }
+
+  // A builtin's result, given the arguments it was called with.
+  private callResult(name: string, args: Item[], value: any): Item {
+    return this.undefinedReads
+      ? this.undefinedReads.called(name, args, value)
+      : createItem(value);
   }
 
   getVar(name: string): Var {
@@ -249,8 +311,15 @@ class Environment {
     throw notDefinedError(name);
   }
 
-  setVar(name: string, value: any, scope: Environment = this) {
-    this.vars[name] = { scope, value };
+  setVar(
+    name: string,
+    value: any,
+    scope: Environment = this,
+    fromUndefined?: boolean,
+  ) {
+    this.vars[name] = fromUndefined
+      ? { scope, value, fromUndefined }
+      : { scope, value };
   }
 
   getVarValue(name: string) {
@@ -264,7 +333,7 @@ class Environment {
       case 'num':
       case 'bool':
       case 'null':
-        return createItem(ast.value);
+        return this.boundItem(ast.value, ast.type === 'null');
       case 'str':
         if (!ast.interpolated) {
           return createItem(ast.value);
@@ -273,28 +342,19 @@ class Environment {
       case 'format':
         return createItem(applyFormat(ast, item.value));
       case 'var':
-        return createItem(this.getVarValue(ast.name));
+        return this.readVar(ast.name);
       case 'index':
         if (ast.staticPath) {
-          return createItem(
-            accessStaticStringPath(item.value, ast.staticPath),
-            appendStaticPath(item.path, ast.staticPath),
-          );
+          return this.readStaticPath(item, ast.staticPath);
         }
         if (hasSingleOutput(ast.expr)) {
           const target = this.evaluateSingle(ast.expr, item);
           if (typeof ast.index === 'string') {
-            return createItem(access(target.value, ast.index), [
-              ...target.path,
-              ast.index,
-            ]);
+            return this.readIndex(target, ast.index);
           }
           if (hasSingleOutput(ast.index)) {
             const index = this.evaluateSingle(ast.index, item);
-            return createItem(access(target.value, index.value), [
-              ...target.path,
-              index.value,
-            ]);
+            return this.readIndex(target, index.value);
           }
         }
         break;
@@ -364,7 +424,7 @@ class Environment {
       return;
     }
 
-    const rootItem = createItem(item.value);
+    const rootItem = this.boundItem(item.value, item.fromUndefined);
 
     if (arity === 1) {
       const arg0 = this.evaluateFilterArg(ast.args[0], rootItem);
@@ -432,7 +492,7 @@ class Environment {
       return;
     }
 
-    const rootItem = createItem(item.value);
+    const rootItem = this.boundItem(item.value, item.fromUndefined);
 
     if (arity === 1) {
       const arg0 = this.evaluateFilterArg(ast.args[0], rootItem);
@@ -442,7 +502,7 @@ class Environment {
         chargeStringScan(a0.value);
         for (const value of bareFilter(item.value, a0.value)) {
           checkRuntimeBudget();
-          yield createItem(chargeCreated(value));
+          yield this.callResult(ast.name, [a0], chargeCreated(value));
         }
       }
       return;
@@ -459,7 +519,7 @@ class Environment {
           chargeStringScan(a1.value);
           for (const value of bareFilter(item.value, a0.value, a1.value)) {
             checkRuntimeBudget();
-            yield createItem(chargeCreated(value));
+            yield this.callResult(ast.name, [a0, a1], chargeCreated(value));
           }
         }
       }
@@ -480,7 +540,7 @@ class Environment {
         ...combination.map((arg) => arg.value),
       )) {
         checkRuntimeBudget();
-        yield createItem(chargeCreated(value));
+        yield this.callResult(ast.name, combination, chargeCreated(value));
       }
     }
   }
@@ -503,7 +563,7 @@ class Environment {
         for (const stepItem of stepItems) {
           checkRuntimeBudget();
           const scope = this.extend();
-          scope.setVar(ast.var, stepItem.value);
+          scope.setVar(ast.var, stepItem.value, scope, stepItem.fromUndefined);
           let empty = true;
           for (const update of scope.evaluate(ast.update, single(res))) {
             checkRuntimeBudget();
@@ -552,9 +612,13 @@ class Environment {
             checkRuntimeBudget();
             const right = this.evaluateSingle(ast.right, item);
             const left = this.evaluateSingle(ast.left, item);
-            yield createItem(
-              applyNormalBinaryOperator(ast.operator, left.value, right.value),
+            const value = applyNormalBinaryOperator(
+              ast.operator,
+              left.value,
+              right.value,
             );
+            this.undefinedReads?.joined(left.value, right.value, value);
+            yield createItem(value);
           }
           break;
         }
@@ -568,7 +632,12 @@ class Environment {
           } else if (
             isBinaryOperatorType(ast.operator, BinaryOperatorType.normal)
           ) {
-            yield* evaluateNormalBinaryOperator(ast.operator, left, right);
+            yield* evaluateNormalBinaryOperator(
+              ast.operator,
+              left,
+              right,
+              this.undefinedReads,
+            );
           } else if (
             isBinaryOperatorType(ast.operator, BinaryOperatorType.boolean)
           ) {
@@ -651,7 +720,7 @@ class Environment {
       case 'null':
         for (const _item of input) {
           checkRuntimeBudget();
-          yield createItem(ast.value);
+          yield this.boundItem(ast.value, ast.type === 'null');
         }
         break;
       case 'format':
@@ -688,7 +757,7 @@ class Environment {
               switch (argDefAst.type) {
                 case 'varArg':
                   argSets.push(
-                    collectValues(this.evaluate(argExprAst, single(item))),
+                    Array.from(this.evaluate(argExprAst, single(item))),
                   );
                   break;
                 case 'filterArg': {
@@ -707,10 +776,16 @@ class Environment {
             for (const combination of generateCombinations(argSets)) {
               checkRuntimeBudget();
               const scope =
-                def.scope?.extend() ?? new Environment(null, this.builtins);
+                def.scope?.extend() ??
+                new Environment(null, this.builtins, this.undefinedReads);
               for (let i = 0; i < arity; i++) {
                 const argDefAst = def.value.args[i];
-                scope.setVar(argDefAst.name, combination[i], this);
+                if (argDefAst.type === 'varArg') {
+                  const { value, fromUndefined }: Item = combination[i];
+                  scope.setVar(argDefAst.name, value, this, fromUndefined);
+                } else {
+                  scope.setVar(argDefAst.name, combination[i], this);
+                }
               }
               const body = scope.evaluate(def.value.body, single(item));
               yield* (def.value as { [UNCOUNTED_DEF]?: true })[UNCOUNTED_DEF]
@@ -778,7 +853,7 @@ class Environment {
       case 'var':
         for (const _item of input) {
           checkRuntimeBudget();
-          yield createItem(this.getVarValue(ast.name));
+          yield this.readVar(ast.name);
         }
         break;
       case 'varDeclaration':
@@ -792,17 +867,19 @@ class Environment {
             for (let i = 0; i < ast.destructuring.length; i++) {
               const destructuring = ast.destructuring[i];
               try {
-                for (const vars of this.destructureValue(
-                  val.value,
-                  destructuring,
-                )) {
+                for (const vars of this.destructure(val, destructuring)) {
                   checkRuntimeBudget();
                   const scope = this.extend();
                   for (const varName of allVarNames) {
                     scope.setVar(varName, null);
                   }
-                  for (const [varName, varValue] of Object.entries(vars)) {
-                    scope.setVar(varName, varValue);
+                  for (const [varName, held] of Object.entries(vars)) {
+                    scope.setVar(
+                      varName,
+                      held.value,
+                      scope,
+                      held.fromUndefined,
+                    );
                   }
                   yield* scope.evaluate(ast.next, single(item));
                 }
@@ -852,10 +929,7 @@ class Environment {
         if (ast.staticPath) {
           for (const item of input) {
             checkRuntimeBudget();
-            yield createItem(
-              accessStaticStringPath(item.value, ast.staticPath),
-              appendStaticPath(item.path, ast.staticPath),
-            );
+            yield this.readStaticPath(item, ast.staticPath);
           }
           break;
         }
@@ -864,17 +938,11 @@ class Environment {
           for (const val of this.evaluate(ast.expr, single(item))) {
             checkRuntimeBudget();
             if (typeof ast.index === 'string') {
-              yield createItem(access(val.value, ast.index), [
-                ...val.path,
-                ast.index,
-              ]);
+              yield this.readIndex(val, ast.index);
             } else {
               for (const index of this.evaluate(ast.index, single(item))) {
                 checkRuntimeBudget();
-                yield createItem(access(val.value, index.value), [
-                  ...val.path,
-                  index.value,
-                ]);
+                yield this.readIndex(val, index.value);
               }
             }
           }
@@ -936,7 +1004,12 @@ class Environment {
               case 'array':
                 for (let i = 0; i < (value as unknown[]).length; i++) {
                   checkRuntimeBudget();
-                  yield createItem((value as unknown[])[i], [...basePath, i]);
+                  yield this.heldItem(
+                    value,
+                    basePath,
+                    i,
+                    (value as unknown[])[i],
+                  );
                 }
                 break;
               case 'object':
@@ -944,7 +1017,7 @@ class Environment {
                   value as Record<string, unknown>,
                 )) {
                   checkRuntimeBudget();
-                  yield createItem(entryValue, [...basePath, key]);
+                  yield this.heldItem(value, basePath, key, entryValue);
                 }
                 break;
               case 'null':
@@ -963,13 +1036,13 @@ class Environment {
               case 'array':
                 for (let i = 0; i < val.value.length; i++) {
                   checkRuntimeBudget();
-                  yield createItem(val.value[i], [...val.path, i]);
+                  yield this.heldItem(val.value, val.path, i, val.value[i]);
                 }
                 break;
               case 'object':
                 for (const [key, value] of Object.entries(val.value)) {
                   checkRuntimeBudget();
-                  yield createItem(value, [...val.path, key]);
+                  yield this.heldItem(val.value, val.path, key, value);
                 }
                 break;
               case 'null':
@@ -984,11 +1057,10 @@ class Environment {
         for (const item of input) {
           checkRuntimeBudget();
           if (ast.expr) {
-            yield createItem(
-              chargeCreated(
-                collectValues(this.evaluate(ast.expr, single(item))),
-              ),
-            );
+            const elements = Array.from(this.evaluate(ast.expr, single(item)));
+            const list = elements.map((element) => element.value);
+            this.undefinedReads?.built(list, elements.entries());
+            yield createItem(chargeCreated(list));
           } else {
             yield createItem([]);
           }
@@ -997,6 +1069,33 @@ class Environment {
       case 'object':
         for (const item of input) {
           checkRuntimeBudget();
+          if (this.undefinedReads) {
+            // Each key and value kept as an item, so the object can be told
+            // which of its values were `undefined`.
+            const parts = ast.entries.flatMap(({ key, value }) => [
+              typeof key === 'string'
+                ? [createItem(key)]
+                : Array.from(this.evaluate(key, single(item))),
+              value === undefined
+                ? [this.readIndex(item, key)]
+                : Array.from(this.evaluate(value, single(item))),
+            ]);
+            for (const combination of generateCombinations(parts)) {
+              const entries: [string, Item][] = [];
+              for (let i = 0; i < combination.length; i += 2) {
+                entries.push([combination[i].value, combination[i + 1]]);
+              }
+              const object = Object.fromEntries(
+                entries.map(([key, { value }]) => [key, value]),
+              );
+              this.undefinedReads.built(
+                object,
+                Object.entries(Object.fromEntries(entries)),
+              );
+              yield createItem(chargeCreated(object));
+            }
+            continue;
+          }
           yield* generateItems(
             chargeEach(
               generateObjects(
@@ -1054,13 +1153,15 @@ class Environment {
     }
   }
 
-  *destructureValue(
-    val: any,
+  *destructure(
+    item: Item,
     destructuring: DestructuringAst,
-  ): IterableIterator<Record<string, any>> {
+  ): IterableIterator<Record<string, Item>> {
+    const val = item.value;
+    const held = (key: any) => this.heldItem(val, item.path, key, val[key]);
     switch (destructuring.type) {
       case 'var':
-        yield { [destructuring.name]: val };
+        yield { [destructuring.name]: item };
         break;
       case 'arrayDestructuring': {
         if (typeOf(val) !== 'array') {
@@ -1069,9 +1170,7 @@ class Environment {
           );
         }
         const results = destructuring.destructuring.map((_item, i) =>
-          Array.from(
-            this.destructureValue(val[i], destructuring.destructuring[i]),
-          ),
+          Array.from(this.destructure(held(i), destructuring.destructuring[i])),
         );
         for (const combination of generateCombinations(results)) {
           yield Object.assign({}, ...combination);
@@ -1089,7 +1188,7 @@ class Environment {
           if (entry.destructuring) {
             if (typeof entry.key === 'string') {
               return Array.from(
-                this.destructureValue(val[entry.key], entry.destructuring),
+                this.destructure(held(entry.key), entry.destructuring),
               );
             } else {
               const keys = collectValues(
@@ -1097,9 +1196,7 @@ class Environment {
               );
               return keys
                 .map((key) =>
-                  Array.from(
-                    this.destructureValue(val[key], entry.destructuring),
-                  ),
+                  Array.from(this.destructure(held(key), entry.destructuring)),
                 )
                 .flat();
             }
@@ -1107,9 +1204,8 @@ class Environment {
             const varName = entry.key.name;
             // Remove the initial $ sign to get the key
             const key = entry.key.name.substring(1);
-            const varValue = val[key];
 
-            return [{ [varName]: varValue }];
+            return [{ [varName]: held(key) }];
           }
         });
 

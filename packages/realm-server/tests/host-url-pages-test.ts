@@ -665,6 +665,30 @@ module(basename(import.meta.filename), function (hooks) {
       'and only its relationship stays, so each other link reads as empty',
     );
 
+    // Asked for only its links' ids, the read side-loads no linked card, so
+    // the relationships alone could name the cards they may not have.
+    let idsOnly = await request
+      .get(path)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('X-Boxel-Link-Shape', 'links-only');
+    assert.strictEqual(idsOnly.status, 200, idsOnly.text);
+    let idsOnlyIncluded = idsOnly.body.included ?? [];
+    assert.deepEqual(
+      idsOnlyIncluded,
+      [],
+      'read for ids only, no linked card is side-loaded',
+    );
+    let idsOnlyLinks = Object.keys(idsOnly.body.data.relationships ?? {});
+    assert.true(
+      idsOnlyLinks.includes('kept'),
+      'read for ids only, the link to a card they may read stays',
+    );
+    assert.deepEqual(
+      idsOnlyLinks.filter((link) => ['pick', 'vaulted'].includes(link)),
+      [],
+      'read for ids only, no relationship names a card they may not read or load',
+    );
+
     let owner = await request
       .get(path)
       .set('Accept', SupportedMimeType.CardJson)
@@ -680,6 +704,178 @@ module(basename(import.meta.filename), function (hooks) {
       ['about', 'memo', 'secret', 'vault-item'],
       'the owner is sent each',
     );
+  });
+
+  test("a visitor's search leaves out the linked cards they may not read or load, on the realm and across realms, and a signed-in reader's keeps them", async function (assert) {
+    // The Front page and the Outer page, which links to the Front page.
+    let query = {
+      filter: { 'item.on': { module: `${GOVERNED}front`, name: 'Front' } },
+      fields: { entry: ['item'] },
+    };
+    let realmSearch = () =>
+      request
+        .post(`${new URL(GOVERNED).pathname}_search`)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY');
+    let federatedSearch = request
+      .post('/_federated-search')
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Content-Type', 'application/json')
+      .set('X-HTTP-Method-Override', 'QUERY')
+      .set('X-Forwarded-For', '203.0.113.9')
+      .send({ ...query, realms: [GOVERNED] });
+    let names = (body: { included?: { id: string }[] }) =>
+      (body.included ?? []).map((r) => r.id.replace(/^.*\//, '')).sort();
+    let frontLinks = (body: {
+      included?: { id: string; relationships?: Record<string, unknown> }[];
+    }) =>
+      Object.keys(
+        body.included?.find((r) => r.id === `${GOVERNED}front`)
+          ?.relationships ?? {},
+      ).sort();
+
+    for (let [route, visitor] of [
+      [
+        'the realm',
+        await realmSearch().set('X-Forwarded-For', '203.0.113.9').send(query),
+      ],
+      ['across realms', await federatedSearch],
+    ] as const) {
+      assert.strictEqual(visitor.status, 200, visitor.text);
+      assert.deepEqual(
+        names(visitor.body),
+        ['about', 'front', 'outer'],
+        `searching ${route}, both rows stay, the Front page though it is also a linked card, and only the linked card they may read is side-loaded`,
+      );
+      assert.deepEqual(
+        frontLinks(visitor.body),
+        ['kept'],
+        `searching ${route}, only its relationship stays, so each other link reads as empty`,
+      );
+    }
+
+    // Asked for only its links' ids, the search side-loads no linked card, so
+    // the relationships alone could name the cards they may not have.
+    for (let [route, visitor] of [
+      [
+        'the realm',
+        await realmSearch()
+          .set('X-Forwarded-For', '203.0.113.9')
+          .set('X-Boxel-Link-Shape', 'links-only')
+          .send(query),
+      ],
+      [
+        'across realms',
+        await request
+          .post('/_federated-search')
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('X-Forwarded-For', '203.0.113.9')
+          .set('X-Boxel-Link-Shape', 'links-only')
+          .send({ ...query, realms: [GOVERNED] }),
+      ],
+    ] as const) {
+      assert.strictEqual(visitor.status, 200, visitor.text);
+      assert.deepEqual(
+        names(visitor.body),
+        ['front', 'outer'],
+        `searching ${route} for ids only, only the rows are sent`,
+      );
+      let links = frontLinks(visitor.body);
+      assert.true(
+        links.includes('kept'),
+        `searching ${route} for ids only, the link to a card they may read stays`,
+      );
+      assert.deepEqual(
+        links.filter((link) => ['pick', 'vaulted'].includes(link)),
+        [],
+        `searching ${route} for ids only, no relationship names a card they may not read or load`,
+      );
+    }
+
+    let owner = await realmSearch()
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(governedRealm(), OWNER, ['read', 'write', 'realm-owner'])}`,
+      )
+      .send(query);
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.deepEqual(
+      names(owner.body),
+      ['about', 'front', 'memo', 'outer', 'secret', 'vault-item'],
+      'the owner is sent each',
+    );
+    assert.deepEqual(frontLinks(owner.body), [
+      'elsewhere',
+      'kept',
+      'pick',
+      'vaulted',
+    ]);
+  });
+
+  test("a visitor's search answers its rows' query fields with what their own search finds, count included", async function (assert) {
+    let query = {
+      filter: { 'item.on': { module: `${GOVERNED}shelf`, name: 'Shelf' } },
+      fields: { entry: ['item'] },
+    };
+    type Body = {
+      included?: {
+        id: string;
+        relationships?: Record<string, { meta?: { total?: number } }>;
+      }[];
+    };
+    let total = (body: Body, name: string) =>
+      body.included?.find((r) => r.id === `${GOVERNED}shelf`)?.relationships?.[
+        name
+      ]?.meta?.total;
+    let realmSearch = () =>
+      request
+        .post(`${new URL(GOVERNED).pathname}_search`)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY');
+
+    let owner = await realmSearch()
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(governedRealm(), OWNER, ['read', 'write', 'realm-owner'])}`,
+      )
+      .send(query);
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.strictEqual(total(owner.body, 'secrets'), 2);
+    let ownerHomes = total(owner.body, 'homes');
+    assert.true((ownerHomes ?? 0) > 1, 'the owner is told several Homes match');
+
+    for (let [route, visitor] of [
+      [
+        'the realm',
+        await realmSearch().set('X-Forwarded-For', '203.0.113.9').send(query),
+      ],
+      [
+        'across realms',
+        await request
+          .post('/_federated-search')
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('X-Forwarded-For', '203.0.113.9')
+          .send({ ...query, realms: [GOVERNED] }),
+      ],
+    ] as const) {
+      assert.strictEqual(visitor.status, 200, visitor.text);
+      assert.strictEqual(
+        total(visitor.body, 'secrets'),
+        0,
+        `searching ${route}, a visitor, who may not search Secrets, is told none match`,
+      );
+      assert.strictEqual(
+        total(visitor.body, 'homes'),
+        ownerHomes,
+        `searching ${route}, a visitor, who may search Homes, is told as many`,
+      );
+    }
   });
 
   test("a visitor's card+json read answers its query fields with what their own search finds, count included", async function (assert) {
@@ -1030,6 +1226,98 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test("a visitor's card+html read is served the markup rendered for visitors, and none once the realm's epoch moves, while a signed-in reader keeps the realm's own", async function (assert) {
+    await query(db, [
+      `UPDATE prerendered_html
+          SET isolated_html = '<p>Realm markup</p>',
+              publicly_readable_prerender_isolated_html = '<p>Visitor markup</p>'
+        WHERE url =`,
+      param(`${OPEN}landing.json`),
+      `AND type = 'instance'`,
+    ]);
+    let read = (authorization?: string, ifNoneMatch?: string) => {
+      let req = request
+        .get(`${new URL(OPEN).pathname}landing?format=isolated&fields=html`)
+        .set('Accept', SupportedMimeType.CardHtml);
+      if (authorization) req = req.set('Authorization', authorization);
+      if (ifNoneMatch) req = req.set('If-None-Match', ifNoneMatch);
+      return req;
+    };
+    let markup = (text: string) =>
+      (
+        (JSON.parse(text).included ?? []) as {
+          type: string;
+          attributes?: { html?: string | null };
+        }[]
+      )
+        .filter((resource) => resource.type === 'html')
+        .map((resource) => resource.attributes?.html ?? '')
+        .join('');
+
+    let visitor = await read();
+    assert.strictEqual(visitor.status, 200, visitor.text);
+    assert.true(markup(visitor.text).includes('Visitor markup'));
+    assert.false(markup(visitor.text).includes('Realm markup'));
+
+    let owner = await read(
+      `Bearer ${createJWT(realms.find((realm) => realm.url === OPEN)!, OWNER, [
+        'read',
+        'write',
+        'realm-owner',
+      ])}`,
+    );
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.true(markup(owner.text).includes('Realm markup'));
+    assert.notStrictEqual(
+      owner.headers.etag,
+      visitor.headers.etag,
+      "the realm's own markup and the visitor's have different validators",
+    );
+
+    await bumpPubliclyReadablePrerenderEpoch(db, OPEN);
+    let after = await read();
+    assert.strictEqual(after.status, 200, after.text);
+    assert.strictEqual(
+      markup(after.text),
+      '',
+      'the markup rendered before the move is not served',
+    );
+
+    // The copy rendered again under the new epoch, at the same generation.
+    await query(db, [
+      `UPDATE prerendered_html
+          SET publicly_readable_prerender_isolated_html = '<p>Revised visitor markup</p>',
+              publicly_readable_prerender_epoch =
+                (SELECT epoch FROM realm_publicly_readable_prerender_epoch WHERE realm_url =`,
+      param(OPEN),
+      `)
+        WHERE url =`,
+      param(`${OPEN}landing.json`),
+      `AND type = 'instance'`,
+    ]);
+    let rendered = await read(undefined, visitor.headers.etag);
+    assert.strictEqual(
+      rendered.status,
+      200,
+      'the validator issued before the move does not match',
+    );
+    assert.true(markup(rendered.text).includes('Revised visitor markup'));
+    assert.true(
+      /\bAuthorization\b/.test(rendered.headers.vary ?? ''),
+      'a shared cache keys the body on the credential',
+    );
+
+    // A realm with no host URL holds no copy rendered as a visitor, so such
+    // a caller reads the realm's own markup.
+    await query(db, [
+      `DELETE FROM realm_host_urls WHERE realm_id =`,
+      param(await realmIdFor(OPEN)),
+    ]);
+    let unhosted = await read();
+    assert.strictEqual(unhosted.status, 200, unhosted.text);
+    assert.true(markup(unhosted.text).includes('Realm markup'));
+  });
+
   test("a file's page on a host URL is served no stored markup, since only the realm's own rendering of it exists", async function (assert) {
     let [row] = (await query(db, [
       `SELECT isolated_html FROM prerendered_html WHERE url =`,
@@ -1046,6 +1334,15 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false(
       response.text.includes('The owner drew this file'),
       'the page renders in the browser as the visitor',
+    );
+
+    let read = await request
+      .get(`${new URL(OPEN).pathname}notes.md?format=isolated&fields=html`)
+      .set('Accept', SupportedMimeType.FileMetaHtml);
+    assert.strictEqual(read.status, 200, read.text);
+    assert.false(
+      read.text.includes('The owner drew this file'),
+      "a signed-out file-meta+html read is served none of the realm's markup",
     );
   });
 

@@ -331,6 +331,26 @@ export function runTests() {
           .doesNotExist('review column hidden');
       });
 
+      for (let format of ['isolated', 'edit'] as const) {
+        test(`a click on the hide-empty text toggles the switch once in ${format} format`, async function (assert) {
+          let text =
+            '[data-test-hide-empty-field] [data-test-boxel-field-label]';
+          await visitOperatorMode({ stacks: [[{ id: boardId, format }]] });
+          await waitFor(text);
+
+          await click(text);
+          assert
+            .dom('[data-test-hide-empty-switch]')
+            .hasAttribute('aria-checked', 'true')
+            .hasAria('label', 'Hide empty columns');
+
+          await click(text);
+          assert
+            .dom('[data-test-hide-empty-switch]')
+            .hasAttribute('aria-checked', 'false');
+        });
+      }
+
       test<TestContextWithSave>('collapsing a column updates the persisted collapsed state', async function (assert) {
         let savedBoardDocPromise = new Promise<any>((resolve) => {
           this.onSave((url, doc) => {
@@ -512,7 +532,6 @@ export function runTests() {
 
         // Turn hide-empty back off
         await click('[data-test-hide-empty-switch]');
-        await settled();
 
         assert
           .dom('[data-test-hide-empty-switch]')
@@ -641,7 +660,6 @@ export function runTests() {
 
         // Turn off hide-empty — reveals only the empty-hidden columns
         await click('[data-test-hide-empty-switch]');
-        await settled();
 
         assert
           .dom('[data-test-hide-empty-switch]')
@@ -703,7 +721,6 @@ export function runTests() {
         // Open sidebar and rename "To Do" → "Planning"
         await click('[data-test-configure-columns-btn]');
         await fillIn('[data-test-col-config-label="todo"]', 'Planning');
-        await settled();
 
         let afterLabelDoc = savedBoardDocs[savedBoardDocs.length - 1];
         let columnsAfterRename = afterLabelDoc?.data?.attributes?.columns;
@@ -730,7 +747,6 @@ export function runTests() {
         ) as HTMLInputElement;
         colorInput.value = '#ff0000';
         await triggerEvent(colorInput, 'input');
-        await settled();
 
         let afterColorDoc = savedBoardDocs[savedBoardDocs.length - 1];
         let columnsAfterRecolor = afterColorDoc?.data?.attributes?.columns;
@@ -776,7 +792,6 @@ export function runTests() {
 
         await click('[data-test-configure-columns-btn]');
         await click('[data-test-move-col-down-btn="todo"]');
-        await settled();
 
         let savedDoc = savedBoardDocs[savedBoardDocs.length - 1];
         let savedColumns = savedDoc?.data?.attributes?.columns;
@@ -838,7 +853,6 @@ export function runTests() {
 
         await click('[data-test-configure-columns-btn]');
         await fillIn('[data-test-col-config-wip="todo"]', '3');
-        await settled();
 
         let savedDoc = savedBoardDocs[savedBoardDocs.length - 1];
         let savedColumns = savedDoc?.data?.attributes?.columns;
@@ -938,7 +952,6 @@ export function runTests() {
 
         await click('[data-test-configure-columns-btn]');
         await fillIn('[data-test-col-config-label="high"]', 'Urgent');
-        await settled();
 
         let savedDoc = savedBoardDocs[savedBoardDocs.length - 1];
         let savedColumns = savedDoc?.data?.attributes?.columns;
@@ -1116,7 +1129,6 @@ export function runTests() {
           document.querySelectorAll('.ember-power-select-option'),
         ).find((el) => el.textContent?.includes('In Progress'));
         await click(inProgressOption as HTMLElement);
-        await settled();
 
         assert
           .dom(
@@ -1171,7 +1183,6 @@ export function runTests() {
           'ArrowRight',
         );
         await triggerKeyEvent('[data-test-kanban-board]', 'keydown', ' ');
-        await settled();
 
         assert
           .dom(`[data-kanban-column="in_progress"] [data-test-issue-id]`)
@@ -1214,7 +1225,6 @@ export function runTests() {
           'ArrowDown',
         );
         await triggerKeyEvent('[data-test-kanban-board]', 'keydown', ' ');
-        await settled();
 
         assert.deepEqual(
           backlogIds(),
@@ -1404,7 +1414,6 @@ export function runTests() {
             );
           }
           await triggerKeyEvent('[data-test-kanban-board]', 'keydown', ' ');
-          await settled();
 
           assert
             .dom('[data-kanban-column="uncategorized"] [data-test-issue-id]')

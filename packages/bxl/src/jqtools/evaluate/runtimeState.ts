@@ -617,6 +617,22 @@ function measure(value: unknown, sizes: WeakMap<object, number>): number {
   return size;
 }
 
+const NON_ASCII = /[\u0080-\uffff]/;
+// The most characters `toUpperCase` or `toLowerCase` gives for one it reads.
+const CASE_GROWTH = 3;
+
+/**
+ * Charges `text.toUpperCase()` or `text.toLowerCase()` before it runs. ASCII
+ * maps one to one and fast, so the scan charge for a long string covers it.
+ * Once a string holds anything else the mapping takes up to about 45ns a
+ * character, which is a unit of work, and can make the string longer.
+ */
+export function chargeCaseMapping(text: string): void {
+  if (!NON_ASCII.test(text)) return;
+  chargeAllocation(sizeOfString(text.length * CASE_GROWTH));
+  chargeWork(text.length);
+}
+
 // Values at least this large check the clock when they're charged.
 const LARGE_VALUE = 256 * 1024;
 

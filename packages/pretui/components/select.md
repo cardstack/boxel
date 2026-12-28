@@ -40,7 +40,7 @@ The selected row is a `--primary` fill; its text and checkmark are `--primary-fo
 
 ## Accessibility
 
-Governing pattern: APG **Combobox with listbox popup** (which is what ember-power-select implements) rather than the older Select-Only Combobox. Roles, `aria-expanded`, `aria-controls`, active-option tracking, Escape, arrow navigation, Home/End and typeahead all come from power-select, and they are genuinely good — this is the strongest argument for the retrofit.
+Governing pattern: APG **Combobox with listbox popup** (which is what ember-power-select implements) rather than the older Select-Only Combobox. Roles, `aria-expanded`, `aria-controls`, active-option tracking, arrow navigation, Home/End and typeahead all come from power-select, and they are genuinely good — this is the strongest argument for the retrofit. Escape is Pret UI's: the open list takes it in the capture phase, so it closes the list and nothing around the select hears the key.
 
 Gaps and cautions:
 
