@@ -378,6 +378,30 @@ module('Acceptance | automation view | key approvals', function (hooks) {
     assert.strictEqual(opened.length, 1, 'the same code opens the popup');
   });
 
+  test('Approve reads the code again on each press, since a call’s request can change with no event for the automation', async function (assert) {
+    view.answer = waitingOnViewer();
+    await openIsolated();
+    await waitFor(APPROVE, { timeout: 10000 });
+    assert.dom('[data-test-automation-approval-code]').hasText('K7-4QF');
+
+    view.approval = { lines: ['Request changed: Inbox list'], code: 'FG-HJK' };
+    await click(APPROVE);
+    await waitFor(`${APPROVE}:not([aria-disabled])`, { timeout: 10000 });
+    assert.deepEqual(opened, [], 'no popup opens beside the old code');
+    assert.dom('[data-test-automation-approval-code]').hasText('FG-HJK');
+    assert
+      .dom('[data-test-automation-approval-line]')
+      .hasText('Request changed: Inbox list');
+    assert
+      .dom('[data-test-automation-approval-changed]')
+      .includesText('the popup didn’t open');
+
+    await click(APPROVE);
+    await waitUntil(() => opened.length > 0, { timeout: 10000 });
+    assert.strictEqual(opened.length, 1, 'the code now shown opens the popup');
+    assert.dom('[data-test-automation-approval-changed]').hasNoText();
+  });
+
   test('a run that moves reads no code again, and a request that comes back never starts with the code already approved', async function (assert) {
     view.answer = waitingOnViewer();
     await openIsolated();
