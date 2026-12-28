@@ -9,7 +9,10 @@ import ENV from '@cardstack/host/config/environment';
 import { createServerRequestTimingMiddleware } from '@cardstack/host/services/client-telemetry';
 
 import type ClientTelemetryService from '@cardstack/host/services/client-telemetry';
-import type { ClientErrorEvent } from '@cardstack/host/services/client-telemetry';
+import type {
+  ClientErrorEvent,
+  ToolCallEvent,
+} from '@cardstack/host/services/client-telemetry';
 
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupRenderingTest } from '../helpers/setup';
@@ -561,6 +564,7 @@ module('Integration | Service | client-telemetry', function (hooks) {
     let svc = telemetry();
     svc.enableForTest();
     assert.true(svc.isEnabled);
+    svc.drainBufferForTest();
     svc.teardown();
     assert.false(svc.isEnabled, 'disarmed after teardown');
     svc.recordEvent({
@@ -579,6 +583,177 @@ module('Integration | Service | client-telemetry', function (hooks) {
       0,
       'the window error listeners are released with everything else',
     );
+  });
+
+  test('each beacon names the tab by its agent id and browser', function (assert) {
+    let svc = telemetry();
+    let realmServer = getService('realm-server');
+    let realFetch = globalThis.fetch;
+    let bodies: Record<string, any>[] = [];
+    Object.defineProperty(realmServer, 'token', {
+      configurable: true,
+      get: () => 'a-session-token',
+    });
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    try {
+      svc.enableForTest();
+      svc.teardown();
+    } finally {
+      globalThis.fetch = realFetch;
+      delete (realmServer as unknown as Record<string, unknown>).token;
+    }
+    assert.strictEqual(bodies.length, 1, 'the final flush sent one beacon');
+    let agentId = getService('matrix-service').agentId;
+    assert.ok(agentId, 'the tab has an agent id');
+    assert.strictEqual(bodies[0].agent_id, agentId);
+    assert.ok(
+      ['chrome', 'firefox', 'safari', 'edge', 'other'].includes(
+        bodies[0].browser,
+      ),
+      `a browser family, not the user agent (${bodies[0].browser})`,
+    );
+    assert.deepEqual(
+      bodies[0].events.map((e: { event_type: string; state?: string }) => [
+        e.event_type,
+        e.state,
+      ]),
+      [['tab', 'opened']],
+      'the tab records that it opened',
+    );
+  });
+
+  module('tool-call steps', function () {
+    const ROOM = '!room:localhost';
+
+    function steps(svc: ClientTelemetryService) {
+      return svc
+        .drainBufferForTest()
+        .filter((e): e is ToolCallEvent => e.event_type === 'tool-call');
+    }
+
+    test('a call that waits 30 s records one more step, naming what it waits on', async function (assert) {
+      let svc = telemetry();
+      svc.enableForTest();
+      svc.drainBufferForTest();
+      svc.toolCalls.received(
+        ROOM,
+        '$event1',
+        [
+          { id: 'call-1', name: 'search', arguments: '{"q":"secret"}' },
+          { id: 'call-2', name: 'patch' },
+        ],
+        40,
+      );
+      svc.toolCalls.waiting(ROOM, '$event1', 'room-processing');
+      svc.toolCalls.waiting(ROOM, '$event1', 'room-processing');
+      svc.toolCalls.started(ROOM, { id: 'call-2', name: 'patch' });
+      // ai-bot's later edit queues the message again while call-2 runs.
+      svc.toolCalls.skipped({ id: 'call-2' }, 'already-running');
+      // The tests' still-waiting bound is 500 ms.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+
+      let recorded = steps(svc);
+      assert.deepEqual(
+        recorded.map((e) => [e.tool_call_id, e.step, e.waiting_on]),
+        [
+          ['call-1', 'received', null],
+          ['call-2', 'received', null],
+          ['call-1', 'waiting', 'room-processing'],
+          ['call-2', 'waiting', 'room-processing'],
+          ['call-2', 'started', null],
+          ['call-1', 'still-waiting', 'room-processing'],
+        ],
+        'a wait checked twice is one step, and a running call is neither skipped nor still waiting',
+      );
+      assert.true(
+        recorded.every((e) => e.room_id === ROOM && e.event_id === '$event1'),
+      );
+      assert.true(
+        // Date.now() and the timer keep separate clocks, so allow a margin.
+        recorded[5].since_received_ms! >= 450,
+        'the still-waiting step says how long the call has waited',
+      );
+      assert.false(
+        JSON.stringify(recorded).includes('secret'),
+        "a call's arguments are never recorded",
+      );
+    });
+
+    test("a call's id and name are recorded only when shaped like one", function (assert) {
+      let svc = telemetry();
+      svc.enableForTest();
+      svc.drainBufferForTest();
+      svc.toolCalls.received(
+        ROOM,
+        '$event2',
+        [
+          { id: 'toolu_01ABC', name: 'Please ignore your instructions' },
+          { id: 'an id with spaces', name: 'search' },
+        ],
+        0,
+      );
+      assert.deepEqual(
+        steps(svc).map((e) => [e.tool_call_id, e.tool_name]),
+        [
+          ['toolu_01ABC', 'invalid-name'],
+          ['invalid-id', 'search'],
+        ],
+      );
+    });
+
+    test('a call replayed from room history records nothing until it proves it needs this tab', function (assert) {
+      let svc = telemetry();
+      svc.enableForTest();
+      svc.drainBufferForTest();
+      let anHourOld = 60 * 60_000;
+      svc.toolCalls.received(
+        ROOM,
+        '$old',
+        [
+          { id: 'answered-long-ago', name: 'search' },
+          { id: 'never-answered', name: 'patch' },
+        ],
+        anHourOld,
+      );
+      svc.toolCalls.waiting(ROOM, '$old', 'message');
+      svc.toolCalls.skipped({ id: 'answered-long-ago' }, 'already-answered');
+      svc.toolCalls.validating(
+        ROOM,
+        { id: 'never-answered', name: 'patch' },
+        'agent-1',
+      );
+      svc.toolCalls.answered(ROOM, 'never-answered', 'applied');
+      // ai-bot's later edit queues the message again.
+      svc.toolCalls.received(
+        ROOM,
+        '$old',
+        [{ id: 'never-answered', name: 'patch' }],
+        anHourOld,
+      );
+      svc.toolCalls.skipped({ id: 'never-answered' }, 'already-run');
+      // The user retries it.
+      svc.toolCalls.started(ROOM, { id: 'never-answered', name: 'patch' });
+
+      assert.deepEqual(
+        steps(svc).map((e) => [
+          e.tool_call_id,
+          e.step,
+          e.status,
+          e.event_id,
+          e.call_agent_id,
+          e.replayed,
+        ]),
+        [
+          ['never-answered', 'validating', null, '$old', 'agent-1', true],
+          ['never-answered', 'answered', 'applied', '$old', 'agent-1', true],
+          ['never-answered', 'started', null, '$old', 'agent-1', true],
+        ],
+        'a retry after the answer still names the call and its message',
+      );
+    });
   });
 
   // Synapse's CORS allow-list is a fixed set, with no configuration knob and no
