@@ -170,13 +170,29 @@ export class RealmModules {
   }
 
   // The IR and source of a module that a build or a lint running as `userId`
-  // reaches. It is read as the owner of the realm that holds it, but only when
-  // `userId` may read that realm; otherwise it answers as if the module weren't
-  // there.
+  // reaches.
   async read(
     identifier: RealmResourceIdentifier,
     userId: string,
   ): Promise<ModuleSource | 'missing' | 'non-realm'> {
+    let found = await this.readSource(identifier, userId);
+    return typeof found === 'string'
+      ? found
+      : {
+          ir: await this.#parse(found.url, found.source),
+          source: found.source,
+        };
+  }
+
+  // A module's authored source, with its URL and its realm's. It is read as the
+  // owner of the realm that holds it, but only when `userId` may read that
+  // realm; otherwise it answers as if the module weren't there.
+  async readSource(
+    identifier: RealmResourceIdentifier,
+    userId: string,
+  ): Promise<
+    { url: string; realmURL: string; source: string } | 'missing' | 'non-realm'
+  > {
     let url = this.depFor(identifier);
     let realm = url && (await this.owningRealm(url));
     if (!url || !realm) {
@@ -188,12 +204,7 @@ export class RealmModules {
     let found = await findModuleSource(identifier, url, (file) =>
       this.#readFile(file, realm),
     );
-    return found
-      ? {
-          ir: await this.#parse(found.url, found.source),
-          source: found.source,
-        }
-      : 'missing';
+    return found ? { ...found, realmURL: realm.realmURL } : 'missing';
   }
 
   async #mayRead(userId: string, realm: OwningRealm): Promise<boolean> {

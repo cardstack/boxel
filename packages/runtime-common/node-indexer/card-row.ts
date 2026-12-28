@@ -8,12 +8,7 @@ import {
   resolveRRIReference,
   rri,
 } from '../realm-identifiers.ts';
-import type {
-  CardFields,
-  LooseCardResource,
-  Meta,
-  Relationship,
-} from '../resource-types.ts';
+import type { CardFields, Meta, Relationship } from '../resource-types.ts';
 import { getSerializer, type SerializerName } from '../serializers/index.ts';
 import { maybeRelativeReference } from '../url.ts';
 import {
@@ -30,8 +25,6 @@ import {
 
 export interface CardRowInput extends ComputedFieldsInput {
   realmURL: URL;
-  // The card's own resource, as its file holds it.
-  resource: LooseCardResource;
 }
 
 // The part of a card's index row that comes from its file and its types alone.
@@ -52,8 +45,10 @@ const baseDefKey = '@cardstack/base/card-api/BaseDef';
 // the links whose targets the browser loaded (see `relativeTo`).
 //
 // Throws when the file holds a value its field can't, as hydrating the card
-// does; when the card has a computed field the Node indexer can't compute; and
-// when a formula runs out of time, which says nothing about its value.
+// does; when the card, or a linked card its formulas read, has a computed field
+// the Node indexer can't compute; when a linked card indexed without error has
+// a file the Node indexer can't read; and when a formula runs out of time,
+// which says nothing about its value.
 export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
   let stored = await readStoredFields(input.resource, input);
   let facts = await evaluateComputedFields(stored, input);

@@ -607,6 +607,9 @@ export interface RealmProcedureHost extends MatrixSignIn {
       duringPrerender: boolean;
       links: LinkStrategy;
       unshareableFormats: PrerenderedHtmlFormat[];
+      // The caller isn't signed in and the realm's policy scoped their search
+      // (see `SearchOpts.anonymousVisitor`).
+      anonymousVisitor?: AnonymousCaller;
       signal?: AbortSignal;
     },
   ): Promise<EntryCollectionDocument>;

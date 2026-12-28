@@ -439,7 +439,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
-      test("cannot remove the realm owner's read from PATCH /_permissions", async function (assert) {
+      test('cannot remove read from the user the realm is indexed as from PATCH /_permissions', async function (assert) {
         let response = await request
           .patch('/_permissions')
           .set('Accept', 'application/vnd.api+json')

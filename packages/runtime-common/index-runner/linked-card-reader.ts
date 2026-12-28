@@ -80,6 +80,11 @@ export interface LinkedCardReader {
   // registered prefix such as `@cardstack/base/`, with or without its
   // `.json` extension.
   read(id: string): Promise<LinkedCardSnapshotRead>;
+  // A linked file's metadata document, which describes the file as its index
+  // row does. Its committed row is read inside the snapshot and recorded as a
+  // card's is, and the document itself is fetched over HTTP, as the browser's
+  // index visit reads it. `id` is the file's URL or prefix-form identifier.
+  readFile(id: string): Promise<LinkedFileRead>;
   // The ids read over HTTP from another server, outside the snapshot, in
   // the order first read. A difference that traces to one is `superseded`.
   readonly offSnapshotReads: readonly string[];
@@ -111,6 +116,26 @@ export interface LinkedCardReader {
   // is after the card's visit (its `diagnostics.indexedAt`). Rows committed
   // together share a generation, which is why the second test needs it.
   readonly sameRealmReads: readonly SameRealmRead[];
+}
+
+// `content` is the file-meta document's JSON. A file that has no live row, or
+// no file on another server, is `not-found`, and an error is one a card read
+// would give for the same row or realm.
+export type LinkedFileRead =
+  | { status: 'found'; fileURL: string; content: string }
+  | { status: 'not-found' }
+  | Extract<LinkedCardSnapshotRead, { status: 'error' }>;
+
+interface CommittedRow {
+  url: string;
+  source_content_hash: string | null;
+  types: string[] | null;
+  has_error: boolean | null;
+  error_doc: SerializedError | null;
+  is_deleted: boolean | null;
+  generation: string | number | null;
+  indexed_at: string | number | null;
+  committed_at: string | number | null;
 }
 
 export interface SameRealmRead {
@@ -219,6 +244,7 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
   // One answer per target for the life of the snapshot, so a target read
   // twice reads as the same bytes both times.
   #reads = new Map<string, Promise<LinkedCardSnapshotRead>>();
+  #fileReads = new Map<string, Promise<LinkedFileRead>>();
   #realms = new Map<string, Promise<TargetRealm>>();
 
   constructor(
@@ -273,66 +299,76 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     return read;
   }
 
-  async #read(cardURL: string): Promise<LinkedCardSnapshotRead> {
-    let realm = await this.#targetRealm(cardURL);
-    switch (realm.kind) {
-      case 'archived':
-        return { status: 'error', reason: 'archived' };
-      case 'unreadable':
-        return {
-          status: 'error',
-          reason: realm.underPolicy ? 'unreadable-under-policy' : 'unreadable',
-        };
-      case 'other-server':
-        return await this.#readOffSnapshot(cardURL);
+  readFile(id: string): Promise<LinkedFileRead> {
+    let fileURL: string;
+    try {
+      let served = this.#virtualNetwork.toURL(id);
+      let url =
+        this.#virtualNetwork.mapURL(served, 'real-to-virtual') ?? served;
+      url.search = '';
+      url.hash = '';
+      fileURL = url.href;
+    } catch {
+      return Promise.resolve({ status: 'error', reason: 'read-failed' });
     }
-    // A deleted row is read too, so a target removed since the linking
-    // card's visit still says when it was removed.
-    let [row] = (await this.#query([
-      'SELECT i.url, i.source_content_hash, i.types, i.has_error, i.error_doc,',
-      'i.is_deleted, i.generation, i.indexed_at, c.committed_at',
-      'FROM boxel_index i LEFT JOIN realm_index_commits c',
-      'ON c.realm_url = i.realm_url AND c.generation = i.generation',
-      'WHERE (i.url =',
-      param(`${cardURL}.json`),
-      'OR i.file_alias =',
-      param(cardURL),
-      ") AND i.type = 'instance' AND i.realm_url =",
-      param(realm.url),
-      'LIMIT 1',
-    ])) as unknown as {
-      url: string;
-      source_content_hash: string | null;
-      types: string[] | null;
-      has_error: boolean | null;
-      error_doc: SerializedError | null;
-      is_deleted: boolean | null;
-      generation: string | number | null;
-      indexed_at: string | number | null;
-      committed_at: string | number | null;
-    }[];
-    // When the row became visible: its commit, or, once the ledger has
-    // pruned that commit, the row's own write, which is at most one pass
-    // earlier.
-    let committedAt = row?.committed_at ?? row?.indexed_at;
-    let writtenAt = committedAt == null ? null : Number(committedAt);
-    if (realm.url === this.#realmURL.href) {
-      this.#sameRealmReads.set(cardURL, {
-        generation: row?.generation == null ? null : Number(row.generation),
-        writtenAt,
-      });
+    let read = this.#fileReads.get(fileURL);
+    if (!read) {
+      read = this.#readFile(fileURL);
+      this.#fileReads.set(fileURL, read);
+    }
+    return read;
+  }
+
+  async #readFile(fileURL: string): Promise<LinkedFileRead> {
+    let committed = await this.#committedRow(
+      fileURL,
+      ['i.url =', param(fileURL)],
+      'file',
+    );
+    if (committed.kind === 'other-server') {
+      this.#offSnapshotReads.add(fileURL);
+    } else if (committed.kind === 'row') {
+      let missing = this.#missingRead(committed.row);
+      if (missing) {
+        return missing;
+      }
     } else {
-      this.#crossRealmReads.set(cardURL, writtenAt);
+      return committed.read;
     }
-    if (!row || row.is_deleted) {
-      return { status: 'not-found' };
+    // The realm builds the document from the same row, unless a pass has
+    // re-indexed the file since the snapshot was taken.
+    let file = await this.#fetchSource(fileURL, SupportedMimeType.FileMeta);
+    switch (file.status) {
+      case 'found':
+        return { status: 'found', fileURL, content: file.content };
+      case 'not-found':
+        return { status: 'not-found' };
+      default:
+        return { status: 'error', reason: file.status };
     }
-    if (row.has_error) {
-      return {
-        status: 'error',
-        reason: 'error-row',
-        ...(row.error_doc ? { error: row.error_doc } : {}),
-      };
+  }
+
+  async #read(cardURL: string): Promise<LinkedCardSnapshotRead> {
+    let committed = await this.#committedRow(
+      cardURL,
+      [
+        'i.url =',
+        param(`${cardURL}.json`),
+        'OR i.file_alias =',
+        param(cardURL),
+      ],
+      'instance',
+    );
+    if (committed.kind === 'other-server') {
+      return await this.#readOffSnapshot(cardURL);
+    }
+    if (committed.kind === 'refused') {
+      return committed.read;
+    }
+    let { row } = committed;
+    let missing = this.#missingRead(row);
+    if (!row || missing) {
+      return missing ?? { status: 'not-found' };
     }
 
     let file = await this.#fetchSource(row.url);
@@ -361,6 +397,84 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
       types: row.types,
       offSnapshot: false,
     };
+  }
+
+  // The target's committed row in its realm on this server, live or deleted,
+  // once its realm is one the indexing realm's identity can read. A deleted
+  // row is read too, so a target removed since the linking card's visit
+  // still says when it was removed. `match` picks the row by its URL.
+  async #committedRow(
+    id: string,
+    match: Expression,
+    type: 'instance' | 'file',
+  ): Promise<
+    | { kind: 'row'; row: CommittedRow | undefined }
+    | { kind: 'refused'; read: Extract<LinkedFileRead, { status: 'error' }> }
+    | { kind: 'other-server' }
+  > {
+    let realm = await this.#targetRealm(id);
+    switch (realm.kind) {
+      case 'archived':
+        return {
+          kind: 'refused',
+          read: { status: 'error', reason: 'archived' },
+        };
+      case 'unreadable':
+        return {
+          kind: 'refused',
+          read: {
+            status: 'error',
+            reason: realm.underPolicy
+              ? 'unreadable-under-policy'
+              : 'unreadable',
+          },
+        };
+      case 'other-server':
+        return { kind: 'other-server' };
+    }
+    let [row] = (await this.#query([
+      'SELECT i.url, i.source_content_hash, i.types, i.has_error, i.error_doc,',
+      'i.is_deleted, i.generation, i.indexed_at, c.committed_at',
+      'FROM boxel_index i LEFT JOIN realm_index_commits c',
+      'ON c.realm_url = i.realm_url AND c.generation = i.generation',
+      'WHERE (',
+      ...match,
+      type === 'file' ? ") AND i.type = 'file'" : ") AND i.type = 'instance'",
+      'AND i.realm_url =',
+      param(realm.url),
+      'LIMIT 1',
+    ] as Expression)) as unknown as CommittedRow[];
+    // When the row became visible: its commit, or, once the ledger has
+    // pruned that commit, the row's own write, which is at most one pass
+    // earlier.
+    let committedAt = row?.committed_at ?? row?.indexed_at;
+    let writtenAt = committedAt == null ? null : Number(committedAt);
+    if (realm.url === this.#realmURL.href) {
+      this.#sameRealmReads.set(id, {
+        generation: row?.generation == null ? null : Number(row.generation),
+        writtenAt,
+      });
+    } else {
+      this.#crossRealmReads.set(id, writtenAt);
+    }
+    return { kind: 'row', row };
+  }
+
+  // What a read of a row with no live, indexed target gives.
+  #missingRead(
+    row: CommittedRow | undefined,
+  ): Exclude<LinkedFileRead, { status: 'found' }> | undefined {
+    if (!row || row.is_deleted) {
+      return { status: 'not-found' };
+    }
+    if (row.has_error) {
+      return {
+        status: 'error',
+        reason: 'error-row',
+        ...(row.error_doc ? { error: row.error_doc } : {}),
+      };
+    }
+    return undefined;
   }
 
   async #readOffSnapshot(cardURL: string): Promise<LinkedCardSnapshotRead> {
@@ -475,6 +589,7 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
 
   async #fetchSource(
     fileURL: string,
+    accept: string = SupportedMimeType.CardSource,
   ): Promise<
     | { status: 'found'; content: string; contentHash: string }
     | { status: 'not-found' }
@@ -490,7 +605,7 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     let response: Response;
     try {
       response = await this.#fetch(fileURL, {
-        headers: { Accept: SupportedMimeType.CardSource },
+        headers: { Accept: accept },
         signal,
       });
     } catch {

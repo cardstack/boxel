@@ -1,14 +1,14 @@
 // Turning a thrown thing into the fields a `client-error` telemetry event
 // reports. Everything here is pure: given the same `error` / `unhandledrejection`
-// event it always yields the same report, which is why it lives apart from the
-// instrument — the instrument owns how many events to emit and when, this owns
-// what a throw *is*.
+// event or caught error it always yields the same report, which is why it lives
+// apart from the instrument — the instrument owns how many events to emit and
+// when, this owns what a throw *is*.
 //
-// The two entry points are `reportFromErrorEvent` and `reportFromRejectionEvent`.
-// Both return the same shape, including a `signature` the instrument coalesces
-// repeats by. The host's instrument and the secure origin's both use them; the
-// secure origin passes `scrubMessage`, so no text a throw quotes leaves its
-// pages.
+// The entry points are `reportFromErrorEvent`, `reportFromRejectionEvent` and
+// `reportFromCaughtError`. All return the same shape, including a `signature` the
+// instrument coalesces repeats by. The host's instrument uses all three and the
+// secure origin's the first two; the secure origin passes `scrubMessage`, so no
+// text a throw quotes leaves its pages.
 
 import { truncate } from './truncate.ts';
 
@@ -36,7 +36,7 @@ const MAX_ERROR_STACK_LINE_CHARS = 500;
 // since a real url with a bundler prefix and escapes is long.
 const MAX_ERROR_FRAME_FIELD_CHARS = 300;
 
-export type ClientErrorKind = 'error' | 'unhandledrejection';
+export type ClientErrorKind = 'error' | 'unhandledrejection' | 'caught';
 
 // The fields a client-error event reports about the throw itself, plus the
 // identity repeats of it coalesce under.
@@ -86,10 +86,27 @@ export function reportFromRejectionEvent(
   event: Event,
   opts: ReportOptions = {},
 ): ErrorReport {
-  let { reason } = event as PromiseRejectionEvent;
+  return reportFromReason(
+    'unhandledrejection',
+    (event as PromiseRejectionEvent).reason,
+    opts,
+  );
+}
+
+// An error the app caught and handled. Like a rejection's reason, it can be
+// anything and carries no location of its own.
+export function reportFromCaughtError(error: unknown): ErrorReport {
+  return reportFromReason('caught', error, {});
+}
+
+function reportFromReason(
+  kind: ClientErrorKind,
+  reason: unknown,
+  opts: ReportOptions,
+): ErrorReport {
   let error = asErrorLike(reason);
   return buildReport(opts, {
-    kind: 'unhandledrejection',
+    kind,
     thrown: reason,
     message: error ? describeError(error) : stringifyReason(reason),
     stack: error?.stack,
