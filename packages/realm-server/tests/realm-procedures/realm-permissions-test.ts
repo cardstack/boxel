@@ -222,7 +222,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           body('everyone'),
           'The request body does not specify realm permissions correctly: permissions must be an object',
         ],
-        // An array's indices would otherwise be taken as user names.
+        // An array's indices aren't user names.
         [
           body([['read']]),
           'The request body does not specify realm permissions correctly: permissions must be an object',
