@@ -63,6 +63,40 @@ export class Order extends CardDef {
 }
 `;
 
+// Everything wrong here is in another module, but for the text of each field.
+const FAULTS = `import { CardDef, FieldDef, contains, field } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
+import { bxl, jq } from '@cardstack/bxl';
+import { Address, Fancy, addressOf } from '../parts';
+import { broken, pair, since, loop, sum } from '../helpers';
+import { Far, farOf } from '../ring-a';
+import { Round } from '../round-a';
+import { Sealed, sealed } from '${vault}secret';
+import { Unsaved, unsaved } from '../nowhere';
+
+export class Order extends CardDef {
+  @field price = contains(NumberField);
+  @field address = contains(Address);
+  @field fancy = contains(Fancy);
+  @field made = contains(addressOf);
+  @field asAddress = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Address }) });
+  @field asFancy = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Fancy }) });
+  @field broken = contains(NumberField, { computeVia: bxl.with({ broken })\`broken(Price)\` });
+  @field pair = contains(NumberField, { computeVia: bxl.with({ pair })\`pair(Price)\` });
+  @field since = contains(NumberField, { computeVia: bxl.with({ since })\`since(Price)\` });
+  @field loop = contains(NumberField, { computeVia: bxl.with({ loop })\`loop(Price)\` });
+  @field sum = contains(NumberField, { computeVia: bxl.with({ sum })\`sum(Price; 1)\` });
+  @field far = contains(Far);
+  @field farOf = contains(NumberField, { computeVia: bxl.with({ other: farOf })\`other(Price)\` });
+  @field round = contains(Round);
+  @field sealed = contains(Sealed);
+  @field sealedOf = contains(NumberField, { computeVia: bxl.with({ sealed })\`sealed(Price)\` });
+  @field unsaved = contains(Unsaved);
+  @field unsavedOf = contains(NumberField, { computeVia: bxl.with({ unsaved })\`unsaved(Price)\` });
+  @field asUnsaved = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Unsaved }) });
+}
+`;
+
 module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
   let realm: Realm;
   let db: PgAdapter;
@@ -84,6 +118,42 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             export const misnamed = fx\`def grossOf(amount): amount * 1.2;\`;
           `,
           'index.gts': `export { netOf as reexported } from './money';`,
+          'parts.gts': `
+            import { FieldDef } from '@cardstack/base/card-api';
+            import { Button } from '@cardstack/boxel-ui/components';
+            export class Address extends FieldDef {}
+            export class Fancy extends Button {}
+            export const addressOf = () => Address;
+          `,
+          'helpers.gts': `
+            import { jq } from '@cardstack/bxl';
+            export const broken = jq\`def broken(n): (n;\`;
+            export const pair = jq\`def pair(n): n; def other: 1;\`;
+            export const since = jq\`def since(d): now - d;\`;
+            export const loop = jq\`def loop(n): loop(n);\`;
+            export const sum = jq\`def sum(a; b): a + b;\`;
+          `,
+          // Two modules that re-export each other.
+          'ring-a.gts': `
+            import { fx } from '@cardstack/bxl';
+            export * from './ring-b';
+            export const farOf = fx\`def farOf(n): n;\`;
+          `,
+          'ring-b.gts': `
+            import { FieldDef } from '@cardstack/base/card-api';
+            export * from './ring-a';
+            export class Far extends FieldDef {}
+          `,
+          // Two classes that extend each other. The resolver has no reason code
+          // for a card that uses one, only an error.
+          'round-a.gts': `
+            import { Back } from './round-b';
+            export class Round extends Back {}
+          `,
+          'round-b.gts': `
+            import { Round } from './round-a';
+            export class Back extends Round {}
+          `,
         },
       },
       {
@@ -94,8 +164,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         },
         fileSystem: {
           'secret.gts': `
-            import { fx } from '@cardstack/bxl';
+            import { fx, jq } from '@cardstack/bxl';
+            import { Button } from '@cardstack/boxel-ui/components';
             export const secretOf = fx\`def secretOf(amount): amount * 0.5;\`;
+            export const sealed = jq\`def sealed(d): now - d;\`;
+            export class Sealed extends Button {}
           `,
         },
       },
@@ -200,18 +273,26 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     ]);
   });
 
-  test('a check of the definitions as written checks a key too, at its own line', async function (assert) {
-    // Prettier would drop two of these blank lines.
-    let source = SOURCE.replace('\n\nexport class', '\n\n\n\nexport class');
-    let response = await request
+  async function check(source: string, token?: string): Promise<LintResult> {
+    let post = request
       .post('/shop/_lint?check=definitions')
       .set('X-HTTP-Method-Override', 'QUERY')
       .set('Accept', 'application/json')
-      .set('X-Filename', 'orders/order.gts')
-      .set('Authorization', `Bearer ${sessionOf(reader)}`)
-      .send(source);
-    assert.strictEqual(response.status, 200);
-    let { messages, stage } = JSON.parse(response.text) as LintResult;
+      .set('X-Filename', 'orders/order.gts');
+    if (token) {
+      post.set('Authorization', `Bearer ${token}`);
+    }
+    let response = await post.send(source);
+    if (response.status !== 200) {
+      throw new Error(`_lint answered ${response.status}: ${response.text}`);
+    }
+    return JSON.parse(response.text);
+  }
+
+  test('a check of the definitions as written checks a key too, at its own line', async function (assert) {
+    // Prettier would drop two of these blank lines.
+    let source = SOURCE.replace('\n\nexport class', '\n\n\n\nexport class');
+    let { messages, stage } = await check(source, sessionOf(reader));
     assert.strictEqual(stage, 'browser-fallback');
     let lineOf = (text: string) =>
       source.slice(0, source.indexOf(text)).split('\n').length;
@@ -225,6 +306,42 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         }),
       ),
     );
+  });
+
+  // Each field of FAULTS that is reported, with its codes.
+  async function faults(token?: string) {
+    let lines = FAULTS.split('\n');
+    let found: Record<string, (string | undefined)[]> = {};
+    for (let { code, line } of (await check(FAULTS, token)).messages) {
+      let name = /@field (\w+)/.exec(lines[line - 1])?.[1] ?? `line ${line}`;
+      (found[name] ??= []).push(code);
+    }
+    return found;
+  }
+
+  const READABLE_FAULTS = {
+    fancy: ['non-realm-definition'],
+    made: ['class-factory'],
+    asFancy: ['bxl-options'],
+    broken: ['bxl-syntax'],
+    pair: ['helper-not-one-def'],
+    since: ['derive-call-banned'],
+    loop: ['recursive-helper'],
+    sum: ['helper-shadows-builtin'],
+    // Its module is one of two that re-export each other.
+    farOf: ['with-key-mismatch'],
+  };
+
+  test('what only another module can show is reported at the field that depends on it', async function (assert) {
+    assert.deepEqual(await faults(sessionOf(reader)), {
+      ...READABLE_FAULTS,
+      sealed: ['non-realm-definition'],
+      sealedOf: ['derive-call-banned'],
+    });
+  });
+
+  test('nothing is reported of a module the caller may not read', async function (assert) {
+    assert.deepEqual(await faults(), READABLE_FAULTS);
   });
 
   test('a helper in a realm the caller may not read is not checked', async function (assert) {
@@ -251,7 +368,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     }
   });
 
-  // Lints SOURCE with a database that answers as `execute` does, and gives the
+  // Lints FAULTS with a database that answers as `execute` does, and gives the
   // codes reported, the warnings logged and how often the database was asked.
   async function lintWith(execute: () => Promise<never>) {
     let warnings: string[] = [];
@@ -272,7 +389,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         },
       },
     } as unknown as TaskArgs)({
-      source: SOURCE,
+      source: FAULTS,
       filename: 'orders/order.gts',
       imports: { realmURL: shop, readAs: reader },
     });

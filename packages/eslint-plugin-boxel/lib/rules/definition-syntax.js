@@ -4,7 +4,7 @@ const { createRequire } = require('node:module');
 
 const { fixBxlStringForm } = require('../utils/bxl-string-form');
 const { definitionReferenceURL } = require('../utils/definition-reference');
-const { currentHelperNames } = require('../utils/helper-names');
+const { currentImportedTargets } = require('../utils/imported-targets');
 
 // What to say about each reason code this rule reports: those the module IR
 // parser gives (`unreadReasons` in
@@ -15,7 +15,7 @@ const REASONS = {
   'non-literal-extends':
     '`extends` must name a class: one you import, one in this module, or a member of a namespace import.',
   'class-factory':
-    'A definition must be a class declaration or a direct `enumField(…)` call, not a class expression or a class another function returns.',
+    "A definition, its parent and its fields' types must each be a class declaration that extends a card or field class, or a direct `enumField(…)` call, not a class expression or a class another function returns.",
   'field-initializer':
     'A `@field` must be set to a direct call to `contains`, `containsMany`, `linksTo` or `linksToMany`.',
   'non-reference-type':
@@ -49,6 +49,8 @@ const REASONS = {
     "The only option a BXL formula takes is `{ as: SomeField }`, where `SomeField` is a field definition this module exports, or the type of one of the card's own fields.",
   'helper-name-mismatch':
     'This helper is exported as `{{exported}}`, but its `def` is named `{{defName}}`. Give both the same name.',
+  'non-realm-definition':
+    "A parent class and a field's type must come from a module a realm serves, and so must every class they extend. `{{name}}` doesn't.",
   'unknown-serializer':
     "The platform has no serializer named '{{name}}'. Use one from the reference's list, or remove the line to store the value as it is.",
   'with-key-mismatch':
@@ -56,8 +58,9 @@ const REASONS = {
 };
 
 // The same for the codes `definitionProblems` gives for what a formula says.
+// `where` names the helper when the fault is inside one from another module.
 const FORMULA_REASONS = {
-  'bxl-syntax': "This isn't valid BXL: {{detail}}.",
+  'bxl-syntax': "{{where}}This isn't valid BXL: {{detail}}.",
   'helper-not-one-def':
     'A helper passed to `bxl.with` must be an `fx` or `jq` literal that holds one `def` and nothing after it.',
   'helper-shadows-builtin':
@@ -67,21 +70,21 @@ const FORMULA_REASONS = {
   'unknown-helper':
     "{{call}} isn't a BXL function or a helper passed to `bxl.with`, or gets the wrong number of arguments. A field is written `Price` or `.price`.",
   'derive-call-banned':
-    "A computed field can't call `{{name}}`. Its value may depend only on the card and the cards it links to.",
+    "{{where}}A computed field can't call `{{name}}`. Its value may depend only on the card and the cards it links to.",
   'derive-context-banned':
-    "A computed field can't read `{{name}}`. Its value may depend only on the card and the cards it links to.",
+    "{{where}}A computed field can't read `{{name}}`. Its value may depend only on the card and the cards it links to.",
   'derive-try-banned':
-    "A computed field can't use `try`. Use `?` instead, as in `(.raw | tonumber?) // 0`.",
+    "{{where}}A computed field can't use `try`. Use `?` instead, as in `(.raw | tonumber?) // 0`.",
   'derive-assignment-banned':
-    "A computed field can't assign with `{{name}}`. Return the new value instead.",
+    "{{where}}A computed field can't assign with `{{name}}`. Return the new value instead.",
   'derive-recursive-descent-banned':
-    "A computed field can't use `..`. Name the fields it reads.",
+    "{{where}}A computed field can't use `..`. Name the fields it reads.",
   'derive-control-flow-banned':
-    "A computed field can't use `label` or `break`. Collect the matches in a list and take the first.",
+    "{{where}}A computed field can't use `label` or `break`. Collect the matches in a list and take the first.",
   'derive-format-banned':
-    "A computed field can't use the format `{{name}}`. Use a function instead, such as `join` or `tojson`.",
+    "{{where}}A computed field can't use the format `{{name}}`. Use a function instead, such as `join` or `tojson`.",
   'derive-def-recursive':
-    "A `def` inside a formula or a helper can't call itself. Use `range`, `reduce` or `map`.",
+    "{{where}}A `def` inside a formula or a helper can't call itself. Use `range`, `reduce` or `map`.",
 };
 
 // The parser is TypeScript, so it is loaded when the rule first runs rather
@@ -111,10 +114,11 @@ function moduleReader() {
         // A module this parser can't parse has no markers. ESLint's parser or
         // the compiler says what is wrong with it.
         const ir = parseModuleIRSync(filename, source);
+        const imported = currentImportedTargets();
         return {
           imports: ir.imports,
-          markers: definitionMarkers(ir),
-          problems: definitionProblems(ir, currentHelperNames()),
+          markers: definitionMarkers(ir, imported),
+          problems: definitionProblems(ir, imported),
         };
       } catch (error) {
         if (error instanceof RangeError) {
@@ -161,7 +165,13 @@ function culprit(node, { code, name, key }) {
         unwrapTypes(member.value)?.value === name,
     );
   }
-  if (code === 'with-key-mismatch') {
+  if (code === 'non-realm-definition' || code === 'class-factory') {
+    return node?.superClass ?? firstArgument(node?.value ?? node?.init ?? node);
+  }
+  if (code === 'bxl-options') {
+    return node?.arguments?.[1];
+  }
+  if (key !== undefined) {
     const withCall = node?.tag ?? node?.callee;
     return unwrapTypes(withCall?.arguments?.[0])?.properties?.findLast(
       (property) => (property.key?.name ?? property.key?.value) === key,
@@ -170,10 +180,19 @@ function culprit(node, { code, name, key }) {
   return undefined;
 }
 
+// What a field call or an `enumField` call, marked or not, is given first.
+function firstArgument(value) {
+  const argument = unwrapTypes(unwrapTypes(value)?.arguments?.[0]);
+  return argument?.type === 'CallExpression'
+    ? firstArgument(argument)
+    : argument;
+}
+
 // What a message about a formula says beyond its code.
-function formulaData({ code, message, name, helper }) {
+function formulaData({ code, message, name, helper, isImported }) {
   return {
     name,
+    where: isImported ? `In the helper \`${helper}\`: ` : '',
     // Only the first line of a syntax error is about the formula's own text.
     // The rest, and the position, are of the program compiled from it.
     detail: message

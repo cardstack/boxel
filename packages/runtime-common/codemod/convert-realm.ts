@@ -7,9 +7,9 @@ import {
 } from '../definition-resolver/definition-markers.ts';
 import { realmModule } from '../definition-resolver/class-graph.ts';
 import {
-  importedHelperNames,
-  type ImportedHelperNames,
-} from '../definition-resolver/helper-names.ts';
+  importedTargets,
+  type ImportedTargets,
+} from '../definition-resolver/imported-targets.ts';
 import { contains } from '../definition-resolver/reasons.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
 import type { ModuleIR, Span } from '../module-ir/types.ts';
@@ -200,10 +200,10 @@ export async function convertRealm({
   }
   let outsideDefinitions: RealmReport['outsideDefinitions'] = [];
   for (let [url, { current }] of own) {
-    let helperNames = await importedHelperNames(current, (identifier) =>
+    let targets = await importedTargets(current, (identifier) =>
       modules.source(identifier),
     );
-    for (let { code, span } of syntaxReasons(current.ir, helperNames)) {
+    for (let { code, span } of syntaxReasons(current.ir, targets)) {
       comment(url, code, span);
       let place = placeOf(current.ir, span);
       if (!place) {
@@ -275,16 +275,13 @@ export async function convertRealm({
 
 // The module's markers and rejected names, but for the JavaScript bodies,
 // which have the translator's reasons.
-function syntaxReasons(
-  ir: ModuleIR,
-  helperNames: ImportedHelperNames,
-): ModuleReason[] {
+function syntaxReasons(ir: ModuleIR, targets: ImportedTargets): ModuleReason[] {
   return [
-    ...definitionMarkers(ir).map(({ reason, span }) => ({
+    ...definitionMarkers(ir, targets).map(({ reason, span }) => ({
       code: reason,
       span,
     })),
-    ...definitionProblems(ir, helperNames),
+    ...definitionProblems(ir, targets),
   ]
     .filter(({ code }) => code !== 'js-compute')
     .map(({ code, span }) => ({ code, span }));

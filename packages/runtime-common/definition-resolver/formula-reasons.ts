@@ -31,6 +31,8 @@ export interface FormulaReason extends Place {
   code: RejectCode;
   // Set for a reason the BXL analysis gives.
   violation?: BxlFormulaViolation;
+  // The `bxl.with` key whose value isn't one helper.
+  key?: string;
 }
 
 export type Literal = Pick<FormulaIR, 'mode' | 'source'>;
@@ -41,9 +43,13 @@ export interface HelperNode extends Omit<ResolvedHelper, 'calls'> {
   at: Place;
 }
 
-// What a formula passes to `bxl.with` under one key. `unread` is a helper from
-// a module the caller doesn't have.
-export type PassedHelper = Target | 'unread';
+// What a formula passes to `bxl.with` under one key. `helper` is one from a
+// module of which the caller has nothing else, and `unread` one the caller
+// can't tell anything about.
+export type PassedHelper =
+  | Target
+  | { kind: 'helper'; ir: ModuleAddress; helper: HelperIR }
+  | 'unread';
 
 export interface AuthoredFormula {
   reasons: FormulaReason[];
@@ -72,11 +78,17 @@ export function readAuthoredFormula(
       unread.push(key);
       continue;
     }
-    let declaring = target.kind === 'other' ? target.ir : undefined;
-    let helper = target.kind === 'other' ? target.helper : undefined;
+    let { ir: declaring, helper } =
+      target.kind === 'other' || target.kind === 'helper'
+        ? target
+        : { ir: undefined, helper: undefined };
     if (!declaring || !helper) {
       reasons.push(
-        interpolatedHelper(declaring) ?? { code: 'helper-not-one-def', ...at },
+        interpolatedHelper(target.kind === 'other' ? target.ir : undefined) ?? {
+          code: 'helper-not-one-def',
+          key,
+          ...at,
+        },
       );
       continue;
     }
@@ -91,6 +103,7 @@ export function readAuthoredFormula(
         code: holdsOneDef(helper)
           ? 'helper-name-mismatch'
           : 'helper-not-one-def',
+        key,
         ir: declaring,
         span: helper.span,
       });
@@ -147,7 +160,7 @@ export function holdsOneDef({ defName, mode, source }: HelperIR): boolean {
 // marker, which nothing ties to the export's name. So a value that isn't a
 // helper is taken for one when its module has such a marker outside every
 // class.
-function interpolatedHelper(
+export function interpolatedHelper(
   ir: ModuleIR | undefined,
 ): FormulaReason | undefined {
   let marker = ir?.unread.find(

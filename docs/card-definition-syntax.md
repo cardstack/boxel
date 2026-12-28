@@ -25,18 +25,30 @@ A lint message says what to change, then gives the reason code and a link to the
 
 > `computeVia` must be a BXL formula written here with `bxl`, not a function, a constant or a bare `fx` or `jq` literal. (js-compute: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#js-compute)
 
-Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reads one module at a time, so a module with no messages can still use a rejected form. It doesn't report `non-realm-definition`. It reports `bxl-options` for an option it can't read, but not for an `as` that names a class the formula can't use.
+Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reports on one module at a time. The `_lint` endpoint also looks up what that module's definitions import, to judge their parents, field types and helpers. An editor doesn't. Lint says nothing of an import it can't follow, so a module with no messages can still use a rejected form. [What lint can't tell](#what-lint-cant-tell) says when.
 
 A message about what a formula says points at the word at fault, or at the whole formula or helper when lint can't tell which word that is.
 
-Through Boxel's MCP connector, `boxel_create_files` and `boxel_edit_file` save the module and return these messages in the answer's `definitionSyntax`. A module lint skipped, as too large or for want of memory, is named in `notLinted` instead, with the reason in its `message`. `boxel_create_files` lints every file before it saves any, so it doesn't check a `bxl.with` key against a helper created in the same call.
+Through Boxel's MCP connector, `boxel_create_files` and `boxel_edit_file` save the module and return these messages in the answer's `definitionSyntax`. A module lint skipped, as too large or for want of memory, is named in `notLinted` instead, with the reason in its `message`. `boxel_create_files` lints every file before it saves any, so it doesn't check what a file imports from another file created in the same call.
 
-Some messages depend on where lint runs, on what it can see or on what it can fix:
+Where a message appears depends on where the problem is and on what lint can fix:
 
-- A formula that passes a helper from another module is checked in part, because lint doesn't read that helper's source. It reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs.
-- A fault inside a helper is reported in the helper's own module when a computed field there uses it, and once however many do.
-- `with-key-mismatch` needs the name after `def` in the helper. For a helper from another module, the `_lint` endpoint reads that module as it is saved in the realm, if you may read it, so save that module first. Otherwise the key isn't checked, and no message says so. An editor checks only helpers written in the same module.
+- A fault inside a helper is reported in the helper's own module when a computed field there uses it, and once however many do. When the helper comes from another module, the fault is reported at the helper's key in `bxl.with` too, and most of those messages start with `In the helper`. Fix it in the helper's module.
+- What is wrong with a class in another module, such as an `extends` or a `displayName` that can't be read, is reported only in that module, though it affects each definition that uses the class. So is a helper exported under another name than its `def`.
 - `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`, so a clean `boxel lint` doesn't mean the saved file is fixed. When the message stays, rewrite the formula by hand.
+
+### What lint can't tell
+
+The `_lint` endpoint reads the modules a definition's imports lead to as they are saved in their realms. It says nothing of an import when:
+
+- the module isn't saved yet, so save the modules a file imports from before you lint it
+- you may not read the module, or one it re-exports from or extends a class from
+- a module on the way doesn't parse or doesn't export the name, or a class in one leads back to itself through what it extends
+- the lookup takes longer than five seconds, in which case nothing that needs another realm module is reported
+
+An editor looks up no realm module. It reports a class or helper that comes from a package or another module outside every realm, since the import alone shows that.
+
+Of a formula that passes a helper lint couldn't look up, it reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs. No message says that something wasn't checked.
 
 ### Checking a file without changing it
 

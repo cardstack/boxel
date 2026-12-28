@@ -85,9 +85,9 @@ interface NodeDefinitionsArgs extends RealmModulesArgs {
 // A module's IR is cached by its content hash, for the life of the process,
 // which runs one `indexer_version`. So a module is parsed once however many
 // realms import it, and an IR is never stale: the source is read each time to
-// learn its hash. Its readers, the Node builder and the lint of a module that
-// imports BXL helpers, each keep their own, so it is not stored in the
-// `modules` table.
+// learn its hash. Its readers, the Node builder and the lint that looks up what
+// a module's definitions import, each keep their own, so it is not stored in
+// the `modules` table.
 export class RealmModules {
   #args: RealmModulesArgs;
   #realms: Promise<Realms> | undefined;
