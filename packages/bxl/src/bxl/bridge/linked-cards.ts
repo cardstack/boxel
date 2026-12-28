@@ -240,6 +240,12 @@ export interface LinkedFieldEvaluation {
    * `LinkedCompound` that holds it when it has a type of its own.
    */
   value: unknown;
+  /**
+   * Set when `value` is `null` where JavaScript computes `undefined`: the
+   * formula is a translation of JavaScript that gives it, or the field is a
+   * host's function that returned it, and the field's type has no empty value.
+   */
+  isUndefined?: true;
   /** Why `value` is `null` when the formula itself didn't produce it. */
   reason?: LinkedNullReason;
   /** The error message, when `reason` is `evaluation-error`. */
@@ -272,8 +278,9 @@ export interface LinkedEvaluationStats {
 
 export interface LinkedEvaluationPass {
   /**
-   * Evaluate one computed field of `card`. The card joins the pass, so a
-   * later link to its id reads these stored fields instead of the reader.
+   * Evaluate one computed field of `card`. The reader decides what a link to
+   * the card leads to, from its own fields too: where it finds the card, the
+   * link reads the stored fields given here and shares their computed values.
    * A pass reads one view of the realm, so a card's stored fields are fixed
    * for the pass: once it holds a card, by an earlier call or a link read,
    * that data is what every later call sees, whatever `card.fields` says.
@@ -408,7 +415,12 @@ class Pass implements LinkedEvaluationPass {
   #reader: LinkedCardReader;
   #libraries: BuiltinLibraryName[];
   #runtimeLimits: NativeRuntimeLimits | undefined;
+  // What a link to each card leads to, which only the reader decides.
   #cards = new Map<string, CardSlot>();
+  // The cards evaluated through the pass before a link to them was read. One
+  // the reader then finds is used for the link, so its computed values are
+  // shared.
+  #roots = new Map<string, RecordNode>();
   #compounds = new WeakMap<object, RecordNode>();
   #nodesByView = new WeakMap<object, RecordNode>();
   #programs = new Map<string, ProgramSlot>();
@@ -484,6 +496,9 @@ class Pass implements LinkedEvaluationPass {
               );
               return {
                 value: this.#toJSON(evaluated.value ?? null),
+                ...(evaluated.value === undefined
+                  ? { isUndefined: true as const }
+                  : {}),
                 ...(evaluated.reason ? { reason: evaluated.reason } : {}),
                 ...(evaluated.undefinedRead
                   ? { undefinedRead: true as const }
@@ -518,7 +533,11 @@ class Pass implements LinkedEvaluationPass {
             break;
         }
       }
-      await Promise.all([...this.#queued.values()].map((run) => run()));
+      // All of them end before one's failure is thrown, so none still uses the
+      // reader once the evaluation has failed.
+      let runs = [...this.#queued.values()].map((run) => run());
+      await Promise.allSettled(runs);
+      await Promise.all(runs);
       leaf = next;
     }
   }
@@ -574,10 +593,13 @@ class Pass implements LinkedEvaluationPass {
     if (slot?.state === 'found') {
       return slot.node;
     }
-    let node = this.#makeNode(card.id, card.type, card.fields, {
-      meta: card.meta,
-    });
-    this.#cards.set(card.id, { state: 'found', node });
+    let node = this.#roots.get(card.id);
+    if (!node) {
+      node = this.#makeNode(card.id, card.type, card.fields, {
+        meta: card.meta,
+      });
+      this.#roots.set(card.id, node);
+    }
     return node;
   }
 
@@ -877,18 +899,16 @@ class Pass implements LinkedEvaluationPass {
         this.#cards.delete(id);
         throw error;
       }
-      // The card may have joined the pass as a root while it was read.
-      if (this.#cards.get(id)?.state === 'found') {
-        return;
-      }
       this.#cards.set(
         id,
         read.status === 'found'
           ? {
               state: 'found',
-              node: this.#makeNode(id, read.type, read.fields, {
-                meta: read.meta,
-              }),
+              node:
+                this.#roots.get(id) ??
+                this.#makeNode(id, read.type, read.fields, {
+                  meta: read.meta,
+                }),
             }
           : { state: read.status },
       );
