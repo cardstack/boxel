@@ -44,6 +44,7 @@ Messages from `@cardstack/boxel/definition-syntax` name a form in a card or fiel
 - **They are warnings or errors depending on the realm server's rollout stage.** Warnings leave the exit code at 0. Errors make it 1, except with `boxel file lint --json`, which exits 0 whenever the lint ran: read `messages` there.
 - **`--json`** gives each one's `code`, `url` and `fixable`, and the result's `stage`: `shadow` means the rule is off, `browser-fallback` that it warns, and `node-only` that it errors. So a clean result at `shadow` says nothing about the definitions. With neither `stage` nor `definitionsNotChecked`, the realm server is too old to check a file as written: the lines are those after autofix, and problems autofix repairs aren't listed.
 - **"couldn't be checked as written"** on stderr (`definitionsNotChecked` in the JSON) gives the reason, usually a missing platform import, such as `field`, or a name imported twice. The file isn't clean then, even beside `No lint issues found`. Any definition problem still listed for the file is at its line after autofix. Fix the reason first (`--fix` repairs both), then lint again.
+- **"checked without the modules they import"** on stderr (`importsNotChecked` in the JSON) means the realm server gave up on looking up what the file imports, so a problem with a parent, field type or BXL helper from another module may be missing. The note isn't itself a problem to fix, but the file isn't known to be clean either: lint it again in a moment.
 
 <!-- generated:commands:start -->
 

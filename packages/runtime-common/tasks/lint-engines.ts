@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import Module from 'node:module';
 import { delimiter, extname, resolve } from 'node:path';
 
-import type { ImportedHelperNames } from '../definition-resolver/helper-names.ts';
+import type { ImportedTargets } from '../definition-resolver/imported-targets.ts';
 import type { LintMessage, LintResult } from './lint.ts';
 
 import { resolvePrettierConfig } from '../prettier-config.ts';
@@ -112,7 +112,7 @@ export async function loadEngines(
 interface LoadedESLint {
   eslint: any;
   // The plugin's, for the rule that checks what a module imports.
-  withHelperNames<T>(names: ImportedHelperNames | undefined, lint: () => T): T;
+  withImportedTargets<T>(names: ImportedTargets | undefined, lint: () => T): T;
   definitionReferenceURL(code: string): string;
 }
 
@@ -301,7 +301,7 @@ export async function lintOne(
   source: string,
   filename: string,
   onPass: (pass: LintPass) => void = () => {},
-  helperNames?: ImportedHelperNames,
+  importedTargets?: ImportedTargets,
 ): Promise<LintResult> {
   const ext = extname(filename).toLowerCase();
   const messages: LintMessage[] = [];
@@ -312,7 +312,7 @@ export async function lintOne(
   if (ESLINT_EXTENSIONS.has(ext)) {
     // 1. ESLint autofix — dedup imports, inject missing card-api imports,
     //    resolve template invokables, etc.
-    const fixed = await runESLint(working, filename, helperNames);
+    const fixed = await runESLint(working, filename, importedTargets);
     onPass('eslint-fix');
     if (typeof fixed.output === 'string' && fixed.output !== working) {
       working = fixed.output;
@@ -327,7 +327,7 @@ export async function lintOne(
     }
     // 3. Settle any fixes Prettier's reflow re-triggered, and collect the
     //    residual messages against the final formatted output.
-    const settled = await runESLint(working, filename, helperNames);
+    const settled = await runESLint(working, filename, importedTargets);
     onPass('eslint-settle');
     if (typeof settled.output === 'string' && settled.output !== working) {
       working = settled.output;
@@ -348,7 +348,7 @@ export async function lintOne(
       // The fixes can move the code ESLint reported on, so its messages are
       // collected again from the source this lint returns.
       if (eslintMessages.length > 0) {
-        const moved = await runESLint(working, filename, helperNames);
+        const moved = await runESLint(working, filename, importedTargets);
         onPass('eslint-settle');
         working = moved.output ?? working;
         eslintMessages = moved.messages;
@@ -387,13 +387,13 @@ export async function lintOne(
 export async function checkDefinitions(
   source: string,
   filename: string,
-  helperNames?: ImportedHelperNames,
+  importedTargets?: ImportedTargets,
 ): Promise<LintResult> {
   const messages: LintMessage[] = [];
   if (ESLINT_EXTENSIONS.has(extname(filename).toLowerCase())) {
     const { definitionReferenceURL } = await getESLint();
     const found = await checkingDefinitions.run(true, () =>
-      runESLint(source, filename, helperNames),
+      runESLint(source, filename, importedTargets),
     );
     // Definitions are recognized by what the module imports, so without an
     // import that a lint would add, problems are missed or misreported.
@@ -516,16 +516,16 @@ function toLintMessage(m: Linter.LintMessage): LintMessage {
 async function runESLint(
   source: string,
   filename: string,
-  helperNames: ImportedHelperNames | undefined,
+  importedTargets: ImportedTargets | undefined,
 ): Promise<{ output?: string; messages: Linter.LintMessage[] }> {
-  const { eslint, withHelperNames } = await getESLint();
+  const { eslint, withImportedTargets } = await getESLint();
   let filePath = resolve(LINT_ANCHOR, filename);
   // Host config has no .gjs parser override; lint as .gts (same parser).
   if (filePath.endsWith('.gjs')) {
     filePath = `${filePath.slice(0, -4)}.gts`;
   }
   try {
-    const results = await withHelperNames(helperNames, () =>
+    const results = await withImportedTargets(importedTargets, () =>
       eslint.lintText(source, { filePath }),
     );
     const r = results[0] ?? {};

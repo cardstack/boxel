@@ -4,12 +4,13 @@ import { computeContentHash } from '../content-hash.ts';
 import {
   definitionMarkers,
   definitionProblems,
+  type FormulaProblem,
 } from '../definition-resolver/definition-markers.ts';
 import { realmModule } from '../definition-resolver/class-graph.ts';
 import {
-  importedHelperNames,
-  type ImportedHelperNames,
-} from '../definition-resolver/helper-names.ts';
+  importedTargets,
+  type ImportedTargets,
+} from '../definition-resolver/imported-targets.ts';
 import { contains } from '../definition-resolver/reasons.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
 import type { ModuleIR, Span } from '../module-ir/types.ts';
@@ -202,11 +203,15 @@ export async function convertRealm({
   }
   let outsideDefinitions: RealmReport['outsideDefinitions'] = [];
   for (let [url, { current }] of own) {
-    let helperNames = await importedHelperNames(current, (identifier) =>
+    let targets = await importedTargets(current, (identifier) =>
       modules.source(identifier),
     );
-    for (let { code, span } of syntaxReasons(current.ir, helperNames)) {
-      comment(url, code, span);
+    for (let { code, span, from } of syntaxReasons(current.ir, targets)) {
+      // A fault inside a helper is fixed where the helper is.
+      let cause = from ?? { module: url, span };
+      if (own.has(cause.module)) {
+        comment(cause.module, code, cause.span);
+      }
       let place = placeOf(current.ir, span);
       if (!place) {
         if (
@@ -221,7 +226,7 @@ export async function convertRealm({
         field === undefined
           ? definitions.at(url, definition)
           : definitions.field(url, definition, field);
-      addReason(reasons, code, url, url);
+      addReason(reasons, code, cause.module, url);
     }
   }
   // A module with no reasons has no comments either: an earlier run's went when
@@ -276,20 +281,23 @@ export async function convertRealm({
 }
 
 // The module's markers and rejected names, but for the JavaScript bodies,
-// which have the translator's reasons.
+// which have the translator's reasons. `from` is where the fault is when it is
+// in another module's helper.
 function syntaxReasons(
   ir: ModuleIR,
-  helperNames: ImportedHelperNames,
-): ModuleReason[] {
+  targets: ImportedTargets,
+): (ModuleReason & Pick<FormulaProblem, 'from'>)[] {
   return [
-    ...definitionMarkers(ir).map(({ reason, span }) => ({
+    ...definitionMarkers(ir, targets).map(({ reason, span }) => ({
       code: reason,
       span,
     })),
-    ...definitionProblems(ir, helperNames),
-  ]
-    .filter(({ code }) => code !== 'js-compute')
-    .map(({ code, span }) => ({ code, span }));
+    ...definitionProblems(ir, targets).map((problem) => ({
+      code: problem.code,
+      span: problem.span,
+      ...('from' in problem ? { from: problem.from } : {}),
+    })),
+  ].filter(({ code }) => code !== 'js-compute');
 }
 
 function addReason(

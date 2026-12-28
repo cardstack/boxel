@@ -584,7 +584,8 @@ needs a `name` on its issue, or its violations are reported at the whole
 formula, and a new code needs a message in the rule and an entry in
 `docs/card-definition-syntax.md`.
 
-Lint has only one module, so it names the helpers imported from others in
+Lint may not have the helpers a module imports: an editor looks none up, and
+`_lint` can't follow every import. It names those it lacks in
 `unreadHelpers`. A violation one of them could explain is left out: a call by that name, whatever its arguments, and a call to another helper that is only out of order. A name also compiles differently when it is a helper without parameters, and either way can fail to parse where the other doesn't (`Tags[net: 3]`, `End + 1`). So `bxl-syntax` is reported only when the formula fails for every combination of the unread helpers it names, and never when it names more than six. Reporting a formula the resolver accepts is the failure to avoid
 here, so a new violation has to hold for every helper the unread one could be.
 
@@ -1194,12 +1195,16 @@ the `bxl-codemod` skill says how to use it.
   `canWriteRealm` true for the other. `files` then has the other realm's
   modules too, each with its `realm`, and those are written first. Once the
   helper is there, this realm converts with no such permission.
-- **It comments what module-local checks find:** the translator's reasons, the
-  parser's markers, and what `definitionProblems` finds wrong with a name or
-  inside a formula, as lint does. It doesn't run the definition resolver, so a
-  reason that takes more than one module to find, such as `non-realm-definition`
-  or a fault inside an imported helper, isn't in the report. `converted` says the codemod has nothing left to do in a
-  definition, not that the definition routes to Node.
+- **It comments what lint finds:** the translator's reasons, the parser's
+  markers, and what `definitionProblems` finds wrong with a name, a class or a
+  formula, given what the module's imports lead to. It doesn't run the
+  definition resolver, so a reason a definition gets from a class in another
+  module, such as a parent's `non-literal-display-name`, is in the report only
+  for that class. A fault inside an imported helper is the exception: each field
+  that passes the helper has the reason, which names the helper's module, and
+  the comment goes in that module when it is one to convert. `converted` says
+  the codemod has nothing left to do in a definition, not that the definition
+  routes to Node.
 
 The report is plain data. `realmReportMarkdown` in `codemod/realm-report.ts`
 renders it for the realm's owner. It holds names, module URLs, codes, counts and

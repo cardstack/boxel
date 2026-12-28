@@ -33,6 +33,8 @@ export interface DefinitionCheck {
   problems: Map<string, LintMessage[]>;
   /** Why each module that couldn't be checked wasn't. */
   notChecked: Map<string, string>;
+  /** Why each module that was checked was without what it imports. */
+  importsNotChecked: Map<string, string>;
 }
 
 /**
@@ -46,7 +48,11 @@ export async function checkDefinitions(
   realmUrl: string,
   modules: ModuleSource[],
 ): Promise<DefinitionCheck> {
-  let check: DefinitionCheck = { problems: new Map(), notChecked: new Map() };
+  let check: DefinitionCheck = {
+    problems: new Map(),
+    notChecked: new Map(),
+    importsNotChecked: new Map(),
+  };
   let ask = ({ path, source }: ModuleSource) =>
     requestLint(authenticator, realmUrl, source, path, 'definitions');
 
@@ -86,11 +92,16 @@ export async function checkDefinitions(
         check.notChecked.set(path, obstacle.message);
       } else {
         check.problems.set(path, messages);
+        if (answer.importsNotChecked) {
+          check.importsNotChecked.set(path, answer.importsNotChecked);
+        }
       }
     }
   });
   return check;
 }
+
+export type LintFindings = Pick<LintResult, 'messages' | 'importsNotChecked'>;
 
 // Whether an answer comes from a check whose rule is on.
 function reports({ stage }: LintResult): boolean {
@@ -98,15 +109,15 @@ function reports({ stage }: LintResult): boolean {
 }
 
 /**
- * An ordinary lint's messages for `path`, with its definition problems
+ * What an ordinary lint of `path` found, with its definition problems
  * replaced by those `check` found. An ordinary lint gives the lines of the text
  * it fixed and formatted, and leaves out the problems it fixed.
  */
 export function withCheckedDefinitions(
-  messages: LintMessage[],
+  { messages = [], importsNotChecked }: LintFindings,
   path: string,
   check: DefinitionCheck,
-): { messages: LintMessage[]; notChecked?: string } {
+): LintFindings & { messages: LintMessage[]; notChecked?: string } {
   let problems = check.problems.get(path);
   if (problems) {
     return {
@@ -114,7 +125,12 @@ export function withCheckedDefinitions(
         ...messages.filter(({ ruleId }) => ruleId !== DEFINITION_SYNTAX_RULE),
         ...problems,
       ],
+      importsNotChecked: check.importsNotChecked.get(path),
     };
   }
-  return { messages, notChecked: check.notChecked.get(path) };
+  return {
+    messages,
+    importsNotChecked,
+    notChecked: check.notChecked.get(path),
+  };
 }

@@ -87,7 +87,7 @@ Read these sections first, because they say whether the rest can be trusted:
 
 Then:
 
-- **What you need to change** groups the fields left by reason code. Each has a comment in the code after `--write`.
+- **What you need to change** groups the fields left by reason code. Each has a comment in the code after `--write`. When the fault is inside an imported helper, the comment is in the helper's module, and there is none if this run doesn't convert that module: the report names it.
 - **Functions that need a BXL version first** are in a realm or a file this run may not change. For one in the same realm, convert the realm's root instead of a directory in it. For one in another realm, add the helper there first, in that realm's own pull request, then run again.
 - **Constants copied into formulas:** each formula holds the constant's value. A later edit to the constant doesn't reach it.
 

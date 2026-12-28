@@ -32,7 +32,7 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
   'non-literal-extends':
     "This class extends a call or another expression. Extend a class by its name instead: write what the call adds as a class of its own, or put those fields in a FieldDef and contain it. An enumField's first argument follows the same rule.",
   'class-factory':
-    'This definition is built by a function or a class expression. Call enumField directly if that is what the function does. Otherwise declare the class: `export class Name extends FieldDef { … }`.',
+    "This definition, its parent or a field's type isn't declared as a card or field class: a function builds it, it is a class expression, or it extends no card or field class. Call enumField directly if that is what the function does. Otherwise declare the class: `export class Name extends FieldDef { … }`.",
   'field-initializer':
     'This field is set to something other than a field call. Write the call to contains, containsMany, linksTo or linksToMany here.',
   'non-reference-type':
