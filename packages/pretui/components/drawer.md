@@ -32,6 +32,8 @@ Pretui does _not_ attempt Vaul's drag-to-dismiss. That is the visible feature ga
 
 Governing pattern: APG **Dialog (Modal)** — a drawer is a dialog with geometry, and there is no separate pattern for it. Focus trap, Escape, `::backdrop`, inert background and stacking all come from `showModal()`. The accessible name comes from `@label` or, without it, from the `<:title>` block through `aria-labelledby`.
 
+**A body that scrolls and holds nothing Tab can reach takes a tab stop of its own**, as a `role="region"` named by `@label`, else the `<:title>` block, else "Drawer content", so a drawer of plain text scrolls from the keyboard (WCAG 2.1.1). A body that fits, or that holds a link, button or form field Tab reaches, has neither unless it already has focus: from the control, the keys scroll the body, and a stop of its own would only add a Tab press. The measurement runs after `showModal()`, so it never changes where the initial focus lands.
+
 Gaps, the same ones Dialog has and worth repeating rather than cross-referencing:
 
 - **Name with `@label`, not an `aria-label` attribute**: with a `<:title>`, the title's `aria-labelledby` outranks the attribute.
@@ -39,12 +41,11 @@ Gaps, the same ones Dialog has and worth repeating rather than cross-referencing
 - **No `aria-describedby`** for the body.
 - **No initial-focus control** — the browser takes the first focusable descendant, which in a filter drawer is often a close button rather than the first control.
 - **No `aria-modal` is set explicitly**; it is implied by `showModal()`, which is correct in current browsers but means the semantics disappear if a caller ever renders `<dialog open>` without `showModal()`.
-- The scrolling body region has no `tabindex="0"`, so a drawer whose body is entirely non-interactive text cannot be scrolled by keyboard alone (WCAG 2.1.1). Worth fixing.
 - `@dismissible={{false}}` produces a genuine keyboard trap if the caller does not provide another exit. That is by design, but it is the caller's obligation to supply one.
 
 ## Theming
 
-`--card`, `--foreground`, `--pretui-shadow-overlay`, `--pretui-overlay-scrim`, `--radius-surface`, `--pretui-drawer-size`, `--font-sans`, `--text-body`, `--text-heading`, `--weight-heading`, `--track-heading`, `--space-3/4/6`, `--border`, `--muted-foreground`, `--leading-body`. A theme that wants a wide inspector sets `--pretui-drawer-size` at the layout root rather than overriding the component. Note the drawer has no `--radius-surface` on its docked edge by construction, so a theme with a very large radius will look asymmetric by intent, not by accident.
+`--card`, `--foreground`, `--pretui-shadow-overlay`, `--pretui-overlay-scrim`, `--radius-surface`, `--pretui-drawer-size`, `--font-sans`, `--text-body`, `--text-heading`, `--weight-heading`, `--track-heading`, `--space-3/4/6`, `--boxel-sp-3xs`, `--border`, `--ring`, `--muted-foreground`, `--leading-body`. A theme that wants a wide inspector sets `--pretui-drawer-size` at the layout root rather than overriding the component. Note the drawer has no `--radius-surface` on its docked edge by construction, so a theme with a very large radius will look asymmetric by intent, not by accident.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

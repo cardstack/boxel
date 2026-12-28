@@ -9,6 +9,7 @@ import { module, test } from 'qunit';
 import { on } from '@ember/modifier';
 import {
   render,
+  settled,
   click,
   triggerEvent,
   triggerKeyEvent,
@@ -16,6 +17,7 @@ import {
 } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
+import { htmlSafe } from '@ember/template';
 import { modifier } from 'ember-modifier';
 import { Dialog } from './components/dialog';
 import { Drawer } from './components/drawer';
@@ -35,6 +37,15 @@ const noop = () => {};
 
 function q(sel: string): HTMLElement | null {
   return document.querySelector(sel);
+}
+
+const TALL = htmlSafe('height: 400px');
+const HIDDEN = htmlSafe('visibility: hidden');
+
+class BodyState {
+  @tracked control = false;
+  @tracked disabled = false;
+  @tracked long = true;
 }
 
 module('Pretui | React-dialect aliases — overlay', function (hooks) {
@@ -191,6 +202,106 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
     </template>);
     // the harness delivers no stylesheet, so the scrollbar clearance itself is checked in a real render
     assert.dom('[data-test-pretui-drawer-body] [data-test-line]').exists();
+  });
+
+  // Scoped styles are inert in this harness, so the body's box is set inline.
+  function scrollBodies() {
+    let bodies = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-test-pretui-drawer-body]'),
+    );
+    for (let body of bodies) {
+      body.style.height = '50px';
+      body.style.overflowY = 'auto';
+    }
+    return bodies;
+  }
+
+  test('a Drawer body that scrolls only text is a named region with a tab stop', async function (assert) {
+    await render(
+      <template>
+        <Drawer @open={{true}} @onClose={{noop}}>
+          <:title>Release notes</:title>
+          <:default><p style={{TALL}}>Text</p></:default>
+        </Drawer>
+        <Drawer @open={{true}} @onClose={{noop}} @label='Terms' @placement='start'>
+          <:title>Read these</:title>
+          <:default><p style={{TALL}}>Text</p></:default>
+        </Drawer>
+        <Drawer @open={{true}} @onClose={{noop}} @placement='bottom'>
+          <:default><p style={{TALL}}>Text</p></:default>
+        </Drawer>
+      </template>,
+    );
+    let bodies = scrollBodies();
+    await waitUntil(() => bodies.every((body) => body.tabIndex === 0));
+    assert.deepEqual(
+      bodies.map((body) => body.getAttribute('role')),
+      ['region', 'region', 'region'],
+    );
+    assert.deepEqual(
+      bodies.map(
+        (body) =>
+          body.getAttribute('aria-label') ??
+          document
+            .getElementById(body.getAttribute('aria-labelledby') ?? '')
+            ?.textContent?.trim(),
+      ),
+      ['Release notes', 'Terms', 'Drawer content'],
+      'named by the title, by @label over the title, and without either',
+    );
+  });
+
+  test('a Drawer body has no tab stop of its own while Tab reaches a control in it, or while it does not scroll', async function (assert) {
+    let state = new BodyState();
+    await render(
+      <template>
+        <Drawer @open={{true}} @onClose={{noop}} @label='Notes'>
+          <:default>
+            <button type='button' tabindex='-1'>Skipped by Tab</button>
+            <button type='button' style={{HIDDEN}}>Hidden</button>
+            {{#if state.control}}<button type='button' disabled={{state.disabled}} data-test-edit>Edit</button>{{/if}}
+            {{#if state.long}}<p style={{TALL}}>Text</p>{{/if}}
+          </:default>
+        </Drawer>
+      </template>,
+    );
+    let body = scrollBodies()[0]!;
+    let hasStop = () => body.hasAttribute('tabindex');
+    await waitUntil(hasStop);
+    assert.true(hasStop(), 'controls Tab skips do not count');
+
+    state.control = true;
+    await waitUntil(() => !hasStop());
+    assert.false(body.hasAttribute('role'), 'no region while a control is there');
+    assert.false(body.hasAttribute('aria-label'), 'and no name without a role');
+
+    state.disabled = true;
+    await waitUntil(hasStop);
+    assert.true(hasStop(), 'a disabled control does not count');
+
+    let writes = 0;
+    let observer = new MutationObserver((records) => (writes += records.length));
+    observer.observe(body, { attributes: true });
+    body.focus();
+    state.disabled = false;
+    await settled();
+    // the body is measured a frame after the change
+    for (let i = 0; i < 3; i++) {
+      await new Promise(requestAnimationFrame);
+    }
+    observer.disconnect();
+    assert.strictEqual(writes, 0, 'measuring settles');
+    assert.true(hasStop(), 'a focused body keeps its stop');
+    assert.strictEqual(document.activeElement, body, 'and its focus');
+    q('[data-test-edit]')!.focus();
+    await waitUntil(() => !hasStop());
+    assert.false(hasStop(), 'the stop goes once focus leaves');
+
+    state.control = false;
+    await waitUntil(hasStop);
+    state.long = false;
+    await waitUntil(() => !hasStop());
+    assert.false(body.hasAttribute('role'), 'no region once the content fits');
   });
 
   test('Popover is now a hybrid: defaultOpen + onOpenChange, uncontrolled still works', async function (assert) {
