@@ -4,6 +4,7 @@ import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { schedule } from '@ember/runloop';
+import { modifier } from 'ember-modifier';
 import { nowDate } from '@cardstack/runtime-common';
 import { focusWhen, rovingTabindex } from '../focus';
 import {
@@ -33,6 +34,21 @@ interface CalendarPanel {
   label: string;
   cells: DayCell[];
 }
+
+// Reports how many panels the container query leaves displayed. The month count
+// rides along because changing it need not resize the element.
+const trackShownPanels = modifier(
+  (el: HTMLElement, [sink, _months]: [(count: number) => void, number]) => {
+    let observer = new ResizeObserver(() =>
+      sink(
+        [...el.children].filter((panel) => panel.getClientRects().length > 0)
+          .length,
+      ),
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  },
+);
 
 const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 
@@ -99,6 +115,7 @@ export class Calendar extends Component<CalendarSignature> {
   @tracked focusIso = toIso(this.initDate);
   @tracked navigating = false;
   @tracked hoverIso: string | undefined;
+  @tracked shownMonths = this.monthCount;
 
   weekdays = WEEKDAYS;
 
@@ -121,7 +138,7 @@ export class Calendar extends Component<CalendarSignature> {
     return toIso(new Date(this.viewYear, this.viewMonth, 1));
   }
   get lastIso(): string {
-    return toIso(new Date(this.viewYear, this.viewMonth + this.monthCount, 0));
+    return toIso(new Date(this.viewYear, this.viewMonth + this.shownMonths, 0));
   }
   get panels(): CalendarPanel[] {
     let out: CalendarPanel[] = [];
@@ -210,15 +227,19 @@ export class Calendar extends Component<CalendarSignature> {
     this.viewYear = d.getFullYear();
     this.viewMonth = d.getMonth();
   };
+  setShownMonths = (count: number) => {
+    // None are displayed while the whole calendar is hidden.
+    this.shownMonths = Math.max(1, count);
+  };
   // Keep d visible: scroll the view back for earlier dates, forward (keeping
-  // d in the LAST panel) for later ones.
+  // d in the LAST displayed panel) for later ones.
   setViewToInclude = (d: Date) => {
     let iso = toIso(d);
     if (iso < this.firstIso) {
       this.setView(d);
     } else if (iso > this.lastIso) {
       this.setView(
-        new Date(d.getFullYear(), d.getMonth() - (this.monthCount - 1), 1),
+        new Date(d.getFullYear(), d.getMonth() - (this.shownMonths - 1), 1),
       );
     }
   };
@@ -334,10 +355,14 @@ export class Calendar extends Component<CalendarSignature> {
       data-test-pretui-calendar
       ...attributes
     >
-      <div class='pretui-cal-panels' {{on 'pointerleave' this.clearHover}}>
+      <div
+        class='pretui-cal-panels'
+        {{on 'pointerleave' this.clearHover}}
+        {{trackShownPanels this.setShownMonths this.monthCount}}
+      >
         {{! Keyed by position so the nav buttons survive a month change and keep focus }}
         {{#each this.panels key='@index' as |panel|}}
-          <div class='pretui-cal-panel'>
+          <div class='pretui-cal-panel' data-test-pretui-calendar-panel>
             <div class='pretui-cal-head'>
               <button
                 type='button'
@@ -347,7 +372,10 @@ export class Calendar extends Component<CalendarSignature> {
                 disabled={{if this.prevDisabled true}}
                 {{on 'click' this.prevMonth}}
               >‹</button>
-              <span class='pretui-cal-month'>{{panel.label}}</span>
+              <span
+                class='pretui-cal-month'
+                data-test-pretui-calendar-month
+              >{{panel.label}}</span>
               <button
                 type='button'
                 class='pretui-cal-nav'
@@ -376,6 +404,7 @@ export class Calendar extends Component<CalendarSignature> {
                   data-today={{if (this.isToday cell) 'true'}}
                   aria-label={{cell.label}}
                   aria-pressed={{if (this.isPressed cell) 'true' 'false'}}
+                  data-test-pretui-calendar-day
                   {{rovingTabindex (this.isRoving cell)}}
                   {{focusWhen (this.isRovingTarget cell)}}
                   {{on 'click' (fn this.pick cell)}}

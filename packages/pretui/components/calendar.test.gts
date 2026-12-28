@@ -8,7 +8,7 @@
 // is inert in this harness (the scoped-css attribute is stamped, the rules are
 // not applied).
 import { module, test } from 'qunit';
-import { render, click, triggerKeyEvent } from '@ember/test-helpers';
+import { render, click, settled, triggerKeyEvent, waitUntil } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Calendar } from './calendar';
 import type { DateRangeValue } from './calendar';
@@ -28,6 +28,19 @@ function selectedDays(): string[] {
 function inRange(): string[] {
   return Array.from(cal().querySelectorAll('.pretui-cal-day:not([data-outside])[data-in-range]')).map((b) => b.textContent?.trim() as string);
 }
+/** Shows or hides the second month, as the inert container query would, and
+ * waits two frames, by which time the ResizeObserver has reported. */
+async function showSecondMonth(shown: boolean) {
+  (cal().querySelectorAll('[data-test-pretui-calendar-panel]')[1] as HTMLElement).style.display = shown ? '' : 'none';
+  let done = false;
+  requestAnimationFrame(() => requestAnimationFrame(() => (done = true)));
+  await waitUntil(() => done, { timeout: 2000 });
+  await settled();
+}
+function tabStop(): HTMLElement {
+  return cal().querySelector('[data-test-pretui-calendar-day][tabindex="0"]') as HTMLElement;
+}
+const isDisplayed = (el: HTMLElement) => el.getClientRects().length > 0;
 
 module('Pretui | components/calendar', function (hooks) {
   setupCardTest(hooks);
@@ -164,5 +177,53 @@ module('Pretui | components/calendar', function (hooks) {
 
     await render(<template><Calendar @defaultValue='2026-03-14' @disabled={{true}} /></template>);
     assert.true(Array.from(cal().querySelectorAll('.pretui-cal-day')).every((b) => (b as HTMLButtonElement).disabled));
+  });
+
+  test('with the second month hidden, the arrow keys turn the page instead of entering it', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-09-28' @months={{2}} /></template>);
+    await showSecondMonth(false);
+    for (let [from, key, to] of [
+      [28, 'ArrowDown', 5],
+      [5, 'ArrowUp', 28],
+      [30, 'ArrowRight', 1],
+      [1, 'ArrowLeft', 30],
+    ] as const) {
+      await triggerKeyEvent(day(from), 'keydown', key);
+      assert.strictEqual(document.activeElement, day(to), `${key} from the ${from}th focuses the ${to}th`);
+      assert.strictEqual(tabStop(), day(to), 'which is the tab stop');
+      assert.true(isDisplayed(tabStop()), 'in the displayed month');
+    }
+  });
+
+  test('with the second month hidden, arrowing in range mode paints the span from a visible day', async function (assert) {
+    const START: DateRangeValue = { start: '2026-09-28' };
+    await render(<template><Calendar @mode='range' @defaultRange={{START}} @months={{2}} /></template>);
+    await showSecondMonth(false);
+    await triggerKeyEvent(day(28), 'keydown', 'ArrowDown');
+    assert.strictEqual(document.activeElement, day(5));
+    assert.true(isDisplayed(tabStop()));
+    assert.strictEqual(day(5).dataset['rangeEnd'], 'true');
+  });
+
+  test('with the second month hidden, paging back leaves the tab stop on a visible day', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-09-28' @months={{2}} /></template>);
+    await showSecondMonth(false);
+    await click('[aria-label="Previous month"]');
+    assert.true(isDisplayed(tabStop()));
+  });
+
+  test('the tab stop leaves the second month when that month becomes hidden', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-09-28' @months={{2}} /></template>);
+    let month = () => cal().querySelector('[data-test-pretui-calendar-month]')?.textContent;
+    let september = month();
+    await triggerKeyEvent(day(28), 'keydown', 'ArrowDown');
+    assert.strictEqual(month(), september, 'both months are displayed, so the view stays');
+    assert.strictEqual(document.activeElement, tabStop());
+    assert.strictEqual(tabStop().closest('[data-test-pretui-calendar-panel]'), cal().querySelectorAll('[data-test-pretui-calendar-panel]')[1]);
+
+    await showSecondMonth(false);
+    assert.true(isDisplayed(tabStop()));
+    await showSecondMonth(true);
+    assert.strictEqual(tabStop().textContent?.trim(), '5', 'and returns to the day it was on');
   });
 });

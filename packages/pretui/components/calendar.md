@@ -17,7 +17,7 @@ range:   @range? / @defaultRange? / @onRangeChange?({ start, end })
 
 **Day state is reflected as `data-*`**: `data-selected`, `data-range-start`, `data-range-end`, `data-in-range`, `data-today`, `data-outside`. A stylesheet can dress every state without the component exposing a variant.
 
-`@months` puts panels side by side; **an inline-size container query collapses to the first panel** in a narrow host. Note the consequence the source flags: containment means width comes from the parent, so **a host or popover panel must give the calendar an explicit width**.
+`@months` puts panels side by side; **an inline-size container query collapses to the first panel** in a narrow host. The calendar measures which panels are displayed, so the tab stop and the arrow keys stay on a visible day. Note the consequence the source flags: containment means width comes from the parent, so **a host or popover panel must give the calendar an explicit width**.
 
 ## Prior art
 
