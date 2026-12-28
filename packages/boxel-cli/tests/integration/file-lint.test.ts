@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { stopSharedLintThread } from '@cardstack/runtime-common/tasks/lint';
 import type { ProfileManager } from '../../src/lib/profile-manager.ts';
 import {
   startTestRealmServer,
@@ -31,7 +32,12 @@ interface LintJson {
     message: string;
     line: number;
     column: number;
+    code?: string;
+    url?: string;
+    fixable?: boolean;
   }[];
+  stage?: string;
+  definitionsNotChecked?: string;
 }
 
 let home: string;
@@ -445,5 +451,233 @@ export class Forecast extends CardDef {
           m.line === lineOf('sort'),
       ),
     ).toBe(false);
+  });
+});
+
+// The rule that reports definition problems follows the realm server's
+// `INDEXING_STAGE`, which its lint thread reads as it starts.
+describe('definition problems (integration)', () => {
+  // Not formatted, so a lint that formats it first moves every line below the
+  // imports. Autofix repairs the string formula and not the function.
+  const UNFORMATTED = `import { CardDef, field, contains } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+import { bxl } from '@cardstack/bxl';
+
+
+
+export class Person extends CardDef {
+@field name = contains(StringField);
+@field initial = contains(StringField, { computeVia: function (this: Person) { return this.name; } });
+@field shout = contains(StringField, { computeVia: bxl('UPPER(Name)') });
+static isolated = class Isolated extends Component<typeof Person> {
+<template><img src='a.png' /></template>
+};
+}
+`;
+  const REFERENCE =
+    'https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md';
+  const PROBLEMS = [
+    {
+      line: 9,
+      code: 'js-compute',
+      url: `${REFERENCE}#js-compute`,
+      fixable: false,
+    },
+    {
+      line: 10,
+      code: 'bxl-string-form',
+      url: `${REFERENCE}#bxl-string-form`,
+      fixable: true,
+    },
+  ];
+
+  let previousStage: string | undefined;
+  let dir: string;
+  let file: string;
+  let definitionsRealm: string;
+
+  async function useStage(stage: string | undefined) {
+    if (stage === undefined) {
+      delete process.env.INDEXING_STAGE;
+    } else {
+      process.env.INDEXING_STAGE = stage;
+    }
+    await stopSharedLintThread();
+  }
+
+  function definitionProblems(
+    messages: {
+      line: number;
+      code?: string;
+      url?: string;
+      fixable?: boolean;
+    }[],
+  ) {
+    return messages
+      .filter(({ code }) => code)
+      .map(({ line, code, url, fixable }) => ({ line, code, url, fixable }));
+  }
+
+  beforeAll(async () => {
+    previousStage = process.env.INDEXING_STAGE;
+    await useStage('browser-fallback');
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-lint-definitions-'));
+    file = path.join(dir, 'person.gts');
+    ({ realmUrl: definitionsRealm } = await createTestRealmViaCli(home));
+    for (let [name, source] of [
+      ['person.gts', UNFORMATTED],
+      ['people/plain.gts', 'export const plain = 1;\n'],
+      ['people/person.gts', UNFORMATTED],
+    ]) {
+      let response = await verifyPm.authedRealmFetch(
+        new URL(name, definitionsRealm).href,
+        {
+          method: 'POST',
+          headers: {
+            Accept: 'application/vnd.card+source',
+            'Content-Type': 'application/vnd.card+source',
+          },
+          body: source,
+        },
+      );
+      expect(response.ok, `upload failed: ${response.status}`).toBe(true);
+    }
+  });
+
+  afterAll(async () => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    await useStage(previousStage);
+  });
+
+  function lintLocalFile(...flags: string[]) {
+    fs.writeFileSync(file, UNFORMATTED, 'utf-8');
+    return runBoxel(
+      [
+        'file',
+        'lint',
+        'person.gts',
+        '--realm',
+        definitionsRealm,
+        '--file',
+        file,
+        ...flags,
+      ],
+      { home },
+    );
+  }
+
+  it("prints them at the file's own lines, and says which --fix repairs", async () => {
+    let res = await lintLocalFile();
+    let lines = res.stdout.split('\n');
+    let printed = (code: string) =>
+      lines.filter((line) => line.includes(`(${code}: `));
+    expect(printed('js-compute')).toHaveLength(1);
+    expect(printed('js-compute')[0]).toMatch(/^warning 9:\d+ /);
+    expect(printed('js-compute')[0]).not.toContain('[fixable]');
+    expect(printed('bxl-string-form')).toHaveLength(1);
+    expect(printed('bxl-string-form')[0]).toMatch(/^warning 10:\d+ /);
+    expect(printed('bxl-string-form')[0]).toContain('[fixable]');
+    expect(res.stdout).toContain(
+      `boxel file lint person.gts --realm ${definitionsRealm} --file ${file} --fix`,
+    );
+    // The other rules' messages are still there, and theirs is the error.
+    expect(res.stdout).toContain('(require-valid-alt-text)');
+    expect(res.exitCode).toBe(1);
+    expect(fs.readFileSync(file, 'utf-8')).toBe(UNFORMATTED);
+  });
+
+  it('exits 0 when they are all there is', async () => {
+    fs.writeFileSync(
+      file,
+      UNFORMATTED.replace("<img src='a.png' />", '<p>Hi</p>'),
+      'utf-8',
+    );
+    let res = await runBoxel(
+      [
+        'file',
+        'lint',
+        'person.gts',
+        '--realm',
+        definitionsRealm,
+        '--file',
+        file,
+      ],
+      { home },
+    );
+    expect(res.stdout).toContain('0 error(s), 2 warning(s)');
+    expect(res.exitCode).toBe(0);
+  });
+
+  it('gives their code, link and whether they are fixable with --json', async () => {
+    // Nothing is saved with `--json`, even with `--fix`.
+    for (let flags of [['--json'], ['--json', '--fix']]) {
+      let result = (await lintLocalFile(...flags)).json<LintJson>();
+      expect(definitionProblems(result.messages!)).toEqual(PROBLEMS);
+      expect(result.stage).toBe('browser-fallback');
+      expect(result.fixed).toBe(true);
+      expect(result.output).toContain('computeVia: bxl`UPPER(Name)`');
+      expect(
+        result.messages!.filter(
+          ({ ruleId }) => ruleId === '@cardstack/boxel/definition-syntax',
+        ),
+      ).toHaveLength(PROBLEMS.length);
+      expect(fs.readFileSync(file, 'utf-8')).toBe(UNFORMATTED);
+    }
+  });
+
+  it('leaves out what --fix repaired, and gives the lines of the saved file', async () => {
+    let res = await lintLocalFile('--fix');
+    let saved = fs.readFileSync(file, 'utf-8');
+    expect(saved).toContain('computeVia: bxl`UPPER(Name)`');
+    expect(res.stdout).not.toContain('bxl-string-form');
+    let line =
+      saved.split('\n').findIndex((text) => text.includes('function (')) + 1;
+    expect(res.stdout).toMatch(
+      new RegExp(`^warning ${line}:.*\\(js-compute: `, 'm'),
+    );
+  });
+
+  it('lists them for a whole realm', async () => {
+    let args = ['lint', '--realm', definitionsRealm];
+    let json = (await runBoxel([...args, '--json'], { home })).json<{
+      stage?: string;
+      violations: {
+        file: string;
+        rule: string | null;
+        line: number;
+        code?: string;
+        url?: string;
+        fixable?: boolean;
+      }[];
+    }>();
+    expect(json.stage).toBe('browser-fallback');
+    for (let name of ['person.gts', 'people/person.gts']) {
+      expect(
+        definitionProblems(json.violations.filter((v) => v.file === name)),
+      ).toEqual(PROBLEMS);
+    }
+    expect(json.violations.some((v) => v.file === 'people/plain.gts')).toBe(
+      false,
+    );
+
+    let text = (await runBoxel(args, { home })).stdout;
+    expect(text.match(/\[fixable\]$/gm)).toHaveLength(2);
+    expect(text).toContain(
+      `boxel file lint <path> --realm ${definitionsRealm} --fix`,
+    );
+  });
+
+  it('reports none while the rule is off', async () => {
+    await useStage(undefined);
+    try {
+      let result = (await lintLocalFile('--json')).json<LintJson>();
+      expect(result.stage).toBe('shadow');
+      expect(result.messages!.map(({ ruleId }) => ruleId)).toEqual([
+        'require-valid-alt-text',
+      ]);
+      expect((await lintLocalFile()).stdout).not.toContain('[fixable]');
+    } finally {
+      await useStage('browser-fallback');
+    }
   });
 });

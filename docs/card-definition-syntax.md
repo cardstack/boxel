@@ -36,7 +36,19 @@ Some messages depend on where lint runs, on what it can see or on what it can fi
 - A formula that passes a helper from another module is checked in part, because lint doesn't read that helper's source. It reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs.
 - A fault inside a helper is reported in the helper's own module when a computed field there uses it, and once however many do.
 - `with-key-mismatch` needs the name after `def` in the helper. For a helper from another module, the `_lint` endpoint reads that module as it is saved in the realm, if you may read it, so save that module first. Otherwise the key isn't checked, and no message says so. An editor checks only helpers written in the same module.
-- `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`, so a clean `boxel lint` doesn't mean the saved file is fixed. When the message stays, rewrite the formula by hand.
+- `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`. Otherwise it reports the problem and marks it `[fixable]`. When the message stays after a fix, rewrite the formula by hand.
+
+### In the Boxel CLI
+
+`boxel lint` checks a realm, or one file in it, and `boxel file lint` checks one file, which can be a local one. Both give each problem on this page at its line in the file as it is, whether or not the file is formatted:
+
+> warning 10:56 A BXL formula must be a tagged literal: … (bxl-string-form: https://…#bxl-string-form) (@cardstack/boxel/definition-syntax) [fixable]
+
+- `boxel file lint --fix` repairs the problems marked `[fixable]`, and fixes and formats the rest of the file. It then lists what is left, at the lines of the file it saved. When a problem is marked, the output ends with this command.
+- Messages from other lint rules keep the lines of the text after fixing and formatting.
+- A warning leaves the exit code at 0.
+- With `--json`, each of these problems also has its `code`, its `url` and `fixable`, and the result has the `stage`. At `shadow` the rule is off, so no problem listed doesn't mean there is none. With no `stage`, the realm server doesn't have the check: the lines are those after fixing and formatting, and what a fix would repair isn't listed.
+- When a file can't be checked as it is, for example because it imports a name twice, a note on stderr says why, and `definitionsNotChecked` does in the JSON. Any of these problems listed for that file are at their lines after fixing and formatting.
 
 ### Checking a file without changing it
 
