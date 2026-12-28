@@ -444,12 +444,15 @@ export interface LintMessage {
 
 // `_lint`'s report, as the route answers it: the source as autofix left it
 // (`output`), whether autofix changed it (`fixed`), what is left to report,
-// and whether none of that is an error (`passed`).
+// whether none of that is an error (`passed`), and why the modules the source
+// imports weren't looked up, when the lookup was given up on
+// (`importsNotChecked`).
 export interface LintReport {
   output: string;
   fixed: boolean;
   messages: LintMessage[];
   passed?: boolean;
+  importsNotChecked?: string;
 }
 
 // `POST /_capabilities`: what the caller may do in the workspace, asked

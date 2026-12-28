@@ -395,6 +395,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     });
     return {
       passed: result.passed,
+      importsNotChecked: result.importsNotChecked,
       rules: result.messages.map(({ ruleId }) => ruleId),
       warnings: warnings.length,
       queries,
@@ -403,14 +404,22 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
 
   test('a lookup that fails or never answers costs a lint only that check', async function (assert) {
     assert.timeout(60_000);
-    for (let [name, execute] of Object.entries({
-      fails: () => Promise.reject(new Error('no database')),
-      'never answers': () => new Promise<never>(() => {}),
-    })) {
+    for (let [name, execute, importsNotChecked] of [
+      [
+        'fails',
+        () => Promise.reject(new Error('no database')),
+        "the modules it imports couldn't be read",
+      ],
+      [
+        'never answers',
+        () => new Promise<never>(() => {}),
+        'looking up the modules it imports took longer than 5 seconds',
+      ],
+    ] as [string, () => Promise<never>, string][]) {
       let { queries, ...answered } = await lintWith(execute);
       assert.deepEqual(
         answered,
-        { passed: true, rules: [], warnings: 1 },
+        { passed: true, importsNotChecked, rules: [], warnings: 1 },
         name,
       );
       assert.true(queries > 0, `${name}: the lookup was tried`);
@@ -468,6 +477,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       codes: result.messages.map(
         ({ message }) => /\((\S+): http/.exec(message)?.[1],
       ),
+      importsNotChecked: result.importsNotChecked,
       realmLists,
       reads: () => reads,
     };
@@ -504,7 +514,7 @@ ${names.map((name) => `  @field ${name.toLowerCase()} = contains(${name});`).joi
     let realmURL = 'https://localhost:4201/catalog/';
     let virtualNetwork = new VirtualNetwork();
     virtualNetwork.addRealmMapping('@cardstack/catalog/', realmURL);
-    let { codes } = await lintWithRealm({
+    let { codes, importsNotChecked } = await lintWithRealm({
       source: `import { CardDef, contains, field } from '@cardstack/base/card-api';
 import { Fancy } from '${realmURL}parts';
 export class Order extends CardDef {
@@ -519,15 +529,17 @@ export class Order extends CardDef {
           : undefined,
     });
     assert.deepEqual(codes, ['non-realm-definition']);
+    assert.strictEqual(importsNotChecked, undefined);
   });
 
   test('the shadow stage looks nothing up', async function (assert) {
     process.env.INDEXING_STAGE = 'shadow';
     try {
-      let { queries, warnings } = await lintWith(() =>
+      let { queries, warnings, importsNotChecked } = await lintWith(() =>
         Promise.reject(new Error('no database')),
       );
       assert.deepEqual({ queries, warnings }, { queries: 0, warnings: 0 });
+      assert.strictEqual(importsNotChecked, undefined);
     } finally {
       process.env.INDEXING_STAGE = 'browser-fallback';
     }

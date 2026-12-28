@@ -8,6 +8,7 @@
 // picks the parser and is the path its relative imports start from. Of other
 // modules it reads only those that the source's card and field definitions take
 // their parents, field types and BXL helpers from, as the caller may read them.
+// A lint in an automation run reads none, since the run's own writes are staged.
 // It writes nothing. A source that is empty, or only whitespace, is refused
 // (`empty-lint-source`).
 

@@ -37,7 +37,9 @@ function ownLine(line: number, fixable = false): LintMessage {
   };
 }
 
-type Answer = { messages: LintMessage[]; stage?: string } | { status: number };
+type Answer =
+  | { messages: LintMessage[]; stage?: string; importsNotChecked?: string }
+  | { status: number };
 
 class LintServer {
   // The modules checked, in the order the requests arrived.
@@ -276,5 +278,27 @@ describe('lint commands', () => {
       );
     expect(note(FILES[0])).toContain(parseError.message);
     expect(note(FILES[1])).toBeUndefined();
+  });
+
+  it('say which files were checked without the modules they import', async () => {
+    let reason = 'it took too long';
+    let server = new LintServer(FILES.slice(0, 2), {
+      lint: () => [],
+      check: (path) => ({
+        stage: 'browser-fallback',
+        messages: [],
+        ...(path === FILES[0] ? { importsNotChecked: reason } : {}),
+      }),
+    });
+    let options = { profileManager: server.profileManager };
+    let realm = await lintRealm(REALM, options);
+    expect(realm.importsNotChecked).toEqual([{ file: FILES[0], reason }]);
+    let [first, second] = await Promise.all(
+      FILES.slice(0, 2).map((file) =>
+        lintAsWritten(REALM, 'source', file, options),
+      ),
+    );
+    expect(first.importsNotChecked).toBe(reason);
+    expect(second.importsNotChecked).toBeUndefined();
   });
 });

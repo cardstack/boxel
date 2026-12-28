@@ -14,11 +14,13 @@ import { listFiles } from './file/list.ts';
 import {
   checkDefinitions,
   withCheckedDefinitions,
+  type LintFindings,
 } from '../lib/definition-check.ts';
 import {
   definitionsNotCheckedNote,
   fixableMark,
   fixableNote,
+  importsNotCheckedNote,
 } from '../lib/definition-problem-text.ts';
 import { resolveRealmIdentifier } from '../lib/resolve-realm-identifier.ts';
 
@@ -61,6 +63,12 @@ export interface LintRealmResult {
    * definition problem listed for one is at its line in the text after autofix.
    */
   definitionsNotChecked?: { file: string; reason: string }[];
+  /**
+   * Files whose definitions were checked without the modules they import, and
+   * why, so a problem that only those show isn't listed. Linting again may
+   * work.
+   */
+  importsNotChecked?: { file: string; reason: string }[];
 }
 
 export interface LintRealmOptions {
@@ -138,7 +146,7 @@ export async function lintRealm(
   }
 
   let results: (
-    | { file: string; source: string; messages: LintMessage[] }
+    | { file: string; source: string; found: LintFindings }
     | { file: string; error: string }
   )[] = [];
   for (let file of lintableFiles) {
@@ -171,7 +179,7 @@ export async function lintRealm(
     });
     results.push(
       result.ok
-        ? { file, source, messages: result.messages ?? [] }
+        ? { file, source, found: result }
         : { file, error: result.error ?? 'lint failed' },
     );
   }
@@ -186,6 +194,7 @@ export async function lintRealm(
 
   let violations: LintRealmViolation[] = [];
   let definitionsNotChecked: { file: string; reason: string }[] = [];
+  let importsNotChecked: { file: string; reason: string }[] = [];
   for (let result of results) {
     let { file } = result;
     if ('error' in result) {
@@ -199,13 +208,16 @@ export async function lintRealm(
       });
       continue;
     }
-    let { messages, notChecked } = withCheckedDefinitions(
-      result.messages,
-      file,
-      check,
-    );
+    let {
+      messages,
+      importsNotChecked: withoutImports,
+      notChecked,
+    } = withCheckedDefinitions(result.found, file, check);
     if (notChecked) {
       definitionsNotChecked.push({ file, reason: notChecked });
+    }
+    if (withoutImports) {
+      importsNotChecked.push({ file, reason: withoutImports });
     }
     for (let msg of messages) {
       violations.push({
@@ -234,6 +246,7 @@ export async function lintRealm(
     violations,
     ...(check.stage ? { stage: check.stage } : {}),
     ...(definitionsNotChecked.length > 0 ? { definitionsNotChecked } : {}),
+    ...(importsNotChecked.length > 0 ? { importsNotChecked } : {}),
   };
 }
 
@@ -301,6 +314,9 @@ export function registerLintCommand(program: Command): void {
         if (note) {
           console.error(note);
         }
+      }
+      for (let { file, reason } of result.importsNotChecked ?? []) {
+        console.error(importsNotCheckedNote(file, reason));
       }
 
       if (result.violations.length === 0) {

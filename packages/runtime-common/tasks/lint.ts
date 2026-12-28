@@ -83,6 +83,10 @@ export interface LintResult {
    * rule is off, warns or errors (ADR 066 §1.10). Every check names it, and a
    * lint without `check` never does. */
   stage?: IndexingStage;
+  /** Why what the source imports from realms wasn't looked up, when the lookup
+   * was given up on, so what only those modules show isn't reported. Another
+   * lint may succeed. An import that can't be followed isn't a reason. */
+  importsNotChecked?: string;
 }
 
 // No coalesce handler: each lint enqueue carries its own `source` (the file
@@ -443,36 +447,43 @@ function describeStartup({ startedAt, stages }: LintThreadStartup): string {
 // waits on its lint, so a realm that is slow to answer costs only that check.
 const IMPORT_LOOKUP_TIMEOUT_MS = 5_000;
 
+interface LookedUpImports {
+  targets?: ImportedTargets;
+  // As in `LintResult.importsNotChecked`.
+  notChecked?: string;
+}
+
 export const lintSource: Task<LintArgs, LintResult> = (taskArgs) => {
   let { reportStatus, log } = taskArgs;
   let lookup: Promise<ImportLookup> | undefined;
 
-  // What the source's definitions import, or undefined when it can't
-  // be looked up or, in the shadow stage, when nothing would report them.
-  async function importedTargetsFor(
-    args: LintArgs,
-  ): Promise<ImportedTargets | undefined> {
+  // What the source's definitions import, or why it couldn't be looked up.
+  // Neither in the shadow stage, when nothing would report it.
+  async function importedTargetsFor(args: LintArgs): Promise<LookedUpImports> {
     if (!args.imports || indexingStage() === 'shadow') {
-      return undefined;
+      return {};
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timeout = new AbortController();
+    let timedOut = false;
     try {
       // Loaded here because it reaches all of runtime-common, which imports
       // this module.
       lookup ??= import('./lint-imports.ts').then(
         (module) => new module.ImportLookup(taskArgs),
       );
-      return await Promise.race([
+      let targets = await Promise.race([
         lookup.then((imports) => imports.of(args, timeout.signal)),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
+            timedOut = true;
             let error = new Error('it took too long');
             timeout.abort(error);
             reject(error);
           }, IMPORT_LOOKUP_TIMEOUT_MS);
         }),
       ]);
+      return { targets };
     } catch (error) {
       // One read that failed ends the lookup, the others under way included.
       timeout.abort(error);
@@ -480,7 +491,11 @@ export const lintSource: Task<LintArgs, LintResult> = (taskArgs) => {
         `could not look up what ${args.filename} imports, so its lint doesn't check the classes and BXL helpers of other modules`,
         error,
       );
-      return undefined;
+      return {
+        notChecked: timedOut
+          ? `looking up the modules it imports took longer than ${IMPORT_LOOKUP_TIMEOUT_MS / 1000} seconds`
+          : "the modules it imports couldn't be read",
+      };
     } finally {
       clearTimeout(timer);
     }
@@ -536,7 +551,7 @@ export async function lintArgs(
   thread: LintThread,
   onProgress?: (progress: LintProgress) => void,
   // Called only for a source that is going to be linted.
-  lookUpImports?: () => Promise<ImportedTargets | undefined>,
+  lookUpImports?: () => Promise<LookedUpImports>,
 ): Promise<LintResult> {
   const result = await lintInThread(args, thread, onProgress, lookUpImports);
   return args.check ? { ...result, stage: indexingStage() } : result;
@@ -546,7 +561,7 @@ async function lintInThread(
   args: LintArgs,
   thread: LintThread,
   onProgress?: (progress: LintProgress) => void,
-  lookUpImports?: () => Promise<ImportedTargets | undefined>,
+  lookUpImports?: () => Promise<LookedUpImports>,
 ): Promise<LintResult> {
   const validated = validateArgs(args);
   if (!validated.ok) {
@@ -573,13 +588,15 @@ async function lintInThread(
       // The one rule a check runs is off.
       return { passed: true, output: args.source, fixed: false, messages: [] };
     }
-    return await thread.lint(
+    let { targets, notChecked } = (await lookUpImports?.()) ?? {};
+    let result = await thread.lint(
       args.source,
       validated.filename,
       onProgress,
-      await lookUpImports?.(),
+      targets,
       args.check,
     );
+    return notChecked ? { ...result, importsNotChecked: notChecked } : result;
   } catch (e) {
     if (e instanceof LintThreadOutOfMemoryError) {
       return notLinted(

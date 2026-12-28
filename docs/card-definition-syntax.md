@@ -56,12 +56,13 @@ The `_lint` endpoint reads the modules a definition's imports lead to as they ar
 - the module isn't saved yet, so save the modules a file imports from before you lint it
 - you may not read the module, or one it re-exports from or extends a class from
 - a module on the way doesn't parse or doesn't export the name, or a class in one leads back to itself through what it extends
-- the lookup takes longer than five seconds, or a realm answers one of its reads with an error, in which case nothing that needs another realm module is reported
+- the lookup takes longer than five seconds, or a realm answers one of its reads with an error, in which case nothing that needs another realm module is reported, and `importsNotChecked` in the result says why
+- the lint is part of an automation run, whose own writes are staged, so the modules the realm serves may not be the ones it would import
 - it is a class of the base realm, since nearly all of those can be a parent or a field type. `contains(Component)` can't, and lint doesn't say so.
 
 An editor looks up no realm module. It reports a class or helper that comes from a package or a module the app provides, since the import alone shows that. It says nothing of one imported from a URL, such as a CDN's, because a realm's module has a URL too.
 
-Of a formula that passes a helper lint couldn't look up, it reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs. No message says that something wasn't checked.
+Of a formula that passes a helper lint couldn't look up, it reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs. Only a lookup that was given up on is mentioned, in `importsNotChecked`: lint again in a moment, and the imports may be checked. The Boxel CLI says so in a note, and Boxel's MCP connector names the file in its answer's `importsNotChecked`.
 
 ### Checking a file without changing it
 
