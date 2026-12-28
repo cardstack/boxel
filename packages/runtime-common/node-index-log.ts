@@ -6,10 +6,17 @@
 //
 // Stage 1 emits one event per `shadow_index` job that succeeds
 // (`shadow-job`), and one per definition a job checks (`definition-verdict`).
+// Each codemod dry run that stores its outcome emits one too
+// (`codemod-dry-run`).
 // The `node-index-diagnosis` skill reads this channel.
 import { logger } from './log.ts';
 import type { DefinitionCheck } from './node-definitions/compare-definitions.ts';
 import type { Translation } from './definition-resolver/types.ts';
+import type { RealmReport } from './codemod/realm-report.ts';
+import type {
+  CodemodSkipReason,
+  CodemodState,
+} from './tasks/codemod-dry-run.ts';
 
 export const NODE_INDEX_CHANNEL = 'boxel:node-index';
 
@@ -71,7 +78,34 @@ export interface DefinitionVerdictEvent {
   indexerVersion: string;
 }
 
-export type NodeIndexEvent = ShadowJobEvent | DefinitionVerdictEvent;
+export interface CodemodDryRunEvent {
+  event: 'codemod-dry-run';
+  realmURL: string;
+  jobId: number | null;
+  state: CodemodState;
+  // Present only for a realm that was skipped, which has no counts.
+  skipReason?: CodemodSkipReason;
+  // The report's definitions by outcome, and its fields.
+  definitionsConverted?: number;
+  definitionsPartlyConverted?: number;
+  definitionsCommented?: number;
+  definitionsNotConverted?: number;
+  fieldsConverted?: number;
+  fieldsLeft?: number;
+  // How many definitions have each reason code.
+  reasons?: RealmReport['summary']['reasons'];
+  // Files the codemod would change, and files it couldn't read.
+  filesToChange?: number;
+  filesUnread?: number;
+  // The build hash of the translator (`indexerVersion()`).
+  translatorVersion: string;
+  dryRunMs: number;
+}
+
+export type NodeIndexEvent =
+  | ShadowJobEvent
+  | DefinitionVerdictEvent
+  | CodemodDryRunEvent;
 
 // Created lazily, as in capture-perf.ts: a module-scope `logger()` can race
 // the circular import that installs the log-definitions factory.

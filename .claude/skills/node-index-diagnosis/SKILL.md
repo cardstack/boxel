@@ -15,18 +15,23 @@ description: >-
   per URL checked: verdict, reason, Node row, mismatching paths, both
   indexers' per-card costs), the `shadow_definitions` table (each definition's
   latest parity verdict: `match`, `mismatch` or `rejected`, with reason codes,
-  differing paths and its translation status), shadow lag (from a pass's commit
+  differing paths and its translation status), the BXL codemod's dry run (the
+  `codemod-dry-run` job and its `realm_codemods` table: each realm's state,
+  report and the history of what was applied), shadow lag (from a pass's commit
   to the shadow's verdict), and the `boxel:node-index` log channel. Answers: is the shadow on
   in this environment and is anything running it; why no shadow rows appear
   for a realm or a card; why shadow jobs pile up; how far behind the shadow
   is; what verdicts and reasons a realm's cards get and what the browser cost
   per card is; why a definition mismatched the browser-built one, or was
-  rejected, and where; which definitions have no verdict yet. Until the Node producer exists every checked URL records
+  rejected, and where; which definitions have no verdict yet; where a realm
+  stands with the codemod, why the codemod left a definition unconverted, and how
+  to start a dry run. Until the Node producer exists every checked URL records
   verdict `rejected` with reason `node-producer-unavailable`. For staging and
   production it layers on `aws-access` (AWS session, read-only database over
   SSM, Loki auth) and `tail-logs` (the Loki wrapper). Use when someone asks
   about the shadow indexer, `shadow_index` rows or jobs, definition parity,
-  `shadow_definitions`, shadow lag, the shadow-index lane, or the
+  `shadow_definitions`, shadow lag, the shadow-index lane, the codemod, a
+  codemod dry run, `realm_codemods`, or the
   `SHADOW_INDEX` and `SHADOW_DEFINITIONS` flags.
 ---
 
@@ -232,6 +237,85 @@ SELECT reason AS code, count(*) AS definitions, count(DISTINCT realm_url) AS rea
 
 Work through, in order: `SHADOW_DEFINITIONS=true` on the shadow-index worker; whether a shadow job has had the module among its URLs, or a module of another realm that reaches it, since the flag was turned on; whether both sides failed to build it, which leaves nothing to compare (the `modules` rows hold the errors); and whether the check couldn't finish. The last is counted in `definitionsUnchecked` on the job's log line. It means a tab build didn't finish, a tab couldn't rebuild a module whose cached entry was good, or an edit landed during the check. The next job that reaches the module tries again. When something threw, the `node-definitions` log channel says what (`could not check the definitions of <module>`).
 
+## The codemod's dry run
+
+The BXL codemod rewrites a realm's JavaScript `computeVia` bodies as BXL formulas and comments what it can't convert. The `codemod-dry-run` job runs it over one realm without writing to the realm, and stores the outcome in `realm_codemods`. Nothing starts one but an operator.
+
+### Start a dry run
+
+```bash
+boxel realm-server codemod dry-run --realm-server <url> --realm <realmURL>
+boxel realm-server codemod dry-run --realm-server <url> --all
+```
+
+The command signs an operator token for `codemod` with the realm secret seed (`BOXEL_REALM_SECRET_SEED`, or its prompt) and calls `POST /_codemod/dry-runs`. It answers once the runs are queued. Starting one again replaces the realm's report.
+
+Jobs run at the system priority in two concurrency groups, `codemod-dry-run:0` and `codemod-dry-run:1`, so at most two run at once. A realm's URL decides its group. A job runs the first realm of `args.realmURLs` and queues one job for the rest, so a run of every realm shows as at most two pending jobs with shrinking lists. A realm started by name goes to the front of its group's pending list.
+
+```sql
+SELECT id, concurrency_group, status, created_at, finished_at, args->'realmURLs'->>0 AS realm,
+       jsonb_array_length(args->'realmURLs') - 1 AS realms_after, result
+  FROM jobs WHERE job_type = 'codemod-dry-run' ORDER BY id DESC LIMIT 20;
+```
+
+A `rejected` job is a realm whose files couldn't be read, or whose run failed or was cancelled; `result` holds the error. The realm keeps the row of its last run, and the rest of the list goes on.
+
+### The `realm_codemods` table
+
+One row per realm that has had a dry run. Deleting the realm deletes it.
+
+| Column               | Meaning                                                                                                                                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`              | See below                                                                                                                                                                                                       |
+| `skip_reason`        | Why a `skipped` realm was skipped                                                                                                                                                                               |
+| `report`             | The codemod's report: outcomes, reason codes, counts, module URLs and hashes, never source or card values. `files` has the `contentHash` of each file read and whether it would be `changed`. Null when skipped |
+| `translator_version` | The `indexer_version` of the worker that ran it, which hashes the translator. It doesn't cover the codemod's own files in `runtime-common/codemod`                                                              |
+| `job_id`             | The job that ran it                                                                                                                                                                                             |
+| `dry_run_at`         | When it ran, epoch ms                                                                                                                                                                                           |
+| `applied`            | What was applied to the realm. A dry run never changes it                                                                                                                                                       |
+
+### What state is a realm in?
+
+```sql
+SELECT state, skip_reason, translator_version, to_timestamp(dry_run_at / 1000) AS dry_run_at,
+       report->'summary' AS summary
+  FROM realm_codemods WHERE realm_url = '<realmURL>';
+```
+
+| State              | Meaning                                                                                                                                                                                         |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reported`         | The codemod has something to convert or comment, or found something it can only report                                                                                                          |
+| `converted`        | The codemod was applied, and nothing is left                                                                                                                                                    |
+| `partly-converted` | The codemod was applied, and what is left it can't convert                                                                                                                                      |
+| `nothing-to-do`    | No definition needs the codemod                                                                                                                                                                 |
+| `skipped`          | The realm wasn't read: `repo-backed` (a bootstrap realm, whose files are converted in their repo), `archived`, or `no-local-owner` (no account on this homeserver owns it, so none can read it) |
+
+No row means no dry run has finished for the realm. A row describes the realm's files as they were at `dry_run_at`. Published copies have rows of their own.
+
+### Why wasn't a definition converted?
+
+```sql
+SELECT d->>'module' AS module, d->>'definition' AS definition, d->>'outcome' AS outcome,
+       f->>'field' AS field, r->>'code' AS code, r->>'module' AS because_of
+  FROM realm_codemods c,
+       jsonb_array_elements(c.report->'definitions') AS d,
+       LATERAL (SELECT NULL::jsonb AS f, d->'reasons' AS reasons
+                UNION ALL
+                SELECT f, f->'reasons' FROM jsonb_array_elements(d->'fields') AS f) AS part,
+       jsonb_array_elements(part.reasons) AS r
+ WHERE c.realm_url = '<realmURL>' AND d->>'definition' = '<name>';
+```
+
+A reason with no `field` is about the definition itself. `because_of` is the module the cause is in, when that isn't the definition's own. A definition that isn't in the report needs nothing, or is in a file the codemod couldn't read: look for the file in `report->'skipped'`. `module-not-writable` means the field calls a function in another realm that needs a BXL version first; `report->'convertFirst'` lists those functions by realm. The other codes are explained in `packages/runtime-common/codemod/reason-messages.ts` and `realm-report.ts`.
+
+The most frequent reasons across realms:
+
+```sql
+SELECT reason.key AS code, sum(reason.value::int) AS definitions, count(*) AS realms
+  FROM realm_codemods, jsonb_each_text(report->'summary'->'reasons') AS reason
+ GROUP BY 1 ORDER BY 2 DESC;
+```
+
 ## The `boxel:node-index` log channel
 
 Each shadow job that succeeds emits one `shadow-job` JSON line, on the worker (`service="worker"`). A failed job emits none; find it in `jobs` with `status = 'rejected'`. With definition builds on, each verdict a job records also emits a `definition-verdict` line, as it is recorded.
@@ -254,6 +338,8 @@ The `shadow-job` line:
 | `parityMs`                                                          | Time spent comparing definitions, waiting on tab builds included                                  |
 
 The `definition-verdict` line has `realmURL`, `module` and `name`, `verdict`, `reasons`, `translation` (its status), `differences` (the first 20, each as `<code> <path>`), `differenceCount`, `jobId` and `indexerVersion`. `realmURL` is the realm that holds the module, which can differ from the job's.
+
+Each codemod dry run that stores its outcome emits one `codemod-dry-run` line: `realmURL`, `jobId`, `state`, `skipReason` when skipped, otherwise the report's counts (`definitionsConverted`, `definitionsPartlyConverted`, `definitionsCommented`, `definitionsNotConverted`, `fieldsConverted`, `fieldsLeft`, `reasons` by code, `filesToChange`, `filesUnread`), `translatorVersion` and `dryRunMs`.
 
 ```bash
 packages/observability/scripts/tail-logs.sh --env staging --service worker \
