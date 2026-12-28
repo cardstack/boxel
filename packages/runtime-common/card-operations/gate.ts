@@ -297,6 +297,7 @@ export type GateScope = Pick<
   | 'advisory'
   | 'route'
   | 'anonymousRequest'
+  | 'erroredCardsByKnownType'
 >;
 
 // The gate's refusal. It carries nothing, since what a refusal says is the
@@ -746,6 +747,14 @@ async function decide(
   let rowMatched: MatchedSubject | undefined;
   if (base !== 'readSource' && subject.kind !== 'file') {
     let indexed = await indexedSubject(scope, subject);
+    if (
+      !indexed &&
+      base === 'read' &&
+      subject.kind === 'card' &&
+      scope.erroredCardsByKnownType
+    ) {
+      indexed = await erroredCardSubject(core, scope, subject.url);
+    }
     if (!indexed) {
       return refuse('unmatchable-target');
     }
@@ -790,6 +799,12 @@ async function decide(
   });
   if (typeMatched > 0 && matched.length === 0) {
     return refuse('outside-paths');
+  }
+  // A card known only by the types its error row records has no definition to
+  // read its stored document through, so nothing a predicate reads can be
+  // judged: only a grant with no `where` admits it.
+  if (matchOn.kind === 'card' && matchOn.errorRowTypes) {
+    matched = matched.filter(({ grant }) => !grant.where);
   }
   // A caller who isn't signed in is admitted only by a grant whose `where`
   // names them, and only by one whose blocklist and rate limit let their
@@ -1233,11 +1248,16 @@ type MatchedSubject =
   // document carries the document and its type's definition too, read from
   // the bytes it serves, so a predicate judges those bytes and nothing read
   // apart from them.
+  //
+  // A card that failed to index, read under `erroredCardsByKnownType`, may be
+  // matched on the types its error row records (`errorRowTypes`), where the
+  // type its document names no longer resolves (see `erroredCardSubject`).
   | {
       kind: 'card';
       url: URL;
       types: string[];
       source?: { resource: CardResource; definition: Definition };
+      errorRowTypes?: true;
     }
   // A stored file's chain is its `FileDef` subclass and every type that class
   // descends from, so a rule naming `FileDef` covers any data file while a
@@ -2306,6 +2326,56 @@ async function cardAdoptionChain(
     return undefined;
   }
   return row.types;
+}
+
+// What a card that failed to index is known by, for a `read` judged under
+// `erroredCardsByKnownType`, where its error row alone matches nothing.
+//
+// Its stored document comes first: the type the document names, resolved as a
+// read of its stored bytes resolves it, with that type's definition, so a
+// predicate is judged against the document as it is for a clean card. A card
+// whose type resolves but whose visit failed, such as one whose computed field
+// throws, is known this way.
+//
+// Where the document's type no longer resolves, such as a card whose class a
+// module write removed, the card is known by the adoption chain its error row
+// records. The index keeps the last clean visit's chain on the row through a
+// failure, so that is the type the card was last indexed as.
+//
+// A path whose stored document is not a card, or a row that records no chain,
+// is known by nothing, and matches nothing.
+async function erroredCardSubject(
+  core: OperationCore,
+  scope: GateScope,
+  url: URL,
+): Promise<MatchedSubject | undefined> {
+  let row = await scope.peekInstance(url);
+  if (row?.type !== 'instance-error') {
+    return undefined;
+  }
+  let localPath: LocalPath;
+  try {
+    localPath = `${localPathFor(core, url)}.json` as LocalPath;
+  } catch {
+    return undefined;
+  }
+  noteTargetRead(core);
+  let content = await core.readFileAsText(localPath);
+  let resource = content === undefined ? undefined : cardResourceIn(content);
+  if (!resource) {
+    return undefined;
+  }
+  let stored = await cardSourceSubject(
+    core,
+    pathsFor(core).fileURL(localPath),
+    resource,
+  );
+  if (stored) {
+    return stored;
+  }
+  return row.types?.length
+    ? { kind: 'card', url, types: row.types, errorRowTypes: true }
+    : undefined;
 }
 
 // Every grant for `name` in a rule whose type is in the target's adoption

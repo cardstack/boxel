@@ -502,6 +502,12 @@ function findingURL(finding: IndexingFinding): string {
 // The URLs, of those given, whose path the caller's policy lets them read, as
 // the gate would decide it: a file's stored bytes through its `readSource`,
 // and for a card's document, the card through its `read` as well.
+//
+// A card that failed to index is what the report is most often about, and its
+// error row matches no grant, so its `read` is judged by a type the card can
+// still be known by: the type its stored document names, or where that no
+// longer resolves, the chain its error row records
+// (`erroredCardsByKnownType`).
 async function readablePaths(
   urls: string[],
   clearance: Clearance,
@@ -529,6 +535,7 @@ async function readablePaths(
       clearance.realmAuthority,
     ),
     coarseDeclined: declined.declined,
+    erroredCardsByKnownType: true,
   };
   let { admitted } = await checkCapabilities(
     host.capabilityCore(clearance.run),

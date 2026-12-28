@@ -1121,8 +1121,26 @@ export class Flyer extends CardDef {}
       import { CardDef } from "@cardstack/base/card-api";
       export class SomethingElse extends CardDef {}
     `;
+    const TALLY = { module: `${EDUCATION}tally`, name: 'Tally' };
+    // A tally labelled "boom" fails to index: its computed field throws.
+    const TALLY_MODULE = `
+      import { contains, field, CardDef } from "@cardstack/base/card-api";
+      import StringField from "@cardstack/base/string";
+      export class Tally extends CardDef {
+        @field label = contains(StringField);
+        @field shout = contains(StringField, {
+          computeVia: function (this: Tally) {
+            if (this.label === 'boom') {
+              throw new Error('a tally cannot shout boom');
+            }
+            return this.label;
+          },
+        });
+      }
+    `;
     // Memos are written and read, and the memo module's source is written
-    // and read, but nothing else is.
+    // and read. Tallies are written and read, but their stored documents are
+    // not. Nothing else is.
     const CHECK_RULES: Rule[] = [
       {
         targetType: MEMO,
@@ -1140,6 +1158,14 @@ export class Flyer extends CardDef {}
           { operation: 'readSource', paths: ['memo.gts'] },
         ],
       },
+      {
+        targetType: TALLY,
+        grants: [
+          { operation: 'create' },
+          { operation: 'update' },
+          { operation: 'read' },
+        ],
+      },
     ];
 
     hooks.beforeEach(async function () {
@@ -1147,6 +1173,7 @@ export class Flyer extends CardDef {}
       await org.indexing();
       await education.write('memo.gts', MEMO_MODULE);
       await education.write('memo-board.gts', BOARD_MODULE);
+      await education.write('tally.gts', TALLY_MODULE);
       await education.write(
         'memos/m0.json',
         card({ module: '../memo', name: 'Memo' }, { body: 'Hello' }),
@@ -1245,7 +1272,7 @@ export class Flyer extends CardDef {}
       );
     });
 
-    test('a policy-only writer checks its own module write, and the cards it broke are withheld and counted', async function (assert) {
+    test('a policy-only writer checks its own module write, and sees the cards it broke that it read before', async function (assert) {
       let written = await write(
         'memo.gts',
         AUTH.teacher(),
@@ -1274,16 +1301,29 @@ export class Flyer extends CardDef {}
         'errors',
         'the write still reads as having errors',
       );
-      // A card that fails to index names a type the policy can't match, so
-      // the writer may not read it, though the memo was theirs to read before.
-      assert.deepEqual(body.data, [], 'no finding is on a path they may read');
-      assert.strictEqual(body.meta.write.withheld, whole.data.length);
+      // The memo's document names a type that no longer exists, so it is
+      // judged by the type it was last indexed as, which they may read. The
+      // board was never theirs to read.
+      let readable = (url: string) =>
+        url === `${EDUCATION}memo.gts` || url === `${EDUCATION}memos/m0.json`;
+      let memoFindings = whole.data.filter(({ attributes }) =>
+        readable(attributes.url),
+      );
+      assert.deepEqual(
+        body.data,
+        memoFindings,
+        'the memo it broke is reported, as a reader of the realm sees it',
+      );
+      assert.ok(memoFindings.length > 0);
+      assert.strictEqual(
+        body.meta.write.withheld,
+        whole.data.length - memoFindings.length,
+        'only the board is withheld',
+      );
       assert.deepEqual(
         body.meta.write.indexedURLs,
-        whole.meta.write.indexedURLs!.filter(
-          (url) => url === `${EDUCATION}memo.gts`,
-        ),
-        'only the module they may read is named',
+        whole.meta.write.indexedURLs!.filter(readable),
+        'only the module and the memo they may read are named',
       );
       let listed = await report(AUTH.teacher(), [
         'teacher-module',
@@ -1292,13 +1332,46 @@ export class Flyer extends CardDef {}
       assert.strictEqual(listed.status, 200, status(listed));
       assert.deepEqual(
         listed.body.data,
-        [],
-        'the list form shows no finding off their paths either',
+        memoFindings,
+        'the list form shows the same findings',
       );
       assert.deepEqual(
         listed.body.meta.writes,
         [{ ...body.meta.write, touchedBy: 'teacher-module' }],
         'and counts what it withholds for each write',
+      );
+    });
+
+    test('a policy-only writer sees the error on a card it saved that never indexed, though it may not read the card’s source', async function (assert) {
+      let created = await request
+        .post(new URL(EDUCATION).pathname)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Authorization', AUTH.teacher())
+        .set('X-Boxel-Client-Request-Id', 'teacher-tally')
+        .send(card(TALLY, { label: 'boom' }));
+      assert.strictEqual(created.status, 201, status(created));
+      let id = (created.body as { data: { id: string } }).data.id;
+
+      let response = await report(AUTH.teacher(), 'teacher-tally');
+      assert.strictEqual(response.status, 200, status(response));
+      let body = response.body as Report;
+      assert.strictEqual(body.meta.write.outcome, 'errors');
+      assert.deepEqual(
+        body.data.map(({ type, attributes }) => `${type} ${attributes.url}`),
+        [`indexing-error ${id}.json`],
+        'the error on the card they saved is reported',
+      );
+      assert.strictEqual(body.meta.write.withheld, undefined);
+      assert.deepEqual(body.meta.write.indexedURLs, [`${id}.json`]);
+
+      let source = await request
+        .get(`${new URL(id).pathname}.json`)
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', AUTH.teacher());
+      assert.strictEqual(
+        source.status,
+        404,
+        `the card's stored document stays closed to them: ${status(source)}`,
       );
     });
 

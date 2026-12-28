@@ -141,6 +141,9 @@ export interface CapabilityCaller {
   // judges it, as a caller declined everything, while their reads keep the
   // ACL's answer.
   writesDeclinedOutright?: true;
+  // Set where a `read` of a card that failed to index is judged by a type the
+  // card can still be known by (see `OperationScope.erroredCardsByKnownType`).
+  erroredCardsByKnownType?: true;
 }
 
 // Answer every pair, in order.
@@ -163,6 +166,7 @@ export async function checkCapabilities(
     caller: who.caller,
     anonymousRequest: who.anonymousRequest,
     advisory: true,
+    erroredCardsByKnownType: who.erroredCardsByKnownType,
     // A caller who may read the realm and whose writes are refused outright
     // has nothing for the policy to decide: their reads are the ACL's, and
     // their writes are refused below whatever a grant says. So the gate is not
