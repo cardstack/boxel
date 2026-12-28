@@ -502,6 +502,13 @@ class _FileResource extends Resource<Args> {
       realmEventsLogger.debug(
         `reloading file resource ${normalizedURL} because request id is ${clientRequestId}`,
       );
+    } else if (!this.cardService.clientRequestIds.has(clientRequestId)) {
+      // A write this host didn't make, from a client that names its writes
+      // (boxel-cli, the connector), is as external as one that names none.
+      reloadFile = true;
+      realmEventsLogger.debug(
+        `reloading file resource ${normalizedURL} because request id ${clientRequestId} is not one this host sent`,
+      );
     }
     return reloadFile;
   }

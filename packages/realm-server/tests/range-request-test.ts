@@ -2,7 +2,12 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type { Test, SuperTest } from 'supertest';
-import type { FileRef, RealmAdapter } from '@cardstack/runtime-common';
+import {
+  computeContentHash,
+  SupportedMimeType,
+  type FileRef,
+  type RealmAdapter,
+} from '@cardstack/runtime-common';
 import {
   setupPermissionedRealmCached,
   withRealmPath,
@@ -179,6 +184,28 @@ module(basename(import.meta.filename), function () {
       let doc = JSON.parse(response.body.toString('utf8'));
       assert.strictEqual(doc.errors?.[0]?.status, 404);
     }
+
+    test('file metadata keeps the recorded hash and size when only the stat is stale', async function (assert) {
+      await uploadSample('/stale-meta.png');
+      let response = await withStaleStatSize(-5, () =>
+        request
+          .get('/stale-meta.png')
+          .set('Accept', SupportedMimeType.FileMeta),
+      );
+
+      assert.strictEqual(response.status, 200, 'HTTP 200 status');
+      let { attributes } = JSON.parse(response.text).data;
+      assert.strictEqual(
+        attributes.contentHash,
+        computeContentHash(bytes),
+        'the hash describes the bytes on disk',
+      );
+      assert.strictEqual(
+        attributes.contentSize,
+        bytes.length,
+        'the size is the length of the bytes on disk',
+      );
+    });
 
     test('a GET of a file deleted after its stat answers not-found', async function (assert) {
       await uploadSample('/gone-after-stat.png');

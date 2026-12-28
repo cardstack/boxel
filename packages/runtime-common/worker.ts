@@ -8,7 +8,6 @@ import {
   fetcher,
   RealmPaths,
   SupportedMimeType,
-  fileContentToText,
   fileContentToBytes,
   unixTime,
   logger,
@@ -887,28 +886,33 @@ export function getReader(
   };
 
   // The body half of a read: a response that serves the file at `url` is
-  // read to text; any other response reads as no file.
+  // read to text, with the byte length it was decoded from; any other
+  // response reads as no file.
   let readServedContent = async (
     url: URL,
     response: ResponseWithNodeStream,
     watchdog: StallWatchdog,
     progress: AttemptProgress,
     opts: ReadFileOptions | undefined,
-  ): Promise<string | undefined> => {
+  ): Promise<{ content: string; size: number } | undefined> => {
     if (!servesFileAt(url, response)) {
       opts?.onNoFile?.(response.status);
       await releaseBody(response);
       return undefined;
     }
     let content: string;
+    let size: number;
     try {
       if ('nodeStream' in response && response.nodeStream) {
         // An in-process realm's body is a local file stream with no
-        // network beneath it to stall.
+        // network beneath it to stall. A byte order mark stays in the
+        // text, as Node's own UTF-8 decoding of a buffer keeps it.
         watchdog.stop();
-        content = await fileContentToText({
+        let bytes = await fileContentToBytes({
           content: response.nodeStream,
         });
+        size = bytes.byteLength;
+        content = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
       } else if (response.body) {
         progress.phase = 'body';
         let bytes: Uint8Array;
@@ -922,8 +926,10 @@ export function getReader(
           progress.failedInTransfer = true;
           throw error;
         }
+        size = bytes.byteLength;
         content = new TextDecoder().decode(bytes);
       } else {
+        size = 0;
         content = '';
       }
     } catch (err: any) {
@@ -942,7 +948,7 @@ export function getReader(
       }
       throw err;
     }
-    return content;
+    return { content, size };
   };
 
   let reader: Reader = {
@@ -962,9 +968,9 @@ export function getReader(
           }
         }
         let bodyStart = Date.now();
-        let content: string | undefined;
+        let served: { content: string; size: number } | undefined;
         try {
-          content = await readServedContent(
+          served = await readServedContent(
             url,
             response,
             watchdog,
@@ -976,7 +982,7 @@ export function getReader(
             timings.bodyMs += Date.now() - bodyStart;
           }
         }
-        if (content === undefined) {
+        if (served === undefined) {
           return undefined;
         }
         let metadataStart = Date.now();
@@ -990,7 +996,8 @@ export function getReader(
         }
         let { lastModified, created, path } = metadata;
         return {
-          content,
+          content: served.content,
+          size: served.size,
           lastModified,
           created,
           path,
