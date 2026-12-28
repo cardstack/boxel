@@ -77,6 +77,34 @@ module('Integration | brand-logo | MarkField edit', function (hooks) {
       .doesNotExist('Select image button is hidden when a url is set');
   });
 
+  test('each url input has its own name, which contains its visible label', async function (this: RenderingTestContext, assert) {
+    let card = new BrandLogo();
+    await renderCard(loader, card, 'edit');
+
+    let visibleLabels: Record<string, string> = {
+      primaryMark1: 'Light Background',
+      primaryMark2: 'Dark Background',
+      primaryMarkGreyscale1: 'Greyscale — Light',
+      primaryMarkGreyscale2: 'Greyscale — Dark',
+      secondaryMark1: 'Light Background',
+      secondaryMark2: 'Dark Background',
+      secondaryMarkGreyscale1: 'Greyscale — Light',
+      secondaryMarkGreyscale2: 'Greyscale — Dark',
+      socialMediaProfileIcon: 'Profile Icon',
+    };
+    let names = new Set<string | null | undefined>();
+    for (let [fieldName, visibleLabel] of Object.entries(visibleLabels)) {
+      let field = `[data-test-field="${fieldName}"]`;
+      let input = document.querySelector(`${field} [data-test-mark-url-input]`);
+      assert.dom(field).includesText(visibleLabel);
+      assert
+        .dom(input)
+        .hasAttribute('aria-label', new RegExp(`${visibleLabel}$`));
+      names.add(input?.getAttribute('aria-label'));
+    }
+    assert.strictEqual(names.size, 9, 'no two inputs share a name');
+  });
+
   // --- url input ---
 
   test('typing a url in the input updates the field value', async function (this: RenderingTestContext, assert) {

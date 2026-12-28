@@ -331,6 +331,19 @@ class Embedded extends Component<typeof BrandLogo> {
   </template>
 }
 
+// Each name contains the label BrandLogoEdit shows above the input, plus its
+// section, since both sections use the same labels.
+const markLabels: Record<string, string> = {
+  primaryMark1: 'Primary Mark, Light Background',
+  primaryMark2: 'Primary Mark, Dark Background',
+  primaryMarkGreyscale1: 'Primary Mark, Greyscale — Light',
+  primaryMarkGreyscale2: 'Primary Mark, Greyscale — Dark',
+  secondaryMark1: 'Secondary Mark, Light Background',
+  secondaryMark2: 'Secondary Mark, Dark Background',
+  secondaryMarkGreyscale1: 'Secondary Mark, Greyscale — Light',
+  secondaryMarkGreyscale2: 'Secondary Mark, Greyscale — Dark',
+};
+
 class MarkFieldEdit extends Component<typeof MarkField> {
   get validationState() {
     if (!this.args.model) {
@@ -347,7 +360,10 @@ class MarkFieldEdit extends Component<typeof MarkField> {
   // The input names itself after its field: a form may label the field with
   // an element that names no control.
   get label() {
-    return fieldLabel(this.args.fieldName, 'Mark URL');
+    let { fieldName } = this.args;
+    return (
+      (fieldName && markLabels[fieldName]) || fieldLabel(fieldName, 'Mark URL')
+    );
   }
 
   uploadImage = async () => {
