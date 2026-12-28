@@ -2045,6 +2045,7 @@ export async function runTestRealmServer({
   oauthTestResources,
   oauthTestDocumentOrigins,
   mcpTestTools,
+  mcpProbe,
   oauthNewClientLimit,
   oauthUnconnectedClientCap,
   oauthAuthorizationLimit,
@@ -2111,6 +2112,8 @@ export async function runTestRealmServer({
   mcpTestTools?: ConstructorParameters<
     typeof RealmServer
   >[0]['__testOnlyMcpTools'];
+  // Serves the MCP probe at `/mcp` (`lib/mcp-probe.ts`).
+  mcpProbe?: boolean;
   // The provider's limit on new clients; omit for the production default.
   oauthNewClientLimit?: ConstructorParameters<
     typeof RealmServer
@@ -2294,6 +2297,7 @@ export async function runTestRealmServer({
       ? { __testOnlyOAuthDocumentOrigins: oauthTestDocumentOrigins }
       : {}),
     ...(mcpTestTools ? { __testOnlyMcpTools: mcpTestTools } : {}),
+    ...(mcpProbe ? { mcpProbe } : {}),
     ...(oauthNewClientLimit ? { oauthNewClientLimit } : {}),
     ...(oauthUnconnectedClientCap ? { oauthUnconnectedClientCap } : {}),
     ...(oauthAuthorizationLimit ? { oauthAuthorizationLimit } : {}),

@@ -36,6 +36,7 @@ Where it is thinner: no reordering — order matters and cannot be changed here 
 
 - **The shelf is a named region**, and each instruction is a row with its own controls rather than a line of text with icons beside it.
 - **Toggle and remove are separately named per instruction**, so a list of ten does not present twenty identical buttons.
+- **The instruction's text is a `<label for>` its switch**, so a click on it toggles the instruction once. Remove sits outside the label.
 - **The counter is text**, so proximity to the cap is perceivable rather than being conveyed by a disabled add button appearing.
 - **`@emptyMessage` means an empty shelf says something** rather than being a blank panel.
 - **Order is conveyed by list order**, which survives without sight — important, because order is semantically load-bearing here.
