@@ -1,6 +1,5 @@
 import type * as JSONTypes from 'json-typescript';
 
-import { convertRealm } from '../codemod/convert-realm.ts';
 import type { RealmReport } from '../codemod/realm-report.ts';
 import {
   fetchRealmOwnerUserId,
@@ -18,9 +17,8 @@ import {
   type CodemodDryRunArgs,
 } from '../jobs/codemod-dry-run.ts';
 import { isUserOfMatrixServer } from '../matrix-server-name.ts';
-import { RealmModules } from '../node-definitions/node-definitions.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
-import { heartbeatJob, jobReleased } from '../queue.ts';
+import { heartbeatJob, throwIfJobReleased } from '../queue.ts';
 import type { Task, TaskArgs } from './index.ts';
 
 export { codemodDryRun };
@@ -65,9 +63,8 @@ const MAX_CACHED_IRS = 0;
 // in the realm's `realm_codemods` row.
 const codemodDryRun: Task<CodemodDryRunArgs, CodemodDryRunResult> = (
   taskArgs,
-) => {
-  let modules = new RealmModules(taskArgs, MAX_CACHED_IRS);
-  return async function ({ realmURLs, jobInfo }) {
+) =>
+  async function ({ realmURLs, jobInfo }) {
     let { dbAdapter, queuePublisher, log, reportStatus } = taskArgs;
     let [realmURL, ...rest] = realmURLs;
     if (!realmURL) {
@@ -81,12 +78,13 @@ const codemodDryRun: Task<CodemodDryRunArgs, CodemodDryRunResult> = (
       await enqueueCodemodDryRuns(queuePublisher, rest);
     }
     let startedAt = Date.now();
-    let outcome = await dryRun(realmURL, modules, taskArgs, () => {
-      if (jobReleased(jobInfo?.reservationId)) {
-        throw new Error(`the codemod dry run of ${realmURL} was cancelled`);
-      }
+    let outcome = await dryRun(realmURL, taskArgs, () => {
+      throwIfJobReleased(jobInfo?.reservationId);
       heartbeatJob(jobInfo?.reservationId);
     });
+    // A run that was cancelled or timed out during its last read stores
+    // nothing: a newer run may have stored its report already.
+    throwIfJobReleased(jobInfo?.reservationId);
     let translatorVersion = indexerVersion();
     let state =
       outcome &&
@@ -130,7 +128,6 @@ const codemodDryRun: Task<CodemodDryRunArgs, CodemodDryRunResult> = (
     reportStatus(jobInfo, 'finish');
     return { realmURL, state: state ?? null };
   };
-};
 
 interface Outcome {
   skipReason: CodemodSkipReason | null;
@@ -140,17 +137,17 @@ interface Outcome {
 // Undefined when the realm doesn't exist.
 async function dryRun(
   realmURL: string,
-  modules: RealmModules,
-  {
+  taskArgs: TaskArgs,
+  // Called ahead of each read. It throws to end the run.
+  beforeEach: () => void,
+): Promise<Outcome | undefined> {
+  let {
     dbAdapter,
     matrixServerName,
     virtualNetwork,
     getAuthedFetch,
     getReader,
-  }: TaskArgs,
-  // Called ahead of each read. It throws to end the run.
-  beforeEach: () => void,
-): Promise<Outcome | undefined> {
+  } = taskArgs;
   let skipped = (skipReason: CodemodSkipReason) => ({
     skipReason,
     report: null,
@@ -188,10 +185,24 @@ async function dryRun(
     }),
     realmURL,
   );
-  let urls = Object.keys(await reader.mtimes()).filter((url) =>
-    hasExecutableExtension(url),
+  let urls = Object.keys(await reader.mtimes({ throwOnFailure: true })).filter(
+    (url) => hasExecutableExtension(url),
   );
-  modules.startRun();
+  let archived = new Set(
+    (
+      (await query(dbAdapter, [
+        `SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL`,
+      ])) as { url: string }[]
+    ).map(({ url }) => url),
+  );
+  // Loaded when a dry run needs them: they bring the module parser, and
+  // `node-definitions.ts` can't be evaluated before the package's index, which
+  // loads this file.
+  let [{ convertRealm }, { RealmModules }] = await Promise.all([
+    import('../codemod/convert-realm.ts'),
+    import('../node-definitions/node-definitions.ts'),
+  ]);
+  let modules = new RealmModules(taskArgs, MAX_CACHED_IRS);
   let limit = limiter(MAX_CONCURRENT_READS);
   let { report } = await convertRealm({
     realm: virtualNetwork.unresolveURL(realmURL),
@@ -199,6 +210,13 @@ async function dryRun(
     lookupModule: (identifier) =>
       limit(async () => {
         beforeEach();
+        // An archived realm refuses every read, its owner's too. A module in
+        // one is reported as missing, as one the owner may not read is.
+        let url = modules.depFor(identifier);
+        let holder = url && (await modules.owningRealm(url));
+        if (holder && archived.has(holder.realmURL)) {
+          return 'missing';
+        }
         let found = await modules.readSource(rri(identifier), owner);
         return typeof found === 'string'
           ? found
@@ -258,7 +276,9 @@ function stateOf(
 
 // Replaces what the realm's row says of its last dry run, and leaves what it
 // says was applied. Answers the realm's state, or undefined when the realm was
-// deleted meanwhile, which leaves nothing to store it on.
+// deleted meanwhile, which leaves nothing to store it on. The lock on the
+// realm's registry row waits for a deletion in progress, which would otherwise
+// fail the insert's foreign key.
 async function store(
   dbAdapter: DBAdapter,
   realmURL: string,
@@ -294,7 +314,8 @@ async function store(
     `::bigint
        FROM realm_registry WHERE url =`,
     param(realmURL),
-    `ON CONFLICT (realm_url) DO UPDATE SET
+    `FOR KEY SHARE
+     ON CONFLICT (realm_url) DO UPDATE SET
        state = EXCLUDED.state,
        skip_reason = EXCLUDED.skip_reason,
        report = EXCLUDED.report,

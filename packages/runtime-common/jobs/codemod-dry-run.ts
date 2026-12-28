@@ -24,6 +24,9 @@ export interface CodemodDryRunArgs extends JSONTypes.Object {
   // The realms left to run in this job's slot, as `realm_registry.url` spells
   // them. The job runs the first and queues a job for the rest.
   realmURLs: string[];
+  // Whether they go ahead of the realms the slot has pending, as one an
+  // operator names does.
+  goFirst: boolean;
 }
 
 export function codemodDryRunConcurrencyGroup(realmURL: string): string {
@@ -40,6 +43,7 @@ export function codemodDryRunConcurrencyGroup(realmURL: string): string {
 export async function enqueueCodemodDryRuns(
   queue: QueuePublisher,
   realmURLs: string[],
+  { goFirst = false }: { goFirst?: boolean } = {},
 ): Promise<number[]> {
   let bySlot = new Map<string, string[]>();
   for (let realmURL of realmURLs) {
@@ -48,7 +52,7 @@ export async function enqueueCodemodDryRuns(
   }
   let jobs = await Promise.all(
     [...bySlot].map(([concurrencyGroup, realmURLs]) => {
-      let args: CodemodDryRunArgs = { realmURLs };
+      let args: CodemodDryRunArgs = { realmURLs, goFirst };
       return queue.publish({
         jobType: CODEMOD_DRY_RUN_JOB_TYPE,
         concurrencyGroup,
@@ -61,9 +65,11 @@ export async function enqueueCodemodDryRuns(
   return jobs.map(({ id }) => id);
 }
 
-// A slot has at most one pending job. The incoming realms go first, so that a
-// realm an operator names doesn't wait for a run of the whole fleet. A publish
-// never joins a running job, which may have read the realm's files already.
+// A slot has at most one pending job. A realm an operator names goes ahead of
+// the pending ones, so that it doesn't wait for a run of the whole fleet. Any
+// other publish goes behind them: a run of the fleet, and the rest of a slot's
+// run, which a job queues again when it is retried. A publish never joins a
+// running job, which may have read the realm's files already.
 function chooseCodemodDryRunCoalesceDecision({
   incoming,
   candidates,
@@ -72,12 +78,16 @@ function chooseCodemodDryRunCoalesceDecision({
   if (!pending) {
     return { type: 'insert' };
   }
+  let { realmURLs, goFirst } = incoming.args as CodemodDryRunArgs;
+  let waiting = pending.args as CodemodDryRunArgs;
   let args: CodemodDryRunArgs = {
+    ...waiting,
     realmURLs: [
-      ...new Set([
-        ...(incoming.args as CodemodDryRunArgs).realmURLs,
-        ...(pending.args as CodemodDryRunArgs).realmURLs,
-      ]),
+      ...new Set(
+        goFirst
+          ? [...realmURLs, ...waiting.realmURLs]
+          : [...waiting.realmURLs, ...realmURLs],
+      ),
     ],
   };
   return { type: 'join', jobId: pending.id, update: { args } };

@@ -1,13 +1,19 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { createServer, type ServerResponse } from 'http';
+import type { AddressInfo } from 'net';
 import { basename } from 'path';
 import jsonwebtoken from 'jsonwebtoken';
 import sinon from 'sinon';
 import supertest, { type SuperTest, type Test } from 'supertest';
 
 import {
+  cancelRunningJobsInLaneFamily,
+  Deferred,
   insertPermissions,
+  jobReleased,
   logger,
+  param,
   rri,
   type QueuePublisher,
   type Realm,
@@ -72,6 +78,66 @@ interface CodemodRow {
   applied: unknown[];
 }
 
+// A server that answers for the realms under it as a realm server does, with
+// the files, refusals and delays a test gives it.
+interface StandIn {
+  origin: string;
+  files: Record<string, string>;
+  // The status to refuse a path with.
+  refusals: Record<string, number>;
+  // Holds the answer for a path until its `release` is fulfilled.
+  holds: Record<string, { asked: Deferred<void>; release: Deferred<void> }>;
+  requested: string[];
+  close(): Promise<void>;
+}
+
+async function startStandIn(): Promise<StandIn> {
+  let answer = async (path: string, response: ServerResponse) => {
+    standIn.requested.push(path);
+    let hold = standIn.holds[path];
+    hold?.asked.fulfill();
+    await hold?.release.promise;
+    let realmPath = path.slice(0, path.indexOf('/', 1) + 1);
+    response.setHeader('X-Boxel-Realm-Url', `${standIn.origin}${realmPath}`);
+    let refusal = standIn.refusals[path];
+    let source = standIn.files[path];
+    if (refusal) {
+      response.writeHead(refusal).end();
+    } else if (path === `${realmPath}_mtimes`) {
+      let mtimes = Object.fromEntries(
+        Object.keys(standIn.files)
+          .filter((file) => file.startsWith(realmPath))
+          .map((file) => [`${standIn.origin}${file}`, 1]),
+      );
+      response.end(JSON.stringify({ data: { attributes: { mtimes } } }));
+    } else if (source === undefined) {
+      response.writeHead(404).end();
+    } else {
+      response.setHeader('Last-Modified', new Date(0).toUTCString());
+      response.end(source);
+    }
+  };
+  let server = createServer((request, response) => {
+    void answer(request.url!, response);
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, '127.0.0.1', () => resolve()),
+  );
+  let standIn: StandIn = {
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    files: {},
+    refusals: {},
+    holds: {},
+    requested: [],
+    close: async () => {
+      Object.values(standIn.holds).forEach(({ release }) => release.fulfill());
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+  return standIn;
+}
+
 interface DryRunJob {
   id: number;
   status: string;
@@ -85,6 +151,7 @@ module(basename(import.meta.filename), function (hooks) {
   let dbAdapter: PgAdapter;
   let publisher: QueuePublisher;
   let request: SuperTest<Test>;
+  let standIn: StandIn;
 
   setupPermissionedRealmCached(hooks, {
     mode: 'beforeEach',
@@ -118,11 +185,33 @@ module(basename(import.meta.filename), function (hooks) {
       diskId: 'garden',
       ownerUsername: 'node-test_realm',
     });
+    standIn = await startStandIn();
   });
 
-  hooks.afterEach(function () {
+  hooks.afterEach(async function () {
     sinon.restore();
+    await standIn.close();
   });
+
+  // Registers a realm the stand-in server answers for.
+  async function standInRealm(name: string, owner = OWNER): Promise<string> {
+    let url = `${standIn.origin}/${name}/`;
+    await insertSourceRealmInRegistry(dbAdapter, {
+      url,
+      diskId: name,
+      ownerUsername: owner.slice(1, owner.indexOf(':')),
+    });
+    await insertPermissions(dbAdapter, new URL(url), {
+      [owner]: ['read', 'write', 'realm-owner'],
+    });
+    return url;
+  }
+
+  function hold(path: string) {
+    let held = { asked: new Deferred<void>(), release: new Deferred<void>() };
+    standIn.holds[path] = held;
+    return held;
+  }
 
   async function rows(): Promise<CodemodRow[]> {
     return (await dbAdapter.execute(
@@ -439,6 +528,161 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual((await row(url))?.skip_reason, 'repo-backed', url);
     }
     assert.strictEqual((await row())!.state, 'reported');
+  });
+
+  test('a realm whose files cannot be listed keeps the report it has', async function (assert) {
+    let realmURL = await standInRealm('meadow');
+    standIn.files['/meadow/plant.gts'] = PLANT;
+    await run({ realmURL });
+    let first = (await row(realmURL))!;
+    assert.strictEqual(first.state, 'reported');
+    standIn.refusals['/meadow/_mtimes'] = 503;
+
+    let job = (await run({ realmURL })).at(-1)!;
+
+    assert.strictEqual(job.status, 'rejected');
+    assert.deepEqual(await row(realmURL), first);
+  });
+
+  test('a module in an archived realm, or in one the owner may not read, is reported as missing', async function (assert) {
+    let realmURL = await standInRealm('meadow');
+    let archived = await standInRealm('archived');
+    let hidden = await standInRealm('hidden', '@someone-else:localhost');
+    await dbAdapter.execute(
+      `INSERT INTO realm_metadata (url, archived_at) VALUES ($1, now())
+       ON CONFLICT (url) DO UPDATE SET archived_at = EXCLUDED.archived_at`,
+      { bind: [archived] },
+    );
+    for (let extension of ['.gts', '.ts', '.js', '.gjs']) {
+      standIn.refusals[`/archived/text${extension}`] = 403;
+    }
+    standIn.files['/hidden/text.ts'] = TEXT;
+    standIn.files['/meadow/plant.gts'] = `${IMPORTS}
+import { label } from '${archived}text';
+import { label as hiddenLabel } from '${hidden}text';
+
+export class Plant extends CardDef {
+  @field name = contains(StringField);
+  @field one = contains(StringField, { computeVia() { return label(this.name); } });
+  @field two = contains(StringField, { computeVia() { return hiddenLabel(this.name); } });
+}
+`;
+
+    let [job] = await run({ realmURL });
+
+    assert.strictEqual(job.status, 'resolved');
+    let { report } = (await row(realmURL))!;
+    assert.deepEqual(
+      report!.unreadImports
+        .map(({ specifier, why }) => [specifier, why])
+        .sort(),
+      [
+        [`${archived}text`, 'missing'],
+        [`${hidden}text`, 'missing'],
+      ].sort(),
+    );
+    assert.deepEqual(
+      report!.files.map(({ module }) => module),
+      [`${realmURL}plant.gts`],
+    );
+    assert.deepEqual(
+      standIn.requested.filter((path) => path.startsWith('/hidden/')),
+      [],
+      "the hidden realm isn't read as its own owner",
+    );
+  });
+
+  test('a realm started by name goes ahead of the ones that wait, and any other goes behind them', async function (assert) {
+    let running = await standInRealm('meadow');
+    let listing = hold('/meadow/_mtimes');
+    let slot = codemodDryRunConcurrencyGroup(running);
+    let sameSlot = Array.from({ length: 64 }, (_, i) => `${ORIGIN}/repo-${i}/`)
+      .filter((url) => codemodDryRunConcurrencyGroup(url) === slot)
+      .slice(0, 4);
+    for (let url of sameSlot) {
+      await dbAdapter.execute(
+        `INSERT INTO realm_registry (url, kind, disk_id, owner_username)
+         VALUES ($1, 'bootstrap', $1, 'system')`,
+        { bind: [url] },
+      );
+    }
+    let [a, b, c, d] = sameSlot;
+    await enqueueCodemodDryRuns(publisher, [running]);
+    await listing.asked.promise;
+
+    await enqueueCodemodDryRuns(publisher, [a, b, c]);
+    let named = await requestDryRuns({ realmURL: c });
+    assert.strictEqual(named.status, 202);
+    await enqueueCodemodDryRuns(publisher, [d, a]);
+
+    let waiting = (await dbAdapter.execute(
+      `SELECT args->'realmURLs' AS realms FROM jobs
+        WHERE job_type = 'codemod-dry-run' ORDER BY id OFFSET 1`,
+    )) as unknown as { realms: string[] }[];
+    assert.deepEqual(waiting, [{ realms: [c, a, b, d] }]);
+
+    listing.release.fulfill();
+    await dryRunsDone();
+    for (let url of sameSlot) {
+      assert.strictEqual((await row(url))?.state, 'skipped', url);
+    }
+  });
+
+  test('a run that is cancelled during its last read stores nothing', async function (assert) {
+    let realmURL = await standInRealm('meadow');
+    standIn.files['/meadow/plant.gts'] = NOTHING_TO_CONVERT;
+    let reading = hold('/meadow/plant.gts');
+    await enqueueCodemodDryRuns(publisher, [realmURL]);
+    await reading.asked.promise;
+    let [{ id }] = (await dbAdapter.execute(
+      `SELECT r.id FROM job_reservations r JOIN jobs j ON j.id = r.job_id
+        WHERE j.job_type = 'codemod-dry-run'`,
+    )) as { id: number }[];
+
+    await cancelRunningJobsInLaneFamily(
+      dbAdapter,
+      codemodDryRunConcurrencyGroup(realmURL),
+    );
+    await waitUntil(async () => jobReleased(id), {
+      timeout: 30000,
+      timeoutMessage: 'expected the queue to release the job',
+    });
+    reading.release.fulfill();
+    // The queue forgets the reservation once the handler ends.
+    await waitUntil(async () => !jobReleased(id), {
+      timeout: 30000,
+      timeoutMessage: 'expected the handler to end',
+    });
+
+    assert.strictEqual(await row(realmURL), undefined);
+  });
+
+  test('a run that ends while its realm is being deleted stores nothing', async function (assert) {
+    await dbAdapter.withConnection(async (query) => {
+      await query(['BEGIN']);
+      await query(['DELETE FROM realm_registry WHERE url =', param(garden)]);
+      await enqueueCodemodDryRuns(publisher, [garden]);
+      await waitUntil(
+        async () => {
+          let blocked = await dbAdapter.execute(
+            `SELECT pid FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+          );
+          return blocked.length > 0;
+        },
+        {
+          timeout: 30000,
+          interval: 50,
+          timeoutMessage: 'expected the store to wait for the deletion',
+        },
+      );
+      await query(['COMMIT']);
+    });
+
+    let [job] = await dryRunsDone();
+    assert.strictEqual(job.status, 'resolved');
+    assert.deepEqual(job.result, { realmURL: garden, state: null });
+    assert.deepEqual(await rows(), []);
   });
 
   test('only an operator token for the codemod starts a dry run, of a realm that exists', async function (assert) {

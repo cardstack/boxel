@@ -250,7 +250,7 @@ boxel realm-server codemod dry-run --realm-server <url> --all
 
 The command signs an operator token for `codemod` with the realm secret seed (`BOXEL_REALM_SECRET_SEED`, or its prompt) and calls `POST /_codemod/dry-runs`. It answers once the runs are queued. Starting one again replaces the realm's report.
 
-Jobs run at the system priority in two concurrency groups, `codemod-dry-run:0` and `codemod-dry-run:1`, so at most two run at once. A realm's URL decides its group. A job runs the first realm of `args.realmURLs` and queues one job for the rest, so a run of every realm shows as at most two pending jobs with shrinking lists. A realm started by name goes to the front of its group's pending list.
+Jobs run at the system priority in two concurrency groups, `codemod-dry-run:0` and `codemod-dry-run:1`, so at most two run at once. A realm's URL decides its group. A job runs the first realm of `args.realmURLs` and queues one job for the rest, so a run of every realm shows as at most two pending jobs with shrinking lists. A realm started by name goes to the front of its group's pending list; the rest of a run, and a run of every realm, go to the back.
 
 ```sql
 SELECT id, concurrency_group, status, created_at, finished_at, args->'realmURLs'->>0 AS realm,

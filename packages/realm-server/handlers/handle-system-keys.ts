@@ -41,9 +41,7 @@ export async function respondOperatorAnswer(
 // The body's text, read only as far as the limit: `undefined` as soon as its
 // declared length or the bytes received so far exceed it, so an oversized
 // body is never buffered whole.
-export async function readBoundedBody(
-  ctxt: Koa.Context,
-): Promise<string | undefined> {
+async function readBoundedBody(ctxt: Koa.Context): Promise<string | undefined> {
   let declared = Number(ctxt.req.headers['content-length']);
   if (Number.isFinite(declared) && declared > MAX_SYSTEM_KEY_BODY_BYTES) {
     return undefined;

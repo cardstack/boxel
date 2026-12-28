@@ -8,12 +8,7 @@ import { enqueueCodemodDryRuns } from '@cardstack/runtime-common/jobs/codemod-dr
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
-import {
-  jsonObjectOf,
-  operatorAnswer,
-  type OperatorAnswer,
-  type OperatorBody,
-} from './system-keys.ts';
+import { notFound } from '../work-refusals.ts';
 
 export const startCodemodDryRunsDescriptor: ServerDescriptor<'service'> = {
   name: 'startCodemodDryRuns',
@@ -25,47 +20,42 @@ export const startCodemodDryRunsDescriptor: ServerDescriptor<'service'> = {
   },
 };
 
-// The body is `{ "realmURL": "…" }` for one realm, or `{ "all": true }`.
-export type StartCodemodDryRunsInput = OperatorBody;
+// One realm, or every realm on the server.
+export type StartCodemodDryRunsInput = { realmURL: string } | { all: true };
+
+export interface CodemodDryRunsStarted {
+  // How many realms were queued.
+  realms: number;
+  // The jobs they were queued in, which may hold other realms too.
+  jobIds: number[];
+}
 
 // Queues the dry runs and answers without waiting for them. Each one's outcome
 // is in the realm's `realm_codemods` row. Every realm is queued when all are
 // asked for: the job records why it skips one.
 export const startCodemodDryRuns: ServerProcedure<
   StartCodemodDryRunsInput,
-  OperatorAnswer,
+  CodemodDryRunsStarted,
   'service',
   Pick<RealmServerDeps, 'dbAdapter' | 'queue'>
 > = defineProcedure(
   startCodemodDryRunsDescriptor,
-  async ({ body }, _c, { dbAdapter, queue }) =>
-    await operatorAnswer(async () => {
-      let { realmURL, all } = jsonObjectOf(body);
-      let isOne = typeof realmURL === 'string' && all === undefined;
-      if (!isOne && !(all === true && realmURL === undefined)) {
-        return {
-          status: 400,
-          body: {
-            errors: ['name one realm as "realmURL", or send "all": true'],
-          },
-        };
-      }
-      let rows = (await query(dbAdapter, [
-        'SELECT url FROM realm_registry',
-        ...(isOne
-          ? ['WHERE url =', param(ensureTrailingSlash(realmURL))]
-          : ['ORDER BY url']),
-      ])) as { url: string }[];
-      if (isOne && rows.length === 0) {
-        return {
-          status: 404,
-          body: { errors: [`${realmURL} is not a realm on this server`] },
-        };
-      }
-      let jobIds = await enqueueCodemodDryRuns(
-        queue,
-        rows.map(({ url }) => url),
-      );
-      return { status: 202, body: { realms: rows.length, jobIds } };
-    }),
+  async (input, { requester }, { dbAdapter, queue }) => {
+    let named = 'realmURL' in input ? input.realmURL : undefined;
+    let rows = (await query(dbAdapter, [
+      'SELECT url FROM realm_registry',
+      ...(named === undefined
+        ? ['ORDER BY url']
+        : ['WHERE url =', param(ensureTrailingSlash(named))]),
+    ])) as { url: string }[];
+    if (named !== undefined && rows.length === 0) {
+      return notFound(requester, `${named} is not a realm on this server`);
+    }
+    let jobIds = await enqueueCodemodDryRuns(
+      queue,
+      rows.map(({ url }) => url),
+      { goFirst: named !== undefined },
+    );
+    return { realms: rows.length, jobIds };
+  },
 );

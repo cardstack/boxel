@@ -185,7 +185,11 @@ export interface Reader {
     opts?: ReadFileOptions,
   ) => Promise<TextFileRef | undefined>;
   readStream: (url: URL) => Promise<StreamFileRef | undefined>;
-  mtimes: () => Promise<{ [url: string]: number }>;
+  // A listing the realm server fails to answer reads as no files, unless the
+  // caller asks for it to throw.
+  mtimes: (opts?: {
+    throwOnFailure?: boolean;
+  }) => Promise<{ [url: string]: number }>;
 }
 
 export interface JobInfo extends JSONTypes.Object {
@@ -1057,7 +1061,7 @@ export function getReader(
         };
       }),
 
-    mtimes: async () => {
+    mtimes: async (opts) => {
       // Env-mode boot race: the realm-server writes its Traefik dynamic
       // route file in `registerService`, but Traefik picks the file up
       // via inotify a short moment later. A worker that begins indexing
@@ -1106,9 +1110,11 @@ export function getReader(
           responseText = '';
         }
         let details = responseText ? `: ${responseText}` : '';
-        console.warn(
-          `mtimes request failed for ${realmURL}_mtimes (${response!.status} ${response!.statusText})${details}`,
-        );
+        let message = `mtimes request failed for ${realmURL}_mtimes (${response!.status} ${response!.statusText})${details}`;
+        if (opts?.throwOnFailure) {
+          throw new Error(message);
+        }
+        console.warn(message);
         return {};
       }
       let {
