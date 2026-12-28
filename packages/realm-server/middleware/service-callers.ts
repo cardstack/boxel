@@ -6,13 +6,19 @@
 // route that names that service. The operator token's Identify is
 // `operatorAuthorization` (`middleware/index.ts`).
 //
-// Two services sign the body of their request, so their Identify reads the
+// Three services sign the body of their request, so their Identify reads the
 // body with `readRequestText`, which keeps it on the context whatever its
 // content type, to check the signature; the codec's `fetchRequestFromContext`
 // then reads that kept body rather than the consumed stream.
 
 import type Koa from 'koa';
-import { logger, type DBAdapter } from '@cardstack/runtime-common';
+import { createHmac, timingSafeEqual } from 'crypto';
+import {
+  logger,
+  param,
+  query,
+  type DBAdapter,
+} from '@cardstack/runtime-common';
 import { AuthenticationError } from '@cardstack/runtime-common/router';
 import {
   verifyWorkerRequest,
@@ -20,6 +26,11 @@ import {
   WORKER_REQUEST_TIMESTAMP_HEADER,
 } from '@cardstack/runtime-common/worker-request';
 import { refusedStripeDelivery } from '@cardstack/billing/stripe-webhook-handlers';
+import {
+  INCOMING_WEBHOOK_SECRET_COLUMNS,
+  readIncomingWebhookSecret,
+  type IncomingWebhookSecretRow,
+} from '../lib/incoming-webhook-secrets.ts';
 import { tagGuard } from '../lib/route-guards.ts';
 import { requesterFromSessionClaim } from '../realm-procedures/requester.ts';
 import { retrieveUserSessionClaim } from '../utils/jwt.ts';
@@ -27,6 +38,8 @@ import { isAuthorizedToViewMonitoring } from '../utils/monitoring.ts';
 import {
   fetchRequestFromContext,
   readRequestText,
+  sendResponseForNotFound,
+  sendResponseForSystemError,
   sendResponseForUnauthorizedRequest,
   setContextResponse,
   setRequester,
@@ -115,6 +128,141 @@ export function stripeAuthorization(): Middleware {
     await next();
   };
   return tagGuard(guard, { guard: 'stripeAuthorization' });
+}
+
+// The sender of a delivery to an incoming webhook: its signature over the
+// body, by the signing secret of the webhook the path names, in the way the
+// webhook's verification config says. An unknown path is refused 404, a
+// signature that doesn't verify 401, and a webhook that can't be read or
+// checked 500.
+export function incomingWebhookAuthorization(dbAdapter: DBAdapter): Middleware {
+  let guard: Middleware = async (ctxt, next) => {
+    let webhookPath = ctxt.params?.webhookPath as string | undefined;
+    if (!webhookPath) {
+      await sendResponseForNotFound(ctxt, 'webhook not found');
+      return;
+    }
+    let rows;
+    try {
+      rows = await query(dbAdapter, [
+        `SELECT id, username, webhook_path, verification_type, verification_config, ${INCOMING_WEBHOOK_SECRET_COLUMNS}`,
+        `FROM incoming_webhooks WHERE webhook_path = `,
+        param(webhookPath),
+        ` LIMIT 1`,
+      ]);
+    } catch (_error) {
+      await sendResponseForSystemError(ctxt, 'failed to lookup webhook');
+      return;
+    }
+    if (rows.length === 0) {
+      await sendResponseForNotFound(ctxt, 'webhook not found');
+      return;
+    }
+    let webhook = rows[0];
+    // Both reads are needed. `readRequestText` keeps the body on the context
+    // whatever its content type, so the codec reads the same body later;
+    // without it an `application/octet-stream` delivery's body is the live
+    // stream, which this read consumes and leaves the codec empty. Reading it
+    // back as `Request.text()` strips a leading byte-order mark, which the
+    // signature is checked without.
+    await readRequestText(ctxt);
+    let body = await (await fetchRequestFromContext(ctxt)).text();
+    let verified: boolean;
+    try {
+      verified = verifyWebhookSignature(
+        webhook.verification_type as string,
+        webhook.verification_config as Record<string, string>,
+        readIncomingWebhookSecret(
+          webhook as unknown as IncomingWebhookSecretRow,
+        ),
+        body,
+        ctxt.req.headers,
+      );
+    } catch (_error) {
+      await sendResponseForSystemError(ctxt, 'signature verification failed');
+      return;
+    }
+    if (!verified) {
+      await setContextResponse(
+        ctxt,
+        new Response(
+          JSON.stringify({ errors: [{ detail: 'Invalid webhook signature' }] }),
+          {
+            status: 401,
+            headers: { 'content-type': 'application/vnd.api+json' },
+          },
+        ),
+      );
+      return;
+    }
+    setRequester(ctxt, {
+      kind: 'service',
+      service: 'webhook',
+      webhook: {
+        id: webhook.id as string,
+        path: webhook.webhook_path as string,
+        owner: webhook.username as string,
+      },
+    });
+    await next();
+  };
+  return tagGuard(guard, { guard: 'incomingWebhookAuthorization' });
+}
+
+function verifyWebhookSignature(
+  verificationType: string,
+  verificationConfig: Record<string, string>,
+  signingSecret: string,
+  body: string,
+  headers: Record<string, string | string[] | undefined>,
+): boolean {
+  switch (verificationType) {
+    case 'HMAC_SHA256_HEADER':
+      return verifyHmacSha256Header(
+        verificationConfig,
+        signingSecret,
+        body,
+        headers,
+      );
+    default:
+      throw new Error(`Unsupported verification type: ${verificationType}`);
+  }
+}
+
+function verifyHmacSha256Header(
+  config: Record<string, string>,
+  signingSecret: string,
+  body: string,
+  headers: Record<string, string | string[] | undefined>,
+): boolean {
+  let headerName = config.header; // e.g. 'X-Hub-Signature-256'
+  let providedSignature = headers[headerName.toLowerCase()]; // Node.js normalizes incoming header names to lowercase
+  if (typeof providedSignature !== 'string') {
+    return false;
+  }
+
+  // GitHub sends "sha256=<hex>", so strip prefix if present
+  let signatureValue = providedSignature;
+  if (signatureValue.startsWith('sha256=')) {
+    signatureValue = signatureValue.slice('sha256='.length);
+  }
+
+  let encoding = config.encoding as 'hex' | 'base64';
+  let computedHmac = createHmac('sha256', signingSecret)
+    .update(body, 'utf8')
+    .digest(encoding);
+
+  // Use timing-safe comparison to prevent timing attacks
+  try {
+    let providedBuffer = Buffer.from(signatureValue, encoding);
+    let computedBuffer = Buffer.from(computedHmac, encoding);
+    if (providedBuffer.length !== computedBuffer.length) {
+      return false;
+    }
+    return timingSafeEqual(providedBuffer, computedBuffer);
+  } catch {
+    return false;
+  }
 }
 
 const telemetryLog = logger('realm-server');

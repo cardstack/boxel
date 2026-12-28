@@ -116,6 +116,7 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/internal-key.ts',
   'packages/runtime-common/paths.ts',
   'packages/runtime-common/relationship-utils.ts',
+  'packages/runtime-common/searchable-routes.ts',
   'packages/runtime-common/url.ts',
   // What its implementations of the base realm's computed fields run.
   'packages/runtime-common/bfm-card-references.ts',
