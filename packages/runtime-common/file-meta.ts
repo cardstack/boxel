@@ -54,6 +54,31 @@ export async function getContentMeta(
   };
 }
 
+// The recorded content hash and size, when they can describe a file of
+// `actualSize` bytes; undefined when either is missing or the recorded size
+// differs from the file's. The realm records both only when it writes a file
+// through its own API, so a file replaced on disk some other way keeps a
+// record describing bytes that are gone, and its hash has to come from the
+// file instead. A replacement of the exact same length is the one the size
+// cannot catch. An `actualSize` the reader doesn't know leaves the record
+// trusted, since nothing contradicts it.
+export function recordedContentMetaFor(
+  recorded: {
+    contentHash: string | undefined;
+    contentSize: number | undefined;
+  },
+  actualSize: number | undefined,
+): { contentHash: string; contentSize: number } | undefined {
+  let { contentHash, contentSize } = recorded;
+  if (contentHash === undefined || contentSize === undefined) {
+    return undefined;
+  }
+  if (actualSize !== undefined && actualSize !== contentSize) {
+    return undefined;
+  }
+  return { contentHash, contentSize };
+}
+
 // Reads created_at + content hash/size for many paths in a single query. Only
 // paths with a persisted row are returned; a caller treats an absent path as
 // "no persisted meta for this file" and falls back to its own per-path read.

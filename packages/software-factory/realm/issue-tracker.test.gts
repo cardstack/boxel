@@ -331,6 +331,26 @@ export function runTests() {
           .doesNotExist('review column hidden');
       });
 
+      for (let format of ['isolated', 'edit'] as const) {
+        test(`a click on the hide-empty text toggles the switch once in ${format} format`, async function (assert) {
+          let text =
+            '[data-test-hide-empty-field] [data-test-boxel-field-label]';
+          await visitOperatorMode({ stacks: [[{ id: boardId, format }]] });
+          await waitFor(text);
+
+          await click(text);
+          assert
+            .dom('[data-test-hide-empty-switch]')
+            .hasAttribute('aria-checked', 'true')
+            .hasAria('label', 'Hide empty columns');
+
+          await click(text);
+          assert
+            .dom('[data-test-hide-empty-switch]')
+            .hasAttribute('aria-checked', 'false');
+        });
+      }
+
       test<TestContextWithSave>('collapsing a column updates the persisted collapsed state', async function (assert) {
         let savedBoardDocPromise = new Promise<any>((resolve) => {
           this.onSave((url, doc) => {

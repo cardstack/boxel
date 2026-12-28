@@ -1,4 +1,5 @@
 import type { Command } from 'commander';
+import { randomUUID } from 'crypto';
 import { readFileSync } from 'fs';
 import type { ProfileManager } from '../../lib/profile-manager.ts';
 import { resolveRealmAuthenticator } from '../../lib/auth-resolver.ts';
@@ -11,6 +12,7 @@ import { isBinaryFilename } from '@cardstack/runtime-common/infer-content-type';
 import { FG_GREEN, FG_RED, DIM, RESET } from '../../lib/colors.ts';
 import { cliLog } from '../../lib/cli-log.ts';
 import { describeFetchError } from '../../lib/describe-fetch-error.ts';
+import { shellWord } from '../../lib/shell-word.ts';
 import {
   confirmPolicyAuditFor,
   sendConfirmingPolicyAudit,
@@ -20,6 +22,12 @@ import {
 export interface WriteResult {
   ok: boolean;
   error?: string;
+  /**
+   * The client request id the write carried (`X-Boxel-Client-Request-Id`).
+   * The realm records it on the write's index job, so
+   * `boxel realm indexing-errors --touched-by <id>` reports on this write.
+   */
+  clientRequestId?: string;
 }
 
 export interface WriteCommandOptions {
@@ -116,6 +124,9 @@ export async function write(
       ? new TextEncoder().encode(content)
       : content;
   let isBinary = typeof body !== 'string';
+  // A resend after a refused policy audit carries the same id: the refused
+  // attempt wrote nothing, so only the resend's index job carries it.
+  let clientRequestId = randomUUID();
 
   try {
     let response = await sendConfirmingPolicyAudit(
@@ -124,6 +135,7 @@ export async function write(
           method: 'POST',
           headers: {
             ...confirmation,
+            'X-Boxel-Client-Request-Id': clientRequestId,
             ...(isBinary
               ? { 'Content-Type': SupportedMimeType.OctetStream }
               : {
@@ -150,7 +162,7 @@ export async function write(
       };
     }
 
-    return { ok: true };
+    return { ok: true, clientRequestId };
   } catch (err) {
     // A request that never got a response (refused, reset, closed) surfaces
     // from fetch as a bare "fetch failed"; the reason is on its cause.
@@ -276,6 +288,9 @@ export function registerWriteCommand(parent: Command): void {
       } else if (result.ok) {
         console.log(
           `${FG_GREEN}Written:${RESET} ${filePath} ${DIM}→${RESET} ${opts.realm}`,
+        );
+        console.log(
+          `Client request id: ${result.clientRequestId} ${DIM}(check its indexing: boxel realm indexing-errors --realm ${shellWord(opts.realm)} --touched-by ${result.clientRequestId})${RESET}`,
         );
       } else {
         stderr(`${FG_RED}Error:${RESET} ${result.error}`);

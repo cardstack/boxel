@@ -117,7 +117,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     let user = `@claimer-${uuidv4()}:localhost`;
     await getOrCreateUser(db, user);
     let realmURL = await registeredRealm();
-    let hostname = `mine-${uuidv4().slice(0, 8)}.${SITE_DOMAIN}`;
+    let hostname = `mine.${SITE_DOMAIN}`;
     let subdomain = hostname.slice(0, -`.${SITE_DOMAIN}`.length);
 
     assert.deepEqual(
@@ -195,10 +195,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     await getOrCreateUser(db, owner);
     await getOrCreateUser(db, other);
     let claimed = await run(claimBoxelDomain, session(owner), {
-      body: claimBody(
-        `theirs-${uuidv4().slice(0, 8)}.${SITE_DOMAIN}`,
-        await registeredRealm(),
-      ),
+      body: claimBody(`theirs.${SITE_DOMAIN}`, await registeredRealm()),
     });
     if (isRefusal(claimed)) {
       throw new Error(`refused: ${claimed.message}`);
