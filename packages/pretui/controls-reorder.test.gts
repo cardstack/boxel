@@ -11,7 +11,7 @@
 // Run with `boxel test` from this directory; deployment leaves `*.test.gts`
 // off the realm.
 import { module, test } from 'qunit';
-import { render, focus, triggerKeyEvent } from '@ember/test-helpers';
+import { render, focus, settled, triggerKeyEvent } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { keyboardNudge } from './internal/design-tools';
@@ -333,6 +333,173 @@ module('Pretui | reorder | render', function (hooks) {
       'the list is unchanged',
     );
     assert.strictEqual(handles()[1]?.tabIndex, 0, 'and the tab stop travelled instead');
+  });
+
+  test('the list keeps its tab stop when it shrinks past the focused row', async function (assert) {
+    let state = new ReorderState();
+    await render(
+      <template>
+        <Reorder
+          @items={{state.items}}
+          @keyFor={{state.keyFor}}
+          @labelFor={{state.labelFor}}
+          @onReorder={{state.onReorder}}
+          as |tea|
+        >{{tea}}</Reorder>
+      </template>,
+    );
+    await focus(handles()[0] as HTMLElement);
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'End');
+    state.items = state.items.slice(0, 2);
+    await settled();
+    assert.deepEqual(
+      handles().map((h) => h.tabIndex),
+      [-1, 0],
+      'the last row left takes the tab stop',
+    );
+    await triggerKeyEvent(handles()[1] as HTMLElement, 'keydown', 'Enter');
+    assert.strictEqual(handles()[1]?.getAttribute('aria-pressed'), 'true', 'and its handle still picks it up');
+  });
+
+  test('a list that shrinks leaves focus on the control the reader moved to', async function (assert) {
+    let state = new ReorderState();
+    await render(
+      <template>
+        <Reorder
+          @items={{state.items}}
+          @keyFor={{state.keyFor}}
+          @labelFor={{state.labelFor}}
+          @onReorder={{state.onReorder}}
+          as |tea|
+        ><button type='button' data-test-row-control>{{tea}}</button></Reorder>
+      </template>,
+    );
+    await focus(handles()[0] as HTMLElement);
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'End');
+    let control = root().querySelector('[data-test-row-control]') as HTMLElement;
+    await focus(control);
+    state.items = state.items.slice(0, 2);
+    await settled();
+    assert.strictEqual(document.activeElement, control);
+  });
+
+  test('a keyboard move ends for good when the items change under it', async function (assert) {
+    let state = new ReorderState();
+    await render(
+      <template>
+        <Reorder
+          @items={{state.items}}
+          @keyFor={{state.keyFor}}
+          @labelFor={{state.labelFor}}
+          @onReorder={{state.onReorder}}
+          as |tea|
+        >{{tea}}</Reorder>
+      </template>,
+    );
+    let before = state.items;
+    await focus(handles()[0] as HTMLElement);
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'Enter');
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'ArrowDown');
+    state.items = before.slice(1);
+    await settled();
+    let grabbed = () => handles().filter((h) => h.getAttribute('aria-pressed') === 'true').length;
+    assert.deepEqual(names(), ['Silver Needle', 'Gyokuro', 'Tieguanyin'], 'exactly the items left');
+    assert.strictEqual(grabbed(), 0, 'nothing is grabbed');
+    assert.strictEqual(status(), 'Move cancelled because the list changed.');
+
+    state.items = before;
+    await settled();
+    assert.deepEqual(names(), before, 'the old move does not come back with the old items');
+    assert.strictEqual(grabbed(), 0);
+
+    await triggerKeyEvent(handles()[1] as HTMLElement, 'keydown', 'Enter');
+    assert.deepEqual(state.moves, [], 'the next Enter does not commit the old move');
+    assert.true(status().indexOf('grabbed') !== -1, 'it picks a row up, and says so: ' + status());
+  });
+
+  test('an item replaced under its key keeps the move going and shows right away', async function (assert) {
+    class Teas {
+      @tracked items = [
+        { id: 'a', name: 'Loading' },
+        { id: 'b', name: 'Gyokuro' },
+      ];
+      keyFor = (tea: { id: string }) => tea.id;
+      labelFor = (tea: { name: string }) => tea.name;
+      onReorder = (next: { id: string; name: string }[]) => {
+        this.items = next;
+      };
+    }
+    let state = new Teas();
+    await render(
+      <template>
+        <Reorder
+          @items={{state.items}}
+          @keyFor={{state.keyFor}}
+          @labelFor={{state.labelFor}}
+          @onReorder={{state.onReorder}}
+          as |tea|
+        >{{tea.name}}</Reorder>
+      </template>,
+    );
+    await focus(handles()[0] as HTMLElement);
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'Enter');
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'ArrowDown');
+    state.items = [{ id: 'a', name: 'Da Hong Pao' }, state.items[1]!];
+    await settled();
+    assert.deepEqual(names(), ['Gyokuro', 'Da Hong Pao']);
+    await triggerKeyEvent(handles()[1] as HTMLElement, 'keydown', 'Enter');
+    assert.deepEqual(state.items.map((tea) => tea.name), ['Gyokuro', 'Da Hong Pao'], 'the drop commits the new item');
+  });
+
+  test('a move survives a new array of the same items', async function (assert) {
+    let state = new ReorderState();
+    await render(
+      <template>
+        <Reorder
+          @items={{state.items}}
+          @keyFor={{state.keyFor}}
+          @labelFor={{state.labelFor}}
+          @onReorder={{state.onReorder}}
+          as |tea|
+        >{{tea}}</Reorder>
+      </template>,
+    );
+    await focus(handles()[0] as HTMLElement);
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'Enter');
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'ArrowDown');
+    state.items = state.items.slice();
+    await settled();
+    await triggerKeyEvent(handles()[1] as HTMLElement, 'keydown', 'Enter');
+    assert.deepEqual(state.moves, [{ from: 0, to: 1 }]);
+  });
+
+  test('a pointer drag ends when the items change under it', async function (assert) {
+    let state = new ReorderState();
+    await render(
+      <template>
+        <Reorder
+          @items={{state.items}}
+          @keyFor={{state.keyFor}}
+          @labelFor={{state.labelFor}}
+          @onReorder={{state.onReorder}}
+          as |tea|
+        >{{tea}}</Reorder>
+      </template>,
+    );
+    let list = root().querySelector('[data-test-pretui-reorder] ol') as HTMLElement;
+    let pointer = (type: string, clientY = 0) =>
+      new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientY });
+    handles()[0]?.dispatchEvent(pointer('pointerdown'));
+    list.dispatchEvent(pointer('pointermove', list.getBoundingClientRect().bottom));
+    await settled();
+    assert.strictEqual(names()[3], 'Da Hong Pao', 'the row is carried to the end');
+    state.items = state.items.slice(1);
+    await settled();
+    list.dispatchEvent(pointer('pointerup'));
+    await settled();
+    assert.deepEqual(names(), ['Silver Needle', 'Gyokuro', 'Tieguanyin']);
+    assert.deepEqual(state.moves, [], 'letting go commits nothing');
+    assert.strictEqual(status(), 'Move cancelled because the list changed.');
   });
 
   test('a disabled list refuses the keyboard path too', async function (assert) {
