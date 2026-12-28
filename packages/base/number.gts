@@ -1,6 +1,5 @@
 import GlimmerComponent from '@glimmer/component';
 import { eq, not } from '@cardstack/pretui/helpers';
-import { Field } from '@cardstack/pretui/components/field';
 import { Input } from '@cardstack/pretui/components/input';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import {
@@ -225,30 +224,28 @@ export default class NumberField extends BaseNumberField {
   // what is wrong with an entry.
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <Field
-        @error={{this.textInputValidator.errorMessage}}
-        @announceErrors={{true}}
-        @reserveMessage={{false}}
-        class='number-field-edit'
-        as |controlId describedBy|
-      >
+      <div class='number-field-edit'>
         <Input
-          @controlId={{controlId}}
-          @describedBy={{if this.textInputValidator.isInvalid describedBy}}
           @value={{this.textInputValidator.asString}}
           @onInput={{this.textInputValidator.onInput}}
           @invalid={{this.textInputValidator.isInvalid}}
+          @errorMessage={{this.textInputValidator.errorMessage}}
+          @announceErrors={{true}}
           @disabled={{not @canEdit}}
           min={{numberOption @configuration 'min'}}
           max={{numberOption @configuration 'max'}}
           {{ignoredByPasswordManagers}}
           data-test-number-input
         />
-      </Field>
+      </div>
       <style scoped>
         .number-field-edit {
           --pretui-field-h: var(--boxel-form-control-height);
           --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+        /* an invalid entry stays red while focused */
+        .number-field-edit:has([aria-invalid='true']) {
+          --ring: var(--destructive-ink);
         }
       </style>
     </template>

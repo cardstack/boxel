@@ -5787,7 +5787,8 @@ module('Integration | card-basics', function (hooks) {
 
       await renderCard(loader, bookmark, 'edit');
       let input = '[data-test-field="link"] [data-test-url-input]';
-      let message = '[data-test-field="link"] [data-test-pretui-field-message]';
+      let message =
+        '[data-test-field="link"] [data-test-pretui-text-control-error]';
       assert.dom(message).doesNotExist('a valid URL shows no message');
       assert
         .dom(input)
@@ -5804,6 +5805,12 @@ module('Integration | card-basics', function (hooks) {
       assert
         .dom(message)
         .hasText('Enter a valid URL, such as https://example.com.');
+      assert
+        .dom('[data-test-field="link"] [aria-live="polite"]')
+        .hasText(
+          'Enter a valid URL, such as https://example.com.',
+          'the error is announced',
+        );
       assert.dom(input).hasAttribute('aria-invalid', 'true');
       assert
         .dom(input)
@@ -5901,10 +5908,6 @@ interface TestShape {
   firstName: string;
   age: number;
 }
-
-let getRadioQuerySelector = (fieldName: string, optionVal: string) => {
-  return `[data-test-radio-group="${fieldName}"]  [data-test-boxel-radio-option-id="${optionVal}"] input[type="radio"]`;
-};
 
 function fittedViewDriver() {
   class FitedViewDriver extends CardDef {

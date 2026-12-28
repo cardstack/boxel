@@ -1,5 +1,4 @@
 import { primitive, Component, FieldDef } from './card-api';
-import { Field } from '@cardstack/pretui/components/field';
 import { Input } from '@cardstack/pretui/components/input';
 import { not } from '@cardstack/pretui/helpers';
 import { TextInputValidator } from './text-input-validator';
@@ -39,28 +38,26 @@ class View extends Component<typeof BigIntegerField> {
 
 class Edit extends Component<typeof BigIntegerField> {
   <template>
-    <Field
-      @error={{this.textInputValidator.errorMessage}}
-      @announceErrors={{true}}
-      @reserveMessage={{false}}
-      class='big-integer-edit'
-      as |controlId describedBy|
-    >
+    <div class='big-integer-edit'>
       <Input
-        @controlId={{controlId}}
-        @describedBy={{if this.textInputValidator.isInvalid describedBy}}
         @value={{this.textInputValidator.asString}}
         @onInput={{this.textInputValidator.onInput}}
         @invalid={{this.textInputValidator.isInvalid}}
+        @errorMessage={{this.textInputValidator.errorMessage}}
+        @announceErrors={{true}}
         @disabled={{not @canEdit}}
         {{ignoredByPasswordManagers}}
         data-test-big-integer-input
       />
-    </Field>
+    </div>
     <style scoped>
       .big-integer-edit {
         --pretui-field-h: var(--boxel-form-control-height);
         --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+      /* an invalid entry stays red while focused */
+      .big-integer-edit:has([aria-invalid='true']) {
+        --ring: var(--destructive-ink);
       }
     </style>
   </template>

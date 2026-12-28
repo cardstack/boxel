@@ -2,7 +2,6 @@ import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { StringField, Component, field, CardDef, contains } from './card-api';
-import { Field } from '@cardstack/pretui/components/field';
 import { Input } from '@cardstack/pretui/components/input';
 import { not } from '@cardstack/pretui/helpers';
 import { markdownEscape } from '@cardstack/boxel-ui/helpers';
@@ -88,29 +87,28 @@ class UrlEditor extends GlimmerComponent<UrlEditorSignature> {
   };
 
   <template>
-    <Field
-      @error={{this.error}}
-      @reserveMessage={{false}}
-      class='url-field-edit'
-      as |controlId describedBy|
-    >
+    <div class='url-field-edit'>
       <Input
         @type='url'
-        @controlId={{controlId}}
-        @describedBy={{if this.error describedBy}}
         @value={{if @value @value ''}}
         @onInput={{@set}}
         @invalid={{if this.error true false}}
+        @errorMessage={{this.error}}
+        @announceErrors={{true}}
         @disabled={{not @canEdit}}
         {{on 'blur' this.leave}}
         {{ignoredByPasswordManagers}}
         data-test-url-input
       />
-    </Field>
+    </div>
     <style scoped>
       .url-field-edit {
         --pretui-field-h: var(--boxel-form-control-height);
         --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+      /* an invalid entry stays red while focused */
+      .url-field-edit:has([aria-invalid='true']) {
+        --ring: var(--destructive-ink);
       }
     </style>
   </template>

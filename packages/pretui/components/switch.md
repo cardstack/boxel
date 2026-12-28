@@ -56,9 +56,9 @@ Gaps:
 
 ## Theming
 
-Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) when off, `--primary` when on, both inside a 1px `--muted-foreground` edge. Thumb: `--background` with the same edge when off, solid `--primary-foreground` when on. Both edges and the checked thumb are inks a theme already keeps readable, so the parts that show the state keep 3:1 where `--input` or `--primary` is faint. Pressed: `--shadow-inset`. Focus: `--ring`. Motion: `--pretui-dur-snap`, `--pretui-ease-snap`. Size: `--pretui-size-xs` through `--pretui-size-xl`, as on Button.
+Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) when off, `--primary` when on, both inside a 1px edge of `--muted-foreground` mixed 70% into `--background`. Thumb: `--background` with the same edge, on and off. In the default theme the edge keeps 3:1 against the page and a card, so the track still shows where `--input` or `--primary` is faint. It is softer than 3:1 against the track itself, in light and dark. A theme whose `--muted-foreground` is close to `--background` takes the edge below 3:1 on the page too. Pressed: `--shadow-inset`. Focus: `--ring`. Motion: `--pretui-dur-snap`, `--pretui-ease-snap`. Size: `--pretui-size-xs` through `--pretui-size-xl`, as on Button.
 
-A theme that sets `--primary` close in luminance to `--input` leaves the thumb to tell on from off: its position, and its fill, which is `--background` when off and `--primary-foreground` when on.
+A theme that sets `--primary` close in luminance to `--input` leaves only the thumb's position to tell on from off.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

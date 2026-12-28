@@ -64,6 +64,10 @@ class Edit extends Component<typeof PhoneNumberField> {
         --pretui-field-h: var(--boxel-form-control-height);
         --pretui-field-font-size: var(--boxel-font-size-sm);
       }
+      /* an invalid entry stays red while focused */
+      .phone-field-edit:has([aria-invalid='true']) {
+        --ring: var(--destructive-ink);
+      }
     </style>
   </template>
 }

@@ -48,16 +48,9 @@ export interface FieldSignature {
      * `false` keeps no line under the control for a message, for a control
      * that shows its own errors: the message line is drawn only while there
      * is something to say. The status region then arrives with its first
-     * status, which a screen reader can miss, unless @announceErrors keeps it.
+     * status, which a screen reader can miss.
      */
     reserveMessage?: boolean;
-    /**
-     * announces the error politely when it appears or changes, from a region
-     * that is there before it. For an error set on a commit, or one of
-     * a few fixed messages shown while an entry is invalid; never for text
-     * that changes with each keystroke.
-     */
-    announceErrors?: boolean;
     /**
      * marks the field as one that must be filled in, with an asterisk after
      * the label. The control still says so to assistive technology itself
@@ -109,15 +102,7 @@ export class Field extends Component<FieldSignature> {
     return this.args.label ? this.labelId : undefined;
   }
   get showsMessageLine() {
-    return (
-      this.args.reserveMessage !== false ||
-      Boolean(this.args.announceErrors) ||
-      Boolean(this.messageText)
-    );
-  }
-  // rendered only to hold its live region, so it takes no space
-  get messageLineIsIdle() {
-    return this.args.reserveMessage === false && !this.messageText;
+    return this.args.reserveMessage !== false || Boolean(this.messageText);
   }
   get labelIsSpan() {
     return this.args.labelTag === 'span';
@@ -145,18 +130,15 @@ export class Field extends Component<FieldSignature> {
     if (this.args.status) return resolveTone(this.args.statusTone, CUE_TONES, 'info');
     return 'neutral';
   }
-  get isAnnounced() {
-    return (
-      this.messageKind === 'status' ||
-      (this.messageKind === 'error' && Boolean(this.args.announceErrors))
-    );
+  get isStatus() {
+    return this.messageKind === 'status';
   }
   get messageText() {
     return this.error ?? this.args.status ?? this.hint;
   }
-  // the hint, or an error without @announceErrors
+  // the hint or error, which never announce on their own
   get quietText() {
-    return this.isAnnounced ? undefined : this.messageText;
+    return this.isStatus ? undefined : this.messageText;
   }
   <template>
     <div
@@ -229,7 +211,6 @@ export class Field extends Component<FieldSignature> {
         <div
           class='pretui-fieldmsg'
           id={{this.messageId}}
-          data-idle={{if this.messageLineIsIdle 'true'}}
           data-test-pretui-field-message
         >
           {{! always rendered, so a status's first message is announced too;
@@ -239,12 +220,8 @@ export class Field extends Component<FieldSignature> {
             role='status'
             data-test-pretui-field-status
           >
-            {{#if this.isAnnounced}}
-              <Cue
-                @kind={{if this.error 'error' 'description'}}
-                @tone={{this.messageTone}}
-                @text={{this.messageText}}
-              />
+            {{#if this.isStatus}}
+              <Cue @tone={{this.messageTone}} @text={{this.messageText}} />
             {{/if}}
           </span>
           {{#if this.quietText}}
@@ -375,12 +352,6 @@ export class Field extends Component<FieldSignature> {
         .pretui-fieldmsg {
           justify-self: stretch;
           min-height: var(--pretui-cue-line-height, 1rem);
-        }
-        /* out of the grid, so an empty line takes no row and no gap; not
-           display: none, which would drop its live region */
-        .pretui-fieldmsg[data-idle] {
-          position: absolute;
-          min-height: 0;
         }
         /* the invalid dress is Input's: a --destructive-ink edge (the fill
            hue misses a field boundary's 3:1) and no tint, through --input,
