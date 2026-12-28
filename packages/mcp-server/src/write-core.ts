@@ -47,7 +47,8 @@ export type WriteKind = 'card' | 'source';
 
 // How long a write waits for its own indexing before answering `pending`
 // (ADR 070 §1.3). Source is the most that fits in the call's time limit with
-// room for a slow save and a realm that answers its wait late under load.
+// room for a slow save. A tool whose own work before the save takes longer,
+// such as a lint or a download, gets what is left before the call's deadline.
 export const WRITE_CHECK_BUDGET_MS: Record<WriteKind, number> = {
   card: 10_000,
   source: 40_000,

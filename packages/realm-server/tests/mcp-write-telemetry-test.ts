@@ -10,6 +10,7 @@ import type { McpTool } from '@cardstack/mcp-server/src/types';
 import {
   ANSWER_MARGIN_MS,
   saveThenCheck,
+  WRITE_CHECK_BUDGET_MS,
 } from '@cardstack/mcp-server/src/write-core';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
@@ -246,7 +247,10 @@ module(basename(import.meta.filename), function (hooks) {
         },
       );
       assert.ok(checkBudgetMs > 0, `budget ${checkBudgetMs}`);
-      assert.ok(checkBudgetMs <= 40_000, `budget ${checkBudgetMs}`);
+      assert.ok(
+        checkBudgetMs <= WRITE_CHECK_BUDGET_MS.source,
+        `budget ${checkBudgetMs}`,
+      );
       assert.ok(indexWaitMs >= 0, `waited ${indexWaitMs}`);
       assert.ok(indexWaitMs <= checkBudgetMs, `waited ${indexWaitMs}`);
     }

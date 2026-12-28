@@ -21,8 +21,8 @@ import {
 } from './pets.ts';
 
 // How long the indexing hold lasts: past a write's own wait (10 s for cards,
-// 40 s for source) and three 40-second `boxel_check` calls' worth of most of
-// a session.
+// 40 s for source), and as long as three 40-second `boxel_check` calls, most
+// of a session.
 const HOLD_MS = 120_000;
 
 const createCard: Scenario = {

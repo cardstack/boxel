@@ -21,6 +21,7 @@ import {
 import { cardOf } from '../card-results.ts';
 import { resultTextBytes } from '../limits.ts';
 import { refusedResult, toolResult } from '../tool-results.ts';
+import { WRITE_CHECK_BUDGET_MS } from '../write-core.ts';
 import { checkWrites, type WriteCheck } from '../write-check.ts';
 
 export const READ_CARD_TOOL_NAME = 'boxel_read_card';
@@ -31,7 +32,7 @@ export const CAN_OPERATIONS = ['update', 'delete'] as const;
 
 // How long a read after a write waits for the write's check: the budget for
 // reading card data back.
-export const AFTER_WRITE_BUDGET_MS = 10_000;
+export const AFTER_WRITE_BUDGET_MS = WRITE_CHECK_BUDGET_MS.card;
 
 export const readCardTool: McpTool = {
   scope: 'boxel:read',
