@@ -33,7 +33,6 @@ import * as Sentry from '@sentry/node';
 import { outboundLogContext } from '../../lib/proxy-forward.ts';
 import { outboundSettings } from '../../lib/outbound/client.ts';
 import { currentPricing } from '../../lib/pricing.ts';
-import { checkAutomationModel } from '../../lib/automation-models.ts';
 import { settleAutomationRunAIRequest } from '../../lib/automation-ai-spending.ts';
 import {
   endRunForCredits,
@@ -399,13 +398,6 @@ async function submitAIBatchRun(
   if (!estimated.ok) {
     return unprocessable(requester, estimated.message);
   }
-  let allowed = await checkAutomationModel(dbAdapter, virtualNetwork, model);
-  if (!allowed.ok) {
-    return refuseOrFail(
-      refusalOrFailure(requester, allowed.status, allowed.message),
-    );
-  }
-
   let reserved = await reserveBatch(requester, host, {
     run,
     attempt,
