@@ -58,8 +58,8 @@ module('git objects', (hooks) => {
     assert.true(written);
     assert.strictEqual(
       id,
-      'ce013625030ba8dba906f756967f9e9ca394464a',
-      "git's own id for 'hello\\n'",
+      '2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4',
+      "git's own SHA-256 id for 'hello\\n'",
     );
     assert.strictEqual(hashObject('blob', blobBody('hello\n')), id);
     assert.strictEqual(await git(gitDir, 'cat-file', '-t', id), 'blob\n');

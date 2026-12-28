@@ -42,6 +42,7 @@ import {
   GitCommandError,
   GitProcesses,
 } from './git-process.ts';
+import { NULL_OBJECT_ID, OBJECT_ID_PATTERN } from './git-objects.ts';
 import {
   MAIN_REF,
   messageWithoutTrailers,
@@ -49,6 +50,7 @@ import {
   parseRawLog,
   parseSizeOnlyMarker,
   parseTrailers,
+  isInOtherObjectFormat,
   repoPath,
   SIZE_ONLY_MARKER_NAME,
   type RawEntry,
@@ -67,6 +69,8 @@ export const DEFAULT_MISSING_OBJECT_RETRY_DELAYS_MS = [
 ];
 
 const log = logger('realm-historian:reader');
+
+const HISTORY_UNAVAILABLE = { kind: 'history-unavailable' } as const;
 
 export interface GitRealmHistoryReaderOptions {
   historyRoot: string;
@@ -119,7 +123,7 @@ export class MissingObjectError extends Error {
 // after git's prefix, so a realm path git echoes elsewhere in a message
 // never matches. A corrupt object fails at once, since it won't mend.
 const MISSING_OBJECT_STDERR =
-  /^(fatal|error): (unable to read (tree \()?[0-9a-f]{40}\)?|bad object [0-9a-f]{40}|could not read [0-9a-f]{40}|not a tree object|git cat-file [0-9a-f]{40}: bad file|not a valid (object|commit) name [0-9a-f]{40})$/im;
+  /^(fatal|error): (unable to read (tree \()?[0-9a-f]{64}\)?|bad object [0-9a-f]{64}|could not read [0-9a-f]{64}|not a tree object|git cat-file [0-9a-f]{64}: bad file|not a valid (object|commit) name [0-9a-f]{64})$/im;
 // How far back `#recentCommitsReadable` reads: well past the seconds
 // another host's file system client can take to show a new object.
 const RECENT_COMMITS_WINDOW_SECONDS = 60;
@@ -134,7 +138,6 @@ function isMissingObject(error: unknown): error is Error {
   );
 }
 
-const NO_OBJECT = '0'.repeat(40);
 const TREE_MODE = '040000';
 const ABSENT_MODE = '000000';
 // A size-only entry is a tree that holds a `.realm-history-size-only`
@@ -143,8 +146,7 @@ const ABSENT_MODE = '000000';
 // tree listing and the changes of a revision. Anything else the tree holds
 // is part of the entry, never a file of its own.
 const MARKER_SUFFIX = `/${SIZE_ONLY_MARKER_NAME}`;
-const REVISION_PATTERN = /^[0-9a-f]{4,40}$/;
-const OBJECT_ID_PATTERN = /^[0-9a-f]{40}$/;
+const REVISION_PATTERN = /^[0-9a-f]{4,64}$/;
 const REALM_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 // The fields of each revision `git log` prints, NUL-separated: id, parents,
 // author name, author date in seconds, and the message.
@@ -252,34 +254,58 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     this.#retryDelaysMs = missingObjectRetryDelaysMs;
   }
 
-  readHistory(
+  async readHistory(
     realmId: string,
     params: ReadHistoryParams,
   ): Promise<ReadHistoryResult> {
+    if (await this.#inOtherObjectFormat(realmId)) {
+      return HISTORY_UNAVAILABLE;
+    }
     return this.#retrying('readHistory', realmId, () =>
       this.#readHistory(realmId, params),
     );
   }
 
-  readAtRevision(
+  async readAtRevision(
     realmId: string,
     revision: string,
     path: string,
     range?: { start: number; length: number },
   ): Promise<ReadAtRevisionResult> {
+    if (await this.#inOtherObjectFormat(realmId)) {
+      return HISTORY_UNAVAILABLE;
+    }
     return this.#retrying('readAtRevision', realmId, () =>
       this.#readAtRevision(realmId, revision, path, range),
     );
   }
 
-  readTreeAtRevision(
+  async readTreeAtRevision(
     realmId: string,
     revision: string,
     path = '/',
   ): Promise<ReadTreeAtRevisionResult> {
+    if (await this.#inOtherObjectFormat(realmId)) {
+      return HISTORY_UNAVAILABLE;
+    }
     return this.#retrying('readTreeAtRevision', realmId, () =>
       this.#readTreeAtRevision(realmId, revision, path),
     );
+  }
+
+  // A repo still in the SHA-1 object format, recorded before history repos
+  // were SHA-256, is read as no history at all: its 40-hex ids match none of
+  // the reader's patterns, so reading it would look like missing objects and
+  // retry for nothing. It stays unreadable until the realm is reset.
+  async #inOtherObjectFormat(realmId: string): Promise<boolean> {
+    let gitDir = this.#gitDir(realmId);
+    if (await isInOtherObjectFormat(gitDir)) {
+      log.warn(
+        `realm ${realmId} has a history repo that isn't SHA-256, so its history is unavailable`,
+      );
+      return true;
+    }
+    return false;
   }
 
   // Runs the read, and again from the start, HEAD included, while it finds
@@ -331,7 +357,7 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
   ): Promise<void> {
     let objects = join(gitDir, 'objects');
     let fanOuts = new Set(
-      (message.match(/\b[0-9a-f]{40}\b/g) ?? []).map((id) =>
+      (message.match(/\b[0-9a-f]{64}\b/g) ?? []).map((id) =>
         join(objects, id.slice(0, 2)),
       ),
     );
@@ -1378,16 +1404,16 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
       while (next < ids.length) {
         let id = ids[next];
         let buffer = unread.bytes;
-        if (buffer.byteLength < 41) {
+        if (buffer.byteLength <= id.length) {
           return false;
         }
         if (
-          buffer.subarray(0, 40).toString('latin1') !== id ||
-          buffer[40] !== 0
+          buffer.subarray(0, id.length).toString('latin1') !== id ||
+          buffer[id.length] !== 0
         ) {
           throw new Error(`git diff-tree printed an unexpected revision`);
         }
-        let position = 41;
+        let position = id.length + 1;
         let entries: string[] = [];
         while (buffer[position] === 0x3a /* : */) {
           let metaEnd = buffer.indexOf(0, position);
@@ -1711,7 +1737,7 @@ function side(
   id: string,
   markerId: string | undefined,
 ): Side | undefined {
-  if (mode === ABSENT_MODE || id === NO_OBJECT) {
+  if (mode === ABSENT_MODE || id === NULL_OBJECT_ID) {
     return undefined;
   }
   if (mode === TREE_MODE) {
