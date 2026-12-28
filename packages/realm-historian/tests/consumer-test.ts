@@ -47,6 +47,15 @@ module('consumer', (hooks) => {
     );
   });
 
+  // The database teardown waits for every open connection, so a transaction
+  // that a failed test left open would hang it. This hook runs first.
+  let openTransactions: (() => Promise<void>)[] = [];
+  hooks.afterEach(async () => {
+    await Promise.allSettled(
+      openTransactions.splice(0).map((commit) => commit()),
+    );
+  });
+
   function querier(): Querier {
     return dbAdapterQuerier(database.db);
   }
@@ -65,14 +74,14 @@ module('consumer', (hooks) => {
       ran();
       await released;
     });
+    let commit = async () => {
+      release();
+      await done;
+    };
+    openTransactions.push(commit);
     // `done` settles first only when `fn` fails.
     await Promise.race([running, done]);
-    return {
-      commit: async () => {
-        release();
-        await done;
-      },
-    };
+    return { commit };
   }
 
   test('an event in an open transaction holds back a later committed one', async (assert) => {
