@@ -1738,6 +1738,31 @@ export class Ring extends CardDef {
     assert.deepEqual(supersededReads, [`${REALM}teams/core`]);
   });
 
+  test('a type whose build failed is built again for the next card in the pass, rather than handed out half built', async function (assert) {
+    let pass = passOf();
+    let input = inputFor('projects/none.json');
+    // The project holds no roles, so only its type's build looks up the type
+    // of a role, and that lookup fails once.
+    let failed = false;
+    await assert.rejects(
+      computeCardRow({
+        ...input,
+        pass,
+        lookupDefinition: async (codeRef) => {
+          if (!failed && /Role|roles/.test(JSON.stringify(codeRef))) {
+            failed = true;
+            throw new Error('no roles');
+          }
+          return await input.lookupDefinition(codeRef);
+        },
+      }),
+      /no roles/,
+    );
+    let { attributes } = await linkedRowOf('projects/two.json', pass);
+    let fresh = await linkedRowOf('projects/two.json');
+    assert.deepEqual(attributes, fresh.attributes);
+  });
+
   test("computes a skill set's sections from the skills it links to", async function (assert) {
     let { attributes, linkedReads } = await linkedRowOf('skills/set.json');
     let instructions = attributes.instructions as string;
