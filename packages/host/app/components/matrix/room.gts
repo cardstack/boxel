@@ -14,6 +14,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
+import { Alert as PretuiAlert } from '@cardstack/pretui/components/alert';
 import { ContextRing } from '@cardstack/pretui/components/context-ring';
 import { JumpChip } from '@cardstack/pretui/components/jump-chip';
 import { SessionPrep } from '@cardstack/pretui/components/session-prep';
@@ -286,11 +287,13 @@ export default class Room extends Component<Signature> {
             {{/if}}
 
             {{#if @roomResource.llmSwitchError}}
-              <Alert @type='error' data-test-llm-switch-error as |Alert|>
-                <Alert.Messages
-                  @messages={{array @roomResource.llmSwitchError}}
-                />
-              </Alert>
+              {{! The conversation is already a live region, so the alert's own
+                  role would announce the message twice. }}
+              <PretuiAlert
+                @tone='danger'
+                role='none'
+                data-test-llm-switch-error
+              >{{@roomResource.llmSwitchError}}</PretuiAlert>
             {{/if}}
 
           {{/if}}
