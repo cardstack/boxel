@@ -3860,12 +3860,8 @@ export class TextAreaField extends StringField {
         .text-area {
           min-height: 10rem;
         }
-        /* Textarea looks the same read-only as editable, so fade it, inside
-           the softer --border edge. It still takes focus, and the fade would
-           dim the focus ring too. */
-        .text-area-field-edit:has(.text-area:read-only) {
-          --input: var(--border);
-        }
+        /* Textarea looks the same read-only as editable, so fade it. It still
+           takes focus, and the fade would dim the focus ring too. */
         .text-area:read-only:not(:focus-visible) {
           opacity: 0.5;
         }
@@ -4051,9 +4047,6 @@ export class MarkdownField extends StringField {
         }
         .markdown-source {
           min-height: 10rem;
-        }
-        .markdown-field-edit:has(.markdown-source:disabled) {
-          --input: var(--border);
         }
         .markdown-source:disabled {
           opacity: 0.5;
