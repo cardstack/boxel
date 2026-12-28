@@ -515,7 +515,7 @@ module('Integration | tools | run-realm-code | automations', function (hooks) {
     });
   });
 
-  test('a switch-on that needs key approvals opens the secure window for the reader’s own and names who gives the rest', async function (assert) {
+  test('a switch-on that needs key approvals names who gives each, and leaves the popup closed until the assistant has quoted the code', async function (assert) {
     keyApprovals = {
       approved: false,
       version: 'v1',
@@ -564,7 +564,6 @@ module('Integration | tools | run-realm-code | automations', function (hooks) {
     assert.strictEqual(answer.state, 'waiting-for-key-approval');
     assert.deepEqual(answer.keyApprovals, {
       approved: false,
-      secureWindow: 'opened',
       forYou: ['listIssues'],
       byOthers: [
         {
@@ -576,11 +575,7 @@ module('Integration | tools | run-realm-code | automations', function (hooks) {
       needShare: ['chargeCard'],
       suspended: [],
     });
-    assert.strictEqual(opened.length, 1, 'the secure window opened once');
-    assert.true(
-      opened[0].includes(`automation=${encodeURIComponent(SALE_END)}`),
-      `the window approves for the automation: ${opened[0]}`,
-    );
+    assert.deepEqual(opened, [], 'no popup opens');
   });
 
   test('a confirmed Preview and Run now start one run each, charged to the reader', async function (assert) {
