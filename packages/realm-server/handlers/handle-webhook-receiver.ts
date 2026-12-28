@@ -1,7 +1,6 @@
 import type { ServiceRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   fetchRequestFromContext,
-  sendResponseForSystemError,
   setContextResponse,
 } from '../middleware/index.ts';
 import { serverTarget, type ServeCodec } from '../realm-procedures/http.ts';
@@ -26,12 +25,6 @@ export const webhookDeliveryCodec: ServeCodec<
   }),
   encode: async (ctxt, outcome) => {
     switch (outcome.kind) {
-      case 'commands-unreadable':
-        await sendResponseForSystemError(
-          ctxt,
-          'failed to lookup webhook commands',
-        );
-        return;
       case 'redeliver':
         await setContextResponse(
           ctxt,

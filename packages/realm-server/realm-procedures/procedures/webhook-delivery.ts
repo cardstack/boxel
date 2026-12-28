@@ -36,7 +36,10 @@ import type { RealmResourceIdentifier } from '@cardstack/runtime-common/realm-id
 import { enqueueRunCommandJob } from '@cardstack/runtime-common/jobs/run-command';
 import { parseNamedRealms } from '@cardstack/runtime-common/run-command-request';
 import { userInitiatedPriority } from '@cardstack/runtime-common/queue';
-import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import {
+  defineProcedure,
+  ProcedureFailure,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import { getFilterHandler } from '../../handlers/webhook-filter-handlers.ts';
 import {
   realmServerAutomationChangeReporter,
@@ -73,9 +76,7 @@ export type WebhookDeliveryOutcome =
       automationRunsStarted: number;
     }
   // The sender should deliver again.
-  | { kind: 'redeliver'; message: string }
-  // The webhook's commands couldn't be read, so nothing ran.
-  | { kind: 'commands-unreadable' };
+  | { kind: 'redeliver'; message: string };
 
 // The call is about the server, and only an incoming webhook's sender makes
 // it.
@@ -117,7 +118,7 @@ async function receiveWebhookDeliveryRun(
       param(webhook.id),
     ]);
   } catch (_error) {
-    return { kind: 'commands-unreadable' };
+    throw new ProcedureFailure(500, 'failed to lookup webhook commands');
   }
 
   // The payload, parsed for the command filters.
