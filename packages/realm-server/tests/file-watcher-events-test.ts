@@ -7,11 +7,16 @@ import type { DirResult } from 'tmp';
 import fsExtra from 'fs-extra';
 const { removeSync, writeJSONSync, writeFileSync } = fsExtra;
 import type { Realm } from '@cardstack/runtime-common';
-import { rri } from '@cardstack/runtime-common';
+import {
+  insertPermissions,
+  removeRealmPermissions,
+  rri,
+} from '@cardstack/runtime-common';
 import {
   setupPermissionedRealmCached,
   setupMatrixRoom,
   waitForRealmEvent,
+  waitUntil,
   type RealmRequest,
   withRealmPath,
 } from './helpers/index.ts';
@@ -394,6 +399,59 @@ export class Person extends CardDef {
         'Riel',
         'module and definition caches are refreshed after external edits',
       );
+    });
+
+    test('a change reported while the realm is being deleted is dropped without ending the process', async function (assert) {
+      let realmDir = join(dir.name, 'realm_server_1', 'test');
+      let unhandled: unknown[] = [];
+      let onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+      // Deleting a realm deletes its permissions before it is unmounted, and
+      // indexing a change then finds no owner to index as. Outside tests that
+      // lookup throws; in tests it falls back to a fixed owner, so it is made
+      // to throw here as it does outside them. The realm's events go only to
+      // people with permissions, so the lookup also says when the change
+      // reached indexing.
+      let ownerLookup = testRealm.getRealmOwnerUserId;
+      let lookedUp = false;
+      testRealm.getRealmOwnerUserId = async () => {
+        lookedUp = true;
+        throw new Error(`Cannot determine realm owner for realm ${realmURL}.`);
+      };
+      try {
+        await removeRealmPermissions(dbAdapter, realmURL);
+        removeSync(join(realmDir, 'louis.json'));
+        await waitUntil(async () => lookedUp, {
+          timeout: 20_000,
+          timeoutMessage: 'the removed file never reached indexing',
+        });
+        await testRealm.flushUpdateEvents();
+        assert.deepEqual(unhandled, [], 'no unhandled rejection');
+      } finally {
+        testRealm.getRealmOwnerUserId = ownerLookup;
+        process.off('unhandledRejection', onUnhandled);
+      }
+
+      // The failed change leaves the realm's queue of changes moving: one
+      // reported after it is still indexed.
+      await insertPermissions(dbAdapter, realmURL, {
+        '*': ['read'],
+        '@node-test_realm:localhost': ['read', 'realm-owner'],
+      });
+      realmEventTimestampStart = Date.now();
+      writeJSONSync(join(realmDir, 'mango.json'), {
+        data: {
+          attributes: { firstName: 'Mango' },
+          meta: { adoptsFrom: { module: './person', name: 'Person' } },
+        },
+      });
+      await waitForFileChange('added', 'mango.json');
+      await testRealm.flushUpdateEvents();
+      let response = await request
+        .get('/mango')
+        .set('Accept', 'application/vnd.card+json');
+      assert.strictEqual(response.status, 200, 'the later change is indexed');
+      assert.strictEqual(response.body.data.attributes.firstName, 'Mango');
     });
   });
 });

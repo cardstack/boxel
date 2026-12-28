@@ -5821,6 +5821,9 @@ export class Realm {
   #compileLog = logger('realm:transpile');
   #updateItems: UpdateItem[] = [];
   #flushUpdateEvents: Promise<void> | undefined;
+  // Set when the realm is unmounted. The file watcher's changes still queued
+  // then are dropped, since nothing serves the realm any more.
+  #unsubscribed = false;
   #recentWrites: Map<string, number> = new Map();
   #realmSecretSeed: string;
   #disableModuleCaching = false;
@@ -29185,28 +29188,69 @@ export class Realm {
   }
 
   unsubscribe() {
+    this.#unsubscribed = true;
+    this.#updateItems = [];
     this.#adapter.unsubscribe();
   }
 
+  // Indexes the file watcher's queued changes, one at a time. The watcher
+  // calls it without awaiting it, so it must never reject: a rejection there
+  // is unhandled and ends the realm server's process, taking every other
+  // realm it serves down too. A change that fails to index is logged against
+  // the realm and the rest go on. A realm deleted while its changes wait,
+  // whose deletion removed the files the watcher reports, drops them.
   private async drainUpdates() {
     await this.#flushUpdateEvents;
-    let itemsDrained: () => void;
+    let itemsDrained!: () => void;
     this.#flushUpdateEvents = new Promise((res) => (itemsDrained = res));
-    let items = [...this.#updateItems];
-    this.#updateItems = [];
-    for (let { operation, url } of items) {
-      this.sendIndexInitiationEvent(url.href);
-      let { invalidations, generation, invalidatedTypes, sharedPass } =
-        await this.updateIndexAndCollectInvalidations([
-          { url, operation: operation === 'removed' ? 'delete' : 'update' },
-        ]);
-      this.broadcastIncrementalInvalidationEvent(invalidations, {
-        generation,
-        invalidatedTypes,
-        passes: [sharedPass],
-      });
+    try {
+      let items = [...this.#updateItems];
+      this.#updateItems = [];
+      for (let { operation, url } of items) {
+        if (this.#unsubscribed) {
+          break;
+        }
+        try {
+          this.sendIndexInitiationEvent(url.href);
+          let { invalidations, generation, invalidatedTypes, sharedPass } =
+            await this.updateIndexAndCollectInvalidations([
+              { url, operation: operation === 'removed' ? 'delete' : 'update' },
+            ]);
+          this.broadcastIncrementalInvalidationEvent(invalidations, {
+            generation,
+            invalidatedTypes,
+            passes: [sharedPass],
+          });
+        } catch (err: unknown) {
+          if (await this.#wasDeleted()) {
+            this.#log.info(
+              `${this.url} was deleted while the file watcher's changes to it waited to be indexed, so they are dropped`,
+            );
+            this.#updateItems = [];
+            break;
+          }
+          this.#log.error(
+            `failed to index the change to ${url.href} the file watcher reported in ${this.url}: ${stringifyErrorForLog(err)}`,
+          );
+        }
+      }
+    } finally {
+      itemsDrained();
     }
-    itemsDrained!();
+  }
+
+  // Deleting a realm deletes its permission rows, and a realm that exists
+  // always has its owner's. A check that fails counts as not deleted.
+  async #wasDeleted(): Promise<boolean> {
+    try {
+      let permissions = await fetchRealmPermissions(
+        this.#dbAdapter,
+        new URL(this.url),
+      );
+      return Object.keys(permissions).length === 0;
+    } catch {
+      return false;
+    }
   }
 
   private sendIndexInitiationEvent(updatedFile: string) {
