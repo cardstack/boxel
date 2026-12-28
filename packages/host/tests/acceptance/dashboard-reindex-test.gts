@@ -8,7 +8,7 @@ import { testRealmInfo } from '@cardstack/runtime-common';
 import { APP_BOXEL_REALM_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 
 import { setupRealmServerEndpoints, visitOperatorMode } from '../helpers';
-import { setupDashboardTest } from '../helpers/dashboard';
+import { openWorkspaceMenu, setupDashboardTest } from '../helpers/dashboard';
 
 // The test user administers Workspace A and may only read Workspace C, so
 // the Re-index action must never appear on Workspace C.
@@ -96,15 +96,15 @@ module('Acceptance | dashboard re-index', function (hooks) {
 
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
     assert
-      .dom('[data-test-boxel-menu-item-text="Re-index"]')
+      .dom('[data-test-pretui-menu-item="Re-index"]')
       .exists('Re-index appears on a workspace the user owns');
 
-    await click(`[data-test-workspace-menu-trigger="${readOnlyRealmURL}"]`);
+    await openWorkspaceMenu(readOnlyRealmURL);
     assert
-      .dom('[data-test-boxel-menu-item-text="Re-index"]')
+      .dom('[data-test-pretui-menu-item="Re-index"]')
       .doesNotExist('Re-index is absent on a workspace the user may only read');
     assert
-      .dom('[data-test-boxel-menu-item-text="Realm Settings"]')
+      .dom('[data-test-pretui-menu-item="Realm Settings"]')
       .exists('the rest of the menu still renders for readers');
   });
 
@@ -119,7 +119,7 @@ module('Acceptance | dashboard re-index', function (hooks) {
     );
 
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Re-index"]');
+    await click('[data-test-pretui-menu-item="Re-index"]');
 
     assert.strictEqual(receivedMethod, 'POST', 'Re-index uses POST');
     assert.strictEqual(
@@ -151,12 +151,16 @@ module('Acceptance | dashboard re-index', function (hooks) {
     await visitOperatorMode({ workspaceChooserOpened: true });
 
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Re-index"]');
+    await click('[data-test-pretui-menu-item="Re-index"]');
 
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
     assert
-      .dom('[data-test-boxel-menu-item-text="Re-index"]')
-      .isDisabled('Re-index is disabled while the realm is indexing');
+      .dom('[data-test-pretui-menu-item="Re-index"]')
+      .hasAttribute(
+        'aria-disabled',
+        'true',
+        'Re-index is disabled while the realm is indexing',
+      );
 
     // The menu stays open: the item follows the live indexing flag, so the
     // index event enables it in place.
@@ -164,8 +168,11 @@ module('Acceptance | dashboard re-index', function (hooks) {
     await settled();
 
     assert
-      .dom('[data-test-boxel-menu-item-text="Re-index"]')
-      .isNotDisabled('Re-index is enabled again once indexing finishes');
+      .dom('[data-test-pretui-menu-item="Re-index"]')
+      .doesNotHaveAttribute(
+        'aria-disabled',
+        'Re-index is enabled again once indexing finishes',
+      );
   });
 
   test('a failed Re-index shows its error on the workspace until dismissed, and stops the animation', async function (assert) {
@@ -177,7 +184,7 @@ module('Acceptance | dashboard re-index', function (hooks) {
     await visitOperatorMode({ workspaceChooserOpened: true });
 
     await click(`[data-test-workspace-menu-trigger="${ownedRealmURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Re-index"]');
+    await click('[data-test-pretui-menu-item="Re-index"]');
 
     await waitFor(`${OWNED_TILE} [data-test-reindex-error]`);
     assert

@@ -17,6 +17,7 @@ const FILL_PAIRS: [fill: string, text: string][] = [
   ['destructive', 'destructive-foreground'],
   ['boxel-button-destructive-active-background', 'destructive-foreground'],
   ['popover', 'destructive-ink'],
+  ['popover', 'muted-foreground'],
 ];
 const INK_HUES = [
   'primary',

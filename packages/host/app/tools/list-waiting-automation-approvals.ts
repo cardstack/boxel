@@ -11,7 +11,7 @@ import type * as BaseToolModule from '@cardstack/base/command';
 // approve page shows: what the assistant explains before it opens the popup
 // once for all of them. It approves nothing.
 export default class ListWaitingAutomationApprovalsTool extends HostBaseTool<
-  typeof BaseToolModule.RealmKeySharesInput,
+  typeof BaseToolModule.WaitingAutomationApprovalsInput,
   typeof BaseToolModule.WaitingAutomationApprovalsResult
 > {
   @service declare private realmServer: RealmServerService;
@@ -19,18 +19,18 @@ export default class ListWaitingAutomationApprovalsTool extends HostBaseTool<
   static actionVerb = 'List';
 
   description =
-    'List the switched-on automations in a workspace (realm) that wait for the user to approve sending their keys, what changed in them since the user last approved them (changes, short lines to explain in the chat), how many calls the approval covers, and the code the Boxel popup will show beside its Approve button. Explain the changes in a few lines and quote the code, then open the popup once with open-secure-window mode "approve" and automations set to every automation id listed. It approves nothing. Only the workspace\'s direct writers see them; for anyone else the result is not visible.';
+    'List the switched-on automations in a workspace (realm) that wait for the user to approve sending their keys, what changed in them since the user last approved them (changes, short lines to explain in the chat), how many calls the approval covers, and the code the Boxel popup will show beside its Approve button. Explain the changes in a few lines and quote the code, then open the popup once with open-secure-window mode "approve" and automations set to every automation id listed. To approve one automation alone, pass its card id as automation here, and as automation to open-secure-window: the code covers exactly the automations listed, so a code listed for the whole workspace does not match a popup opened for one of them. It approves nothing. Only the workspace\'s direct writers see them; for anyone else the result is not visible.';
 
   async getInputType() {
     let commandModule = await this.loadToolModule();
-    const { RealmKeySharesInput } = commandModule;
-    return RealmKeySharesInput;
+    const { WaitingAutomationApprovalsInput } = commandModule;
+    return WaitingAutomationApprovalsInput;
   }
 
   requireInputFields = ['realm'];
 
   protected async run(
-    input: BaseToolModule.RealmKeySharesInput,
+    input: BaseToolModule.WaitingAutomationApprovalsInput,
   ): Promise<BaseToolModule.WaitingAutomationApprovalsResult> {
     let commandModule = await this.loadToolModule();
     const { WaitingAutomationApprovalsResult, WaitingAutomationField } =
@@ -38,6 +38,7 @@ export default class ListWaitingAutomationApprovalsTool extends HostBaseTool<
     let waiting = await waitingAutomationApprovals(
       this.realmServer,
       input.realm,
+      input.automation?.trim() || undefined,
     );
     return new WaitingAutomationApprovalsResult({
       visible: Boolean(waiting),

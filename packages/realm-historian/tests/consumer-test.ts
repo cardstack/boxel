@@ -21,7 +21,6 @@ import {
   insertRealm,
   setCursor,
   setupTestDatabase,
-  sleep,
   type TestRealm,
 } from './helpers.ts';
 
@@ -48,34 +47,48 @@ module('consumer', (hooks) => {
     );
   });
 
+  // The database teardown waits for every open connection, so a transaction
+  // that a failed test left open would hang it. This hook runs first.
+  let openTransactions: (() => Promise<void>)[] = [];
+  hooks.afterEach(async () => {
+    await Promise.allSettled(
+      openTransactions.splice(0).map((commit) => commit()),
+    );
+  });
+
   function querier(): Querier {
     return dbAdapterQuerier(database.db);
   }
 
-  // Runs `fn` on a transaction that stays open until the returned `commit`
-  // is called.
-  function openTransaction(fn: (tx: Querier) => Promise<void>) {
+  // Runs `fn` on a transaction and resolves once `fn` has finished, with the
+  // transaction still open. It stays open until the returned `commit` is
+  // called, which resolves once the transaction has committed.
+  async function openTransaction(fn: (tx: Querier) => Promise<void>) {
     let other = database.another();
     let release!: () => void;
     let released = new Promise<void>((resolve) => (release = resolve));
+    let ran!: () => void;
+    let running = new Promise<void>((resolve) => (ran = resolve));
     let done = other.withTransaction(async (tx) => {
       await fn(tx);
+      ran();
       await released;
     });
-    return {
-      commit: async () => {
-        release();
-        await done;
-      },
+    let commit = async () => {
+      release();
+      await done;
     };
+    openTransactions.push(commit);
+    // `done` settles first only when `fn` fails.
+    await Promise.race([running, done]);
+    return { commit };
   }
 
   test('an event in an open transaction holds back a later committed one', async (assert) => {
     let firstSeq!: number;
-    let open = openTransaction(async (tx) => {
+    let open = await openTransaction(async (tx) => {
       firstSeq = await insertEvent(tx, realm, 'first.json');
     });
-    await sleep(50);
     let secondSeq = await insertEvent(querier(), realm, 'second.json');
     assert.true(secondSeq > firstSeq, 'the later event has the higher seq');
 
@@ -119,19 +132,17 @@ module('consumer', (hooks) => {
     // newer one inserts its event first, so the lower seq belongs to the
     // newer xid.
     let olderSeq!: number;
-    let older = openTransaction(async (tx) => {
+    let newer!: Awaited<ReturnType<typeof openTransaction>>;
+    let older = await openTransaction(async (tx) => {
       await tx([`SELECT pg_current_xact_id()`]);
-      await sleep(50);
       let newerSeq!: number;
-      let newer = openTransaction(async (newerTx) => {
+      newer = await openTransaction(async (newerTx) => {
         newerSeq = await insertEvent(newerTx, other, 'newer.json');
       });
-      await sleep(50);
       olderSeq = await insertEvent(tx, realm, 'older.json');
       assert.true(olderSeq > newerSeq, 'the older xid got the later seq');
-      // The older transaction commits first; the newer one stays open.
-      setTimeout(() => newer.commit(), 300);
     });
+    // The older transaction commits first; the newer one stays open.
     await older.commit();
 
     assert.strictEqual(
@@ -145,7 +156,7 @@ module('consumer', (hooks) => {
       olderSeq,
       'the position is past the lower seq that is still in flight',
     );
-    await sleep(400);
+    await newer.commit();
     assert.strictEqual(
       await consumer.poll(),
       1,
@@ -163,14 +174,12 @@ module('consumer', (hooks) => {
     // transaction takes its xid first and its seq last.
     let olderAt!: ReadPosition;
     let newerAt!: ReadPosition;
-    let newer!: ReturnType<typeof openTransaction>;
-    let older = openTransaction(async (tx) => {
+    let newer!: Awaited<ReturnType<typeof openTransaction>>;
+    let older = await openTransaction(async (tx) => {
       await tx([`SELECT pg_current_xact_id()`]);
-      await sleep(50);
-      newer = openTransaction(async (newerTx) => {
+      newer = await openTransaction(async (newerTx) => {
         newerAt = await insertEventAt(newerTx, realm, 'b.json');
       });
-      await sleep(50);
       olderAt = await insertEventAt(tx, realm, 'a.json');
     });
     await older.commit();

@@ -19,6 +19,7 @@ import {
   automationJSON,
   ACTIVE,
   openIsolated,
+  text,
   waitForStatus,
 } from '../helpers/automation-view';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
@@ -465,7 +466,7 @@ module('Acceptance | automation view | switching on', function (hooks) {
       assert.deepEqual(calls, [], 'no secure window opens');
     });
 
-    test('approvals the payer gives open the secure window in the same step, for the automation, and the screen shows the automation as on once the approvals land', async function (assert) {
+    test('approvals the payer gives: the screen shows the changes and the code before Approve opens the popup, and shows the automation as on once the approvals land', async function (assert) {
       let { calls } = stubWindowOpen(windowMock);
       estimateAnswer = estimate({
         keyApprovals: keyApprovals([APPROVED, PAYER_MISSING]),
@@ -485,13 +486,43 @@ module('Acceptance | automation view | switching on', function (hooks) {
       assert
         .dom('[data-test-automation-switch-on-payer-approves]')
         .includesText(
-          'Turning on the automation opens a popup, where you approve the calls the automation makes with your keys.',
+          'Once the automation is on, Boxel shows what you approve and a code to check, and you approve the calls the automation makes with your keys in a popup.',
         );
       await click('[data-test-automation-switch-on-confirm]');
       await waitFor('[data-test-automation-switch-on-waiting]', {
         timeout: 10000,
       });
-      assert.strictEqual(calls.length, 1, 'one secure window opens');
+      await waitFor('[data-test-automation-switch-on-reopen-window]', {
+        timeout: 10000,
+      });
+      let callout = '[data-test-automation-switch-on-approve-keys]';
+      assert
+        .dom(`${callout} [data-test-automation-approval-code]`)
+        .hasText('K7-4QF');
+      assert
+        .dom(`${callout} [data-test-automation-approval-line]`)
+        .exists({ count: 2 });
+      assert.deepEqual(calls, [], 'no popup opens before the person asks');
+      // An edit to the script changes the code, and leaves the key approvals
+      // the switch-on route answers the same.
+      view.approval = { lines: ['The script changed'], code: 'AB-CDE' };
+      window.dispatchEvent(new Event('focus'));
+      await waitUntil(
+        () =>
+          text(`${callout} [data-test-automation-approval-code]`)?.trim() ===
+          'AB-CDE',
+        { timeout: 10000 },
+      );
+      assert
+        .dom(`${callout} [data-test-automation-approval-line]`)
+        .hasText('The script changed');
+      assert.true(
+        view.askedApprovals.every((automation) => automation === AUTOMATION),
+        'each read names only the automation the popup opens for',
+      );
+      await click('[data-test-automation-switch-on-reopen-window]');
+      await waitUntil(() => calls.length > 0, { timeout: 10000 });
+      assert.strictEqual(calls.length, 1, 'one popup opens');
       let opened = new URL(calls[0].url);
       assert.strictEqual(opened.pathname.split('/').pop(), 'approve');
       assert.deepEqual(
@@ -531,6 +562,50 @@ module('Acceptance | automation view | switching on', function (hooks) {
         .doesNotExist('the screen closes');
     });
 
+    test('closing the screen while Approve waits for the code opens no popup', async function (assert) {
+      let { calls } = stubWindowOpen(windowMock);
+      estimateAnswer = estimate({
+        keyApprovals: keyApprovals([PAYER_MISSING]),
+      });
+      postAnswer = {
+        status: 201,
+        body: {
+          data: { type: 'automation' },
+          meta: { keyApprovals: keyApprovals([PAYER_MISSING]) },
+        },
+      };
+      await openScreen(OFF);
+      await click('[data-test-automation-switch-on-confirm]');
+      let approve = '[data-test-automation-switch-on-reopen-window]';
+      await waitFor(approve, { timeout: 10000 });
+      let answerReads!: () => void;
+      view.holdApprovalReads = new Promise(
+        (resolve) => (answerReads = resolve),
+      );
+      try {
+        let reads = view.askedApprovals.length;
+        window.dispatchEvent(new Event('focus'));
+        await waitUntil(() => view.askedApprovals.length > reads, {
+          timeout: 10000,
+        });
+        document.querySelector<HTMLElement>(approve)!.click();
+        await waitFor(`${approve}[aria-disabled="true"]`, { timeout: 10000 });
+        document
+          .querySelector<HTMLElement>('[data-test-automation-switch-on-close]')!
+          .click();
+        await waitUntil(() => !document.querySelector(approve), {
+          timeout: 10000,
+        });
+      } finally {
+        view.holdApprovalReads = undefined;
+        answerReads();
+      }
+      // The popup opens a moment after the read answers, so give it one.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await settled();
+      assert.deepEqual(calls, []);
+    });
+
     test('a secure window the browser blocks: the screen says so and offers to open the window', async function (assert) {
       let stub = stubWindowOpen(windowMock);
       stub.state.blocked = true;
@@ -546,10 +621,10 @@ module('Acceptance | automation view | switching on', function (hooks) {
       };
       await openScreen(OFF);
       await click('[data-test-automation-switch-on-confirm]');
-      await waitFor('[data-test-automation-switch-on-approve-keys]', {
+      await waitFor('[data-test-automation-switch-on-reopen-window]', {
         timeout: 10000,
       });
-      await settled();
+      await click('[data-test-automation-switch-on-reopen-window]');
       assert
         .dom('[data-test-automation-switch-on-approve-keys]')
         .includesText('The browser blocked the popup')
@@ -580,10 +655,10 @@ module('Acceptance | automation view | switching on', function (hooks) {
       };
       await openScreen(OFF);
       await click('[data-test-automation-switch-on-confirm]');
-      await waitFor('[data-test-automation-switch-on-approve-keys]', {
+      await waitFor('[data-test-automation-switch-on-reopen-window]', {
         timeout: 10000,
       });
-      await settled();
+      await click('[data-test-automation-switch-on-reopen-window]');
       // Rereading the switch-on route keeps the key nobody has shared yet.
       estimateAnswer = estimate({
         keyApprovals: keyApprovals([PAYER_MISSING, NOBODY_YET]),
