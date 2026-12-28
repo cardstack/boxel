@@ -1,6 +1,7 @@
 import type { RenderingTestContext } from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
+import window from 'ember-window-mock';
 import { module, test } from 'qunit';
 
 import { baseRealm, ensureTrailingSlash, ri } from '@cardstack/runtime-common';
@@ -17,6 +18,7 @@ import {
   setupPublicReadableRealms,
 } from '../helpers';
 import { setupMockMatrix } from '../helpers/mock-matrix';
+import { MockClient } from '../helpers/mock-matrix/_client';
 
 import { setupRenderingTest } from '../helpers/setup';
 
@@ -593,3 +595,64 @@ module(
     });
   },
 );
+
+// Leaving a page while it boots aborts the boot's requests, and the page still
+// runs the handlers of their failures.
+module('Integration | matrix-service | a boot that fails', function (hooks) {
+  setupRenderingTest(hooks);
+  setupLocalIndexing(hooks);
+
+  let mockMatrixUtils = setupMockMatrix(hooks, {
+    loggedInAs: '@testuser:localhost',
+    activeRealms: [testRealmURL],
+    activeRealmServers: [testRealmServerURL],
+  });
+
+  let readAccountData = MockClient.prototype.getAccountDataFromServer;
+  hooks.afterEach(function () {
+    MockClient.prototype.getAccountDataFromServer = readAccountData;
+  });
+
+  hooks.beforeEach(async function (this: RenderingTestContext) {
+    await setupIntegrationTestRealm({
+      mockMatrixUtils,
+      contents: {},
+      startMatrix: false,
+      skipBootIndex: true,
+    });
+    await (getService('matrix-service') as MatrixService).ready;
+  });
+
+  function failBootReads(beforeFailure?: () => void) {
+    MockClient.prototype.getAccountDataFromServer = async () => {
+      beforeFailure?.();
+      throw new TypeError('Failed to fetch');
+    };
+  }
+
+  test('keeps the stored session when the page is being left', async function (assert) {
+    let matrixService = getService('matrix-service') as MatrixService;
+    failBootReads(() =>
+      window.dispatchEvent(new PageTransitionEvent('pagehide')),
+    );
+    await matrixService.start();
+
+    assert.false(matrixService.isLoggedIn, 'the boot did not complete');
+    assert.true(
+      matrixService.needsPostLoginRecovery,
+      'the session is still stored for the next page to boot from',
+    );
+  });
+
+  test('signs out when the page stays', async function (assert) {
+    let matrixService = getService('matrix-service') as MatrixService;
+    failBootReads();
+    await matrixService.start();
+
+    assert.false(matrixService.isLoggedIn, 'the boot did not complete');
+    assert.false(
+      matrixService.needsPostLoginRecovery,
+      'the stored session is gone',
+    );
+  });
+});
