@@ -2354,6 +2354,38 @@ export function answer() {
       );
     });
 
+    // ESLint and ember-template-lint each parse with their own content-tag, and
+    // ember-template-lint's overflows at a depth ESLint's still reads.
+    for (let [engine, depth] of [
+      ['eslint', 1000],
+      ['template-lint', 600],
+    ] as const) {
+      test(`a source nested too deeply for ${engine} to parse fails only its own lint`, async function (assert) {
+        let thread = new LintThread();
+        let hello = `export const Hello = <template>hello</template>;\n`;
+        try {
+          let nested = await thread.lint(
+            `export const nested = ${'['.repeat(depth)}${']'.repeat(depth)};\n${hello}`,
+            'nested.gts',
+          );
+          assert.true(
+            nested.messages.some(
+              (m) =>
+                m.source === engine &&
+                m.message.includes('memory access out of bounds'),
+            ),
+            `the nested source crashes the parser ${engine} uses`,
+          );
+
+          let next = await thread.lint(hello, 'hello.gts');
+          assert.true(next.passed, 'the next source on the thread passes');
+          assert.deepEqual(next.messages, [], 'with nothing to report');
+        } finally {
+          await thread.terminate();
+        }
+      });
+    }
+
     test('a lint that runs out of the thread heap limit fails only itself, with a warning', async function (assert) {
       // The loaded engines alone need far more than 64 MB, so this thread
       // runs out of memory on any source.

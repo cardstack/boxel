@@ -549,7 +549,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
       assert.deepEqual(notJSON, {
         kind: 'bad-request',
-        message: 'Request body is not valid JSON',
+        message: JSON.stringify({ errors: ['Request body is not valid JSON'] }),
       });
       let noToken = await outcomeOf(
         createServerSession,
@@ -559,7 +559,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
       assert.deepEqual(noToken, {
         kind: 'bad-request',
-        message: "Request body missing 'access_token' property",
+        message: JSON.stringify({
+          errors: ["Request body missing 'access_token' property"],
+        }),
       });
       assert.deepEqual(asked, [], 'no homeserver is asked for either');
 
@@ -571,7 +573,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
       assert.deepEqual(unvouched, {
         kind: 'bad-request',
-        message: 'Unable to verify OpenID token',
+        message: JSON.stringify({ errors: ['Unable to verify OpenID token'] }),
       });
     });
   });

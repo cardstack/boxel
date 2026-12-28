@@ -2,7 +2,7 @@
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
-import { concat, fn } from '@ember/helper';
+import { concat, fn, uniqueId } from '@ember/helper';
 import { Button } from './button';
 import { Input } from './input';
 import { Switch } from './switch';
@@ -138,22 +138,29 @@ export class AiInstructions extends Component<AiInstructionsSignature> {
         <ul class='pretui-instr-list'>
           {{#each this.rows key='id' as |row|}}
             <li class='pretui-instr-row' data-off={{unless row.enabledNow 'true'}}>
-              <Switch
-                @checked={{row.enabledNow}}
-                @onCheckedChange={{fn this.toggle row}}
-                aria-label={{concat 'In force: ' row.text}}
-                data-test-pretui-ai-instructions-switch
-              />
-              <span class='pretui-instr-body'>
-                <span class='pretui-instr-text'>{{row.text}}</span>
-                {{#if row.note}}
-                  <span class='pretui-instr-note'>{{row.note}}</span>
-                {{/if}}
-                {{#unless row.enabledNow}}
-                  {{! state is never color alone — the word says it too }}
-                  <span class='pretui-instr-off'>off</span>
-                {{/unless}}
-              </span>
+              {{#let (uniqueId) as |switchId|}}
+                <Switch
+                  @controlId={{switchId}}
+                  @checked={{row.enabledNow}}
+                  @onCheckedChange={{fn this.toggle row}}
+                  aria-label={{concat 'In force: ' row.text}}
+                  data-test-pretui-ai-instructions-switch
+                />
+                <label
+                  for={{switchId}}
+                  class='pretui-instr-body'
+                  data-test-pretui-ai-instructions-label
+                >
+                  <span class='pretui-instr-text'>{{row.text}}</span>
+                  {{#if row.note}}
+                    <span class='pretui-instr-note'>{{row.note}}</span>
+                  {{/if}}
+                  {{#unless row.enabledNow}}
+                    {{! state is never color alone — the word says it too }}
+                    <span class='pretui-instr-off'>off</span>
+                  {{/unless}}
+                </label>
+              {{/let}}
               {{#if @onRemove}}
                 <button
                   type='button'
@@ -277,9 +284,10 @@ export class AiInstructions extends Component<AiInstructionsSignature> {
         .pretui-instr-row:hover {
           background: var(--inset, var(--boxel-100));
         }
+        /* as wide as its text, so the empty row beside it doesn't toggle the switch */
         .pretui-instr-body {
-          flex: 1;
           min-width: 0;
+          cursor: pointer;
           display: flex;
           flex-direction: column;
           gap: 2px;
@@ -312,6 +320,7 @@ export class AiInstructions extends Component<AiInstructionsSignature> {
           width: 26px;
           height: 26px;
           flex: none;
+          margin-inline-start: auto;
           padding: 0;
           border: 0;
           border-radius: 6px;

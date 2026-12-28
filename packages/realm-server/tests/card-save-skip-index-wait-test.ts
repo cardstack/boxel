@@ -14,6 +14,7 @@ import {
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
+import { STAGING_WAIT_RETRY_AFTER_SECONDS } from '@cardstack/runtime-common/card-operations';
 
 // A JSON-API card POST / PATCH normally blocks before responding on the
 // in-flight indexing that can move what it resolves: the passes that touched
@@ -523,6 +524,76 @@ module(basename(import.meta.filename), function () {
       } finally {
         restore();
       }
+    });
+
+    test('a POST or PATCH that meets a module pass longer than its limit is refused with nothing written', async function (assert) {
+      assert.timeout(15000);
+      let restore = stubGate(
+        realm,
+        'incrementalIndexingAffectingStaging',
+        () => NEVER,
+      );
+      let limitBefore = process.env.STAGING_WAIT_LIMIT_MS;
+      process.env.STAGING_WAIT_LIMIT_MS = '300';
+      let adoptsFrom = {
+        module: rri(`${realmURL.href}person`),
+        name: 'Person',
+      };
+      try {
+        let created = await request
+          .post('/')
+          .send({
+            data: {
+              type: 'card',
+              attributes: { firstName: 'Held', lastName: 'Back' },
+              meta: { adoptsFrom },
+            },
+          })
+          .set('Accept', 'application/vnd.card+json');
+        assert.strictEqual(created.status, 503, 'the POST answers 503');
+        assert.strictEqual(
+          created.headers['retry-after'],
+          String(STAGING_WAIT_RETRY_AFTER_SECONDS),
+          'the POST says when to retry',
+        );
+
+        let patched = await request
+          .patch('/person-1')
+          .send({
+            data: {
+              type: 'card',
+              attributes: { lastName: 'Patched' },
+              meta: { adoptsFrom },
+            },
+          })
+          .set('Accept', 'application/vnd.card+json');
+        assert.strictEqual(patched.status, 503, 'the PATCH answers 503');
+        assert.strictEqual(
+          patched.headers['retry-after'],
+          String(STAGING_WAIT_RETRY_AFTER_SECONDS),
+          'the PATCH says when to retry',
+        );
+      } finally {
+        restore();
+        if (limitBefore === undefined) {
+          delete process.env.STAGING_WAIT_LIMIT_MS;
+        } else {
+          process.env.STAGING_WAIT_LIMIT_MS = limitBefore;
+        }
+      }
+
+      let listing = await request
+        .get('/Person/')
+        .set('Accept', SupportedMimeType.DirectoryListing);
+      assert.strictEqual(listing.status, 404, 'the POST created no card');
+      let stored = await request
+        .get('/person-1.json')
+        .set('Accept', SupportedMimeType.CardSource);
+      assert.strictEqual(
+        JSON.parse(stored.text).data.attributes.lastName,
+        'Abdel-Rahman',
+        'the PATCH changed nothing',
+      );
     });
   });
 });

@@ -88,15 +88,110 @@ export function parseSessionRequest(
 }
 
 // The 400 message for an OpenID token its homeserver doesn't vouch for.
-export const UNVERIFIED_OPENID_TOKEN = JSON.stringify({
+const UNVERIFIED_OPENID_TOKEN = JSON.stringify({
   errors: [`Unable to verify OpenID token`],
 });
 
+// The Matrix side of signing in with an OpenID token: what the realm and the
+// realm server each provide, for their own Matrix client, to
+// `signInWithOpenIdToken`.
+export interface MatrixSignIn {
+  // Signs the server's own Matrix client in, where its access token is no
+  // longer valid.
+  ensureMatrixLogin(): Promise<void>;
+  // The Matrix user a homeserver says an OpenID token vouches for, asked
+  // through the federation endpoint, or undefined where it vouches for no
+  // one. A token with no homeserver named is the paired homeserver's.
+  verifyOpenIdToken(
+    openIdToken: string,
+    matrixServerName: string | undefined,
+  ): Promise<string | undefined>;
+  // The session room of a user signing in, made where they have none, or
+  // none for the server's own Matrix user, who has no room with itself. A
+  // user with no Boxel account on this realm server has no room, and the
+  // message says so.
+  sessionRoomOf(
+    user: string,
+  ): Promise<{ room: string | undefined } | { noAccount: string }>;
+}
+
+// `MatrixSignIn` for a Matrix client, with the server's own way of finding or
+// making a user's session room, which rejects with `SessionUserNotFoundError`
+// for a user with no Boxel account.
+export function matrixSignIn(
+  matrixClient: MatrixClient,
+  ensureSessionRoom: (user: string) => Promise<string>,
+): MatrixSignIn {
+  return {
+    ensureMatrixLogin: async () => {
+      if (!(await matrixClient.isTokenValid())) {
+        await matrixClient.login();
+      }
+    },
+    verifyOpenIdToken: (openIdToken, matrixServerName) =>
+      matrixClient.verifyOpenIdToken(
+        openIdToken,
+        matrixServerName ?? matrixClient.serverName,
+      ),
+    sessionRoomOf: async (user) => {
+      // The server's own Matrix user has no room: a DM with oneself can't be
+      // made, and the rooms are for messaging the user directly.
+      if (matrixClient.getUserId() === user) {
+        return { room: undefined };
+      }
+      try {
+        return { room: await ensureSessionRoom(user) };
+      } catch (e) {
+        if (e instanceof SessionUserNotFoundError) {
+          return { noAccount: e.message };
+        }
+        throw e;
+      }
+    },
+  };
+}
+
+// Who signing in with an OpenID token signed in, and their session room; or
+// the 400 message for a body that asks for nothing a session can be minted
+// from or a token its homeserver doesn't vouch for; or, for a user with no
+// Boxel account, the message that says so.
+export type OpenIdSignIn =
+  | { user: string; sessionRoom: string | undefined }
+  | { invalid: string }
+  | { noAccount: string };
+
+// The sign-in both servers' session routes run before they mint a session:
+// signs the server's Matrix client in, then reads the request, asks the
+// issuing homeserver who the token vouches for (ADR 004 §1.3) and finds that
+// user's session room. The login comes first, so a sign-in that fails
+// answers before a malformed body does.
+export async function signInWithOpenIdToken(
+  request: SessionRequest | { malformed: string },
+  signIn: MatrixSignIn,
+): Promise<OpenIdSignIn> {
+  await signIn.ensureMatrixLogin();
+  if ('malformed' in request) {
+    return { invalid: request.malformed };
+  }
+  let user = await signIn.verifyOpenIdToken(
+    request.openIdToken,
+    request.matrixServerName,
+  );
+  if (!user) {
+    return { invalid: UNVERIFIED_OPENID_TOKEN };
+  }
+  let room = await signIn.sessionRoomOf(user);
+  if ('noAccount' in room) {
+    return room;
+  }
+  return { user, sessionRoom: room.room };
+}
+
 // What exchanging a Matrix OpenID token for a session answers: the session's
-// token, or why none was minted. A body that isn't JSON or that names no
-// token, a lifetime or server name that isn't one, and a token the issuing
-// homeserver doesn't vouch for are a bad request; a Matrix user with no
-// Boxel account is refused.
+// token, or why none was minted. A body that asks for nothing a session can
+// be minted from and a token the issuing homeserver doesn't vouch for are a
+// bad request, whose message is already the `{"errors":[…]}` document; a
+// Matrix user with no Boxel account is refused.
 export type OpenIdSessionOutcome =
   | { kind: 'session'; jwt: string }
   | { kind: 'bad-request'; message: string }
@@ -106,8 +201,7 @@ export type OpenIdSessionOutcome =
 export type OpenIdSessionUtils = Pick<Utils, 'createJWT' | 'ensureSessionRoom'>;
 
 // Exchanges the Matrix OpenID token a request body carries for a session:
-// asks the issuing homeserver who the token vouches for (ADR 004 §1.3),
-// makes sure that user has a session room, and mints the session. Anything
+// signs in with it (`signInWithOpenIdToken`) and mints the session. Anything
 // that fails rather than refuses (the homeserver can't be logged in to, the
 // session room can't be made) throws.
 export async function exchangeOpenIdToken(
@@ -115,104 +209,58 @@ export async function exchangeOpenIdToken(
   utils: OpenIdSessionUtils,
   body: string,
 ): Promise<OpenIdSessionOutcome> {
-  if (!(await matrixClient.isTokenValid())) {
-    await matrixClient.login();
-  }
-  let badRequest = (message: string): OpenIdSessionOutcome => ({
-    kind: 'bad-request',
-    message,
-  });
-  let json;
-  try {
-    json = JSON.parse(body);
-  } catch (e) {
-    return badRequest(`Request body is not valid JSON`);
-  }
-  let { access_token, matrix_server_name, lifetime } = json as {
-    access_token?: string;
-    matrix_server_name?: unknown;
-    lifetime?: string;
-  };
-  if (!access_token) {
-    return badRequest(`Request body missing 'access_token' property`);
-  }
-  if (lifetime != null && lifetime !== 'extended') {
-    return badRequest(
-      `'lifetime' must be omitted or "extended" (got "${lifetime}")`,
-    );
-  }
-  // The homeserver that issued the token, as a Matrix OpenID token response
-  // names it. A client that sends none is a user of the paired homeserver.
-  if (
-    matrix_server_name != null &&
-    (typeof matrix_server_name !== 'string' ||
-      !isMatrixServerName(matrix_server_name))
-  ) {
-    return badRequest(`'matrix_server_name' must be a Matrix server name`);
-  }
-  let user = await matrixClient.verifyOpenIdToken(
-    access_token,
-    matrix_server_name ?? matrixClient.serverName,
+  let parsed = parseSessionRequest(body);
+  let signedIn = await signInWithOpenIdToken(
+    parsed,
+    matrixSignIn(matrixClient, (user) => utils.ensureSessionRoom(user)),
   );
-  if (!user) {
-    return badRequest(`Unable to verify OpenID token`);
+  if ('invalid' in signedIn) {
+    return { kind: 'bad-request', message: signedIn.invalid };
   }
-  let roomId;
-  // Only create a session room if the user is different from the backend user
-  // because we can't create DM rooms with ourselves
-  // and these are used just for direct messaging.
-  if (matrixClient.getUserId() !== user) {
-    try {
-      roomId = await utils.ensureSessionRoom(user);
-    } catch (e) {
-      if (e instanceof SessionUserNotFoundError) {
-        return { kind: 'no-account', message: e.message };
-      }
-      throw e;
-    }
+  if ('noAccount' in signedIn) {
+    return { kind: 'no-account', message: signedIn.noAccount };
   }
-  let jwt = await utils.createJWT(user, roomId, {
-    extendedLifetime: lifetime === 'extended',
+  let jwt = await utils.createJWT(signedIn.user, signedIn.sessionRoom, {
+    extendedLifetime: !('malformed' in parsed) && parsed.extendedLifetime,
   });
   return { kind: 'session', jwt };
 }
 
 export class MatrixBackendAuthentication {
-  private matrixClient: MatrixClient;
+  private signIn: MatrixSignIn;
   private utils: Utils;
   constructor(matrixClient: MatrixClient, utils: Utils) {
-    this.matrixClient = matrixClient;
+    this.signIn = matrixSignIn(matrixClient, (user) =>
+      utils.ensureSessionRoom(user),
+    );
     this.utils = utils;
   }
 
   async createSession(request: Request): Promise<Response> {
-    let outcome = await exchangeOpenIdToken(
-      this.matrixClient,
-      this.utils,
-      await request.text(),
-    );
-    switch (outcome.kind) {
-      case 'bad-request':
-        return this.utils.badRequest(
-          JSON.stringify({ errors: [outcome.message] }),
-        );
-      case 'no-account':
-        return this.utils.createResponse(
-          JSON.stringify({ errors: [outcome.message] }),
-          {
-            status: 403,
-            headers: { 'Content-Type': 'application/json' },
-          },
-        );
-      case 'session':
-        return this.utils.createResponse(null, {
-          status: 201,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: outcome.jwt,
-            'Access-Control-Expose-Headers': 'Authorization',
-          },
-        });
+    let parsed = parseSessionRequest(await request.text());
+    let signedIn = await signInWithOpenIdToken(parsed, this.signIn);
+    if ('invalid' in signedIn) {
+      return this.utils.badRequest(signedIn.invalid);
     }
+    if ('noAccount' in signedIn) {
+      return this.utils.createResponse(
+        JSON.stringify({ errors: [signedIn.noAccount] }),
+        {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      );
+    }
+    let jwt = await this.utils.createJWT(signedIn.user, signedIn.sessionRoom, {
+      extendedLifetime: !('malformed' in parsed) && parsed.extendedLifetime,
+    });
+    return this.utils.createResponse(null, {
+      status: 201,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: jwt,
+        'Access-Control-Expose-Headers': 'Authorization',
+      },
+    });
   }
 }

@@ -52,7 +52,7 @@ function responseFor(outcome: ServerSessionOutcome): Response {
       // have always read them.
       return new Response(
         JSON.stringify({
-          errors: JSON.stringify({ errors: [outcome.message] }),
+          errors: outcome.message,
         }),
         {
           status: 400,

@@ -41,6 +41,14 @@ like an id, and a tool MUST NOT report an id that contains its request key
 unhashed. An unknown tool's name MUST be recorded only when it is shaped like
 a tool name.
 
+One tool is excepted while it exists: `boxel_probe_record`, which the MCP
+probe's page calls with what an AI host's sandbox allowed. Its `probe-record`
+line MAY hold the tool's arguments, because the tool refuses any argument
+outside a fixed vocabulary: a value from a fixed list, a whole number, or a
+16-character hash the page computes of its own frame's origin. That origin is
+chosen by the AI host and carries nothing a user wrote. The exception ends
+when the probe is removed.
+
 ### 1.3. The caller only by pseudonym
 
 The `boxel:mcp` line MUST name the user and the grant only by `pseudonym()`,

@@ -41,7 +41,8 @@ The package MUST NOT depend on `packages/realm-server`, `packages/host` or
 documentation only through the collaborators passed to `createMcpHandler`, so
 it can run outside the realm server's process. Its MCP SDK dependency SHOULD
 name the same version range as `packages/realm-server`'s, so the workspace
-resolves one copy.
+resolves one copy. Development tooling under `harness/` is exempt: it runs as
+its own process, against a local stack only, and the server never imports it.
 
 ### 1.3. Lint
 
