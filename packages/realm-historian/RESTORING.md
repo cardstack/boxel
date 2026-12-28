@@ -149,6 +149,11 @@ aws --profile cardstack-mfa backup describe-restore-job --restore-job-id <id> \
   --query '[Status,PercentDone]'
 ```
 
+Production's account (`120317779495`) has no `AWSBackupDefaultServiceRole`
+yet. Run its first restore from the AWS Backup console, which creates that
+role when it is missing, or pass another role AWS Backup can assume for EFS
+restores.
+
 AWS Backup writes it to
 `/persistent/aws-backup-restore_<time>/realm-history/<realm id>.git`. Once the
 job is `COMPLETED`, put the vault's policy back:
