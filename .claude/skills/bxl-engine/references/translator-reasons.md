@@ -500,8 +500,8 @@ again.
 
 ## Where a translation can still differ
 
-These come from BXL's data model, and row parity will show them if they
-matter:
+These come from BXL's data model. Row parity shows one only when an indexed card
+has the value that causes it:
 
 - **`undefined` reads as `null`.** A field the card's JSON omits is
   `undefined` to the JavaScript and `null` to BXL, so `price + tax` with `tax`

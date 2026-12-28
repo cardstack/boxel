@@ -51,11 +51,12 @@ export interface RealmToConvert {
   modules: string[];
   // The module an absolute identifier names, in this realm or another. The
   // identifier may lack its extension. `missing` is for one its realm doesn't
-  // have, or that this reader can't get, and `non-realm` for a URL no realm
+  // have, or that this reader can't get, `unmapped` for one whose realm this
+  // reader wasn't told where to find, and `non-realm` for a URL no realm
   // serves. It is asked for many modules at once.
   lookupModule(
     identifier: string,
-  ): Promise<RealmModule | 'missing' | 'non-realm'>;
+  ): Promise<RealmModule | 'missing' | 'unmapped' | 'non-realm'>;
   // Whether helpers may be added to another realm's modules. By default they
   // may not, and a field that needs one is left.
   canWriteRealm?: (realm: string) => boolean;
@@ -102,7 +103,7 @@ export async function convertRealm({
         await module.rewrite(await commentModule(module.current, []));
       }
     } else {
-      let unread = module === 'non-realm' ? MISSING : module;
+      let unread: Unread = module === 'non-realm' ? { why: 'missing' } : module;
       skipped.push({ module: sorted[i], ...unread });
     }
   }
@@ -454,8 +455,6 @@ class ReadModule {
   }
 }
 
-const MISSING: Unread = { why: 'missing' };
-
 // A file as it was read. It has no `module` when it couldn't be parsed.
 interface ReadFile {
   url: string;
@@ -490,8 +489,8 @@ class ModuleReader {
 
   async #lookup(identifier: string): Promise<Lookup> {
     let found = await this.#lookupModule(identifier);
-    if (found === 'missing') {
-      return MISSING;
+    if (found === 'missing' || found === 'unmapped') {
+      return { why: found };
     }
     if (found === 'non-realm') {
       return found;

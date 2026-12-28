@@ -1157,7 +1157,9 @@ of one realm. It takes the realm's URL, the URLs of its modules and
 `lookupModule`, which gives the module an identifier names with the realm that
 serves it. It returns the `files` that change and a `report`. It reads nothing
 but through `lookupModule` and writes nothing, so a command line, a dry run and
-a platform job can all call it.
+a platform job can all call it. The command line is `mise run codemod:bxl`, in
+`realm-server/lib/codemod-directory.ts`, for a realm's files on this machine;
+the `bxl-codemod` skill says how to use it.
 
 - **It converts, then comments.** It removes the comments of an earlier run,
   converts until a round converts nothing more (one round can remove the import
@@ -1209,16 +1211,16 @@ renders it for the realm's owner. It holds names, module URLs, codes, counts and
 hashes, never source text or a card's values, and the same modules give the same
 report byte for byte.
 
-| Field                | What it holds                                                                                                                                                                                                                                    |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `realm`              | The realm's URL, as the caller gave it                                                                                                                                                                                                           |
-| `summary`            | Counts of `definitions` by outcome and of `fields` by outcome, and for each code in `reasons`, how many definitions have it                                                                                                                      |
-| `definitions`        | Each definition with something to convert or change: `module`, `definition` (its class's name), `outcome`, its `fields`, and the `reasons` that are in no field. One that needs nothing isn't listed                                             |
-| `outsideDefinitions` | Codes in a module's code that belong to no definition                                                                                                                                                                                            |
-| `skipped`            | The modules to convert that were left alone, with `why`: `parse-error`, with the line; `too-deep`, for one nested too deeply to parse; or `missing`, for one the reader has no file for                                                          |
-| `convertFirst`       | By realm and module, the `functions` that need a helper before the fields that call them can be converted                                                                                                                                        |
-| `unreadImports`      | Imports the codemod followed to a module it couldn't read, with the same `why`. A field that calls something from one is left with `helper-call` or `free-variable`, as if it came from a package, so check this list before applying the result |
-| `files`              | Every file read, other realms' included: `module`, `realm`, `contentHash` of the text it was read with, whether it was `listed` in `modules`, whether it `changed`, and the changed files it `needs`                                             |
+| Field                | What it holds                                                                                                                                                                                                                                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `realm`              | The realm's URL, as the caller gave it                                                                                                                                                                                                                                                                          |
+| `summary`            | Counts of `definitions` by outcome and of `fields` by outcome, and for each code in `reasons`, how many definitions have it                                                                                                                                                                                     |
+| `definitions`        | Each definition with something to convert or change: `module`, `definition` (its class's name), `outcome`, its `fields`, and the `reasons` that are in no field. One that needs nothing isn't listed                                                                                                            |
+| `outsideDefinitions` | Codes in a module's code that belong to no definition                                                                                                                                                                                                                                                           |
+| `skipped`            | The modules to convert that were left alone, with `why`: `parse-error`, with the line; `too-deep`, for one nested too deeply to parse; or `missing`, for one the reader has no file for                                                                                                                         |
+| `convertFirst`       | By realm and module, the `functions` that need a helper before the fields that call them can be converted                                                                                                                                                                                                       |
+| `unreadImports`      | Imports the codemod followed to a module it couldn't read, with the same `why`, or `unmapped` when the reader wasn't told where that realm is. A field that calls something from one is left with `helper-call` or `free-variable`, as if it came from a package, so check this list before applying the result |
+| `files`              | Every file read, other realms' included: `module`, `realm`, `contentHash` of the text it was read with, whether it was `listed` in `modules`, whether it `changed`, and the changed files it `needs`                                                                                                            |
 
 A definition's `outcome` is one of:
 

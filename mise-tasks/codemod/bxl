@@ -1,0 +1,10 @@
+#!/bin/sh
+#MISE description="Convert a realm directory's computed fields from JavaScript to BXL, or report what would change"
+#MISE dir="packages/realm-server"
+# Usage:
+#   mise run codemod:bxl -- <directory> [--write] [--map <realm>=<directory>]... [--allow-dirty] [--json]
+#
+# It writes nothing without `--write`, and needs no running stack. The
+# `bxl-codemod` skill explains the options and the report.
+
+NODE_NO_WARNINGS=1 exec node scripts/codemod-bxl.ts "$@"
