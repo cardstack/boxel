@@ -276,7 +276,6 @@ export class WorkspaceActions {
           icon: 'archive',
           onSelect: this.openArchiveModal,
         },
-        '---',
         {
           label: 'Delete Workspace',
           icon: 'trash-2',
