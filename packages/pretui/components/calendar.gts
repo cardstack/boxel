@@ -35,14 +35,19 @@ interface CalendarPanel {
   cells: DayCell[];
 }
 
-// Reports how many panels the container query leaves displayed. The month count
-// rides along because changing it need not resize the element.
+// Reports how many panels the container query leaves displayed, and whether the
+// tab-stop day has focus. The month count rides along because changing it need
+// not resize the element.
 const trackShownPanels = modifier(
-  (el: HTMLElement, [sink, _months]: [(count: number) => void, number]) => {
+  (
+    el: HTMLElement,
+    [sink, _months]: [(count: number, dayHasFocus: boolean) => void, number],
+  ) => {
     let observer = new ResizeObserver(() =>
       sink(
         [...el.children].filter((panel) => panel.getClientRects().length > 0)
           .length,
+        document.activeElement === el.querySelector('[tabindex="0"]'),
       ),
     );
     observer.observe(el);
@@ -227,9 +232,16 @@ export class Calendar extends Component<CalendarSignature> {
     this.viewYear = d.getFullYear();
     this.viewMonth = d.getMonth();
   };
-  setShownMonths = (count: number) => {
+  setShownMonths = (count: number, dayHasFocus: boolean) => {
+    let iso = this.rovingIso;
     // None are displayed while the whole calendar is hidden.
     this.shownMonths = Math.max(1, count);
+    // The focused day's month was hidden: turn to it, so focus stays on the day.
+    if (count > 0 && dayHasFocus && iso > this.lastIso) {
+      this.navigating = true;
+      this.focusIso = iso;
+      this.setViewToInclude(fromIso(iso)!);
+    }
   };
   // Keep d visible: scroll the view back for earlier dates, forward (keeping
   // d in the LAST displayed panel) for later ones.
@@ -243,31 +255,25 @@ export class Calendar extends Component<CalendarSignature> {
       );
     }
   };
-  // The whole month before/after the view is out of range.
+  // Every day before/after the displayed months is out of range.
   get prevDisabled(): boolean {
     return (
       this.args.minDate !== undefined && this.firstIso <= this.args.minDate
     );
   }
   get nextDisabled(): boolean {
-    // First panel's last day: with a narrow multi-month view only that panel shows.
-    return (
-      this.args.maxDate !== undefined &&
-      toIso(new Date(this.viewYear, this.viewMonth + 1, 0)) >= this.args.maxDate
-    );
+    return this.args.maxDate !== undefined && this.lastIso >= this.args.maxDate;
   }
   // A click that makes its own button disabled would drop focus to <body>;
   // hand it to the roving day instead.
   keepFocus = (e: Event) => {
     let root = (e.currentTarget as HTMLElement).closest(
-      '[data-test-pretui-calendar]',
+      '[data-pretui-calendar]',
     );
     let button = e.currentTarget as HTMLButtonElement;
     schedule('afterRender', () => {
       if (button.disabled) {
-        root
-          ?.querySelector<HTMLElement>('.pretui-cal-day[tabindex="0"]')
-          ?.focus();
+        root?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
       }
     });
   };
@@ -352,6 +358,7 @@ export class Calendar extends Component<CalendarSignature> {
       class='pretui-calendar'
       data-mode={{this.mode}}
       data-multi={{if this.isMulti 'true'}}
+      data-pretui-calendar
       data-test-pretui-calendar
       ...attributes
     >

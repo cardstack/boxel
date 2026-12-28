@@ -226,4 +226,50 @@ module('Pretui | components/calendar', function (hooks) {
     await showSecondMonth(true);
     assert.strictEqual(tabStop().textContent?.trim(), '5', 'and returns to the day it was on');
   });
+
+  test('the next button stops once the displayed months reach the max date', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-10-14' @maxDate='2026-11-10' @months={{2}} /></template>);
+    let next = () => cal().querySelector('[aria-label="Next month"]') as HTMLButtonElement;
+    assert.true(next().disabled, 'the second month holds the max date');
+    await showSecondMonth(false);
+    assert.false(next().disabled, 'with that month hidden, there is a month to page to');
+    await click(next());
+    assert.true(next().disabled);
+  });
+
+  test('a month button that disables itself hands focus to the tab stop, without the test attributes', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-03-14' @minDate='2026-02-01' /></template>);
+    let root = cal();
+    // Production builds strip data-test-*.
+    root.removeAttribute('data-test-pretui-calendar');
+    let prev = root.querySelector('[aria-label="Previous month"]') as HTMLButtonElement;
+    await click(prev);
+    assert.true(prev.disabled);
+    assert.strictEqual(document.activeElement, root.querySelector('[data-test-pretui-calendar-day][tabindex="0"]'));
+  });
+
+  test('when the month of the focused day becomes hidden, the view turns to it and the day keeps focus', async function (assert) {
+    await render(<template><Calendar @defaultValue='2026-10-28' @months={{2}} /></template>);
+    let month = () => cal().querySelector('[data-test-pretui-calendar-month]')?.textContent;
+    let october = month();
+    await triggerKeyEvent(day(28), 'keydown', 'ArrowDown');
+    assert.strictEqual(month(), october);
+    await showSecondMonth(false);
+    assert.notStrictEqual(month(), october);
+    assert.strictEqual(document.activeElement, tabStop());
+    assert.strictEqual(tabStop().textContent?.trim(), '4');
+    assert.true(isDisplayed(tabStop()));
+  });
+
+  test('a month becoming hidden takes no focus from outside the grid', async function (assert) {
+    await render(<template><button type='button' data-test-elsewhere>Elsewhere</button><Calendar @defaultValue='2026-10-28' @months={{2}} /></template>);
+    let month = () => cal().querySelector('[data-test-pretui-calendar-month]')?.textContent;
+    let october = month();
+    await triggerKeyEvent(day(28), 'keydown', 'ArrowDown');
+    let elsewhere = document.querySelector('[data-test-elsewhere]') as HTMLElement;
+    elsewhere.focus();
+    await showSecondMonth(false);
+    assert.strictEqual(document.activeElement, elsewhere);
+    assert.strictEqual(month(), october);
+  });
 });
