@@ -217,7 +217,7 @@ async function missingObjects(
 }
 
 // The commits the commit-graph holds, read from each layer's OID Lookup
-// chunk (`OIDL`), with the layer's commit count from the last entry of its
+// chunk (`OIDL`) of 32-byte SHA-256 ids, with the layer's commit count from the last entry of its
 // OID Fanout chunk (`OIDF`).
 async function graphCommits(gitDir: string): Promise<Set<string>> {
   let directory = join(gitDir, 'objects', 'info', 'commit-graphs');
@@ -251,7 +251,7 @@ async function graphCommits(gitDir: string): Promise<Set<string>> {
     let lookup = chunks.get('OIDL')!;
     for (let i = 0; i < count; i++) {
       commits.add(
-        bytes.toString('hex', lookup + i * 20, lookup + (i + 1) * 20),
+        bytes.toString('hex', lookup + i * 32, lookup + (i + 1) * 32),
       );
     }
   }
