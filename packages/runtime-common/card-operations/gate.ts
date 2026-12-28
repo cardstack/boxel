@@ -1,7 +1,6 @@
 import { v4 as uuidV4 } from 'uuid';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { isFilterRefersToNonexistentTypeError } from '../definition-lookup.ts';
-import { codeRefFromInternalKey, trimExecutableExtension } from '../index.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import type { InstanceOrError } from '../index-query-engine.ts';
 import type { LocalPath } from '../paths.ts';
@@ -801,12 +800,6 @@ async function decide(
   if (typeMatched > 0 && matched.length === 0) {
     return refuse('outside-paths');
   }
-  // A card known only by the types its error row records has no definition to
-  // read its stored document through, so nothing a predicate reads can be
-  // judged: only a grant with no `where` admits it.
-  if (matchOn.kind === 'card' && matchOn.errorRowTypes) {
-    matched = matched.filter(({ grant }) => !grant.where);
-  }
   // A caller who isn't signed in is admitted only by a grant whose `where`
   // names them, and only by one whose blocklist and rate limit let their
   // address in. Every other grant was written for signed-in callers, and
@@ -851,21 +844,9 @@ async function decide(
   // type in any chain can flag it, and asking would read a definition for
   // every type in a stored-bytes read's chain to find a flag that cannot be
   // there — on the read the realm serves most.
-  //
-  // A card known by its error row's chain is matched there because its own
-  // type, the chain's first, no longer loads, so that type is left out too
-  // and only the types it descends from are asked, so a parent the same write
-  // removed still counts as one that might hold the flag. A class a module
-  // write removed declares nothing. A module that fails to compile leaves its flag
-  // unread, which is the price of this: such a card is read only by the
-  // indexing errors report, which shows a writer the policy lets read its type
-  // nothing but why it failed to index.
-  let ownTypeLeftOut =
-    typeDefinition !== undefined ||
-    (matchOn.kind === 'card' && matchOn.errorRowTypes === true);
   if (
     !isDefinitionFreeBaseOperation(name) &&
-    (await nonGrantableInChain(core, types, name, ownTypeLeftOut ? 1 : 0))
+    (await nonGrantableInChain(core, types, name, typeDefinition ? 1 : 0))
   ) {
     return refuse('non-grantable');
   }
@@ -1261,16 +1242,11 @@ type MatchedSubject =
   // document carries the document and its type's definition too, read from
   // the bytes it serves, so a predicate judges those bytes and nothing read
   // apart from them.
-  //
-  // A card that failed to index, read under `erroredCardsByKnownType`, may be
-  // matched on the types its error row records (`errorRowTypes`), where the
-  // type its document names no longer resolves (see `erroredCardSubject`).
   | {
       kind: 'card';
       url: URL;
       types: string[];
       source?: { resource: CardResource; definition: Definition };
-      errorRowTypes?: true;
     }
   // A stored file's chain is its `FileDef` subclass and every type that class
   // descends from, so a rule naming `FileDef` covers any data file while a
@@ -2342,26 +2318,17 @@ async function cardAdoptionChain(
 }
 
 // What a card that failed to index is known by, for a `read` judged under
-// `erroredCardsByKnownType`, where its error row alone matches nothing.
+// `erroredCardsByKnownType`, where its error row alone matches nothing: the
+// type its stored document names, resolved as a read of its stored bytes
+// resolves it, with that type's definition, so a predicate is judged against
+// the document as it is for a clean card. A card whose type resolves but whose
+// visit failed, such as one whose computed field throws, is known this way.
 //
-// Its stored document comes first: the type the document names, resolved as a
-// read of its stored bytes resolves it, with that type's definition, so a
-// predicate is judged against the document as it is for a clean card. A card
-// whose type resolves but whose visit failed, such as one whose computed field
-// throws, is known this way.
-//
-// Where the document's type no longer resolves, such as a card whose class a
-// module write removed, the card is known by the adoption chain its error row
-// records, provided that chain starts at the type the document still names.
-// The index keeps the last clean visit's chain on the row through a failure,
-// so that is the type the card was last indexed as. A row whose chain starts
-// anywhere else describes a card the document no longer is. A rule on the
-// type that no longer resolves matches nothing, as a rule on any type the
-// realm can't load does, so only a rule on a type the card descends from
-// admits it.
-//
-// A path whose stored document is not a card, or a row that records no chain,
-// is known by nothing, and matches nothing.
+// A card whose type no longer resolves, such as one whose class a module write
+// removed, is known by nothing and matches nothing. Its error row still records
+// the chain it was last indexed with, but a type the realm can't load may have
+// declared the read `nonGrantable`, so no grant may admit it (ADR 024 §1.5,
+// §1.6). So is a path whose stored document is not a card.
 async function erroredCardSubject(
   core: OperationCore,
   scope: GateScope,
@@ -2383,28 +2350,11 @@ async function erroredCardSubject(
   if (!resource) {
     return undefined;
   }
-  let stored = await cardSourceSubject(
+  return await cardSourceSubject(
     core,
     pathsFor(core).fileURL(localPath),
     resource,
   );
-  if (stored) {
-    return stored;
-  }
-  let adoptsFrom = resource.meta?.adoptsFrom;
-  let named = adoptsFrom ? core.resolveCodeRef(adoptsFrom, url) : undefined;
-  let recorded = codeRefFromInternalKey(row.types?.[0]);
-  let head = recorded ? core.resolveCodeRef(recorded, url) : undefined;
-  // The row's chain is keyed without the module's extension, which a
-  // document may spell.
-  return row.types &&
-    named &&
-    head &&
-    trimExecutableExtension(String(named.module)) ===
-      trimExecutableExtension(String(head.module)) &&
-    named.name === head.name
-    ? { kind: 'card', url, types: row.types, errorRowTypes: true }
-    : undefined;
 }
 
 // Every grant for `name` in a rule whose type is in the target's adoption

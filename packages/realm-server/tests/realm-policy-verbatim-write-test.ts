@@ -1430,7 +1430,7 @@ export class Flyer extends CardDef {}
       );
     });
 
-    test('a card whose class its writer’s module write removed is read through a grant on the type it descends from', async function (assert) {
+    test('a card whose class its writer’s module write removed stays withheld, though a grant reads the type it descends from', async function (assert) {
       const NOTE = { module: `${EDUCATION}note`, name: 'Note' };
       await education.write(
         'note.gts',
@@ -1454,8 +1454,9 @@ export class Flyer extends CardDef {}
         card({ module: '../jotting', name: 'Jotting' }, { body: 'Hello' }),
       );
       await education.indexing();
-      // Notes are read, and the jotting module's source is written. A grant
-      // on the jotting itself would go with its class.
+      // Notes are read, and the jotting module's source is written. The
+      // removed class can't be read for a `nonGrantable` read, so the grant on
+      // Note can't admit the jotting.
       await org.write(
         'policies/notes.json',
         policyCard([
@@ -1480,18 +1481,11 @@ export class Flyer extends CardDef {}
       assert.strictEqual(response.status, 200, status(response));
       let body = response.body as Report;
       assert.strictEqual(body.meta.write.outcome, 'errors');
-      assert.deepEqual(
-        [
-          ...new Set(
-            body.data.map(
-              ({ type, attributes }) => `${type} ${attributes.url}`,
-            ),
-          ),
-        ],
-        [`indexing-error ${EDUCATION}jottings/j0.json`],
-        'the jotting it broke is reported, known by the chain it was last indexed with',
+      assert.deepEqual(body.data, [], 'nothing it broke is reported');
+      assert.ok(
+        (body.meta.write.withheld ?? 0) > 0,
+        'the jotting’s error is counted as withheld',
       );
-      assert.strictEqual(body.meta.write.withheld, undefined);
     });
 
     test('the report on another user’s write, or on the whole realm, is refused as the realm ACL refuses', async function (assert) {
