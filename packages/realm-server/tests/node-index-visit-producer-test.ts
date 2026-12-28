@@ -578,9 +578,10 @@ module(basename(import.meta.filename), function (hooks) {
         let reported = differences
           .filter(({ code }) => !code)
           .map(describeDifference);
+        let expected = gap?.differences ?? [];
         assert.deepEqual(
           reported,
-          gap?.differences ?? [],
+          expected,
           `${file}: ${gap ? gap.why : 'no unexplained differences'}`,
         );
         if (gap) {
@@ -592,9 +593,11 @@ module(basename(import.meta.filename), function (hooks) {
             `${file}: has a ${code} difference`,
           );
         }
-        assert.deepEqual(node.supersededReads ?? [], [], file);
+        let { supersededReads = [], fileRejected } = node;
+        assert.deepEqual(supersededReads, [], file);
+        let fileReasons = fileRejected?.reasons ?? [];
         assert.deepEqual(
-          node.fileRejected?.reasons ?? [],
+          fileReasons,
           file === 'files/tooled-skill.md' ? ['skill-tool-definitions'] : [],
           `${file}: whether its extract is one Node can’t make`,
         );
@@ -705,9 +708,13 @@ module(basename(import.meta.filename), function (hooks) {
         first.linksMs,
         first.fileExtractMs,
       ];
+      assert.deepEqual(
+        phases.filter((ms) => ms < 0),
+        [],
+      );
+      let sum = phases.reduce((sum, ms) => sum + ms, 0);
       assert.true(
-        phases.every((ms) => ms >= 0) &&
-          phases.reduce((sum, ms) => sum + ms, 0) <= first.totalMs + 1,
+        sum <= first.totalMs + 1,
         `no time is counted twice: ${JSON.stringify(first)}`,
       );
 
