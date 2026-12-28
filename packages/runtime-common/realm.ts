@@ -1094,6 +1094,7 @@ import { grantedPaths } from './card-operations/granted-paths.ts';
 
 import {
   SessionUserNotFoundError,
+  matrixSignIn,
   parseSessionRequest,
 } from './matrix-backend-authentication.ts';
 
@@ -26582,31 +26583,9 @@ export class Realm {
           presentedJti: claims.jti,
           jti: crypto.randomUUID(),
         }),
-      ensureMatrixLogin: async () => {
-        if (!(await this.#matrixClient.isTokenValid())) {
-          await this.#matrixClient.login();
-        }
-      },
-      verifyOpenIdToken: (openIdToken, matrixServerName) =>
-        this.#matrixClient.verifyOpenIdToken(
-          openIdToken,
-          matrixServerName ?? this.#matrixClient.serverName,
-        ),
-      sessionRoomOf: async (user) => {
-        // The realm's own Matrix user has no room: a DM with oneself can't be
-        // made, and the rooms are for messaging the user directly.
-        if (this.#matrixClient.getUserId() === user) {
-          return { room: undefined };
-        }
-        try {
-          return { room: await this.ensureSessionRoom(user) };
-        } catch (e) {
-          if (e instanceof SessionUserNotFoundError) {
-            return { noAccount: e.message };
-          }
-          throw e;
-        }
-      },
+      ...matrixSignIn(this.#matrixClient, (user) =>
+        this.ensureSessionRoom(user),
+      ),
       mintSession: (grant) => this.#mintSession(grant),
       captureSigner: async (clearance) => {
         let reader = await this.#captureReader(

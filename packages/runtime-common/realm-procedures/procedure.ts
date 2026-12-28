@@ -74,6 +74,7 @@ import type {
 } from './procedures/run-operations.ts';
 import type { AtomicWrite, AtomicWritten } from './procedures/atomic-write.ts';
 import type { SessionGrant } from './procedures/create-session.ts';
+import type { MatrixSignIn } from '../matrix-backend-authentication.ts';
 import type { CaptureURLTokenClaims } from '../capture-url-token.ts';
 import type {
   AutomationRunListInput,
@@ -115,7 +116,9 @@ export type RealmCall<I> = ProcedureCall<I, RealmTarget>;
 // What a realm's procedures read of it, together (`Realm.execute` hands
 // every procedure the one value). A procedure declares the members it reads
 // as a `Pick` of this, and imports nothing else of the realm (ADR 055 §1.3).
-export interface RealmProcedureHost {
+// Its Matrix members (`MatrixSignIn`) are the realm's Matrix client's, which
+// the session route signs a user in with.
+export interface RealmProcedureHost extends MatrixSignIn {
   paths: RealmPaths;
   // The realm's entries directly under a directory, or undefined where it
   // holds no such directory (or ignores it).
@@ -169,23 +172,6 @@ export interface RealmProcedureHost {
   ): Promise<ConnectionState | undefined>;
   // Renews the connection a connect session names (see `renewConnection`).
   renewConnectionOf(claims: ConnectSessionClaims): Promise<RenewalOutcome>;
-  // Signs the realm's own Matrix client in, where its access token is no
-  // longer valid.
-  ensureMatrixLogin(): Promise<void>;
-  // The Matrix user a homeserver says an OpenID token vouches for, asked
-  // through the federation endpoint, or undefined where it vouches for no
-  // one. A token with no homeserver named is the paired homeserver's.
-  verifyOpenIdToken(
-    openIdToken: string,
-    matrixServerName: string | undefined,
-  ): Promise<string | undefined>;
-  // The session room of a user signing in to this realm, made where they have
-  // none, or none for the realm's own Matrix user, who has no room with
-  // itself. A user with no Boxel account on this realm server has no room,
-  // and the message says so.
-  sessionRoomOf(
-    user: string,
-  ): Promise<{ room: string | undefined } | { noAccount: string }>;
   // A session in this realm for a user, signed as the realm signs its
   // sessions, carrying the user's permissions read from the realm's rows.
   mintSession(grant: SessionGrant): Promise<string>;
