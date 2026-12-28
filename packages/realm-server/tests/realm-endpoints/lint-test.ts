@@ -588,7 +588,7 @@ export class MyCard extends CardDef {
         .set('Accept', 'application/json')
         .set('X-Filename', 'unused-imports.gts')
         .send(`import { CardDef, FieldDef, linksToMany } from '@cardstack/base/card-api';
-import type { Foo } from 'somewhere';
+import type DateField from '@cardstack/base/date';
 import StringField from '@cardstack/base/string';
 
 export class MyCard extends CardDef {}
@@ -612,11 +612,9 @@ export class MyCard extends CardDef {}
       assert.true(responseJson.passed, 'lint passes after the autofix');
     });
 
-    test('a fully-unused import of an unknown module keeps its module evaluation', async function (assert) {
-      // './register' may rely on being evaluated for its top-level side
-      // effects, so the fix drops the binding but keeps a bare import.
-      // Whole-declaration deletion is reserved for platform modules that
-      // are known side-effect-free (see the safelist in the lint task).
+    test('a fully-unused import of a module not known to be side-effect-free keeps its module evaluation', async function (assert) {
+      // '@ember/helper' is not on the side-effect-free safelist in the lint
+      // task, so the fix drops the binding but keeps a bare import.
       let response = await request
         .post('/_lint')
         .set(
@@ -627,7 +625,7 @@ export class MyCard extends CardDef {}
         .set('Accept', 'application/json')
         .set('X-Filename', 'side-effect-import.gts')
         .send(`import { CardDef } from '@cardstack/base/card-api';
-import registration from './register';
+import { fn } from '@ember/helper';
 
 export class MyCard extends CardDef {}
 `);
@@ -637,7 +635,7 @@ export class MyCard extends CardDef {}
       assert.strictEqual(
         responseJson.output,
         `import { CardDef } from '@cardstack/base/card-api';
-import './register';
+import '@ember/helper';
 
 export class MyCard extends CardDef {}
 `,
@@ -648,6 +646,75 @@ export class MyCard extends CardDef {}
         [],
         'the rewritten side-effect import reports nothing',
       );
+    });
+
+    test('an import one save adds survives until the next save uses it', async function (assert) {
+      // An assistant edits a module with one replace per change, and each
+      // save is linted on its own. Nothing would inject these imports
+      // again, so removing one before the edit that uses it lands leaves
+      // that usage undefined.
+      let source = `import { CardDef, Component } from '@cardstack/base/card-api';
+
+export class Tracker extends CardDef {
+  static isolated = class Isolated extends Component<typeof this> {
+    <template>
+      <p>Tracker</p>
+    </template>
+  };
+}
+`;
+      let lint = async (content: string) => {
+        let response = await request
+          .post('/_lint')
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+          )
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('Accept', 'application/json')
+          .set('X-Filename', 'tracker.gts')
+          .send(content);
+        assert.strictEqual(response.status, 200, 'HTTP 200 status');
+        return JSON.parse(response.text);
+      };
+      for (let [kind, importLine, usage] of [
+        ['a sibling module', `import { Chart } from './chart';`, '<Chart />'],
+        [
+          'a Pret UI component',
+          `import { Button } from '@cardstack/pretui/components/button';`,
+          '<Button>Go</Button>',
+        ],
+      ]) {
+        let first = await lint(
+          source.replace(
+            `from '@cardstack/base/card-api';\n`,
+            `from '@cardstack/base/card-api';\n${importLine}\n`,
+          ),
+        );
+        assert.ok(
+          first.output.includes(importLine),
+          `the save that adds the import of ${kind} keeps it: ${first.output}`,
+        );
+        assert.deepEqual(
+          first.messages,
+          [],
+          `the import of ${kind} not used yet is not reported`,
+        );
+        let second = await lint(first.output.replace('<p>Tracker</p>', usage));
+        assert.ok(
+          second.output.includes(importLine),
+          `the save that uses ${kind} finds its import: ${second.output}`,
+        );
+        assert.ok(
+          second.output.includes(usage),
+          `the usage of ${kind} is saved: ${second.output}`,
+        );
+        assert.deepEqual(
+          second.messages,
+          [],
+          `nothing is reported for ${kind}`,
+        );
+      }
     });
 
     test('unused local variables are still reported, not auto-removed', async function (assert) {

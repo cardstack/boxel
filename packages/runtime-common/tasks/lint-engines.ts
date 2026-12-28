@@ -138,6 +138,11 @@ async function initESLint(): Promise<LoadedESLint> {
   );
   const importMappings = (importMappingConfig.default ?? importMappingConfig)
     .importMappings;
+  const invokablesConfig = await import(
+    // @ts-ignore no types for the invokables config
+    /* webpackIgnore: true */ '../etc/eslint/missing-invokables-config.js'
+  );
+  const { invokables } = invokablesConfig.default ?? invokablesConfig;
   // The `callApi` rules run lowering's own code, which reaches all of
   // runtime-common and BXL. The specifier is computed so that a package
   // type-checking this engine from outside (postgres, with an older `lib`)
@@ -205,17 +210,21 @@ async function initESLint(): Promise<LoadedESLint> {
         ],
         '@cardstack/boxel/no-duplicate-imports': 'error',
         // Generated card code routinely carries unused imports (the import
-        // block streams before the template, so plans drift). Removing them
-        // is safe to automate: if a usage appears later, the
-        // missing-card-api-import rule re-injects the import. Unused
-        // *variables* stay reported via @typescript-eslint/no-unused-vars —
-        // deleting those would change behavior. Whole declarations are
-        // deleted only for platform module namespaces that are known
-        // side-effect-free; any other module keeps a bare side-effect
-        // import so its top-level code still runs.
+        // block streams before the template, so plans drift), and each one
+        // reported is a fix round. Each save is linted on its own, so an
+        // import may be unused only until a later edit uses it. The rule
+        // removes only the imports the inject rules put back when a usage
+        // appears (`restorableImports`). Any other unused import, such as a
+        // sibling module or a Pret UI component, is kept and not reported.
+        // Unused *variables* stay reported via
+        // @typescript-eslint/no-unused-vars — deleting those would change
+        // behavior. Whole declarations are deleted only for platform module
+        // namespaces that are known side-effect-free; any other module keeps
+        // a bare side-effect import so its top-level code still runs.
         '@cardstack/boxel/no-unused-imports': [
           'error',
           {
+            restorableImports: { ...importMappings, ...invokables },
             sideEffectFreeModules: [
               '@cardstack/base/*',
               // eslint-disable-next-line @cardstack/boxel/no-url-form-base-imports -- recognizes legacy alias imports in submitted code
