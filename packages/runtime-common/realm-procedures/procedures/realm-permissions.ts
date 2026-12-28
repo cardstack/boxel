@@ -106,21 +106,24 @@ async function update(
 
   let current = await host.realmPermissions();
   for (let [user, permissions] of Object.entries(patch)) {
-    // The realm owner is the user the realm is indexed as (ADR 006 §1.2),
-    // so their row keeps `read` and the owner flag. Their `write`, like
-    // anyone's, is the administrators' to change.
+    // The `realm-owner` flag marks the user the realm is indexed as and
+    // grants nothing (ADR 006 §1.2), so that user's row keeps `read` and the
+    // flag. Their `write`, like anyone's, is the administrators' to change.
     if (current[user]?.includes('realm-owner')) {
       if (!permissions?.includes('read')) {
         return invalidInput(
           clearance,
-          `cannot remove read permission from the realm owner ${user}`,
+          `cannot remove read permission from ${user}, the user this realm is indexed as`,
         );
       }
       if (!permissions.includes('realm-owner')) {
         patch[user] = [...permissions, 'realm-owner'];
       }
     } else if (permissions?.includes('realm-owner')) {
-      return invalidInput(clearance, `cannot create new realm owner ${user}`);
+      return invalidInput(
+        clearance,
+        `cannot make ${user} the user this realm is indexed as`,
+      );
     }
     if (permissions?.includes('write') && !permissions.includes('read')) {
       return invalidInput(
@@ -154,7 +157,8 @@ async function update(
 function assertRealmPermissions(
   realmPermissions: any,
 ): asserts realmPermissions is RealmPermissions {
-  if (typeof realmPermissions !== 'object') {
+  // An array is an object too, but its indices would be read as user names.
+  if (typeof realmPermissions !== 'object' || Array.isArray(realmPermissions)) {
     throw new Error(`permissions must be an object`);
   }
   for (let [user, permissions] of Object.entries(realmPermissions)) {
