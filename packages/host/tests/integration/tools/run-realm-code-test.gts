@@ -731,6 +731,53 @@ return await realm.capture('seen.json');`,
     adapter.lintStub = passThrough;
   });
 
+  test('a module is linted once its script has finished, as a whole', async function (assert) {
+    let toolService = getService('tool-service');
+    let cardService = getService('card-service');
+    let imports = [
+      `import { Chart } from './chart';`,
+      `import { Button } from '@cardstack/pretui/components/button';`,
+      `import { Leftover } from './leftover';`,
+    ];
+    let linted: string[] = [];
+    let passThrough = adapter.lintStub;
+    // Like the realm's lint, this removes an import whose name the module
+    // doesn't otherwise use.
+    adapter.lintStub = async ({
+      source,
+      filename,
+    }: LintArgs): Promise<LintResult> => {
+      linted.push(filename!);
+      let output = source;
+      for (let line of imports) {
+        let name = line.match(/\{ (\w+) \}/)![1];
+        if (output.includes(line) && output.split(name).length === 2) {
+          output = output.replace(`${line}\n`, '');
+        }
+      }
+      return { output, fixed: output !== source, messages: [] };
+    };
+    try {
+      // the first replace adds the imports, the second uses two of them
+      await new RunRealmCodeTool(toolService.toolContext).execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code: `await realm.fs.writeText('tracker.gts', ${JSON.stringify("export const shown = '<p>Tracker</p>';\n")});
+await realm.fs.replace('tracker.gts', 'export const', ${JSON.stringify(`${imports.join('\n')}\nexport const`)});
+await realm.fs.replace('tracker.gts', '<p>Tracker</p>', '<Chart /><Button>Go</Button>');`,
+      });
+    } finally {
+      adapter.lintStub = passThrough;
+    }
+    assert.strictEqual(
+      (await cardService.getSource(new URL(`${testRealmURL}tracker.gts`)))
+        .content,
+      `${imports[0]}\n${imports[1]}\nexport const shown = '<Chart /><Button>Go</Button>';\n`,
+      'the imports the script went on to use are kept, and the one it never used is removed',
+    );
+    assert.deepEqual(linted, ['tracker.gts'], 'the module is linted once');
+  });
+
   test('a module is linted under its path in the realm', async function (assert) {
     let toolService = getService('tool-service');
     let filenames: string[] = [];
@@ -754,7 +801,7 @@ return await realm.capture('seen.json');`,
     assert.deepEqual(filenames, ['orders/my order.gts']);
   });
 
-  test('a definition outside the supported syntax is saved and reported, while another lint error stops the save', async function (assert) {
+  test('a definition outside the supported syntax is saved and reported, while another lint error fails the run', async function (assert) {
     let toolService = getService('tool-service');
     let cardService = getService('card-service');
     let command = new RunRealmCodeTool(toolService.toolContext);
@@ -875,13 +922,14 @@ throw new Error('stop here');`),
         ),
         (error: Error) =>
           error.message.includes('no-undef') &&
+          error.message.includes('saved as the script wrote it') &&
           !error.message.includes(syntaxMessage),
-        'the refusal names only the error that stopped the save',
+        'the run fails naming only the lint error',
       );
       assert.strictEqual(
-        (await read('refused.gts')).status,
-        404,
-        'nothing was saved',
+        (await read('refused.gts')).content,
+        '// rejected missing\n',
+        'lint runs after the script, so the module stays as the script wrote it',
       );
     } finally {
       adapter.lintStub = passThrough;
