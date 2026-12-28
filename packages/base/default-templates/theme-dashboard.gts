@@ -16,7 +16,6 @@ import VersionIcon from '@cardstack/boxel-icons/book-text';
 import {
   BoxelDropdown,
   Button,
-  CardContainer,
   BoxelContainer,
   ContextButton,
   FieldContainer,
@@ -24,10 +23,10 @@ import {
   Menu as BoxelMenu,
   Pill,
   ProgressBar,
-  Switch,
   CopyButton,
   BoxelSelect,
 } from '@cardstack/boxel-ui/components';
+import CardContainer from '@cardstack/boxel-host/components/card-container';
 import {
   and,
   bool,
@@ -38,6 +37,7 @@ import {
   themeScope,
   themeScopedCss,
 } from '@cardstack/boxel-ui/helpers';
+import { Switch } from '@cardstack/pretui/components/switch';
 
 import {
   DEFAULT_THEME_SCALE,
@@ -1093,6 +1093,12 @@ export class NavBar extends GlimmerComponent<{
   </template>
 }
 
+// The switch sits between a sun and a moon, as in Pret UI's ThemeFrame: the
+// glyph for the scheme in force reads in the foreground color and the other
+// recedes. They're decorative, since the switch's state says which is on, but
+// the wrapper is a label, so a click on either one toggles the switch. The
+// name is an aria-label because the wrapping label, which has no text, would
+// override @label.
 export class ModeToggle extends GlimmerComponent<{
   Args: {
     toggleDarkMode: () => void;
@@ -1101,16 +1107,48 @@ export class ModeToggle extends GlimmerComponent<{
   Element: HTMLLabelElement;
 }> {
   <template>
-    <Switch
-      @isEnabled={{@isDarkMode}}
-      @onChange={{@toggleDarkMode}}
-      @size='touch'
-      @checkedIcon={{Moon}}
-      @uncheckedIcon={{Sun}}
-      @label='Dark mode'
-      data-test-mode={{if @isDarkMode 'toggle-light' 'toggle-dark'}}
-      ...attributes
-    />
+    <label class='mode-toggle' ...attributes>
+      <Sun
+        class='mode-icon'
+        data-active={{unless @isDarkMode 'true'}}
+        width='16'
+        height='16'
+        aria-hidden='true'
+        data-test-mode-sun
+      />
+      <Switch
+        @checked={{@isDarkMode}}
+        @onCheckedChange={{@toggleDarkMode}}
+        @size='l'
+        aria-label='Dark mode'
+        data-test-mode={{if @isDarkMode 'toggle-light' 'toggle-dark'}}
+      />
+      <Moon
+        class='mode-icon'
+        data-active={{if @isDarkMode 'true'}}
+        width='16'
+        height='16'
+        aria-hidden='true'
+        data-test-mode-moon
+      />
+    </label>
+    <style scoped>
+      @layer baseComponent {
+        .mode-toggle {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--boxel-sp-2xs);
+          color: var(--muted-foreground);
+          cursor: pointer;
+        }
+        .mode-icon {
+          flex: none;
+        }
+        .mode-icon[data-active] {
+          color: var(--foreground);
+        }
+      }
+    </style>
   </template>
 }
 
@@ -1729,8 +1767,8 @@ export class ThemeSpecimens extends GlimmerComponent<{
           </FieldContainer>
           <FieldContainer @label='Switch' @vertical={{true}}>
             <Switch
-              @isEnabled={{this.switchOn}}
-              @onChange={{this.toggleSwitch}}
+              @checked={{this.switchOn}}
+              @onCheckedChange={{this.toggleSwitch}}
               @label='Sample switch'
             />
           </FieldContainer>

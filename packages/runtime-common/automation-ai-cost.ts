@@ -34,6 +34,9 @@ export interface AIModelPrice {
   // charged in place of the rates above when its conditions hold: a prompt of
   // more than `minPromptTokens` tokens, or a time of day or week.
   tiers?: AIModelPriceTier[];
+  // What the model can output, such as `text` or `image`, when its card
+  // lists it.
+  outputModalities?: string[];
 }
 
 type AIModelRates = Pick<
@@ -82,6 +85,17 @@ export type AIRequestCostCeilingResult =
 // prompt a provider adds outside the body. Anthropic's is about 350 to 500
 // tokens; the allowance leaves room above the largest.
 export const TOOL_PROMPT_ALLOWANCE_TOKENS = 1000;
+
+// The fewest body bytes per prompt token a request is taken to have when
+// choosing which of a model's prompt-length tiers it reaches. A tier charges
+// every token of a prompt longer than its threshold at a higher rate, often
+// five times the base, so choosing it from the body's bytes (a token per
+// byte) prices a request whose prompt is well under the threshold at the
+// higher rate. Measured as request body bytes per prompt token on Claude
+// Haiku: about 2.9 for English prose and for Japanese, 2.0 for numeric JSON
+// such as a weather forecast, and 1.05 to 1.55 only for random base64 or hex.
+// 1.5 is below every kind of ordinary text measured.
+export const MIN_BYTES_PER_PROMPT_TOKEN = 1.5;
 
 // Reads a model's price from an indexed `OpenRouterModel` card's attributes.
 // OpenRouter lists prices as decimal strings in USD per token, and per
@@ -144,6 +158,7 @@ export function readOpenRouterModelPrice(
       requestUsd: tierRequest,
     });
   }
+  let outputModalities = record(attributes.architecture).outputModalities;
   return {
     modelId: attributes.modelId,
     promptUsdPerToken,
@@ -154,6 +169,9 @@ export function readOpenRouterModelPrice(
       tokenLimit(attributes.contextLength) ??
       tokenLimit(record(attributes.topProvider).contextLength),
     tiers,
+    ...(Array.isArray(outputModalities)
+      ? { outputModalities: outputModalities.map(String) }
+      : {}),
   };
 }
 
@@ -179,12 +197,17 @@ export function readOpenRouterModelPrice(
 // - **Per request**: the model's request price.
 // - **Rates**: the highest of the model's base rates and each tier the
 //   request can reach. A tier with a `minPromptTokens` is reachable when the
-//   input bound is more than that many tokens. A tier set by the time of day
-//   or week is always reachable, since a request can be sent, or a batch's
-//   requests worked through, at any time.
+//   prompt can be longer than that: its bytes over
+//   `MIN_BYTES_PER_PROMPT_TOKEN`, plus the tool allowance, are more than that
+//   many tokens. The input is still counted a token per byte at the rates
+//   chosen. A tier set by the time of day or week is always reachable, since
+//   a request can be sent, or a batch's requests worked through, at any time.
 //
 // Output is priced at the completion rate, so a request asking for audio or
-// image output, which bills at other rates, is refused.
+// image output, which bills at other rates, is refused. So is any request to
+// a model that lists an output other than text: some image models return
+// images when the body doesn't ask for them, and the output-token limit
+// doesn't bound what those images bill.
 export function aiRequestCostCeiling(
   body: string,
   price: AIModelPrice,
@@ -214,7 +237,7 @@ export function aiRequestCostCeiling(
       `An AI request priced at ${price.modelId} must name that model alone`,
     );
   }
-  let unpriced = unpricedInput(request) ?? unpricedOutput(request);
+  let unpriced = unpricedInput(request) ?? unpricedOutput(request, price);
   if (unpriced) {
     return refuse(
       'unpriced-input',
@@ -241,16 +264,18 @@ export function aiRequestCostCeiling(
     );
   }
 
-  let inputTokens =
-    new TextEncoder().encode(body).length +
-    (Array.isArray(request.tools) && request.tools.length > 0
+  let bodyBytes = new TextEncoder().encode(body).length;
+  let toolTokens =
+    Array.isArray(request.tools) && request.tools.length > 0
       ? TOOL_PROMPT_ALLOWANCE_TOKENS
-      : 0);
+      : 0;
+  let inputTokens = bodyBytes + toolTokens;
+  let promptTokens = bodyBytes / MIN_BYTES_PER_PROMPT_TOKEN + toolTokens;
   let reachable: AIModelRates[] = [
     price,
     ...(price.tiers ?? []).filter(
       (tier) =>
-        tier.minPromptTokens === null || inputTokens > tier.minPromptTokens,
+        tier.minPromptTokens === null || promptTokens > tier.minPromptTokens,
     ),
   ];
   let usd = Math.max(
@@ -268,8 +293,15 @@ export function aiRequestCostCeiling(
   };
 }
 
-// What, if anything, the request asks for that bills outside text output.
-function unpricedOutput(request: Record<string, unknown>): string | undefined {
+// What, if anything, the request asks for, or the model can return, that
+// bills outside text output.
+function unpricedOutput(
+  request: Record<string, unknown>,
+  price: AIModelPrice,
+): string | undefined {
+  if (price.outputModalities?.some((modality) => modality !== 'text')) {
+    return `a model that outputs ${price.outputModalities.filter((modality) => modality !== 'text').join(' and ')}`;
+  }
   if (
     request.audio !== undefined ||
     (Array.isArray(request.modalities) &&
@@ -280,10 +312,18 @@ function unpricedOutput(request: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+// Models that search the web on every request, whatever the body asks, and
+// bill each search at their listing's web search price. Many models list that
+// price for a search the body has to ask for, so the listing alone doesn't
+// tell these apart.
+const WEB_SEARCH_MODEL_PREFIXES = ['perplexity/'];
+
 // What, if anything, the request carries that bills outside its text tokens.
 function unpricedInput(request: Record<string, unknown>): string | undefined {
+  let model = typeof request.model === 'string' ? request.model : '';
   if (
-    (typeof request.model === 'string' && request.model.endsWith(':online')) ||
+    model.endsWith(':online') ||
+    WEB_SEARCH_MODEL_PREFIXES.some((prefix) => model.startsWith(prefix)) ||
     request.web_search_options !== undefined ||
     (Array.isArray(request.plugins) && request.plugins.length > 0)
   ) {

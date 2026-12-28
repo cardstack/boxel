@@ -96,6 +96,7 @@ import {
   automationByHandCreditsByDay,
   automationCreditsByDay,
   utcDayStart,
+  utcMonthStart,
   type AutomationCostKind,
   type AutomationDayCredits,
 } from '@cardstack/runtime-common/automation-spend';
@@ -109,7 +110,10 @@ import {
   estimateAutomationCost,
   type AutomationEstimate,
 } from '../lib/automation-estimate.ts';
-import { buildAdmitPayerSpending } from '../lib/automation-spending.ts';
+import {
+  aiHoldEstimate,
+  buildAdmitPayerSpending,
+} from '../lib/automation-spending.ts';
 import { findOrMountRealm } from '../lib/realm-routing.ts';
 import { namedToViewer } from '../lib/named-users.ts';
 import { followAutomationKeyApprovals } from '../lib/automation-key-approvals.ts';
@@ -392,7 +396,7 @@ function uncheckedKeyApprovals(retry: string): AutomationRouteError {
 
 // Key approvals as a route answers them: whether every one is there, the
 // version a confirmation approving the rest names (`confirmationOf`: the
-// version and its `callApiCalls` cap), and each operation's state. The owner
+// capability and every cap), and each operation's state. The owner
 // of a share a missing approval names is shown to `caller` only as the
 // key-share listings show a share's owner (`namedToViewer`, ADR 011: a person
 // named with the caller in the share's realm), and is null otherwise.
@@ -649,9 +653,15 @@ async function estimateFor(
     return undefined;
   }
   let recent = await recentPreviewCredits(args.dbAdapter, automationId, caller);
+  let aiHold = await aiHoldEstimate(
+    dbAdapterQuerier(args.dbAdapter),
+    automationId,
+    declaration.caps.aiCredits,
+  );
   return estimateAutomationCost({
+    aiHold,
     triggers: declaration.triggers,
-    caps: { ...declaration.caps, batchedAI: declaration.batchedAI },
+    caps: declaration.caps,
     pricing,
     now: Math.floor(now() / 1000),
     ...(row ? { since: row.scheduledSince, runState: row.triggerRuns } : {}),
@@ -696,6 +706,7 @@ export function handleAutomationNotices(args: CreateRoutesArgs): Handler {
       );
       let notices = await automationNotices(args.dbAdapter, rows, {
         viewer: caller,
+        virtualNetwork: args.virtualNetwork,
         credentialNotices: (run) =>
           automationCredentialNotices(args.dbAdapter, run),
       });
@@ -1015,7 +1026,6 @@ export function handleAutomationResume(args: CreateRoutesArgs): Handler {
                   payer,
                   automationId,
                   caps: declaration.caps,
-                  batchedAI: declaration.batchedAI,
                   firstRunAt: firstRun.at,
                 }),
             },
@@ -1448,6 +1458,7 @@ export function handleAutomationRunReport(args: CreateRoutesArgs): Handler {
             ...(summary.committedPaths
               ? { committed: summary.committedPaths }
               : {}),
+            ...(summary.removedPaths ? { removed: summary.removedPaths } : {}),
             ...(summary.committedRealms
               ? { committedRealms: summary.committedRealms }
               : {}),
@@ -1622,6 +1633,34 @@ async function storageCharges(
   return { charges, more: Boolean(older) };
 }
 
+// The file traffic the automation's own runs (not Previews or Run nows) have
+// caused this UTC month, and what it costs, charged so far or not.
+async function fileTrafficThisMonth(
+  dbAdapter: DBAdapter,
+  automationId: RealmResourceIdentifier,
+  realm: RealmIdentifier,
+): Promise<{ readBytes: number; writtenBytes: number; credits: number }> {
+  let [row] = await query(dbAdapter, [
+    `SELECT COALESCE(SUM(read_bytes), 0) AS read_bytes,
+       COALESCE(SUM(written_bytes), 0) AS written_bytes,
+       COALESCE(SUM(credits), 0) AS credits
+     FROM automation_file_traffic_days WHERE NOT by_hand AND automation_id =`,
+    param(automationId),
+    'AND realm =',
+    param(realm),
+    'AND day >=',
+    param(
+      new Date(utcMonthStart(now() / 1000) * 1000).toISOString().slice(0, 10),
+    ),
+    '::date',
+  ]);
+  return {
+    readBytes: Number(row!.read_bytes),
+    writtenBytes: Number(row!.written_bytes),
+    credits: Number(row!.credits),
+  };
+}
+
 // The first day the storage view lists charges from: the first of the month
 // `STORAGE_CHARGE_MONTHS - 1` months before the current UTC month.
 function firstListedDay(now: Date = new Date()): string {
@@ -1693,12 +1732,17 @@ export function handleAutomationStorage(args: CreateRoutesArgs): Handler {
     let realm = ri(args.virtualNetwork.unresolveURL(realmURL.href));
     let inRealm = (recorded: string) =>
       args.virtualNetwork.toURLHref(recorded) === realmURL.href;
-    let [allStorage, automationRow, { charges, more: moreCharges }] =
-      await Promise.all([
-        getAutomationStorage(args.dbAdapter, automationId),
-        getAutomation(args.dbAdapter, automationId),
-        storageCharges(args.dbAdapter, automationId, realm),
-      ]);
+    let [
+      allStorage,
+      automationRow,
+      { charges, more: moreCharges },
+      trafficThisMonth,
+    ] = await Promise.all([
+      getAutomationStorage(args.dbAdapter, automationId),
+      getAutomation(args.dbAdapter, automationId),
+      storageCharges(args.dbAdapter, automationId, realm),
+      fileTrafficThisMonth(args.dbAdapter, automationId, realm),
+    ]);
     let row =
       automationRow && inRealm(automationRow.realm) ? automationRow : undefined;
     let files = allStorage.files.filter((file) => inRealm(file.realmURL));
@@ -1747,6 +1791,7 @@ export function handleAutomationStorage(args: CreateRoutesArgs): Handler {
           indexBytes: storage.indexBytes,
           dailyCredits,
           pricingVersion: pricing?.version ?? null,
+          trafficThisMonth,
           charges,
           moreCharges,
         },

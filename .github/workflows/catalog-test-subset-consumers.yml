@@ -70,6 +70,8 @@ on:
       - "packages/realm-historian/**"
       - "packages/observability/scripts/**"
       - "traefik/**"
+      - "docker-compose.traefik*.yml"
+      - "scripts/start-traefik.sh"
   # Two PRs that each pass alone can still break the run together.
   push:
     branches: [main]
@@ -87,6 +89,8 @@ on:
       - "packages/realm-historian/**"
       - "packages/observability/scripts/**"
       - "traefik/**"
+      - "docker-compose.traefik*.yml"
+      - "scripts/start-traefik.sh"
 
 # Concurrency groups belong to the repository a run is in, so a boxel-catalog
 # run of this workflow never shares one with a boxel PR's, even when the paired
@@ -297,7 +301,7 @@ jobs:
       - name: Start test services (icons + host dist + realm servers)
         run: |
           date +%s > /tmp/test-services.started
-          mise run test-services:host | tee -a /tmp/server.log &
+          mise run test-services:host 2>&1 | tee -a /tmp/server.log &
           echo $! > /tmp/test-services.pid
 
       - name: Create realm users
@@ -378,7 +382,7 @@ jobs:
         uses: ./.github/actions/warm-test-images
 
       - name: Start test services (icons + host dist + realm servers)
-        run: mise run test-services:realm-server | tee -a /tmp/server.log &
+        run: mise run test-services:realm-server 2>&1 | tee -a /tmp/server.log &
 
       - name: Create realm users
         run: pnpm register-realm-users

@@ -19,7 +19,7 @@ export default function (assert: Assert) {
         message: `in query string ${urlParameterString}, operatorModeState was '${operatorModeStateString}'`,
       });
     } else {
-      let actualOperatorModeState: Partial<SerializedState> = {};
+      let actualOperatorModeState: Partial<SerializedState>;
 
       try {
         actualOperatorModeState = JSON.parse(

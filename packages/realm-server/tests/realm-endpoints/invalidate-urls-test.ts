@@ -119,6 +119,28 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.strictEqual(response.status, 400, 'HTTP 400 status');
     });
 
+    test('returns 400 for a JSON null body', async function (assert) {
+      let response = await request
+        .post('/_invalidate')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Content-Type', SupportedMimeType.JSONAPI)
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, 'writer', ['read', 'write'])}`,
+        )
+        .send('null');
+
+      assert.strictEqual(
+        response.status,
+        400,
+        `HTTP 400 status: ${response.text}`,
+      );
+      assert.strictEqual(
+        response.body.errors[0].message,
+        'The request body was missing urls',
+      );
+    });
+
     test('returns 400 when urls attribute is not an array', async function (assert) {
       let response = await request
         .post('/_invalidate')

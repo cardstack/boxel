@@ -192,26 +192,12 @@ export class InteractiveInput extends Component<InteractiveInputSignature> {
           border-radius: 10px;
           background: linear-gradient(
             180deg,
-            color-mix(
-              in oklch,
-              var(--pretui-attention, var(--boxel-fuschia)) 7%,
-              var(--card)
-            ),
+            color-mix(in oklch, var(--attention) 7%, var(--card)),
             var(--card) 55%
           );
           box-shadow:
-            0 0 0 1px
-              color-mix(
-                in oklch,
-                var(--pretui-attention, var(--boxel-fuschia)) 55%,
-                var(--border)
-              ),
-            0 2px 10px
-              color-mix(
-                in oklch,
-                var(--pretui-attention, var(--boxel-fuschia)) 12%,
-                transparent
-              );
+            0 0 0 1px color-mix(in oklch, var(--attention) 55%, var(--border)),
+            0 2px 10px color-mix(in oklch, var(--attention) 12%, transparent);
           font-size: var(--text-ui-md, 12.5px);
         }
         /* settled: the attention hue is reserved for "a human must act now",
@@ -234,7 +220,7 @@ export class InteractiveInput extends Component<InteractiveInputSignature> {
           font-size: 10px;
           font-weight: 600;
           letter-spacing: 0.06em;
-          color: var(--pretui-attention-ink, var(--pretui-attention, var(--boxel-fuschia)));
+          color: var(--attention-ink);
           flex: none;
         }
         .pretui-iinput[data-answered] .pretui-iinput-verb {

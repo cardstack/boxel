@@ -92,6 +92,13 @@ export function chooseCaptureCoalesceDecision(
         (incomingArgs.sourceKind ?? 'card') &&
       candidateArgs.format === incomingArgs.format &&
       candidateArgs.runAs === incomingArgs.runAs &&
+      // One grant's captures share a render whichever of its resources each
+      // came through, and whatever scopes each token held: a capture's tab
+      // tokens read at `read` alone (ADR 021 §1.5), every resource's tab
+      // tokens reach the same realm routes, and the caller's read was
+      // decided before the job was queued. So the bytes are the same; the
+      // capture is stored under the user's OAuth reader, not per resource,
+      // for the same reason.
       (candidateArgs.oauth?.grantId ?? null) ===
         (incomingArgs.oauth?.grantId ?? null) &&
       sameCaptureIdentity(

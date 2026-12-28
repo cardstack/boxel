@@ -85,6 +85,8 @@ No line carries the query string, a header, a cookie or anything else about the 
 
 `outcome: "not-found"` with `resolution: "nothing"` is the routes' answer. But a path some route matched that resolved to nothing is still served when it is a card's own path or a file of the realm. Such a request records `resolution: "nothing"` with `outcome: "served"`. That is the designed fallback, not a bug.
 
+What a 404 page shows is not in the line. The realm names its 404 page with a top-level routing rule whose path is `404` (no leading `/`) and whose `card` is the card's id. The page is that card's stored markup; without the rule it is the platform's own screen. When a site shows the platform's screen and its `realm.json` has the rule, look for the `invalid-status-page` warning in the stored route tree (`realm_meta.value.hostRoutes.warnings`): validation drops a rule whose card is in another realm, that sets something other than `card`, or that comes after an earlier `404` rule. A card that a visitor who isn't signed in can't read is not sent as stored markup either. A rule whose path is `500` names the error page the same way: on a host URL, a page whose card is in an error state in the index (`boxel_index.has_error`, or a current render error on `prerendered_html.error_doc`) answers 500 with that card's stored markup, and a `debug` log line says `answers 500`. Without the rule such a page is served as any other, and the app shows its own error view.
+
 ### 3. A miss for a card the visitor can't read looks like a miss for no card
 
 A card the visitor can't read counts as a miss, so the next sibling tries. Only a `load` step tells the two apart, by `read: "denied"` against `read: "not-found"`. A `search` step can't: the realm leaves the cards the visitor can't read out of the results, so both read as `results: 0`. To tell them apart for a search, check the realm's permissions and the card's read policy.
@@ -95,7 +97,7 @@ A path that only a route dropped for an unreadable type matches answers 503. Whe
 
 ### 5. Only the first resolution is the request's
 
-An alias route (`"statusCode": 301`) checks its canonical address by resolving that address too. That second resolution is part of `serveMs`, not of `steps`. The line's `steps` are always the requested path's.
+An alias route (a card route with a `"statusCode"` of 301 or 302) checks its canonical address by resolving that address too. That second resolution is part of `serveMs`, not of `steps`. The line's `steps` are always the requested path's.
 
 ### 6. No correlation id
 

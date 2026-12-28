@@ -337,7 +337,19 @@ export class Parser {
   }
 
   parseExpression(ignoreOp?: string[]): ExpressionAst {
-    return this.maybeBinary(this.parseAtomOrControlStructure(), 0, ignoreOp);
+    return this.maybeBinary(this.parsePipeOperand(ignoreOp), 0, ignoreOp);
+  }
+
+  // An operand of `|` or `,`. As in jq 1.8, `E as $x | body` binds all of E
+  // up to the nearest `,` or `|`: `1 + 2 as $x` binds 3, and `-1 as $x`
+  // binds -1.
+  private parsePipeOperand(ignoreOp?: string[]): ExpressionAst {
+    const expr = this.maybeBinary(
+      this.parseAtomOrControlStructure(),
+      Parser.precedence[','],
+      ignoreOp,
+    );
+    return this.maybeVariable(expr, ignoreOp);
   }
 
   maybeShortTry(cb: () => ExpressionAst): ExpressionAst {
@@ -361,10 +373,10 @@ export class Parser {
     if (this.isKw('if')) return this.parseIf();
     if (this.isKw('reduce')) return this.parseReduce();
     if (this.isKw('foreach')) return this.parseForeach();
-    return this.parseAtom(true);
+    return this.parseAtom();
   }
 
-  parseAtom(maybeVariable: boolean): ExpressionAst {
+  parseAtom(): ExpressionAst {
     if (this.isKw('def')) {
       return this.parseDef();
     }
@@ -376,40 +388,38 @@ export class Parser {
         expr: this.parseAtomOrControlStructure(),
       };
 
-    const maybe = () =>
-      this.atomMaybe(() => {
-        if (this.isPunc('(')) {
-          this.input.next();
-          const exp = this.parseExpression();
-          this.skipPunc(')');
-          // Mark binary expressions that came from explicit parens so
-          // the normalizer (which left-associates equal-precedence
-          // chains) doesn't dissolve the grouping. Without this, the
-          // inner `B + C` in `A - (B + C)` gets pulled across the `-`
-          // and the AST evaluates as `(A - B) + C`.
-          if (exp.type === 'binary') {
-            (exp as BinaryAst).parenthesized = true;
-          }
-          return exp;
+    return this.atomMaybe(() => {
+      if (this.isPunc('(')) {
+        this.input.next();
+        const exp = this.parseExpression();
+        this.skipPunc(')');
+        // Mark binary expressions that came from explicit parens so
+        // the normalizer (which left-associates equal-precedence
+        // chains) doesn't dissolve the grouping. Without this, the
+        // inner `B + C` in `A - (B + C)` gets pulled across the `-`
+        // and the AST evaluates as `(A - B) + C`.
+        if (exp.type === 'binary') {
+          (exp as BinaryAst).parenthesized = true;
         }
+        return exp;
+      }
 
-        if (this.isOp('.')) return this.parseIdentity();
-        if (this.isOp('..')) return this.parseRecursiveDescent();
-        if (this.isPunc('[')) return this.parseArray();
-        if (this.isPunc('{')) return this.parseObject();
-        if (this.isVar()) return this.parseVar();
-        if (this.isIdent() || this.isKw('not')) return this.parseFilter();
-        if (this.isFormat()) return this.parseFormat();
-        if (this.isStr()) return this.parseStr();
+      if (this.isOp('.')) return this.parseIdentity();
+      if (this.isOp('..')) return this.parseRecursiveDescent();
+      if (this.isPunc('[')) return this.parseArray();
+      if (this.isPunc('{')) return this.parseObject();
+      if (this.isVar('$__loc__')) return this.parseLoc();
+      if (this.isVar()) return this.parseVar();
+      if (this.isIdent() || this.isKw('not')) return this.parseFilter();
+      if (this.isFormat()) return this.parseFormat();
+      if (this.isStr()) return this.parseStr();
 
-        if (this.isNum() || this.isBool() || this.isNull()) {
-          return this.input.next() as any;
-        }
+      if (this.isNum() || this.isBool() || this.isNull()) {
+        return this.input.next() as any;
+      }
 
-        throw this.unexpected();
-      });
-
-    return maybeVariable ? this.maybeVariable(maybe) : maybe();
+      throw this.unexpected();
+    });
   }
 
   maybeBinary(
@@ -428,7 +438,9 @@ export class Parser {
             operator: op.value as BinaryOperator,
             left,
             right: this.maybeBinary(
-              this.parseAtomOrControlStructure(),
+              precedence <= Parser.precedence[',']
+                ? this.parsePipeOperand(ignoreOp)
+                : this.parseAtomOrControlStructure(),
               precedence,
               ignoreOp,
             ),
@@ -457,8 +469,7 @@ export class Parser {
     );
   }
 
-  maybeVariable(cb: () => ExpressionAst): ExpressionAst {
-    const expr = cb();
+  maybeVariable(expr: ExpressionAst, ignoreOp?: string[]): ExpressionAst {
     if (this.isKw('as')) {
       this.skipKw('as');
       const destructuring = [this.parseDestructuring()];
@@ -467,7 +478,7 @@ export class Parser {
         destructuring.push(this.parseDestructuring());
       }
       this.skipOp('|');
-      const child = this.parseExpression();
+      const child = this.parseExpression(ignoreOp);
       const varDeclaration: VarDeclarationAst = {
         type: 'varDeclaration',
         expr,
@@ -564,6 +575,21 @@ export class Parser {
       return this.atomMaybe(() => index);
     }
     return expr;
+  }
+
+  // `$__loc__` is where it is written, as jq 1.7 reports it.
+  parseLoc(): ObjectAst {
+    const token = this.skipVar('$__loc__');
+    return {
+      type: 'object',
+      entries: [
+        {
+          key: 'file',
+          value: { type: 'str', interpolated: false, value: '<top-level>' },
+        },
+        { key: 'line', value: { type: 'num', value: token.line ?? 1 } },
+      ],
+    };
   }
 
   parseVar(): VarAst {
@@ -737,7 +763,7 @@ export class Parser {
 
   parseReduce(): ReduceAst {
     this.skipKw('reduce');
-    const expr = this.parseAtom(false);
+    const expr = this.parseAtom();
     this.skipKw('as');
     const varName = this.skipVar().value;
     const args = this.delimited(
@@ -760,7 +786,7 @@ export class Parser {
 
   parseForeach(): ForeachAst {
     this.skipKw('foreach');
-    const expr = this.parseAtom(false);
+    const expr = this.parseAtom();
     this.skipKw('as');
     const varName = this.skipVar().value;
     const args = this.delimited(

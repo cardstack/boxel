@@ -493,12 +493,13 @@ describe('commands a profile signed in with OAuth runs on the realm server (inte
         },
       ],
     });
-    // The host URL routes find a realm through the registry, which a
-    // fixture realm isn't written to.
+    // The host URL routes and `POST /_capture` find a realm through the
+    // registry, which a fixture realm isn't written to.
     await getTestDbAdapter()!.execute(
       `INSERT INTO realm_registry (url, kind, disk_id, owner_username)
-         VALUES ($1, 'source', 'hosted', $2) ON CONFLICT (url) DO NOTHING`,
-      { bind: [HOSTED_REALM, TEST_USERNAME] },
+         VALUES ($1, 'source', 'hosted', $3), ($2, 'source', 'private', $3)
+         ON CONFLICT (url) DO NOTHING`,
+      { bind: [HOSTED_REALM, PRIVATE_REALM, TEST_USERNAME] },
     );
     vi.spyOn(console, 'log').mockImplementation(() => {});
     home = createTestHome();

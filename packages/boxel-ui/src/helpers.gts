@@ -28,9 +28,9 @@ import { markdownEscape } from './helpers/markdown-escape.ts';
 import { add, divide, multiply, subtract } from './helpers/math-helpers.ts';
 import menuDivider, { MenuDivider } from './helpers/menu-divider.ts';
 import menuItem, {
-  type MenuItemOptions,
   MenuItem,
   menuItemFunc,
+  type MenuItemOptions,
   toMenuItems,
 } from './helpers/menu-item.ts';
 import optional from './helpers/optional.ts';
@@ -38,13 +38,13 @@ import pick from './helpers/pick.ts';
 import { sanitizeHtml, sanitizeHtmlSafe } from './helpers/sanitize-html.ts';
 import { dasherize, substring } from './helpers/string.ts';
 import {
+  buildCssGroups,
+  buildCssVariableName,
   type BuildCssVariableNameOptions,
   type CssGroupInput,
   type CssGroups,
   type CssRuleMap,
   type CssVariableEntry,
-  buildCssGroups,
-  buildCssVariableName,
   entriesToCssRuleMap,
   normalizeCssRuleMap,
 } from './helpers/theme-css.ts';

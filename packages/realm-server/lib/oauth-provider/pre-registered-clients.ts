@@ -62,6 +62,9 @@ const BOXEL_CLI: PreRegisteredClient = {
   place: 'this-computer',
 };
 
+// The OAuth alerts (`packages/observability/provisioning/alerting/
+// oauth-provider-group.json`) name each client here as our own in their text,
+// by its client ID: a client added here is added there too.
 export const PRE_REGISTERED_CLIENTS: PreRegisteredClients = byId([BOXEL_CLI]);
 
 // The pre-registered client a device authorization request names, when it may

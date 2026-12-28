@@ -30,11 +30,8 @@ import {
   type ResolvedCodeRef,
   isCardInstance,
 } from '@cardstack/runtime-common';
-import {
-  BrokenLinkTemplate,
-  Button,
-  IconButton,
-} from '@cardstack/boxel-ui/components';
+import { Button, IconButton } from '@cardstack/boxel-ui/components';
+import BrokenLinkTemplate from '@cardstack/boxel-host/components/broken-link';
 import { IconMinusCircle } from '@cardstack/boxel-ui/icons';
 import { consume } from 'ember-provide-consume-context';
 import type { RelationshipState } from './field-support';

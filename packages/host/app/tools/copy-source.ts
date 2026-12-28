@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import { rri } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../lib/host-base-tool';
@@ -32,6 +34,12 @@ export default class CopySourceTool extends HostBaseTool<
     let r = await this.cardService.copySource(
       rri(input.originSourceIdentifier),
       rri(input.destinationSourceIdentifier),
+      {
+        clientRequestId: this.aiWriteClientRequestId(
+          'copy-source',
+          `copy:${uuidv4()}`,
+        ),
+      },
     );
     let commandModule = await this.loadToolModule();
     const { CopySourceResult } = commandModule;

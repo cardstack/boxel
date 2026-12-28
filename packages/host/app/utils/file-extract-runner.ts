@@ -30,7 +30,13 @@ const log = logger('host:file-extract');
 
 export function buildFileExtractError(url: string, error: any): RenderError {
   let errorJSONAPI = formattedError(url, error).errors[0];
-  return errorJsonApiToErrorEntry(errorJSONAPI) as RenderError;
+  let renderError = errorJsonApiToErrorEntry(errorJSONAPI) as RenderError;
+  // The JSON:API form has no place for it, and the indexer reads it to keep the
+  // file's last good row (`isTransientRenderError`).
+  if (error?.sessionExpired) {
+    renderError.error.sessionExpired = true;
+  }
+  return renderError;
 }
 
 // Runs the FileDef attribute extract for `fileURL` and returns the extract

@@ -1,4 +1,5 @@
 import {
+  commandSessionSecret,
   ensureTrailingSlash,
   logger,
   renderSessionSecret,
@@ -21,12 +22,11 @@ const log = logger('prerenderer');
 //
 // With `realmAuthority`, each token is a render session
 // (`runtime-common/render-session.ts`): read-only, signed under its own key,
-// and good for as long as the longest job that renders under it. Until
-// `mintsRenderSessions` is on, it is instead the realm-authority session
-// realms took before render sessions existed: an ordinary session for the
-// user that also carries `realmAuthority`. Without `realmAuthority`, each is
-// an ordinary session for the user, as the realm's own sign-in would hand
-// them.
+// and good for `renderSessionLifetimeSeconds`. Without
+// `realmAuthority`, each is an ordinary session for the user, as the realm's
+// own sign-in would hand them, or with `commandSession` a command session
+// (`runtime-common/command-session.ts`): signed under its own key, good only
+// in its own realm, and naming every realm the bundle covers.
 //
 // A realm whose URL cannot be determined gets no token and a warning. The
 // permission map includes every public realm, so one unmapped id (a stale
@@ -39,10 +39,8 @@ export function buildCreatePrerenderAuth(
   {
     renderSessionLifetimeSeconds:
       lifetimeSeconds = renderSessionLifetimeSeconds,
-    mintRenderSessions = mintsRenderSessions,
   }: {
     renderSessionLifetimeSeconds?: () => number;
-    mintRenderSessions?: () => boolean;
   } = {},
 ) {
   let normalizedServerURL = realmServerURL
@@ -74,6 +72,13 @@ export function buildCreatePrerenderAuth(
     opts?: PrerenderAuthOptions,
   ): string => {
     let sessions: { [realm: string]: string } = {};
+    let commandSession = opts?.commandSession
+      ? {
+          realms: Object.keys(permissions ?? {}).map((realm) =>
+            ensureTrailingSlash(realm),
+          ),
+        }
+      : undefined;
     for (let [realmURL, realmPermissions] of Object.entries(
       permissions ?? {},
     )) {
@@ -90,9 +95,7 @@ export function buildCreatePrerenderAuth(
         sessionRoom: '',
         realmServerURL: resolvedRealmServerURL,
       };
-      if (!opts?.realmAuthority) {
-        sessions[realmURL] = createJWT(claims, '1d', secretSeed);
-      } else if (mintRenderSessions()) {
+      if (opts?.realmAuthority) {
         sessions[realmURL] = createJWT(
           {
             ...claims,
@@ -102,12 +105,14 @@ export function buildCreatePrerenderAuth(
           lifetimeSeconds(),
           renderSessionSecret(secretSeed),
         );
-      } else {
+      } else if (commandSession) {
         sessions[realmURL] = createJWT(
-          { ...claims, realmAuthority: true },
+          { ...claims, commandSession },
           '1d',
-          secretSeed,
+          commandSessionSecret(secretSeed),
         );
+      } else {
+        sessions[realmURL] = createJWT(claims, '1d', secretSeed);
       }
     }
     return JSON.stringify(sessions);
@@ -115,21 +120,13 @@ export function buildCreatePrerenderAuth(
 }
 
 // How long a render session lasts: the longest an indexing or HTML render job
-// may run before it is given up on, which every job that mints one renders
-// within, plus five minutes for the job to start rendering. A job retried
-// after that mints its sessions again.
+// may go without progress before it is given up on, plus five minutes. A job
+// that keeps making progress runs longer than that, so it renews its sessions
+// as it renders (`renewedRenderSessions`), which relies on this being at least
+// 15 minutes.
 export function renderSessionLifetimeSeconds(): number {
   return (
     Math.max(FROM_SCRATCH_JOB_TIMEOUT_SEC, INCREMENTAL_INDEX_JOB_TIMEOUT_SEC) +
     5 * 60
   );
-}
-
-// Whether a realm's own renders hold render sessions. A deployment rolls the
-// worker, which mints most of them, before the realm server, so render
-// sessions are minted only once every realm server in it can verify one:
-// until then a realm server that predates them would refuse every render.
-// Off unless `BOXEL_MINT_RENDER_SESSIONS` is `true`; read at each mint.
-export function mintsRenderSessions(): boolean {
-  return process.env.BOXEL_MINT_RENDER_SESSIONS === 'true';
 }

@@ -205,7 +205,11 @@ function lintJs(outDir: string): LinterRun {
 
 function lintHbs(outDir: string): LinterRun {
   let reportPath = join(outDir, 'template-lint.json');
+  // contents/ is gitignored, and ember-template-lint skips gitignored files
+  // unless told not to. The baseline runs this file against the base branch's
+  // package.json, so the flag is passed here rather than left to that script.
   let { status, output } = runScript('lint:hbs', [
+    '--no-ignore-pattern',
     '--format',
     'json',
     '--output-file',

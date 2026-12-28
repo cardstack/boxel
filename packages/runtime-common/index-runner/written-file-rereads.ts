@@ -1,6 +1,6 @@
 import { now as clockNow } from '../clock.ts';
 import type { TextFileRef } from '../stream.ts';
-import type { Reader } from '../worker.ts';
+import type { Reader, ReadFileTimings } from '../worker.ts';
 
 // Re-reads a file that reads as missing although the realm created it moments
 // ago.
@@ -44,10 +44,12 @@ export type VisitedFileRead<T> =
 
 // Reads the file at the first of `urls` that serves one. A miss carries the
 // first status other than 404 that any of them answered, and 404 otherwise,
-// including when the reader reports no status.
+// including when the reader reports no status. `timings`, when given,
+// accumulates the HTTP timings of every read the returned function makes.
 export function readServedFile(
   reader: Reader,
   urls: URL[],
+  timings?: ReadFileTimings,
 ): () => Promise<VisitedFileRead<TextFileRef>> {
   return async () => {
     let missingStatus: number | undefined;
@@ -57,7 +59,10 @@ export function readServedFile(
       }
     };
     for (let url of urls) {
-      let file = await reader.readFile(url, { onNoFile });
+      let file = await reader.readFile(url, {
+        onNoFile,
+        ...(timings ? { timings } : {}),
+      });
       if (file) {
         return { file };
       }

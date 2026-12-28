@@ -260,6 +260,10 @@ export interface TextFileRef {
   lastModified: number;
   path: string;
   isShimmed?: true;
+  // The byte length of the bytes `content` was decoded from, where the reader
+  // counted them. Decoding can change the length, so it isn't derivable from
+  // `content`.
+  size?: number;
 }
 
 export async function readFileAsText(

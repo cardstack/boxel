@@ -182,6 +182,9 @@ export interface CapabilityCheckEvent {
   allowed: number;
   conditional: number;
   denied: number;
+  // How many `grantedPaths` questions the request asked. `totalMs` includes
+  // answering them.
+  pathQuestions: number;
   totalMs: number;
 }
 
@@ -201,6 +204,50 @@ export function emitCapabilityCheck(event: CapabilityCheckEvent): void {
     return;
   }
   (capabilityCheckLog ??= logger(OPERATIONS_CHANNEL)).info(
+    JSON.stringify({ channel: OPERATIONS_CHANNEL, ...event }),
+  );
+}
+
+// ============================================================================
+// Per-request telemetry for the lint route's policy admission.
+//
+// The lint route admits a verified user the realm ACL refused only where the
+// realm's policy lets them update at least one module
+// (`RouteOptions.admitsOnlyModuleWriters`). That decision is the policy's, so
+// it is logged on this channel as the gate's decisions are, and an operator
+// tracing why a policy-only writer can't lint finds a line either way. A
+// caller the ACL admits, or one who isn't signed in, never reaches the policy
+// here and writes no line. Which paths the policy granted is not recorded.
+// ============================================================================
+
+export interface LintAdmissionEvent {
+  kind: 'lint-admission';
+  realmURL: string;
+  // The verified user the realm ACL refused.
+  actor: string;
+  admitted: boolean;
+  // The policy couldn't be read far enough to answer, so the caller was
+  // refused as the ACL refuses them.
+  policyUnreadable: boolean;
+  totalMs: number;
+}
+
+let lintAdmissionSink: ((event: LintAdmissionEvent) => void) | undefined;
+
+export function setLintAdmissionSink(
+  sink: ((event: LintAdmissionEvent) => void) | undefined,
+): void {
+  lintAdmissionSink = sink;
+}
+
+let lintAdmissionLog: ReturnType<typeof logger> | undefined;
+
+export function emitLintAdmission(event: LintAdmissionEvent): void {
+  if (lintAdmissionSink) {
+    lintAdmissionSink(event);
+    return;
+  }
+  (lintAdmissionLog ??= logger(OPERATIONS_CHANNEL)).info(
     JSON.stringify({ channel: OPERATIONS_CHANNEL, ...event }),
   );
 }
@@ -332,6 +379,7 @@ export type PolicyDecisionReason =
   | 'non-grantable'
   | 'query-lane'
   | 'authorization-infrastructure'
+  | 'automation-script'
   | 'unmatchable-target'
   | 'no-grant'
   | 'outside-paths'
@@ -429,7 +477,10 @@ export interface PolicySearchScopeEvent {
   operation: string;
   // The anchor types the search names, as `module/name`, comma-separated.
   types: string;
-  transport: 'search' | 'federated-search' | 'envelope' | 'explain';
+  // The surface the search arrived on: a realm's `_search`, the realm
+  // server's `_federated-search`, the operations envelope, an explain, or
+  // a connector tool through `/mcp`.
+  transport: 'search' | 'federated-search' | 'envelope' | 'explain' | 'mcp';
   outcome: 'scoped' | 'none' | 'failed';
   // The rules and grants that contributed a filter, comma-separated in policy
   // order. Empty for anything but `scoped`.

@@ -348,49 +348,170 @@ Same string language everywhere. Each slot in the object is a plain string; the 
 ### Using BXL inside Boxel
 
 In Boxel realms, import the compute factory and syntax tags from the
-platform module — the host serves `@cardstack/bxl` to card code, and a realm
-that carries its own uploaded bundle imports that bundle by relative path
-instead — then assign the returned function to `computeVia`:
+platform module, `@cardstack/bxl`, which the host serves to card code. A card
+definition can't use a copy imported from anywhere else
+([platform names](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#platform-names)). Then write the formula as the
+field's `computeVia`:
 
 ```ts
-import { expression, fx, jq } from '@cardstack/bxl';
+import { bxl, jq } from '@cardstack/bxl';
+
+// The tag reads as bxl(fx`…`) with no options.
+@field total = contains(NumberField, {
+  computeVia: bxl`Subtotal * 2`,
+});
 
 // An aggregate's iterating argument has to be collected: function arguments
 // are jq streams, so the uncollected `SUM(LineItems[].Amount)` would run once
 // per line item and hand the field one value per element.
 @field subtotal = contains(NumberField, {
-  computeVia: expression(fx`SUM([LineItems[].Amount])`),
+  computeVia: bxl`SUM([LineItems[].Amount])`,
 });
 
 @field slug = contains(StringField, {
-  computeVia: expression(jq`.title | ascii_downcase`),
+  computeVia: bxl(jq`.title | ascii_downcase`),
 });
 
 @field tax = contains(NumberField, {
-  computeVia: expression('ROUND(Subtotal * TaxRate / 100, 2)'),
+  computeVia: bxl`ROUND(Subtotal * TaxRate / 100, 2)`,
 });
 ```
 
-No tag and `fx` both mean readable BXL. `jq` means plain jq. `{ as:
+The `` bxl`…` `` tag and `fx` both mean readable BXL; the tag
+refuses a JavaScript `${…}` (a type error, and a throw at runtime).
+`jq` means plain jq. `{ as:
 SomeFieldDef }` is optional, but useful when a structured result should be
 materialized as a more specific FieldDef subclass for Boxel rendering, e.g.
-`contains(RegularStatusField, { computeVia: expression(..., { as:
-IcuStatusField }) })`. See [syntax modes](./docs/syntax-modes.md) for the
+``contains(RegularStatusField, { computeVia: bxl(jq`…`, { as:
+IcuStatusField }) })``. See [syntax modes](./docs/syntax-modes.md) for the
 short version of the rules.
 
-`expression()` validates the source against the `derive` execution profile
+These are the only forms a card definition may use. The realm server reads a
+definition without running it, so a JavaScript function, a plain string and
+the older names `expression` and `expr` are
+[rejected there](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#computed-fields).
+
+`bxl()` validates the source against the `derive` execution profile
 when the factory is constructed. That keeps Boxel `computeVia` deterministic:
 volatile calls (`NOW`, `RAND`, `now`), request/mutation context (`@User`,
-`$new`, `$old`), authored jq `try` / `catch`, `def`, `error`, and runtime
-metadata helpers are rejected before the field can run. `evaluateBxl` remains
+`$new`, `$old`), authored jq `try` / `catch`, recursive `def` helpers, `error`,
+and runtime metadata helpers are rejected before the field can run. A
+non-recursive `def` is allowed, and its body is checked like the rest of the
+expression. `evaluateBxl` remains
 the full compute surface for ad-hoc tooling unless you explicitly ask for a
 profile.
+
+### Sharing helpers between modules
+
+A helper is a `def` in an exported `fx` or `jq` literal, exported under the
+def's name. A formula that calls it passes it with `bxl.with({ … })`, which
+returns the `bxl` tag, or the `bxl(fx/jq, { as })` call, with those helpers in
+scope:
+
+```ts
+// money.gts
+import { fx } from '@cardstack/bxl';
+export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+export const clampMin = fx`def clampMin(val; floor): IF(val < floor, floor, val);`;
+```
+
+```ts
+// invoice.gts
+import { bxl, jq } from '@cardstack/bxl';
+import { clampMin, netOf } from './money';
+import * as tax from './tax';
+
+@field total = contains(NumberField, {
+  computeVia: bxl.with({ netOf })`netOf(Subtotal; DiscountPercent)`,
+});
+@field flooredTotal = contains(NumberField, {
+  computeVia: bxl.with({ clampMin, netOf })`clampMin(netOf(Subtotal; DiscountPercent); 0)`,
+});
+@field withTax = contains(NumberField, {
+  computeVia: bxl.with({ addTax: tax.addTax })(jq`addTax(.total)`),
+});
+```
+
+- Only the helpers passed to `with` are in scope. A call to any other name
+  that isn't a builtin fails when the field's compute function is built. A
+  helper that calls another helper reaches it only when the formula passes
+  both.
+- Each key must equal its helper's `def` name, and each helper literal holds
+  exactly one `def`. A helper can't take an Excel function's name (`sum`,
+  `round`, `value`), because a readable call to it would reach the builtin.
+- `bxl.with` takes `Record<string, BxlHelper>`, so a value that isn't an `fx`
+  or `jq` literal is a type error.
+- Helpers are checked against `derive` with the formula: a banned call inside
+  a helper is refused, and so is a cycle of helpers calling each other, across
+  modules or not.
+- A helper's parameters take precedence over the card's field labels and over
+  builtins of the same name, so `floor` above is the argument, not `floor/0`.
+  The one exception is a name `derive` refuses, such as `now`: a parameter
+  spelled like it is refused too, so pick another name.
+
+### Finding what a formula reads
+
+`analyzeBxlFormula` says which fields a formula reads, which helpers it
+reaches and why it couldn't be a computed field, without running it:
+
+```ts
+analyzeBxlFormula({
+  mode: 'tag',
+  source: 'netOf(Subtotal; Customer.Discount)',
+  with: { netOf: { mode: 'fx', source: netOf.source } },
+});
+// => { reads: ['customer.discount', 'subtotal'], calls: ['netOf'], violations: [], … }
+```
+
+Each violation has a stable `code`, such as `unknown-helper`,
+`recursive-helper` or `derive-call-banned`, and a `span`, the offsets of what
+it is about in the formula's source, or in the helper's when `helper` names
+one. It has no `span` when the place can't be told. Name in `unreadHelpers` any
+helper the formula passes whose source you don't have, and only the violations
+that hold whatever it is are reported.
+
+`wholeReads` and `elementReads`
+name the paths whose contents the formula reads without naming them, as
+`tojson` and `map` do, and `returnedReads` the paths whose value it may return.
+Pass `schema` only for a formula that `bxl()` compiles with one.
+
+### Reading the card itself
+
+A few inputs a formula needs aren't fields. These builtins read them from
+the card the formula runs on, or, after a path, from whatever card or field
+value the path reached. Each one is deterministic and allowed in `derive`:
+
+| Builtin                                        | Answers                                                                                         | JavaScript it replaces                      |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `cardDisplayName()`                            | The display name of the card's type, or of a field value's field type                           | `this.constructor.displayName`              |
+| `cardMeta("lastModified")`, `cardMeta()`       | When the card last changed, in seconds, or `{ lastModified }`; any other key is an error        | `getCardMeta(this, 'lastModified')`         |
+| `resolveURL(ref)`, `resolveURL(ref, base)`     | `ref` resolved against the card's id, or a field value's location, or `base`                    | `new URL(ref, this[relativeTo])`            |
+| `formatNumber(n)`, `formatNumber(n, decimals)` | `n` as `toLocaleString('en-US')` writes it, whatever the host's locale                          | `n.toLocaleString()`                        |
+| `markdownText(s)`                              | The text a reader sees in a Markdown body, on one line, with links, escapes and markup resolved | Stripping Markdown with regular expressions |
+
+```bxl
+IF(LEN(TRIM(Title)) > 0, Title, "Untitled " & cardDisplayName())
+resolveURL(LogoURL)
+words(markdownText(Body))
+Customer | cardDisplayName()
+```
+
+Write them with parentheses: with them, any casing calls the builtin, but a
+bare PascalCase `CardDisplayName` in readable syntax is a field label and
+reads as `null`. `cardMeta` reads only `lastModified`: the realm fills in
+its other metadata after indexing or when it serves the card, so a computed
+field that stored it would disagree with the live card. A prefix-form `ref`
+(`@scope/name/…`) is already absolute, and against a prefix-form base a
+reference resolves inside that realm, `$REALM/…` from its root. A
+value that isn't a card or field value has no type, metadata or location,
+so these read as `null` there, as does a relative reference with nothing to
+resolve against.
 
 ### Linked cards, cycles, and bounded references
 
 A card graph is legitimately cyclic — a Claim links to a Policy whose
 query-backed `claims` contains that same Claim — while jq's data model is
-JSON: acyclic by construction. `expression()` bridges the two by handing the
+JSON: acyclic by construction. `bxl()` bridges the two by handing the
 program a **lazy, cycle-guarded view** of the card:
 
 - **Path access is lazy.** `.claims[0].paidAmount` reads the fields it
@@ -659,7 +780,7 @@ These six guarantees are what let the platform embed BXL inside Guides, workflow
 
 ### Runtime knobs
 
-- **Budgets on by default** — step count, output count, output bytes, wall-clock. Hosts tighten via `runtimeLimits`.
+- **Budgets on by default** — step count, call depth, output count, output bytes, wall-clock. Hosts tighten via `runtimeLimits`. A program that recurses past the call depth (50 nested calls of its own `def`s by default; builtin calls don't count), or through data nested deeply enough to exhaust the JavaScript stack, stops with a runtime-limit error that `try` can't catch.
 - **Deterministic** — no clock or random unless the host injects them.
 - **Worker-safe** — for hard memory ceilings or non-cooperative cancellation, run BXL in a Worker or isolate and terminate from the host.
 
@@ -684,7 +805,7 @@ Profiles are the practical answer. BXL stays one language and one AST, but hosts
 | `derive`        | Headless write/index-time computation    | `computeVia`, denormalized fields, search facets                                             | Allows deterministic record-local Excel/jq computation, including lazy extensions and aggregation, while rejecting request context and volatile runtime behavior.                                                                                                     |
 | `mutation`      | Bounded single-Card DML planning         | `updateCard` tool calls, streaming edits, atomic field changes, and collection rearrangement | Resolves readable, schema-known locations against one loaded Card or Field and produces a pure mutation plan; enforces exact-one versus explicit bulk intent while keeping authorization, persistence, network access, and cross-document search outside the profile. |
 
-Boxel `computeVia` belongs in `derive`, not `compute`: it often needs aggregation over nested record data, but it runs in a headless write/index-time environment where the result should not depend on the current user, request, wall clock, or runtime metadata. The `bxl()` / `expression()` factory enforces this profile when it constructs a compute function. In particular, unrestricted `prepareBxl()` accepts jq `def`, while `bxl()` / `expression()` rejects it with `derive-def-banned`; use a built-in helper when the same computation must run as `computeVia`.
+Boxel `computeVia` belongs in `derive`, not `compute`: it often needs aggregation over nested record data, but it runs in a headless write/index-time environment where the result should not depend on the current user, request, wall clock, or runtime metadata. The `bxl()` / `expression()` factory enforces this profile when it constructs a compute function. In particular, `bxl()` / `expression()` accepts a jq `def` only when no helper calls itself, directly or through other helpers; a recursive helper is rejected with `derive-def-recursive` before the expression is prepared.
 
 Profile violations are parser diagnostics:
 
@@ -987,9 +1108,9 @@ import {
 
   // Boxel realm authoring — factory + tagged templates that read well
   // inside @field decorators (see "Authoring inside Boxel" below)
-  expression, // factory: returns a function bound to `this` (the card)
-  expr, // alias of expression
-  bxl, // alias of expression
+  bxl, // tag and factory: returns a function bound to `this` (the card)
+  expression, // older alias of bxl; not allowed in a card definition
+  expr, // older alias of bxl; not allowed in a card definition
   jq, // tagged template — plain jq (preserves `\(...)`)
   fx, // tagged template — Excel-like readable BXL
 } from '@cardstack/bxl';
@@ -1022,55 +1143,55 @@ Some names that read like BXL functions are jq operations instead: use `[Rows[] 
 
 ## Authoring inside Boxel
 
-`evaluateBxl` is the right entry for ad-hoc evaluation, but Boxel realms author expressions inside `@field` decorators where each compute runs against a card instance. The `expression` factory prepares the expression once, binds evaluation to `this` (the card), memoizes repeated reads within a compute cycle, and post-processes the raw value:
+`evaluateBxl` is the right entry for ad-hoc evaluation, but Boxel realms author expressions inside `@field` decorators where each compute runs against a card instance. The `bxl` tag, or its call form, prepares the expression once, binds evaluation to `this` (the card), memoizes repeated reads within a compute cycle, and post-processes the raw value:
 
 ```ts
-import { expression, fx, jq } from '@cardstack/bxl';
+import { bxl, jq } from '@cardstack/bxl';
 
 class HospitalPatient extends CardDef {
-  @field severity = contains(StringField);
   @field admissionDate = contains(StringField);
+  @field dischargeDate = contains(StringField);
+  @field salary = contains(NumberField);
+  @field bpSystolic = contains(NumberField);
+  @field bpDiastolic = contains(NumberField);
 
-  // Plain string — readable BXL syntax. PascalCase identifiers fall
-  // back to camelCase field paths when no schema is provided.
+  // bxl`…` — readable BXL syntax, which includes jq paths and `if`.
   @field admissionState = contains(StringField, {
-    computeVia: expression(
-      'if .dischargeDate then "discharged" elif .admissionDate then "admitted" else "pending" end',
-    ),
+    computeVia: bxl`if .dischargeDate then "discharged" elif .admissionDate then "admitted" else "pending" end`,
   });
 
-  // fx`…` — Excel-like, explicit at the call site.
+  // Excel-like. PascalCase identifiers fall back to camelCase field
+  // paths when no schema is provided.
   @field annualizedHourly = contains(NumberField, {
-    computeVia: expression(fx`ROUND(Salary / 2080, 2)`),
+    computeVia: bxl`ROUND(Salary / 2080, 2)`,
   });
 
-  // jq`…` — plain jq with `\(...)` interpolation surviving the
-  // string-escape gotcha.
+  // bxl(jq`…`) — plain jq, with its `\(...)` interpolation.
   @field bloodPressureLabel = contains(StringField, {
-    computeVia: expression(jq`"\(.bpSystolic)/\(.bpDiastolic)"`),
+    computeVia: bxl(jq`"\(.bpSystolic)/\(.bpDiastolic)"`),
   });
 }
 ```
 
 ### When to use which tag
 
-| Source                          | Use                                | Why                                                                                                                                              |
-| ------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `'.severity'`                   | plain jq, but plain string is fine | The compiler runs readable-syntax by default; lowercase paths are inert.                                                                         |
-| `'Severity'`                    | plain string                       | PascalCase fallback resolves bare identifiers to `.camelCase` field paths.                                                                       |
-| `fx\`ROUND(Salary / 2080, 2)\`` | `fx`                               | Marks the source as Excel-like at the call site. Same compilation as a plain string today, but explicit when other tags appear in the same file. |
-| `jq\`"\(.foo)/\(.bar)"\``       | `jq`                               | Backticks preserve `\(…)` interpolation — a regular JS string silently drops the backslash, then the runtime never sees the interpolation.       |
-| Pure jq with no PascalCase      | `jq`                               | Skips the readable-syntax compile step when the compute function is constructed.                                                                 |
+| Source                                | Use                       | Why                                                                                                        |
+| ------------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `Severity`, `ROUND(Salary / 2080, 2)` | `` bxl`…` ``              | Readable BXL. PascalCase identifiers resolve to `.camelCase` field paths, and Excel functions take commas. |
+| Readable BXL that needs `{ as }`      | ``bxl(fx`…`, { as: … })`` | The tag takes no options. `fx` compiles the same source the same way.                                      |
+| Pure jq with no PascalCase            | ``bxl(jq`…`)``            | Skips the readable-syntax compile step when the compute function is constructed.                           |
+
+All three keep BXL's `\(…)` interpolation as written. A regular JavaScript string silently drops its backslash. Inside `\(…)`, write a field's path, as in `\(.firstName)`: PascalCase names don't resolve there.
 
 Other authoring helpers worth knowing:
 
-- `expression(source, { as: SomeFieldDef })` — for `contains(BaseField, …)` / `containsMany(BaseField, …)` computeds whose output should materialize as a subclass instance.
-- `expression(source).bxl` exposes the prepared `source`, `compiledSource`, `warnings`, `deps`, and memoization mode so a host runtime can inspect dependency metadata without reparsing.
-- `expression(source, { memoize: false })` disables per-instance computeVia memoization for the rare expression that must re-run on every access. The default memoization mode is microtask-scoped; Boxel can call `beginBxlComputeCycle()` around a render/index pass to make the cache boundary explicit.
+- ``bxl(jq`…`, { as: SomeFieldDef })`` — for `contains(BaseField, …)` / `containsMany(BaseField, …)` computeds whose output should materialize as a subclass instance.
+- ``bxl`…`.bxl`` exposes the prepared `source`, `compiledSource`, `warnings`, `deps`, and memoization mode so a host runtime can inspect dependency metadata without reparsing.
+- `{ memoize: false }`, passed the same way, disables per-instance memoization for the rare expression that must re-run on every access. It is for code outside a card definition, where `as` is [the only option allowed](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#bxl-options). The default memoization mode is microtask-scoped; Boxel can call `beginBxlComputeCycle()` around a render/index pass to make the cache boundary explicit.
 - Excel error sentinels (`#N/A`, `#DIV/0!`, `#VALUE!`, …) raised inside the compute are caught at the factory boundary and surfaced as `null` instead of crashing the indexer.
 - The runtime tolerates null/undefined operands on `-`, `*`, `/`, `%` — the result propagates as `null` rather than throwing. Iterating null yields an empty stream.
 
-For the canonical reference on jq vs fx vs plain-string mode, see [`docs/syntax-modes.md`](./docs/syntax-modes.md). When a CardDef threads inputs into a child FieldDef via `{ as: ... }` materialization, [`docs/realm-composition.md`](./docs/realm-composition.md) is the canonical reference. The Boxel-flavored suite in [`tests/boxel/`](./tests/boxel/) locks each null-tolerance and factory rule to the exact behavior a card runtime depends on.
+For the canonical reference on readable BXL vs jq, see [`docs/syntax-modes.md`](./docs/syntax-modes.md). When a CardDef threads inputs into a child FieldDef via `{ as: ... }` materialization, [`docs/realm-composition.md`](./docs/realm-composition.md) is the canonical reference. The Boxel-flavored suite in [`tests/boxel/`](./tests/boxel/) locks each null-tolerance and factory rule to the exact behavior a card runtime depends on.
 
 ---
 
@@ -1079,7 +1200,7 @@ For the canonical reference on jq vs fx vs plain-string mode, see [`docs/syntax-
 - **[bxl.boxel.site](https://bxl.boxel.site)** — live site with the syntax reference rendered, syntax-highlighted, and searchable
 - [`docs/syntax-reference.md`](./docs/syntax-reference.md) — the same reference in Markdown, for GitHub browsing and plain-text viewers
 - [`docs/grammar.ebnf`](./docs/grammar.ebnf) — formal grammar
-- [`docs/syntax-modes.md`](./docs/syntax-modes.md) — jq vs fx vs plain-string call-site modes
+- [`docs/syntax-modes.md`](./docs/syntax-modes.md) — the `bxl` tag, `fx` and `jq`, and which to use
 - [`docs/profiles.md`](./docs/profiles.md) — profile contracts for restricted execution surfaces
 - [`docs/formulas.md`](./docs/formulas.md) — Excel helper matrix (implemented, BXL-only, via jq, won't add)
 - [`docs/browser-runtime.md`](./docs/browser-runtime.md) — browser runtime patterns, worker usage, errors

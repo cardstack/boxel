@@ -1,10 +1,10 @@
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
+import { eq } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 
 import { LoadingIndicator } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import AiAssistantPanelPopover from './panel-popover';
 import PastSessionItem, { type RoomActions } from './past-session-item';

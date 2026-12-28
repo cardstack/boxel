@@ -4,17 +4,19 @@ import Component from '@glimmer/component';
 import { restartableTask } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 
-import { BoxelButton, Modal } from '@cardstack/boxel-ui/components';
-
+import { BoxelButton } from '@cardstack/boxel-ui/components';
 import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import { identifyCard } from '@cardstack/runtime-common';
 
 import type { ModuleSyntax } from '@cardstack/runtime-common/module-syntax';
 
+import Modal from '@cardstack/host/components/modal';
+
 import type { Ready } from '@cardstack/host/resources/file';
 
 import type { FieldOfType } from '@cardstack/host/services/card-type-service';
+import { SourceChangedError } from '@cardstack/host/services/open-file-saves';
 
 import type { BaseDef } from '@cardstack/base/card-api';
 
@@ -36,7 +38,14 @@ export default class RemoveFieldModal extends Component<Signature> {
 
     this.args.moduleSyntax.removeField(identifiedCard, field.name);
 
-    await file.write(moduleSyntax.code(), { flushLoader: true });
+    try {
+      await file.write(moduleSyntax.code(), { flushLoader: true });
+    } catch (error) {
+      // The code editor shows the refused source and what to do with it.
+      if (!(error instanceof SourceChangedError)) {
+        throw error;
+      }
+    }
     this.args.onClose();
   });
 

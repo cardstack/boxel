@@ -15,6 +15,7 @@ import {
   type Expression,
   type JobInfo,
   getQueueJobCoalesceHandler,
+  handedOffTo,
   normalizeQueueJobSpec,
   identityResultMapper,
   makeQueueWaiter,
@@ -39,11 +40,14 @@ import { FROM_SCRATCH_JOB_TIMEOUT_SEC } from '@cardstack/runtime-common/tasks/in
 // load time, so any process that constructs a PgQueuePublisher gets the
 // coalesce handlers registered before publish() is called.
 import '@cardstack/runtime-common/jobs/capture';
+import '@cardstack/runtime-common/jobs/codemod-dry-run';
+import '@cardstack/runtime-common/jobs/full-reindex-advance';
 import '@cardstack/runtime-common/tasks/full-reindex';
 import '@cardstack/runtime-common/tasks/media-cache-gc';
 import '@cardstack/runtime-common/tasks/prerender-html';
 import '@cardstack/runtime-common/tasks/prerender-html-reconcile';
 import '@cardstack/runtime-common/tasks/scoped-css-gc';
+import '@cardstack/runtime-common/tasks/shadow-index';
 import type { PgAdapter } from './pg-adapter.ts';
 import type { JobReservationsTable, JobsTable } from './job-tables.ts';
 import {
@@ -190,13 +194,30 @@ export class PgQueuePublisher implements QueuePublisher {
         return;
       }
       for (let row of result) {
+        let waiters = this.#notifiers.get(row.id) ?? new Set();
+        this.#notifiers.delete(row.id);
+        let successor =
+          row.status === 'resolved' ? handedOffTo(row.result) : undefined;
+        if (successor !== undefined) {
+          // The job handed its work to another one, so its waiters wait on
+          // that job instead and settle with its result. The loop reads the
+          // successor's row on its next round, so one that has already
+          // finished settles them at once.
+          log.debug(
+            `job %s handed its work to job %s; moving its waiters`,
+            row.id,
+            successor,
+          );
+          for (let waiter of waiters) {
+            this.addWaiter(successor, waiter);
+          }
+          continue;
+        }
         log.debug(
           `notifying caller that job %s finished with %s`,
           row.id,
           row.status,
         );
-        let waiters = this.#notifiers.get(row.id) ?? new Set();
-        this.#notifiers.delete(row.id);
         for (let waiter of waiters) {
           if (row.status === 'resolved') {
             waiter.fulfillFromResult(row.result);
@@ -347,6 +368,14 @@ export class PgQueuePublisher implements QueuePublisher {
     }
     if (update.priority !== undefined) {
       setClauses.push(['priority=', param(update.priority)]);
+      // Stamped only when the join raises the priority. The right-hand side
+      // of every SET clause reads the row as it was before the UPDATE, so
+      // `priority` here is the old value.
+      setClauses.push([
+        'priority_raised_at = CASE WHEN',
+        param(update.priority),
+        '> priority THEN NOW() ELSE priority_raised_at END',
+      ]);
     }
     if (update.timeout !== undefined) {
       setClauses.push(['timeout=', param(update.timeout)]);
@@ -469,6 +498,99 @@ export class PgQueuePublisher implements QueuePublisher {
         }
       }
       throw new Error('unreachable: coalesce retry loop exited');
+    });
+  }
+
+  // See `QueuePublisher.handOff`. Runs the coalesce rule of the running job's
+  // type with the running job as the incoming publish and the lane's pending
+  // jobs as candidates, under the same lane locks and isolation a publish
+  // takes, so it serializes with every publish into the lane. The merge is
+  // taken only when the rule picks `toJobId`, the job the caller judged would
+  // redo the running job's work. The running job holds its lane until it
+  // finishes, so no worker can claim the merged job before then.
+  async handOff({
+    fromJobId,
+    toJobId,
+  }: {
+    fromJobId: number;
+    toJobId: number;
+  }): Promise<boolean> {
+    return await this.#pgClient.withConnection(async (queryFn) => {
+      for (;;) {
+        try {
+          await queryFn(['BEGIN']);
+          await queryFn(['SET TRANSACTION ISOLATION LEVEL SERIALIZABLE']);
+          let [from] = (await queryFn([
+            `SELECT j.job_type, j.concurrency_group, j.lane_family, j.timeout,
+                    j.priority, j.args, j.initiated_by
+             FROM jobs j
+             WHERE j.id =`,
+            param(fromJobId),
+            `AND j.status = 'unfulfilled'
+             AND EXISTS (
+               SELECT 1 FROM job_reservations r
+               WHERE r.job_id = j.id
+                 AND r.locked_until > NOW()
+                 AND r.completed_at IS NULL
+             )`,
+          ])) as Omit<CoalesceCandidateRow, 'id'>[];
+          let coalesce = from
+            ? getQueueJobCoalesceHandler(from.job_type)
+            : undefined;
+          if (!from || !coalesce) {
+            await queryFn(['ROLLBACK']);
+            return false;
+          }
+          let incoming: QueueJobSpec = {
+            jobType: from.job_type,
+            concurrencyGroup: from.concurrency_group,
+            laneFamily: from.lane_family,
+            timeout: from.timeout,
+            priority: from.priority,
+            args: from.args,
+            ...(Array.isArray(from.initiated_by)
+              ? { initiatedBy: from.initiated_by as string[] }
+              : {}),
+          };
+          await acquireLaneLocks(queryFn, {
+            concurrencyGroup: incoming.concurrencyGroup,
+            laneFamily: incoming.laneFamily ?? null,
+          });
+          let { pending } = await this.findCoalesceCandidates(
+            queryFn,
+            incoming,
+          );
+          let decision = coalesce({
+            incoming,
+            candidates: pending,
+            inFlightCandidates: [],
+            handOff: true,
+          });
+          if (
+            decision.type !== 'join' ||
+            decision.jobId !== toJobId ||
+            !(await this.jobIsPendingAndUnreserved(queryFn, toJobId)) ||
+            (decision.update &&
+              !(await this.updateJobForCoalesce(
+                queryFn,
+                toJobId,
+                decision.update,
+              )))
+          ) {
+            await queryFn(['ROLLBACK']);
+            return false;
+          }
+          await queryFn(['COMMIT']);
+          log.debug(`job %s handed its work to job %s`, fromJobId, toJobId);
+          return true;
+        } catch (e: any) {
+          await queryFn(['ROLLBACK']);
+          if (e.code === '40001') {
+            continue;
+          }
+          throw e;
+        }
+      }
     });
   }
 
@@ -610,6 +732,25 @@ function olderPendingExclusive(): string {
              AND p.concurrency_group = j.lane_family
              AND ${isExclusiveLane('p')}
              AND (p.created_at, p.id) < (j.created_at, j.id)`;
+}
+
+// How long a job waited before a worker claimed it, for the claim's log line:
+// its wait since it was created and, when a coalesce join raised its priority,
+// its wait since then. Postgres returns the bigint waits as strings on some
+// adapters, and `waitAtPriorityMs` is null for a job never raised, which logs
+// exactly as it did before the raise time was recorded.
+export function describeQueueWait(
+  queueWaitMs: number | string | null,
+  waitAtPriorityMs: number | string | null,
+  priority: number,
+): string {
+  let wait = queueWaitMs == null ? NaN : Number(queueWaitMs);
+  let atPriority = waitAtPriorityMs == null ? NaN : Number(waitAtPriorityMs);
+  return `${Number.isFinite(wait) ? `${wait}ms` : 'an unknown wait'} in queue${
+    Number.isFinite(atPriority)
+      ? ` (${atPriority}ms since its priority was raised to ${priority})`
+      : ''
+  }`;
 }
 
 // Called as a worker starts running a job; the function it returns is called
@@ -916,8 +1057,10 @@ export class PgQueueRunner implements QueueRunner {
             // queue_wait_ms is computed against the database clock — the same
             // clock that stamped created_at — so it needs no client-side
             // timestamp parsing (created_at arrives as a timezone-less string
-            // on some adapters).
-            `SELECT j.id, (EXTRACT(EPOCH FROM (NOW() - j.created_at)) * 1000)::bigint AS queue_wait_ms
+            // on some adapters). wait_at_priority_ms is null unless a
+            // coalesce join raised the job's priority.
+            `SELECT j.id, (EXTRACT(EPOCH FROM (NOW() - j.created_at)) * 1000)::bigint AS queue_wait_ms,
+                    (EXTRACT(EPOCH FROM (NOW() - j.priority_raised_at)) * 1000)::bigint AS wait_at_priority_ms
              FROM jobs j
              WHERE j.id =`,
             param(jobToRun.id),
@@ -929,7 +1072,11 @@ export class PgQueueRunner implements QueueRunner {
                  AND r.completed_at IS NULL
              )
              FOR UPDATE`,
-          ])) as { id: number; queue_wait_ms: number | string }[];
+          ])) as {
+            id: number;
+            queue_wait_ms: number | string;
+            wait_at_priority_ms: number | string | null;
+          }[];
           if (jobIsStillEligible.length === 0) {
             await query(['ROLLBACK']);
             continue;
@@ -1038,18 +1185,25 @@ export class PgQueueRunner implements QueueRunner {
           // behind it, and a large wait on a user-initiated job is the direct
           // signal of that — without it a stalled dequeue is indistinguishable
           // from slow job execution.
+          //
+          // A job that a coalesce join raised also reports how long it has
+          // waited at its current priority. Without that, a sweep job that a
+          // user's publish joined reads as a user who waited for the sweep's
+          // whole age.
           let queueWaitMs = Number(jobIsStillEligible[0].queue_wait_ms);
           log.info(
-            `%s: starting job %s (type=%s priority=%s group=%s family=%s) after %s in queue`,
+            `%s: starting job %s (type=%s priority=%s group=%s family=%s) after %s`,
             this.#workerId,
             jobToRun.id,
             jobToRun.job_type,
             jobToRun.priority,
             jobToRun.concurrency_group,
             jobToRun.lane_family ?? jobToRun.concurrency_group,
-            Number.isFinite(queueWaitMs)
-              ? `${queueWaitMs}ms`
-              : 'an unknown wait',
+            describeQueueWait(
+              jobIsStillEligible[0].queue_wait_ms,
+              jobIsStillEligible[0].wait_at_priority_ms,
+              jobToRun.priority,
+            ),
           );
           log.debug(
             `%s: claimed job %s, reservation %s`,

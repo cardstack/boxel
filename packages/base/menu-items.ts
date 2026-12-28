@@ -8,11 +8,14 @@ import {
 import CopyCardAsMarkdownTool from '@cardstack/boxel-host/commands/copy-card-as-markdown';
 import CopyCardCommand from '@cardstack/boxel-host/commands/copy-card';
 import GenerateExampleCardsTool from '@cardstack/boxel-host/commands/generate-example-cards';
+import OpenCardHistoryTool from '@cardstack/boxel-host/commands/open-card-history';
 import OpenCreateListingModalTool from '@cardstack/boxel-host/commands/open-create-listing-modal';
 import OpenInInteractModeTool from '@cardstack/boxel-host/commands/open-in-interact-mode';
 import PopulateWithSampleDataTool from '@cardstack/boxel-host/commands/populate-with-sample-data';
 import SetWorkspacePinTool from '@cardstack/boxel-host/commands/set-workspace-pin';
 import ShowCardTool from '@cardstack/boxel-host/commands/show-card';
+import SwitchSubmodeTool from '@cardstack/boxel-host/commands/switch-submode';
+import UpdateCodePathWithSelectionTool from '@cardstack/boxel-host/commands/update-code-path-with-selection';
 import type {
   ToolContext,
   Format,
@@ -28,9 +31,11 @@ import {
 } from '@cardstack/runtime-common';
 import { resolveAdoptsFrom } from '@cardstack/runtime-common';
 
+import CodeIcon from '@cardstack/boxel-icons/code';
 import ArrowLeft from '@cardstack/boxel-icons/arrow-left';
 import ClipboardCopy from '@cardstack/boxel-icons/clipboard-copy';
 import Eye from '@cardstack/boxel-icons/eye';
+import HistoryIcon from '@cardstack/boxel-icons/history';
 import LinkIcon from '@cardstack/boxel-icons/link';
 import Pin from '@cardstack/boxel-icons/pin';
 import PinOff from '@cardstack/boxel-icons/pin-off';
@@ -69,6 +74,17 @@ export type GetMenuItemParams = {
   useBaseTemplate?: boolean;
   // Set by the host when the user can pin this card to its workspace.
   workspacePin?: { pinned: boolean };
+  // Set by the host when the user may read this card's version history.
+  canReadHistory?: boolean;
+  // Set by the host when code mode can open the file the item goes to (the
+  // "Open Card Instance" item's JSON in the playground, the "Open Card
+  // Definition" item's module in the preview, the file itself for a file's
+  // "Open in Code Mode" item), which needs read access to that file's realm.
+  canOpenInCodeMode?: boolean;
+  // Set by the host when the playground's card is defined somewhere other than
+  // the definition code mode has open, such as a subclass, and code mode can
+  // open that module with the playground's "Open Card Definition" item.
+  canOpenDefinitionInCodeMode?: boolean;
 } & MenuContext;
 
 function makeWorkspacePinItem(
@@ -88,6 +104,43 @@ function makeWorkspacePinItem(
         pinned: !pinned,
       }),
     icon: pinned ? PinOff : Pin,
+  };
+}
+
+function makeHistoryItem(
+  card: CardDef,
+  params: GetMenuItemParams,
+): MenuItemOptions | undefined {
+  let cardId = card.id;
+  if (!cardId || !params.canReadHistory) {
+    return undefined;
+  }
+  return {
+    label: 'History',
+    action: () =>
+      new OpenCardHistoryTool(params.toolContext).execute({ cardId }),
+    icon: HistoryIcon,
+  };
+}
+
+// Opens the module that defines the card, with the card's class selected so a
+// module declaring several things inspects the right one.
+function makeOpenDefinitionItem(
+  card: CardDef,
+  params: GetMenuItemParams,
+): MenuItemOptions | undefined {
+  let codeRef = resolveAdoptsFrom(card);
+  if (!codeRef) {
+    return undefined;
+  }
+  return {
+    label: 'Open Card Definition',
+    action: async () => {
+      await new UpdateCodePathWithSelectionTool(params.toolContext).execute({
+        codeRef,
+      });
+    },
+    icon: CodeIcon,
   };
 }
 
@@ -137,6 +190,10 @@ export function getDefaultCardMenuItems(
       icon: ClipboardCopy,
       disabled: !cardId,
     });
+    let historyItem = makeHistoryItem(card, params);
+    if (historyItem) {
+      menuItems.push(historyItem);
+    }
     if (
       cardId &&
       params.canEdit &&
@@ -221,6 +278,18 @@ export function getDefaultCardMenuItems(
       icon: ArrowLeft,
     });
   }
+  if (params.menuContext === 'code-mode-preview') {
+    let definitionItem = params.canOpenInCodeMode
+      ? makeOpenDefinitionItem(card, params)
+      : undefined;
+    if (definitionItem) {
+      menuItems.push(definitionItem);
+    }
+    let historyItem = makeHistoryItem(card, params);
+    if (historyItem) {
+      menuItems.push(historyItem);
+    }
+  }
   if (
     ['code-mode-preview', 'code-mode-playground'].includes(params.menuContext)
   ) {
@@ -236,8 +305,26 @@ export function getDefaultCardMenuItems(
     });
   }
   if (params.menuContext === 'code-mode-playground') {
-    // No "Open in Code Mode" here: the playground panel already lives inside
-    // code submode, so the entry would be a no-op switch to the mode we're in.
+    // Opens the previewed instance's own JSON file in place of the module the
+    // playground is showing it for.
+    if (cardId && params.canOpenInCodeMode) {
+      menuItems.push({
+        label: 'Open Card Instance',
+        action: async () => {
+          await new SwitchSubmodeTool(params.toolContext).execute({
+            submode: 'code',
+            codePath: `${cardId}.json`,
+          });
+        },
+        icon: CodeIcon,
+      });
+    }
+    let definitionItem = params.canOpenDefinitionInCodeMode
+      ? makeOpenDefinitionItem(card, params)
+      : undefined;
+    if (definitionItem) {
+      menuItems.push(definitionItem);
+    }
     menuItems = [...menuItems, ...getSampleDataMenuItems(card, params)];
     if (cardId && !isWorkspaceIndexCard(card)) {
       menuItems.push({

@@ -1,6 +1,16 @@
 import type Koa from 'koa';
-import type { DBAdapter, Querier } from '@cardstack/runtime-common';
-import { logger, param, query } from '@cardstack/runtime-common';
+import type {
+  DBAdapter,
+  Expression,
+  Querier,
+  RealmHostURL,
+} from '@cardstack/runtime-common';
+import {
+  logger,
+  param,
+  query,
+  separatedByCommas,
+} from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { fullRequestURL } from '../middleware/index.ts';
 import { domainHostOf } from './domain-host.ts';
@@ -63,6 +73,13 @@ function canSubscribe(
   dbAdapter: DBAdapter,
 ): dbAdapter is DBAdapter & Subscribable {
   return typeof (dbAdapter as Partial<Subscribable>).subscribe === 'function';
+}
+
+// The lock key that serializes changes to one realm's host URLs, and whatever
+// must not interleave with them, such as issuing a Connect connection while
+// the switch is turned off.
+export function hostURLsLockKey(realmId: string): string {
+  return `host-urls:${realmId}`;
 }
 
 // The key a host is cached and stored under: its lowercased host, without a
@@ -286,15 +303,35 @@ export class HostURLResolver {
 }
 
 // Reads, for every realm, the distinct URLs other than its own that its live
-// stored HTML was rendered against. The predicate is the one of the partial
-// index `prerendered_html_rendered_against_url_index`, so the read touches
-// only those rows. A null `rendered_against_url` is the realm's URL.
+// stored HTML was rendered against. A null `rendered_against_url` is the
+// realm's URL.
+//
+// The read walks the partial index `prerendered_html_rendered_against_url_index`
+// one distinct pair at a time (a loose index scan): each step asks for the
+// next pair after the last one, in the index's order, with `LIMIT 1`. It costs
+// one index descent per pair, however many rows each pair has. A plain
+// `SELECT DISTINCT` with the same predicate reads the whole table instead:
+// the planner can't estimate `rendered_against_url <> realm_url`, a comparison
+// of two columns, so it assumes nearly every row matches and costs the partial
+// index as if it held them all.
 async function loadRenderedAgainstURLs(
   dbAdapter: DBAdapter,
 ): Promise<RenderedAgainstURLs> {
   let rows = (await query(dbAdapter, [
-    `SELECT DISTINCT realm_url, rendered_against_url FROM prerendered_html`,
-    `WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
+    `WITH RECURSIVE pairs AS (`,
+    `  (SELECT realm_url, rendered_against_url FROM prerendered_html`,
+    `    WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
+    `    ORDER BY realm_url, rendered_against_url LIMIT 1)`,
+    `  UNION ALL`,
+    `  SELECT next.realm_url, next.rendered_against_url`,
+    `  FROM pairs CROSS JOIN LATERAL (`,
+    `    SELECT realm_url, rendered_against_url FROM prerendered_html`,
+    `    WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
+    `      AND (realm_url, rendered_against_url)`,
+    `        > (pairs.realm_url, pairs.rendered_against_url)`,
+    `    ORDER BY realm_url, rendered_against_url LIMIT 1) next`,
+    `)`,
+    `SELECT realm_url, rendered_against_url FROM pairs`,
     `ORDER BY realm_url, rendered_against_url`,
   ])) as { realm_url: string; rendered_against_url: string }[];
   let urls = new Map<string, string[]>();
@@ -338,6 +375,35 @@ export function toRealmURL(requestURL: URL, match: HostURLMatch): URL {
     rest === undefined
       ? realmURL.pathname.replace(/\/$/, '')
       : `${realmURL.pathname}${rest}`;
+  target.search = requestURL.search;
+  return target;
+}
+
+// The same address as `requestURL` on the realm's canonical host URL: the
+// same path below it, and the same query. `requestURL` names the realm's URL,
+// as `resolveHostURLs` leaves it. A path that names the realm's URL without
+// its trailing slash names the canonical host URL with one. Undefined when
+// the request came in on the canonical host URL, when the realm has none, or
+// when `requestURL` is not below the realm's URL.
+export function canonicalHostAddress(
+  requestURL: URL,
+  match: HostURLMatch,
+): URL | undefined {
+  if (match.isCanonical || !match.canonicalHostURL) {
+    return undefined;
+  }
+  let realmPath = new URL(match.realmURL).pathname;
+  let path = requestURL.pathname;
+  let rest = path.startsWith(realmPath)
+    ? path.slice(realmPath.length)
+    : `${path}/` === realmPath
+      ? ''
+      : undefined;
+  if (rest === undefined) {
+    return undefined;
+  }
+  let target = new URL(match.canonicalHostURL);
+  target.pathname = `${target.pathname}${rest}`;
   target.search = requestURL.search;
   return target;
 }
@@ -403,4 +469,57 @@ export async function deleteRealmHostURLs(
     `RETURNING host`,
   ]);
   return rows.map((row) => String(row.host));
+}
+
+// A stored host URL as the realm server reports it: written with
+// `serverURL`'s protocol, ending in `/`. `/_host-urls` and
+// `/_federated-info` both report host URLs this way, so the app links the
+// same address from either.
+export function hostURLOfRow(
+  row: { host: string; path_prefix: string },
+  serverURL: string,
+): string {
+  return `${new URL(serverURL).protocol}//${row.host}${row.path_prefix}`;
+}
+
+// Each realm's host URLs, for the realm info `/_federated-info` serves
+// (ADR 033 §1.9), read in one query for the whole batch. The canonical host
+// URL comes first, then the others in the order they were added, each as
+// `hostURLOfRow` writes it. Read from the table on every call, never cached,
+// so a mount, an
+// unmount or a new canonical host URL shows in the next read on every
+// process (ADR 033 §1.3). A realm with no host URLs has no entry.
+export async function hostURLsOfRealms(
+  dbAdapter: DBAdapter,
+  realmURLs: string[],
+  serverURL: string,
+): Promise<Map<string, RealmHostURL[]>> {
+  let byRealm = new Map<string, RealmHostURL[]>();
+  if (realmURLs.length === 0) {
+    return byRealm;
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT r.url, h.host, h.path_prefix, h.is_canonical`,
+    `FROM realm_host_urls h JOIN realm_registry r ON r.id = h.realm_id`,
+    `WHERE r.url IN (`,
+    ...separatedByCommas(realmURLs.map((url) => [param(url)])),
+    `) ORDER BY r.url, h.is_canonical DESC, h.created_at, h.id`,
+  ] as Expression)) as {
+    url: string;
+    host: string;
+    path_prefix: string;
+    is_canonical: boolean;
+  }[];
+  for (let row of rows) {
+    let list = byRealm.get(row.url);
+    if (!list) {
+      list = [];
+      byRealm.set(row.url, list);
+    }
+    list.push({
+      url: hostURLOfRow(row, serverURL),
+      isCanonical: Boolean(row.is_canonical),
+    });
+  }
+  return byRealm;
 }

@@ -29,6 +29,12 @@ import { prerenderCard } from './helpers/prerender.ts';
 // components and what they scheduled. A tab that can't make that transition
 // inside the budget is retired instead of reused.
 
+// The reset's budget is a `setTimeout`, timed on libuv's monotonic clock in
+// whole milliseconds, while the reset reports its elapsed time from
+// `Date.now()`, the wall clock in whole milliseconds. A reset that ran out its
+// budget can read up to a millisecond under it.
+const TIMER_SLACK_MS = 5;
+
 // A puppeteer-shaped page whose `evaluate` stands in for the host: the reset
 // script is recognized by the standby marker it waits for.
 function makeResetPage(
@@ -628,7 +634,8 @@ module(basename(import.meta.filename), function () {
       );
       assert.false(first.pool.evicted, 'the render did not evict its tab');
       assert.true(
-        (first.timings.resetMs ?? 0) >= DEFAULT_POST_RENDER_RESET_MS,
+        (first.timings.resetMs ?? 0) >=
+          DEFAULT_POST_RENDER_RESET_MS - TIMER_SLACK_MS,
         `the capture waited out the whole budget (${first.timings.resetMs}ms)`,
       );
       assert.deepEqual(

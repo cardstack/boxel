@@ -159,9 +159,23 @@ export class Badge extends Component<BadgeSignature> {
           block-size: 0.5rem;
           padding: 0;
         }
-        .pretui-badge-mark[data-tone='warning'],
+        .pretui-badge-mark[data-tone='primary'] {
+          color: var(--pretui-badge-ink, var(--primary-foreground));
+        }
+        .pretui-badge-mark[data-tone='info'] {
+          color: var(--pretui-badge-ink, var(--info-foreground));
+        }
+        .pretui-badge-mark[data-tone='success'] {
+          color: var(--pretui-badge-ink, var(--success-foreground));
+        }
+        .pretui-badge-mark[data-tone='warning'] {
+          color: var(--pretui-badge-ink, var(--warning-foreground));
+        }
+        .pretui-badge-mark[data-tone='danger'] {
+          color: var(--pretui-badge-ink, var(--destructive-foreground));
+        }
         .pretui-badge-mark[data-tone='attention'] {
-          color: var(--foreground);
+          color: var(--pretui-badge-ink, var(--attention-foreground));
         }
         .pretui-badge[data-placement='top-end'] .pretui-badge-mark {
           inset-block-start: var(--pretui-mark-inset);

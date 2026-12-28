@@ -39,6 +39,8 @@ const AuthContainer: TemplateOnlyComponent<Signature> = <template>
          read. */
       --pretui-field-h: var(--boxel-form-control-height);
       --pretui-field-font-size: var(--boxel-font-size-sm);
+      --auth-logo-inset: var(--boxel-sp-lg);
+      --auth-logo-size: 2rem;
 
       position: relative;
       min-height: 100dvh;
@@ -48,11 +50,11 @@ const AuthContainer: TemplateOnlyComponent<Signature> = <template>
     }
     .logo {
       position: absolute;
-      top: var(--boxel-sp-lg);
-      left: var(--boxel-sp-lg);
+      top: var(--auth-logo-inset);
+      left: var(--auth-logo-inset);
       --icon-color: var(--boxel-highlight);
-      width: 2rem;
-      height: 2rem;
+      width: var(--auth-logo-size);
+      height: var(--auth-logo-size);
     }
     .logo :deep(svg) {
       width: 100%;
@@ -64,7 +66,12 @@ const AuthContainer: TemplateOnlyComponent<Signature> = <template>
       justify-content: center;
       align-items: center;
       min-height: 100dvh;
-      padding: var(--boxel-sp-lg);
+      /* The logo sits over the top of the page, so a column taller than the
+         window starts below it, with the content's own top padding as the
+         gap. The bottom matches, so a column that fits is centred where it
+         was. */
+      padding: calc(var(--auth-logo-inset) + var(--auth-logo-size))
+        var(--boxel-sp-lg);
     }
     .content {
       display: flex;

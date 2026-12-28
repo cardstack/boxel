@@ -66,7 +66,7 @@ export const SORT_OPTIONS: SortOption[] = [
     ],
   },
   {
-    displayName: 'Last Updated',
+    displayName: 'Last Updated · Newest first',
     sort: [
       {
         by: 'lastModified',
@@ -75,7 +75,7 @@ export const SORT_OPTIONS: SortOption[] = [
     ],
   },
   {
-    displayName: 'Date Created',
+    displayName: 'Date Created · Newest first',
     sort: [
       {
         by: 'createdAt',

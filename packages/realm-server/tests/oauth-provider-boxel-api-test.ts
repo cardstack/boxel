@@ -10,12 +10,15 @@ import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   fetchSessionRoom,
+  ri,
+  rri,
   SupportedMimeType,
   type QueuePublisher,
   type QueueRunner,
   type Realm,
 } from '@cardstack/runtime-common';
 import { revokeUserSessions } from '@cardstack/runtime-common/db-queries/user-queries';
+import { createAutomationRun } from '@cardstack/runtime-common/automation-runs';
 import sinon from 'sinon';
 import {
   closeServer,
@@ -66,6 +69,7 @@ import { oauthEvents } from './helpers/oauth-provider-events.ts';
 import {
   boxelApiResource,
   buildRegistry,
+  type OAuthRoute,
 } from '../lib/oauth-provider/registry.ts';
 import {
   registerListUser,
@@ -208,7 +212,9 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   // A tab token as `/_run-command` or a capture mints one, for the realm
-  // under test, on a grant of its own.
+  // under test, on a grant of its own for `resource`. The token's own
+  // resource claim is `claimResource`: the grant's resource unless a test
+  // says otherwise, and none at all when a test gives it as undefined.
   async function tabToken(
     user: string,
     {
@@ -216,14 +222,19 @@ module(basename(import.meta.filename), function (hooks) {
       purpose = 'run-command',
       lifetimeSeconds,
       realm = REALM_URL,
+      resource = BOXEL_API,
+      ...rest
     }: {
       scope?: string;
       purpose?: OAuthTabPurpose;
       lifetimeSeconds?: number;
       realm?: string;
+      resource?: string;
+      claimResource?: string;
     } = {},
   ): Promise<{ token: string; grantId: string }> {
-    let { grantId } = await oauthToken(user, { scope });
+    let claimResource = 'claimResource' in rest ? rest.claimResource : resource;
+    let { grantId } = await oauthToken(user, { scope, resource });
     let createOAuthTabAuth = buildCreateOAuthTabAuth(realmSecretSeed, {
       realmServerURL: REALM_URL,
       ...(lifetimeSeconds !== undefined
@@ -235,6 +246,7 @@ module(basename(import.meta.filename), function (hooks) {
         userId: user,
         permissions: { [realm]: ['read', 'write', 'realm-owner'] },
         grantId,
+        ...(claimResource ? { resource: claimResource } : {}),
         scopes: scope.split(' '),
         purpose,
         permissionCeiling: 'write',
@@ -390,7 +402,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(unwritten.status, 404, 'nothing was written');
     });
 
-    test('each refusal is an event naming its client, grant and user by pseudonym', async function (assert) {
+    test('each refusal is an event naming its client, grant and user by pseudonym, and the route it was refused at', async function (assert) {
       let { token, grantId } = await oauthToken(OWNER, { scope: 'boxel:read' });
       let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
         await patchCard(token);
@@ -408,16 +420,21 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(
         oauthEvents(lines)
           .filter(({ event }) => event === 'resource-refused')
-          .map(({ reason, resource, client, grant, user }) => ({
+          .map(({ reason, resource, client, grant, user, route }) => ({
             reason,
             resource,
             client,
             grant,
             user,
+            route,
           })),
         [
-          { reason: 'insufficient-scope', ...expected },
-          { reason: 'route-not-mapped', ...expected },
+          {
+            reason: 'insufficient-scope',
+            ...expected,
+            route: 'POST <realm>/.*',
+          },
+          { reason: 'route-not-mapped', ...expected, route: 'GET /_user' },
         ],
         'the realm and the realm server each record theirs',
       );
@@ -494,6 +511,7 @@ module(basename(import.meta.filename), function (hooks) {
         ['post', '/_key-policy-notices/read'],
         // Secure sessions and the secure window.
         ['post', '/_secure-session/login-token'],
+        ['post', '/_secure-session/handoff-token'],
         ['post', '/_secure-session/renewal'],
         ['delete', '/_secure-sessions'],
         ['post', '/_secure-window/context'],
@@ -1037,6 +1055,158 @@ module(basename(import.meta.filename), function (hooks) {
       assert.notStrictEqual(unwritten.text, '# Changed by a tab');
     });
 
+    test('from an /mcp grant’s capture reads a realm and the federated reads as its grant’s user', async function (assert) {
+      let { token } = await tabToken(READER, {
+        resource: OAUTH_TEST_MCP,
+        scope: 'boxel:read',
+        purpose: 'capture',
+      });
+      let read = await readCardWith(token);
+      assert.strictEqual(read.status, 200, read.text);
+      let federated = await federatedInfoWith(token);
+      assert.strictEqual(federated.status, 200, federated.text);
+
+      let stranger = await tabToken(STRANGER, {
+        resource: OAUTH_TEST_MCP,
+        scope: 'boxel:read',
+        purpose: 'capture',
+      });
+      let refused = await readCardWith(stranger.token);
+      assert.strictEqual(refused.status, 403, refused.text);
+    });
+
+    test('from an /mcp grant’s capture never writes, whatever its grant allows', async function (assert) {
+      let { token } = await tabToken(OWNER, {
+        resource: OAUTH_TEST_MCP,
+        purpose: 'capture',
+      });
+      assert.strictEqual((await readCardWith(token)).status, 200);
+      let refused = await writeSourceWith(token);
+      assert.true(refusedAsClientError(refused), refused.text);
+      let unwritten = await request()
+        .get('/notes.md')
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', token);
+      assert.notStrictEqual(unwritten.text, '# Changed by a tab');
+    });
+
+    test('a module check’s never writes, whatever its grant allows', async function (assert) {
+      let { token } = await tabToken(OWNER, { purpose: 'module-check' });
+      assert.strictEqual((await readCardWith(token)).status, 200);
+      let refused = await writeSourceWith(token);
+      assert.strictEqual(refused.status, 403, refused.text);
+      let challenge = refused.headers['www-authenticate'] ?? '';
+      assert.true(
+        /error="insufficient_scope"/.test(challenge),
+        `refused by the module check's purpose: ${challenge}`,
+      );
+      assert.false(
+        /scope=/.test(challenge),
+        `no sign-in can change what a module check may do, so the challenge names no scope: ${challenge}`,
+      );
+      let unwritten = await request()
+        .get('/notes.md')
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', token);
+      assert.notStrictEqual(unwritten.text, '# Changed by a tab');
+    });
+
+    test('from an /mcp grant’s module check reads as its grant’s user, never writes, and is refused on its next use once the app is disconnected', async function (assert) {
+      let { token, grantId } = await tabToken(OWNER, {
+        resource: OAUTH_TEST_MCP,
+        scope: 'boxel:read',
+        purpose: 'module-check',
+      });
+      assert.strictEqual((await readCardWith(token)).status, 200);
+      assert.strictEqual((await federatedInfoWith(token)).status, 200);
+      let refused = await writeSourceWith(token);
+      assert.true(refusedAsClientError(refused), refused.text);
+      await endGrant(dbAdapter, grantId, 'user');
+      assertNoCredential(assert, await readCardWith(token), 'realm');
+      assertInvalidToken(assert, await federatedInfoWith(token), 'federated');
+    });
+
+    test('from an /mcp grant’s command meets /mcp’s route map, which maps no write', async function (assert) {
+      let { token } = await tabToken(OWNER, { resource: OAUTH_TEST_MCP });
+      assert.strictEqual((await readCardWith(token)).status, 200);
+      let refused = await writeSourceWith(token);
+      assert.strictEqual(refused.status, 401, refused.text);
+      let unwritten = await request()
+        .get('/notes.md')
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', token);
+      assert.notStrictEqual(unwritten.text, '# Changed by a tab');
+    });
+
+    test('from an /mcp grant is refused on its next use once the app is disconnected', async function (assert) {
+      let { token, grantId } = await tabToken(OWNER, {
+        resource: OAUTH_TEST_MCP,
+        purpose: 'capture',
+      });
+      assert.strictEqual((await readCardWith(token)).status, 200);
+      assert.strictEqual((await federatedInfoWith(token)).status, 200);
+      await endGrant(dbAdapter, grantId, 'user');
+      assertNoCredential(assert, await readCardWith(token), 'realm');
+      assertInvalidToken(assert, await federatedInfoWith(token), 'federated');
+    });
+
+    test('is refused when it names a resource its grant doesn’t hold', async function (assert) {
+      let namesMCP = await tabToken(OWNER, {
+        resource: BOXEL_API,
+        claimResource: OAUTH_TEST_MCP,
+        purpose: 'capture',
+      });
+      assertNoCredential(assert, await readCardWith(namesMCP.token), 'realm');
+      assertInvalidToken(
+        assert,
+        await federatedInfoWith(namesMCP.token),
+        'federated',
+      );
+
+      let namesBoxelApi = await tabToken(OWNER, {
+        resource: OAUTH_TEST_MCP,
+        claimResource: BOXEL_API,
+        purpose: 'capture',
+      });
+      assertNoCredential(
+        assert,
+        await readCardWith(namesBoxelApi.token),
+        'realm, naming the Boxel API',
+      );
+      assertInvalidToken(
+        assert,
+        await federatedInfoWith(namesBoxelApi.token),
+        'federated, naming the Boxel API',
+      );
+
+      let namesNone = await tabToken(OWNER, {
+        resource: OAUTH_TEST_MCP,
+        claimResource: undefined,
+        purpose: 'capture',
+      });
+      assertNoCredential(
+        assert,
+        await readCardWith(namesNone.token),
+        'realm, naming no resource',
+      );
+    });
+
+    test('is refused when it names a resource no tab token may name', async function (assert) {
+      let { token } = await tabToken(OWNER, {
+        claimResource: `${OAUTH_TEST_ISSUER}/elsewhere`,
+      });
+      assertNoCredential(assert, await readCardWith(token), 'realm');
+      assertInvalidToken(assert, await federatedInfoWith(token), 'federated');
+    });
+
+    test('naming no resource is the Boxel API’s', async function (assert) {
+      let { token } = await tabToken(OWNER, { claimResource: undefined });
+      let read = await readCardWith(token);
+      assert.strictEqual(read.status, 200, read.text);
+      let federated = await federatedInfoWith(token);
+      assert.strictEqual(federated.status, 200, federated.text);
+    });
+
     test('is refused everywhere the Boxel API maps nothing, and on every route that checks a session itself', async function (assert) {
       let { token } = await tabToken(OWNER);
       let realmRoutes: ['get' | 'post', string][] = [
@@ -1367,11 +1537,21 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(providerCalls, []);
     });
 
-    test('a capture’s tab token never spends, whatever its grant holds', async function (assert) {
-      let { token } = await tabToken(OWNER, {
-        scope: SPEND,
-        purpose: 'capture',
-      });
+    test('a capture’s or module check’s tab token never spends, whatever its grant holds', async function (assert) {
+      for (let purpose of ['capture', 'module-check'] as const) {
+        let { token } = await tabToken(OWNER, { scope: SPEND, purpose });
+        assertInvalidToken(assert, await forward(token), `${purpose} forward`);
+        assertInvalidToken(
+          assert,
+          await passthrough(`Bearer ${token}`),
+          `${purpose} passthrough`,
+        );
+      }
+      assert.deepEqual(providerCalls, []);
+    });
+
+    test('an /mcp grant’s tab token never spends', async function (assert) {
+      let { token } = await tabToken(OWNER, { resource: OAUTH_TEST_MCP });
       assertInvalidToken(assert, await forward(token), 'forward');
       assertInvalidToken(
         assert,
@@ -1654,6 +1834,178 @@ module(basename(import.meta.filename), function (hooks) {
           assert.false(
             forbidden.some((pattern) => pattern.test(route.path)),
             `${scope.name}: ${named} is not one a scope may map`,
+          );
+        }
+      }
+    });
+  });
+
+  module('`/mcp`’s route map', function () {
+    test('maps only `/mcp` and what a tab reads, all of it registered', async function (assert) {
+      let registry = buildRegistry(OAUTH_TEST_ISSUER);
+      let mcp = registry.find(({ id }) => id === OAUTH_TEST_MCP);
+      let boxelApiRead = boxelApiResource(
+        registry,
+        OAUTH_TEST_ISSUER,
+      ).scopes.find(({ name }) => name === 'boxel:read');
+      let named = (route: OAuthRoute) =>
+        route.on === 'server'
+          ? `${route.method} ${route.path}`
+          : `${route.method} ${route.mimeType} ${route.path}`;
+      let reads = new Set(boxelApiRead!.routes.map(named));
+      let realmRoutes = new Set(
+        started!.realm
+          .routeDescriptions()
+          .map(({ method, mimeType, path }) => `${method} ${mimeType} ${path}`),
+      );
+      assert.ok(mcp, 'the registry declares /mcp');
+      for (let scope of mcp!.scopes) {
+        assert.true(
+          scope.routes.some(
+            (route) =>
+              route.on === 'server' &&
+              route.method === 'POST' &&
+              route.path === '/mcp',
+          ),
+          `${scope.name}: maps POST /mcp`,
+        );
+        for (let route of scope.routes) {
+          if (route.on === 'server' && route.path === '/mcp') {
+            continue;
+          }
+          assert.true(
+            reads.has(named(route)),
+            `${scope.name}: ${named(route)} is one the Boxel API's boxel:read maps`,
+          );
+          if (route.on === 'realm') {
+            assert.true(
+              realmRoutes.has(named(route)),
+              `${scope.name}: realm route ${named(route)} is registered`,
+            );
+          }
+        }
+      }
+    });
+  });
+
+  // What an Automation card's view, its editor and the realm config read. A
+  // card a tab renders reads them too, so a tab token reaches them as well.
+  module('the automation views', function () {
+    const AUTOMATION = `${REALM_URL}automation-1`;
+    const STATUS = `/_automation-status?automation=${encodeURIComponent(AUTOMATION)}`;
+    const RUNS = `/_automation-runs?automation=${encodeURIComponent(AUTOMATION)}&limit=5`;
+    const VIEWS = [
+      STATUS,
+      RUNS,
+      '/_automations',
+      '/_automations-reading',
+      '/_automation-webhooks',
+    ];
+
+    function viewWith(path: string, authorization: string) {
+      return request()
+        .get(path)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Authorization', authorization);
+    }
+
+    test('a boxel:read token lists a direct writer the automation’s runs and reads each run’s card, and nothing is refused', async function (assert) {
+      let run = await createAutomationRun(dbAdapter, {
+        automationId: rri(AUTOMATION),
+        realm: ri(REALM_URL),
+        trigger: 'nightly',
+        slot: 'slot-1',
+        actsAs: OWNER,
+      });
+      let { token } = await oauthToken(OWNER, { scope: 'boxel:read' });
+      let response: supertest.Response | undefined;
+      let runCard: supertest.Response | undefined;
+      let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
+        response = await viewWith(RUNS, `Bearer ${token}`);
+        runCard = await request()
+          .get(`/_automation-runs/${run.id}`)
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Authorization', `Bearer ${token}`);
+      });
+      assert.strictEqual(response!.status, 200, response!.text);
+      assert.true(
+        response!.body.meta.directWriter,
+        'the owner is a direct writer',
+      );
+      assert.deepEqual(
+        response!.body.data.map(({ id }: { id: string }) => id),
+        [run.id],
+        'the run is listed',
+      );
+      assert.strictEqual(runCard!.status, 200, runCard!.text);
+      assert.strictEqual(
+        runCard!.body.data.id,
+        `${REALM_URL}_automation-runs/${run.id}`,
+        'the run is read as its card',
+      );
+      assert.deepEqual(
+        oauthEvents(lines).filter(({ event }) => event === 'resource-refused'),
+        [],
+        'no refusal is recorded',
+      );
+    });
+
+    test('a capture’s tab token shows a direct writer the automation’s status, as the card it renders reads it', async function (assert) {
+      let { token } = await tabToken(OWNER, {
+        scope: 'boxel:read',
+        purpose: 'capture',
+      });
+      let response = await viewWith(STATUS, token);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.true(
+        response.body.meta.directWriter,
+        'the tab token’s user is a direct writer',
+      );
+    });
+
+    test('a token or tab token of a user who isn’t a direct writer is told so on each view, never refused', async function (assert) {
+      let credentials: [string, string][] = [
+        [
+          'a boxel:read token',
+          `Bearer ${(await oauthToken(READER, { scope: 'boxel:read' })).token}`,
+        ],
+        [
+          'a capture’s tab token',
+          (
+            await tabToken(READER, {
+              scope: 'boxel:read',
+              purpose: 'capture',
+            })
+          ).token,
+        ],
+        [
+          'an /mcp grant’s capture tab token',
+          (
+            await tabToken(READER, {
+              resource: OAUTH_TEST_MCP,
+              scope: 'boxel:read',
+              purpose: 'capture',
+            })
+          ).token,
+        ],
+      ];
+      for (let [label, authorization] of credentials) {
+        for (let path of VIEWS) {
+          let response = await viewWith(path, authorization);
+          assert.strictEqual(
+            response.status,
+            200,
+            `${label} on ${path}: ${response.text}`,
+          );
+          assert.false(
+            response.body.meta?.directWriter,
+            `${label} on ${path}: told it isn’t a direct writer`,
+          );
+          let shown = response.body.data ?? [];
+          assert.strictEqual(
+            shown.length,
+            0,
+            `${label} on ${path}: shown nothing`,
           );
         }
       }

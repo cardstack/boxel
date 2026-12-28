@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb for boxel: toolchain, dependencies, dev cert, Docker
+# images, Puppeteer's Chrome, and the built UI addons and host dist that
+# `mise run test-services:realm-server` serves. Amp snapshots the result, and
+# runs this again over a restored snapshot when the repository moves, so
+# every step skips work whose result is already present.
+#
+# Nothing here may keep running after the script exits. Docker runs under
+# systemd, which keeps it running in every orb restored from the snapshot.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
+STATE_DIR="$HOME/.cache/boxel-orb-setup"
+mkdir -p "$STATE_DIR"
+
+step() {
+  local name="$1"
+  shift
+  local start=$SECONDS
+  echo "[setup] ${name}…"
+  "$@"
+  echo "[setup] ${name} took $((SECONDS - start))s"
+}
+
+install_mise() {
+  if command -v mise >/dev/null 2>&1; then
+    return
+  fi
+  curl --compressed -fsSL https://mise.run | MISE_INSTALL_PATH="$HOME/.local/bin/mise" sh
+}
+
+install_tools() {
+  mise trust --quiet "$REPO_ROOT/.mise.toml"
+  mise install --yes
+  # Agent shells, terminals and services find node and pnpm through the
+  # shims, which also load .mise.toml's environment (env-vars.sh). Amp keeps
+  # the PATH directories a profile adds, so this line is all that persists.
+  # The orb image has its own node and pnpm in /usr/local/bin, at other
+  # versions, so the shims must come first.
+  local line='export PATH="$HOME/.local/share/mise/shims:$PATH"'
+  local profile
+  for profile in .bash_profile .profile .bashrc; do
+    grep -Fqx "$line" "$HOME/$profile" 2>/dev/null || echo "$line" >>"$HOME/$profile"
+  done
+}
+
+install_deps() {
+  mise exec -- pnpm install --frozen-lockfile --prefer-offline
+}
+
+install_mkcert() {
+  local missing=()
+  command -v mkcert >/dev/null 2>&1 || missing+=(mkcert)
+  command -v certutil >/dev/null 2>&1 || missing+=(libnss3-tools)
+  if [ "${#missing[@]}" -gt 0 ]; then
+    sudo apt-get update -qq
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}"
+  fi
+  mise run infra:ensure-dev-cert
+}
+
+install_chrome() {
+  # The prerender and the realm-server tests launch Puppeteer's pinned Chrome
+  # for Testing (.puppeteerrc.cjs) when no system Chrome is installed. This
+  # returns without a download when the pinned build is already present.
+  (cd packages/realm-server && mise exec -- pnpm exec puppeteer browsers install chrome >/dev/null)
+}
+
+start_docker() {
+  # Agent shells don't carry the docker group, so open the socket to every
+  # user. An orb is a single-user sandbox.
+  local dropin=/etc/systemd/system/docker.socket.d/amp-orb.conf
+  if [ ! -f "$dropin" ]; then
+    sudo mkdir -p "$(dirname "$dropin")"
+    printf '[Socket]\nSocketMode=0666\n' | sudo tee "$dropin" >/dev/null
+    sudo systemctl daemon-reload
+    sudo systemctl restart docker.socket 2>/dev/null || true
+  fi
+  sudo systemctl enable --now docker.socket docker.service >/dev/null 2>&1
+  for _ in $(seq 1 30); do
+    docker info >/dev/null 2>&1 && break
+    sleep 1
+  done
+  docker info >/dev/null
+}
+
+pull_images() {
+  # Pins live in scripts/pg-container.sh, packages/matrix/support/synapse/index.ts
+  # and packages/matrix/docker/smtp4dev.ts (see claude-web-setup.sh).
+  local image
+  for image in postgres:16.3 matrixdotorg/synapse:v1.163.0 rnwood/smtp4dev:v3.1; do
+    docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
+  done
+}
+
+# Prints a hash of the tracked files under the given paths, so a build reruns
+# only when its sources change.
+fingerprint() {
+  { git ls-files -s -- "$@"; cat .mise.toml pnpm-lock.yaml; } | sha256sum | cut -d' ' -f1
+}
+
+build_ui() {
+  local fp
+  fp="$(fingerprint packages/boxel-icons packages/boxel-ui)"
+  if [ "$(cat "$STATE_DIR/ui" 2>/dev/null)" = "$fp" ] && [ -d packages/boxel-icons/dist ]; then
+    echo "[setup] boxel-icons and boxel-ui are up to date"
+    return
+  fi
+  mise run build:ui
+  echo "$fp" >"$STATE_DIR/ui"
+}
+
+build_host() {
+  # The test stack serves this build (start:host-dist). It uses CI's heap
+  # ceiling, which leaves room on an 8 GB orb.
+  local fp
+  fp="$(fingerprint packages/host packages/base packages/runtime-common \
+    packages/boxel-ui packages/boxel-icons packages/bxl packages/choreo \
+    packages/choreo-player packages/glimmer-motion packages/pretui \
+    packages/secure-origin packages/local-types)"
+  if [ "$(cat "$STATE_DIR/host" 2>/dev/null)" = "$fp" ] && [ -f packages/host/dist/index.html ]; then
+    echo "[setup] host dist is up to date"
+    return
+  fi
+  (cd packages/host && NODE_OPTIONS=--max-old-space-size=4096 mise exec -- pnpm build)
+  echo "$fp" >"$STATE_DIR/host"
+}
+
+install_guidance() {
+  mkdir -p "$HOME/.config/amp"
+  local target="$HOME/.config/amp/AGENTS.md"
+  local begin='<!-- boxel orb guidance: begin -->'
+  local end='<!-- boxel orb guidance: end -->'
+  local kept=""
+  if [ -f "$target" ]; then
+    kept="$(awk -v b="$begin" -v e="$end" '$0==b{skip=1} !skip{print} $0==e{skip=0}' "$target")"
+  fi
+  {
+    [ -n "$kept" ] && printf '%s\n\n' "$kept"
+    echo "$begin"
+    cat "$REPO_ROOT/.agents/orb-guidance.md"
+    echo "$end"
+  } >"$target.tmp"
+  mv "$target.tmp" "$target"
+}
+
+step "mise" install_mise
+step "node and pnpm" install_tools
+step "pnpm install" install_deps
+step "mkcert and dev cert" install_mkcert
+step "Chrome for Testing" install_chrome
+step "Docker daemon" start_docker
+step "Docker images" pull_images
+step "boxel-icons and boxel-ui" build_ui
+step "host dist" build_host
+step "orb guidance" install_guidance
+echo "[setup] done in ${SECONDS}s"

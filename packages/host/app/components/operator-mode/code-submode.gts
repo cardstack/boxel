@@ -10,6 +10,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { not } from '@cardstack/pretui/helpers';
 import { dropTask, restartableTask, timeout } from 'ember-concurrency';
 
 import perform from 'ember-concurrency/helpers/perform';
@@ -29,7 +30,7 @@ import {
   LoadingIndicator,
   ResizablePanelGroup,
 } from '@cardstack/boxel-ui/components';
-import { not, MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
+import { MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
 import { File, Upload } from '@cardstack/boxel-ui/icons';
 
 import type { CodeRef } from '@cardstack/runtime-common';
@@ -40,6 +41,7 @@ import {
   RealmPaths,
   ri,
   type RealmIdentifier,
+  type RealmResourceIdentifier,
   PermissionsContextName,
   GetCardContextName,
   type ResolvedCodeRef,
@@ -60,12 +62,17 @@ import type {
   ModuleDeclaration,
   State as ModuleState,
 } from '@cardstack/host/resources/module-contents';
+import type CapabilitiesService from '@cardstack/host/services/capabilities';
 import type CardService from '@cardstack/host/services/card-service';
 import type CodeSemanticsService from '@cardstack/host/services/code-semantics-service';
 import type FileUploadService from '@cardstack/host/services/file-upload';
 import type HostRouteLinksService from '@cardstack/host/services/host-route-links';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type NetworkService from '@cardstack/host/services/network';
+import type {
+  FileVersion,
+  default as OpenFileSavesService,
+} from '@cardstack/host/services/open-file-saves';
 import type { FileView } from '@cardstack/host/services/operator-mode-state-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type PlaygroundPanelService from '@cardstack/host/services/playground-panel-service';
@@ -111,7 +118,11 @@ import type { SpecType } from '@cardstack/base/spec';
 
 interface Signature {
   Args: {
-    saveSourceOnClose: (url: URL, content: string) => void;
+    saveSourceOnClose: (
+      id: RealmResourceIdentifier,
+      content: string,
+      version: FileVersion,
+    ) => void;
   };
 }
 
@@ -127,10 +138,15 @@ type PanelHeights = {
   recentPanel: number;
 };
 
-const defaultLeftPanelWidth =
-  ((14.0 * parseFloat(getComputedStyle(document.documentElement).fontSize)) /
-    (document.documentElement.clientWidth - 40 - 36)) *
-  100;
+// 14rem as a percentage of the layout width, at the current window size
+function leftPanelDefaultWidth() {
+  return (
+    ((14.0 * parseFloat(getComputedStyle(document.documentElement).fontSize)) /
+      (document.documentElement.clientWidth - 40 - 36)) *
+    100
+  );
+}
+const defaultLeftPanelWidth = leftPanelDefaultWidth();
 const defaultPanelWidths: PanelWidths = {
   // 14rem as a fraction of the layout width
   leftPanel: defaultLeftPanelWidth,
@@ -173,6 +189,7 @@ export default class CodeSubmode extends Component<Signature> {
   @consume(GetCardContextName) declare private getCard: getCard;
   @consume(CardContextName) declare private cardContext: CardContext;
 
+  @service declare private capabilities: CapabilitiesService;
   @service declare private cardService: CardService;
   @service declare private codeSemanticsService: CodeSemanticsService;
   @service('file-upload') declare private fileUpload: FileUploadService;
@@ -180,6 +197,7 @@ export default class CodeSubmode extends Component<Signature> {
   declare private hostRouteLinks: HostRouteLinksService;
   @service declare private loaderService: LoaderService;
   @service declare private network: NetworkService;
+  @service declare private openFileSaves: OpenFileSavesService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private playgroundPanelService: PlaygroundPanelService;
   @service declare private recentFilesService: RecentFilesService;
@@ -199,6 +217,10 @@ export default class CodeSubmode extends Component<Signature> {
   @tracked private cardResource: ReturnType<getCard> | undefined;
 
   private defaultPanelWidths: PanelWidths;
+  // A file tree saved as collapsed (0) loads with no size to reopen at, so a
+  // double-click on its handle would open it at half the window. Its minimum
+  // gives the group the 14rem default to reopen at.
+  private leftPanelMinSize: number | undefined;
   private defaultPanelHeights: PanelHeights;
   private updateCursorByName:
     | ((name: string, fieldName?: string) => void)
@@ -248,6 +270,11 @@ export default class CodeSubmode extends Component<Signature> {
           // would make one instance's final layout the next one's starting
           // point, with nothing but a page load to clear it.
           { ...defaultPanelWidths };
+    // Capped at half the group: reopening takes at most half from the others,
+    // so a larger minimum in a narrow window would leave the tree closed.
+    this.leftPanelMinSize = this.defaultPanelWidths.leftPanel
+      ? undefined
+      : Math.min(leftPanelDefaultWidth(), 50);
     this.defaultPanelHeights =
       persistedDefaultPanelHeights && sum(persistedDefaultPanelHeights) <= 100
         ? persistedDefaultPanelHeights
@@ -397,7 +424,7 @@ export default class CodeSubmode extends Component<Signature> {
     if (this.codePath) {
       let codePath = this.codePath;
       this.recentFilesService.updateCursorPositionByURL(
-        codePath.endsWith('gts') ? codePath : `${codePath}.gts`,
+        hasExecutableExtension(codePath) ? codePath : `${codePath}.gts`,
         undefined,
       );
     }
@@ -416,6 +443,27 @@ export default class CodeSubmode extends Component<Signature> {
       onLocalSelection: this.updateCursorByName,
     });
     this.specPanelService.setSelection(null);
+  }
+
+  // Edits the realm refused to save over a newer version of the open file.
+  private get hasRefusedEdits() {
+    let { codePath } = this.operatorModeStateService.state;
+    return Boolean(
+      codePath && this.openFileSaves.refusedText(codePath) !== undefined,
+    );
+  }
+
+  private get editorErrorMessage() {
+    if (this.hasRefusedEdits) {
+      return this.isSaving ? undefined : 'Not saved';
+    }
+    return this.writeError;
+  }
+
+  // The schema editor changes the loaded source, not the editor's text, so it
+  // waits until refused edits are settled.
+  private get isSchemaReadOnly() {
+    return this.isReadOnly || this.hasRefusedEdits;
   }
 
   private get isSaving() {
@@ -791,8 +839,32 @@ export default class CodeSubmode extends Component<Signature> {
         definitionClass?.ref?.module,
       ].filter(Boolean) as string[] | [];
 
-      let destinationRealm =
+      let destinationRealm: URL | undefined =
         this.operatorModeStateService.getWritableRealmURL(sourceURLs);
+      let directory: string | undefined;
+
+      // An instance of a type in a realm this session may read but not
+      // write is created there, in the directory being browsed, when the
+      // realm's policy lets it create the type somewhere in it.
+      let openRealm = this.operatorModeStateService.realmURL;
+      if (
+        fileType.id === 'card-instance' &&
+        definitionClass &&
+        !this.realm.canWrite(openRealm) &&
+        this.realm.canRead(openRealm)
+      ) {
+        let paths = await this.capabilities.grantedPaths(
+          openRealm,
+          definitionClass.ref,
+          'create',
+        );
+        if (this.capabilities.grantsCreateDirectory(paths)) {
+          destinationRealm = new URL(openRealm);
+          let browsing =
+            this.operatorModeStateService.codePathRelativeToRealm ?? '';
+          directory = browsing.slice(0, browsing.lastIndexOf('/') + 1);
+        }
+      }
 
       if (!destinationRealm) {
         throw new Error('No writable realm found');
@@ -804,11 +876,18 @@ export default class CodeSubmode extends Component<Signature> {
         new URL(destinationRealm),
         definitionClass,
         sourceInstance,
+        { directory },
       );
       this.isCreateModalOpen = false;
       if (url) {
         await this.operatorModeStateService.updateCodePath(url);
-        this.setCardPreviewFormat('edit');
+        // Previewed to edit only where the store saves its edits: in a realm
+        // this session may write, or under an `update` grant on the card.
+        let canEdit =
+          await this.operatorModeStateService.canEditCardOnceAnswered(
+            url.href.replace(/\.json$/, ''),
+          );
+        this.setCardPreviewFormat(canEdit ? 'edit' : 'isolated');
       }
     },
   );
@@ -965,7 +1044,11 @@ export default class CodeSubmode extends Component<Signature> {
 
   @provide(PermissionsContextName)
   get permissions() {
-    return this.realm.permissions(this.readyFile.url);
+    // A card's preview may edit it where an update grant covers it; the
+    // source itself stays read-only (`isReadOnly`).
+    return this.isCard
+      ? this.operatorModeStateService.cardPermissions(this.readyFile.url)
+      : this.realm.permissions(this.readyFile.url);
   }
 
   get itemToDeleteId() {
@@ -1028,7 +1111,10 @@ export default class CodeSubmode extends Component<Signature> {
             class='columns'
             as |ResizablePanel ResizeHandle|
           >
-            <ResizablePanel @defaultSize={{this.defaultPanelWidths.leftPanel}}>
+            <ResizablePanel
+              @defaultSize={{this.defaultPanelWidths.leftPanel}}
+              @minSize={{this.leftPanelMinSize}}
+            >
               <div class='column'>
                 <ResizablePanelGroup
                   @orientation='vertical'
@@ -1100,7 +1186,7 @@ export default class CodeSubmode extends Component<Signature> {
                 </ResizablePanelGroup>
               </div>
             </ResizablePanel>
-            <ResizeHandle class='handle' />
+            <ResizeHandle class='handle' data-test-file-tree-resize-handle />
             {{#if this.codePath}}
               <ResizablePanel
                 @defaultSize={{this.defaultPanelWidths.codeEditorPanel}}
@@ -1123,7 +1209,7 @@ export default class CodeSubmode extends Component<Signature> {
                     <CodeSubmodeEditorIndicator
                       @isSaving={{this.isSaving}}
                       @isReadOnly={{this.isReadOnly}}
-                      @errorMessage={{this.writeError}}
+                      @errorMessage={{this.editorErrorMessage}}
                     />
                   {{else if this.isLoading}}
                     <LoadingIndicator
@@ -1149,7 +1235,7 @@ export default class CodeSubmode extends Component<Signature> {
                       @isCard={{this.isCard}}
                       @isIncompatibleFile={{this.isIncompatibleFile}}
                       @isModule={{this.isModule}}
-                      @isReadOnly={{this.isReadOnly}}
+                      @isReadOnly={{this.isSchemaReadOnly}}
                       @moduleAnalysis={{this.moduleAnalysis}}
                       @previewFormat={{this.cardPreviewFormat}}
                       @readyFile={{this.readyFile}}

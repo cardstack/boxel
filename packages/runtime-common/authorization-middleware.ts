@@ -75,10 +75,11 @@ export function authorizationMiddleware(
 
 // The realm server's own federated endpoints — `_federated-search`,
 // `_federated-info`, `_federated-types`, `_federated-index-counts` — are
-// authorized by `multiRealmAuthorization`, which reads a realm-server session
-// token rather than a per-realm one, and answers 401 for both a missing
-// `Authorization` header and a token it rejects (expired, revoked,
-// unparseable). Neither 401 names a realm, so `authorizationMiddleware` —
+// identified by `identifyFederatedCaller`, which reads a realm-server session
+// token rather than a per-realm one. It answers 401 for a token it rejects
+// (expired, revoked, unparseable), and the realm server's Clear answers 401
+// for a request with no `Authorization` header that names a realm not
+// everyone may read. Neither 401 names a realm, so `authorizationMiddleware` —
 // which keys its reauth off the `x-boxel-realm-url` response header and
 // reauthenticates that one realm — cannot recover from it. This middleware is
 // the realm-server-scoped counterpart: it attaches the session token the

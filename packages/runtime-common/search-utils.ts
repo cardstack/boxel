@@ -1,3 +1,4 @@
+import { jsonNestsDeeperThan } from './json-validation.ts';
 import { logger } from './log.ts';
 import { ensureTrailingSlash } from './paths.ts';
 import type { Query } from './query.ts';
@@ -5,6 +6,9 @@ import type { RequestTimings } from './request-timings.ts';
 import { SupportedMimeType } from './router.ts';
 import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
+import type { DefinitionReadScope } from './definition-lookup.ts';
+import type { CrossRealmReader } from './realm-index-query-engine.ts';
+import type { AnonymousCaller } from './anonymous-admission.ts';
 import type { LinkStrategy } from '@cardstack/base/operations';
 
 export type SearchRequestErrorCode =
@@ -42,15 +46,31 @@ export async function parseSearchRequestPayload(
     throw new SearchRequestError('unsupported-method', 'method must be QUERY');
   }
 
+  let payload: unknown;
   try {
-    return await request.json();
+    payload = await request.json();
   } catch (e: any) {
     throw new SearchRequestError(
       'invalid-json',
       `Request body is not valid JSON: ${e?.message ?? e}`,
     );
   }
+  // Every reader of the body after this recurses through it, most of them
+  // before the query is validated, so its depth is bounded here.
+  if (jsonNestsDeeperThan(payload, MAX_SEARCH_PAYLOAD_DEPTH)) {
+    throw new SearchRequestError(
+      'invalid-query',
+      `Request body may nest at most ${MAX_SEARCH_PAYLOAD_DEPTH} levels deep`,
+    );
+  }
+  return payload;
 }
+
+// The deepest a search request's body may nest. A filter at
+// `MAX_FILTER_DEPTH` spends at most two levels of the body on each of its
+// levels, an `any` or `every` being an array of objects, which leaves the rest
+// for the field values it compares.
+export const MAX_SEARCH_PAYLOAD_DEPTH = 64;
 
 // The parts of a VirtualNetwork `registeredRealmURL` reads.
 interface RealmURLNetwork {
@@ -173,6 +193,10 @@ export type SearchOpts = {
   // search, which keeps every format's markup. Absent or empty, every format's
   // markup is served.
   unshareableFormats?: PrerenderedHtmlFormat[];
+  // The caller isn't signed in, so a realm with a host URL serves each row's
+  // markup from the copy rendered as such a visitor (see
+  // `publicly-readable-prerender.ts`).
+  publiclyReadablePrerender?: boolean;
   priority?: number;
   // Correlation id minted by the client — a prerendering host stamps
   // `x-boxel-logging-correlation-id` on its `_federated-search` fetch, and so
@@ -196,6 +220,25 @@ export type SearchOpts = {
   // engine's `loadLinks` fan-out stops promptly instead of running to
   // completion. Threaded the same way as `timings`.
   signal?: AbortSignal;
+  // The read scope the search's definition lookups share with the caller's
+  // other searches (see `DefinitionReadScope`). A search without one makes
+  // its own. Read by `Realm.searchEntries` alone.
+  definitionReadScope?: DefinitionReadScope;
+  // Counts the matches only when the page comes back full (see
+  // `QueryOptions.totalFromShortPage`). Read by `Realm.searchEntries` alone.
+  totalFromShortPage?: true;
+  // Who the results are served to, and what fires when a result's links or
+  // query fields were read from another realm as them. Read by
+  // `Realm.searchEntries` alone (see `CrossRealmReader`).
+  crossRealmReader?: CrossRealmReader;
+  onCrossRealmRead?: () => void;
+  // The caller isn't signed in and reaches this realm only through its
+  // policy, which admitted their search as this caller. The results then
+  // side-load only the linked cards of this realm they may read and whose
+  // code they may load, and a query field is answered with their own search's
+  // rows (ADR 062 §1.5). Read by `Realm.searchEntries` alone, for the one
+  // realm it admitted them to.
+  anonymousVisitor?: AnonymousCaller;
 };
 
 // Indirection so a host integration test can deterministically capture

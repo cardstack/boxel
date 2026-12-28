@@ -1,6 +1,6 @@
 ---
 name: tail-logs
-description: Tail Loki logs from local / staging / production for any boxel ECS task family — realm-server, worker, prerender, prerender-manager, synapse. Use when you need to debug an incident, follow live activity, or correlate request IDs across services. Wraps `packages/observability/scripts/tail-logs.sh` so the LogQL + auth + URL plumbing is hidden.
+description: Tail Loki logs from local / staging / production for any boxel ECS task family — realm-server, worker, prerender, prerender-manager, realm-historian, synapse. Use when you need to debug an incident, follow live activity, or correlate request IDs across services. Wraps `packages/observability/scripts/tail-logs.sh` so the LogQL + auth + URL plumbing is hidden.
 allowed-tools: Read, Bash
 ---
 
@@ -35,23 +35,26 @@ Common flag patterns:
 # Drill to a specific job
 ./scripts/tail-logs.sh --env staging --service worker --filter 'job_id=42' --since 1h --no-follow
 
+# realm-historian's lease handovers during a deploy: "holds shard" / "released shard(s)"
+./scripts/tail-logs.sh --env staging --service realm-historian --filter 'shard' --since 1h --no-follow
+
 # Production requires --confirm (intentional friction)
 ./scripts/tail-logs.sh --env production --service synapse --since 30m --no-follow --confirm
 ```
 
-| Flag          | Default    | Notes                                                                                                  |
-| ------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
-| `--env`       | (required) | `local`, `staging`, `production`                                                                       |
-| `--service`   | (required) | `realm-server`, `worker`, `prerender`, `prerender-manager`, `synapse` (or any local container name)    |
-| `--realm`     | unset      | Filter to a single realm. Only set on tasks where realm is meaningful.                                 |
-| `--worker-id` | unset      | One worker process, `<instance-id>-pid-<pid>`; only available on workers.                              |
-| `--filter`    | unset      | LogQL line-filter (`\|=` literal substring). Mutually exclusive with `--regex`.                        |
-| `--regex`     | unset      | LogQL line-regex (`\|~`).                                                                              |
-| `--since`     | `15m`      | `30s`, `15m`, `1h`, `2d` — anything matching `^\d+[smhd]$`.                                            |
-| `--limit`     | `200`      | Max lines per batch.                                                                                   |
-| `--no-follow` | follow on  | One-shot mode for diagnostics. **Always use `--no-follow` from a skill** — follow mode is interactive. |
-| `--json`      | text       | Raw Loki response per batch. Use when you need to parse beyond the formatted line.                     |
-| `--confirm`   | n/a        | Required for `--env production`.                                                                       |
+| Flag          | Default    | Notes                                                                                                                  |
+| ------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `--env`       | (required) | `local`, `staging`, `production`                                                                                       |
+| `--service`   | (required) | `realm-server`, `worker`, `prerender`, `prerender-manager`, `realm-historian`, `synapse` (or any local container name) |
+| `--realm`     | unset      | Filter to a single realm. Only set on tasks where realm is meaningful.                                                 |
+| `--worker-id` | unset      | One worker process, `<instance-id>-pid-<pid>`; only available on workers.                                              |
+| `--filter`    | unset      | LogQL line-filter (`\|=` literal substring). Mutually exclusive with `--regex`.                                        |
+| `--regex`     | unset      | LogQL line-regex (`\|~`).                                                                                              |
+| `--since`     | `15m`      | `30s`, `15m`, `1h`, `2d` — anything matching `^\d+[smhd]$`.                                                            |
+| `--limit`     | `200`      | Max lines per batch.                                                                                                   |
+| `--no-follow` | follow on  | One-shot mode for diagnostics. **Always use `--no-follow` from a skill** — follow mode is interactive.                 |
+| `--json`      | text       | Raw Loki response per batch. Use when you need to parse beyond the formatted line.                                     |
+| `--confirm`   | n/a        | Required for `--env production`.                                                                                       |
 
 ## Auth requirements
 

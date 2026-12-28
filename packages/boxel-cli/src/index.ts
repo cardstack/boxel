@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { buildBoxelProgram } from './build-program.ts';
 import { setQuiet } from './lib/cli-log.ts';
+import { enableLocalCheckpointsDeprecationNotice } from './lib/local-checkpoints-deprecation.ts';
 import { FG_RED, RESET } from './lib/colors.ts';
 import { PromptInputClosedError } from './lib/prompt.ts';
 
@@ -23,6 +24,8 @@ const pkg = JSON.parse(
 if (process.argv.includes('--quiet')) {
   setQuiet(true);
 }
+
+enableLocalCheckpointsDeprecationNotice();
 
 buildBoxelProgram(pkg.version)
   .parseAsync()

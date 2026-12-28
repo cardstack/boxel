@@ -3,12 +3,18 @@ import window from 'ember-window-mock';
 import { Submodes } from '@cardstack/host/components/submode-switcher';
 import ENV from '@cardstack/host/config/environment';
 import type { ResetPasswordParams } from '@cardstack/host/lib/reset-password-link';
+import {
+  LOGIN_NONCE_PARAM,
+  withLoginNonce,
+} from '@cardstack/host/utils/login-token';
 
 // Signing in to Boxel on the secure origin's own page. The app never draws a
 // sign-in form: a signed-out app sends the user to the secure origin with the
 // page to come back to, and the secure origin sends them back with a
 // single-use Matrix login token, which the app redeems for its Matrix session
-// (see the secure origin's `security/app-handoff.js`).
+// (see the secure origin's `security/app-handoff.js`). Each page to come back
+// to carries a nonce this tab keeps, which comes back beside the token, so the
+// app redeems only a token it asked for (`utils/login-token.ts`).
 //
 // Anything that names an origin or a URL travels to the secure origin in the
 // fragment, never the query string: a firewall in front of a deployment
@@ -92,12 +98,13 @@ export function stripSignInAs() {
 }
 
 // The app page a sign-in comes back to: this one, path and query included.
-// A login token left over from an earlier hand-off is dropped, as are the
-// account it asked for, which the secure origin has checked by then, and the
-// fragment.
+// A login token or nonce left over from an earlier hand-off is dropped, as
+// are the account it asked for, which the secure origin has checked by then,
+// and the fragment.
 export function currentAppPage(): string {
   let url = new URL(window.location.href);
   url.searchParams.delete('loginToken');
+  url.searchParams.delete(LOGIN_NONCE_PARAM);
   url.searchParams.delete(SIGN_IN_AS_PARAM);
   url.hash = '';
   return url.href;
@@ -150,16 +157,53 @@ export function secureSignInURL(
   user = signInAsAccount(),
 ): string {
   return withFragment(pageURL('sign-in'), {
-    return: returnTo,
+    return: withLoginNonce(returnTo),
     ...(user ? { user } : {}),
+  });
+}
+
+// Where the app sends a signed-in user to switch to `user`, an account the
+// browser keeps (ADR 060): the secure origin sets this account aside, makes
+// `user` its own, asking for its password when its kept session has ended,
+// and hands it back to `returnTo` with a hand-off token.
+export function secureSwitchAccountURL(
+  user: string,
+  returnTo = currentAppPage(),
+): string {
+  return withFragment(pageURL('sign-in'), {
+    return: withLoginNonce(returnTo),
+    user,
+    switch: '1',
+  });
+}
+
+// Where the app sends a signed-in user to add another account: the secure
+// origin sets this account aside, to switch back to, and shows its sign-in
+// form, whose sign-in hands back to `returnTo`. `current` names the account the
+// app is on, so signing in as it there says so rather than switching to it.
+export function secureAddAccountURL(
+  current: string | undefined,
+  returnTo = currentAppPage(),
+): string {
+  return withFragment(pageURL('sign-in'), {
+    return: withLoginNonce(returnTo),
+    switch: 'add',
+    ...(current ? { current } : {}),
   });
 }
 
 // Where the app sends the user once it has signed out of its own session, so
 // the secure origin ends its session too and goes on to its sign-in page,
-// whose next sign-in hands back to `returnTo`.
-export function secureSignOutURL(returnTo: string): string {
-  return withFragment(pageURL('sign-out'), { return: returnTo });
+// whose next sign-in hands back to `returnTo`. `allAccounts` also signs out
+// of every other account the browser keeps (ADR 005 §1.6).
+export function secureSignOutURL(
+  returnTo: string,
+  { allAccounts = false }: { allAccounts?: boolean } = {},
+): string {
+  return withFragment(pageURL('sign-out'), {
+    return: withLoginNonce(returnTo),
+    ...(allAccounts ? { all: '1' } : {}),
+  });
 }
 
 // Where a `boxel` CLI that sends the browser to the app's `/cli-auth` signs

@@ -1,0 +1,113 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "waf-group",
+      "folder": "defd2d156sav4d",
+      "interval": "300s",
+      "rules": [
+        {
+          "uid": "waf-requests-per-address-blocked",
+          "title": "WAF blocked an address for sending too many requests",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 900,
+                "to": 0
+              },
+              "datasourceUid": "cef5x9o3yzawwf",
+              "model": {
+                "datasource": {
+                  "type": "cloudwatch",
+                  "uid": "cef5x9o3yzawwf"
+                },
+                "id": "a",
+                "refId": "A",
+                "queryMode": "Metrics",
+                "metricQueryType": 0,
+                "metricEditorMode": 0,
+                "expression": "",
+                "namespace": "AWS/WAFV2",
+                "metricName": "BlockedRequests",
+                "dimensions": {
+                  "WebACL": "Regional_ACL",
+                  "Region": "us-east-1",
+                  "Rule": "waf-regional-acl-requests-per-address"
+                },
+                "statistic": "Sum",
+                "period": "300",
+                "region": "default",
+                "matchExact": true,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "reducer": "sum",
+                "type": "reduce",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "B"
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [0],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "expression": "B",
+                "type": "threshold",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s",
+          "annotations": {
+            "summary": "{{ if $values }}The web ACL refused {{ $values.B.Value }} requests in the last 15 minutes with a 429, because one address sent more than its limit in 5 minutes. Find the address in the ACL's sampled requests for the rule Requests_Per_Address, in the AWS WAF console. If it is our own NAT gateway, the ACL's egress IP set is out of date: indexing, renders and the AI bot are failing, and applying aws-waf in cardstack/infra fixes it. If it is a person pulling a large realm, their copy is incomplete, and the limit (requests_per_address in configs/aws-waf) may be too low. Otherwise it is probably a flood, and the limit is doing its job.{{ else }}Grafana could not run this rule's CloudWatch query, so this alert says nothing about blocked requests: the Error annotation's text says why, usually throttling or a missing permission.{{ end }}"
+          },
+          "isPaused": false,
+          "notification_settings": {
+            "receiver": "Discord alarms-staging-internal"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -120,6 +120,69 @@ module('Integration | pretui components', function (hooks) {
     );
   });
 
+  test("a Collapsible's caret is centred on a one-line label, and on the first line of a label that wraps", async function (assert) {
+    let wraps = htmlSafe(
+      'width: 10rem; --pretui-collapsible-caret-align: baseline',
+    );
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <div data-test-one-line>
+            <Collapsible>
+              <:trigger><span
+                  data-test-label
+                  style={{htmlSafe
+                    'display: flex; align-items: center; gap: 0.5em'
+                  }}
+                ><PlusIcon
+                    width='14'
+                    height='14'
+                    aria-hidden='true'
+                  />Archived</span></:trigger>
+            </Collapsible>
+          </div>
+          <div data-test-wraps style={{wraps}}>
+            <Collapsible>
+              <:trigger><span
+                  data-test-label
+                  style={{htmlSafe 'white-space: normal'}}
+                >POST /v1/chat/completions · key in the Authorization header</span></:trigger>
+            </Collapsible>
+          </div>
+        </template>
+      },
+    );
+    let caret = (host: string) =>
+      document.querySelector(
+        `${host} [data-test-pretui-collapsible-trigger] [aria-hidden='true']`,
+      )!;
+    let label = (host: string) =>
+      document.querySelector(`${host} [data-test-label]`)!;
+    let centre = (r: DOMRect) => r.top + r.height / 2;
+
+    let one = caret('[data-test-one-line]').getBoundingClientRect();
+    let oneLabel = label('[data-test-one-line]');
+    let scale =
+      oneLabel.getBoundingClientRect().height /
+        (oneLabel as HTMLElement).offsetHeight || 1;
+    let delta =
+      Math.abs(centre(one) - centre(oneLabel.getBoundingClientRect())) / scale;
+    assert.true(
+      delta <= 0.5,
+      `one line: caret centre is ${delta}px from the label centre`,
+    );
+
+    let lines = label('[data-test-wraps]').getClientRects();
+    assert.true(lines.length > 1, 'the label wraps');
+    let first = lines[0]!;
+    let mid = centre(caret('[data-test-wraps]').getBoundingClientRect());
+    let besideFirstLine = mid > first.top && mid < first.bottom;
+    assert.true(
+      besideFirstLine,
+      'wrapped: the caret sits beside the first line',
+    );
+  });
+
   test('an open Collapsible lifts its clip once the expand ends', async function (assert) {
     await renderComponent(
       class TestDriver extends GlimmerComponent {
@@ -353,23 +416,6 @@ module('Integration | pretui components', function (hooks) {
     }
   });
 
-  test("an invalid Textarea leaves its end inset to BoxelInput's validation icon column", async function (assert) {
-    await renderComponent(
-      class TestDriver extends GlimmerComponent {
-        <template>
-          <PretuiTextarea @invalid={{true}} data-test-invalid />
-        </template>
-      },
-    );
-
-    let textarea = document.querySelector<HTMLElement>('[data-test-invalid]')!;
-    assert.strictEqual(
-      textarea.style.paddingInlineEnd,
-      '',
-      'no inline end padding overrides the column BoxelInput reserves',
-    );
-  });
-
   test('a disabled Input drops the error edge', async function (assert) {
     await renderComponent(
       class TestDriver extends GlimmerComponent {
@@ -470,6 +516,33 @@ module('Integration | pretui components', function (hooks) {
     );
   });
 
+  test('a Menu keeps its popover text color where --foreground is reset', async function (assert) {
+    let noop = () => {};
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          {{! template-lint-disable no-inline-styles }}
+          <div
+            style='--popover: rgb(0, 0, 0); --popover-foreground: rgb(255, 255, 255); --foreground: rgb(0, 0, 0)'
+          >
+            <Menu
+              @open={{true}}
+              @items={{array (hash label='Open' onSelect=noop)}}
+            >
+              <:trigger>
+                <Button>Actions</Button>
+              </:trigger>
+            </Menu>
+          </div>
+        </template>
+      },
+    );
+
+    assert
+      .dom('[data-test-pretui-menu-panel] [role="menuitem"]')
+      .hasStyle({ color: 'rgb(255, 255, 255)' });
+  });
+
   test("a destructive Menu item takes the theme's -ink in light and dark", async function (assert) {
     let noop = () => {};
     await renderComponent(
@@ -481,7 +554,12 @@ module('Integration | pretui components', function (hooks) {
                 @open={{true}}
                 @items={{array
                   (hash label='Open' onSelect=noop)
-                  (hash label='Unpublish' destructive=true onSelect=noop)
+                  (hash
+                    label='Unpublish'
+                    icon='trash-2'
+                    destructive=true
+                    onSelect=noop
+                  )
                 }}
               >
                 <:trigger>
@@ -510,6 +588,11 @@ module('Integration | pretui components', function (hooks) {
         getComputedStyle(item).color,
         getComputedStyle(probe).color,
         `${theme}: the destructive item is --destructive-ink`,
+      );
+      assert.strictEqual(
+        getComputedStyle(item.querySelector('svg')!).color,
+        getComputedStyle(probe).color,
+        `${theme}: its icon matches its text`,
       );
     }
   });

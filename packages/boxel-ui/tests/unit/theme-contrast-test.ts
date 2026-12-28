@@ -1,7 +1,7 @@
 import {
-  type RGB,
   calculateContrast,
   calculateLuminance,
+  type RGB,
   targetContrast,
 } from '@cardstack/boxel-ui/helpers';
 import { module, test } from 'qunit';
@@ -17,6 +17,7 @@ const FILL_PAIRS: [fill: string, text: string][] = [
   ['destructive', 'destructive-foreground'],
   ['boxel-button-destructive-active-background', 'destructive-foreground'],
   ['popover', 'destructive-ink'],
+  ['popover', 'muted-foreground'],
 ];
 const INK_HUES = [
   'primary',

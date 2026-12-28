@@ -1,18 +1,20 @@
 /**
  * The tab token: what a prerender tab holds in place of the user's sessions
- * when an OAuth app (ADR 021) starts the work the tab does, a command or a
- * capture. The tab runs code the caller chose, so anything the tab holds can
- * reach the caller. A tab token reaches no further than the OAuth token
- * behind it (ADR 021 §1.5):
+ * when an OAuth app (ADR 021) starts the work the tab does, a command, a
+ * capture or a module check. The tab runs code the caller chose, so anything
+ * the tab holds can reach the caller. A tab token reaches no further than the
+ * OAuth grant behind it, on the routes its resource maps (ADR 021 §1.5):
  *
- * - It names the user and the OAuth grant it was minted for, never the OAuth
- *   token or its hash, so it can't be used at the token or revocation
- *   endpoints or linked back to the token.
+ * - It names the user, the OAuth grant it was minted for and the resource
+ *   that grant was checked against, never the OAuth token or its hash, so it
+ *   can't be used at the token or revocation endpoints or linked back to the
+ *   token.
  * - Wherever it is accepted, the grant is looked up on every call, as an
- *   access token's is, and the verified caller is the same `oauthCaller` an
- *   access token gives: the same route map, scope ceiling and policy guard
- *   apply, and the user's own permissions still decide. Disconnecting the app
- *   ends it on its next call.
+ *   access token's is, against the resource the token names, and the
+ *   verified caller is the same `oauthCaller` an access token gives: that
+ *   resource's route map, scope ceiling and policy guard apply, and the
+ *   user's own permissions still decide. Disconnecting the app ends it on its
+ *   next call.
  * - It expires when the work it was minted for would be given up on.
  * - It is signed under its own key (`oauthTabTokenSecret`), so every verifier
  *   of ordinary sessions, and of run tokens, refuses it on its signature.
@@ -20,7 +22,8 @@
  * One token is minted per realm the work may reach, carrying the realm and
  * the permissions the host reads from a session's claims to decide what it
  * offers; a realm reads the user's permissions fresh and never trusts that
- * claim. A capture's tokens allow reading only, whatever the grant allows.
+ * claim. A capture's and a module check's tokens allow reading only, whatever
+ * the grant allows.
  *
  * Deliberately a leaf module with no imports, so the realm, the realm server
  * and the worker can share it without pulling in the runtime-common barrel.
@@ -28,12 +31,23 @@
 
 export const OAUTH_TAB_TOKEN_SCOPE = 'oauth-tab';
 
-// The work a tab token was minted for.
-export type OAuthTabPurpose = 'run-command' | 'capture';
+// The work a tab token was minted for: a command, a capture, or a module
+// check (`/_prerender-module`).
+export type OAuthTabPurpose = 'run-command' | 'capture' | 'module-check';
+
+const OAUTH_TAB_PURPOSES: readonly OAuthTabPurpose[] = [
+  'run-command',
+  'capture',
+  'module-check',
+];
 
 export interface OAuthTabTokenClaim {
   // The OAuth grant's id, which every call checks.
   grant: string;
+  // The OAuth resource the grant was checked against when the work started:
+  // every call checks the grant against it, and meets its route map. A token
+  // without one is the Boxel API's (`oauthTabTokenContext`).
+  resource?: string;
   // The access token's scopes when the work started. A call admits only the
   // ones its grant still approves.
   scopes: string[];
@@ -48,6 +62,7 @@ export interface OAuthTabTokenContext {
   realm: string;
   realmServerURL: string;
   grantId: string;
+  resource: string;
   scopes: string[];
   purpose: OAuthTabPurpose;
   iat: number;
@@ -63,6 +78,11 @@ export type CreateOAuthTabAuth = (args: {
   userId: string;
   permissions: Record<string, string[]>;
   grantId: string;
+  // The OAuth resource the caller's grant was checked against. Left out, the
+  // tokens name none, which reads as the Boxel API: work whose resource is
+  // unknown can only be the Boxel API's, since only its controllers queue
+  // work for a tab token without naming one.
+  resource?: string;
   scopes: readonly string[];
   purpose: OAuthTabPurpose;
   permissionCeiling: 'read' | 'write';
@@ -124,16 +144,21 @@ export function oauthTabTokenOf(
 /**
  * The context of a verified tab token when its claims are well formed;
  * otherwise undefined. The signature and expiry are the verifier's to check
- * before this, and the grant is the caller's to check after.
+ * before this, and the grant is the caller's to check after. A token that
+ * names no resource is the Boxel API's, `boxelApiResource`: only the Boxel
+ * API's controllers mint one without naming it.
  */
-export function oauthTabTokenContext(claims: {
-  user?: unknown;
-  realm?: unknown;
-  realmServerURL?: unknown;
-  oauthTab?: unknown;
-  iat?: unknown;
-  exp?: unknown;
-}): OAuthTabTokenContext | undefined {
+export function oauthTabTokenContext(
+  claims: {
+    user?: unknown;
+    realm?: unknown;
+    realmServerURL?: unknown;
+    oauthTab?: unknown;
+    iat?: unknown;
+    exp?: unknown;
+  },
+  boxelApiResource: string,
+): OAuthTabTokenContext | undefined {
   let { user, realm, realmServerURL, oauthTab, iat, exp } = claims;
   if (
     typeof user !== 'string' ||
@@ -149,13 +174,20 @@ export function oauthTabTokenContext(claims: {
   ) {
     return undefined;
   }
-  let { grant, scopes, purpose } = oauthTab as Record<string, unknown>;
+  let {
+    grant,
+    resource = boxelApiResource,
+    scopes,
+    purpose,
+  } = oauthTab as Record<string, unknown>;
   if (
     typeof grant !== 'string' ||
     !grant ||
+    typeof resource !== 'string' ||
+    !resource ||
     !Array.isArray(scopes) ||
     !scopes.every((scope) => typeof scope === 'string' && scope) ||
-    (purpose !== 'run-command' && purpose !== 'capture')
+    !OAUTH_TAB_PURPOSES.includes(purpose as OAuthTabPurpose)
   ) {
     return undefined;
   }
@@ -164,19 +196,20 @@ export function oauthTabTokenContext(claims: {
     realm,
     realmServerURL,
     grantId: grant,
+    resource,
     scopes: scopes as string[],
-    purpose,
+    purpose: purpose as OAuthTabPurpose,
     iat,
     exp,
   };
 }
 
 // The most a tab token's purpose lets it do in a realm, over and above its
-// scopes: a capture only reads.
+// scopes: only a command may write; a capture and a module check only read.
 export function oauthTabPurposeCeiling(
   purpose: OAuthTabPurpose,
 ): 'read' | 'write' {
-  return purpose === 'capture' ? 'read' : 'write';
+  return purpose === 'run-command' ? 'write' : 'read';
 }
 
 // The realm permission ceiling a tab token's caller gets: the scopes' ceiling,

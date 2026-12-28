@@ -14,6 +14,7 @@ A real `<fieldset>` with a real `<legend>`. The legend names the group, and disa
 <:legend>         — the legend when it needs markup; wins over @legend
 <:default>        — the controls
 Element: HTMLFieldSetElement
+--pretui-fieldset-gap — the gap between parts (CSS knob)
 ```
 
 **Disabled is inheritance, not a broadcast.** `@disabled` puts the `disabled` attribute on the fieldset and nothing else; the browser then treats every form control inside as disabled, including ones the component never saw. A control inside does not have its own `disabled` set — it matches `:disabled` — so a caller that later re-enables the fieldset gets every control back at once.
@@ -21,6 +22,10 @@ Element: HTMLFieldSetElement
 **The legend is the first child** when there is one, which is where the platform reads the group's name from. Without `@legend` or a `<:legend>` block no `<legend>` is rendered at all, and the group is unnamed.
 
 **The description is a `<p>` with an id** the fieldset points at with `aria-describedby`; the attribute is absent when there is no description.
+
+**The body takes the type size of where the fieldset sits.** Only the legend and the description set a size; text and editors in the body inherit theirs from the surface, so a fieldset around a card's edit form doesn't shrink the form.
+
+**A hidden legend takes no space.** With `@hideLegend` the body (or the description) starts at the top of the fieldset.
 
 ## Prior art
 
@@ -45,11 +50,13 @@ Governing pattern: the HTML `<fieldset>` / `<legend>` pairing, which is what APG
 
 From the host theme, bare: `--foreground` (the legend), `--muted-foreground` (the description, and the legend while disabled).
 
-Kit tokens, each named once on the root: `--space-3` (the gap between legend, description and body, and between the controls), `--text-ui-md`, `--text-ui-sm` (the description), `--weight-strong` (the legend).
+Tokens: `--boxel-sp-xs` (the default gap); the type roles `--boxel-ui-label-font-size` (the legend) and `--boxel-caption-font-size` (the description).
 
-Fixed: the legend is body-size at the strong weight — the **Panel** header voice — with no uppercase treatment, so a stack of fieldsets reads as sections rather than eyebrows. The fieldset itself has no border, padding or background; the surface it sits on supplies those.
+Component knob: `--pretui-fieldset-gap` sets the gap between the parts — the description, the body and each control — and three quarters of it sits under a visible legend. It defaults to `var(--boxel-sp-xs)`. Set it on the fieldset (a `class` reaches its root) to match the forms beside it, e.g. `--pretui-fieldset-gap: var(--boxel-sp-lg)` for base's default field edit template.
 
-A theme retunes the legend voice through `--weight-strong` and `--text-ui-md`, and the rhythm through `--space-3`, in step with **FormSection**.
+Fixed: the legend takes the theme's label role size (`--boxel-ui-label-font-size`, the size of the **Field** labels it groups) at weight 600, so it reads as the group's name, with no uppercase treatment, so a stack of fieldsets reads as sections rather than eyebrows. The fieldset itself has no border, padding or background; the surface it sits on supplies those.
+
+A theme resizes the legend and description through its `label` and `caption` typography roles, and the default gap follows the spacing ladder (`--boxel-sp-*`); one fieldset retunes its rhythm through `--pretui-fieldset-gap`.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import type { ToolContext } from '@cardstack/runtime-common';
 import {
   generateJsonSchemaForCardType,
@@ -160,7 +162,13 @@ export default class PatchFieldsTool extends HostBaseTool<
             attributes: workingData.attributes,
             relationships: workingData.relationships,
           },
-          { doNotWaitForPersist: true },
+          {
+            doNotWaitForPersist: true,
+            clientRequestId: this.aiWriteClientRequestId(
+              'patch-fields',
+              `instance:${uuidv4()}`,
+            ),
+          },
         );
 
         if (result && 'errors' in result) {

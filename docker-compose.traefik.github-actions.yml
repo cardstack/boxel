@@ -1,0 +1,25 @@
+# Port overrides that scripts/start-traefik.sh applies on GitHub Actions.
+#
+# Some GitHub-hosted runners run GitHub's outbound-proxy on 127.0.0.2:443 from
+# boot (actions/runner-images#15496). On Linux, a listener on any one address
+# of a port makes a wildcard bind of that port fail, so the base file's
+# `443:443` can't be published there. A bind to another specific address
+# doesn't conflict with it, so 443 is published only on the addresses
+# Traefik's clients connect to:
+#
+# - loopback, for the browser and the services running on the runner
+#   (docker-compose.traefik.github-actions-ipv6.yml adds ::1 where the
+#   runner has it);
+# - the Docker host gateway, for Synapse, which maps the realm server's
+#   `.localhost` name to the host gateway and connects to Traefik on 443
+#   (packages/matrix/support/synapse/index.ts).
+#
+# `!override` replaces the base file's port list instead of merging into it,
+# so the other ports are repeated here unchanged.
+services:
+  traefik:
+    ports: !override
+      - "80:80"
+      - "127.0.0.1:443:443"
+      - "${BOXEL_TRAEFIK_HOST_GATEWAY_IP:?the Docker host gateway address}:443:443"
+      - "4230:4230"

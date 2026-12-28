@@ -45,8 +45,9 @@ const log = logger('outbound');
 // Which platform setting a response is measured against. The system-key path
 // (`_request-forward`, the OpenRouter passthrough, and the generation-cost
 // lookup either of them makes) carries image generation, whose responses run
-// to megabytes; `callApi` is a card's own declared request.
-export type ResponseSizePath = 'system-key' | 'call-api';
+// to megabytes; `callApi` is a card's own declared request; `mcp-upload` is a
+// file the MCP connector's `boxel_upload_file` fetches to store.
+export type ResponseSizePath = 'system-key' | 'call-api' | 'mcp-upload';
 
 export interface OutboundSettings {
   // Hosts that may be reached over plain HTTP and may resolve to a local
@@ -77,15 +78,26 @@ export const DEFAULT_OUTBOUND_SETTINGS: Readonly<OutboundSettings> =
     // Each sits above the largest legitimate response its path carries, with
     // room to grow. System-key carries OpenRouter image generations, base64
     // data URLs that have reached the mid-20s of MiB; `callApi` carries
-    // vendor JSON. The `outbound-guard` skill records the measured sizes and
-    // how to revisit them.
-    responseSizeCaps: { 'system-key': 64 * MiB, 'call-api': 10 * MiB },
+    // vendor JSON; `mcp-upload` the largest file the connector fetches,
+    // which each fetch lowers to the realm's limit for the file's kind. The
+    // `outbound-guard` skill records the measured sizes and how to revisit
+    // them.
+    responseSizeCaps: {
+      'system-key': 64 * MiB,
+      'call-api': 10 * MiB,
+      'mcp-upload': 10 * MiB,
+    },
   });
 
 let settings: OutboundSettings = { ...DEFAULT_OUTBOUND_SETTINGS };
 let dispatcher: Agent | undefined;
 
-export function configureOutbound(overrides: Partial<OutboundSettings>): void {
+// Settings to change, each cap on its own: a cap not named keeps its value.
+export type OutboundSettingsOverrides = Partial<
+  Omit<OutboundSettings, 'responseSizeCaps'>
+> & { responseSizeCaps?: Partial<OutboundSettings['responseSizeCaps']> };
+
+export function configureOutbound(overrides: OutboundSettingsOverrides): void {
   settings = {
     ...settings,
     ...overrides,
@@ -205,11 +217,20 @@ export function outboundSettingsFromEnv(
     env,
     'OUTBOUND_RESPONSE_CAP_CALL_API_BYTES',
   );
-  if (systemKeyCap !== undefined || callApiCap !== undefined) {
+  let mcpUploadCap = readPositiveInteger(
+    env,
+    'OUTBOUND_RESPONSE_CAP_MCP_UPLOAD_BYTES',
+  );
+  if (
+    systemKeyCap !== undefined ||
+    callApiCap !== undefined ||
+    mcpUploadCap !== undefined
+  ) {
     result.responseSizeCaps = {
       ...DEFAULT_OUTBOUND_SETTINGS.responseSizeCaps,
       ...(systemKeyCap !== undefined ? { 'system-key': systemKeyCap } : {}),
       ...(callApiCap !== undefined ? { 'call-api': callApiCap } : {}),
+      ...(mcpUploadCap !== undefined ? { 'mcp-upload': mcpUploadCap } : {}),
     };
   }
   return result;
@@ -286,7 +307,9 @@ export function startOutboundGuard({
       effective.totalTimeoutMs
     } maxRedirects=${effective.maxRedirects} responseSizeCap.system-key=${
       effective.responseSizeCaps['system-key']
-    } responseSizeCap.call-api=${effective.responseSizeCaps['call-api']}`,
+    } responseSizeCap.call-api=${
+      effective.responseSizeCaps['call-api']
+    } responseSizeCap.mcp-upload=${effective.responseSizeCaps['mcp-upload']}`,
   );
 }
 
@@ -307,6 +330,20 @@ export function recordedURL(url: string): string {
   try {
     let parsed = new URL(url);
     return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return '(invalid URL)';
+  }
+}
+
+// The URL an `outboundFetch` records. A file the MCP connector downloads may
+// carry its secret in the path, so for `mcp-upload` only the origin is
+// recorded.
+function recordedDestination(request: OutboundRequest): string {
+  if (request.sizePath !== 'mcp-upload') {
+    return recordedURL(request.url);
+  }
+  try {
+    return new URL(request.url).origin;
   } catch {
     return '(invalid URL)';
   }
@@ -544,6 +581,11 @@ export interface OutboundRequest {
   // the budget refuses throws `OutboundResponseTooLargeError` with
   // `byBudget` set.
   responseByteBudget?: number;
+  // Adds each part of the response to a total the call shares with others,
+  // such as an automation run's response bytes, before it is handed on, and
+  // answers false once that total is past its cap. The response is then
+  // refused as by its budget.
+  claimResponseBytes?: (bytes: number) => Promise<boolean>;
   // Who chose the destination: the platform (a `proxy_endpoints` row, a
   // platform OAuth client, a vendor's fixed token endpoint) or a user (a
   // card's declared request, a user's own OAuth client). A guard refusal of a
@@ -769,7 +811,10 @@ export async function outboundFetch(
   request: OutboundRequest,
 ): Promise<Response> {
   let scrubber = request.scrubber ?? new CredentialScrubber();
-  let context = sendContext(request.credential?.name, request.url);
+  let context = {
+    keyName: request.credential?.name,
+    url: recordedDestination(request),
+  };
   try {
     return await send(request, scrubber, context);
   } catch (error) {
@@ -867,10 +912,12 @@ async function send(
         request.responseByteBudget !== undefined &&
         request.responseByteBudget < sizeCap;
       let capped = await capResponseSize(response, {
-        destination: recordedURL(request.url),
+        destination: recordedDestination(request),
         sizePath: request.sizePath,
         cap: byBudget ? request.responseByteBudget! : sizeCap,
         byBudget,
+        claimResponseBytes: request.claimResponseBytes,
+        budget: request.responseByteBudget,
         timeout,
         hostname,
         callerSignal: request.signal,
@@ -955,6 +1002,8 @@ async function capResponseSize(
     sizePath,
     cap,
     byBudget,
+    claimResponseBytes,
+    budget,
     timeout,
     hostname,
     callerSignal,
@@ -966,6 +1015,8 @@ async function capResponseSize(
     cap: number;
     // The cap is the call's byte budget rather than its size cap.
     byBudget: boolean;
+    claimResponseBytes: ((bytes: number) => Promise<boolean>) | undefined;
+    budget: number | undefined;
     timeout: AbortSignal;
     hostname: string;
     callerSignal: AbortSignal | undefined;
@@ -1034,6 +1085,38 @@ async function capResponseSize(
         return;
       }
       bytes += result.value.byteLength;
+      let claimed = true;
+      if (claimResponseBytes) {
+        try {
+          claimed = await claimResponseBytes(result.value.byteLength);
+        } catch (error) {
+          finish('error');
+          reader.cancel().catch(() => undefined);
+          controller.error(error);
+          return;
+        }
+      }
+      if (!claimed) {
+        log.warn(
+          `outbound response over shared byte budget: ${describe} bytesRead=${bytes} refused=stream-reached-cap ${key}`,
+        );
+        finish('too-large');
+        reader.cancel().catch(() => undefined);
+        controller.error(
+          finalizeError(
+            new OutboundResponseTooLargeError(
+              hostname,
+              budget ?? cap,
+              'stream-reached-cap',
+              { byBudget: true, bytesRead: bytes },
+            ),
+            scrubber,
+            context,
+            callerSignal,
+          ),
+        );
+        return;
+      }
       if (bytes > cap) {
         log.warn(
           `outbound response over size cap: ${describe} bytesRead=${bytes} refused=stream-reached-cap ${key}`,

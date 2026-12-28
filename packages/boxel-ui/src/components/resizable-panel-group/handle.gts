@@ -5,8 +5,8 @@ import { tracked } from '@glimmer/tracking';
 import { modifier } from 'ember-modifier';
 
 import {
-  type ResizeHandlerAction,
   registerResizeHandle,
+  type ResizeHandlerAction,
 } from './utils/panel-resize-handle-registry.ts';
 import type {
   Orientation,
@@ -69,6 +69,8 @@ export default class Handle extends Component<Signature> {
         );
         border: none;
         padding: 2px;
+        /* Without it the browser takes a touch drag as a pan and cancels the pointer */
+        touch-action: none;
       }
 
       .separator-horizontal {

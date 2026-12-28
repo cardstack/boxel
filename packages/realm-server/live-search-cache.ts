@@ -4,6 +4,7 @@ import {
   type ResponseCacheSummary,
   type Query,
 } from '@cardstack/runtime-common';
+import { md5 } from 'super-fast-md5';
 import { searchRequestKeyHash } from './job-scoped-search-cache.ts';
 
 // Defaults are deliberately conservative: the TTL only needs to cover the
@@ -58,13 +59,34 @@ export type LiveSearchCacheSummary = ResponseCacheSummary;
 // query, or no rows — is that `policyScope`. Two callers share a body only
 // where every realm answered both of them the same way.
 //
+// That holds while a result's links and query fields are read from other
+// realms the same way for everyone. A served search reads them as its reader
+// (see `CrossRealmReader`), so a body that read another realm holds what that
+// realm let its reader have. Such a body is kept only under its reader's own
+// key, and once a query is seen to produce one, later requests for it look up
+// their reader's key from the start. A request that joined the computation
+// before that was known, and got a body made for someone else, takes an
+// admission slot again and computes its own.
+//
 // One deliberate looseness: `_federated-search` drops a realm that fails to
 // mount rather than failing the whole request, so a body computed during a
 // transient per-realm failure can be served to TTL-window stragglers. Those
 // callers would have received the same degraded body from their own compute
 // moments earlier; the short TTL bounds the recovery lag.
+// A body, and the reader it was made for where it read another realm as them.
+// `shared` says it was computed under the key every reader shares, which is
+// where such a body is never kept.
+type LiveSearchEntry = { body: string; reader?: string; shared: boolean };
+
+// How many queries the cache remembers as reading another realm, and for how
+// long. Forgetting one costs a request that joins a computation for another
+// reader a computation of its own, never a body it may not have.
+const PER_READER_QUERIES = 1024;
+const PER_READER_MEMORY_MS = 10 * 60_000;
+
 export class LiveSearchCache {
-  readonly #cache: TtlResponseCache<string>;
+  readonly #cache: TtlResponseCache<LiveSearchEntry>;
+  readonly #perReader = new Map<string, number>();
 
   constructor(opts?: {
     ttlMs?: number;
@@ -74,7 +96,7 @@ export class LiveSearchCache {
     // Test seam: when set, summaries go here instead of the logger.
     emitTelemetry?: (summary: LiveSearchCacheSummary) => void;
   }) {
-    this.#cache = new TtlResponseCache<string>({
+    this.#cache = new TtlResponseCache<LiveSearchEntry>({
       channel: LIVE_SEARCH_CACHE_CHANNEL,
       envPrefix: 'LIVE_SEARCH_CACHE',
       defaults: {
@@ -84,9 +106,33 @@ export class LiveSearchCache {
       },
       // Bodies are JSON and thus overwhelmingly single-byte characters, so
       // string length approximates heap cost.
-      sizeOf: (body) => body.length,
+      sizeOf: (entry) => entry.body.length,
+      retain: (entry) => entry.reader === undefined || !entry.shared,
       ...opts,
     });
+  }
+
+  #readsPerReader(sharedKey: string): boolean {
+    let until = this.#perReader.get(sharedKey);
+    if (until === undefined) {
+      return false;
+    }
+    if (until <= Date.now()) {
+      this.#perReader.delete(sharedKey);
+      return false;
+    }
+    return true;
+  }
+
+  #rememberPerReader(sharedKey: string): void {
+    this.#perReader.delete(sharedKey);
+    this.#perReader.set(sharedKey, Date.now() + PER_READER_MEMORY_MS);
+    if (this.#perReader.size > PER_READER_QUERIES) {
+      let oldest = this.#perReader.keys().next().value;
+      if (oldest !== undefined) {
+        this.#perReader.delete(oldest);
+      }
+    }
   }
 
   // `onOutcome` fires the moment the cache decides how it will satisfy the
@@ -95,19 +141,53 @@ export class LiveSearchCache {
   // the decision while the request is still in progress. The realm-server's
   // search admission uses it to hand back the slot of a request that holds no
   // result document of its own.
+  //
+  // `reader` names who the body is for, and says, once `populate` has
+  // resolved, whether that computation read another realm as them.
   async getOrPopulate(args: {
     realms: string[];
     query: Query;
     opts: unknown | undefined;
     populate: () => Promise<string>;
+    reader?: { key: string; readOtherRealm: () => boolean };
+    // Takes back the admission slot a joiner handed back, before a joiner
+    // that was handed a body made for another reader computes its own.
+    // Rejects to abandon the request.
+    reacquireSlot?: () => Promise<void>;
     onOutcome?: (outcome: LiveSearchOutcome) => void;
   }): Promise<{ body: string; outcome: LiveSearchOutcome }> {
+    let { reader } = args;
+    let sharedKey = searchRequestKeyHash(args.realms, args.query, args.opts);
+    let readerKey = md5(JSON.stringify([sharedKey, reader?.key ?? null]));
+    let compute = async (key: string): Promise<LiveSearchEntry> => {
+      let body = await args.populate();
+      if (!reader?.readOtherRealm()) {
+        return { body, shared: key === sharedKey };
+      }
+      if (key === sharedKey) {
+        this.#rememberPerReader(sharedKey);
+      }
+      return { body, reader: reader.key, shared: key === sharedKey };
+    };
+    let key = reader && this.#readsPerReader(sharedKey) ? readerKey : sharedKey;
     let { value, outcome } = await this.#cache.getOrPopulate({
-      key: searchRequestKeyHash(args.realms, args.query, args.opts),
-      populate: args.populate,
+      key,
+      populate: () => compute(key),
       ...(args.onOutcome ? { onOutcome: args.onOutcome } : {}),
     });
-    return { body: value, outcome };
+    if (value.reader === undefined || value.reader === reader?.key) {
+      return { body: value.body, outcome };
+    }
+    // Joined a computation made for another reader before this query was
+    // known to read another realm. Its admission slot went back as a
+    // joiner's, so it takes one again, and its outcome is this lookup's.
+    await args.reacquireSlot?.();
+    let own = await this.#cache.getOrPopulate({
+      key: readerKey,
+      populate: () => compute(readerKey),
+      ...(args.onOutcome ? { onOutcome: args.onOutcome } : {}),
+    });
+    return { body: own.value.body, outcome: own.outcome };
   }
 
   // Observability for tests and debugging.

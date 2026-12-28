@@ -4,7 +4,7 @@ import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { guidFor } from '@ember/object/internals';
-import { emit, firstDefined } from '../pretui-primitives';
+import { emit, firstDefined, restoreRadios } from '../pretui-primitives';
 
 export interface RadioOption {
   value: string;
@@ -34,6 +34,13 @@ export interface RadioGroupSignature {
   Element: HTMLDivElement;
 }
 
+// A disabled option's radio is natively disabled, so the browser skips it
+// with the arrows and ignores a click on it. The one exception is a disabled
+// option that is the selection, which only the owner can make: its radio is
+// checked and aria-disabled instead, so a screen reader hears what is
+// selected and Tab still lands on it. Safari keeps Tab out of a group whose
+// checked radio is natively disabled. `pick` ignores a disabled option, so
+// clicking it or pressing Space on it changes nothing.
 export class RadioGroup extends Component<RadioGroupSignature> {
   @tracked internal = this.args.defaultValue;
   generatedName = `${guidFor(this)}-rg`;
@@ -49,23 +56,38 @@ export class RadioGroup extends Component<RadioGroupSignature> {
   get value() {
     return this.args.value ?? this.internal;
   }
-  pick = (option: RadioOption) => {
+  pick = (option: RadioOption, event: Event) => {
+    // a form reset can uncheck the aria-disabled selection, so clicking it
+    // fires `change` again
+    if (option.disabled) {
+      return;
+    }
     if (this.args.value === undefined) {
       this.internal = option.value;
     }
     emit([this.args.onValueChange, this.args.onChange], option.value);
+    // controlled: move the radio back unless the owner took the new value
+    if (this.args.value !== undefined && this.args.value !== option.value) {
+      restoreRadios(event, this.value);
+    }
   };
   isOn = (option: RadioOption) => this.value === option.value;
-  isDisabled = (option: RadioOption) => this.groupDisabled || option.disabled;
+  isDisabled = (option: RadioOption) =>
+    Boolean(this.groupDisabled || (option.disabled && !this.isOn(option)));
+  // @disabled already disables every radio natively
+  isUnavailable = (option: RadioOption) =>
+    Boolean(option.disabled) && this.isOn(option) && !this.groupDisabled;
   <template>
+    {{! data-pretui-radios comes last so a caller can't replace it; restoreRadios needs it }}
     <div
       role='radiogroup'
       class='pretui-radiogroup'
       aria-label={{@label}}
       data-test-pretui-radio-group
       ...attributes
+      data-pretui-radios
     >
-      {{#each this.options as |option|}}
+      {{#each this.options key='value' as |option|}}
         <label
           class='pretui-choice'
           data-has-description={{if option.description 'true'}}
@@ -78,6 +100,7 @@ export class RadioGroup extends Component<RadioGroupSignature> {
             value={{option.value}}
             checked={{this.isOn option}}
             disabled={{this.isDisabled option}}
+            aria-disabled={{if (this.isUnavailable option) 'true'}}
             {{on 'change' (fn this.pick option)}}
           />
           {{#if option.description}}
@@ -137,18 +160,24 @@ export class RadioGroup extends Component<RadioGroupSignature> {
           width: 6px;
           height: 6px;
           border-radius: 50%;
-          /* the Switch's white knob, not ink-on-highlight — one selected
-             language across toggles (boxel-ui paints this dark; deliberate
-             delta for consistency with our Switch) */
+          /* a card-colored dot, not boxel-ui's ink-on-highlight */
           background: var(--card);
           box-shadow: 0 0 0 1px rgb(0 0 0 / 0.12);
         }
         .pretui-radio:hover:not(:checked):not(:disabled) {
           background: var(--pretui-control-hover, var(--hover));
         }
-        .pretui-radio:disabled {
-          opacity: 0.45;
+        .pretui-radio:is(:disabled, [aria-disabled='true']) {
+          opacity: var(--boxel-disabled-opacity);
           cursor: default;
+        }
+        .pretui-choice:has(.pretui-radio:is(:disabled, [aria-disabled='true'])) {
+          cursor: default;
+        }
+        /* a dimmed ring would fall below focus-indicator contrast; the
+           radio still announces itself unavailable */
+        .pretui-radio[aria-disabled='true']:focus-visible {
+          opacity: 1;
         }
         /* appearance: none discards the UA focus ring with the native look */
         .pretui-radio:focus-visible {

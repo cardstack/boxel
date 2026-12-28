@@ -229,7 +229,8 @@ it is a separate question you must answer before the mockup fixes a schema.
 
 - `run_lint({ path })` each file you wrote; then `run_parse()`,
   `run_evaluate()`, and `run_instantiate()` for the whole realm.
-- Fix what they report. **Do NOT write any `.test.gts` files** — tests
+- Fix what they report, including the `definition-syntax` warnings of a lint
+  that passed. **Do NOT write any `.test.gts` files** — tests
   belong to a separate hardening phase that runs later; this loop ships
   zero tests by design.
 

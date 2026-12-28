@@ -122,6 +122,7 @@ async function fetchRealmInfo(
       `Failed to parse realm info response from ${realmInfoURL} as JSON: ${
         err instanceof Error ? err.message : String(err)
       }`,
+      { cause: err },
     );
   }
   let realmInfo = (payload as { data?: { attributes?: RealmInfo } })?.data

@@ -7,6 +7,8 @@ import { module, test } from 'qunit';
 import {
   CATALOG_REALM_PREFIX,
   SupportedMimeType,
+  type LintArgs,
+  type LintResult,
   type Realm,
 } from '@cardstack/runtime-common';
 import {
@@ -21,10 +23,14 @@ import {
   LOCAL_SOURCE_URL_PREFIX,
 } from '@cardstack/runtime-common/matrix-constants';
 
+import type { HostURL } from '@cardstack/runtime-common/realm-operations';
+
+import ENV from '@cardstack/host/config/environment';
 import type MessageTool from '@cardstack/host/lib/matrix-classes/message-tool';
 import runRealmCode from '@cardstack/host/lib/realm-runner/runner';
 import { FOUND_CARD_SHAPE } from '@cardstack/host/lib/realm-runner/surfaces';
 import type { TelemetryEventInput } from '@cardstack/host/services/client-telemetry';
+import { HostURLRequestError } from '@cardstack/host/services/realm-server';
 import RunRealmCodeTool from '@cardstack/host/tools/run-realm-code';
 
 import {
@@ -39,6 +45,7 @@ import {
   setupRealmServerEndpoints,
   withCachedRealmSetup,
 } from '../../helpers';
+import { setupFeatureFlag } from '../../helpers/feature-flags';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { setupRenderingTest } from '../../helpers/setup';
 
@@ -682,8 +689,8 @@ return await realm.capture('seen.json');`,
     // the realm's lint deletes unused base imports; the test realm's lint
     // passes text through, so this one does just that
     let passThrough = adapter.lintStub;
-    adapter.lintStub = async (request: Request) => ({
-      output: (await request.text()).replace(unusedImport, ''),
+    adapter.lintStub = async ({ source }: LintArgs) => ({
+      output: source.replace(unusedImport, ''),
       fixed: true,
       messages: [],
     });
@@ -722,6 +729,163 @@ return await realm.capture('seen.json');`,
       'the file was not written',
     );
     adapter.lintStub = passThrough;
+  });
+
+  test('a module is linted under its path in the realm', async function (assert) {
+    let toolService = getService('tool-service');
+    let filenames: string[] = [];
+    let passThrough = adapter.lintStub;
+    adapter.lintStub = async ({
+      source,
+      filename,
+    }: LintArgs): Promise<LintResult> => {
+      filenames.push(filename!);
+      return { output: source, fixed: false, messages: [] };
+    };
+    try {
+      await new RunRealmCodeTool(toolService.toolContext).execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code: `await realm.fs.writeText('orders/my order.gts', 'export const a = 1;\\n');`,
+      });
+    } finally {
+      adapter.lintStub = passThrough;
+    }
+    assert.deepEqual(filenames, ['orders/my order.gts']);
+  });
+
+  test('a definition outside the supported syntax is saved and reported, while another lint error stops the save', async function (assert) {
+    let toolService = getService('tool-service');
+    let cardService = getService('card-service');
+    let command = new RunRealmCodeTool(toolService.toolContext);
+    let syntaxMessage = 'is not supported (js-compute: the link)';
+    let run = (code: string) =>
+      command.execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code,
+      });
+    let read = (path: string) =>
+      cardService.getSource(new URL(`${testRealmURL}${path}`));
+    // This lint reports each `rejected` or `rejected-<n>` in a module, by
+    // name, as a definition outside the supported syntax, and each `missing` as an undefined name.
+    let severity: 1 | 2 = 1;
+    let passThrough = adapter.lintStub;
+    adapter.lintStub = async ({ source }: LintArgs): Promise<LintResult> => ({
+      output: source,
+      fixed: false,
+      messages: [
+        ...[...source.matchAll(/rejected(?:-\d+)?/g)].map((match) => ({
+          ruleId: '@cardstack/boxel/definition-syntax',
+          message: `${match[0]} ${syntaxMessage}`,
+          severity,
+          line: source.slice(0, match.index).split('\n').length,
+          column: 1,
+        })),
+        ...[...source.matchAll(/missing/g)].map(() => ({
+          ruleId: 'no-undef',
+          message: 'the name is not defined',
+          severity: 2 as const,
+          line: 1,
+          column: 1,
+        })),
+      ],
+    });
+
+    try {
+      let result = await run(
+        `await realm.fs.writeText('syntax.gts', "export const a = 'rejected';\\n");`,
+      );
+      assert.strictEqual(result.files[0]?.status, 'saved');
+      assert.true(
+        result.files[0]?.detail?.includes(syntaxMessage),
+        'the result carries a warning',
+      );
+
+      severity = 2;
+      result = await run(
+        `await realm.fs.replace('syntax.gts', 'const a', 'const b');`,
+      );
+      assert.strictEqual(result.files[0]?.status, 'saved');
+      assert.true(
+        result.files[0]?.detail?.includes(syntaxMessage),
+        'the result carries an error, which did not stop the save',
+      );
+      assert.strictEqual(
+        (await read('syntax.gts')).content,
+        "export const b = 'rejected';\n",
+      );
+
+      let many = [
+        '// rejected',
+        '// allowed',
+        '// rejected',
+        ...Array.from({ length: 11 }, (_, i) => `// rejected-${i + 1}`),
+        '',
+      ].join('\n');
+      result = await run(
+        `await realm.fs.writeText('many.gts', ${JSON.stringify(many)});`,
+      );
+      let detail = result.files[0]?.detail ?? '';
+      assert.true(
+        detail.includes(`: lines 1, 3 rejected ${syntaxMessage}`),
+        'a message reported twice is named once, with both lines',
+      );
+      assert.strictEqual(
+        detail.split(syntaxMessage).length - 1,
+        10,
+        'ten distinct messages are named',
+      );
+      assert.true(
+        detail.endsWith('; and 2 more messages'),
+        'the rest are counted',
+      );
+
+      result =
+        await run(`await realm.fs.writeText('fixed.gts', '// rejected\\n');
+await realm.fs.replace('fixed.gts', 'rejected', 'allowed');
+await realm.fs.writeText('replaced.gts', '// rejected\\n');
+await realm.fs.delete('replaced.gts');
+await realm.fs.copy('pet.gts', 'replaced.gts');`);
+      assert.deepEqual(
+        result.files.map((file) => [
+          file.fileUrl,
+          file.status,
+          file.detail?.includes(syntaxMessage),
+        ]),
+        [
+          [`${testRealmURL}fixed.gts`, 'saved', false],
+          [`${testRealmURL}replaced.gts`, 'saved', false],
+        ],
+        'only what lint said about the text each file now holds is reported',
+      );
+
+      await assert.rejects(
+        run(`await realm.fs.writeText('partial.gts', '// rejected\\n');
+throw new Error('stop here');`),
+        (error: Error) =>
+          error.message.includes(`${testRealmURL}partial.gts`) &&
+          error.message.includes(syntaxMessage),
+        'a failed run reports on the files it had saved',
+      );
+
+      await assert.rejects(
+        run(
+          `await realm.fs.writeText('refused.gts', '// rejected missing\\n');`,
+        ),
+        (error: Error) =>
+          error.message.includes('no-undef') &&
+          !error.message.includes(syntaxMessage),
+        'the refusal names only the error that stopped the save',
+      );
+      assert.strictEqual(
+        (await read('refused.gts')).status,
+        404,
+        'nothing was saved',
+      );
+    } finally {
+      adapter.lintStub = passThrough;
+    }
   });
 
   test('opens the card the script returns to show', async function (assert) {
@@ -1275,12 +1439,22 @@ return messages;`,
     );
   });
 
-  test('the tool description names the call that indexes a card that is not indexed, and rules out editing the card for it', function (assert) {
+  test('the tool description names the call that indexes a card that is not indexed, for a user who can write, and the calls the run refuses without direct access', function (assert) {
     let { description } = new RunRealmCodeTool(
       getService('tool-service').toolContext,
     );
     assert.true(
-      description.includes("realm.index.invalidate('<card path>.json')"),
+      description.includes(
+        "where the user can write, run realm.index.invalidate('<card path>.json')",
+      ),
+      description,
+    );
+    assert.true(
+      description.includes(
+        'The run refuses some calls before they start: realm.images.generate ' +
+          'and realm.index.* without direct write access to the workspace, ' +
+          'and realm.fs.list without direct read access',
+      ),
       description,
     );
     assert.true(
@@ -1583,6 +1757,19 @@ try {
         code: `await realm.fs.writeText('a.md', 'x');`,
       }),
       'a run that deletes nothing keeps the room mode',
+    );
+    assert.deepEqual(
+      RunRealmCodeTool.clickReasonsFor({
+        code: `await realm.fs.delete('notes/first.md');`,
+      }),
+      [
+        {
+          call: 'realm.fs.delete',
+          reason:
+            "Deletes a file. If the workspace's history is recorded, it can be restored from there.",
+        },
+      ],
+      'the approval panel says a deleted file can be restored only where history is recorded',
     );
   });
 
@@ -3127,6 +3314,194 @@ await workspaces['del' + 'ete']('${oldWorkspace}');`;
     assert.deepEqual(deleteRealmCalls, [], 'no realm is deleted');
   });
 
+  // Stands in for the realm server's host URL routes. Each claim, mount and
+  // unmount is recorded in the order the run made it.
+  function stubHostURLs(
+    options: { unmountRefusal?: string; mountFailure?: string } = {},
+  ) {
+    let calls: string[] = [];
+    let mounted: HostURL[] = [];
+    let realmServer = getService('realm-server');
+    realmServer.listHostURLs = async () => ({
+      hostURLs: mounted,
+      boxelSpaceURL: undefined,
+    });
+    realmServer.checkHomePage = async () => ({
+      homeCardReadable: true,
+      unloadableModules: [],
+      anonymousCanView: true,
+    });
+    realmServer.checkDomainAvailability = async (subdomain: string) => ({
+      available: true,
+      hostname: `${subdomain}.${ENV.publishedRealmBoxelSiteDomain}`,
+    });
+    realmServer.claimBoxelDomain = async (
+      _realmURL: string,
+      hostname: string,
+    ) => {
+      calls.push(`claim ${hostname}`);
+      return {};
+    };
+    realmServer.mountHostURL = async (realmURL: string, url: string) => {
+      if (options.mountFailure) {
+        throw new HostURLRequestError(500, options.mountFailure);
+      }
+      calls.push(`mount ${realmURL} ${url}`);
+      let hostURL: HostURL = {
+        id: `host-url-${mounted.length + 1}`,
+        realmURL,
+        url,
+        kind: 'site-name',
+        isCanonical: mounted.length === 0,
+      };
+      mounted.push(hostURL);
+      return hostURL;
+    };
+    realmServer.unmountHostURL = async (id: string) => {
+      if (options.unmountRefusal) {
+        throw new HostURLRequestError(422, options.unmountRefusal);
+      }
+      calls.push(`unmount ${id}`);
+    };
+    return calls;
+  }
+
+  test('realm.hostURLs.mount refuses when the hostModeV2 flag is off', async function (assert) {
+    let calls = stubHostURLs();
+    let command = new RunRealmCodeTool(getService('tool-service').toolContext);
+
+    await assert.rejects(
+      command.execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code: `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+      }),
+      /the hostModeV2 feature flag is off/,
+    );
+    assert.deepEqual(calls, [], 'nothing is claimed or mounted');
+  });
+
+  module('realm.hostURLs', function (hooks) {
+    setupFeatureFlag(hooks, 'hostModeV2');
+
+    test('a script that mounts or unmounts a host URL always waits for the user', function (assert) {
+      assert.true(
+        RunRealmCodeTool.neverAutoExecutesFor({
+          code: `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+        }),
+        'a run that names realm.hostURLs.mount waits for a click',
+      );
+      assert.true(
+        RunRealmCodeTool.neverAutoExecutesFor({
+          code: `await realm.hostURLs.unmount('https://my-site.example/');`,
+        }),
+        'a run that names realm.hostURLs.unmount waits for a click',
+      );
+    });
+
+    test('realm.hostURLs.mount claims a site name and mounts the run workspace there', async function (assert) {
+      let calls = stubHostURLs();
+      let command = new RunRealmCodeTool(
+        getService('tool-service').toolContext,
+      );
+      let siteURL = `https://my-site.${ENV.publishedRealmBoxelSiteDomain}/`;
+
+      let result = await command.execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code: `return await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+      });
+
+      assert.deepEqual(calls, [
+        `claim my-site.${ENV.publishedRealmBoxelSiteDomain}`,
+        `mount ${testRealmURL} ${siteURL}`,
+      ]);
+      assert.deepEqual(JSON.parse(result.scriptResult!), {
+        url: siteURL,
+        kind: 'site-name',
+        isCanonical: true,
+      });
+      assert.deepEqual(
+        result.hostURLActions,
+        [`Mounted ${siteURL}`],
+        'the result names the mount, also for a script that returns nothing',
+      );
+    });
+
+    test('realm.hostURLs.unmount gives the realm server’s reason unchanged, and the failed run names the mount it made', async function (assert) {
+      let refusal =
+        'Set another host URL as canonical before you unmount this one.';
+      let calls = stubHostURLs({ unmountRefusal: refusal });
+      let command = new RunRealmCodeTool(
+        getService('tool-service').toolContext,
+      );
+      let siteURL = `https://my-site.${ENV.publishedRealmBoxelSiteDomain}/`;
+
+      await assert.rejects(
+        command.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code: `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });
+await realm.hostURLs.unmount('my-site.${ENV.publishedRealmBoxelSiteDomain}');`,
+        }),
+        (error: Error) =>
+          error.message.includes(refusal) &&
+          error.message.includes(
+            `Host URL changes this run already made: Mounted ${siteURL}`,
+          ),
+      );
+      assert.notOk(
+        calls.some((call) => call.startsWith('unmount')),
+        'nothing is unmounted',
+      );
+    });
+
+    test('a mount that fails after its site name was claimed says the name stays claimed', async function (assert) {
+      let calls = stubHostURLs({ mountFailure: 'The server failed.' });
+      let command = new RunRealmCodeTool(
+        getService('tool-service').toolContext,
+      );
+      let hostname = `my-site.${ENV.publishedRealmBoxelSiteDomain}`;
+
+      await assert.rejects(
+        command.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code: `await realm.hostURLs.mount({ kind: 'site-name', name: 'my-site' });`,
+        }),
+        (error: Error) =>
+          error.message.includes('The server failed.') &&
+          error.message.includes(
+            `The site name ${hostname} was claimed for this workspace before the mount, and it stays claimed`,
+          ),
+      );
+      assert.deepEqual(calls, [`claim ${hostname}`]);
+    });
+
+    test('a script that reaches realm.hostURLs.mount another way is refused', async function (assert) {
+      let calls = stubHostURLs();
+      let command = new RunRealmCodeTool(
+        getService('tool-service').toolContext,
+      );
+      let code = `let hostURLs = realm.hostURLs;
+await hostURLs['mo' + 'unt']({ kind: 'site-name', name: 'my-site' });`;
+
+      assert.false(
+        RunRealmCodeTool.neverAutoExecutesFor({ code }),
+        'this run would not wait for a click',
+      );
+      await assert.rejects(
+        command.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code,
+        }),
+        /must be called by that name/,
+      );
+      assert.deepEqual(calls, [], 'nothing is claimed or mounted');
+    });
+  });
+
   // The realm server does the indexing; these record what the run asked for.
   function stubIndexing() {
     let calls: { action: string; realm: string; urls?: string[] }[] = [];
@@ -4062,6 +4437,11 @@ const PATIENT_MODULE = `
 
     @operation static chart = { base: 'read' };
 
+    @operation static consult = {
+      base: 'callApi',
+      url: 'https://api.example.com/consults',
+    };
+
     @operation static northWard = {
       base: 'query',
       query: { filter: { on: () => Patient, eq: { ward: 'north' } } },
@@ -4369,8 +4749,8 @@ return refused;`,
         JSON.parse(result.scriptResult!),
         `Card is not indexed: ${testRealmURL}Pet/unindexed. Its file ` +
           `Pet/unindexed.json is in the workspace, and the workspace is not ` +
-          `indexing, so reading the card again will not find it. You can ` +
-          `only read this workspace, so tell the user that ` +
+          `indexing, so reading the card again will not find it. You can't ` +
+          `write this workspace directly, so tell the user that ` +
           `Pet/unindexed.json needs indexing again by someone who can ` +
           `write to it`,
       );
@@ -6203,7 +6583,7 @@ try {
 
       assert.strictEqual(
         JSON.parse(result.scriptResult!),
-        '"transferTo" is not an operation Patient carries on the type itself: it acts on one of its cards, so it is invoked on that card. On the type it carries: create',
+        '"transferTo" is not an operation Patient carries on the type itself: it acts on one of its cards, so it is invoked on that card. On the type it carries: consult, create',
       );
     });
 
@@ -6374,6 +6754,173 @@ await realm.operations.invokeBatchOperation([
       );
     });
 
+    // How many `_operations` requests for `operation` the realm has at once
+    // while the script runs. Each is held until `openAt` are out at once, or
+    // for a second when that many never are.
+    async function mostAtOnce(operation: string, code: string, openAt = 2) {
+      let url = `${testRealmURL}_operations`;
+      let inFlight = 0;
+      let most = 0;
+      let open!: () => void;
+      let opened = new Promise<void>((resolve) => (open = resolve));
+      let handler = async (request: Request) => {
+        if (request.url !== url) {
+          return null;
+        }
+        let body = await request.clone().text();
+        if (!body.includes(`"${operation}"`)) {
+          return null;
+        }
+        inFlight += 1;
+        most = Math.max(most, inFlight);
+        if (inFlight === openAt) {
+          open();
+        }
+        await Promise.race([
+          opened,
+          new Promise((resolve) => setTimeout(resolve, 1000)),
+        ]);
+        inFlight -= 1;
+        return null;
+      };
+      let network = getService('network');
+      network.virtualNetwork.mount(handler, { prepend: true });
+      try {
+        await run(code);
+      } finally {
+        network.virtualNetwork.unmount(handler);
+      }
+      return most;
+    }
+
+    test('callApi operations a script sends together are out at the same time, and writes still go one at a time', async function (assert) {
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled([
+  realm.operations.invoke('Patient/ana', 'consult'),
+  realm.operations.invoke('Patient/ben', 'consult'),
+]);`,
+        ),
+        2,
+        'the second callApi is sent while the first waits for its answer',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'transferTo',
+          `
+await Promise.all([
+  realm.operations.invoke('Patient/ana', 'transferTo', { ward: 'ICU' }),
+  realm.operations.invoke('Patient/ben', 'transferTo', { ward: 'ICU' }),
+]);`,
+        ),
+        1,
+        'the second write is sent only once the first is answered',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled([
+  realm.operations.invokeBatchOperation([
+    { path: 'Patient/ana', operation: 'consult' },
+    { path: 'Patient/ben', operation: 'transferTo', payload: { ward: 'ICU' } },
+  ]),
+  realm.operations.invoke('Patient/cleo', 'consult'),
+]);`,
+        ),
+        1,
+        'a batch that writes holds the queue, though it also asks a callApi',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+const type = { module: './patient', name: 'Patient' };
+await Promise.allSettled([
+  realm.operations.invoke(type, 'consult'),
+  realm.operations.invoke(type, 'consult'),
+]);`,
+        ),
+        2,
+        'a callApi on a type is sent while another waits for its answer',
+      );
+    });
+
+    test('a run has at most 8 callApi operations out at once', async function (assert) {
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled(
+  ['ana', 'ben', 'cleo', 'dev', 'ana', 'ben', 'cleo', 'dev', 'ana'].map(
+    (name) => realm.operations.invoke('Patient/' + name, 'consult'),
+  ),
+);`,
+          Infinity,
+        ),
+        8,
+      );
+    });
+
+    test('Stop waits for the callApi operations a run has out', async function (assert) {
+      let url = `${testRealmURL}_operations`;
+      let out = 0;
+      let answered = false;
+      let release!: () => void;
+      let released = new Promise<void>((resolve) => (release = resolve));
+      let handler = async (request: Request) => {
+        if (request.url !== url) {
+          return null;
+        }
+        if (!(await request.clone().text()).includes('"consult"')) {
+          return null;
+        }
+        out += 1;
+        await released;
+        answered = true;
+        return null;
+      };
+      let network = getService('network');
+      network.virtualNetwork.mount(handler, { prepend: true });
+      try {
+        let command = new RunRealmCodeTool(
+          getService('tool-service').toolContext,
+        );
+        let endedBeforeAnswers: boolean | undefined;
+        let ended = command
+          .execute({
+            realm: testRealmURL,
+            roomId: '!room:example.com',
+            code: `
+await Promise.allSettled([
+  realm.operations.invoke('Patient/ana', 'consult'),
+  realm.operations.invoke('Patient/ben', 'consult'),
+]);`,
+          })
+          .then(
+            () => 'returned',
+            (error: Error) => error.message,
+          )
+          .finally(() => (endedBeforeAnswers = !answered));
+        await waitUntil(() => out === 2, { timeout: 10000 });
+        command.stop();
+        // Past Stop's grace, after which only the run's own calls hold it.
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+        release();
+        let outcome = await ended;
+        assert.true(/stopped/i.test(outcome), outcome);
+        assert.false(
+          endedBeforeAnswers,
+          'the run ends only once the realm has answered its callApi operations',
+        );
+      } finally {
+        release();
+        network.virtualNetwork.unmount(handler);
+      }
+    });
+
     test('a read-based operation answers the document', async function (assert) {
       let result = await run(`
 let answer = await realm.operations.invoke('Patient/ana', 'chart');
@@ -6396,7 +6943,7 @@ try {
 
       assert.strictEqual(
         JSON.parse(result.scriptResult!),
-        '"discharge" is not an operation Patient declares. It declares: amend, chart, recordVitals, transferTo',
+        '"discharge" is not an operation Patient declares. It declares: amend, chart, consult, recordVitals, transferTo',
       );
     });
 

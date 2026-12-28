@@ -9,19 +9,19 @@ import { tracked } from '@glimmer/tracking';
 
 import HistoryIcon from '@cardstack/boxel-icons/history';
 import { AgentMark } from '@cardstack/pretui/components/agent-mark';
+import { not } from '@cardstack/pretui/helpers';
 
 import { restartableTask } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 import { Velcro } from 'ember-velcro';
 
-import {
-  ContextButton,
-  LoadingIndicator,
-} from '@cardstack/boxel-ui/components';
-import { cssVar, not } from '@cardstack/boxel-ui/helpers';
+import { LoadingIndicator } from '@cardstack/boxel-ui/components';
+import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import type { ResolvedCodeRef } from '@cardstack/runtime-common';
 import { aiBotUsername } from '@cardstack/runtime-common';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 import ENV from '@cardstack/host/config/environment';
 
@@ -106,15 +106,14 @@ export default class AiAssistantPanel extends Component<Signature> {
               as |pastSessionsLoading|
             }}
               <ContextButton
-                title='Past Sessions'
                 class='button past-sessions-button
                   {{if
                     this.hasOtherActiveSessions
                     "has-other-active-sessions"
                   }}'
                 @icon={{HistoryIcon}}
-                @label='Past Sessions'
-                @size='extra-small'
+                @label='Past sessions'
+                @size='base'
                 @variant='ghost'
                 @width='14'
                 @height='14'
@@ -128,12 +127,11 @@ export default class AiAssistantPanel extends Component<Signature> {
               />
             {{/let}}
             <ContextButton
-              title='Close AI Assistant'
               @icon='close'
-              @size='extra-small'
+              @size='base'
               @width='18'
               @height='18'
-              @label='close ai assistant'
+              @label='Close AI assistant'
               @variant='ghost'
               class='button'
               {{on 'click' @onClose}}
@@ -226,8 +224,8 @@ export default class AiAssistantPanel extends Component<Signature> {
            The panel is dark, so map them onto Boxel values that read on
            --boxel-ai-purple; without this they fall back to light-theme
            literals. Everything Pret UI inside the panel inherits these. */
-        /* the assistant's roles: an ink ladder, four states, four type
-           sizes, a 4 px space scale and three radii. Components read these
+        /* the assistant's roles: an ink ladder, six type sizes, a 4 px
+           space scale and three radii. Components read these
            roles; this block is the Boxel dark theme's values for them. */
         /* on the panel, its cards and its insets: ink-1 ≥ 11:1, ink-2 ≥ 7:1,
            ink-3 ≥ 4.5:1 at 11 px */
@@ -238,9 +236,6 @@ export default class AiAssistantPanel extends Component<Signature> {
         --pretui-toolrow-settled-ink: var(--ink-2);
         --muted-foreground: var(--ink-2);
         --subtle-foreground: var(--ink-3);
-        --state-live: var(--boxel-highlight);
-        --state-attention: #f0b44c;
-        --state-failed: #f07272;
         /* type: reading, UI, caption, heading, display, data */
         --type-read: 14px;
         --leading-read: 22px;
@@ -254,8 +249,11 @@ export default class AiAssistantPanel extends Component<Signature> {
         --leading-display: 28px;
         --type-data: 12px;
         --leading-data: 18px;
-        /* the names Pret UI's components read, until they read the theme
-           contract */
+        /* the names Pret UI's components read: the --pretui-size-* steps,
+           and --text-ui-* for those that don't read the steps yet */
+        --pretui-size-xs: var(--type-caption);
+        --pretui-size-s: var(--type-caption);
+        --pretui-size-m: var(--type-ui);
         --text-ui-xs: var(--type-caption);
         --text-ui-sm: var(--type-caption);
         --text-ui-md: var(--type-ui);
@@ -326,6 +324,7 @@ export default class AiAssistantPanel extends Component<Signature> {
         --pretui-primary-ink: var(--boxel-highlight);
         --pretui-link: var(--boxel-highlight);
         --success: var(--boxel-highlight);
+        --success-foreground: var(--boxel-dark);
         --success-ink: var(--boxel-highlight);
         --destructive: var(--boxel-danger);
         --destructive-ink: color-mix(
@@ -333,11 +332,6 @@ export default class AiAssistantPanel extends Component<Signature> {
           var(--boxel-danger) 55%,
           var(--boxel-light)
         );
-        /* amber is the panel's one "needs you" color: the row's gate, its
-           ring and the composer cap's waiting dot all speak it; teal is
-           spent only on the moment's one primary action */
-        --pretui-attention: var(--state-attention);
-        --pretui-attention-ink: var(--state-attention);
         /* the message box: a tinted light, raised on the dark panel, so it
            is the one thing that reads as "yours to write in"; its status is
            a dark cap on its top edge */
@@ -361,7 +355,6 @@ export default class AiAssistantPanel extends Component<Signature> {
           var(--boxel-light) 16%,
           var(--boxel-ai-purple)
         );
-        --ai-composer-attention: var(--pretui-attention);
         --font-mono: var(--boxel-monospace-font-family);
         --pretui-code-string: #a8e6a1;
         --pretui-code-number: #f7b07a;
@@ -437,7 +430,10 @@ export default class AiAssistantPanel extends Component<Signature> {
         padding: var(--ai-assistant-panel-padding);
 
         display: grid;
-        grid-template-columns: 20px minmax(0, 1fr) repeat(3, 1.75rem);
+        grid-template-columns: 20px minmax(0, 1fr) repeat(
+            3,
+            var(--boxel-button-sm)
+          );
         align-items: center;
         gap: var(--boxel-sp-4xs);
         /* the header's actions are quiet: teal is spent on the moment's one
@@ -485,21 +481,7 @@ export default class AiAssistantPanel extends Component<Signature> {
       }
 
       .button {
-        --host-outline-offset: 2px;
         position: relative;
-        width: 1.75rem;
-        height: 1.75rem;
-        border-radius: 0.5rem;
-        color: inherit;
-      }
-      .button:hover,
-      .button[aria-expanded='true'] {
-        color: var(--boxel-light);
-        background-color: color-mix(
-          in oklch,
-          var(--boxel-light) 10%,
-          transparent
-        );
       }
       .button :deep(svg) {
         stroke-width: 2;
@@ -591,8 +573,7 @@ export default class AiAssistantPanel extends Component<Signature> {
     return this.aiAssistantPanelService.aiSessionRooms
       .filter((session) => session.roomId !== this.roomResource?.roomId)
       .some((session) => {
-        let isSessionActive = false;
-        isSessionActive =
+        let isSessionActive =
           this.matrixService.getLastActiveTimestamp(
             session.roomId,
             session.lastActiveTimestamp,

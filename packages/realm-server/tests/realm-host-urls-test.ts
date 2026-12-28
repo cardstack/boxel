@@ -3,7 +3,11 @@ const { module, test } = QUnit;
 import { basename, join } from 'path';
 import { mkdirSync, writeFileSync } from 'fs';
 import type { SuperTest, Test } from 'supertest';
-import type { DBAdapter, Realm } from '@cardstack/runtime-common';
+import type {
+  DBAdapter,
+  ExecuteOptions,
+  Realm,
+} from '@cardstack/runtime-common';
 import { param, query, SupportedMimeType } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import type { RealmHttpServer as Server, RealmServer } from '../server.ts';
@@ -12,6 +16,7 @@ import { insertPermissions } from '@cardstack/runtime-common/db-queries/realm-pe
 import {
   closeServer,
   realmConfigCardJSON,
+  setupDB,
   setupPermissionedRealmCached,
 } from './helpers/index.ts';
 import {
@@ -409,6 +414,90 @@ module(basename(import.meta.filename), function () {
     });
   });
 
+  module('HostURLResolver.renderedAgainstURLs', function (hooks) {
+    const INDEX = 'prerendered_html_rendered_against_url_index';
+    const realmA = 'https://realms.example.test/a/';
+    const realmB = 'https://realms.example.test/b/';
+    let dbAdapter: PgAdapter;
+
+    setupDB(hooks, {
+      beforeEach: async (adapter) => {
+        dbAdapter = adapter;
+      },
+    });
+
+    async function insertRows(
+      realmURL: string,
+      count: number,
+      renderedAgainstURL: string | null,
+      isDeleted = false,
+    ) {
+      await dbAdapter.execute(
+        `INSERT INTO prerendered_html
+           (url, file_alias, realm_url, type, generation, deps, rendered_against_url, is_deleted)
+         SELECT $1 || md5(random()::text) || '.json', $1 || g, $1, 'instance', 1, '[]', $2, $3
+         FROM generate_series(1, $4) g`,
+        { bind: [realmURL, renderedAgainstURL, isDeleted, count] },
+      );
+    }
+
+    // Most rows were rendered against their realm's own URL, as every render
+    // records today. With statistics gathered over them, a plain SELECT
+    // DISTINCT with the index's predicate plans as a full read of the table.
+    test('reads the distinct URLs from the partial index, not the table', async function (assert) {
+      await insertRows(realmA, 2000, realmA);
+      await insertRows(realmA, 30, 'https://one.example.test/');
+      await insertRows(realmA, 20, 'https://another.example.test/');
+      await insertRows(realmB, 10, 'https://b.example.test/');
+      await insertRows(realmB, 5, null);
+      await insertRows(realmB, 3, 'https://deleted.example.test/', true);
+      await dbAdapter.execute('ANALYZE prerendered_html');
+
+      let plans: string[] = [];
+      let explaining = new Proxy(dbAdapter, {
+        get(target, property) {
+          if (property === 'execute') {
+            return async (sql: string, opts?: ExecuteOptions) => {
+              if (sql.includes('prerendered_html')) {
+                plans.push(
+                  JSON.stringify(
+                    await target.execute(`EXPLAIN (FORMAT JSON) ${sql}`, opts),
+                  ),
+                );
+              }
+              return await target.execute(sql, opts);
+            };
+          }
+          let value = Reflect.get(target, property);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+      let urls = await new HostURLResolver(explaining).renderedAgainstURLs();
+
+      assert.deepEqual(
+        Object.fromEntries(urls),
+        {
+          [realmA]: [
+            'https://another.example.test/',
+            'https://one.example.test/',
+          ],
+          [realmB]: ['https://b.example.test/'],
+        },
+        "each realm's live URLs other than its own, once each",
+      );
+      assert.strictEqual(plans.length, 1, 'the read is one query');
+      assert.true(
+        plans[0].includes(INDEX),
+        `the read should use ${INDEX}; got: ${plans[0]}`,
+      );
+      assert.false(
+        plans[0].includes('"Seq Scan"'),
+        `the read should not scan the table; got: ${plans[0]}`,
+      );
+    });
+  });
+
   module('requests on a host URL', function (hooks) {
     let testRealm: Realm;
     let testRealmServer: RealmServer;
@@ -417,11 +506,12 @@ module(basename(import.meta.filename), function () {
     let dbAdapter: PgAdapter;
 
     const PUB_REALM_URL = 'http://pub.localhost/';
+    const PRIVATE_REALM_URL = 'http://private.localhost/';
 
     hooks.afterEach(async function () {
-      testRealmServer?.testingOnlyReconciler.mounted
-        .get(PUB_REALM_URL)
-        ?.unsubscribe();
+      for (let url of [PUB_REALM_URL, PRIVATE_REALM_URL]) {
+        testRealmServer?.testingOnlyReconciler.mounted.get(url)?.unsubscribe();
+      }
       await closeServer(testRealmHttpServer);
     });
 
@@ -469,11 +559,37 @@ module(basename(import.meta.filename), function () {
       ]);
     }
 
+    // A realm of its own, served at a registry URL on the host of `url`.
+    async function mountRegistryRealm(
+      url: string,
+      diskId: string,
+      permissions: Record<string, ('read' | 'write')[]>,
+    ): Promise<void> {
+      let dir = join(testRealmServer.testingOnlyRealmsRootPath, diskId);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'realm.json'),
+        realmConfigCardJSON({ name: 'Registry realm' }),
+      );
+      writeFileSync(join(dir, 'hello.txt'), 'hello from the registry realm');
+      await insertSourceRealmInRegistry(dbAdapter, {
+        url,
+        diskId,
+        ownerUsername: 'test-owner',
+      });
+      await insertPermissions(dbAdapter, new URL(url), permissions);
+      await testRealmServer.testingOnlyReconcile();
+    }
+
     function getSource(host: string, path: string) {
       return request
         .get(path)
         .set('Host', host)
         .set('Accept', SupportedMimeType.CardSource);
+    }
+
+    function getPage(host: string, path: string) {
+      return request.get(path).set('Host', host).set('Accept', 'text/html');
     }
 
     // A change is announced to the server's cache asynchronously, so wait for
@@ -544,23 +660,9 @@ module(basename(import.meta.filename), function () {
     test('a host URL is resolved before a registry URL on the same host', async function (assert) {
       // A realm of its own at the registry URL, so the request is served
       // there before the host URL exists.
-      let diskId = 'pub-localhost';
-      let dir = join(testRealmServer.testingOnlyRealmsRootPath, diskId);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(
-        join(dir, 'realm.json'),
-        realmConfigCardJSON({ name: 'Registry realm' }),
-      );
-      writeFileSync(join(dir, 'hello.txt'), 'hello from the registry realm');
-      await insertSourceRealmInRegistry(dbAdapter, {
-        url: PUB_REALM_URL,
-        diskId,
-        ownerUsername: 'test-owner',
-      });
-      await insertPermissions(dbAdapter, new URL(PUB_REALM_URL), {
+      await mountRegistryRealm(PUB_REALM_URL, 'pub-localhost', {
         '*': ['read'],
       });
-      await testRealmServer.testingOnlyReconcile();
 
       let before = await getSource('pub.localhost', '/hello.txt');
       assert.strictEqual(before.status, 200, 'the registry URL is served');
@@ -612,6 +714,62 @@ module(basename(import.meta.filename), function () {
         await statusOnceSettled('gone.localhost', '/hello.txt', 404),
         404,
         'no longer served',
+      );
+      assert.strictEqual(
+        (await getPage('gone.localhost', '/')).status,
+        404,
+        'its page answers 404',
+      );
+    });
+
+    test('a page on a site-domain host that names no host URL and no realm answers 404', async function (assert) {
+      let home = await getPage('never-claimed.localhost', '/');
+      assert.strictEqual(home.status, 404, 'a host never claimed');
+      assert.ok(
+        home.text.includes('@cardstack/host/config/environment'),
+        'the page is the app, which shows its not-found page',
+      );
+      assert.strictEqual(
+        (await getPage('never-claimed.localhost', '/some/page')).status,
+        404,
+        'at any path',
+      );
+      assert.strictEqual(
+        (
+          await request
+            .head('/')
+            .set('Host', 'never-claimed.localhost')
+            .set('Accept', '*/*')
+        ).status,
+        404,
+        'to a HEAD request that accepts anything',
+      );
+
+      // A realm whose registry URL is on the site domain is still served
+      // there, also when visitors who aren't signed in can't read it.
+      await mountRegistryRealm(PRIVATE_REALM_URL, 'private-localhost', {
+        'test-owner': ['read', 'write'],
+      });
+      assert.strictEqual(
+        (await getPage('private.localhost', '/')).status,
+        200,
+        'a realm at its registry URL',
+      );
+      assert.strictEqual(
+        (
+          await request
+            .head('/')
+            .set('Host', 'private.localhost')
+            .set('Accept', '*/*')
+        ).status,
+        200,
+        'a HEAD request to a realm at its registry URL',
+      );
+
+      assert.strictEqual(
+        (await request.get('/').set('Accept', 'text/html')).status,
+        200,
+        "the realm server's own origin",
       );
     });
 

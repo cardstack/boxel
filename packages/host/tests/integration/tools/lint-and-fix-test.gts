@@ -2,11 +2,7 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
-import {
-  decodeLintFilename,
-  LINT_FILENAME_HEADER,
-  type LintResult,
-} from '@cardstack/runtime-common';
+import type { LintArgs, LintResult } from '@cardstack/runtime-common';
 
 import LintAndFixTool from '@cardstack/host/tools/lint-and-fix';
 
@@ -67,17 +63,17 @@ export class EmojiCard extends CardDef {
     let toolService = getService('tool-service');
     let lintCommand = new LintAndFixTool(toolService.toolContext);
 
-    adapter.lintStub = async (
-      request: Request,
-      _requestContext: any,
-    ): Promise<LintResult> => {
+    adapter.lintStub = async ({
+      source,
+      filename,
+    }: LintArgs): Promise<LintResult> => {
       assert.strictEqual(
-        decodeLintFilename(request.headers.get(LINT_FILENAME_HEADER)),
+        filename,
         emojiFileName,
         'the realm sees the name as it is on disk',
       );
       return {
-        output: await request.text(),
+        output: source,
         fixed: true,
         messages: [],
       };

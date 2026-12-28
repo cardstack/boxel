@@ -83,6 +83,15 @@ An ADR SHOULD follow the principles of ASD-STE100 Simplified Technical English:
 
 Clear, natural writing takes priority over strict ASD-STE100 compliance.
 
+An ADR MUST state its decision and its reasons as they hold whenever it is
+read. It MUST NOT describe the decision as a change from the state of the code
+when it was written. Wording that ties the text to that moment SHOULD be
+removed, for example "today", "now", "already", "is moving into", "no new
+build step", and "keep" in the sense of leaving an earlier choice unchanged.
+Evidence SHOULD carry a date instead, for example "a December 2026 spike".
+A considered option that leaves the code as it was SHOULD name that design,
+not call it "the current approach".
+
 ### 1.5. Concision and citation
 
 An ADR SHOULD NOT exceed two pages. The author MUST make a separate pass after

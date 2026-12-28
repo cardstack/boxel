@@ -41,7 +41,10 @@ import {
   PREVIEW_FILES_KEPT_DAYS,
   previewFilesKeptUntil,
 } from '@cardstack/runtime-common/automation-runs';
-import { stageRunOverlayFile } from '@cardstack/runtime-common/run-overlay';
+import {
+  stageRunOverlayFile,
+  stageRunOverlayFiles,
+} from '@cardstack/runtime-common/run-overlay';
 import type { TaskArgs } from '@cardstack/runtime-common/tasks/index';
 import { automationTick } from '@cardstack/runtime-common/tasks/automation-tick';
 import type { AutomationDeclaration } from '@cardstack/runtime-common/automation-declaration';
@@ -269,6 +272,69 @@ module(basename(import.meta.filename), function (hooks) {
       },
       { credits: 0, callApiCalls: 0, writes: 0 },
       'a script that calls nothing outside costs nothing',
+    );
+  });
+
+  test('a Preview keeps a removal it staged as a removal, which lists as one and reads as missing', async function (assert) {
+    let run = await createAutomationRun(dbAdapter, {
+      automationId: rri(`${realm.url}${WRITES}`),
+      realm: ri(realm.url),
+      trigger: 'manual',
+      slot: randomUUID(),
+      actsAs: CLICKER,
+      dryRun: true,
+    });
+    await startAutomationRunAttempt(dbAdapter, run.id, 1);
+    let staged = await stageRunOverlayFiles(
+      dbAdapter,
+      { runId: run.id, attempt: 1, grantedRealm: '' },
+      [
+        { path: 'doomed.txt', removed: true },
+        { path: 'out/kept.txt', content: new TextEncoder().encode('written') },
+      ],
+      10,
+    );
+    assert.strictEqual(staged.kind, 'staged');
+    await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' });
+
+    assert.deepEqual(
+      await query(dbAdapter, [
+        'SELECT path, size, removed FROM automation_preview_files WHERE run_id =',
+        param(run.id),
+        'ORDER BY path',
+      ]),
+      [
+        { path: 'doomed.txt', size: 0, removed: true },
+        { path: 'out/kept.txt', size: 'written'.length, removed: false },
+      ],
+      'the kept batch holds the removal as a removal, beside the write',
+    );
+    let report = await reportFor(run.id);
+    assert.deepEqual(
+      report.stagedFiles,
+      [
+        { path: 'doomed.txt', size: 0, removed: true },
+        { path: 'out/kept.txt', size: 'written'.length },
+      ],
+      'the report lists the removal as one',
+    );
+    assert.deepEqual(
+      await readAutomationPreviewFile(
+        dbAdapter,
+        { runId: run.id, path: 'doomed.txt', user: CLICKER },
+        options,
+      ),
+      { ok: false, reason: 'missing' },
+      'reading the removed path answers missing, not an empty file',
+    );
+    let kept = await readAutomationPreviewFile(
+      dbAdapter,
+      { runId: run.id, path: 'out/kept.txt', user: CLICKER },
+      options,
+    );
+    assert.deepEqual(
+      kept.ok ? new TextDecoder().decode(kept.content) : kept,
+      'written',
     );
   });
 

@@ -1,5 +1,6 @@
 import { Command } from 'commander';
 import { profileCommand } from './commands/profile.ts';
+import { registerAutomationsCommand } from './commands/automations.ts';
 import { registerBrowseCommand } from './commands/browse.ts';
 import { registerConsolidateWorkspacesCommand } from './commands/consolidate-workspaces.ts';
 import { registerLintCommand } from './commands/lint.ts';
@@ -234,6 +235,7 @@ Environment variables (for 'add'):
       },
     );
 
+  registerAutomationsCommand(program);
   registerBrowseCommand(program);
   registerFileCommand(program);
   registerKeysCommand(program);

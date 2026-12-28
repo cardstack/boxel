@@ -9,7 +9,11 @@ import { isTesting } from '@embroider/macros';
 import window from 'ember-window-mock';
 
 import { SessionLocalStorageKey } from './local-storage-keys';
-import { heldOAuthTabTokens, realmSessionsAreInMemory } from './realm-sessions';
+import {
+  areSharedSessionsHeld,
+  realmSessionsAreInMemory,
+  sessionsForWorkerRequests,
+} from './realm-sessions';
 
 // Structural so tests can stub without the full service surface.
 export interface AuthServiceWorkerDeps {
@@ -78,6 +82,12 @@ export function createTokenRequestHandler(deps: AuthServiceWorkerDeps) {
     if (!port) {
       return;
     }
+    // A tab another tab switched away from answers for no account: the
+    // sessions it could read are the new account's (ADR 060 §1.3).
+    if (areSharedSessionsHeld()) {
+      port.postMessage({});
+      return;
+    }
     let requestURL: string | undefined = event.data.requestURL;
 
     let { realmURL, token, forThisRequestOnly } =
@@ -126,6 +136,16 @@ export function createTokenRequestHandler(deps: AuthServiceWorkerDeps) {
   };
 }
 
+// Once another tab switched this browser to another account, the worker
+// attaches no session to this tab's requests: its map holds the new
+// account's. It lets them through untouched, without asking this tab.
+export function stopWorkerAuthorizingThisTab(): void {
+  if (!isServiceWorkerSupported()) {
+    return;
+  }
+  navigator.serviceWorker.controller?.postMessage({ type: 'hold-client' });
+}
+
 export function syncTokenToServiceWorker(
   realmURL: string,
   token: string | undefined,
@@ -134,6 +154,7 @@ export function syncTokenToServiceWorker(
   // still tells it to forget a session it drops.
   if (
     !isServiceWorkerSupported() ||
+    areSharedSessionsHeld() ||
     (token !== undefined && realmSessionsAreInMemory())
   ) {
     return;
@@ -163,7 +184,11 @@ export function syncTokenToServiceWorker(
 export function syncAllTokensToServiceWorker(
   tokens: Record<string, string>,
 ): void {
-  if (!isServiceWorkerSupported() || realmSessionsAreInMemory()) {
+  if (
+    !isServiceWorkerSupported() ||
+    areSharedSessionsHeld() ||
+    realmSessionsAreInMemory()
+  ) {
     return;
   }
 
@@ -179,7 +204,7 @@ export function syncAllTokensToServiceWorker(
 }
 
 export function clearServiceWorkerTokens(): void {
-  if (!isServiceWorkerSupported()) {
+  if (!isServiceWorkerSupported() || areSharedSessionsHeld()) {
     return;
   }
 
@@ -209,15 +234,15 @@ function readTokensFromStorage(): Record<string, string> | undefined {
 }
 
 // The sessions the tab answers the worker's ask with. A tab holding its
-// sessions in memory answers only with tab tokens, and only for the request
-// asked about: the worker uses the token for that request and doesn't keep
+// sessions in memory answers only for the request asked about, never with a
+// run's token: the worker uses the session for that request and doesn't keep
 // it (`forThisRequestOnly`).
 function tokensToAnswerWith(): {
   tokens?: Record<string, string>;
   forThisRequestOnly?: true;
 } {
   if (realmSessionsAreInMemory()) {
-    let tokens = heldOAuthTabTokens();
+    let tokens = sessionsForWorkerRequests();
     return tokens ? { tokens, forThisRequestOnly: true } : {};
   }
   return { tokens: readTokensFromStorage() };

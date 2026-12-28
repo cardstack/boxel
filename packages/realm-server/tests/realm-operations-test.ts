@@ -5,6 +5,7 @@ import {
   checkDomainAvailability,
   fetchPublishabilityReport,
   fetchPublishProgress,
+  fetchSettledPublishabilityReport,
   publishRealm,
   ReadinessTimeoutError,
   RealmOperationError,
@@ -242,6 +243,69 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(report.violations, []);
     });
 
+    test('fetchSettledPublishabilityReport asks again until indexing settles', async function (assert) {
+      // A pass that fixes a card is still in flight on the first ask, so the
+      // stale error document is listed beside `index-pending`.
+      let { client, calls } = makeClient((_url, _init, callIndex) =>
+        jsonResponse(200, {
+          data: {
+            attributes:
+              callIndex === 0
+                ? {
+                    publishable: false,
+                    realmURL: 'https://realms.example/mike/notes/',
+                    violations: [
+                      {
+                        kind: 'error-document',
+                        resource: 'https://realms.example/mike/notes/Card/1',
+                      },
+                    ],
+                    warningTypes: ['has-error-card-documents', 'index-pending'],
+                  }
+                : {
+                    publishable: true,
+                    realmURL: 'https://realms.example/mike/notes/',
+                    violations: [],
+                    warningTypes: [],
+                  },
+          },
+        }),
+      );
+
+      let report = await fetchSettledPublishabilityReport(client, {
+        realmURL: 'https://realms.example/mike/notes/',
+        timeoutMs: 5000,
+        pollIntervalMs: 1,
+      });
+      assert.strictEqual(calls.length, 2);
+      assert.true(report.publishable);
+      assert.deepEqual(report.violations, []);
+    });
+
+    test('fetchSettledPublishabilityReport returns the pending report at its deadline', async function (assert) {
+      let { client, calls } = makeClient(() =>
+        jsonResponse(200, {
+          data: {
+            attributes: {
+              publishable: false,
+              realmURL: 'https://realms.example/mike/notes/',
+              violations: [],
+              warningTypes: ['index-pending'],
+            },
+          },
+        }),
+      );
+
+      let report = await fetchSettledPublishabilityReport(client, {
+        realmURL: 'https://realms.example/mike/notes/',
+        timeoutMs: 30,
+        pollIntervalMs: 5,
+      });
+      assert.ok(calls.length > 1, 'asked again before giving up');
+      assert.false(report.publishable);
+      assert.deepEqual(report.warningTypes, ['index-pending']);
+    });
+
     test('waitForReady resolves once readiness returns ok', async function (assert) {
       // 503 on the first poll, 200 on the second.
       let { client, calls } = makeClient((_url, _init, callIndex) =>
@@ -403,19 +467,24 @@ module(basename(import.meta.filename), function () {
 
     test('waitForReady counts a new pass as an advance', async function (assert) {
       let progressPolls = 0;
+      let progressPolledAt: number[] = [];
       let startedAt = Date.now();
       let { client } = makeClient((url) => {
         if (url.includes('_publish-progress')) {
-          // Each job counts from zero, and a later one finishes below the
-          // furthest count an earlier one reached.
-          let pass = Math.floor(progressPolls++ / 10);
+          // Every reading belongs to a new pass, and each pass after the first
+          // stays below the count the first reached, so only the new pass can
+          // count as an advance. With a pass per reading, a run of slow polls
+          // can't end the wait; only timeoutMs passing before the second
+          // reading (the first is a baseline) or between two later ones can.
+          let pass = progressPolls++;
+          progressPolledAt.push(Date.now() - startedAt);
           return jsonResponse(200, {
             data: {
               type: 'publish-progress',
               id: 'https://mike.boxel.space/notes/',
               attributes: {
                 phase: 'render',
-                filesCompleted: 3,
+                filesCompleted: pass === 0 ? 5 : 1,
                 totalFiles: 100 + pass,
               },
             },
@@ -426,13 +495,22 @@ module(basename(import.meta.filename), function () {
         });
       });
 
-      await waitForReady(client, {
-        publishedRealmURL: 'https://mike.boxel.space/notes/',
-        timeoutMs: 200,
-        pollIntervalMs: 5,
-        progressPollIntervalMs: 5,
-        onProgress: () => {},
-      });
+      try {
+        await waitForReady(client, {
+          publishedRealmURL: 'https://mike.boxel.space/notes/',
+          timeoutMs: 200,
+          pollIntervalMs: 5,
+          progressPollIntervalMs: 5,
+          onProgress: () => {},
+        });
+      } catch (err) {
+        throw new Error(
+          `${(err as Error).message}; progress polled at ${JSON.stringify(
+            progressPolledAt,
+          )}ms`,
+          { cause: err },
+        );
+      }
 
       assert.true(
         Date.now() - startedAt > 600,

@@ -7,6 +7,7 @@ scope:
   - packages/realm-server/lib/realm-registry-backfill.ts
   - packages/realm-server/lib/realm-registry-writes.ts
   - packages/realm-server/handlers/handle-delete-realm.ts
+  - packages/realm-server/realm-procedures/procedures/delete-realm.ts
   - packages/postgres/migrations/*realm-registry*
   - packages/postgres/migrations/1779100257124_canonical-url-http-to-https.js
 ---

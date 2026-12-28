@@ -30,12 +30,20 @@ import {
   revokeUserSessions,
   VirtualNetwork,
   type AutomationRun,
+  type DefinitionLookup,
+  dbAdapterQuerier,
 } from '@cardstack/runtime-common';
 import {
+  holdAutomationRunCredits,
   recordAutomationRunAdmitted,
+  releaseAutomationRunCreditHold,
   type AutomationRunHeldCaps,
 } from '@cardstack/runtime-common/automation-runs';
-import { switchOnAutomation } from '@cardstack/runtime-common/automations';
+import {
+  endCoveredCreditWaits,
+  getAutomation,
+  switchOnAutomation,
+} from '@cardstack/runtime-common/automations';
 import { MAX_RUN_BATCHES } from '@cardstack/runtime-common/automation-run-journal';
 import {
   startDueWaitingRuns,
@@ -45,7 +53,9 @@ import { pauseAutomation } from '@cardstack/runtime-common/automations';
 import { automationTick } from '@cardstack/runtime-common/tasks/automation-tick';
 import type { AutomationDeclaration } from '@cardstack/runtime-common/automation-declaration';
 import {
+  addToCreditsLedger,
   getUserByMatrixUserId,
+  sumUpAvailableCredits,
   sumUpCreditsLedger,
 } from '@cardstack/billing/billing-queries';
 import type { RealmHttpServer as Server } from '../server.ts';
@@ -54,7 +64,6 @@ import {
   createVirtualNetwork,
   fixtureDir,
   insertPlan,
-  insertAutomationModels,
   insertProxyEndpoints,
   insertUser,
   realmSecretSeed,
@@ -67,10 +76,22 @@ import {
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
-import { handleSubmitAIBatch } from '../handlers/handle-ai-batches.ts';
+import {
+  aiHoldEstimate,
+  buildEndCreditWaits,
+} from '../lib/automation-spending.ts';
+import { runCostCeiling } from '../lib/automation-estimate.ts';
+import { currentPricing } from '../lib/pricing.ts';
+import { outboundSettings } from '../lib/outbound/client.ts';
+import { submitAIBatchCodec } from '../handlers/handle-ai-batches.ts';
+import {
+  INVALID_BATCH_RUN_TOKEN,
+  submitAIBatch,
+} from '../realm-procedures/procedures/ai-batches.ts';
+import { serve } from '../realm-procedures/http.ts';
+import { notARun, runTokenMiddleware } from '../middleware/index.ts';
 import { setSecretOpenFailureSink } from '../lib/secrets-at-rest/index.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
-import { BATCHED_AI_RESERVE_FACTOR } from '../lib/automation-ai-spending.ts';
 import { OPENROUTER_MODELS_REALM } from '../lib/ai-batch-estimate.ts';
 import {
   aiBatchSettlementFor,
@@ -176,6 +197,10 @@ module(basename(import.meta.filename), function () {
     let sent: { url: string; method: string; body: string; auth: string }[];
     let fetchStub: sinon.SinonStub;
     let submitAnswer: { status: number; body: unknown } | 'network-error';
+    // Runs as each submit is sent, before OpenRouter's answer.
+    let onSubmitSent: (() => Promise<void>) | undefined;
+    // How many submit records the realm server held as each submit was sent.
+    let submitRecordsAtSend: number[];
     let statusAnswer: { status: number; body: unknown };
     // Answers for the next status reads, in order, before `statusAnswer`.
     let statusQueue: { status: number; body: unknown }[];
@@ -260,9 +285,10 @@ module(basename(import.meta.filename), function () {
           BATCH_PROMPT_USD,
           BATCH_COMPLETION_USD,
         );
-        await insertAutomationModels(dbAdapter, [MODEL]);
 
         sent = [];
+        onSubmitSent = undefined;
+        submitRecordsAtSend = [];
         statusQueue = [];
         submitAnswer = {
           status: 202,
@@ -318,6 +344,10 @@ module(basename(import.meta.filename), function () {
                 body,
                 auth: headers.get('authorization') ?? '',
               });
+              if (method === 'POST') {
+                submitRecordsAtSend.push((await submitRecords()).length);
+                await onSubmitSent?.();
+              }
               let answer =
                 method === 'POST'
                   ? submitAnswer
@@ -480,6 +510,14 @@ module(basename(import.meta.filename), function () {
       };
     }
 
+    // The realm server's records of batch submits in flight, and whether each
+    // was reported to Sentry.
+    async function submitRecords() {
+      return (await dbAdapter.execute(
+        'SELECT reported_at IS NOT NULL AS reported FROM ai_batch_submits',
+      )) as { reported: boolean }[];
+    }
+
     async function payerCredits(): Promise<number> {
       let user = await getUserByMatrixUserId(dbAdapter, PAYER);
       return await sumUpCreditsLedger(dbAdapter, { userId: user!.id });
@@ -567,22 +605,20 @@ module(basename(import.meta.filename), function () {
         'the batch holds a reservation on the run’s AI cap',
       );
       let reservedCredits =
-        (requestCeilingUsd(
-          chatBody('Classify ticket one'),
-          PROMPT_USD,
-          COMPLETION_USD,
-        ) +
-          requestCeilingUsd(
-            chatBody('Classify ticket two'),
-            PROMPT_USD,
-            COMPLETION_USD,
-          )) *
-        1000 *
-        BATCHED_AI_RESERVE_FACTOR;
+        ['Classify ticket one', 'Classify ticket two']
+          .map(
+            (text) =>
+              requestCeilingUsd(
+                chatBody(text),
+                BATCH_PROMPT_USD,
+                BATCH_COMPLETION_USD,
+              ) + requestCeilingUsd(chatBody(text), PROMPT_USD, COMPLETION_USD),
+          )
+          .reduce((sum, usd) => sum + usd, 0) * 1000;
       let held = (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved;
       assert.ok(
         Math.abs(held - reservedCredits) < 1e-9,
-        `the run holds twice its requests' worst case at the listed price (${held} vs ${reservedCredits})`,
+        `the run holds its requests' worst case at the batch price and again at the listed price (${held} vs ${reservedCredits})`,
       );
 
       assert.strictEqual(
@@ -594,6 +630,16 @@ module(basename(import.meta.filename), function () {
         `SELECT COUNT(*) AS count FROM credits_ledger WHERE batch_id = 'batch_123'`,
       );
       assert.strictEqual(Number(count), 0, 'no ledger entry names it');
+      assert.deepEqual(
+        submitRecordsAtSend,
+        [1],
+        'the submit was recorded before it was sent',
+      );
+      assert.deepEqual(
+        await submitRecords(),
+        [],
+        'its record is dropped once the batch’s row is written',
+      );
     });
 
     test('a model with no batch listing is estimated at its listed price', async function (assert) {
@@ -623,25 +669,19 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('a batch to a model the AI assistant does not offer is refused before anything is sent', async function (assert) {
-      let notOffered = 'anthropic/claude-not-offered';
-      await insertModelListing(notOffered, PROMPT_USD, COMPLETION_USD);
+    test('a batch to any model with a listed price is submitted, with no system card indexed', async function (assert) {
+      let otherModel = 'anthropic/claude-other-priced';
+      await insertModelListing(otherModel, PROMPT_USD, COMPLETION_USD);
       await switchOn();
-      let { token, run } = await runningRun();
+      let { token } = await runningRun();
 
       let response = await submit(token, {
-        model: notOffered,
+        model: otherModel,
         deadlineSeconds: 3600,
         requests: [{ customId: 'one', body: chatBody('Hello') }],
       });
-      assert.strictEqual(response.status, 422, JSON.stringify(response.body));
-      let refusal: string = response.body.errors[0];
-      assert.true(refusal.includes(notOffered), refusal);
-      assert.true(refusal.includes(MODEL), 'it lists the models offered');
-      assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
-      let row = (await getAutomationRun(dbAdapter, run.id))!;
-      assert.strictEqual(row.resolveCalls, 0, 'nothing is counted');
-      assert.strictEqual(row.aiCreditsReserved, 0, 'nothing is reserved');
+      assert.strictEqual(response.status, 202, JSON.stringify(response.body));
+      assert.strictEqual(sent.length, 1, 'the batch went to OpenRouter');
     });
 
     test('a batch whose cost has no bound is refused before anything is sent', async function (assert) {
@@ -965,8 +1005,9 @@ module(basename(import.meta.filename), function () {
 
     test('a batch that would pass the run’s AI cap is refused before anything is sent', async function (assert) {
       // Each request's worst case at the listed price is about 1.2 credits,
-      // so two of them, reserved at twice that, pass a 4-credit cap.
-      await switchOn(AUTOMATION, true, 4);
+      // and at the batch price about 0.6, so two of them, reserved at both,
+      // pass a 3-credit cap that their listed price alone fits under.
+      await switchOn(AUTOMATION, true, 3);
       let { run, token } = await runningRun();
 
       let response = await submit(token, twoRequests());
@@ -974,7 +1015,7 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(response.status, 403);
       assert.ok(
         response.body.errors[0].startsWith(
-          'This run will reach its AI spending limit of 4 Boxel credits. This batch of 2 requests could cost up to',
+          'This run will reach its AI spending limit of 3 Boxel credits. This batch of 2 requests could cost up to',
         ),
         response.body.errors[0],
       );
@@ -1034,15 +1075,15 @@ module(basename(import.meta.filename), function () {
     });
 
     test('a batch is held to the AI credit cap admission recorded for the run, below the caps snapshot', async function (assert) {
-      // Two requests reserve about 4.8 credits, within the snapshot's 100
-      // and past the 4 the run was admitted under.
+      // Two requests reserve about 3.6 credits, within the snapshot's 100
+      // and past the 3 the run was admitted under.
       await switchOn(AUTOMATION, true, 100, 5);
       let { run, token } = await runningRun();
       await recordAutomationRunAdmitted(
         dbAdapter,
         run.id,
         1,
-        heldCaps({ aiCredits: 4 }),
+        heldCaps({ aiCredits: 3 }),
       );
 
       let response = await submit(token, twoRequests());
@@ -1050,7 +1091,7 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(response.status, 403);
       assert.ok(
         response.body.errors[0].startsWith(
-          'This run will reach its AI spending limit of 4 Boxel credits. This batch of 2 requests',
+          'This run will reach its AI spending limit of 3 Boxel credits. This batch of 2 requests',
         ),
         response.body.errors[0],
       );
@@ -1114,14 +1155,21 @@ module(basename(import.meta.filename), function () {
         (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved,
         0,
       );
+      assert.deepEqual(
+        await submitRecords(),
+        [],
+        'a refused submit leaves no record',
+      );
     });
 
     test('a 5xx answer to a submit is an unknown outcome: the reservation stays held', async function (assert) {
       await switchOn();
       let { run, token } = await runningRun();
       submitAnswer = { status: 524, body: { error: 'A timeout occurred' } };
+      let before = Date.now();
 
       let response = await submit(token, twoRequests());
+      let after = Date.now();
 
       assert.strictEqual(
         response.status,
@@ -1136,9 +1184,27 @@ module(basename(import.meta.filename), function () {
         (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved > 0,
         'the reservation stays held, since a batch may exist',
       );
+      assert.deepEqual(
+        await submitRecords(),
+        [{ reported: true }],
+        'its record says it was reported, so the settle job doesn’t report it again',
+      );
+      let [{ answer_by }] = (await dbAdapter.execute(
+        'SELECT answer_by FROM ai_batch_submits',
+      )) as { answer_by: string | Date }[];
+      let timeout = outboundSettings().totalTimeoutMs;
+      let answerBy = new Date(answer_by).getTime();
+      assert.ok(
+        answerBy >= before + timeout,
+        'the record says when the submit stops waiting: the outbound total timeout from its send, no earlier',
+      );
+      assert.ok(
+        answerBy <= after + timeout,
+        'the record says when the submit stops waiting: the outbound total timeout from its send, no later',
+      );
     });
 
-    test('a submit whose outcome is unknown keeps its reservation and records nothing', async function (assert) {
+    test('a submit whose outcome is unknown keeps its reservation, records no batch, and marks its submit reported', async function (assert) {
       await switchOn();
       let { run, token } = await runningRun();
       submitAnswer = 'network-error';
@@ -1150,10 +1216,15 @@ module(basename(import.meta.filename), function () {
       let [{ count }] = await dbAdapter.execute(
         'SELECT COUNT(*) AS count FROM ai_batches',
       );
-      assert.strictEqual(Number(count), 0, 'nothing is recorded');
+      assert.strictEqual(Number(count), 0, 'no batch is recorded');
       assert.ok(
         (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved > 0,
         'the reservation stays held, since a batch may exist',
+      );
+      assert.deepEqual(
+        await submitRecords(),
+        [{ reported: true }],
+        'its record says it was reported, so the settle job doesn’t report it again',
       );
     });
 
@@ -1173,6 +1244,133 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
     });
 
+    test('a scheduled first run whose batch the balance doesn’t cover ends for credits, and its automation waits until the balance covers what the run needed', async function (assert) {
+      // Two requests of up to 50,000 output tokens, reserved at the batch and
+      // the listed price: about 1,500 credits, past the 1,000-credit floor of
+      // the minimum balance, so the minimum grows once the run records it.
+      await switchOn(AUTOMATION, true, 10_000);
+      let { run, token } = await runningRun();
+      // A first run holds no AI (its automation has no history) and its
+      // compute and network hold takes the payer's whole balance, so any AI
+      // it reserves is past what the balance covers.
+      await holdAutomationRunCredits(
+        dbAdapter,
+        run.id,
+        1,
+        Math.max(0, Math.floor(await payerCredits())),
+        0,
+      );
+      let bigBody = (content: string) => ({
+        ...chatBody(content),
+        max_tokens: 50_000,
+      });
+
+      let refused = await submit(token, {
+        model: MODEL,
+        deadlineSeconds: 3600,
+        requests: [
+          { customId: 'ticket-1', body: bigBody('Classify ticket one') },
+          { customId: 'ticket-2', body: bigBody('Classify ticket two') },
+        ],
+      });
+
+      assert.strictEqual(refused.status, 403, refused.text);
+      assert.ok(
+        /Boxel ended the run\.$/.test(refused.body.errors[0]),
+        refused.body.errors[0],
+      );
+      let row = await getAutomationRun(dbAdapter, run.id);
+      assert.deepEqual(
+        [row?.state, row?.errorReason, row?.aiCreditsReserved],
+        ['error', 'insufficient-credits', 0],
+        'the run ends for credits, with nothing reserved',
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, AUTOMATION))?.state,
+        'waiting-for-credits',
+        'the automation waits for credits, as a refusal at admission leaves it',
+      );
+      let resolve = await request
+        .post('/_request-forward')
+        .set('Accept', 'application/json')
+        .set('Content-Type', 'application/json')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          url: 'https://openrouter.ai/api/v1/chat/completions',
+          method: 'POST',
+          requestBody: JSON.stringify(chatBody('Classify ticket one')),
+        });
+      assert.deepEqual(
+        [resolve.status, resolve.body.errors],
+        [401, ['The automation run is not running']],
+        "the ended run's token sends none of the batch's requests at the normal price",
+      );
+      assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+
+      // As if a batch an earlier pass sent were still unsettled: ending the
+      // run releases no reservation, and its need still counts.
+      await dbAdapter.execute(
+        'UPDATE automation_runs SET ai_credits_reserved = 5 WHERE id = $1',
+        { bind: [run.id] },
+      );
+
+      // The minimum balance before the refusal, with no AI history, and
+      // after it, holding what the refused run needed though it spent
+      // nothing.
+      let estimate = await aiHoldEstimate(
+        dbAdapterQuerier(dbAdapter),
+        AUTOMATION,
+        10_000,
+      );
+      assert.ok(
+        (estimate ?? 0) > 1_000,
+        `the estimate holds what the run needed: ${estimate}`,
+      );
+      let pricing = currentPricing()!;
+      let minimumWith = (aiCredits: number) =>
+        Math.max(
+          Math.ceil(
+            runCostCeiling(
+              { seconds: 300, responseBytes: 1_000_000, aiCredits },
+              pricing,
+            ).totalCredits,
+          ),
+          pricing.values.minimumBalanceFloorCredits,
+        );
+      let before = minimumWith(0);
+      let after = minimumWith(estimate!);
+      assert.ok(after > before, `${after} > ${before}`);
+
+      // The ended run's hold is released, and the payer's balance is set to
+      // what the old minimum needed: the tick leaves the wait.
+      await releaseAutomationRunCreditHold(dbAdapter, run.id);
+      let { id: payerId } = (await getUserByMatrixUserId(dbAdapter, PAYER))!;
+      let topUp = async (credits: number) =>
+        await addToCreditsLedger(dbAdapter, {
+          userId: payerId,
+          creditAmount: credits,
+          creditType: 'extra_credit',
+          subscriptionCycleId: null,
+        });
+      await topUp(before - (await sumUpAvailableCredits(dbAdapter, payerId)));
+      let endWaits = () =>
+        endCoveredCreditWaits(dbAdapter, buildEndCreditWaits({ dbAdapter }));
+      await endWaits();
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, AUTOMATION))?.state,
+        'waiting-for-credits',
+        'a balance that covers only the old minimum doesn’t end the wait',
+      );
+
+      await topUp(after - before);
+      await endWaits();
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, AUTOMATION))?.state,
+        'active',
+        'one that covers what the run needed does',
+      );
+    });
+
     test('a run whose person loses direct write mid-run is refused its next batch call, which ends the run', async function (assert) {
       await switchOn();
       let { token, run } = await runningRun();
@@ -1190,7 +1388,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         [row?.state, row?.errorReason],
         ['error', 'not-a-direct-writer'],
-        'the refused submit ended the run',
+        'the refused submit ended the run: its first pass has submitted a batch, but the run has never waited',
       );
       let status = await request
         .get('/_ai-batches/batch_123')
@@ -1204,6 +1402,37 @@ module(basename(import.meta.filename), function () {
         sent.length,
         sentBefore,
         'nothing more went to OpenRouter',
+      );
+    });
+
+    test('a pause that lands during a first pass’s batch submit, which OpenRouter then refuses, cancels the pass, and it commits nothing', async function (assert) {
+      await switchOn();
+      let { run, token } = await runningRun();
+      onSubmitSent = async () => {
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: PAYER },
+          {
+            matrixServerName: 'localhost',
+            virtualNetwork: new VirtualNetwork(),
+          },
+        );
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'running',
+          'the pause leaves the pass running while its submit is in flight',
+        );
+      };
+      submitAnswer = { status: 400, body: { error: 'bad batch' } };
+
+      let response = await submit(token, twoRequests());
+
+      assert.strictEqual(response.status, 400, response.text);
+      let canceled = await getAutomationRun(dbAdapter, run.id);
+      assert.deepEqual(
+        [canceled?.state, canceled?.canceledBy, canceled?.committedAt ?? null],
+        ['canceled', PAYER, null],
+        'the pause cancels the pass once its submit leaves it nothing to wait on',
       );
     });
 
@@ -1607,7 +1836,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('the journal of a run whose batch is still open past its deadline gives its requests to send at the normal price, the batch is late from then on, and gives back half its reservation', async function (assert) {
+    test('the journal of a run whose batch is still open past its deadline gives its requests to send at the normal price, the batch is late from then on, and keeps only its own worst case reserved', async function (assert) {
       let { run, token } = await submitted();
       await deadlinePassed();
       let reservedBefore = (await getAutomationRun(dbAdapter, run.id))!
@@ -1632,9 +1861,15 @@ module(basename(import.meta.filename), function () {
       );
       let reservedAfter = (await getAutomationRun(dbAdapter, run.id))!
         .aiCreditsReserved;
+      let batchCredits =
+        (await getAIBatch(dbAdapter, 'batch_123'))!.estimatedUsd * 1000;
+      assert.true(
+        batchCredits < reservedBefore,
+        'the batch reserved its fallback too',
+      );
       assert.ok(
-        Math.abs(reservedAfter - reservedBefore / 2) < 1e-9,
-        `the batch keeps half its reservation, for itself (${reservedAfter} of ${reservedBefore})`,
+        Math.abs(reservedAfter - batchCredits) < 1e-9,
+        `the batch keeps its own worst case at the batch price, what it can still be billed (${reservedAfter} of ${reservedBefore})`,
       );
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, run.id))!.resolveCalls,
@@ -2292,10 +2527,11 @@ module(basename(import.meta.filename), function () {
         );
       });
 
-      // Submits two requests through the submit handler mounted with a
-      // deployed server's callback URL, since the test server's URL is local
-      // and its submits carry none. Answers the callback URL OpenRouter was
-      // sent.
+      // Submits two requests through the submit procedure served as a
+      // deployed server, since the test server's URL is local and its
+      // submits carry no callback URL. Answers the callback URL OpenRouter
+      // was sent.
+      const DEPLOYED_SERVER_URL = 'https://app.boxel.ai/';
       const DEPLOYED_CALLBACK_URL = 'https://app.boxel.ai/_ai-batch-callback';
       async function submitWithCallbackURL(
         assert: Assert,
@@ -2303,13 +2539,23 @@ module(basename(import.meta.filename), function () {
         let router = new Router();
         router.post(
           '/_ai-batches',
-          handleSubmitAIBatch({
-            dbAdapter,
-            realmSecretSeed,
-            virtualNetwork,
-            matrixServerName: 'localhost',
-            callbackURL: DEPLOYED_CALLBACK_URL,
+          runTokenMiddleware(realmSecretSeed, {
+            invalid: INVALID_BATCH_RUN_TOKEN,
+            otherwise: notARun,
           }),
+          serve(
+            submitAIBatch,
+            {
+              dbAdapter,
+              // The test realm indexes no automation card, so the caps
+              // snapshot answers for the opt-in.
+              definitionLookup: {} as DefinitionLookup,
+              virtualNetwork,
+              matrixServerName: 'localhost',
+              serverURL: DEPLOYED_SERVER_URL,
+            },
+            submitAIBatchCodec,
+          ),
         );
         let app = new Koa();
         app.use(router.routes());

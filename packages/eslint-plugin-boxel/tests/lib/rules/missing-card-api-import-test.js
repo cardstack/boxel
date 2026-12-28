@@ -112,6 +112,24 @@ ruleTester.run('missing-card-api-import', rule, {
   ],
 
   invalid: [
+    // A named import can't join a namespace import, so it gets its own.
+    {
+      code: `import * as api from '@cardstack/base/card-api';
+      export class Payment extends FieldDef {}
+      `,
+      output: `import { FieldDef } from '@cardstack/base/card-api';
+import * as api from '@cardstack/base/card-api';
+      export class Payment extends FieldDef {}
+      `,
+      options: [
+        {
+          importMappings: {
+            FieldDef: ['FieldDef', '@cardstack/base/card-api'],
+          },
+        },
+      ],
+      errors: [{ messageId: 'missing-card-api-import' }],
+    },
     {
       code: `import {
         contains,
@@ -310,6 +328,25 @@ import {
         {
           importMappings: {
             StringField: ['default', '@cardstack/base/string'],
+          },
+        },
+      ],
+      errors: [
+        {
+          message: rule.meta.messages['missing-card-api-import'],
+        },
+      ],
+    },
+    // a default joins a named import of its module outside the braces
+    {
+      code: `import { Country } from '@cardstack/base/country';
+export const field = [CountryField, Country];`,
+      output: `import CountryField, { Country } from '@cardstack/base/country';
+export const field = [CountryField, Country];`,
+      options: [
+        {
+          importMappings: {
+            CountryField: ['default', '@cardstack/base/country'],
           },
         },
       ],

@@ -5,19 +5,15 @@ import { service } from '@ember/service';
 
 import Pin from '@cardstack/boxel-icons/pin';
 import PinOff from '@cardstack/boxel-icons/pin-off';
+import { or } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import { consume } from 'ember-provide-consume-context';
 import { velcro } from 'ember-velcro';
 import { TrackedSet } from 'tracked-built-ins';
 
 import type { BoxelDropdownAPI } from '@cardstack/boxel-ui/components';
-import {
-  BoxelDropdown,
-  ContextButton,
-  Menu,
-} from '@cardstack/boxel-ui/components';
-
-import { cn, or } from '@cardstack/boxel-ui/helpers';
+import { BoxelDropdown, Menu } from '@cardstack/boxel-ui/components';
+import { cn } from '@cardstack/boxel-ui/helpers';
 import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
 import {
@@ -38,7 +34,6 @@ import {
 import {
   CardCrudFunctionsContextName,
   CommandContextName,
-  getMenuItems,
 } from '@cardstack/runtime-common';
 
 import AdornContext from '@cardstack/host/components/adorn/adorn-context';
@@ -47,6 +42,7 @@ import {
   AdornCheckmarkEmpty,
   AdornCheckmarkSelected,
 } from '@cardstack/host/components/adorn/adorn-select-checkmark';
+import ContextButton from '@cardstack/host/components/context-button';
 
 import SetWorkspacePinTool from '@cardstack/host/tools/set-workspace-pin';
 import { copyOpenableURLToClipboard } from '@cardstack/host/utils/clipboard';
@@ -59,7 +55,7 @@ import { detectStackItemTypeForTarget } from '../../lib/stack-item';
 import Overlays from './overlays';
 
 import type ActionFailuresService from '../../services/action-failures';
-import type OperatorModeStateService from '../../services/operator-mode-state-service';
+import type RealmExtensionsService from '../../services/realm-extensions';
 import type StoreService from '../../services/store';
 import type WorkspacePinsService from '../../services/workspace-pins';
 import type { CardDefOrId } from './stack-item';
@@ -68,6 +64,7 @@ import type {
   BaseDef,
   CardCrudFunctions,
   CardDef,
+  FileDef,
   Format,
 } from '@cardstack/base/card-api';
 
@@ -82,7 +79,7 @@ function shouldRenderCompact(width: number, height: number): boolean {
 export default class OperatorModeOverlays extends Overlays {
   overlayClassName = 'actions-overlay';
   @service declare private actionFailures: ActionFailuresService;
-  @service declare private operatorModeStateService: OperatorModeStateService;
+  @service declare private realmExtensions: RealmExtensionsService;
   @service declare private store: StoreService;
   @service declare private workspacePins: WorkspacePinsService;
 
@@ -206,7 +203,7 @@ export default class OperatorModeOverlays extends Overlays {
                     AdornCheckmarkSelected
                     AdornCheckmarkEmpty
                   }}
-                  @label='select card'
+                  @label='Select card'
                   type='button'
                   class='overlay-select-button'
                   {{! @glint-ignore (glint thinks toggleSelect is not in this scope but it actually is - we check for it in the condition above) }}
@@ -241,16 +238,18 @@ export default class OperatorModeOverlays extends Overlays {
          keep its hover handlers live. The flag shape, colors, and compact
          variant all live in the AdornLabel primitive — this class only
          carries the consumer's placement concerns. */
+      .overlay-type-label,
+      .overlay-select-button {
+        /* the teal ring cannot be seen on the teal label and stroke, and the
+           label and the card's corner clip a ring drawn outside the button */
+        --ring: var(--boxel-dark);
+        --host-outline-offset: -2px;
+      }
       .overlay-type-label {
         position: absolute;
         pointer-events: auto;
         z-index: 1;
       }
-      /* The "..." menu trigger and the selection toggle are now shared
-         ContextButtons (extra-small size, ghost variant). The menu icon
-         inherits the teal label's highlight-foreground color and the
-         hover/active background comes from the ghost variant, so the
-         rules below only carry the consumer's placement concerns. */
       .overlay-select-button {
         position: absolute;
         bottom: 0.25rem;
@@ -388,7 +387,9 @@ export default class OperatorModeOverlays extends Overlays {
         if (this.isFileMetaTarget(renderedCard)) {
           return false;
         }
-        return this.realm.canWrite(this.getCardId(renderedCard.cardDefOrId));
+        return this.operatorModeStateService.canEditCard(
+          this.getCardId(renderedCard.cardDefOrId),
+        );
       default:
         return false;
     }
@@ -656,12 +657,19 @@ export default class OperatorModeOverlays extends Overlays {
       return this.actionFailures.menuItems(menuItems, { subject });
     }
 
-    const cardMenuItems =
-      (cardDefOrId as CardDef)[getMenuItems]?.({
-        canEdit: this.realm.canWrite(cardId),
+    const cardMenuItems = this.realmExtensions.menuItems(
+      cardDefOrId as CardDef | FileDef,
+      {
+        canEdit: this.operatorModeStateService.canEditCard(cardId),
         // A field overlay offers no Delete, so it asks the realm nothing.
         canDelete:
           !isField && this.operatorModeStateService.canDeleteCard(cardId),
+        canReadHistory:
+          !isField &&
+          !isFile &&
+          this.operatorModeStateService.canReadCardHistory(rri(cardId)),
+        canOpenInCodeMode:
+          this.operatorModeStateService.codeSubmodeOffered(cardId),
         cardCrudFunctions: this.cardCrudFunctions,
         menuContext: 'interact',
         toolContext: this.toolContext,
@@ -669,7 +677,8 @@ export default class OperatorModeOverlays extends Overlays {
           isField || isFile
             ? undefined
             : this.workspacePins.pinStateFor(rri(cardId)),
-      }) ?? [];
+      },
+    );
 
     // Delete and New Card of This Type don't make sense from an embedded field
     // overlay — suppress them by context, not by misreporting canEdit

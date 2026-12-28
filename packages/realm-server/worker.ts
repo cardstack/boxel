@@ -38,7 +38,15 @@ import {
 } from '@cardstack/runtime-common';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { BROADCAST_REALM_EVENT } from '@cardstack/runtime-common/worker-request';
-import { encodeWorkerRequestIpc } from './lib/worker-request-forwarder.ts';
+import { enableIndexPassHandoff } from '@cardstack/runtime-common/index-runner/pass-handoff';
+import { enableShadowIndex } from '@cardstack/runtime-common/jobs/shadow-index';
+import { indexerVersion } from '@cardstack/runtime-common/indexer-version';
+import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
+import { ModuleCacheInvalidationListener } from './lib/module-cache-invalidation-listener.ts';
+import {
+  encodeWorkerRequestIpc,
+  requestRealmRewrite,
+} from './lib/worker-request-forwarder.ts';
 import yargs from 'yargs';
 import * as Sentry from '@sentry/node';
 import {
@@ -56,7 +64,9 @@ import { buildCreatePrerenderAuth } from './prerender/auth.ts';
 import { createMediaCacheAdapterFromEnv } from './media-cache/index.ts';
 import { finalizeChildReservationAsFailure } from './lib/finalize-child-fatal-failure.ts';
 import { receiveSecretsKeyring } from './lib/secrets-at-rest/index.ts';
+import { initIndexerVersion } from './lib/indexer-version.ts';
 import { getInstanceId } from './lib/instance-id.ts';
+import { lookupPlatformIconModuleIR } from './lib/platform-icon-modules.ts';
 import { matrixServerNameFromEnv } from './utils/matrix-server-name.ts';
 import { checkPricingAtStartup } from './lib/pricing.ts';
 import {
@@ -76,6 +86,20 @@ checkPricingAtStartup('worker');
 // worker can be killed without a chance to log anything, so the samples taken
 // while it ran are what show its growth.
 const JOB_HEAP_SAMPLE_INTERVAL_MS = 15_000;
+
+// See `enableIndexPassHandoff`: off until every realm server publishing index
+// jobs follows a handed-off job to the job it handed its work to.
+enableIndexPassHandoff(process.env.INDEX_PASS_HANDOFF === 'true');
+
+// See `enableShadowIndex`: the stage 1 shadow indexer, off unless the
+// environment sets `SHADOW_INDEX=true`. Off, no index pass enqueues a
+// `shadow_index` job. The jobs run only on shadow-index workers
+// (`--shadowIndexCount` on the worker manager).
+enableShadowIndex(process.env.SHADOW_INDEX === 'true');
+// Whether `shadow_index` jobs also build the Node indexer's definition
+// entries, and compare them with those a prerender tab builds, off unless the
+// environment sets `SHADOW_DEFINITIONS=true`.
+const SHADOW_DEFINITIONS = process.env.SHADOW_DEFINITIONS === 'true';
 
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {
@@ -102,6 +126,7 @@ let {
   migrateDB,
   prerendererUrl,
   indexJobsOnly = false,
+  shadowIndexOnly = false,
   skipPrerenderHtmlRealm: skipPrerenderHtmlRealms = [],
 } = yargs(process.argv.slice(2))
   .usage('Start worker')
@@ -141,6 +166,11 @@ let {
         'When set, the worker only registers (and therefore only claims) indexing job types, making it a dedicated index lane that other job types cannot occupy',
       type: 'boolean',
     },
+    shadowIndexOnly: {
+      description:
+        'When set, the worker registers only the shadow_index job type, making it the shadow indexer lane. Every other worker leaves that type out.',
+      type: 'boolean',
+    },
     skipPrerenderHtmlRealm: {
       description:
         'Realm URL whose from-scratch index must not spawn the follow-on prerender_html job. Repeatable. A test-harness affordance: the realm ends up indexed but never rendered, so anything reading its prerendered HTML sees nothing at all rather than something late. No deployment sets this.',
@@ -152,12 +182,13 @@ let {
 log.info(
   `starting worker with pid ${process.pid} and priority ${priority}${
     indexJobsOnly ? ' (index jobs only)' : ''
-  }${
+  }${shadowIndexOnly ? ' (shadow index only)' : ''}${
     skipPrerenderHtmlRealms.length
       ? `, not spawning prerender_html for ${skipPrerenderHtmlRealms.join(', ')}`
       : ''
   }`,
 );
+initIndexerVersion();
 
 let prerenderer = createRemotePrerenderer(prerendererUrl);
 if (fromUrls.length !== toUrls.length) {
@@ -168,9 +199,11 @@ if (fromUrls.length !== toUrls.length) {
 }
 
 let virtualNetwork = new VirtualNetwork();
+let urlMappings: [URL | string, URL][] = [];
 for (let i = 0; i < fromUrls.length; i++) {
   let from = String(fromUrls[i]);
   let to = new URL(String(toUrls[i]));
+  urlMappings.push([isPrefixForm(from) ? from : new URL(from), to]);
   if (!isPrefixForm(from)) {
     virtualNetwork.addURLMapping(new URL(from), to);
     // Convention: https://cardstack.com/X/ aliases @cardstack/X/. Also
@@ -226,11 +259,11 @@ let autoMigrate = migrateDB || undefined;
     }
   }
 
-  // Generic worker → manager request bridge. A worker child hands the manager
-  // an arbitrary typed payload over the IPC channel; the manager dispatches on
-  // `type` and forwards it to the realm server. A worker-originated request is a
-  // `type` here plus a matching handler on the manager and the realm server —
-  // the transport doesn't change.
+  // Generic worker → manager request bridge, for a request whose answer nothing
+  // waits for. A worker child hands the manager an arbitrary typed payload over
+  // the IPC channel; the manager dispatches on `type` and forwards it to the
+  // realm server. A worker-originated request is a `type` here plus a matching
+  // handler on the manager and the realm server — the transport doesn't change.
   function sendWorkerRequest(type: string, payload: unknown) {
     if (process.send) {
       process.send(encodeWorkerRequestIpc(type, payload));
@@ -284,6 +317,13 @@ let autoMigrate = migrateDB || undefined;
     reportStatus,
     reportProgress,
     reportRealmEvent,
+    rewriteRealmFiles: (realmURL, files) =>
+      requestRealmRewrite({
+        realmURL,
+        files,
+        urlMappings,
+        secret: REALM_SECRET_SEED,
+      }),
     realmServerMatrixUsername: REALM_SERVER_MATRIX_USERNAME,
     dbAdapter,
     queuePublisher: new PgQueuePublisher(dbAdapter),
@@ -302,12 +342,41 @@ let autoMigrate = migrateDB || undefined;
       matrixAdminPassword: process.env.MATRIX_ADMIN_PASSWORD,
     }),
     indexJobsOnly,
+    shadowIndexOnly,
     skipPrerenderHtmlRealms: skipPrerenderHtmlRealms.map(String),
     mediaCacheAdapter: createMediaCacheAdapterFromEnv(),
     meteredCharges: meteredChargesFor(dbAdapter),
     oauthProviderCleanup: () => deleteExpiredOAuthProviderRows(dbAdapter),
     aiBatchSettlement: aiBatchSettlementFor(dbAdapter),
+    createNodeDefinitions:
+      SHADOW_DEFINITIONS && shadowIndexOnly
+        ? ({ getAuthedFetch }) =>
+            new NodeDefinitions({
+              dbAdapter,
+              virtualNetwork,
+              matrixServerName: matrixServerNameFromEnv(),
+              getAuthedFetch,
+              indexerVersion: indexerVersion(),
+              lookupIconModuleIR: lookupPlatformIconModuleIR,
+            })
+        : undefined,
   });
+
+  // An index pass in another process invalidates a module while this one may
+  // be building it from the source it replaced. Hearing of it, the lookup
+  // discards that build. The tab entries a parity check builds are the ones
+  // every reader uses, so a stale one would reach them.
+  if (worker.nodeDefinitions) {
+    for (let definitionLookup of [
+      worker.nodeDefinitions.lookup,
+      worker.definitionLookup,
+    ]) {
+      await new ModuleCacheInvalidationListener({
+        dbAdapter,
+        definitionLookup,
+      }).start();
+    }
+  }
 
   await worker.run();
   log.info(`worker started`);

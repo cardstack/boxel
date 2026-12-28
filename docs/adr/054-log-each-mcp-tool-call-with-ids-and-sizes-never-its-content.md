@@ -31,11 +31,23 @@ telemetry MUST NOT change the answer a client gets.
 ### 1.2. No content
 
 A record MUST NOT hold a tool's arguments or any part of its result. A request
-key MUST be recorded only as a hash. A string a tool reports for the record,
+key MUST be recorded only as a hash. A tool's input MAY be recorded as a hash
+only when that hash is keyed with a secret held by the server alone, and is
+computed over the caller's grant as well as the input, so that no reader of
+the logs can test a guess at the content against it, or tell that two users
+sent the same input. A string a tool reports for the record,
 such as a writeId or a refusal code, MUST be recorded only when it is shaped
 like an id, and a tool MUST NOT report an id that contains its request key
 unhashed. An unknown tool's name MUST be recorded only when it is shaped like
 a tool name.
+
+One tool is excepted while it exists: `boxel_probe_record`, which the MCP
+probe's page calls with what an AI host's sandbox allowed. Its `probe-record`
+line MAY hold the tool's arguments, because the tool refuses any argument
+outside a fixed vocabulary: a value from a fixed list, a whole number, or a
+16-character hash the page computes of its own frame's origin. That origin is
+chosen by the AI host and carries nothing a user wrote. The exception ends
+when the probe is removed.
 
 ### 1.3. The caller only by pseudonym
 
@@ -86,8 +98,17 @@ sends the wrong `Accept` or `Content-Type`.
 - **Trust each tool to report safe strings.** That holds only as long as every
   future tool's author remembers to.
 - **A keyed hash (HMAC) of the request key, like the provider's network
-  pseudonym.** A key is needed only for networks, whose small number lets
-  anyone hash them all.
+  pseudonym.** A request key is random, so a plain hash can't be reversed
+  by guessing. A key is needed only for values a reader could guess, such as
+  networks, whose small number lets anyone hash them all.
+- **A plain hash of a tool's input, like the request key's.** Card content
+  can be guessed: a reader who guesses most of an edit, such as a field set to
+  `true`, could confirm the guess from the logs. So an input is hashed with
+  a key (§1.2).
+- **Flag a repeated input on the record.** The server is stateless and any
+  replica answers any call, so no process sees every call of a connection; a
+  flag set from one process's memory would miss the repeats that matter. The
+  repeat is found when the records are read, by their input hashes.
 - **Keep only the method and path for `/mcp` in Sentry, like the proxy
   routes.** That also drops the headers ADR 021 §1.7's rule deliberately
   keeps, and with them the evidence for a misconfigured client.

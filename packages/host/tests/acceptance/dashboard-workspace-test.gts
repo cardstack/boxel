@@ -125,7 +125,7 @@ module('Acceptance | dashboard workspace', function (hooks) {
     assert.dom('[data-test-dashboard]').exists();
 
     await click(`[data-test-workspace-menu-trigger="${realmAURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Favorite"]');
+    await click('[data-test-pretui-menu-item="Favorite"]');
 
     assert
       .dom('[data-test-favorites-list] [data-test-workspace="Workspace A"]')
@@ -141,8 +141,8 @@ module('Acceptance | dashboard workspace', function (hooks) {
     await visitOperatorMode({ workspaceChooserOpened: true });
     let trigger = `[data-test-workspace-menu-trigger="${realmAURL}"]`;
     await click(trigger);
-    let menu = find('[data-test-boxel-menu-item-text="Favorite"]')!.closest(
-      '[data-test-boxel-dropdown-content]',
+    let menu = find('[data-test-pretui-menu-item="Favorite"]')!.closest(
+      '[data-test-pretui-menu-panel]',
     ) as HTMLElement;
     let triggerTop = () => find(trigger)!.getBoundingClientRect().top;
     let menuTop = () => menu.getBoundingClientRect().top;
@@ -483,7 +483,7 @@ module('Acceptance | dashboard workspace', function (hooks) {
 
     // The picker's own checkbox for a realm's row.
     function realmCheckbox(url: string) {
-      return `[data-test-pretui-list-row]:has([data-test-public-realm="${url}"]) [data-test-pretui-list-select]`;
+      return `[data-test-public-realm="${url}"] input[type='checkbox']`;
     }
 
     async function storedCatalogRealms() {
@@ -536,8 +536,10 @@ module('Acceptance | dashboard workspace', function (hooks) {
         .dom(realmCheckbox(publicGalleryURL))
         .isChecked('the realm the user added is checked');
 
-      // A click anywhere on the row toggles it, like its checkbox.
-      await click(`[data-test-public-realm="${publicGalleryURL}"]`);
+      // A click on the row's label, its name and icon, toggles it.
+      await click(
+        `[data-test-public-realm="${publicGalleryURL}"] [data-test-pretui-checkbox]`,
+      );
       assert.dom(realmCheckbox(publicGalleryURL)).isNotChecked();
       await click('[data-test-save-manage-catalogs]');
 
@@ -547,6 +549,24 @@ module('Acceptance | dashboard workspace', function (hooks) {
       assert.deepEqual(await storedCatalogRealms(), []);
       let realmServer = getService('realm-server') as RealmServerService;
       assert.deepEqual(realmServer.userCatalogRealmIdentifiers, []);
+    });
+
+    test('a public realm with no indexed name is titled from its URL', async function (assert) {
+      const unnamedURL = 'http://test-realm/someone-else/choreo_gallery/';
+      setupPublicReadableRealms([unnamedURL]);
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      await click('[data-test-manage-catalogs]');
+      await waitFor(`[data-test-public-realm="${unnamedURL}"]`);
+
+      let row = `[data-test-public-realm="${unnamedURL}"]`;
+      assert.dom(row).includesText('Choreo Gallery');
+      assert
+        .dom(`${row} [data-test-pretui-avatar]`)
+        .hasAttribute(
+          'title',
+          'Choreo Gallery',
+          'the avatar takes its initials from the same name',
+        );
     });
 
     test('canceling the catalog picker changes nothing', async function (assert) {
@@ -685,11 +705,14 @@ module('Acceptance | dashboard workspace', function (hooks) {
         await click(`[data-test-workspace-menu-trigger="${realmAURL}"]`);
 
         assert
-          .dom('[data-test-boxel-menu-item-text="Realm Settings"]')
+          .dom('[data-test-pretui-menu-item="Realm Settings"]')
           .exists('the menu itself is open');
         assert
           .dom(`[data-test-workspace-menu-footer="${realmAURL}"]`)
           .doesNotExist('no footer without a time to show');
+        assert
+          .dom('[data-test-pretui-menu-footer]')
+          .hasAttribute('hidden', '', 'the menu draws no empty footer');
       } finally {
         restore();
       }
@@ -836,7 +859,7 @@ module('Acceptance | dashboard workspace', function (hooks) {
       await visitOperatorMode({ workspaceChooserOpened: true });
 
       await click(`[data-test-workspace-menu-trigger="${realmBURL}"]`);
-      await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+      await click('[data-test-pretui-menu-item="Delete Workspace"]');
       await waitFor(`[data-test-delete-modal="${realmBURL}"]`);
       assert
         .dom('[data-test-delete-modal-workspace-url]')
@@ -844,7 +867,7 @@ module('Acceptance | dashboard workspace', function (hooks) {
       await click('[data-test-cancel-delete-button]');
 
       await click(`[data-test-workspace-menu-trigger="${realmBURL}"]`);
-      await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+      await click('[data-test-pretui-menu-item="Archive Workspace"]');
       await waitFor('[data-test-archive-modal-workspace-url]');
       assert
         .dom('[data-test-archive-modal-workspace-url]')

@@ -64,6 +64,8 @@ export async function enqueueAutomationRunJob(
     runAs: actsAs,
     command: AUTOMATION_COMMAND,
     commandInput: input as unknown as RunCommandArgs['commandInput'],
+    // A run holds its run token, never sessions a publisher names.
+    realms: null,
     dedupeKey: automationRunDedupeKey({ automationId, trigger, slot }),
   };
   return await queue.publish<RunCommandResponse>({

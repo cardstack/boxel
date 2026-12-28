@@ -3,22 +3,21 @@ import { htmlSafe } from '@ember/template';
 
 import Component from '@glimmer/component';
 
-import {
-  BrokenLinkTemplate,
-  LoadingIndicator,
-} from '@cardstack/boxel-ui/components';
-import type {
-  BrokenLinkErrorDoc,
-  BrokenLinkItemType,
-  BrokenLinkState,
-} from '@cardstack/boxel-ui/components';
-import { eq, not } from '@cardstack/boxel-ui/helpers';
+import { eq, not } from '@cardstack/pretui/helpers';
+
+import { LoadingIndicator } from '@cardstack/boxel-ui/components';
 
 import {
   bfmRefFormatAndSize,
   bfmResolvedEmbedStyle,
   type BfmSizeSpec,
 } from '@cardstack/runtime-common/bfm-card-references';
+
+import BrokenLink, {
+  type BrokenLinkErrorDoc,
+  type BrokenLinkItemType,
+  type BrokenLinkState,
+} from '@cardstack/host/components/broken-link';
 
 import CardRenderer from '@cardstack/host/components/card-renderer';
 
@@ -181,7 +180,7 @@ const BrokenEmbed: TOC<BrokenEmbedSignature> = <template>
         }}'
       ...attributes
     >
-      <BrokenLinkTemplate
+      <BrokenLink
         @brokenUrl={{@brokenUrl}}
         @displayName={{@displayName}}
         @itemType={{@itemType}}
@@ -193,7 +192,7 @@ const BrokenEmbed: TOC<BrokenEmbedSignature> = <template>
     </span>
   {{else}}
     <div class='broken-embed broken-embed--block' ...attributes>
-      <BrokenLinkTemplate
+      <BrokenLink
         @brokenUrl={{@brokenUrl}}
         @displayName={{@displayName}}
         @itemType={{@itemType}}
@@ -236,7 +235,7 @@ interface Signature {
     // in the embed's slot until `target` or a broken-ref state arrives.
     loading?: boolean;
     // Broken-ref render: when `brokenUrl` is present (and `target` is not),
-    // render `BrokenLinkTemplate` instead of the embed. The same warning box +
+    // render `BrokenLink` instead of the embed. The same warning box +
     // reveal overlay the base `linksTo` broken UI shows, format-aware so the
     // format dropdown still drives its footprint. No `@viewCard` — the chooser
     // offers no "Open anyway".

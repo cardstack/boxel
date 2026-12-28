@@ -3,9 +3,8 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import pluralize from 'pluralize';
-
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import type {
   Filter,
@@ -57,6 +56,8 @@ interface Signature {
     liveRecentCards: CardDef[];
 
     isCompact: boolean;
+    // Typed text is waiting to be searched (the caller debounces it).
+    isSearchPending?: boolean;
     showHeader: boolean;
     // Opt-in visual variant. 'mini' compresses the summary, hides the view
     // picker + per-section "show only" toggle, and forces single-line rows.
@@ -223,7 +224,7 @@ export default class SheetResults extends Component<Signature> {
     if (this.args.isCompact) {
       return '';
     }
-    if (this.args.mainResults.isLoading) {
+    if (this.args.isSearchPending || this.args.mainResults.isLoading) {
       return 'Searching…';
     }
     if (this.args.searchKeyIsURL) {
@@ -253,15 +254,17 @@ export default class SheetResults extends Component<Signature> {
 
   private get allCards(): string[] {
     const urls: string[] = [];
+    // result-section never renders error entries in a realm section, so
+    // Select All skips them here.
     for (const entry of this.args.mainResults.entries) {
-      if (entry.id) {
+      if (entry.id && !entry.isError) {
         urls.push(entry.id.replace(/\.json$/, ''));
       }
     }
     for (const section of this.sections) {
       if (section.type === 'realm') {
         for (const entry of this.pagerFor(section.sid).cards) {
-          if (entry.id) {
+          if (entry.id && !entry.isError) {
             urls.push(entry.id.replace(/\.json$/, ''));
           }
         }
@@ -292,22 +295,50 @@ export default class SheetResults extends Component<Signature> {
     if (!this.args.showHeader || this.args.isCompact) {
       return false;
     }
-    if (this.args.variant === 'mini' && this.args.isSearchKeyEmpty) {
+    // Typed text still waiting to be searched leaves the key empty, but
+    // the header must show "Searching…" for it.
+    if (
+      this.args.variant === 'mini' &&
+      this.args.isSearchKeyEmpty &&
+      !this.args.isSearchPending
+    ) {
       return false;
     }
     return true;
   }
 
+  // A typed URL still waiting to be looked up hasn't been found missing yet.
+  private get showUrlEmptyState(): boolean {
+    return this.args.isCardResourceLoaded && !this.args.isSearchPending;
+  }
+
   private get hasNoResults(): boolean {
     return (
       this.sections.length === 0 &&
+      !this.args.isSearchPending &&
       !this.args.mainResults.isLoading &&
       !this.args.shouldSkipQuery
     );
   }
 
+  private get isGridView(): boolean {
+    return this.displayedViewId === 'grid';
+  }
+
   getDisplayedCount = (sectionId: string, totalCount: number): number => {
-    return this.args.pagination.getDisplayedCount(sectionId, totalCount);
+    return this.args.pagination.getDisplayedCount(
+      sectionId,
+      totalCount,
+      this.isGridView,
+    );
+  };
+
+  showMoreStep = (sectionId: string, totalCount: number): number => {
+    return this.args.pagination.showMoreStep(
+      sectionId,
+      totalCount,
+      this.isGridView,
+    );
   };
 
   @action onFocusSection(sectionId: string | null) {
@@ -315,7 +346,15 @@ export default class SheetResults extends Component<Signature> {
   }
 
   @action onShowMore(sectionId: string, totalCount: number) {
-    this.args.pagination.showMore(sectionId, totalCount);
+    this.args.pagination.showMore(sectionId, totalCount, this.isGridView);
+  }
+
+  @action onColumnsChange(columns: number) {
+    this.args.pagination.setColumns(columns);
+  }
+
+  @action onLeadingCellsChange(sectionId: string, cells: number) {
+    this.args.pagination.setLeadingCells(sectionId, cells);
   }
 
   @action isSectionCollapsed(section: SearchSheetSection): boolean {
@@ -352,7 +391,7 @@ export default class SheetResults extends Component<Signature> {
 
     {{! Handle empty URL search state — only after loading completes }}
     {{#if @searchKeyIsURL}}
-      {{#if @isCardResourceLoaded}}
+      {{#if this.showUrlEmptyState}}
         {{#unless this.urlSection}}
           <div class='empty-state' data-test-search-sheet-empty>
             {{#if @resolvedCard}}
@@ -395,6 +434,9 @@ export default class SheetResults extends Component<Signature> {
           @onFocusSection={{this.onFocusSection}}
           @getDisplayedCount={{this.getDisplayedCount}}
           @onShowMore={{this.onShowMore}}
+          @showMoreStep={{this.showMoreStep}}
+          @onColumnsChange={{this.onColumnsChange}}
+          @onLeadingCellsChange={{this.onLeadingCellsChange}}
           @pager={{if (eq section.type 'realm') (this.pagerFor section.sid)}}
           @selectedCards={{@selectedCards}}
           @multiSelect={{@multiSelect}}

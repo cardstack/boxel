@@ -108,21 +108,33 @@ import {
   PERSONAL_REALM_ENDPOINT,
 } from '@cardstack/host/lib/utils';
 import { getMatrixProfile } from '@cardstack/host/resources/matrix-profile';
+import { stopWorkerAuthorizingThisTab } from '@cardstack/host/utils/auth-service-worker-registration';
 import {
   clearLocalStorage,
   RealmServerSessionLocalStorageKey,
   SessionLocalStorageKey,
 } from '@cardstack/host/utils/local-storage-keys';
 import type { LoginHandoff } from '@cardstack/host/utils/login-token';
+import {
+  areSharedSessionsHeld,
+  holdSharedSessions,
+  releaseSharedSessions,
+} from '@cardstack/host/utils/realm-sessions';
+
+// The login type an account switch signs in with (ADR 061).
+const HANDOFF_LOGIN_TYPE = 'ai.boxel.login.handoff';
 
 import { isSkillCard } from '../lib/file-def-manager';
+import { isMatrixError } from '../lib/matrix-utils';
 import { pickableModelIds, usedLLMsFromEvents } from '../lib/pickable-models';
 import { decideRoomInvite } from '../lib/room-invite-policy';
 import {
   appRootURL,
   clearRedirectGuard,
   framing,
+  secureAddAccountURL,
   secureSignOutURL,
+  secureSwitchAccountURL,
 } from '../lib/secure-sign-in';
 import { getSkillSourceTools, loadSkillSource } from '../lib/skill-tools';
 import { getUniqueValidToolDefinitions } from '../lib/tool-definitions';
@@ -133,6 +145,7 @@ import { getRoom } from '../resources/room';
 
 import type { RoomResource } from '../resources/room';
 import type CardService from './card-service';
+import type ClientTelemetryService from './client-telemetry';
 import type LoaderService from './loader-service';
 import type LocalPersistenceService from './local-persistence-service';
 import type {
@@ -232,7 +245,7 @@ const MAX_POST_LOGIN_TRANSITIONS = 12;
 
 // Thrown by switchAccount so the caller can tell a non-destructive redemption
 // failure (the outgoing account is untouched) from a boot failure that happens
-// after the outgoing account has already been torn down and revoked.
+// after this browser has dropped the outgoing account's session.
 export class AccountSwitchError extends Error {
   constructor(
     readonly phase: 'redeem' | 'boot',
@@ -246,6 +259,7 @@ export default class MatrixService extends Service {
   @service declare private loaderService: LoaderService;
   @service declare private loggerService: LoggerService;
   @service declare private cardService: CardService;
+  @service declare private clientTelemetry: ClientTelemetryService;
   @service declare private toolService: ToolService;
   @service declare private realm: RealmService;
   @service declare private matrixSdkLoader: MatrixSDKLoader;
@@ -261,6 +275,9 @@ export default class MatrixService extends Service {
   // origin, so the signed-out page says so rather than sending them to sign
   // in.
   @tracked isSigningOutToSecureOrigin = false;
+  // The account another tab switched this browser to, once this tab has seen
+  // it (ADR 060 §1.3). This tab then acts as nobody, and its UI says so.
+  @tracked otherTabAccount: string | undefined;
   // "Post-login boot completed" now lives on SessionService as the single
   // tracked authority (`session.isAuthenticated`). MatrixService is its only
   // writer (via setPostLoginCompleted); everyone else reads it.
@@ -370,7 +387,54 @@ export default class MatrixService extends Service {
     this.setAgentId();
     this.#ready = this.loadState.perform();
     registerDestructor(this, () => this.teardownClient());
+    if (ENV.featureFlags?.ACCOUNT_SWITCHER) {
+      window.addEventListener('storage', this.onStoredAuthChange);
+      registerDestructor(this, () => {
+        window.removeEventListener('storage', this.onStoredAuthChange);
+        releaseSharedSessions();
+      });
+    }
   }
+
+  // Another tab switched accounts: the session stored in this browser is now
+  // another account's, and that tab asked the Matrix server to sign out the
+  // device this tab acts with. This tab stops its Matrix client and refuses
+  // every request that carries the old account's realm sessions, which it also
+  // stops writing over the new account's (`holdSharedSessions`), and the auth
+  // service worker stops authorizing its requests, so it makes no further
+  // request as the old account. Its UI shows a notice that offers to reload
+  // (ADR 060 §1.3). It never reloads on its own, so nothing typed is lost
+  // unseen.
+  private onStoredAuthChange = (event: StorageEvent) => {
+    if (event.key !== 'auth' || !event.newValue) {
+      return;
+    }
+    let user: unknown;
+    try {
+      user = JSON.parse(event.newValue)?.user_id;
+    } catch {
+      return;
+    }
+    if (typeof user !== 'string') {
+      return;
+    }
+    // Already held: the alert names whichever account the browser is on now,
+    // this tab's own included, since this tab has stopped its client and still
+    // has to reload.
+    if (this.otherTabAccount) {
+      this.otherTabAccount = user;
+      return;
+    }
+    // Before the Matrix SDK has loaded there is no account to compare with.
+    let current = this.loadedUserId;
+    if (!current || user === current) {
+      return;
+    }
+    holdSharedSessions();
+    stopWorkerAuthorizingThisTab();
+    this.otherTabAccount = user;
+    this.teardownClient();
+  };
 
   setMessageToSend(roomId: string, message: string | undefined) {
     this.ensureMessageDraftRestored(roomId);
@@ -491,7 +555,13 @@ export default class MatrixService extends Service {
     return this.storage;
   }
 
+  // A tab another tab switched away from writes no `auth` over the new
+  // account's (`holdSharedSessions`), as when the switch lands while this tab
+  // is booting.
   private saveAuth(auth: LoginResponse) {
+    if (areSharedSessionsHeld()) {
+      return;
+    }
     this.storage?.setItem('auth', JSON.stringify(auth));
   }
 
@@ -825,7 +895,13 @@ export default class MatrixService extends Service {
   // with the workspace-chooser state).
   async logout(opts?: {
     skipIndexTransition?: true;
-    serverLogoutAuth?: LoginResponse;
+    // The session to sign out on the Matrix server in place of the live
+    // client's. The request is sent, but not waited for: `onError` hears of a
+    // failure.
+    serverLogout?: { auth: LoginResponse; onError: (e: unknown) => void };
+    // An account switch the secure origin marked as one keeps the outgoing
+    // account's secure window sessions (ADR 005 §1.6).
+    keepSecureWindows?: true;
   }) {
     // Card edits still waiting to be saved are sent while the session can
     // still authenticate them, with a bound so a slow realm can't hold up
@@ -838,16 +914,9 @@ export default class MatrixService extends Service {
     // an account switch the live client has already been rewritten to the
     // incoming account's token by loginWithToken(), and the outgoing account was
     // never booted here — so the only way to log it out server-side is a
-    // throwaway client built from its captured auth. Plain createClient has no
-    // side effects (no setClient/saveAuth) and logout(true) on a never-started
-    // client just POSTs /logout.
-    let client = opts?.serverLogoutAuth
-      ? this.matrixSDK.createClient({
-          baseUrl: matrixURL,
-          accessToken: opts.serverLogoutAuth.access_token,
-          userId: opts.serverLogoutAuth.user_id,
-          deviceId: opts.serverLogoutAuth.device_id,
-        })
+    // throwaway client built from its captured auth.
+    let client = opts?.serverLogout
+      ? this.clientToSignOut(opts.serverLogout.auth)
       : this._client;
     let didResetState = false;
     try {
@@ -855,9 +924,11 @@ export default class MatrixService extends Service {
       // secure windows bound to the outgoing session's Matrix device. Started
       // first, while the realm-server session is still the outgoing
       // account's; it is never awaited, so it can't delay sign-out.
-      this.realmServer.endSecureWindowSessions(
-        client?.getDeviceId() ?? undefined,
-      );
+      if (!opts?.keepSecureWindows) {
+        this.realmServer.endSecureWindowSessions(
+          client?.getDeviceId() ?? undefined,
+        );
+      }
       // Logout should synchronously move the app into a logged-out state.
       // Waiting on background Matrix flush promises first can leave the
       // authenticated shell visible for an arbitrarily long time.
@@ -872,7 +943,11 @@ export default class MatrixService extends Service {
       // Logout is the explicit boundary where we forget persisted workspace UI
       // state for the signed-in user. Generic reset paths must stay in-memory
       // only so tests and app reloads do not accidentally wipe durable state.
-      clearLocalStorage(window.localStorage);
+      // A held tab's logout leaves the shared state, which is the new
+      // account's now.
+      if (!areSharedSessionsHeld()) {
+        clearLocalStorage(window.localStorage);
+      }
       this.session.notifySessionEnded();
       this.loaderService.resetSessionBoundary('logout');
       this.unbindEventListeners();
@@ -888,7 +963,11 @@ export default class MatrixService extends Service {
       didResetState = true;
       // Sent before the transition below, so a transition that throws can't
       // stop the server-side session from being revoked.
-      let serverLogout = client?.logout(true);
+      let serverLogout: Promise<unknown> | undefined = client?.logout(true);
+      if (opts?.serverLogout) {
+        serverLogout?.catch(opts.serverLogout.onError);
+        serverLogout = undefined;
+      }
       try {
         if (!opts?.skipIndexTransition) {
           // when user logs out we transition them back to an empty stack with
@@ -925,6 +1004,22 @@ export default class MatrixService extends Service {
     }
   }
 
+  // A throwaway client that signs out, on the Matrix server, a session the app
+  // isn't running. Plain createClient has no side effects (no
+  // setClient/saveAuth) and logout(true) on a never-started client just POSTs
+  // /logout. Nothing waits for that request, so `keepalive` lets it finish if
+  // the page goes away first.
+  private clientToSignOut(auth: LoginResponse) {
+    return this.matrixSDK.createClient({
+      baseUrl: matrixURL,
+      accessToken: auth.access_token,
+      userId: auth.user_id,
+      deviceId: auth.device_id,
+      fetchFn: (resource, init) =>
+        globalThis.fetch(resource, { ...init, keepalive: true }),
+    });
+  }
+
   // The sign-out the user asks for. The app signs out of its own session
   // first, exactly as `logout()` always does (the service worker's realm
   // tokens included, so the next user's images never carry them), and then
@@ -935,7 +1030,11 @@ export default class MatrixService extends Service {
   // A framed app is never navigated (the secure origin refuses to be framed):
   // it signs out of its own session only, and its signed-out page offers
   // sign-in in a tab of its own.
-  async signOut() {
+  //
+  // `allAccounts` also signs out of every other account this browser keeps;
+  // without it they stay, for the secure origin's sign-in to offer (ADR 005
+  // §1.6).
+  async signOut({ allAccounts = false }: { allAccounts?: boolean } = {}) {
     if (framing.isFramed()) {
       await this.logout();
       return;
@@ -943,22 +1042,69 @@ export default class MatrixService extends Service {
     this.isSigningOutToSecureOrigin = true;
     clearRedirectGuard();
     await this.logout();
-    window.location.replace(secureSignOutURL(appRootURL()));
+    window.location.replace(secureSignOutURL(appRootURL(), { allAccounts }));
+  }
+
+  // Sends the user to the secure origin to switch to `user`, one of the
+  // accounts this browser keeps, which hands it back to this page in a new
+  // page load (ADR 060). Unsaved card edits are sent first, within the time
+  // signing out allows. A framed app is never navigated, so it offers no
+  // switch.
+  async switchToAccount(user: string) {
+    await this.leaveForSecureOrigin(secureSwitchAccountURL(user));
+  }
+
+  // Sends the user to the secure origin to add another account, which keeps
+  // this one there to switch back to.
+  async addAccount() {
+    await this.leaveForSecureOrigin(
+      secureAddAccountURL(this.userId ?? undefined),
+    );
+  }
+
+  private async leaveForSecureOrigin(url: string) {
+    // A tab another tab switched away from only reloads: its unsaved edits
+    // can't be sent as the old account, and the account list's frame is a
+    // page of its own that the alert can't hold still.
+    if (framing.isFramed() || this.otherTabAccount) {
+      return;
+    }
+    if (this.store.hasUnsavedEdits) {
+      await this.store.flushSaves({ timeoutMs: LOGOUT_SAVE_FLUSH_TIMEOUT_MS });
+    }
+    clearRedirectGuard();
+    window.location.replace(url);
   }
 
   // A loginToken next to a session stored in this browser means "switch to the
   // token's account" (`boxel browse --profile B` against a browser signed in as
   // A). Ordered so a bad/expired token is non-destructive:
-  //   snapshot A → redeem B (validates the token) → tear down A (revoking it
-  //   server-side via the snapshot) → boot B.
+  //   snapshot A → redeem B (validates the token) → tear down A (sending its
+  //   server-side revocation via the snapshot) → boot B.
+  // The boot doesn't wait for the revocation's answer, so a slow Matrix server
+  // can't hold the switch up (ADR 060 §1.2).
   // Redemption runs first, so a dead token throws before any teardown and the
   // caller stays signed in as A. The snapshot is taken up front because
   // loginWithSsoToken() rewrites the live client's access token in place and
   // logout() clears persisted auth — this is the only point A's session is
-  // recoverable for a server-side logout.
-  async switchAccount(handoff: LoginHandoff): Promise<void> {
+  // recoverable for a server-side logout. A token the user confirmed was
+  // already redeemed to name its account, so it comes as `redeemed`.
+  async switchAccount(
+    handoff: LoginHandoff,
+    redeemed?: LoginResponse,
+  ): Promise<void> {
     await this.ready;
     let previousAuth = this.getAuth();
+    if (!previousAuth && redeemed) {
+      // Another tab signed out while the user agreed to this account: there
+      // is nothing to switch away from, so the session they agreed to boots.
+      try {
+        await this.start({ auth: redeemed, refreshRoutes: true });
+      } catch (e) {
+        throw new AccountSwitchError('boot', e);
+      }
+      return;
+    }
     if (!previousAuth) {
       throw new Error(
         `switchAccount requires a persisted session to switch away from`,
@@ -966,7 +1112,7 @@ export default class MatrixService extends Service {
     }
     let auth: LoginResponse;
     try {
-      auth = await this.loginWithSsoToken(handoff);
+      auth = redeemed ?? (await this.loginWithSsoToken(handoff));
     } catch (e) {
       // Redemption failed before any teardown, so the current account is still
       // intact and recoverable. Tagged 'redeem' so the caller can show a
@@ -987,9 +1133,30 @@ export default class MatrixService extends Service {
       }
       return;
     }
+    let bootEnded = new Deferred<void>();
     await this.logout({
       skipIndexTransition: true,
-      serverLogoutAuth: previousAuth,
+      serverLogout: {
+        auth: previousAuth,
+        onError: async (e) => {
+          if (isMatrixError(e) && e.errcode === 'M_UNKNOWN_TOKEN') {
+            // The stored session had already ended.
+            return;
+          }
+          // Client telemetry is off until the new session is up, so an error
+          // reported earlier would be lost. When the boot fails, telemetry
+          // stays off and the report reaches only the browser console.
+          await bootEnded.promise;
+          let error = new Error(
+            `Could not sign the previous account out of Matrix after an account switch: ${e}`,
+          );
+          console.error(error);
+          this.clientTelemetry.reportCaughtError(error);
+        },
+      },
+      ...(handoff.handoff?.keepWindows
+        ? { keepSecureWindows: true as const }
+        : {}),
     });
     // logout()/clearLocalStorage leave the outgoing account's realm session
     // tokens; forget them so the incoming account mints its own on boot rather
@@ -1000,10 +1167,12 @@ export default class MatrixService extends Service {
     try {
       await this.start({ auth, refreshRoutes: true });
     } catch (e) {
-      // Boot failed after the previous account was already torn down and
-      // revoked, so it is gone — tagged 'boot' so the caller falls through to
-      // the login form rather than offering "back to your account".
+      // Boot failed after the previous account was torn down, so this browser
+      // no longer holds its session — tagged 'boot' so the caller falls through
+      // to the login form rather than offering "back to your account".
       throw new AccountSwitchError('boot', e);
+    } finally {
+      bootEnded.fulfill();
     }
   }
 
@@ -1508,6 +1677,9 @@ export default class MatrixService extends Service {
     await this.ready;
 
     let { auth, refreshRoutes } = opts;
+    if (auth) {
+      this.chooseLogin(auth);
+    }
     if (!auth) {
       auth = this.getAuth();
       if (!auth) {
@@ -2436,8 +2608,9 @@ export default class MatrixService extends Service {
         },
       };
     }
+    let response;
     try {
-      return await this.sendEvent(
+      response = await this.sendEvent(
         params.roomId,
         APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
         content,
@@ -2447,8 +2620,21 @@ export default class MatrixService extends Service {
         `Error sending command result event: ${
           'message' in (e as Error) ? (e as Error).message : e
         }`,
+        { cause: e },
       );
     }
+    // The result is in the room: a failure to record that must not read as a
+    // failed send, which would offer a Retry that sends a second result.
+    try {
+      this.clientTelemetry.toolCalls.answered(
+        params.roomId,
+        params.toolCallId,
+        params.status,
+      );
+    } catch {
+      // ignore: telemetry loss is acceptable.
+    }
+    return response;
   }
 
   async uploadFiles(files: FileDef[]) {
@@ -2726,10 +2912,19 @@ export default class MatrixService extends Service {
 
   // Redeems a login token. A hand-off from the secure origin names the device
   // to sign in as, the one the secure window's session is bound to.
-  async loginWithSsoToken({ token, deviceId }: LoginHandoff) {
+  async loginWithSsoToken({ token, deviceId, handoff }: LoginHandoff) {
     let waiterToken = signInWaiter.beginAsync();
     try {
       await this.ready;
+      if (handoff && deviceId) {
+        // An account switch's hand-off token, which the homeserver's
+        // `boxel_handoff` module redeems with the realm server (ADR 061).
+        return await this.client.login(HANDOFF_LOGIN_TYPE, {
+          identifier: { type: 'm.id.user', user: handoff.userId },
+          token,
+          device_id: deviceId,
+        });
+      }
       if (deviceId) {
         return await this.client.login('m.login.token', {
           token,
@@ -2740,6 +2935,57 @@ export default class MatrixService extends Service {
     } finally {
       signInWaiter.endAsync(waiterToken);
     }
+  }
+
+  // Redeems a login token the app didn't ask for, to name the account it signs
+  // in as before the user agrees to it. The session it makes is returned,
+  // not signed in with: the live client keeps whatever session it holds.
+  async redeemLoginToken({ token }: LoginHandoff): Promise<LoginResponse> {
+    let waiterToken = signInWaiter.beginAsync();
+    try {
+      await this.ready;
+      // Sent with the live client, which adds its access token, if any;
+      // `/login` ignores it for `m.login.token`.
+      let auth = await this.client.loginRequest({
+        type: 'm.login.token',
+        token,
+      });
+      // The session lives only in memory until the user chooses, so leaving
+      // the page first ends it on the server, or nothing ever could.
+      let endOnLeave = () => {
+        fetch(`${matrixURL.replace(/\/$/, '')}/_matrix/client/v3/logout`, {
+          method: 'POST',
+          keepalive: true,
+          headers: { Authorization: `Bearer ${auth.access_token}` },
+        }).catch(() => undefined);
+      };
+      window.addEventListener('pagehide', endOnLeave);
+      this.unchosenLogins.set(auth.access_token, () =>
+        window.removeEventListener('pagehide', endOnLeave),
+      );
+      return auth;
+    } finally {
+      signInWaiter.endAsync(waiterToken);
+    }
+  }
+
+  // Sessions `redeemLoginToken` made that the user hasn't chosen yet, by
+  // access token, each with what stops it ending when the page goes away.
+  private unchosenLogins = new Map<string, () => void>();
+
+  private chooseLogin(auth: LoginResponse) {
+    this.unchosenLogins.get(auth.access_token)?.();
+    this.unchosenLogins.delete(auth.access_token);
+  }
+
+  // Ends a session `redeemLoginToken` made that the user turned down, on the
+  // server, so it doesn't stay behind. The request is sent, but not waited
+  // for, so a slow Matrix server can't hold up what the user does next.
+  discardLogin(auth: LoginResponse): void {
+    this.chooseLogin(auth);
+    this.clientToSignOut(auth)
+      .logout(true)
+      .catch((e) => console.error('Error ending a declined sign-in', e));
   }
 
   getRoomData(roomId: string) {
@@ -3683,7 +3929,9 @@ export default class MatrixService extends Service {
   }
 
   private clearAuth() {
-    this.storage?.removeItem('auth');
+    if (!areSharedSessionsHeld()) {
+      this.storage?.removeItem('auth');
+    }
     this.localPersistenceService.setCurrentRoomId(undefined);
   }
 
@@ -3694,6 +3942,9 @@ export default class MatrixService extends Service {
   // that one, which it is not invited to and cannot join. Forget them whenever
   // the persisted account changes.
   private forgetRealmSessionTokens() {
+    if (areSharedSessionsHeld()) {
+      return;
+    }
     window.localStorage.removeItem(RealmServerSessionLocalStorageKey);
     window.localStorage.removeItem(SessionLocalStorageKey);
   }

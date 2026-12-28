@@ -1,26 +1,29 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { ensureTrailingSlash } from './paths.ts';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
+import type { RealmFileRewrite, RealmRewriteResult } from './realm.ts';
 
 // Shared-secret authentication and wire contract for the realm-server
-// /_worker-request endpoint. A worker container's worker manager and the realm
-// server hold a shared secret (REALM_SECRET_SEED); the manager signs each
-// forwarded worker request with it and the realm server verifies it. The secret
-// never crosses the wire — only an HMAC over the request — and the ±window
-// below bounds replay: a captured request can't be replayed outside that window
-// or altered without the secret. Rotating the shared secret is the defense
-// against it leaking from configuration.
+// /_worker-request endpoint. A worker container and the realm server hold a
+// shared secret (REALM_SECRET_SEED); the container signs each worker request
+// with it and the realm server verifies it. The secret never crosses the wire
+// — only an HMAC over the request — and the ±window below bounds replay: a
+// captured request can't be replayed outside that window or altered without the
+// secret. Rotating the shared secret is the defense against it leaking from
+// configuration.
 //
 // The mechanism is generic: a worker request carries an arbitrary typed
-// payload, and both the manager and the realm server dispatch on `type`.
-// `broadcast-realm-event` is one such type — a worker asking the realm server
-// to broadcast a realm event it can't emit itself (it holds no matrix client).
-// Another worker-originated request is a distinct `type` handled the same way,
-// without touching the transport.
+// payload, and the realm server dispatches on `type`. `broadcast-realm-event`
+// is a worker asking the realm server to broadcast a realm event it can't emit
+// itself (it holds no matrix client). It goes through the worker manager, and
+// nothing waits for its answer. `rewrite-realm-files` is a job asking the
+// realm server to rewrite files of a realm. The job needs the answer, so its
+// worker sends the request itself. Another worker-originated request is a
+// distinct `type`, without touching the transport.
 //
 // This module is the single source of truth for the signed-payload format and
-// the envelope shape, so the manager (signing) and the realm server (verifying)
-// can never drift. Node-only (pulls in `crypto`); imported via the
+// the envelope shape, so the worker container (signing) and the realm server
+// (verifying) can never drift. Node-only (pulls in `crypto`); imported via the
 // `@cardstack/runtime-common/worker-request` subpath by node consumers only,
 // never from the package barrel that browser code loads.
 
@@ -109,6 +112,26 @@ export interface WorkerRequestBody<T = unknown> {
 // mappings, the realm server resolves the mounted realm from it).
 export const BROADCAST_REALM_EVENT = 'broadcast-realm-event';
 export type BroadcastRealmEventPayload = RealmEventContent;
+
+// The rewrite-realm-files request type: rewrite files of one realm on the
+// platform's behalf, as one commit (see `Realm.rewriteFiles`).
+export const REWRITE_REALM_FILES = 'rewrite-realm-files';
+export interface RewriteRealmFilesPayload {
+  realmURL: string;
+  files: RealmFileRewrite[];
+}
+
+// What the realm server answers a rewrite with. A refusal wrote nothing, and
+// sending the same rewrite again would be refused the same way. `code` says
+// why: the realm is archived, this server has no such realm, or the rewrite
+// can't be made as asked.
+export type RewriteRealmFilesAnswer =
+  | ({ kind: 'rewritten' } & RealmRewriteResult)
+  | {
+      kind: 'refused';
+      code: 'archived' | 'not-found' | 'invalid-input' | 'unprocessable';
+      message: string;
+    };
 
 // ─── Client ──────────────────────────────────────────────────────────────
 

@@ -1,6 +1,7 @@
 import { on } from '@ember/modifier';
 import type Owner from '@ember/owner';
 import { trackedObject } from '@ember/reactive/collections';
+import { renderSettled } from '@ember/renderer';
 import Component from '@glimmer/component';
 
 import AuthButton from '../../components/auth-button.gts';
@@ -10,15 +11,20 @@ import { eq } from '@cardstack/pretui/helpers';
 import {
   AwaitingEmail,
   CreatingAccount,
-  InviteCodeForm,
   RegisterForm,
 } from '../../screens/register.gts';
 import { navigation } from '../navigation.js';
-import { isUsernameAvailable } from '../../security/matrix.js';
+import { submittedForm } from '../submitted-form.ts';
+import {
+  isUsernameAvailable,
+  type MatrixError,
+} from '../../security/matrix.js';
 import {
   type Account,
+  INVALID_EMAIL,
   type Outcome,
   Registration,
+  USERNAME_REFUSED,
   usernameError,
 } from '../../security/registration.ts';
 import {
@@ -29,7 +35,7 @@ import {
 } from '../../security/session.js';
 import type { CliCallback } from '../../security/cli-handoff.js';
 import NewPasswordFields from '../new-password-fields.gts';
-import { NewPassword } from '../new-password.ts';
+import { movesToField, NewPassword } from '../new-password.ts';
 import CliHandoff from '../sign-in/cli-handoff.gts';
 import MessagePage from '../sign-in/message-page.gts';
 import SignedIn from '../sign-in/signed-in.gts';
@@ -44,17 +50,16 @@ import CliWaitNotice from '../sign-in/cli-wait-notice.gts';
 // itself.
 //
 // Once the account exists, `Registration` signs it in to Boxel with the new
-// password, passing the invite code along. That sign-in is the account's
-// first, so the realm server sets the account up as the app's first sign-in
-// does, and the user ends signed in here, or, when a CLI started the sign-in,
-// with the session handed to the CLI.
+// password. That sign-in is the account's first, so the realm server sets the
+// account up as the app's first sign-in does, and the user ends signed in
+// here, or, when a CLI started the sign-in, with the session handed to the
+// CLI.
 //
-// The password, the invite code and every other field are typed into, and
+// The password and every other field are typed into, and
 // sent from, this page. Nothing goes to the app page.
 
 type Page =
   | 'form'
-  | 'invite-code'
   | 'awaiting-email'
   | 'creating'
   | 'sign-in-failed'
@@ -73,6 +78,22 @@ interface Signature {
   };
 }
 
+function nameError(name: string): string | undefined {
+  return name.trim() ? undefined : 'Your name is missing';
+}
+
+function emailError(email: string): string | undefined {
+  if (!email.trim()) {
+    return 'Email address is missing';
+  }
+  // The browser's own check. The form's field is a text input, whose value the
+  // browser leaves as typed.
+  let input = document.createElement('input');
+  input.type = 'email';
+  input.value = email.trim();
+  return input.validity.valid ? undefined : INVALID_EMAIL;
+}
+
 export default class Register extends Component<Signature> {
   private config = readConfig();
   private password = new NewPassword();
@@ -84,12 +105,10 @@ export default class Register extends Component<Signature> {
     name: '',
     email: '',
     username: '',
-    token: '',
     serverName: '',
     nameError: undefined as string | undefined,
     emailError: undefined as string | undefined,
     usernameError: undefined as string | undefined,
-    tokenError: undefined as string | undefined,
     formError: undefined as string | undefined,
     signInError: undefined as string | undefined,
     checkingUsername: false,
@@ -117,28 +136,11 @@ export default class Register extends Component<Signature> {
     this.registration?.stop();
   }
 
-  private get registerDisabled() {
-    return Boolean(
-      this.state.registering ||
-      !this.state.name ||
-      !this.state.email ||
-      !this.state.username ||
-      !this.password.complete ||
-      this.state.nameError ||
-      this.state.emailError ||
-      this.state.usernameError,
-    );
-  }
-
   // The CLI and the session it is handed, once there is one to hand over.
   private get handoff() {
     let { cli } = this.args;
     let { session } = this.state;
     return cli && session ? { callback: cli, session } : undefined;
-  }
-
-  private get nextDisabled() {
-    return this.state.registering || !this.state.token;
   }
 
   private get usernameState(): InputGroupState {
@@ -164,35 +166,67 @@ export default class Register extends Component<Signature> {
     navigation.assign(this.args.signInURL);
   };
 
+  // Setting a field to the value it has keeps its error: a blur sets the field
+  // too, and an error the server gave stands until the value changes.
   private setName = (value: string) => {
+    if (value === this.state.name) {
+      return;
+    }
     this.state.name = value;
     this.state.nameError = undefined;
   };
 
-  private checkName = () => {
-    if (!this.state.name) {
-      this.state.nameError = 'Your name is missing';
+  // Each check on blur reads the field itself: an autofill or a password
+  // manager can fill it without an input event, which would leave the tracked
+  // value empty.
+  private checkName = (event: Event) => {
+    if (!movesToField(event)) {
+      return;
     }
+    this.setName((event.target as HTMLInputElement).value);
+    this.state.nameError = nameError(this.state.name);
   };
 
   private setEmail = (value: string) => {
+    if (value === this.state.email) {
+      return;
+    }
     this.state.email = value;
     this.state.emailError = undefined;
   };
 
-  private checkEmail = () => {
-    if (!this.state.email) {
-      this.state.emailError = 'Email address is missing';
+  private checkEmail = (event: Event) => {
+    if (!movesToField(event)) {
+      return;
     }
+    this.setEmail((event.target as HTMLInputElement).value);
+    // An error the server gave stands.
+    this.state.emailError =
+      emailError(this.state.email) ?? this.state.emailError;
   };
 
   private setUsername = (value: string) => {
+    if (value === this.state.username) {
+      return;
+    }
     this.state.username = value;
     this.state.usernameError = undefined;
     this.state.usernameAvailable = false;
     // A check still under way is for a username no longer typed.
     this.availabilityCheck++;
     this.state.checkingUsername = false;
+  };
+
+  private checkUsernameOnBlur = (event: Event) => {
+    if (!movesToField(event)) {
+      return;
+    }
+    this.setUsername((event.target as HTMLInputElement).value);
+    // A submit under way checks the username itself, and a second check would
+    // discard the answer it is waiting for.
+    if (!this.state.registering) {
+      this.checkUsername();
+    }
   };
 
   private checkUsername = async () => {
@@ -206,7 +240,13 @@ export default class Register extends Component<Signature> {
     let available: boolean;
     try {
       available = await isUsernameAvailable(username);
-    } catch {
+    } catch (e) {
+      if (
+        check === this.availabilityCheck &&
+        (e as MatrixError).errcode === 'M_INVALID_USERNAME'
+      ) {
+        this.state.usernameError = USERNAME_REFUSED;
+      }
       return;
     } finally {
       if (check === this.availabilityCheck) {
@@ -222,39 +262,77 @@ export default class Register extends Component<Signature> {
     }
   };
 
-  private setToken = (value: string) => {
-    this.state.token = value;
-    this.state.tokenError = undefined;
-  };
-
   private register = async (event: Event) => {
     event.preventDefault();
-    if (this.registerDisabled || !this.password.validate()) {
+    if (this.state.registering) {
       return;
+    }
+    let form = submittedForm(event);
+    let name = form.value('name');
+    let email = form.value('email');
+    let username = form.value('username');
+    let password = form.value('password');
+    this.setName(name);
+    this.setEmail(email);
+    this.setUsername(username);
+    this.password.setPassword(password);
+    this.password.setConfirm(form.value('confirm-password'));
+    this.state.nameError = nameError(name);
+    this.state.emailError = emailError(email);
+    this.state.usernameError = usernameError(username);
+    this.password.validate();
+    let [invalid] =
+      [
+        ['name', this.state.nameError],
+        ['email', this.state.emailError],
+        ['username', this.state.usernameError],
+        ['password', this.password.passwordError],
+        ['confirm-password', this.password.confirmError],
+      ].find(([, error]) => error) ?? [];
+    if (invalid) {
+      form.focus(invalid);
+      return;
+    }
+    this.state.formError = undefined;
+    this.state.registering = true;
+    // A username an autofill filled never left its field, so it was never
+    // checked: check it now, before a validation email goes out for it. If the
+    // check itself fails, the server still refuses a username it can't take.
+    if (!this.state.usernameAvailable) {
+      let check = this.availabilityCheck + 1;
+      await this.checkUsername();
+      if (form.changed() || check !== this.availabilityCheck) {
+        // A field was changed during the check, and what was submitted is no
+        // longer what the form shows. Or the username was changed and put
+        // back, which discarded the check's answer.
+        this.state.registering = false;
+        return;
+      }
+      if (this.state.usernameError) {
+        this.state.registering = false;
+        form.focus('username');
+        return;
+      }
     }
     this.registration?.stop();
     this.registration = new Registration(
       {
-        name: this.state.name.trim(),
-        email: this.state.email,
-        username: this.state.username,
-        password: this.password.password,
+        name: name.trim(),
+        email,
+        username,
+        password,
         nextLink: new URL(pageURL('verify-email'), window.location.href).href,
       },
       { onAwaitingEmail: () => (this.state.page = 'awaiting-email') },
     );
-    this.state.formError = undefined;
-    this.state.registering = true;
-    this.show(await this.registration.start());
-  };
-
-  private sendToken = async (event: Event) => {
-    event.preventDefault();
-    if (this.nextDisabled || !this.registration) {
-      return;
+    let outcome = await this.registration.start();
+    this.show(outcome);
+    if (outcome.step === 'form' && outcome.field) {
+      // Not through `form`: after the wait for the email, the page draws the
+      // form anew.
+      await renderSettled();
+      document.getElementsByName(outcome.field)[0]?.focus();
     }
-    this.state.registering = true;
-    this.show(await this.registration.submitInviteCode(this.state.token));
   };
 
   private resendValidation = async () => {
@@ -281,14 +359,12 @@ export default class Register extends Component<Signature> {
       case 'account':
         this.finish(outcome.account);
         return;
-      case 'invite-code':
-        this.state.tokenError = outcome.error;
-        this.state.page = 'invite-code';
-        return;
       case 'form':
         this.state.page = 'form';
         if (outcome.field === 'username') {
           this.state.usernameError = outcome.error;
+          // The next submit checks it again before it asks for another email.
+          this.state.usernameAvailable = false;
         } else if (outcome.field === 'email') {
           this.state.emailError = outcome.error;
         } else {
@@ -306,9 +382,8 @@ export default class Register extends Component<Signature> {
     await this.signIn();
   }
 
-  // The new account's first sign-in, which records the invite code. When it
-  // fails, it is tried again from here, with the same password and invite
-  // code: the account's first sign-in is the one that records the code.
+  // The new account's first sign-in. When it fails, it is tried again from
+  // here, with the same password.
   private async signIn() {
     let session: Session;
     try {
@@ -372,16 +447,6 @@ export default class Register extends Component<Signature> {
           </AwaitingEmail>
         {{else if (eq this.state.page 'creating')}}
           <CreatingAccount />
-        {{else if (eq this.state.page 'invite-code')}}
-          <InviteCodeForm
-            @token={{this.state.token}}
-            @tokenError={{this.state.tokenError}}
-            @submitDisabled={{this.nextDisabled}}
-            @submitting={{this.state.registering}}
-            @autofocus={{true}}
-            @onTokenInput={{this.setToken}}
-            @onSubmit={{this.sendToken}}
-          />
         {{else}}
           <RegisterForm
             @name={{this.state.name}}
@@ -394,7 +459,7 @@ export default class Register extends Component<Signature> {
             @usernameState={{this.usernameState}}
             @usernameAvailable={{this.usernameValidAndAvailable}}
             @formError={{this.state.formError}}
-            @submitDisabled={{this.registerDisabled}}
+            @submitDisabled={{this.state.registering}}
             @submitting={{this.state.registering}}
             @autofocus={{true}}
             @onNameInput={{this.setName}}
@@ -402,7 +467,7 @@ export default class Register extends Component<Signature> {
             @onEmailInput={{this.setEmail}}
             @onEmailBlur={{this.checkEmail}}
             @onUsernameInput={{this.setUsername}}
-            @onUsernameBlur={{this.checkUsername}}
+            @onUsernameBlur={{this.checkUsernameOnBlur}}
             @onSubmit={{this.register}}
             @onSignIn={{this.goToSignIn}}
           >

@@ -368,6 +368,10 @@ import PretuiIcon306 from '@cardstack/boxel-icons/window';
 import PretuiIcon307 from '@cardstack/boxel-icons/workflow';
 import PretuiIcon308 from '@cardstack/boxel-icons/zoom-in';
 import PretuiIcon309 from '@cardstack/boxel-icons/zoom-pan';
+import PretuiIcon310 from '@cardstack/boxel-icons/archive';
+import PretuiIcon311 from '@cardstack/boxel-icons/file-settings';
+import PretuiIcon312 from '@cardstack/boxel-icons/star-off';
+import PretuiIcon313 from '@cardstack/boxel-icons/trash-2';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- icons are invoked dynamically
 const REGISTRY: Record<string, any> = {
@@ -376,6 +380,7 @@ const REGISTRY: Record<string, any> = {
   'adjustments-horizontal': PretuiIcon003,
   'alert-triangle': PretuiIcon004,
   'app-window': PretuiIcon005,
+  archive: PretuiIcon310,
   'arrow-down-a-z': PretuiIcon006,
   'arrow-down-up': PretuiIcon007,
   'arrow-left-right': PretuiIcon008,
@@ -481,6 +486,7 @@ const REGISTRY: Record<string, any> = {
   'file-input': PretuiIcon108,
   'file-json': PretuiIcon109,
   'file-off': PretuiIcon110,
+  'file-settings': PretuiIcon311,
   'file-text': PretuiIcon111,
   'file-type': PretuiIcon112,
   'file-up': PretuiIcon113,
@@ -648,6 +654,7 @@ const REGISTRY: Record<string, any> = {
   'stack-forward': PretuiIcon275,
   stamp: PretuiIcon276,
   star: PretuiIcon277,
+  'star-off': PretuiIcon312,
   table: PretuiIcon278,
   'table-2': PretuiIcon279,
   'table-alias': PretuiIcon280,
@@ -667,6 +674,7 @@ const REGISTRY: Record<string, any> = {
   'toggle-right': PretuiIcon294,
   tools: PretuiIcon295,
   tooltip: PretuiIcon296,
+  'trash-2': PretuiIcon313,
   'triangle-alert': PretuiIcon297,
   type: PretuiIcon298,
   user: PretuiIcon299,

@@ -73,8 +73,10 @@ const REAL_DOCUMENTS = JSON.parse(
     join(import.meta.dirname, 'oauth-client-metadata-documents.json'),
     'utf8',
   ),
-) as Record<'claude-code' | 'codex', RealDocument>;
+) as Record<'claude-code' | 'claude-ai' | 'chatgpt' | 'codex', RealDocument>;
 const CLAUDE_CODE = REAL_DOCUMENTS['claude-code'].document;
+const CLAUDE_AI = REAL_DOCUMENTS['claude-ai'].document;
+const CHATGPT = REAL_DOCUMENTS.chatgpt.document;
 const CODEX = REAL_DOCUMENTS.codex.document;
 
 const AUTHORIZATION = '/_oauth-provider/auth';
@@ -244,6 +246,29 @@ module(basename(import.meta.filename), function () {
       });
     });
 
+    test('a document keeps only the grant types Boxel serves', function (assert) {
+      let metadata: Record<string, unknown> = { ...CLAUDE_AI };
+      documents.validate(undefined, 'boxel_checks', undefined, metadata);
+      assert.deepEqual(metadata.grant_types, [
+        'authorization_code',
+        'refresh_token',
+      ]);
+    });
+
+    test('a document that prefers another token endpoint method but supports none is a public client', function (assert) {
+      let metadata: Record<string, unknown> = { ...CHATGPT };
+      documents.validate(undefined, 'boxel_checks', undefined, metadata);
+      assert.deepEqual(metadata, {
+        client_id: CHATGPT.client_id,
+        client_name: 'ChatGPT',
+        redirect_uris: CHATGPT.redirect_uris,
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+        application_type: 'web',
+      });
+    });
+
     test('a document is held to the rules a registration meets', function (assert) {
       let cases: [string, Record<string, unknown>][] = [
         [
@@ -261,10 +286,25 @@ module(basename(import.meta.filename), function () {
         ],
         ['a private-use scheme', { redirect_uris: ['cursor://callback'] }],
         [
+          'only grant types Boxel does not serve',
+          {
+            redirect_uris: ['http://127.0.0.1/callback'],
+            grant_types: ['urn:ietf:params:oauth:grant-type:device_code'],
+          },
+        ],
+        [
           'a secret',
           {
             redirect_uris: ['http://127.0.0.1/callback'],
             token_endpoint_auth_method: 'client_secret_basic',
+          },
+        ],
+        [
+          'a token endpoint method other than none, without none among those it supports',
+          {
+            redirect_uris: ['http://127.0.0.1/callback'],
+            token_endpoint_auth_method: 'private_key_jwt',
+            token_endpoint_auth_methods_supported: ['private_key_jwt'],
           },
         ],
         [
@@ -639,6 +679,8 @@ module(basename(import.meta.filename), function () {
           documentOrigins.set(stubbed, origin);
         }
         documentServer.serve(CLAUDE_CODE);
+        documentServer.serve(CLAUDE_AI);
+        documentServer.serve(CHATGPT);
         documentServer.serve(CODEX);
         // The stub is on loopback, which the outbound guard refuses but for
         // its development allowlist.
@@ -668,9 +710,13 @@ module(basename(import.meta.filename), function () {
     function authorize(
       clientId: string,
       redirectURI: string,
-      { caller = CALLER }: { caller?: string } = {},
+      {
+        caller = CALLER,
+        params = {},
+      }: { caller?: string; params?: Record<string, string> } = {},
     ) {
       let query = new URLSearchParams({
+        ...params,
         client_id: clientId,
         response_type: 'code',
         redirect_uri: redirectURI,
@@ -836,6 +882,40 @@ module(basename(import.meta.filename), function () {
             message.includes('/with-query.json'),
         ),
         'no line carries the rest of the client ID',
+      );
+    });
+
+    test("claude.ai's document is accepted, though it lists a grant type Boxel doesn't serve", async function (assert) {
+      assert.true(
+        (CLAUDE_AI.grant_types as string[]).includes(
+          'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        ),
+        'the document lists jwt-bearer',
+      );
+      assertStarted(
+        assert,
+        await authorize(
+          CLAUDE_AI.client_id,
+          'https://claude.ai/api/mcp/auth_callback',
+        ),
+        'claude.ai',
+      );
+    });
+
+    test("ChatGPT's document is accepted, and its request with ui_locales starts an interaction", async function (assert) {
+      assert.strictEqual(
+        CHATGPT.token_endpoint_auth_method,
+        'private_key_jwt',
+        'the document prefers private_key_jwt',
+      );
+      assertStarted(
+        assert,
+        await authorize(
+          CHATGPT.client_id,
+          'https://chatgpt.com/connector_platform_oauth_redirect',
+          { params: { ui_locales: 'en-US' } },
+        ),
+        'chatgpt',
       );
     });
 

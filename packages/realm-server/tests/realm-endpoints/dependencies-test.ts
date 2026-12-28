@@ -77,6 +77,59 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     );
   });
 
+  test("answers a card's dependencies after the indexing a module edit starts", async function (assert) {
+    await testRealm.write('helper.gts', `export const label = 'Gadget';`);
+    await testRealm.write(
+      'gadget.gts',
+      `
+        import { CardDef } from "@cardstack/base/card-api";
+        export class Gadget extends CardDef {}
+      `,
+    );
+    await testRealm.write(
+      'Gadget/one.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: {},
+          meta: { adoptsFrom: { module: '../gadget', name: 'Gadget' } },
+        },
+      }),
+    );
+    await testRealm.realmIndexUpdater.fullIndex();
+
+    await testRealm.write(
+      'gadget.gts',
+      `
+        import { CardDef } from "@cardstack/base/card-api";
+        import { label } from "./helper";
+        export class Gadget extends CardDef {
+          static displayName = label;
+        }
+      `,
+      // The write answers ahead of its indexing, so the indexing is in flight
+      // when the dependencies are asked for.
+      { waitForIndex: false },
+    );
+
+    let cardUrl = `${testRealm.url}Gadget/one`;
+    let response = await request
+      .get(`/_dependencies?url=${encodeURIComponent(cardUrl)}`)
+      .set('Accept', SupportedMimeType.JSONAPI);
+
+    assert.strictEqual(response.status, 200, 'HTTP 200 status');
+    let entry = response.body.data.find(
+      (candidate: any) => candidate.attributes?.entryType === 'instance',
+    );
+    assert.ok(entry, 'returns the instance entry');
+    assert.true(
+      entry.attributes.dependencies.some((dep: string) =>
+        /\/helper(\.gts)?$/.test(dep),
+      ),
+      'the card depends on the module its adopted module imports',
+    );
+  });
+
   test('returns empty array for unknown resources', async function (assert) {
     let response = await request
       .get(

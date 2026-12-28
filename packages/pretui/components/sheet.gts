@@ -153,8 +153,6 @@ const DEFAULT_TRACK = 'minmax(7rem, 1fr)';
 /** commit sentinel — "this value never reaches the row" */
 const REJECT = Symbol('pretui-sheet-reject');
 
-
-// a const, not an inline `!/…/` literal: content-tag misreads the negated form
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** A real calendar date in `yyyy-mm-dd`: `2026-02-30` is refused, where

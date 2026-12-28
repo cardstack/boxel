@@ -11,12 +11,15 @@
 
 import {
   parseNativeJq,
+  parseNativeJqForRuntime,
   prepareNativeJqAsync,
   prepareNativeJq,
   prepareNativeJqForRuntime,
+  prepareParsedNativeJq,
   runNativeJq,
   runNativeJqForRuntime,
   runNativeJqAsync,
+  type ParsedNativeProgram,
   type PreparedNativeJq,
   tokenizeNativeJq,
 } from './bxl/bridge/native.ts';
@@ -56,6 +59,12 @@ import type {
 } from './bxl/linter/index.ts';
 import type { BuiltinLibraryName } from './bxl/registry/index.ts';
 import { DEFAULT_BUILTIN_LIBRARIES } from './bxl/registry/index.ts';
+import {
+  callsOutOfScope,
+  parseWithHelpers,
+  programUnits,
+  type HelperSource,
+} from './bxl/bridge/with-helpers.ts';
 import {
   assertValidBxlProfile,
   bxlAstProgramFromNativeParsed,
@@ -157,7 +166,7 @@ export type {
   PreparedBoxelRuntime,
 } from './boxel-runtime.ts';
 
-export const VERSION = '0.7.0-unstable.11';
+export const VERSION = '0.7.0-unstable.38';
 
 /**
  * Runtime identity: the version plus the set of behaviors this build of the
@@ -279,6 +288,40 @@ export type {
 };
 
 export { loadAllFormulaExtensions } from './bxl/bridge/lazy-formulas.ts';
+
+export {
+  analyzeBxlFormula,
+  BXL_FORMULA_VIOLATION_CODES,
+  type BxlFormulaAnalysis,
+  type BxlFormulaSource,
+  type BxlFormulaViolation,
+  type BxlFormulaViolationCode,
+} from './bxl/analysis/index.ts';
+
+export {
+  createLinkedEvaluationPass,
+  LinkedCompound,
+} from './bxl/bridge/linked-cards.ts';
+export type {
+  LinkedCard,
+  LinkedCardMeta,
+  LinkedCardRead,
+  LinkedCardReader,
+  LinkedCardType,
+  LinkedComputed,
+  LinkedEvaluationPass,
+  LinkedEvaluationPassOptions,
+  LinkedEvaluationStats,
+  LinkedFieldDefinition,
+  LinkedFieldEvaluation,
+  LinkedFieldKind,
+  LinkedFields,
+  LinkedFormula,
+  LinkedNative,
+  LinkedNativeContext,
+  LinkedNullReason,
+  LinkedStoredFields,
+} from './bxl/bridge/linked-cards.ts';
 
 export {
   BXL_AUTHORIZATION_IR_SCHEMA,
@@ -473,6 +516,8 @@ export interface BxlComputeMetadata {
   warnings: ReadableSyntaxWarning[];
   deps: string[];
   memoize: BxlComputeMemoizationMode;
+  /** The helpers `bxl.with` passed, by key, as their authored source. */
+  helpers?: Readonly<Record<string, string>>;
 }
 
 export interface BxlComputeFunction {
@@ -502,21 +547,20 @@ export function currentBxlComputeCycle(): number {
   return bxlComputeCycle;
 }
 
+// Runs on the parsed tree before it is prepared: preparation follows each
+// helper call into the helper's body, so a recursive helper must be refused
+// first or it overflows the stack there.
 function assertComputeViaDeriveProfile(
-  source: string,
+  parsed: ParsedNativeProgram,
   options: BxlOptions,
-  prepared?: PreparedNativeJq,
 ) {
-  const astOptions = {
+  const program = bxlAstProgramFromNativeParsed(parsed, {
     attachment: 'formula',
     libraries: options.libraries,
     profile: 'derive',
     readableSyntax: options.readableSyntax,
     schema: options.schema,
-  } satisfies BxlAstOptions;
-  const program = prepared
-    ? bxlAstProgramFromNativeParsed(prepared, astOptions)
-    : parseBxlAst(source, astOptions);
+  });
   const issues = program.profileIssues.filter(
     (issue) => issue.severity === 'error',
   );
@@ -830,6 +874,12 @@ function isTaggedSource(value: unknown): value is BxlTaggedSource {
   );
 }
 
+function isTemplateStrings(value: unknown): value is TemplateStringsArray {
+  return (
+    Array.isArray(value) && Array.isArray((value as { raw?: unknown }).raw)
+  );
+}
+
 function makeTagged(
   mode: 'jq' | 'fx',
   strings: TemplateStringsArray,
@@ -872,12 +922,19 @@ function hasStructuredFields(value: unknown): value is new () => unknown {
   }
 }
 
+// The key card-api marks a primitive field class with. The value of such a
+// field is never an instance of the class: a date field holds a `Date`.
+const PRIMITIVE_FIELD = Symbol.for('cardstack-primitive');
+
 function materializeShape(
   raw: unknown,
   ShapeClass: new () => unknown,
 ): unknown {
   if (raw == null) return null;
   if (typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  // A value the program read from the card rather than built. Copying one into
+  // `ShapeClass` would lose its subclass and that subclass's fields.
+  if (raw instanceof ShapeClass || PRIMITIVE_FIELD in ShapeClass) return raw;
   const instance = new ShapeClass() as Record<string, unknown>;
   const fieldMap = fieldMapForShape(ShapeClass, instance);
   if (!fieldMap) {
@@ -977,10 +1034,9 @@ function objectMemoKey(value: unknown): object | null {
  * binding inside `@field decorator { computeVia: bxl(...) }`).
  *
  * `input` may be:
- * - a plain string — readable BXL syntax, compiled before evaluation.
  * - `` jq`…` `` — plain jq; readable-syntax compilation is skipped.
- * - `` fx`…` `` — Excel-like readable BXL; identical to a plain
- *   string today, explicit at the call site for cross-tag clarity.
+ * - `` fx`…` `` — Excel-like readable BXL, compiled before evaluation.
+ * - a plain string — compiled as `fx` is. A card definition can't use one.
  *
  * Beyond plain `evaluateBxl`, the factory adds six behaviors that
  * Boxel realms need:
@@ -1014,12 +1070,46 @@ function objectMemoKey(value: unknown): object | null {
  * });
  * ```
  *
- * Aliased as {@link expression} and {@link expr} — pick whichever
- * reads best at the call site.
+ * `bxl` is also a tag: `` bxl`Subtotal * 2` `` is the same formula as
+ * `` bxl(fx`Subtotal * 2`) `` with no options. Its interpolations are
+ * typed `never`, so a JavaScript `${…}` fails type checking, and one
+ * that reaches it at runtime throws; BXL's own `\(…)` interpolation is
+ * kept verbatim. Use the call form for `jq` or `{ as }`.
+ *
+ * {@link expression} and {@link expr} are older aliases, which a card
+ * definition can't use.
  */
 export function bxl(
+  strings: TemplateStringsArray,
+  ...values: never[]
+): BxlComputeFunction;
+export function bxl(
   input: string | BxlTaggedSource,
-  options: BxlOptions = {},
+  options?: BxlOptions,
+): BxlComputeFunction;
+export function bxl(
+  input: string | BxlTaggedSource | TemplateStringsArray,
+  ...rest: unknown[]
+): BxlComputeFunction {
+  if (isTemplateStrings(input)) {
+    assertNoTagInterpolation(rest);
+    return bxl(makeTagged('fx', input, []));
+  }
+  return computeViaFor(input, (rest[0] as BxlOptions | undefined) ?? {});
+}
+
+function assertNoTagInterpolation(values: unknown[]) {
+  if (values.length > 0) {
+    throw new Error(
+      "bxl`…` does not accept JavaScript ${…} interpolation; write the value into the formula, or use BXL's own \\(…) interpolation",
+    );
+  }
+}
+
+function computeViaFor(
+  input: string | BxlTaggedSource,
+  options: BxlOptions,
+  helpers?: Record<string, BxlHelper>,
 ): BxlComputeFunction {
   const tagged = isTaggedSource(input) ? input : null;
   const source = tagged ? tagged.source : (input as string);
@@ -1033,13 +1123,30 @@ export function bxl(
     ...options,
     readableSyntax: options.readableSyntax ?? defaultReadable,
   };
-  const preparedNative = prepareNativeJqForRuntime(source, {
+  const nativeOptions = {
     schema: merged.schema,
     readableSyntax: merged.readableSyntax,
     libraries: merged.libraries ?? DEFAULT_BUILTIN_LIBRARIES,
     runtimeLimits: merged.runtimeLimits,
-  });
-  assertComputeViaDeriveProfile(source, merged, preparedNative);
+  };
+  const joined = helpers
+    ? parseWithHelpers(source, helperSources(helpers), merged)
+    : undefined;
+  const parsedNative = joined ?? parseNativeJqForRuntime(source, nativeOptions);
+  assertComputeViaDeriveProfile(parsedNative, merged);
+  if (joined) {
+    // After the derive check, so a helper cycle reports as one rather than
+    // as a call to a helper the cycle places later. An out-of-scope call
+    // fails here, when the compute function is built, rather than when a
+    // card first reads the field.
+    const problems = callsOutOfScope(programUnits(joined), merged.libraries);
+    if (problems.length > 0) {
+      throw new Error(
+        [...new Set(problems.map(({ message }) => message))].join('\n'),
+      );
+    }
+  }
+  const preparedNative = prepareParsedNativeJq(parsedNative, nativeOptions);
   const prepared = preparedBxlFromNative(preparedNative, merged);
   const ShapeClass = options.as;
   const memoize = normalizeMemoizationMode(merged.memoize);
@@ -1112,11 +1219,95 @@ export function bxl(
       warnings: prepared.warnings,
       deps: prepared.deps,
       memoize,
+      ...(helpers
+        ? {
+            helpers: Object.freeze(
+              Object.fromEntries(
+                Object.entries(helpers).map(([key, helper]) => [
+                  key,
+                  helper.source,
+                ]),
+              ),
+            ),
+          }
+        : {}),
     } satisfies BxlComputeMetadata),
     enumerable: false,
   });
 
   return computeViaBxl;
+}
+
+/**
+ * A BXL helper: an `fx` or `jq` literal that holds exactly one `def`,
+ * exported under the def's name so other modules can import it and pass
+ * it to {@link bxl.with}.
+ *
+ * ```ts
+ * export const netOf = fx`def netOf(amount; pct): amount - amount * pct / 100;`;
+ * ```
+ */
+export type BxlHelper = BxlTaggedSource;
+
+/** What {@link bxl.with} returns: the `bxl` tag or call, with helpers in scope. */
+export interface BxlWithHelpers {
+  (strings: TemplateStringsArray, ...values: never[]): BxlComputeFunction;
+  (input: BxlTaggedSource, options?: BxlOptions): BxlComputeFunction;
+}
+
+/**
+ * `bxl.with({ netOf })` returns the `bxl` tag, or the `bxl(fx/jq, { as })`
+ * call, with the named helpers in scope:
+ *
+ * ```ts
+ * computeVia: bxl.with({ netOf })`netOf(Subtotal; DiscountPercent)`,
+ * computeVia: bxl.with({ netOf })(jq`netOf(.subtotal; 10)`, { as: Money }),
+ * ```
+ *
+ * Only the helpers passed here are in scope: a call to any other name that
+ * isn't a builtin fails when the compute function is built. Each key must
+ * equal its helper's `def` name. A helper that calls another helper reaches
+ * it only when the formula passes both, and the calls between them must not
+ * form a cycle. Every helper is checked against the `derive` profile with
+ * the formula.
+ */
+bxl.with = function bxlWith(
+  helpers: Record<string, BxlHelper>,
+): BxlWithHelpers {
+  return function bxlWithHelpers(
+    input: BxlTaggedSource | TemplateStringsArray,
+    ...rest: unknown[]
+  ): BxlComputeFunction {
+    if (isTemplateStrings(input)) {
+      assertNoTagInterpolation(rest);
+      return computeViaFor(makeTagged('fx', input, []), {}, helpers);
+    }
+    if (!isTaggedSource(input)) {
+      throw new Error(
+        'bxl.with({ … }) takes a bxl tag or an fx or jq literal, not a plain string',
+      );
+    }
+    return computeViaFor(
+      input,
+      (rest[0] as BxlOptions | undefined) ?? {},
+      helpers,
+    );
+  } as BxlWithHelpers;
+};
+
+function helperSources(
+  helpers: Record<string, BxlHelper>,
+): Record<string, HelperSource> {
+  return Object.fromEntries(
+    Object.entries(helpers).map(([key, helper]) => {
+      if (!isTaggedSource(helper)) {
+        throw new Error(
+          `bxl.with: ${key} is not a BXL helper; pass an fx or jq literal that holds one def`,
+        );
+      }
+      return [key, { mode: helper[BXL_MODE], source: helper.source }];
+    }),
+  );
 }
 
 const EXCEL_ERROR_SENTINELS = new Set([
@@ -1149,20 +1340,22 @@ function isExcelErrorMessage(error: unknown): boolean {
 }
 
 /**
- * Alias of {@link bxl}. Reads more naturally than `bxl(...)` inside
- * Boxel `@field` decorators where the surrounding code talks about
- * "expressions".
+ * Older alias of {@link bxl}, for code outside a card definition. A
+ * definition's `computeVia` takes only `bxl`, as a tag or called with an
+ * `fx` or `jq` literal.
  *
  * @example
  * ```ts
- * @field total = contains(NumberField, {
- *   computeVia: expression('ROUND(.subtotal * (1 + .taxRate), 2)'),
- * });
+ * const total = expression('ROUND(.subtotal * (1 + .taxRate), 2)');
+ * total.call({ subtotal: 100, taxRate: 0.08 }); // 108
  * ```
  */
-export const expression = bxl;
+export const expression: (
+  input: string | BxlTaggedSource,
+  options?: BxlOptions,
+) => BxlComputeFunction = bxl;
 /** Shorthand alias of {@link bxl}. */
-export const expr = bxl;
+export const expr: typeof expression = bxl;
 
 /**
  * Tagged template marking the expression as plain jq. Two purposes:
@@ -1173,15 +1366,10 @@ export const expr = bxl;
  *    JS string literal silently drops the backslash before `(`, and
  *    the runtime never sees the interpolation.
  *
- * Reach for `` jq`…` `` when the expression uses `\(...)` or any
- * character JS string-escaping would mangle. Plain prose paths stay
- * simple as a string:
- *
  * @example
  * ```ts
- * expression(jq`"\(.bpSystolic)/\(.bpDiastolic)"`)        // ✓
- * expression('"\(.bpSystolic)/\(.bpDiastolic)"')          // ✗ — backslashes stripped
- * expression('.firstName + " " + .lastName')              // ✓ — no escape needed
+ * bxl(jq`"\(.bpSystolic)/\(.bpDiastolic)"`)        // ✓
+ * bxl('"\(.bpSystolic)/\(.bpDiastolic)"')          // ✗ — backslashes stripped
  * ```
  */
 export function jq(
@@ -1193,17 +1381,14 @@ export function jq(
 
 /**
  * Tagged template marking the expression as Excel-like readable BXL
- * syntax. Identical to passing a plain string today (the readable-
- * syntax compiler runs in both cases), but the `fx` tag is explicit
- * at the call site — useful when a file mixes `jq` and `fx` sources
- * and you want the casing/PascalCase intent to be obvious.
+ * syntax, compiled as the `` bxl`…` `` tag's is. Use it to pass options,
+ * which the tag doesn't take, and to declare a helper.
  *
  * The name mirrors a spreadsheet's `fx` button.
  *
  * @example
  * ```ts
- * expression(fx`ROUND(Salary / 2080, 2)`)
- * expression(fx`PatientId & " — " & FirstName & " " & LastName`)
+ * bxl(fx`{ low: MIN(Scores), high: MAX(Scores) }`, { as: RangeField })
  * ```
  */
 export function fx(

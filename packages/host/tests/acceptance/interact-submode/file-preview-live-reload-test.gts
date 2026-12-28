@@ -368,8 +368,8 @@ module(
 
     module('3D viewer', function (hooks) {
       // The bodies the viewer fetched for the model. The viewer fetches the
-      // bytes before it creates a WebGL context, so this watches the reload
-      // in a browser that has no WebGL.
+      // bytes before it creates a WebGL context, so this holds whether or
+      // not the browser can create one.
       let fetchedModels: Promise<string>[];
       let nativeFetch: typeof fetch;
 

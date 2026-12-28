@@ -3613,25 +3613,45 @@ function readOnlyWorkspaceNote(
   if (policy.rules.length === 0) {
     return `This workspace is read-only for the user: edits to its cards and files will be rejected. Its policy, ${policy.card}, grants no operations.\n`;
   }
-  let note = `The user can't edit this workspace's cards and files directly, but its policy, ${policy.card}, grants them these operations. Each applies to cards of the type named and of the types that extend it, and the realm allows it only when its condition holds for the user and the card it runs on:\n`;
+  let note = `The user can't edit this workspace's cards and files directly, but its policy, ${policy.card}, grants them these operations. Each applies to cards of the type named and of the types that extend it, and only to those stored under the paths it lists, if it lists any, and the realm allows it only when its condition holds for the user and the card it runs on:\n`;
   for (let { targetType, grants } of policy.rules) {
     let granted = grants
-      .map(({ operation, where }) =>
-        where
-          ? `${codeSpan(operation)} when ${codeSpan(where)}`
-          : codeSpan(operation),
-      )
+      .map(({ operation, where, paths }) => {
+        let text = codeSpan(operation);
+        if (paths?.length) {
+          text += ` under ${paths.map(codeSpan).join(' or ')}`;
+        }
+        if (where) {
+          text += ` when ${codeSpan(where)}`;
+        }
+        return text;
+      })
       .join('; ');
     note += ` - ${humanReadable(targetType)}: ${granted}\n`;
   }
-  note += `In a condition, actor() is the user${user ? ` (${user})` : ''}, and a path that starts with "." reads a field of the card. ${OFFER_GRANTED_OPERATIONS} ${CHECK_GRANTED_OPERATIONS} ${POLICY_GRANTED_WRITES}${reads} Any other change to this workspace is refused.\n`;
+  let pathLimitedCreate = policy.rules.some(({ grants }) =>
+    grants.some(
+      ({ operation, paths }) => operation === 'create' && paths?.length,
+    ),
+  )
+    ? ` ${canRead ? PATH_LIMITED_CREATES_FOR_READER : PATH_LIMITED_CREATES}`
+    : '';
+  note += `In a condition, actor() is the user${user ? ` (${user})` : ''}, and a path that starts with "." reads a field of the card. ${OFFER_GRANTED_OPERATIONS} ${CHECK_GRANTED_OPERATIONS} ${POLICY_GRANTED_WRITES}${reads}${pathLimitedCreate} Any other change to this workspace is refused.\n`;
   return note;
 }
 
+// Where a create's card lands decides whether a grant limited to paths admits
+// it. Neither tool sends a path for a create, so the realm stores the card in
+// its type's directory at the workspace's root. Only a user who can read the
+// workspace may name the path, by writing the card's .json with realm.fs.
+const PATH_LIMITED_CREATES = `A create limited to paths is allowed only for a card stored under one of them, and the realm stores a card the user creates in a directory named for its type at the workspace's root, such as BlogPost/, so such a create succeeds only when one of its paths covers that directory.`;
+const PATH_LIMITED_CREATES_FOR_READER = `A create limited to paths is allowed only for a card stored under one of them. invoke-card-operation and realm.operations.invoke store the new card in a directory named for its type at the workspace's root, such as BlogPost/, so when none of the paths covers that directory, create the card by writing its .json under one of them with realm.fs.`;
+
 // Both tools reach an operation through a card, or through its type alone,
 // named the way a policy names it, so a granted create runs in a workspace
-// that holds no card of the type yet.
-const OFFER_GRANTED_OPERATIONS = `When the user asks what they can do here, or asks for a change that an operation the policy grants would make, offer that operation and run it with invoke-card-operation, or realm.operations in run-realm-code, instead of telling them they need write access. An operation on a type, such as a create, needs no card of that type: name the type by its module and export, as "type" with "realm" in invoke-card-operation, or as { module, name } in place of the path in realm.operations.invoke.`;
+// that holds no card of the type yet. A card the user can't read is reached
+// with its type named beside it, since the host can't learn the type from it.
+const OFFER_GRANTED_OPERATIONS = `When the user asks what they can do here, or asks for a change that an operation the policy grants would make, offer that operation and run it with invoke-card-operation, or realm.operations in run-realm-code, instead of telling them they need write access. An operation on a type, such as a create, needs no card of that type: name the type by its module and export, as "type" with "realm" in invoke-card-operation, or as { module, name } in place of the path in realm.operations.invoke. A grant of an operation on a card doesn't by itself let the user read that card, so where the card doesn't load, name the type that declares the operation beside it the same way: as "type" with "cardId" in invoke-card-operation, as { type } after the payload in realm.operations.invoke, or as a "type" member on a realm.operations.invokeBatchOperation entry.`;
 
 // Text from a policy, which the realm's owner writes, as a Markdown code span
 // on one line. A line break in it would end the list entry it is part of, and

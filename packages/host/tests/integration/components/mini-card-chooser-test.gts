@@ -4,6 +4,8 @@ import {
   click,
   fillIn,
   render,
+  rerender,
+  typeIn,
   waitFor,
   waitUntil,
 } from '@ember/test-helpers';
@@ -347,6 +349,69 @@ module('Integration | mini-card-chooser', function (hooks) {
     assert
       .dom(`[data-test-mini-card-chooser] [data-test-item-button="${mango}"]`)
       .doesNotExist('non-matching cards are filtered out');
+  });
+
+  test('typing shows it is searching right away and searches once when typing pauses', async function (assert) {
+    let searchWires: string[] = [];
+    let spy = async (request: Request) => {
+      let path = new URL(request.url).pathname;
+      if (path.endsWith('/_federated-search') || path.endsWith('/_search')) {
+        searchWires.push(
+          decodeURIComponent(request.url) + (await request.clone().text()),
+        );
+      }
+      return null;
+    };
+    let network = getService('network');
+    network.virtualNetwork.mount(spy, { prepend: true });
+    try {
+      await render(
+        <template>
+          <DesignRatioContainer>
+            <HostContextProvider>
+              <MiniCardChooser @onSelect={{noop}} />
+            </HostContextProvider>
+          </DesignRatioContainer>
+        </template>,
+      );
+      await waitFor('[data-test-mini-card-chooser] [data-test-search-field]');
+      searchWires = [];
+
+      let field = document.querySelector(
+        '[data-test-mini-card-chooser] [data-test-search-field]',
+      ) as HTMLInputElement;
+      field.value = 'V';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      // rerender, not settled: settled would wait out the typing delay.
+      await rerender();
+      assert
+        .dom('[data-test-mini-card-chooser] [data-test-search-label]')
+        .hasText(
+          'Searching…',
+          'the first keystroke from an empty field shows a search is underway',
+        );
+
+      const vincent = `${testRealmURL}books/vincent`;
+      await typeIn(
+        '[data-test-mini-card-chooser] [data-test-search-field]',
+        'incent',
+      );
+      await waitFor(
+        `[data-test-mini-card-chooser] [data-test-item-button="${vincent}"]`,
+        { timeout: 5000 },
+      );
+      assert.deepEqual(
+        searchWires.filter((wire) => /Vi(?!ncent)/.test(wire)),
+        [],
+        'no search ran for the text part-way through typing',
+      );
+      assert.ok(
+        searchWires.some((wire) => wire.includes('Vincent')),
+        'the full typed text is searched',
+      );
+    } finally {
+      network.virtualNetwork.unmount(spy);
+    }
   });
 
   test('baseFilter narrows results to the requested card type', async function (assert) {

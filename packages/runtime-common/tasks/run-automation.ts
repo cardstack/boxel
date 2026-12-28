@@ -33,8 +33,16 @@ import {
 } from '../automation-run-command.ts';
 import type { ReportAutomationChange } from '../automation-change-events.ts';
 import type { ReportRunChange } from '../automation-run-events.ts';
-import { readRunLimits, readRunDeclaration } from '../automation-run-limits.ts';
-import { getAutomation, pauseAfterRepeatedFailures } from '../automations.ts';
+import {
+  lowerCreditCap,
+  readRunLimits,
+  readRunDeclaration,
+} from '../automation-run-limits.ts';
+import {
+  getAutomation,
+  pauseAfterRepeatedFailures,
+  pauseForTooManyFiles,
+} from '../automations.ts';
 import { JOB_LOST_REASON } from '../automation-reconcile.ts';
 import { logRunPlatformLine } from '../automation-run-log.ts';
 import {
@@ -47,6 +55,8 @@ import { chargeAutomationRun } from '../automation-run-charge.ts';
 import {
   addAutomationRunTabTime,
   finishAutomationRun,
+  automationRunHoldsOnRefusal,
+  cancelRunPauseSparedForSubmit,
   getAutomationRun,
   returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
@@ -56,9 +66,12 @@ import {
   startAutomationRunAttempt,
   waitAutomationRun,
   type AutomationRun,
+  type AutomationRunScriptCreditCaps,
   type AutomationRunOutcome,
 } from '../automation-runs.ts';
+import type { AutomationFileLimits } from '../automation-files.ts';
 import type { DBAdapter } from '../db.ts';
+import { isSessionRevoked } from '../db-queries/user-queries.ts';
 import type { MeteredCharges } from '../metered-charges.ts';
 import type { DefinitionLookup } from '../definition-lookup.ts';
 import { dbAdapterQuerier, param, query } from '../expression.ts';
@@ -103,9 +116,18 @@ export type MintRunToken = (args: {
   // commit's files. Such a token admits only `/_run-commit`, and outlasts
   // the run's time limit.
   applyOnly?: { attempt: number };
+  // Mints the token the worker commits the run's writes with instead: it
+  // admits only `/_run-commit` and `/_run-commit-check`, and the run's tab
+  // never holds it (ADR 025 §1.4).
+  commit?: boolean;
+  // When the token is minted, in milliseconds since the epoch; now when
+  // absent. The run token and its commit token share one, so a revocation of
+  // the identity's sessions after the run token was minted refuses the
+  // commit too.
+  now?: number;
 }) => string;
 
-// The realms a run's cards' modules load from, which its token lets it read.
+// The base and catalog realms, which every run's token lets it read.
 // Each realm resolves the prefix form through its own mappings.
 export const RUN_READ_REALMS = ['@cardstack/base/', '@cardstack/catalog/'];
 
@@ -118,8 +140,15 @@ export const BATCH_UNREADABLE_REASON = 'batch-unreadable';
 // Why a run went back to waiting after its pass found its batch still being
 // answered and not yet due.
 export const BATCH_NOT_DUE_REASON = 'batch-not-due';
+// Why a run went back to waiting after its pass's read of the run's journal
+// never got the realm server's answer.
+export const JOURNAL_UNREACHABLE_REASON = 'journal-unreachable';
 // Why a run that waited on a batch ended when its script changed meanwhile.
 export const SCRIPT_CHANGED_REASON = 'script-changed';
+// Why a run ended when its tab answered that its script finished, or that it
+// sent a batch to wait on, and the host's report through the tab's run
+// channel didn't confirm it.
+export const SCRIPT_END_UNCONFIRMED_REASON = 'script-end-unconfirmed';
 
 // How many times a commit is sent again when a write was staged while it
 // started (`overlay-changed`).
@@ -148,6 +177,9 @@ export interface AutomationAttemptContext {
   // How many of an automation's own runs fail in a row before it pauses
   // itself; `AUTOMATION_FAILURES_BEFORE_PAUSE` when absent.
   failuresBeforePause?: number;
+  // How many files the automation's runs may have created before it pauses
+  // itself; the limits in `automation-files.ts` when absent.
+  fileLimits?: AutomationFileLimits;
   // Told each time the attempt moves the run: it starts it, admits it, or
   // ends it, and when a pause the admission makes cancels other runs.
   reportRunChange?: ReportRunChange;
@@ -200,25 +232,48 @@ export async function runAutomationAttempt(
         runId: input.runId,
         log: ctx.log,
       });
-      await pauseIfFailingRepeatedly(ctx, input.runId);
+      await pauseIfRunShows(ctx, input.runId);
     }
   }
 }
 
-// Once the run has ended as an error, however it ended (this attempt's
-// finish, a cap or a refused credential that the realm server ended it at,
-// or an earlier attempt), pauses its automation if its own runs have now
-// failed `failuresBeforePause` times in a row. The streak is read from the
-// runs, so an attempt that finds the run already over asks again harmlessly.
-// A failure to pause is logged: the run's outcome is recorded already, and the
-// next failed run asks again.
-async function pauseIfFailingRepeatedly(
+// Once the run has ended, however it ended (this attempt's finish, a cap or a
+// refused credential that the realm server ended it at, or an earlier
+// attempt), pauses its automation when the run shows it should stop: when the
+// files its runs created have passed a limit, or else, after an error, when
+// its own runs have now failed `failuresBeforePause` times in a row. A run
+// that failed can have created files too, since a commit that fails partway
+// keeps the ones it wrote. Both are read from what the runs recorded, so an
+// attempt that finds the run already over asks again harmlessly. A failure to
+// pause is logged: the run's outcome is recorded already, and the next run
+// asks again.
+async function pauseIfRunShows(
   ctx: AutomationAttemptContext,
   runId: string,
 ): Promise<void> {
+  let reporters = {
+    reportRunChange: ctx.reportRunChange,
+    reportAutomationChange: ctx.reportAutomationChange,
+  };
   try {
     let run = await getAutomationRun(ctx.dbAdapter, runId);
-    if (!run || run.state !== 'error') {
+    if (!run?.finishedAt) {
+      return;
+    }
+    if (
+      await pauseForTooManyFiles(
+        ctx.dbAdapter,
+        run.automationId,
+        ctx.fileLimits,
+        reporters,
+      )
+    ) {
+      ctx.log.warn(
+        `automation ${run.automationId} paused: its runs created too many files; the last was run ${runId}`,
+      );
+      return;
+    }
+    if (run.state !== 'error') {
       return;
     }
     let result = await pauseAfterRepeatedFailures(
@@ -229,10 +284,7 @@ async function pauseIfFailingRepeatedly(
           ? { failuresBeforePause: ctx.failuresBeforePause }
           : {}),
       },
-      {
-        reportRunChange: ctx.reportRunChange,
-        reportAutomationChange: ctx.reportAutomationChange,
-      },
+      reporters,
     );
     if (result?.paused) {
       ctx.log.warn(
@@ -241,7 +293,7 @@ async function pauseIfFailingRepeatedly(
     }
   } catch (e: any) {
     ctx.log.error(
-      `could not check whether automation run ${runId}'s failure pauses its automation: ${e?.message ?? e}`,
+      `could not check whether automation run ${runId} pauses its automation: ${e?.message ?? e}`,
     );
   }
 }
@@ -347,6 +399,26 @@ async function attemptRun(
   let run = start.run;
   let fail = (reason: string, message: string) =>
     finish(ctx, tag, runId, attempt, { state: 'error', reason, message });
+  // A delivery whose body was too large to send to the tab ends its run
+  // before anything else, so its run always says the body was too large
+  // (ADR 028 §1.5), and a redelivery of the same body ends the same way.
+  if (input.webhookPayloadChars !== undefined) {
+    return await fail(
+      WEBHOOK_PAYLOAD_TOO_LARGE_REASON,
+      `The webhook delivery's body is ${input.webhookPayloadChars} characters, more than the ${MAX_WEBHOOK_PAYLOAD_CHARS} a run takes, so the script didn't run`,
+    );
+  }
+  // The page answered how the script ended, and the host's own report
+  // through the tab's run channel didn't confirm it. Page code in the run's
+  // tab can write the page's answer while the script runs, so nothing the
+  // run staged lands, or becomes the base of a later pass (ADR 025 §1.4). A
+  // channel that couldn't be read, or a prerender server that sends no
+  // report, ends a run here too, so the message says only what is known.
+  let failUnconfirmedEnd = (claimed: string) =>
+    fail(
+      SCRIPT_END_UNCONFIRMED_REASON,
+      `The run's tab answered that its script ${claimed}, and Boxel couldn't confirm it, so nothing the run wrote was saved`,
+    );
   // An earlier run's commit decided for every realm together lands before
   // this run reads anything, so this run never works from realms missing
   // those writes, and its own writes never land under the older ones.
@@ -432,15 +504,6 @@ async function attemptRun(
     );
   }
 
-  // A delivery whose body was too large to send to the tab ends its run
-  // before anything else, so a redelivery of the same body ends the same way.
-  if (input.webhookPayloadChars !== undefined) {
-    return await fail(
-      WEBHOOK_PAYLOAD_TOO_LARGE_REASON,
-      `The webhook delivery's body is ${input.webhookPayloadChars} characters, more than the ${MAX_WEBHOOK_PAYLOAD_CHARS} a run takes, so the script didn't run`,
-    );
-  }
-
   // A webhook delivery's run needs the delivery's payload, which only its
   // job carries. A job without one (made again by something other than the
   // delivery) would run the script on nothing, so the run ends as lost, as
@@ -457,8 +520,29 @@ async function attemptRun(
   }
 
   let realmURL = ensureTrailingSlash(ctx.virtualNetwork.toURLHref(run.realm));
+  // A later pass of a run that waited on a batch (ADR 030 §1.2).
+  let waited = run.overlayBaseAttempt !== null;
+  // What the job of the run's next pass carries, should this attempt wait
+  // the run or put it back to waiting: what this job carries.
+  let nextPassJobInput: AutomationJobInput = {
+    runId,
+    scheduledAt: input.scheduledAt,
+    dryRun: input.dryRun,
+    ...(input.triggerKind ? { triggerKind: input.triggerKind } : {}),
+    ...(input.webhookPayload !== undefined
+      ? { webhookPayload: input.webhookPayload }
+      : {}),
+  };
   let [limits, declaration] = await Promise.all([
-    readRunLimits({ ...ctx, automationId: run.automationId }),
+    // A later pass is held to the caps its first pass was admitted with, as
+    // every call the run makes is: a card edited while the run waits changes
+    // later runs and not this one, and the replay's script gets the caps the
+    // first pass's did, so it takes the same path (ADR 030 §1.6).
+    readRunLimits({
+      ...ctx,
+      automationId: run.automationId,
+      ...(waited ? { runId } : {}),
+    }),
     readRunDeclaration({ ...ctx, automationId: run.automationId }),
   ]);
   if (!limits.ok || !declaration.ok) {
@@ -473,8 +557,6 @@ async function attemptRun(
   // a trigger's, even when the card no longer names its trigger.
   let kind: AdmittedRunKind =
     input.triggerKind === 'manual' ? 'manual' : 'trigger';
-  // A later pass of a run that waited on a batch (ADR 030 §1.2).
-  let waited = run.overlayBaseAttempt !== null;
   let admission = {
     dbAdapter,
     virtualNetwork: ctx.virtualNetwork,
@@ -495,7 +577,9 @@ async function attemptRun(
     if (atAdmission) {
       admitted(reason);
     }
-    let held = await returnAutomationRunToWaiting(dbAdapter, runId, attempt);
+    let held = await returnAutomationRunToWaiting(dbAdapter, runId, attempt, {
+      jobInput: nextPassJobInput,
+    });
     if (!held) {
       // A pause this attempt's own refusal made may already have put the
       // run back to waiting, keeping this attempt as its last.
@@ -566,6 +650,9 @@ async function attemptRun(
     }
     return refused;
   }
+  // A run that waited through a pause acts as whoever resumed its
+  // automation from here on (ADR 030 §1.5).
+  run = identity.run;
 
   let { caps } = limits;
   let runLimitSeconds = Math.min(caps.seconds, MAX_RUN_SECONDS);
@@ -616,6 +703,7 @@ async function attemptRun(
         access === 'write' && (!agreedWrites || agreedWrites.has(realm)),
     )
     .map(({ realm }) => realm as string);
+  let mintedAt = Date.now();
   let token = ctx.mintRunToken({
     run,
     realmURL,
@@ -624,7 +712,27 @@ async function attemptRun(
     writeRealms,
     writesCap: caps.writes,
     timeLimitSeconds,
+    now: mintedAt,
   });
+  // The token the worker commits with: the run token's claims and issue
+  // time, admitted only at the realms' commit routes, which admit no token
+  // the tab holds. The worker keeps it and never hands it to the tab, so
+  // page code in the run's tab holds no token that commits the run's writes
+  // (ADR 025 §1.4).
+  let commitToken = ctx.mintRunToken({
+    run,
+    realmURL,
+    readRealms: [],
+    grantedRealms,
+    writeRealms,
+    writesCap: caps.writes,
+    timeLimitSeconds,
+    commit: true,
+    now: mintedAt,
+  });
+  // No earlier than the token's own issue time, which is in whole seconds:
+  // a revocation after it refuses the token's calls.
+  let tokenIssuedBy = Math.floor(Date.now() / 1000);
   let redact = (text: string) => text.split(token).join('[REDACTED]');
 
   // The script: read with the run's token, so the read is the run's own and
@@ -698,11 +806,35 @@ async function attemptRun(
       operationsAdmitted,
     );
   }
+  // The credit caps the script is told: the ones admission holds the run
+  // to, each the lower of the card's and the payer's agreed one
+  // (`lowerCreditCap`), and none for a run by hand. A later pass of a run
+  // that waited on a batch tells its script the ones its first pass did, so
+  // the replay takes the same path (ADR 030 §1.6), while admission holds the
+  // pass to the card's as they are now.
+  let scriptCreditCaps: AutomationRunScriptCreditCaps =
+    waited && run.scriptCreditCaps
+      ? run.scriptCreditCaps
+      : agreed
+        ? {
+            dailyCredits: lowerCreditCap(
+              caps.dailyCredits,
+              agreed.dailyCredits,
+            ),
+            monthlyCredits: lowerCreditCap(
+              caps.monthlyCredits,
+              agreed.monthlyCredits,
+            ),
+          }
+        : { dailyCredits: null, monthlyCredits: null };
   if (
-    !(await recordAutomationRunAdmitted(dbAdapter, runId, attempt, {
-      ...caps,
-      seconds: runLimitSeconds,
-    }))
+    !(await recordAutomationRunAdmitted(
+      dbAdapter,
+      runId,
+      attempt,
+      { ...caps, seconds: runLimitSeconds },
+      scriptCreditCaps,
+    ))
   ) {
     log.info(`${tag} left alone: another attempt owns the run, or it ended`);
     return { state: 'left', reason: 'superseded' };
@@ -780,6 +912,11 @@ async function attemptRun(
         ? { webhookPayload: input.webhookPayload }
         : {}),
       dryRun,
+      caps: {
+        ...caps,
+        seconds: runLimitSeconds,
+        ...scriptCreditCaps,
+      },
     },
     secondsCap: remainingMs / 1000,
     endsAt: new Date(deadline).toISOString(),
@@ -801,13 +938,18 @@ async function attemptRun(
       commandInput: { json: scriptInput },
       priority: jobInfo.priority,
       timeoutMs: remainingMs + AUTOMATION_TAB_GRACE_MS,
+      tabWaitMs: remainingMs,
     });
-    tabMs = Math.max(
-      0,
-      Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
-    );
+    // A call answered with `tabWait` got no tab, so it held none: the wait
+    // for a tab is not tab time, whatever measure the answer carries.
+    tabMs = result?.tabWait
+      ? 0
+      : Math.max(
+          0,
+          Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
+        );
     await addTabTime(ctx, runId, tabMs);
-    outcome = outcomeOf(result, redact);
+    outcome = outcomeOf(result, redact, run.actsAs);
   } catch (e: any) {
     // A call that throws carries no measure from a prerender server, and
     // may never have reached a tab (the request found no server, or every
@@ -823,6 +965,36 @@ async function attemptRun(
   emitAutomationRunEvent(() =>
     scriptEvent(ids, tabStartedAt, tabMs, answered, answer),
   );
+  if (waited) {
+    // A call the pass made was refused for a key approval, or for the person
+    // the run acts as losing direct write or their sessions, and the realm server put the run back to waiting rather than ending it
+    // (`holdWaitedAutomationRunOnRefusal`), which stopped the script. Nothing
+    // the pass staged lands, whatever the tab answered.
+    let current = await getAutomationRun(dbAdapter, runId);
+    if (current?.state === 'waiting' && current.attempt === attempt) {
+      log.info(`${tag} held: a call its pass made was refused`);
+      return { state: 'waiting' };
+    }
+  }
+  if (
+    waited &&
+    (await isSessionRevoked(dbAdapter, run.actsAs, tokenIssuedBy)) &&
+    (await automationRunHoldsOnRefusal(dbAdapter, runId))
+  ) {
+    // The sessions of the person the run acts as were revoked while the pass
+    // ran, so the realm server refused the pass's calls, and would refuse
+    // its commit: its tab stopped the script, or the script caught the
+    // refusal. The run waits with its batch's results rather than ending
+    // (ADR 030 §1.5); its next pass's admission refuses the revocation, and
+    // pauses its automation or ends it. A pass that has sent a `callApi`
+    // call or an AI request isn't held, since its next pass would send it
+    // again (ADR 030 §1.6): it ends as a first pass does.
+    return await hold(
+      'session-revoked',
+      'Boxel revoked the sessions of the person the run acts as while its pass ran',
+      { atAdmission: false },
+    );
+  }
   if (
     waited &&
     result?.status === 'ready' &&
@@ -838,6 +1010,21 @@ async function attemptRun(
       { atAdmission: false },
     );
   }
+  // Puts the run back to waiting on its latest batch, once that batch's
+  // backoff has passed, which grows with each try. The tick starts only a
+  // waiting run that has a batch, so a run with none ends instead of
+  // waiting with nothing to start it again.
+  let holdOnBatchBackoff = async (reason: string, message: string) => {
+    let [latest] = (await listAIBatchesForRun(dbAdapter, runId)).slice(-1);
+    if (!latest) {
+      return await fail(
+        reason,
+        `The run's pass ended because ${message}, and the run has no batch to wait on, so nothing the run wrote was saved`,
+      );
+    }
+    await recordAIBatchUnreadable(dbAdapter, latest.batchId);
+    return await hold(reason, message, { atAdmission: false });
+  };
   if (outcome.state === 'waiting' && outcome.batchNotDue) {
     // A pass that started before its batch was due, as an attempt that took
     // the pass over right after its submit does: nothing it staged lands,
@@ -853,29 +1040,43 @@ async function attemptRun(
     // results, which the run must use. Nothing the pass staged lands; the
     // tick starts the pass again once the batch's backoff has passed, which
     // grows with each try.
-    let [latest] = (await listAIBatchesForRun(dbAdapter, runId)).slice(-1);
-    if (latest) {
-      await recordAIBatchUnreadable(dbAdapter, latest.batchId);
-    }
-    return await hold(
+    return await holdOnBatchBackoff(
       BATCH_UNREADABLE_REASON,
       "the run's batch completed, and its results couldn't be read from OpenRouter",
-      { atAdmission: false },
+    );
+  }
+  if (outcome.state === 'waiting' && outcome.journalUnreachable) {
+    // The pass's tab couldn't reach the realm server for the run's journal,
+    // as a connection reset leaves it, so its script never ran. A pass that
+    // has sent a `callApi` call or an AI request did run its script, and
+    // isn't held, since its next pass would send it again (ADR 030 §1.6).
+    if (!(await automationRunHoldsOnRefusal(dbAdapter, runId))) {
+      return await fail(
+        JOURNAL_UNREACHABLE_REASON,
+        "The run's tab answered that it couldn't read the run's journal after its pass had sent requests, so nothing the run wrote was saved",
+      );
+    }
+    // Nothing the pass staged lands; the tick starts the pass again on the
+    // same backoff as an unreadable batch, so a failure that persists
+    // doesn't take a tab every minute.
+    return await holdOnBatchBackoff(
+      JOURNAL_UNREACHABLE_REASON,
+      "the run's tab couldn't reach the realm server to read the run's journal",
     );
   }
   if (outcome.state === 'waiting') {
+    if (result?.scriptEnded !== 'waiting') {
+      return await failUnconfirmedEnd('sent its AI requests as a batch');
+    }
     // The pass sent the AI requests its script waits on as one batch: the
     // run waits on it, keeping what the pass staged as the base of its next
     // pass (ADR 030 §1.2).
-    let waiting = await waitAutomationRun(dbAdapter, runId, attempt, {
+    let waiting = await waitAutomationRun(
+      dbAdapter,
       runId,
-      scheduledAt: input.scheduledAt,
-      dryRun: input.dryRun,
-      ...(input.triggerKind ? { triggerKind: input.triggerKind } : {}),
-      ...(input.webhookPayload !== undefined
-        ? { webhookPayload: input.webhookPayload }
-        : {}),
-    });
+      attempt,
+      nextPassJobInput,
+    );
     if (!waiting) {
       log.info(`${tag} left alone: another attempt owns the run, or it ended`);
       return { state: 'left', reason: 'superseded' };
@@ -896,6 +1097,9 @@ async function attemptRun(
       scriptErrorText(outcome.message, outcome.line),
     );
   }
+  if (result?.scriptEnded !== 'complete') {
+    return await failUnconfirmedEnd('finished');
+  }
   if (dryRun) {
     // A Preview stops before the commit. Its finish keeps a copy of what it
     // staged as the batch it shows, discards the overlay, and nothing
@@ -913,6 +1117,36 @@ async function attemptRun(
       `${tag} recorded no script end: another attempt owns the run, or it ended`,
     );
   }
+  // A first pass a pause left running for its batch submit, whose submit
+  // didn't become a batch, is canceled as the pause would have canceled it.
+  if (!waited) {
+    let canceled = await cancelRunPauseSparedForSubmit(
+      dbAdapter,
+      runId,
+      attempt,
+    );
+    if (canceled) {
+      await ctx.reportRunChange?.(runId);
+      log.info(
+        `${tag} canceled: its automation was paused while its batch submit was in flight, and the submit didn't become a batch`,
+      );
+      return { state: 'left', reason: 'canceled' };
+    }
+  }
+  // A commit refused because the sessions of the person the run acts as
+  // were revoked after the check above holds a run that has waited, as a
+  // refused call does (ADR 030 §1.5): the realms refuse that before the
+  // commit is claimed, so nothing has landed.
+  let holdIfRevoked = async () =>
+    waited &&
+    (await isSessionRevoked(dbAdapter, run.actsAs, tokenIssuedBy)) &&
+    (await automationRunHoldsOnRefusal(dbAdapter, runId))
+      ? await hold(
+          'session-revoked',
+          'Boxel revoked the sessions of the person the run acts as before its commit',
+          { atAdmission: false },
+        )
+      : undefined;
   return await commit(
     ctx,
     tag,
@@ -920,8 +1154,9 @@ async function attemptRun(
     run,
     attempt,
     realmURL,
-    token,
+    commitToken,
     writeRealms,
+    holdIfRevoked,
   );
 }
 
@@ -963,8 +1198,15 @@ async function commit(
   run: AutomationRun,
   attempt: number,
   realmURL: string,
-  token: string,
+  // The worker's commit token, which only the commit routes admit.
+  commitToken: string,
   writeRealms: string[],
+  // Holds the run when a refusal before the commit's claim came from the
+  // revoked sessions of the person it acts as. Answers how the attempt ends
+  // when it held the run; anything else, the commit's refusal ends it.
+  holdIfRevoked: () => Promise<
+    AutomationAttemptResult | undefined
+  > = async () => undefined,
 ): Promise<AutomationAttemptResult> {
   let staged = new Set(
     await stagedRunOverlayRealms(ctx.dbAdapter, { runId: run.id, attempt }),
@@ -973,15 +1215,31 @@ async function commit(
     .map((realm) => ensureTrailingSlash(ctx.virtualNetwork.toURLHref(realm)))
     .filter((url) => staged.has(url));
   if (others.length === 0) {
-    let answer = await commitRealm(ctx, ids, realmURL, token, true);
-    return answer.ok
-      ? await finish(ctx, tag, run.id, attempt, { state: 'complete' })
-      : await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
+    let answer = await commitRealm(ctx, ids, realmURL, commitToken, true);
+    if (answer.ok) {
+      return await finish(ctx, tag, run.id, attempt, { state: 'complete' });
+    }
+    if (answer.status === 401) {
+      let held = await holdIfRevoked();
+      if (held?.state === 'waiting') {
+        return held;
+      }
+    }
+    return await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
   }
   let order = [...others, realmURL];
   for (let realm of order) {
-    let checked = await checkRealmCommit(ctx, realm, token, realm === realmURL);
+    let checked = await checkRealmCommit(
+      ctx,
+      realm,
+      commitToken,
+      realm === realmURL,
+    );
     if (!checked.ok) {
+      let held = await holdIfRevoked();
+      if (held?.state === 'waiting') {
+        return held;
+      }
       await logRunPlatformLine(ctx.dbAdapter, run.id, {
         kind: 'commit',
         level: 'error',
@@ -1150,7 +1408,7 @@ const COMMIT_RETRY_BACKOFF_SECONDS = 5 * 60;
 
 // Finishes decided commits whose realms haven't all landed: a run whose
 // attempt ran out of tries, or whose attempt stopped while it wrote. Each
-// realm still to write is written again with a commit token, and a run whose
+// realm still to write is written again with an apply token, and a run whose
 // realms have all landed becomes complete (`recordAutomationRunCommitted`).
 // Answers how many realms landed.
 export async function finishDecidedRunCommits(ctx: {
@@ -1232,9 +1490,7 @@ type RealmCommitAnswer =
   | { ok: false; outcome: AutomationRunOutcome; status?: number };
 
 // Asks one realm whether it would commit the run's files now, again while
-// the request can't be sent. A realm that answers 404 serves no check route
-// (it runs a revision that predates the route), and its commit makes the
-// same checks, so it counts as willing.
+// the request can't be sent.
 async function checkRealmCommit(
   ctx: Pick<AutomationAttemptContext, 'dbAdapter' | 'virtualNetwork'>,
   realmURL: string,
@@ -1267,12 +1523,9 @@ async function checkRealmCommit(
         },
       };
     }
-    // A 404 also comes from a realm that's gone, so it counts as willing
-    // only from a realm this server still serves, unarchived.
-    if (
-      response.ok ||
-      (response.status === 404 && (await servesUnarchived(ctx, realmURL)))
-    ) {
+    // Every realm confirms before any realm writes (ADR 026 §1.6), so only
+    // an answer that it would commit counts as willing.
+    if (response.ok) {
       await response.body?.cancel();
       return { ok: true };
     }
@@ -1283,7 +1536,9 @@ async function checkRealmCommit(
         outcome: {
           state: 'error',
           reason: 'commit-failed',
-          message: `Boxel serves no workspace at ${realmURL}, so Boxel saved nothing in any realm`,
+          message: (await servesUnarchived(ctx, realmURL))
+            ? `The workspace at ${realmURL} didn't answer whether it would take the run's writes (404), so Boxel saved nothing in any realm`
+            : `Boxel serves no workspace at ${realmURL}, so Boxel saved nothing in any realm`,
         },
       };
     }
@@ -1501,6 +1756,9 @@ function scriptEvent(
     ...(diagnostics?.tabReused !== undefined
       ? { tabReused: diagnostics.tabReused }
       : {}),
+    ...(result?.tabWait
+      ? { tabWaitHeldByAnotherRun: result.tabWait.heldByAnotherRun }
+      : {}),
     tabMs,
     ...(result?.meta?.requestId
       ? { prerenderRequestId: result.meta.requestId }
@@ -1538,7 +1796,26 @@ function scriptTimingOf(
 function outcomeOf(
   result: RunCommandResponse,
   redact: (text: string) => string,
+  actsAs: string,
 ): AutomationScriptOutcome {
+  if (result.tabWait) {
+    // The run never got a tab, so its script never ran. It fails as
+    // `run-failed`, a failure of the platform's that doesn't count toward the
+    // streak that pauses the automation, and the message says what held the
+    // run up, so the person can tell that a run started later gets a tab.
+    let seconds = Math.round(result.tabWait.waitedMs / 1000);
+    let heldUpBy = result.tabWait.heldByAnotherRun
+      ? `another run in this workspace, acting as ${actsAs}, held the tab`
+      : 'Boxel had no tab free for the run';
+    let retry = result.tabWait.heldByAnotherRun
+      ? 'A run started after the other run ends gets a tab.'
+      : 'A run started once a tab is free gets a tab.';
+    return {
+      state: 'error',
+      reason: 'run-failed',
+      message: `The run waited ${seconds} s for a tab while ${heldUpBy}. The run's time limit passed before the run's script could start. ${retry}`,
+    };
+  }
   if (result.status === 'unusable') {
     return {
       state: 'error',

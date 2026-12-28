@@ -362,6 +362,14 @@ module(basename(import.meta.filename), function () {
         },
         { outcome: 'written', paths: 1, partial: false },
       ]);
+      let timings = reported
+        .filter((record) => record.realm === realmHref)
+        .map((record) => record.durationMs);
+      assert.strictEqual(timings.length, 2);
+      assert.true(
+        timings.every((ms) => Number.isFinite(ms) && ms >= 0),
+        `each insert, failed or written, is timed: ${timings.join(', ')}`,
+      );
     });
 
     test('a write whose transaction fails to commit after the append reports no written event', async function (assert) {

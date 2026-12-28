@@ -142,16 +142,16 @@ export interface HostRouteRedirectResult {
   trace: readonly HostRouteTraceStep[];
 }
 
-// An alias route (`"statusCode": 301`) resolved the card at `cardHref`. The resolver
+// An alias route (one with a `"statusCode"`) resolved the card at `cardHref`. The resolver
 // doesn't know the card's canonical address: the caller looks it up with
-// the reverse lookup (card to address) and answers a 301 to it. When the
+// the reverse lookup (card to address) and answers a 302 to it. When the
 // card has no other address, the caller serves the card at the requested
 // path instead, as for a `card` result.
 export interface HostRouteAliasResult {
   kind: 'alias';
   // The card's served URL, as an `href`.
   cardHref: string;
-  statusCode: 301;
+  statusCode: RedirectStatusCode;
   position: readonly number[];
   params: RouteParams;
   trace: readonly HostRouteTraceStep[];
@@ -372,12 +372,12 @@ class Resolver {
       }
       if (
         (route.kind === 'card-id' || route.kind === 'field-match') &&
-        route.statusCode === 301
+        route.statusCode !== undefined
       ) {
         return {
           kind: 'alias',
           cardHref: card.cardHref,
-          statusCode: 301,
+          statusCode: route.statusCode,
           position: route.position,
           params: allParams,
           trace: this.trace,

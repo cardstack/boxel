@@ -1,13 +1,14 @@
 // Creating a Boxel account: the Matrix server's registration, driven from
 // the secure origin. It asks for the email validation link, then follows the
-// stages the server asks for: an invite code where the server requires one,
-// and the email validation, which it polls for until the link in the email is
-// followed. Once the account exists, it sets the account's display name,
-// signs the registration's own Matrix session out, and signs the new account
-// in to Boxel with its password and invite code.
+// stages the server asks for: the email validation, which it polls for until
+// the link in the email is followed. Once the account exists, it sets the
+// account's display name, signs the registration's own Matrix session out, and
+// signs the new account in to Boxel with its password. Registration is open:
+// a server that asks for an invite code is refused with a message, since the
+// page has no step for one.
 //
-// The password and the invite code are held here, and sent from here, for
-// as long as the registration runs. The page that draws the registration
+// The password is held here, and sent from here, for as long as the
+// registration runs. The page that draws the registration
 // reads only what it shows: which step the registration is at, and the error
 // to show there.
 
@@ -25,8 +26,13 @@ import { type Session, signInWithPassword } from './session.js';
 export const EMAIL_POLL_INTERVAL_MS = 1000;
 
 export const NO_NETWORK_ERROR = 'Could not connect to server';
-export const INVALID_INVITE_CODE =
-  'This registration token does not exist or has exceeded its usage limit.';
+export const REGISTRATION_CLOSED =
+  'Registration is not open right now. Please try again later.';
+export const INVALID_EMAIL =
+  'Enter a valid email address, such as name@example.com';
+// For a refusal `usernameError` has no rule for, such as a username too long.
+export const USERNAME_REFUSED =
+  'Username is not allowed. Try a shorter or different one.';
 
 const REGISTRATION_TOKEN = 'm.login.registration_token';
 const EMAIL_IDENTITY = 'm.login.email.identity';
@@ -47,9 +53,6 @@ export interface Account {
 export type Outcome =
   // The account exists.
   | { step: 'account'; account: Account }
-  // The server asks for an invite code, and `error` says why the last one,
-  // if any, was refused.
-  | { step: 'invite-code'; error?: string }
   // The registration form is shown again, with the error on the field it
   // belongs to, or on the form.
   | { step: 'form'; field: 'username' | 'email'; error: string }
@@ -82,14 +85,15 @@ export function registrationErrorText(error: unknown): string {
     return 'Registration has been disabled';
   }
   if (text.includes('Unable to parse email address')) {
-    return 'Email address is invalid';
+    return INVALID_EMAIL;
   }
   return text;
 }
 
 // Why a username can't be registered, before the server is asked whether it
 // is taken: one that could collide with the realm server's API, or with
-// realms' own users.
+// realms' own users, or one the Matrix server allows nobody. Letter case
+// doesn't matter: the Matrix server registers a username in lowercase.
 export function usernameError(username: string): string | undefined {
   if (!username) {
     return 'Username is missing';
@@ -97,8 +101,14 @@ export function usernameError(username: string): string | undefined {
   if (username.startsWith('_')) {
     return 'Username cannot start with an underscore';
   }
-  if (username.startsWith('realm/')) {
+  if (/^realm\//i.test(username)) {
     return 'Username cannot start with "realm/"';
+  }
+  if (!/^[a-z0-9._=/+-]+$/i.test(username)) {
+    return 'Username can only contain letters a–z, numbers and . _ - = / +, with no spaces';
+  }
+  if (/^\d+$/.test(username)) {
+    return 'Username cannot be only numbers. Add a letter.';
   }
   return undefined;
 }
@@ -132,9 +142,6 @@ function wait(ms: number) {
 
 export class Registration {
   private details: RegistrationDetails;
-  // The invite code the server accepted, which the account's first sign-in
-  // records.
-  private token: string | undefined;
   // The account the registration made, once it has.
   private account: Account | undefined;
   private clientSecret = newClientSecret();
@@ -171,6 +178,9 @@ export class Registration {
           error: 'Email address is already attached to a Boxel account',
         };
       }
+      if (registrationErrorText(e) === INVALID_EMAIL) {
+        return { step: 'form', field: 'email', error: INVALID_EMAIL };
+      }
       return formError(e);
     }
     return await this.continue(undefined);
@@ -186,15 +196,6 @@ export class Registration {
       nextLink: this.details.nextLink,
     });
     this.sendAttempt++;
-  }
-
-  async submitInviteCode(token: string): Promise<Outcome> {
-    this.token = token;
-    return await this.continue({
-      type: REGISTRATION_TOKEN,
-      token,
-      session: this.session,
-    });
   }
 
   // Ends the registration's polling. A step under way returns as soon as its
@@ -216,8 +217,7 @@ export class Registration {
     await logout(account.access_token).catch(() => undefined);
   }
 
-  // The new account's first sign-in to Boxel, with its password and the
-  // invite code it registered with, which this sign-in records. A failure is
+  // The new account's first sign-in to Boxel, with its password. A failure is
   // thrown, and the sign-in may be tried again.
   async signIn(
     config: { realmServerURL: URL },
@@ -230,7 +230,6 @@ export class Registration {
       username: this.account.user_id,
       password: this.details.password,
       client,
-      registrationToken: this.token,
     })) as Session;
   }
 
@@ -257,10 +256,9 @@ export class Registration {
           this.session = flows.session;
           let stage = nextStage(flows);
           if (stage === REGISTRATION_TOKEN) {
-            // A refused invite code is asked for again.
-            return auth?.type === REGISTRATION_TOKEN
-              ? { step: 'invite-code', error: INVALID_INVITE_CODE }
-              : { step: 'invite-code' };
+            // A server still asking for an invite code is closed to anyone
+            // without one, and the page has no step to take one.
+            return { step: 'form', error: REGISTRATION_CLOSED };
           }
           if (stage === EMAIL_IDENTITY) {
             this.onAwaitingEmail();
@@ -293,11 +291,8 @@ export class Registration {
             error: 'Username is already taken',
           };
         }
-        if (auth?.type === REGISTRATION_TOKEN) {
-          return {
-            step: 'invite-code',
-            error: error.status === 0 ? NO_NETWORK_ERROR : INVALID_INVITE_CODE,
-          };
+        if (error.errcode === 'M_INVALID_USERNAME') {
+          return { step: 'form', field: 'username', error: USERNAME_REFUSED };
         }
         return formError(error);
       }

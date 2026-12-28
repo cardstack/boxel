@@ -39,6 +39,7 @@ import {
   ToolRow,
   humanizeToolName,
 } from '@cardstack/pretui/components/tool-row';
+import { and, bool, eq, gt, not, or } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 
 import { consume, provide } from 'ember-provide-consume-context';
@@ -46,7 +47,7 @@ import { resource, use } from 'ember-resources';
 import { motion } from 'glimmer-motion';
 import { TrackedObject } from 'tracked-built-ins';
 
-import { and, bool, cn, eq, gt, not, or } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   CardContextName,
@@ -83,11 +84,13 @@ import {
 import { STOPPED_BY_USER } from '@cardstack/host/lib/realm-runner/types';
 
 import { runDeliveryId } from '@cardstack/host/lib/run-delivery';
+import { skillNameFromId } from '@cardstack/host/lib/skill-tools';
 import { isAutoExecutableTool } from '@cardstack/host/lib/tool-auto-execute';
 import { plainTitle, settledTitle } from '@cardstack/host/lib/tool-title';
 import type { ChangedFile } from '@cardstack/host/lib/turn-summary';
 
 import type { RoomResource } from '@cardstack/host/resources/room';
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type AssistantQuickLookService from '@cardstack/host/services/assistant-quick-look';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 
@@ -99,6 +102,7 @@ import type RealmServerService from '@cardstack/host/services/realm-server';
 import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
 import { DENIED_BY_USER } from '@cardstack/host/services/tool-service';
+import { isHostURLCall } from '@cardstack/host/utils/host-urls';
 
 import CardRenderer from '../card-renderer';
 
@@ -288,6 +292,49 @@ const PLAN_LINE = new RegExp('^Plan · ');
 const STEP_LINE = new RegExp('^Step (\\d+) of \\d+');
 // the model a search ran through is the runner's business, not the reader's
 const THROUGH_MODEL = new RegExp(' through [\\w./:-]+(?=:|$)');
+// Where a failed run's report turns to what only the model needs, through its
+// end (`failureReport` in run-realm-code.ts).
+const MODEL_ONLY_REPORT = new RegExp(
+  ' (?:Lint reported on the card definition syntax of|Research calls this run made:) .*$',
+  's',
+);
+// The parts of a run's failure report (`failureReport` in
+// `tools/run-realm-code.ts`) that a stopped run's row shows: what the run
+// changed before the stop, which stays changed. Each part runs to the start
+// of the next one, since a list of URLs holds dots.
+const STOPPED_RUN_CHANGES = [
+  'Files already saved by this run:',
+  'Workspaces already created by this run:',
+  'Automation actions this run already took:',
+  'Host URL changes this run already made:',
+  'Workspaces already deleted by this run:',
+];
+const REPORT_PART_STARTS = [
+  ...STOPPED_RUN_CHANGES,
+  'No file was saved.',
+  'Files this run created and already deleted:',
+  'Files that existed before this run and that it already deleted:',
+  'Index actions already started by this run:',
+  'Operations already run by this run:',
+  'The room changes it asked for',
+  'The UI actions it asked for',
+  'The card updates it asked for',
+  'Lint reported on the card definition syntax of',
+  'Research calls this run made:',
+];
+function stoppedRunChanges(message: string): string[] {
+  let next = REPORT_PART_STARTS.map(escapeRegExp).join('|');
+  return STOPPED_RUN_CHANGES.flatMap((label) => {
+    let part = message.match(
+      new RegExp(`${escapeRegExp(label)} .*?(?= (?:${next})|$)`, 's'),
+    )?.[0];
+    return part ? [part.trim()] : [];
+  });
+}
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 // The calls a run cut short reports it made: "… Research calls this run
 // made: Step 1 of 5 · Searching Manhattan; Exa searched for …"
 const REPORTED_CALLS = new RegExp('Research calls this run made: (.*)$', 's');
@@ -320,7 +367,8 @@ function briefDetail(text: string): string {
   return briefActivity(text.replace(THROUGH_MODEL, ''));
 }
 // a realm call that can't be taken back: realm.fs.delete, realm.cards.remove
-const DESTRUCTIVE_CALL = new RegExp('\\.(delete|remove)', 'i');
+// An unmount takes a site down at once, and gives up its site name.
+const DESTRUCTIVE_CALL = new RegExp('\\.(delete|remove|unmount)', 'i');
 // the runner's tally of what a script read ("Read 2 files · 13 KB"): an
 // incidental of the call, said in its meta line, not as a step it took
 const READ_SIZE_LINE = new RegExp('^Read \\d+ files? · [\\d.]+ KB$');
@@ -344,7 +392,7 @@ function roomChangeLine(line: string): string {
   }
   let names = match[2]!
     .split(/,\s*(?=https?:)/)
-    .map((url) => skillName(url.trim()));
+    .map((url) => skillNameFromId(url.trim()));
   let verb = match[1] === 'Enabled' ? 'Turned on' : 'Turned off';
   let list =
     names.length > 1
@@ -353,17 +401,6 @@ function roomChangeLine(line: string): string {
   return `${verb} the ${list} ${names.length > 1 ? 'skills' : 'skill'}`;
 }
 const ROOM_SKILLS_LINE = new RegExp('^(Enabled|Disabled) skills: (.+)$');
-
-// a skill's URL as its name: …/skills/boxel-showcase-director/SKILL.md →
-// "showcase director"
-function skillName(url: string): string {
-  let parts = url.replace(/\/(SKILL\.md|index)?$/i, '').split('/');
-  let last = parts.pop() || parts.pop() || url;
-  return decodeURIComponent(last)
-    .replace(/\.(md|json)$/i, '')
-    .replace(/^boxel-/, '')
-    .replace(/[-_]+/g, ' ');
-}
 
 // a markdown table's row, and its header rule (|---|:--:|)
 const TABLE_ROW = new RegExp('^\\s*\\|');
@@ -498,6 +535,7 @@ export default class RoomMessageTool extends Component<Signature> {
   @service declare private toolService: ToolService;
   @service declare private matrixService: MatrixService;
   @service declare private realm: RealmService;
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service('assistant-quick-look')
   declare private quickLook: AssistantQuickLookService;
@@ -845,7 +883,11 @@ export default class RoomMessageTool extends Component<Signature> {
         },
         toolContext: this.toolService.toolContext,
       }) ?? [];
-    return cardMenuEntries(menuItems);
+    return cardMenuEntries(
+      this.actionFailures.menuItems(menuItems, {
+        subject: this.toolResultCard.card?.cardTitle,
+      }),
+    );
   }
 
   private get canEditActiveRealm() {
@@ -1415,8 +1457,12 @@ export default class RoomMessageTool extends Component<Signature> {
     }
     if (named) {
       // A standing yes never covers a run that spends on an automation:
-      // each one is confirmed at its own gate.
-      if (!this.isDestructive && !spends) {
+      // each one is confirmed at its own gate. Nor one that mounts or
+      // unmounts a host URL, which changes what visitors can open at once.
+      let changesHostURLs = this.clickReasons.some((reason) =>
+        isHostURLCall(reason.call),
+      );
+      if (!this.isDestructive && !spends && !changesHostURLs) {
         actions.push({
           id: 'always',
           label: 'Always for this session',
@@ -2843,6 +2889,17 @@ export default class RoomMessageTool extends Component<Signature> {
     return Boolean(message && message.trim() !== this.failureHeadline);
   }
 
+  // A stopped row offers Details only when it lists what the run changed
+  // before the stop, which the one-line clamp can cut off.
+  private get offersFailureDetails() {
+    if (!this.failureHasDetails) {
+      return false;
+    }
+    return (
+      !this.isStopped || stoppedRunChanges(this.failureMessage ?? '').length > 0
+    );
+  }
+
   // A tool's own record shows unwrapped; a script's steps show even when its
   // result card has nothing else in it.
   private get showsUnwrappedResult() {
@@ -3016,13 +3073,14 @@ export default class RoomMessageTool extends Component<Signature> {
       return message;
     }
     if (!this.isStopped) {
-      // the list of research calls already made is for the model's retry,
-      // not the reader: the row's lines already show each one
-      return message.replace(/ Research calls this run made: .*$/s, '');
+      // what lint said about the saved files and the list of research calls
+      // already made are for the model, not the reader: the row's lines
+      // already show each call
+      return message.replace(MODEL_ONLY_REPORT, '');
     }
-    let saved = message.match(/Files already saved by this run: [^.]*/)?.[0];
-    return saved
-      ? `${STOPPED_BY_USER} · ${saved}`
+    let left = stoppedRunChanges(message);
+    return left.length > 0
+      ? [STOPPED_BY_USER, ...left].join(' · ')
       : `${STOPPED_BY_USER} · nothing was saved`;
   }
 
@@ -3503,7 +3561,7 @@ export default class RoomMessageTool extends Component<Signature> {
                 }}
               />
             {{/unless}}
-            {{#if (and this.failureHasDetails (not this.isStopped))}}
+            {{#if this.offersFailureDetails}}
               <ToolReceiptAction
                 @label={{if this.showFailureDetails 'Less' 'Details'}}
                 @onAct={{this.toggleFailureDetails}}

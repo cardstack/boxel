@@ -3,17 +3,74 @@ import { module, test } from 'qunit';
 import {
   favoritesTileWidth,
   isHostedRealm,
+  siteURLs,
   sortByCreatedAtDesc,
   unreachableRealmServersMessage,
   wallpaperImage,
 } from '@cardstack/host/lib/workspace-list';
 
 module('Unit | workspace list', function () {
-  test('a realm is hosted once it has a published URL', function (assert) {
-    assert.true(isHostedRealm({ lastPublishedAt: { 'https://a.test/': '1' } }));
-    assert.false(isHostedRealm({ lastPublishedAt: {} }));
+  test('a realm is hosted once it has a host URL or a published copy', function (assert) {
+    assert.true(
+      isHostedRealm({
+        hostURLs: [{ url: 'https://h.test/', isCanonical: true }],
+        lastPublishedAt: null,
+      }),
+      'only a host URL',
+    );
+    assert.true(
+      isHostedRealm({ lastPublishedAt: { 'https://a.test/': '1' } }),
+      'only a published copy',
+    );
+    assert.false(isHostedRealm({ hostURLs: [], lastPublishedAt: {} }));
     assert.false(isHostedRealm({ lastPublishedAt: null }));
     assert.false(isHostedRealm({}));
+  });
+
+  test("a realm's sites are its canonical host URL, its other host URLs, then its published copies", function (assert) {
+    let hostURLs = [
+      { url: 'https://first.test/', isCanonical: false },
+      { url: 'https://canonical.test/', isCanonical: true },
+      { url: 'https://third.test/', isCanonical: false },
+    ];
+    let lastPublishedAt = {
+      'https://older-copy.test/': '1',
+      'https://newer-copy.test/': '2',
+    };
+    assert.deepEqual(siteURLs({ hostURLs }), [
+      'https://canonical.test/',
+      'https://first.test/',
+      'https://third.test/',
+    ]);
+    assert.deepEqual(siteURLs({ lastPublishedAt }), [
+      'https://newer-copy.test/',
+      'https://older-copy.test/',
+    ]);
+    assert.deepEqual(siteURLs({ hostURLs, lastPublishedAt }), [
+      'https://canonical.test/',
+      'https://first.test/',
+      'https://third.test/',
+      'https://newer-copy.test/',
+      'https://older-copy.test/',
+    ]);
+    assert.deepEqual(
+      siteURLs({
+        hostURLs: [
+          { url: 'https://first.test/', isCanonical: true },
+          { url: 'https://canonical.test/', isCanonical: false },
+        ],
+      }),
+      ['https://first.test/', 'https://canonical.test/'],
+      'another host URL marked canonical leads',
+    );
+    assert.deepEqual(
+      siteURLs({
+        hostURLs: [{ url: 'https://both.test/', isCanonical: true }],
+        lastPublishedAt: { 'https://both.test/': '1' },
+      }),
+      ['https://both.test/'],
+      'a copy at a host URL’s address is listed once',
+    );
   });
 
   test('a wallpaper is a quoted CSS image, and none without a background', function (assert) {

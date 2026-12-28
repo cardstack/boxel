@@ -12,7 +12,10 @@ import * as PhoneSerializer from './phone.ts';
 import * as PathSpecifierSerializer from './path-specifier.ts';
 import * as PolicyPredicateSerializer from './policy-predicate.ts';
 import * as StringToContentSerializer from './string-to-content.ts';
+import * as JsonSerializer from './json.ts';
+import * as RouteJsonSerializer from './route-json.ts';
 
+import { isSerializerName, type SerializerName } from './names.ts';
 import type { CardDocument, RealmResourceIdentifier } from '../index.ts';
 import type {
   JSONAPISingleResourceDocument,
@@ -39,8 +42,11 @@ export {
   PathSpecifierSerializer,
   PolicyPredicateSerializer,
   StringToContentSerializer,
+  JsonSerializer,
+  RouteJsonSerializer,
 };
 
+export type { SerializerName };
 export type { SerializedPathSpecifier } from './path-specifier.ts';
 export type {
   PolicyPredicate,
@@ -63,9 +69,12 @@ interface Serializer {
   ): Promise<BaseInstanceType<T>>;
   queryableValue(value: any, stack?: BaseDef[]): any;
   formatQuery?(value: any): any;
+  // Set when `queryableValue` returns a JSON value kept whole rather than a
+  // scalar. card-api's scalar check lets such a value through.
+  wholeJsonQueryableValue?: true;
 }
 
-const serializerMapping: { [name: string]: Serializer } = {
+const serializerMapping: Record<SerializerName, Serializer> = {
   date: DateSerializer,
   datetime: DatetimeSerializer,
   'big-integer': BigIntegerSerializer,
@@ -80,23 +89,9 @@ const serializerMapping: { [name: string]: Serializer } = {
   'path-specifier': PathSpecifierSerializer,
   'policy-predicate': PolicyPredicateSerializer,
   'string-to-content': StringToContentSerializer,
+  json: JsonSerializer,
+  'route-json': RouteJsonSerializer,
 };
-
-export type SerializerName =
-  | 'date'
-  | 'datetime'
-  | 'big-integer'
-  | 'boolean'
-  | 'code-ref'
-  | 'absolute-code-ref'
-  | 'ethereum-address'
-  | 'number'
-  | 'image-size'
-  | 'email'
-  | 'phone'
-  | 'path-specifier'
-  | 'policy-predicate'
-  | 'string-to-content';
 
 export function getSerializer(name: SerializerName): Serializer {
   assertIsSerializerName(name);
@@ -106,10 +101,7 @@ export function getSerializer(name: SerializerName): Serializer {
 export function assertIsSerializerName(
   name: any,
 ): asserts name is SerializerName {
-  if (
-    typeof name !== 'string' ||
-    !Object.keys(serializerMapping).includes(name)
-  ) {
+  if (!isSerializerName(name)) {
     throw new Error(`the name '${name}' is not a valid serializer name`);
   }
 }

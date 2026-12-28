@@ -197,7 +197,7 @@ code. Persist placements by stable card id + column key + sort order, map to
 
 Logic: `eq`, `not`, `bool`, `and`, `or`, `coalesce`, `gt`, `gte`, `lt`,
 `lte`, `add`, `subtract`, `multiply`, `divide`.
-Templates: `element` (dynamic tag).
+Templates: `cn` (class names), `element` (dynamic tag).
 
 ### Icons — `@cardstack/boxel-icons/<name>`
 
@@ -207,10 +207,10 @@ set the catalog uses. Pret UI has no icon set of its own.
 ### Still on `@cardstack/boxel-ui`
 
 What Pret UI has no counterpart for yet; each moves when one lands.
-`/components`: `CardContainer`, `FittedCard` (the slot layout for a card's
+`/components`: `FittedCard` (the slot layout for a card's
 fitted template; it queries the host's `fitted-card` container), `FilterList`,
 and the kanban placement types and helpers above.
-`/helpers`: `cn` (class names), `cssVar`, `optional`, `pick`;
+`/helpers`: `cssVar`, `optional`, `pick`;
 `markdownEscape`; `MenuItemOptions` (the return type of a card's
 `[getMenuItems]`); the formatters `formatDuration`, `formatCountdown`,
 `formatList`, `formatNames`, `formatOrdinal`, `formatPeriod` and `formatAge`;

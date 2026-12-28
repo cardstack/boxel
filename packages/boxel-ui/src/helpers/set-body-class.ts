@@ -9,7 +9,16 @@ interface Signature {
 
 // Reference counts per class name, shared across helper instances so
 // concurrent users (e.g. stacked modals) don't clear each other's classes.
-const refCounts = new Map<string, number>();
+// The map lives on globalThis under a registered symbol, so every copy of
+// this helper (host's and boxel-ui's) shares one count. Keep the key and the
+// map's shape the same as in packages/host/app/helpers/set-body-class.ts.
+const REF_COUNTS: unique symbol = Symbol.for(
+  'cardstack.set-body-class.ref-counts',
+);
+const sharedGlobal = globalThis as typeof globalThis & {
+  [REF_COUNTS]?: Map<string, number>;
+};
+const refCounts = (sharedGlobal[REF_COUNTS] ??= new Map<string, number>());
 
 function addNames(names: string[]) {
   for (const name of names) {

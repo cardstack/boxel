@@ -695,7 +695,7 @@ After migration, `realm-operations.ts` is deleted. Direct `fetch()` calls to rea
 
 ### Search Evolves to Federated
 
-The current `searchRealm()` targets a single specified realm. In boxel-cli, this evolves into a federated search backed by the realm server's `/_federated-search` endpoint, which searches across **all realms the user has access to** using `multiRealmAuthorization`.
+The current `searchRealm()` targets a single specified realm. In boxel-cli, this evolves into a federated search backed by the realm server's `/_federated-search` endpoint, which searches across **all realms the user has access to** using `identifyFederatedCaller` and the realm server's Clear.
 
 The initial implementation uses `/_federated-search` only. The realm server also exposes `/_federated-search-prerendered`, `/_federated-types`, and `/_federated-info`, but these are not in scope for the initial integration.
 

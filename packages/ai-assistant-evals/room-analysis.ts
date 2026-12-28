@@ -27,6 +27,8 @@ export interface RoomAnalysis {
   // the call. A search the host refused still counts: it is the route the
   // model chose.
   realmSearches: Record<string, number>;
+  // Requests the host ran and answered as applied, by tool name.
+  appliedToolCalls: Record<string, number>;
   failedToolCalls: { name: string; reason: string }[];
   // Requests the host never answered: the signature of a stuck host.
   unansweredToolCalls: number;
@@ -159,6 +161,7 @@ export function analyzeRoom(
     cacheWindowTurns: 0,
     toolCalls: {},
     realmSearches: {},
+    appliedToolCalls: {},
     failedToolCalls: [],
     unansweredToolCalls: 0,
     emptyBotReplies: 0,
@@ -301,7 +304,10 @@ export function analyzeRoom(
       let outcome = toolResults.get(request.id);
       if (!outcome) {
         result.unansweredToolCalls++;
-      } else if (outcome.key !== 'applied') {
+      } else if (outcome.key === 'applied') {
+        result.appliedToolCalls[name] =
+          (result.appliedToolCalls[name] ?? 0) + 1;
+      } else {
         result.failedToolCalls.push({ name, reason: outcome.reason });
       }
       // A read whose result wasn't applied never reached the model.

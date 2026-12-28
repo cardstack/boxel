@@ -31,7 +31,7 @@ writeSync(
 let log = logger('prerender-server');
 checkPricingAtStartup('prerender');
 
-let { port, count } = yargs(process.argv.slice(2))
+let { port, count, taskMemoryMb } = yargs(process.argv.slice(2))
   .usage('Start prerender server')
   .options({
     port: {
@@ -44,6 +44,11 @@ let { port, count } = yargs(process.argv.slice(2))
       type: 'number',
       default: 1,
     },
+    taskMemoryMb: {
+      description:
+        "The memory of the task this server runs in, in MiB. The renderer memory guard measures the container's memory against it. Omit it where the container's own cgroup limit or the machine's memory is the limit.",
+      type: 'number',
+    },
   })
   .parseSync();
 
@@ -54,6 +59,7 @@ for (let i = 0; i < count; i++) {
   let instancePort = count > 1 ? 0 : port;
   let server = createPrerenderHttpServer({
     port: instancePort,
+    taskMemoryMB: taskMemoryMb,
   }).listen(instancePort);
   servers.push(server);
   server.on('listening', () => {

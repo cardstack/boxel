@@ -13,8 +13,10 @@ import {
   normalizeRoutingPath,
   resolveHostRoute,
   resolveRedirectTarget,
+  resolveRRIReference,
   rri,
   sanitizeHeadHTML,
+  type CardErrorJSONAPI,
   type HostRoute,
   type HostRoutingRule,
 } from '@cardstack/runtime-common';
@@ -36,6 +38,7 @@ function ensureSingleTitle(headHTML: string): string {
     : `${DEFAULT_HEAD_HTML}\n${headHTML}`;
 }
 
+import type BoxelConnectService from '@cardstack/host/services/boxel-connect';
 import type HostModeStateService from '@cardstack/host/services/host-mode-state-service';
 import type HostURLService from '@cardstack/host/services/host-url-service';
 import type NetworkService from '@cardstack/host/services/network';
@@ -43,6 +46,7 @@ import type OperatorModeStateService from '@cardstack/host/services/operator-mod
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 import type SessionService from '@cardstack/host/services/session';
+import type StoreService from '@cardstack/host/services/store';
 
 // The routing realm's validated routes, the whole tree, as the realm server
 // injects them next to the fixed routing map, for a realm with any routes.
@@ -106,7 +110,9 @@ export default class HostModeService extends Service {
   @service declare realm: RealmService;
   @service declare realmServer: RealmServerService;
   @service declare session: SessionService;
+  @service declare private store: StoreService;
   @service declare private network: NetworkService;
+  @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
 
   // The card the dynamic routes resolved the current page to, by canonical
   // path, so a change to the stack, which refreshes the route on the same
@@ -311,6 +317,17 @@ export default class HostModeService extends Service {
     }
     let site = new URL(siteURL);
     let base = new URL(`${origin}/`);
+    // A page that simulates host mode is served on the app's origin, at the
+    // path the app gives a site's path (`/<path>`), so a link it resolves
+    // against itself, such as a relative one, lands there. It names that
+    // path of the site.
+    if (
+      this.simulatingHostMode &&
+      url.origin === window.location.origin &&
+      url.origin !== base.origin
+    ) {
+      url = new URL(`${url.pathname.slice(1)}${url.search}${url.hash}`, base);
+    }
     if (
       url.origin !== site.origin ||
       site.origin !== base.origin ||
@@ -369,6 +386,60 @@ export default class HostModeService extends Service {
           mount.mountPathname + fixed.path.replace(/^\//, ''),
         ) === canonical,
     );
+  }
+
+  // The card the realm's config names for a page that is not found, as the
+  // realm server injected it on the config meta tag. Undefined when the
+  // realm names none, and the app's own not-found page shows.
+  get notFoundCardId(): string | undefined {
+    let id = (config as { hostNotFoundCard?: unknown }).hostNotFoundCard;
+    return typeof id === 'string' && id ? id : undefined;
+  }
+
+  // The card the realm's config names for a page whose card failed to
+  // render, injected the same way. Undefined when the realm names none, and
+  // the app's own error view shows.
+  get errorCardId(): string | undefined {
+    let id = (config as { hostErrorCard?: unknown }).hostErrorCard;
+    return typeof id === 'string' && id ? id : undefined;
+  }
+
+  // Whether the store's `error` for a card means the visitor has no such
+  // card: it isn't there (404), or the realm refuses it to them (401, 403).
+  // Nobody signs in on a host URL, so a refusal can't be lifted there, and a
+  // realm with a policy answers a visitor's read of a card that isn't there
+  // with 401 too, so that a refused card and a missing one look the same. A
+  // page on a host URL answers both as not found (ADR 062), and so does the
+  // app once it takes over. Off a host URL only a 404 is.
+  isNotFound(error: CardErrorJSONAPI | undefined): boolean {
+    if (!error || error.meta?.indexError) {
+      return false;
+    }
+    return this.isActive
+      ? [401, 403, 404].includes(error.status)
+      : error.status === 404;
+  }
+
+  // The card the realm names for the page whose card is `cardId`, where the
+  // store read that card as `error`, or loaded it when there is none. The
+  // 404 page is for a card the visitor can't have (`isNotFound`). The
+  // 500 page is for a card that failed: one whose index row records the
+  // error, or one that loads while its current render is recorded as failed,
+  // which is what the realm server answers 500 for. Any other error is
+  // neither: a read the realm server could not answer for now.
+  statusCardIdFor(
+    cardId: string | null | undefined,
+    error: CardErrorJSONAPI | undefined,
+  ): string | undefined {
+    if (error) {
+      if (error.meta?.indexError) {
+        return this.errorCardId;
+      }
+      return this.isNotFound(error) ? this.notFoundCardId : undefined;
+    }
+    return cardId && this.errorCardId && this.store.peekRenderError(cardId)
+      ? this.errorCardId
+      : undefined;
   }
 
   // The dynamic routes as the realm server injected them on the config meta
@@ -578,6 +649,15 @@ export default class HostModeService extends Service {
         }
       }
     }
+    // A page that simulates host mode keeps simulating it on a target of its
+    // own origin: without `?hostModeOrigin=` the app there is operator mode.
+    if (
+      this.simulatingHostMode &&
+      url.origin === window.location.origin &&
+      !url.searchParams.has('hostModeOrigin')
+    ) {
+      url.searchParams.set('hostModeOrigin', this.hostModeOrigin ?? '');
+    }
     window.location.replace(url.href);
   }
 
@@ -708,7 +788,14 @@ export default class HostModeService extends Service {
     return this.lastPublishedTimestamp(url) !== null;
   }
 
-  async updateHeadTemplate(cardURL?: string | null) {
+  // `statusPage` says the head is that of a realm's 404 or 500 page, shown
+  // in place of the page's own card. Such a page has no address to name, so
+  // the canonical link and og:url of the status page's card are left out, as
+  // the server leaves them out of the page it sends.
+  async updateHeadTemplate(
+    cardURL?: string | null,
+    opts?: { statusPage?: boolean },
+  ) {
     if (typeof document === 'undefined') {
       return;
     }
@@ -724,7 +811,7 @@ export default class HostModeService extends Service {
       return;
     }
 
-    let headHTML: string | null = null;
+    let headHTML: string | null;
     try {
       let prerenderedHead = await this.fetchPrerenderedHead(normalizedCardURL);
 
@@ -743,6 +830,17 @@ export default class HostModeService extends Service {
 
     if (requestId !== this.headUpdateRequestId) {
       return;
+    }
+
+    if (headHTML !== null && opts?.statusPage) {
+      let container = document.createElement('template');
+      container.innerHTML = headHTML;
+      for (let element of container.content.querySelectorAll(
+        'link[rel~="canonical" i], meta[property="og:url" i], meta[name="og:url" i]',
+      )) {
+        element.remove();
+      }
+      headHTML = container.innerHTML;
     }
 
     // Track whether the fetched head HTML contains a title
@@ -773,34 +871,41 @@ export default class HostModeService extends Service {
         card.pathname.replace(/[^/]+$/, ''),
         `${card.protocol}//${card.host}`,
       ).href;
-    let realmServerURLs = this.realmServer.getRealmServersForRealms([
-      realmRoot,
-    ]);
-    // TODO remove this assertion after multi-realm server/federated identity is supported
-    this.realmServer.assertOwnRealmServer(realmServerURLs);
-    let [realmServerURL] = realmServerURLs;
-    let hostModeOrigin = this.hostModeOrigin;
-    if (
-      hostModeOrigin &&
-      new URL(realmServerURL).origin !== new URL(hostModeOrigin).origin
-    ) {
-      realmServerURL = hostModeOrigin;
+    // A connected visitor's head is read from the realm itself with their
+    // connect session; no realm-server route takes it.
+    let ownRealm = this.boxelConnect.searchesOwnRealm([realmRoot]);
+    let searchURL: string;
+    if (ownRealm) {
+      // The realm may be spelled in prefix form, which `new URL` rejects; the
+      // network resolves a registered prefix when it sends the request.
+      searchURL = resolveRRIReference(
+        '_search',
+        rri(ensureTrailingSlash(realmRoot)),
+      );
+    } else {
+      let realmServerURLs = this.realmServer.getRealmServersForRealms([
+        realmRoot,
+      ]);
+      // TODO remove this assertion after multi-realm server/federated identity is supported
+      this.realmServer.assertOwnRealmServer(realmServerURLs);
+      // The search goes to the realm server, never to the host URL: a realm
+      // mounted at `/` owns `/_federated-search` there.
+      let [realmServerURL] = realmServerURLs;
+      searchURL = new URL('_federated-search', realmServerURL).href;
     }
-    let searchURL = new URL('_federated-search', realmServerURL);
     let cardJsonURL = cardURL.endsWith('.json') ? cardURL : `${cardURL}.json`;
     // The head markup is the `head` rendering of the card's `entry`:
     // an html-only query at `html.format: head`, scoped to the single card.
     // The head HTML rides on the resolved `html` resource in `included`,
     // reached through the entry's `html` relationship.
-    let response = await fetch(searchURL.toString(), {
+    let init: RequestInit = {
       method: 'QUERY',
       headers: {
         Accept: 'application/vnd.card+json',
         'Content-Type': 'application/json',
       },
-      credentials: 'include',
       body: JSON.stringify({
-        realms: [realmRoot],
+        ...(ownRealm ? {} : { realms: [realmRoot] }),
         cardUrls: [cardJsonURL],
         // `scope: 'cards'` pins the instance row, dropping the card `.json`'s
         // dual-indexed file row that shares the `cardUrls` URL — a by-URL card
@@ -814,7 +919,10 @@ export default class HostModeService extends Service {
         },
         fields: { entry: ['html'] },
       }),
-    });
+    };
+    let response = ownRealm
+      ? await this.network.authedFetch(searchURL, init)
+      : await fetch(searchURL, init);
 
     if (!response.ok) {
       return undefined;

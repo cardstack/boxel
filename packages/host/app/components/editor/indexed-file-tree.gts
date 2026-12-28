@@ -6,12 +6,12 @@ import type Owner from '@ember/owner';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import { restartableTask, timeout } from 'ember-concurrency';
 import Modifier from 'ember-modifier';
 import { TrackedSet } from 'tracked-built-ins';
 
 import { LoadingIndicator } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
 import { DropdownArrowDown } from '@cardstack/boxel-ui/icons';
 
 import type { CodeRef } from '@cardstack/runtime-common';

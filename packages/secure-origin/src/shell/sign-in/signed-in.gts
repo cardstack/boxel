@@ -5,17 +5,26 @@
 // for the user to confirm it. A page that named the account it needs is
 // handed a sign-in only by that account: signed in as another, the window
 // says so and hands nothing over, and Cancel goes back to that page with no
-// login token. Otherwise the window says it is signed in, and
+// login token. When a site started this tab's sign-in to connect its
+// visitor, the window asks for consent instead (`connect-consent.gts`).
+// Otherwise the window says it is signed in, and
 // offers a link to the key page: the app asks the realm server whether the
 // window has a session, rather than hearing it from the window.
+//
+// A switch of accounts (`@switching`) hands over a hand-off token instead of
+// a login token (ADR 061 §1.1), with the account it signs in as, and tells
+// the app to keep the window's other sessions when it signs out the account
+// it is leaving.
 import { on } from '@ember/modifier';
 import type Owner from '@ember/owner';
 import Component from '@glimmer/component';
 import { trackedObject } from '@ember/reactive/collections';
 
+import { forgetSwitchRequest } from '../../security/accounts.js';
 import {
   appOrigins,
   forgetReturn,
+  handOffSwitchURL,
   handOffURL,
   needsConfirmation,
   pendingReturn,
@@ -23,10 +32,12 @@ import {
   withoutHandOff,
 } from '../../security/app-handoff.js';
 import {
+  handoffToken,
   loginToken,
   readConfig,
   storedSession,
 } from '../../security/session.js';
+import { pendingConnect } from '../../security/connect.js';
 import AuthButton from '../../components/auth-button.gts';
 import AuthContainer from '../../components/auth-container.gts';
 import BusyMessage from '../../components/busy-message.gts';
@@ -34,6 +45,7 @@ import { navigation } from '../navigation.js';
 import { asSentence } from '../sign-in-copy.js';
 import { pageURL } from '../urls.js';
 
+import ConnectConsent from './connect-consent.gts';
 import MessagePage from './message-page.gts';
 
 type State =
@@ -43,9 +55,23 @@ type State =
   | { name: 'wrong-account'; signedInAs: string; wanted: string }
   | { name: 'failed'; error: string };
 
-export default class SignedIn extends Component {
+interface Signature {
+  Args: {
+    switching?: boolean;
+    // A line under "Switching to…", such as that the account was already in
+    // this browser.
+    switchNote?: string;
+    // Offered beside Try again when a hand-off fails, so a switch can be left
+    // with the window back on the account it began from.
+    onCancel?: () => void;
+  };
+}
+
+export default class SignedIn extends Component<Signature> {
   <template>
-    {{#if this.confirming}}
+    {{#if this.connect}}
+      <ConnectConsent @connect={{this.connect}} />
+    {{else if this.confirming}}
       <MessagePage @heading='Continue to {{this.confirming.origin}}?'>
         <p class='info' data-test-secure-loopback-confirm>
           A program on this computer at
@@ -93,7 +119,19 @@ export default class SignedIn extends Component {
       </MessagePage>
     {{else if this.handingOff}}
       <AuthContainer>
-        <BusyMessage @title='Signing you in…' data-test-secure-handing-off />
+        {{#if @switching}}
+          <BusyMessage
+            @title={{this.switchingTitle}}
+            data-test-secure-switching
+          />
+          {{#if @switchNote}}
+            <p class='info note' data-test-secure-switch-note>
+              {{@switchNote}}
+            </p>
+          {{/if}}
+        {{else}}
+          <BusyMessage @title='Signing you in…' data-test-secure-handing-off />
+        {{/if}}
       </AuthContainer>
     {{else if this.failure}}
       <MessagePage @heading='That didn’t work'>
@@ -107,6 +145,14 @@ export default class SignedIn extends Component {
             data-test-secure-handoff-retry
             {{on 'click' this.handOff}}
           >Try again</AuthButton>
+          {{#if @onCancel}}
+            <AuthButton
+              type='button'
+              @variant='secondary'
+              data-test-secure-handoff-cancel
+              {{on 'click' @onCancel}}
+            >Cancel</AuthButton>
+          {{/if}}
         </div>
       </MessagePage>
     {{else}}
@@ -129,6 +175,10 @@ export default class SignedIn extends Component {
         letter-spacing: var(--boxel-lsp);
         line-height: 20px;
         color: var(--foreground);
+      }
+      .note {
+        margin-top: var(--boxel-sp-sm);
+        text-align: center;
       }
       .user-id {
         font-weight: 600;
@@ -161,13 +211,15 @@ export default class SignedIn extends Component {
   private signInPage = pageURL('sign-in');
   private target = pendingReturn(appOrigins(this.config));
   private wanted = this.target ? pendingReturnUser() : undefined;
+  // A connect replaces any `return` when it is kept, so the two never meet.
+  private connect = pendingConnect();
   private page = trackedObject<{ state: State }>({
     state: { name: 'signed-in' },
   });
 
-  constructor(owner: Owner, args: object) {
+  constructor(owner: Owner, args: Signature['Args']) {
     super(owner, args);
-    if (!this.target) {
+    if (this.connect || !this.target) {
       return;
     }
     if (this.isWrongAccount()) {
@@ -214,6 +266,11 @@ export default class SignedIn extends Component {
     return true;
   }
 
+  private get switchingTitle() {
+    let user = storedSession()?.user;
+    return user ? `Switching to ${user}…` : 'Switching accounts…';
+  }
+
   private get failure() {
     return this.page.state.name === 'failed' ? this.page.state : undefined;
   }
@@ -250,9 +307,19 @@ export default class SignedIn extends Component {
       return;
     }
     this.page.state = { name: 'handing-off' };
-    let minted;
+    let url: string;
     try {
-      minted = await loginToken(this.config, session);
+      if (this.args.switching) {
+        let minted = await handoffToken(this.config, session);
+        url = handOffSwitchURL(target, {
+          handoffToken: minted.handoffToken,
+          userId: session.user,
+          deviceId: minted.deviceId,
+        });
+      } else {
+        let minted = await loginToken(this.config, session);
+        url = handOffURL(target, minted.loginToken, minted.deviceId);
+      }
     } catch (e: any) {
       if (e.code === 'signed-out') {
         // The session ended since the window checked it, as signing out in
@@ -265,8 +332,9 @@ export default class SignedIn extends Component {
       return;
     }
     forgetReturn();
+    forgetSwitchRequest();
     // Replaced, not pushed: Back from the app mustn't land on this page, nor
     // on the app's address with the spent token in it.
-    navigation.replace(handOffURL(target, minted.loginToken, minted.deviceId));
+    navigation.replace(url);
   };
 }

@@ -214,4 +214,30 @@ module('Pretui | components/data-grid', function (hooks) {
       ['name=Wuyi Origins', 'lots=12'],
     );
   });
+
+  test('focus stays in its column when @columns is replaced', async function (assert) {
+    class State {
+      @tracked columns = COLUMNS;
+    }
+    let state = new State();
+    await render(
+      <template>
+        <DataGrid @columns={{state.columns}} @rows={{ROWS}}>
+          <:cell as |row column|><button type='button' data-test-cell>{{cellOf row column}}</button></:cell>
+        </DataGrid>
+      </template>,
+    );
+    for (let focused of [all('.pretui-datagrid thead button')[1]!, all('[data-test-cell]')[3]!]) {
+      state.columns = COLUMNS;
+      await settled();
+      focused.focus();
+      state.columns = COLUMNS.map((column) => ({ ...column, label: `${column.label}!` }));
+      await settled();
+      assert.strictEqual(document.activeElement, focused, 'the same columns in new objects');
+      state.columns = [{ key: 'id', label: 'Id' }, { ...COLUMNS[1]! }, { ...COLUMNS[1]! }];
+      await settled();
+      assert.strictEqual(document.activeElement, focused, 'the columns around it removed, added and repeated');
+      assert.deepEqual(all('.pretui-datagrid thead th').map((th) => th.textContent?.trim()), ['Id', 'Lots', 'Lots']);
+    }
+  });
 });

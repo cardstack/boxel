@@ -33,6 +33,10 @@ export class InputStream {
     return ch;
   }
 
+  line() {
+    return this.state.line;
+  }
+
   peek(offset: number = 0) {
     return this.input.charAt(this.state.pos + offset);
   }
@@ -46,6 +50,7 @@ export class InputStream {
       `${msg} (${this.state.line}:${
         this.state.col
       })\n\n${this.getLine()}\n${this.getErrorPointer()}`,
+      this.state.pos,
     );
   }
 

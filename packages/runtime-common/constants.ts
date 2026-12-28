@@ -31,6 +31,7 @@ export const skillsIndexLocalPath = 'index.md';
 // (boxel-cli) can import; re-exported here for everything else.
 export {
   executableExtensions,
+  hasExecutableExtension,
   trimExecutableExtension,
 } from './executable-extensions.ts';
 
@@ -62,6 +63,15 @@ export const baseFileRef: ResolvedCodeRef = {
   module: `${baseRealmRRI}card-api` as RealmResourceIdentifier,
   name: 'FileDef',
 };
+// A path in a realm, which the realm's history operations run against and a
+// policy rule names to grant them (see `base/realm-path.gts`).
+export const realmPathRef: ResolvedCodeRef = {
+  module: `${baseRealmRRI}realm-path` as RealmResourceIdentifier,
+  name: 'RealmPath',
+};
+// `RealmPath`'s key in an adoption chain, as the index and the policy
+// compiler record one.
+export const realmPathTypeKey = `${baseRealmRRI}realm-path/RealmPath`;
 
 // standard CardDef fields that are computeds of their cardInfo equivalents
 export const cardDefComputedFields: string[] = [
@@ -73,7 +83,7 @@ export const cardDefComputedFields: string[] = [
 
 export const isField = Symbol('cardstack-field');
 export const isSpec = Symbol('is-spec');
-export const primitive = Symbol('cardstack-primitive');
+export const primitive = Symbol.for('cardstack-primitive');
 export const fields = Symbol.for('cardstack-fields');
 export const fieldSerializer = Symbol.for('cardstack-field-serializer');
 export const fieldsUntracked = Symbol.for('cardstack-fields-untracked');
@@ -120,6 +130,21 @@ export const MINIMUM_AI_CREDITS_TO_CONTINUE = 10;
 // billing ledger and the assistant's usage line both read this, so what the
 // chat shows is what the account is charged.
 export const CREDITS_PER_USD = 1000;
+
+// The longest a write that waits for indexing waits, in all, for the passes
+// already in flight that can move what it stages: those over a changed module
+// or the realm's config document. Past it the write is refused with a 503 and
+// `Retry-After` before anything is written (`staging-wait-timeout`). Bounds
+// `/_operations`, card `POST` and `PATCH`, and `/_atomic?waitForIndex=true`.
+// The realm server's `STAGING_WAIT_LIMIT_MS` environment variable, when set to
+// a positive number, takes its place.
+export const STAGING_WAIT_LIMIT_MS = 30_000;
+
+// The title of the 409 a realm answers a create of a path that already holds
+// a card or file with. A client tells it apart from a version conflict, the
+// other 409, by this title: the MCP connector tells a model whose retried
+// create was refused so that its first attempt landed (ADR 070 §1.7).
+export const RESOURCE_ALREADY_EXISTS_TITLE = 'Resource already exists';
 
 // Default max card payload size, in bytes.
 export const DEFAULT_CARD_SIZE_LIMIT_BYTES = 512 * 1024; //512 KB

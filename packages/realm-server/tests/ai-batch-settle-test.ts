@@ -10,6 +10,7 @@ import {
   insertPermissions,
   listUnsettledAIBatches,
   recordAIBatch,
+  recordAIBatchSubmit,
   reserveAutomationRunAICredits,
   ri,
   rri,
@@ -34,7 +35,6 @@ import {
 } from './helpers/index.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { settleAIBatches } from '../lib/ai-batch-settle.ts';
-import { UNRECORDED_AI_BATCH_MESSAGE } from '../lib/openrouter-batches.ts';
 import {
   startSentryCapture,
   type SentryEvent,
@@ -124,14 +124,8 @@ module(basename(import.meta.filename), function (hooks) {
   let dbAdapter: PgAdapter;
   let userId: string;
   let fetchStub: sinon.SinonStub;
-  // What the stubbed OpenRouter answers for each batch's GET, and the pages
-  // of its batch list, in order.
+  // What the stubbed OpenRouter answers for each batch's GET.
   let batchAnswers: Map<string, { status: number; body: unknown }>;
-  let listPages: {
-    data: unknown[];
-    last_id: string | null;
-    has_more: boolean;
-  }[];
   let sent: string[];
 
   setupSecretsKeyring(hooks);
@@ -178,7 +172,6 @@ module(basename(import.meta.filename), function (hooks) {
       }
 
       batchAnswers = new Map();
-      listPages = [{ data: [], last_id: null, has_more: false }];
       sent = [];
       fetchStub = sinon
         .stub(global, 'fetch')
@@ -189,16 +182,23 @@ module(basename(import.meta.filename), function (hooks) {
           sent.push(url.href);
           let answer: { status: number; body: unknown };
           if (url.pathname === '/api/v1/batches') {
-            let page = url.searchParams.get('after')
-              ? listPages.find(
-                  (_p, index) =>
-                    listPages[index - 1]?.last_id ===
-                    url.searchParams.get('after'),
-                )
-              : listPages[0];
+            // OpenRouter's batch list holds every batch in the key's
+            // workspace, here one another environment submitted.
             answer = {
               status: 200,
-              body: { object: 'list', first_id: null, ...page },
+              body: {
+                object: 'list',
+                data: [
+                  openRouterBatch('batch_elsewhere', {
+                    status: 'completed',
+                    cost: 0.003,
+                    createdAt: Math.floor(Date.now() / 1000) - 7200,
+                  }),
+                ],
+                first_id: 'batch_elsewhere',
+                last_id: 'batch_elsewhere',
+                has_more: false,
+              },
             };
           } else {
             let id = decodeURIComponent(url.pathname.split('/').pop()!);
@@ -662,37 +662,12 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await getUnbilledAIBatches(dbAdapter, hour()), []);
   });
 
-  test('a batch OpenRouter lists with no row is recorded and reported once', async function (assert) {
+  test('a pass works only from ai_batches rows: a batch OpenRouter lists with no row is taken to be another environment’s', async function (assert) {
     await submittedBatch();
     batchAnswers.set('batch_123', {
       status: 200,
       body: openRouterBatch('batch_123', { status: 'in_progress' }),
     });
-    let now = Math.floor(Date.now() / 1000);
-    listPages = [
-      {
-        data: [
-          openRouterBatch('batch_just_submitted', {
-            status: 'validating',
-            createdAt: now - 60,
-          }),
-          openRouterBatch('batch_123', { status: 'in_progress' }),
-        ],
-        last_id: 'batch_123',
-        has_more: true,
-      },
-      {
-        data: [
-          openRouterBatch('batch_orphan', {
-            status: 'completed',
-            cost: 0.003,
-            createdAt: now - 7200,
-          }),
-        ],
-        last_id: 'batch_orphan',
-        has_more: false,
-      },
-    ];
 
     let sentry = startSentryCapture({ tracing: false });
     let result: Awaited<ReturnType<typeof settleAIBatches>>;
@@ -704,57 +679,101 @@ module(basename(import.meta.filename), function (hooks) {
       await sentry.stop();
     }
 
-    assert.strictEqual(result.unrecorded, 1, 'one batch has no row');
+    assert.deepEqual(result, { settled: 0, open: 1, failed: 0 });
     assert.deepEqual(
-      reported.map((event) => ({
-        message: event.message,
-        fingerprint: event.fingerprint,
-        tag: (event.tags as Record<string, string>)['ai-batch-id'],
-        batchId: (event.extra as Record<string, unknown>).batchId,
-      })),
-      [
-        {
-          message: UNRECORDED_AI_BATCH_MESSAGE,
-          fingerprint: ['unrecorded-ai-batch'],
-          tag: 'batch_orphan',
-          batchId: 'batch_orphan',
-        },
-      ],
-      'the batch is reported under one fixed message, its id a tag, so every unrecorded batch groups into one issue',
+      sent,
+      ['https://openrouter.ai/api/v1/batches/batch_123'],
+      'the pass reads each batch it has a row for, and never the batch list',
     );
-    let listCalls = sent.filter((url) =>
-      url.startsWith('https://openrouter.ai/api/v1/batches?'),
+    assert.deepEqual(reported, [], 'nothing is reported to Sentry');
+    assert.notOk(
+      await getAIBatch(dbAdapter, 'batch_elsewhere'),
+      'the listed batch gets no row',
     );
-    assert.strictEqual(listCalls.length, 2, 'every page is read');
-    assert.ok(
-      new URL(listCalls[0]).searchParams.get('created_after'),
-      'the list is bounded by when a batch was created',
-    );
-    assert.strictEqual(
-      new URL(listCalls[1]).searchParams.get('after'),
-      'batch_123',
-      'the next page continues after the last batch',
-    );
-    let rows = (await dbAdapter.execute(
-      `SELECT batch_id, model, status, request_count, cost_usd::float AS cost_usd
-       FROM unrecorded_ai_batches ORDER BY batch_id`,
-    )) as Record<string, unknown>[];
-    assert.deepEqual(
-      rows,
-      [
-        {
-          batch_id: 'batch_orphan',
-          model: MODEL,
-          status: 'completed',
-          request_count: 2,
-          cost_usd: 0.003,
-        },
-      ],
-      'only the batch past the grace period with no row is recorded',
-    );
+  });
 
-    let again = await settleAIBatches(dbAdapter);
-    assert.strictEqual(again.unrecorded, 0, 'it isn’t reported a second time');
+  test('a submit cut off by a process stop is reported once, with what an operator needs to record its batch', async function (assert) {
+    let run = await submittedBatch();
+    let [recorded] = await listUnsettledAIBatches(dbAdapter, { limit: 1 });
+    batchAnswers.set('batch_123', {
+      status: 200,
+      body: openRouterBatch('batch_123', { status: 'in_progress' }),
+    });
+    let submit = {
+      runId: run.id,
+      actsAs: PAYER,
+      realm: REALM,
+      automationId: AUTOMATION,
+      model: MODEL,
+      requestCount: 2,
+      estimatedUsd: ESTIMATED_USD,
+    };
+    let hourAgo = new Date(Date.now() - 3600_000);
+    // A submit whose handler stopped before it learned the outcome: it would
+    // have stopped waiting an hour ago.
+    await recordAIBatchSubmit(dbAdapter, {
+      ...submit,
+      runAIReservation: 'reservation-stopped',
+      answerBy: hourAgo,
+    });
+    // A submit whose batch row was written, and whose record the handler
+    // didn't get to drop.
+    await recordAIBatchSubmit(dbAdapter, {
+      ...submit,
+      runAIReservation: recorded.runAIReservation,
+      answerBy: hourAgo,
+    });
+    // A submit whose handler stopped waiting moments ago, within the grace,
+    // so it may still be closing its record.
+    await recordAIBatchSubmit(dbAdapter, {
+      ...submit,
+      runAIReservation: 'reservation-in-flight',
+      answerBy: new Date(Date.now() - 60_000),
+    });
+
+    let sentry = startSentryCapture({ tracing: false });
+    let first: SentryEvent[];
+    let second: SentryEvent[];
+    try {
+      await settleAIBatches(dbAdapter);
+      first = await sentry.flushedEvents();
+      sentry.envelopes.length = 0;
+      await settleAIBatches(dbAdapter);
+      second = await sentry.flushedEvents();
+    } finally {
+      await sentry.stop();
+    }
+
+    assert.strictEqual(first.length, 1, 'one submit is reported');
+    let [event] = first;
+    assert.deepEqual(event.tags, { 'ai-batch-submit': 'outcome-unknown' });
+    let extra = event.extra as Record<string, unknown>;
+    assert.deepEqual(
+      {
+        runId: extra.runId,
+        actsAs: extra.actsAs,
+        realm: extra.realm,
+        automationId: extra.automationId,
+        model: extra.model,
+        requestCount: extra.requestCount,
+        estimatedUsd: extra.estimatedUsd,
+        runAIReservation: extra.runAIReservation,
+      },
+      { ...submit, runAIReservation: 'reservation-stopped' },
+      'the report carries what the record lever takes',
+    );
+    assert.deepEqual(second, [], 'the next pass doesn’t report it again');
+    let left = (await dbAdapter.execute(
+      `SELECT run_ai_reservation, reported_at IS NOT NULL AS reported FROM ai_batch_submits ORDER BY run_ai_reservation`,
+    )) as { run_ai_reservation: string; reported: boolean }[];
+    assert.deepEqual(
+      left,
+      [
+        { run_ai_reservation: 'reservation-in-flight', reported: false },
+        { run_ai_reservation: 'reservation-stopped', reported: true },
+      ],
+      'the record whose batch has a row is dropped, and the one within the grace waits',
+    );
   });
 
   test('a batch OpenRouter can’t answer for takes its turn behind the batches not yet read', async function (assert) {
@@ -798,7 +817,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a pass reports progress after each batch and each page of the list', async function (assert) {
+  test('a pass reports progress after each batch', async function (assert) {
     await submittedBatch();
     batchAnswers.set('batch_123', {
       status: 200,
@@ -808,54 +827,11 @@ module(basename(import.meta.filename), function (hooks) {
 
     await settleAIBatches(dbAdapter, { onProgress: () => progress++ });
 
-    assert.strictEqual(progress, 2, 'one batch and one page');
-  });
-
-  test('an unrecorded batch whose row lands later is resolved', async function (assert) {
-    let now = Math.floor(Date.now() / 1000);
-    listPages = [
-      {
-        data: [
-          openRouterBatch('batch_slow', {
-            status: 'in_progress',
-            createdAt: now - 7200,
-          }),
-        ],
-        last_id: 'batch_slow',
-        has_more: false,
-      },
-    ];
-    let first = await settleAIBatches(dbAdapter);
-    assert.strictEqual(first.unrecorded, 1);
-
-    // The submit's row lands after the grace period.
-    await submittedBatch('batch_slow');
-    batchAnswers.set('batch_slow', {
-      status: 200,
-      body: openRouterBatch('batch_slow', { status: 'in_progress' }),
-    });
-    let second = await settleAIBatches(dbAdapter);
-
-    assert.strictEqual(second.unrecorded, 0);
-    let [row] = (await dbAdapter.execute(
-      `SELECT resolved_at, resolution FROM unrecorded_ai_batches WHERE batch_id = 'batch_slow'`,
-    )) as { resolved_at: string | null; resolution: string | null }[];
-    assert.ok(row.resolved_at, 'its unrecorded row is resolved');
-    assert.strictEqual(row.resolution, 'recorded');
+    assert.strictEqual(progress, 1, 'one batch');
   });
 
   test('a lost batch an operator records is billed by the next pass, and its reservation settled', async function (assert) {
-    let now = Math.floor(Date.now() / 1000);
-    let createdAt = now - 7200;
-    listPages = [
-      {
-        data: [
-          openRouterBatch('batch_lost', { status: 'completed', createdAt }),
-        ],
-        last_id: 'batch_lost',
-        has_more: false,
-      },
-    ];
+    let createdAt = Math.floor(Date.now() / 1000) - 7200;
     let pending = await createAutomationRun(dbAdapter, {
       automationId: AUTOMATION,
       realm: REALM,
@@ -876,9 +852,6 @@ module(basename(import.meta.filename), function (hooks) {
     if (reservation.kind !== 'reserved') {
       throw new Error(`expected a reservation, got ${reservation.kind}`);
     }
-    let first = await settleAIBatches(dbAdapter);
-    assert.strictEqual(first.unrecorded, 1, 'the lost batch is reported');
-
     // The row the record lever writes from the submit's Sentry event.
     await recordAIBatch(dbAdapter, {
       batchId: 'batch_lost',
@@ -904,9 +877,9 @@ module(basename(import.meta.filename), function (hooks) {
         createdAt,
       }),
     });
-    let second = await settleAIBatches(dbAdapter);
+    let result = await settleAIBatches(dbAdapter);
 
-    assert.strictEqual(second.settled, 1, 'the next pass bills it');
+    assert.strictEqual(result.settled, 1, 'the next pass bills it');
     let charges = await batchCharges('batch_lost');
     assert.strictEqual(charges.length, 1);
     assert.strictEqual(
@@ -920,9 +893,5 @@ module(basename(import.meta.filename), function (hooks) {
       0,
       'the reservation the submit held is settled',
     );
-    let [row] = (await dbAdapter.execute(
-      `SELECT resolution FROM unrecorded_ai_batches WHERE batch_id = 'batch_lost'`,
-    )) as { resolution: string | null }[];
-    assert.strictEqual(row.resolution, 'recorded');
   });
 });

@@ -20,6 +20,15 @@ const MODULE = `${REALM}types`;
 
 type Fields = HostRouteTypeInfo['fields'];
 
+// An `eq` wrapped in `count` levels of `not`: a filter `count + 1` levels deep.
+function nestNot(count: number): Record<string, unknown> {
+  let filter: Record<string, unknown> = { eq: { tag: 'a' } };
+  for (let i = 0; i < count; i++) {
+    filter = { not: filter };
+  }
+  return filter;
+}
+
 function cardType(name: string, fields: Fields): HostRouteTypeInfo {
   return {
     key: `${MODULE}/${name}`,
@@ -276,7 +285,7 @@ const tests: SharedTests<unknown> = Object.freeze({
       {
         path: '/blog',
         redirectTo: 'https://blog.example.com/',
-        statusCode: 301,
+        statusCode: 302,
       },
       { path: '/ambiguous', redirectTo: '/elsewhere', statusCode: 302 },
       { path: '/salvaged', id: `${REALM}white-paper` },
@@ -361,12 +370,15 @@ const tests: SharedTests<unknown> = Object.freeze({
       { path: '/b/:id/:extra', card: './Person/:id' },
       { path: '/c/:id', card: 'Person/:id' },
       { path: '/d/:id', card: './Person/:id', statusCode: 301 },
+      { path: '/e/:id', card: './Person/:id', statusCode: 302 },
     ]);
-    assert.deepEqual(paths(routes), ['/d/:id']);
-    assert.strictEqual(
-      routes[0]!.kind === 'card-id' ? routes[0]!.statusCode : undefined,
-      301,
-      'a 301 card route is an alias',
+    assert.deepEqual(paths(routes), ['/d/:id', '/e/:id']);
+    assert.deepEqual(
+      routes.map((route) =>
+        route.kind === 'card-id' ? route.statusCode : undefined,
+      ),
+      [302, 302],
+      'a card route with a 301 or a 302 is an alias that answers 302',
     );
     assert.deepEqual(codes(warnings), [
       { code: 'card-pattern-without-param', path: '/me', dropped: true },
@@ -398,7 +410,7 @@ const tests: SharedTests<unknown> = Object.freeze({
       assert.ok(false, 'expected redirects');
       return;
     }
-    assert.strictEqual(u.statusCode, 301);
+    assert.strictEqual(u.statusCode, 302);
     assert.strictEqual(u.target?.origin, '');
     assert.deepEqual(u.target?.pattern.paramNames, ['handle']);
     assert.strictEqual(u.target?.suffix, '?from=u');
@@ -537,11 +549,16 @@ const tests: SharedTests<unknown> = Object.freeze({
           where: { bogus: true },
         },
       ),
+      // A lookup nests `where` one level deeper, so nine levels is the most
+      // it may hold.
+      fieldMatch('/d/:slug', 'Post', { slug: ':slug' }, { where: nestNot(8) }),
+      fieldMatch('/e/:slug', 'Post', { slug: ':slug' }, { where: nestNot(9) }),
     ]);
-    assert.deepEqual(paths(routes), ['/a/:slug']);
+    assert.deepEqual(paths(routes), ['/a/:slug', '/d/:slug']);
     assert.deepEqual(codes(warnings), [
       { code: 'invalid-where', path: '/b/:slug', dropped: true },
       { code: 'invalid-where', path: '/c/:slug', dropped: true },
+      { code: 'invalid-where', path: '/e/:slug', dropped: true },
     ]);
   },
 
@@ -1446,6 +1463,58 @@ const tests: SharedTests<unknown> = Object.freeze({
         ],
         'without the adoption chain, the link does not count',
       );
+    },
+
+  'validateHostRoutes: a rule with the path 404 or 500 names a status page, and is not a route':
+    async (assert) => {
+      let { routes, statusCards, warnings } = validate([
+        { path: '/people/:id', card: './Person/:id' },
+        { path: '404', card: './lost' },
+        { path: '500', card: `${REALM}Page/broken` },
+      ]);
+      assert.deepEqual(paths(routes), ['/people/:id']);
+      assert.deepEqual(statusCards, {
+        '404': `${REALM}lost`,
+        '500': `${REALM}Page/broken`,
+      });
+      assert.deepEqual(warnings, []);
+      assert.strictEqual(
+        validate([{ path: '/about', instance: instance('about') }]).statusCards,
+        undefined,
+        'rules that name no status page give none',
+      );
+    },
+
+  'validateHostRoutes: a status page that is not usable is dropped with a warning':
+    async (assert) => {
+      let { routes, statusCards, warnings } = validate([
+        { path: '404', card: 'http://elsewhere.test/lost' },
+        { path: '404', instance: instance('lost') },
+        { path: '404' },
+        { path: '404', card: './Person/:id' },
+        { path: '404', card: './lost?x=1' },
+        { path: '404', card: './lost#top' },
+        { path: '404', card: './lost.json', routes: [{ path: '/more' }] },
+        { path: '404', card: './lost-again' },
+        {
+          path: '/people/:id',
+          card: './Person/:id',
+          routes: [{ path: '404', card: './lost' }],
+        },
+      ]);
+      assert.deepEqual(statusCards, { '404': `${REALM}lost` });
+      assert.deepEqual(paths(routes), ['/people/:id']);
+      assert.deepEqual(codes(warnings), [
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404/more', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-path', path: '/people/:id404', dropped: true },
+      ]);
     },
 });
 

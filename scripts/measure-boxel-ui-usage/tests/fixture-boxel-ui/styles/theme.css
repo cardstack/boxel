@@ -1,0 +1,9 @@
+/* Shared tokens. The ones named for a component still count as its knobs. */
+:root {
+  --boxel-sp: 1rem;
+  --boxel-button-mini: 1.125rem;
+  --boxel-button-xs: 1.5rem;
+  --boxel-button-secondary-background: var(--secondary);
+  --boxel-switch-thumb: var(--background);
+  --boxel-label-color: var(--foreground);
+}

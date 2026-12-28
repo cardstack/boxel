@@ -234,6 +234,11 @@ export interface BxlBindingNode {
   type: 'binding';
   expr: BxlAstNode;
   names: string[];
+  /**
+   * Computed destructuring keys, such as the `f` in `. as {(f): $x}`. They
+   * run like any other expression, so the profile checks visit them.
+   */
+  keys?: BxlAstNode[];
   next: BxlAstNode;
 }
 
@@ -257,11 +262,51 @@ export interface BxlRecursiveDescentNode {
   type: 'recursiveDescent';
 }
 
+// What a profile can refuse. Its code is the profile's name, the ban and
+// `banned`, as in `derive-call-banned`. `derive` can report only the first
+// list, which its exported codes are made from.
+const DERIVE_BANS = [
+  'assignment',
+  'call',
+  'context',
+  'control-flow',
+  'format',
+  'recursive-descent',
+  'try',
+] as const;
+type DeriveBan = (typeof DERIVE_BANS)[number];
+type OtherBan =
+  | 'aggregate'
+  | 'binding'
+  | 'def'
+  | 'dynamic-path'
+  | 'loop'
+  | 'operator'
+  | 'state-context'
+  | 'variable';
+
+export type BxlDeriveIssueCode =
+  | `derive-${DeriveBan}-banned`
+  | 'derive-def-recursive';
+
+/** Every code `validateBxlAst` can report under the `derive` profile. */
+export const BXL_DERIVE_ISSUE_CODES: readonly BxlDeriveIssueCode[] = [
+  ...DERIVE_BANS.map((ban) => `derive-${ban}-banned` as const),
+  'derive-def-recursive',
+];
+
 export interface BxlProfileIssue {
-  code: string;
+  code:
+    | `${Exclude<BxlProfile, 'derive'>}-${DeriveBan | OtherBan}-banned`
+    | BxlDeriveIssueCode;
   severity: 'error' | 'warning';
   message: string;
   nodeType?: string;
+  /**
+   * How the source spells what the issue is about, such as a function's name
+   * or `try`. Only issues the `derive` profile can report have it.
+   */
+  name?: string;
 }
 
 export interface BxlProfileValidationOptions {
@@ -321,6 +366,10 @@ export function validateBxlAst(
   const root = program.type === 'program' ? program.body : program;
   if (!root) {
     return issues;
+  }
+
+  if (options.profile === 'derive') {
+    validateDeriveHelperRecursion(root, issues);
   }
 
   visitBxlAstWithParent(root, undefined, (node, parent) => {
@@ -392,7 +441,10 @@ function validateSandboxProfileNode(
   profile: BxlProfile,
   issues: BxlProfileIssue[],
 ) {
-  if (node.type === 'def') {
+  // `derive` accepts a helper: the visitor checks its body like any other
+  // part of the program, so a banned call or context inside it is refused
+  // there, and `validateDeriveHelperRecursion` refuses a recursive one.
+  if (node.type === 'def' && profile !== 'derive') {
     issues.push({
       code: `${profile}-def-banned`,
       severity: 'error',
@@ -428,6 +480,7 @@ function validateSandboxProfileNode(
       severity: 'error',
       message: `${profileMessagePrefix(profile)} does not allow recursive descent.`,
       nodeType: node.type,
+      name: '..',
     });
   }
 
@@ -441,6 +494,7 @@ function validateSandboxProfileNode(
       severity: 'error',
       message: `${profileMessagePrefix(profile)} does not allow jq assignment operator ${node.operator}.`,
       nodeType: node.type,
+      name: node.operator,
     });
   }
 
@@ -450,6 +504,7 @@ function validateSandboxProfileNode(
       severity: 'error',
       message: `${profileMessagePrefix(profile)} does not allow jq try/catch error masking.`,
       nodeType: node.type,
+      name: 'try',
     });
   }
 
@@ -459,6 +514,7 @@ function validateSandboxProfileNode(
       severity: 'error',
       message: `${profileMessagePrefix(profile)} does not allow jq label/break control flow.`,
       nodeType: node.type,
+      name: node.type,
     });
   }
 
@@ -468,6 +524,7 @@ function validateSandboxProfileNode(
       severity: 'error',
       message: `${profileMessagePrefix(profile)} does not allow jq format filters.`,
       nodeType: node.type,
+      name: node.name,
     });
   }
 }
@@ -576,6 +633,88 @@ function validatePredicateNode(
   }
 }
 
+/**
+ * Refuse a helper that calls itself, directly or through other helpers. This
+ * reads only the tree, so a caller can run it before preparing the program —
+ * preparation follows each helper call into the helper's body, and a
+ * recursive helper overflows the stack there.
+ *
+ * Helpers are keyed by `name/arity` with every same-named definition merged,
+ * and a call counts as an edge to any helper of that key wherever it sits.
+ * That over-approximates jq's lexical scoping (a shadowed or out-of-scope name
+ * still links), which matches how preparation resolves a call — by name, in
+ * the caller's scope — so every program it would recurse on is refused here.
+ */
+function validateDeriveHelperRecursion(
+  root: BxlAstNode,
+  issues: BxlProfileIssue[],
+) {
+  const calls = new Map<string, Set<string>>();
+  visitBxlAst(root, (node) => {
+    if (node.type !== 'def') {
+      return;
+    }
+    const callees = calls.get(node.name) ?? new Set<string>();
+    calls.set(node.name, callees);
+    collectHelperBodyCalls(node.body, callees);
+  });
+  if (calls.size === 0) {
+    return;
+  }
+
+  const done = new Set<string>();
+  const path: string[] = [];
+  const reported = new Set<string>();
+  const visit = (helper: string) => {
+    path.push(helper);
+    for (const callee of calls.get(helper) ?? []) {
+      if (!calls.has(callee) || done.has(callee)) {
+        continue;
+      }
+      const onPath = path.indexOf(callee);
+      if (onPath === -1) {
+        visit(callee);
+        continue;
+      }
+      const cycle = path.slice(onPath);
+      const key = [...cycle].sort().join(' ');
+      if (reported.has(key)) {
+        continue;
+      }
+      reported.add(key);
+      issues.push({
+        code: 'derive-def-recursive',
+        severity: 'error',
+        message:
+          cycle.length === 1
+            ? `Profile.derive is for deterministic write/index-time computation and does not allow recursive helpers: ${cycle[0]} may call itself. If it calls a parameter or another helper that shares its name, rename one.`
+            : `Profile.derive is for deterministic write/index-time computation and does not allow recursive helpers: ${[...cycle, cycle[0]].join(' → ')} may call back into itself. If one of these names is a parameter or another helper that shares a name, rename one.`,
+        nodeType: 'def',
+      });
+    }
+    path.pop();
+    done.add(helper);
+  };
+  for (const helper of calls.keys()) {
+    if (!done.has(helper)) {
+      visit(helper);
+    }
+  }
+}
+
+// A helper defined inside another helper's body is its own vertex: its body's
+// calls belong to it, and the enclosing helper reaches it only by calling it.
+function collectHelperBodyCalls(node: BxlAstNode, callees: Set<string>) {
+  if (node.type === 'call') {
+    callees.add(`${node.name}/${node.arity}`);
+  }
+  const children =
+    node.type === 'def' ? (node.next ? [node.next] : []) : childNodes(node);
+  for (const child of children) {
+    collectHelperBodyCalls(child, callees);
+  }
+}
+
 function validateDeriveNode(
   node: BxlAstNode,
   _parent: BxlAstNode | undefined,
@@ -587,6 +726,7 @@ function validateDeriveNode(
       severity: 'error',
       message: `Profile.derive is for deterministic write/index-time computation and cannot use request or environment context ${node.root}.`,
       nodeType: node.type,
+      name: node.root,
     });
   }
 
@@ -598,6 +738,7 @@ function validateDeriveNode(
         severity: 'error',
         message: `Profile.derive is for deterministic write/index-time computation and cannot use call ${node.name}${decision.message ? `: ${decision.message}` : ''}.`,
         nodeType: node.type,
+        name: node.name,
       });
     }
   }
@@ -920,10 +1061,12 @@ function fromJqForeach(node: ForeachAst): BxlForeachNode {
 }
 
 function fromJqVarDeclaration(node: VarDeclarationAst): BxlBindingNode {
+  const keys = node.destructuring.flatMap(destructuringKeys);
   return {
     type: 'binding',
     expr: fromJqExpression(node.expr),
     names: node.destructuring.flatMap(destructuringNames),
+    ...(keys.length > 0 ? { keys } : {}),
     next: fromJqExpression(node.next),
   };
 }
@@ -1081,6 +1224,28 @@ function destructuringNames(
   });
 }
 
+function destructuringKeys(
+  destructuring: VarDeclarationAst['destructuring'][number],
+): BxlAstNode[] {
+  if (destructuring.type === 'var') {
+    return [];
+  }
+  if (destructuring.type === 'arrayDestructuring') {
+    return destructuring.destructuring.flatMap(destructuringKeys);
+  }
+  return destructuring.entries.flatMap((entry) => [
+    ...(typeof entry.key !== 'string' && entry.key.type !== 'var'
+      ? [fromJqExpression(entry.key)]
+      : []),
+    ...(entry.destructuring ? destructuringKeys(entry.destructuring) : []),
+  ]);
+}
+
+/** The expressions a node holds, which every tree walk here descends into. */
+export function bxlAstChildNodes(node: BxlAstNode): BxlAstNode[] {
+  return childNodes(node);
+}
+
 function childNodes(node: BxlAstNode): BxlAstNode[] {
   switch (node.type) {
     case 'literal':
@@ -1150,7 +1315,7 @@ function childNodes(node: BxlAstNode): BxlAstNode[] {
         ...(node.extract ? [node.extract] : []),
       ];
     case 'binding':
-      return [node.expr, node.next];
+      return [node.expr, ...(node.keys ?? []), node.next];
     case 'label':
       return [node.next];
   }

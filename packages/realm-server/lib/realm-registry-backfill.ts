@@ -1,5 +1,4 @@
 import { existsSync, readdirSync } from 'fs';
-import { access } from 'fs/promises';
 import { join, resolve } from 'path';
 import {
   PUBLISHED_DIRECTORY_NAME,
@@ -12,6 +11,7 @@ import {
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { isEnvironmentMode } from './dev-service-registry.ts';
+import { stat } from './limited-fs.ts';
 
 const log = logger('realm-server:registry-backfill');
 
@@ -96,6 +96,9 @@ export async function runRegistryBackfill(
   if (isEnvironmentMode()) {
     await safeStep('env-permission-parity', () =>
       seedEnvironmentPermissionParity(opts),
+    );
+    await safeStep('env-catalog-flag-parity', () =>
+      seedEnvironmentCatalogFlagParity(opts),
     );
   }
 
@@ -272,6 +275,48 @@ async function seedEnvironmentPermissionParity(
   return seeded;
 }
 
+// The catalog migration flags `realm_metadata.show_as_catalog` at the
+// standard-mode URL, and `/_catalog-realms` lists a realm only when the flag
+// and its public-read row share a URL. Copy the flag onto each bootstrap
+// realm's env-mode URL by matching pathname, as the permission parity above
+// does. A decision already made at the env-mode URL, true or false (for
+// example through `/_grafana-set-realm-catalog`), is left as it is.
+async function seedEnvironmentCatalogFlagParity(
+  opts: RegistryBackfillOpts,
+): Promise<number> {
+  let flaggedRows = (await query(opts.dbAdapter, [
+    `SELECT url FROM realm_metadata WHERE show_as_catalog = true AND archived_at IS NULL`,
+  ])) as { url: string }[];
+  let flaggedPaths = new Set<string>();
+  for (let { url } of flaggedRows) {
+    try {
+      flaggedPaths.add(new URL(url).pathname);
+    } catch {
+      continue;
+    }
+  }
+
+  let seeded = 0;
+  for (let { url } of opts.bootstrapRealms) {
+    let realmURL = new URL(ensureTrailingSlash(url));
+    if (!flaggedPaths.has(realmURL.pathname)) {
+      continue;
+    }
+    let written = (await query(opts.dbAdapter, [
+      `INSERT INTO realm_metadata (url, show_as_catalog) VALUES (`,
+      param(realmURL.href),
+      `, true) ON CONFLICT (url) DO UPDATE SET show_as_catalog = true, updated_at = now()
+       WHERE realm_metadata.show_as_catalog IS NULL
+       RETURNING url`,
+    ])) as { url: string }[];
+    if (written.length > 0) {
+      seeded++;
+      log.info(`seeded env-mode catalog flag for ${realmURL.href}`);
+    }
+  }
+  return seeded;
+}
+
 async function upsertSourceRealms(opts: RegistryBackfillOpts): Promise<number> {
   if (!existsSync(opts.realmsRootPath)) {
     return 0;
@@ -323,7 +368,7 @@ async function upsertSourceRealms(opts: RegistryBackfillOpts): Promise<number> {
   return count;
 }
 
-// One fs.access call per row, run in parallel (bounded concurrency); avoids
+// One stat per row, run in parallel (bounded concurrency); avoids
 // blocking the event loop for the duration of a blocking existsSync sweep.
 // Each call is latency-bound on EFS, so parallelism materially reduces wall
 // time. Gated by REALM_REGISTRY_SKIP_ORPHAN_CHECK so an operator running at
@@ -354,7 +399,7 @@ async function warnOnOrphans(opts: RegistryBackfillOpts): Promise<void> {
       return;
     }
     try {
-      await access(realmJson);
+      await stat(realmJson);
     } catch {
       log.warn(
         `registry row ${row.url} (kind=${row.kind}) is missing its disk path at ${realmJson}`,

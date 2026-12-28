@@ -1001,8 +1001,8 @@ module(basename(import.meta.filename), function () {
           let etag = response.get('etag') ?? '';
           assert.ok(etag, 'response carries an ETag');
           assert.true(
-            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+"$/.test(etag),
-            `ETag matches "<indexed_at>(-<realmInfoHash>)?:card-srcver-lb<budget>" pattern (got ${etag})`,
+            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+~r[0-9a-f]{16}"$/.test(etag),
+            `ETag matches "<indexed_at>(-<realmInfoHash>)?:card-srcver-lb<budget>~r<reader>" pattern (got ${etag})`,
           );
           assert.strictEqual(
             response.get('cache-control'),
@@ -2334,6 +2334,24 @@ module(basename(import.meta.filename), function () {
             response.status,
             400,
             `HTTP 400 status: ${response.text}`,
+          );
+        });
+
+        test('a POST whose body is JSON null is a 400', async function (assert) {
+          let response = await request
+            .post('/')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Content-Type', 'application/vnd.card+json')
+            .send('null');
+
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 status: ${response.text}`,
+          );
+          assert.strictEqual(
+            response.body.errors[0].message,
+            'Request body is not valid card JSON-API',
           );
         });
 
@@ -4421,7 +4439,7 @@ module(basename(import.meta.filename), function () {
             'old ETag no longer matches → fresh 200',
           );
           assert.true(
-            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+"$/.test(
+            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+~r[0-9a-f]{16}"$/.test(
               staleResponse.get('etag') ?? '',
             ),
             `GET reports a validator for the read shape (got ${staleResponse.get('etag')})`,
@@ -4507,7 +4525,7 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(
             patchResponse.get('etag'),
             (initialEtag ?? '').replace(
-              /:card-srcver-lb\d+"$/,
+              /:card-srcver-lb\d+~r[0-9a-f]{16}"$/,
               ':card-srcver-write-echo"',
             ),
             'no-op PATCH validates the unchanged state under the write-echo shape',
@@ -6439,6 +6457,57 @@ module(basename(import.meta.filename), function () {
             'the read serves the state the write just produced',
           );
         });
+        test('a PATCH whose body is not JSON is a 400 and leaves the card alone', async function (assert) {
+          let cardFile = join(
+            dir.name,
+            'realm_server_1',
+            'test',
+            'person-1.json',
+          );
+          let before = readJSONSync(cardFile);
+
+          let response = await request
+            .patch('/person-1')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Content-Type', 'application/vnd.card+json')
+            .send('not json');
+
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 status: ${response.text}`,
+          );
+          assert.ok(
+            response.body.errors[0].message.startsWith(
+              'The request body was not json',
+            ),
+            `the error says the body was not JSON: ${response.text}`,
+          );
+          assert.deepEqual(
+            readJSONSync(cardFile),
+            before,
+            'the card file is unchanged',
+          );
+        });
+
+        test('a PATCH whose body is JSON null is a 400', async function (assert) {
+          let response = await request
+            .patch('/person-1')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Content-Type', 'application/vnd.card+json')
+            .send('null');
+
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 status: ${response.text}`,
+          );
+          assert.strictEqual(
+            response.body.errors[0].message,
+            'The request body was not a card document',
+          );
+        });
+
         test('broadcasts realm events', async function (assert) {
           let realmEventTimestampStart = Date.now();
 
@@ -6800,6 +6869,55 @@ module(basename(import.meta.filename), function () {
             );
           });
 
+          test("PATCH keeps the links of a containsMany's items and drops those past its end", async function (assert) {
+            let cardFile = join(
+              dir.name,
+              'realm_server_1',
+              'test',
+              'log-1.json',
+            );
+            let patchEntries = (entries: Record<string, unknown>[]) =>
+              request
+                .patch('/log-1')
+                .send({
+                  data: {
+                    type: 'card',
+                    attributes: { entries },
+                    meta: {
+                      adoptsFrom: { module: rri('./log'), name: 'Log' },
+                    },
+                  },
+                })
+                .set('Accept', 'application/vnd.card+json');
+
+            // The stored entry is edited in place by a patch that names no
+            // relationships, as an AI patch of one item does.
+            let response = await patchEntries([
+              {
+                kind: 'phase',
+                at: '2026-07-17T02:45:29.259Z',
+                headline: 'edited entry',
+              },
+            ]);
+            assert.strictEqual(response.status, 200, 'HTTP 200 status');
+            assert.deepEqual(
+              readJSONSync(cardFile).data.relationships,
+              {
+                owner: { links: { self: './author-1' } },
+                'entries.0.author': { links: { self: './author-1' } },
+              },
+              'the edited entry keeps its author',
+            );
+
+            response = await patchEntries([]);
+            assert.strictEqual(response.status, 200, 'HTTP 200 status');
+            assert.deepEqual(
+              readJSONSync(cardFile).data.relationships,
+              { owner: { links: { self: './author-1' } } },
+              'no link is left for an entry the array no longer has',
+            );
+          });
+
           test('PATCH merges against the stored file even when the index lags it', async function (assert) {
             let cardFile = join(
               dir.name,
@@ -6955,10 +7073,10 @@ module(basename(import.meta.filename), function () {
           );
         });
 
-        test('the incremental index event carries no client request id, even when the request sends one', async function (assert) {
-          // Delete never reads `X-Boxel-Client-Request-Id`, so a client cannot
-          // recognize its own delete event the way it recognizes its own
-          // create or update.
+        test('the incremental index event carries the client request id the request sends', async function (assert) {
+          // The delete's index pass records the id, as a create's or an
+          // update's does, so a report on the write
+          // (`_indexing-errors?touchedBy=`) finds it and the event names it.
           let realmEventTimestampStart = Date.now();
 
           let response = await request
@@ -6975,7 +7093,7 @@ module(basename(import.meta.filename), function () {
               assert,
               getMessagesSince,
               realm: testRealmHref,
-              clientRequestId: ABSENT_OR_NULL_CLIENT_REQUEST_ID,
+              clientRequestId: 'delete-client-request-id',
               versions: 'absent',
             },
           );

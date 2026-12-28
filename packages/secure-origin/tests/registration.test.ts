@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import {
-  INVALID_INVITE_CODE,
+  INVALID_EMAIL,
+  REGISTRATION_CLOSED,
   NO_NETWORK_ERROR,
   nextStage,
   Registration,
   registrationErrorText,
+  USERNAME_REFUSED,
   usernameError,
 } from '../src/security/registration.ts';
 import {
@@ -97,7 +99,7 @@ test("the server's errors are put in the app's words", () => {
       status: 400,
       data: { error: 'Unable to parse email address' },
     }),
-    'Email address is invalid',
+    INVALID_EMAIL,
   );
   assert.equal(
     registrationErrorText({ status: 500, data: { error: 'Something odd' } }),
@@ -115,30 +117,48 @@ test('usernames that could collide with the API or with realm users are refused'
     usernameError('realm/ada'),
     'Username cannot start with "realm/"',
   );
+  assert.equal(
+    usernameError('Realm/ada'),
+    'Username cannot start with "realm/"',
+    'the server registers it as realm/ada',
+  );
   assert.equal(usernameError('ada'), undefined);
 });
 
-test('registers with an invite code, polling until the email is validated', async () => {
+test('usernames the Matrix server allows nobody are refused', () => {
+  for (let username of ['new user', 'ada ', 'ada@home', 'new!user', '小明']) {
+    assert.equal(
+      usernameError(username),
+      'Username can only contain letters a–z, numbers and . _ - = / +, with no spaces',
+      username,
+    );
+  }
+  assert.equal(
+    usernameError('12345'),
+    'Username cannot be only numbers. Add a letter.',
+  );
+  for (let username of ['NewUser', 'ada.b_c-d=e/f+1', '1ada']) {
+    assert.equal(usernameError(username), undefined, username);
+  }
+});
+
+test('polls until the email is validated, then signs the new account in', async () => {
   let emailValidated = false;
+  let openFlows = [{ stages: ['m.login.email.identity', 'm.login.dummy'] }];
   matrix.on('register/email/requestToken', () => ({ sid: 'sid-1' }));
   matrix.on('register', (body) => {
     let auth = body.auth as Record<string, unknown> | undefined;
     if (!auth) {
-      return interactiveAuth([]);
-    }
-    if (auth.type === 'm.login.registration_token') {
-      return auth.token === 'good-code'
-        ? interactiveAuth(['m.login.registration_token'])
-        : interactiveAuth([], 'Invalid token');
+      return interactiveAuth([], undefined, openFlows);
     }
     if (auth.type === 'm.login.email.identity') {
       if (!emailValidated) {
         emailValidated = true;
-        return interactiveAuth(['m.login.registration_token']);
+        return interactiveAuth([], undefined, openFlows);
       }
-      return { user_id: '@ada:localhost', access_token: 'reg-token' };
+      return interactiveAuth(['m.login.email.identity'], undefined, openFlows);
     }
-    throw new Error(`unexpected auth ${JSON.stringify(auth)}`);
+    return { user_id: '@ada:localhost', access_token: 'reg-token' };
   });
 
   let awaiting = 0;
@@ -150,22 +170,16 @@ test('registers with an invite code, polling until the email is validated', asyn
     },
   });
 
-  assert.deepEqual(await registration.start(), { step: 'invite-code' });
+  assert.deepEqual(await registration.start(), {
+    step: 'account',
+    account: { user_id: '@ada:localhost', access_token: 'reg-token' },
+  });
   let [emailRequest] = matrix.requests('register/email/requestToken');
   assert.deepEqual(emailRequest.body, {
     email: 'ada@example.com',
     client_secret: emailRequest.body.client_secret,
     send_attempt: 1,
     next_link: DETAILS.nextLink,
-  });
-
-  assert.deepEqual(await registration.submitInviteCode('bad-code'), {
-    step: 'invite-code',
-    error: INVALID_INVITE_CODE,
-  });
-  assert.deepEqual(await registration.submitInviteCode('good-code'), {
-    step: 'account',
-    account: { user_id: '@ada:localhost', access_token: 'reg-token' },
   });
   assert.equal(awaiting, 2, 'the page heard the registration waiting twice');
   assert.deepEqual(delays, [1000], 'it waited between polls, not before');
@@ -178,9 +192,8 @@ test('registers with an invite code, polling until the email is validated', asyn
       username: '@ada:localhost',
       password: 'a-password-1',
       client: 'window',
-      registrationToken: 'good-code',
     },
-    "the account's first sign-in records the accepted invite code",
+    'the first sign-in sends no invite code',
   );
 
   let registers = matrix.requests('register');
@@ -188,8 +201,10 @@ test('registers with an invite code, polling until the email is validated', asyn
     assert.equal(request.body.username, 'ada');
     assert.equal(request.body.password, 'a-password-1');
   }
-  let last = registers.at(-1)!.body.auth as Record<string, unknown>;
-  assert.deepEqual(last, {
+  let emailAuths = registers
+    .map((r) => r.body.auth as Record<string, unknown> | undefined)
+    .filter((auth) => auth?.type === 'm.login.email.identity');
+  assert.deepEqual(emailAuths.at(-1), {
     type: 'm.login.email.identity',
     session: 'session-1',
     threepid_creds: {
@@ -199,7 +214,21 @@ test('registers with an invite code, polling until the email is validated', asyn
   });
 });
 
-test('registers with no invite step when the server asks for none', async () => {
+test('a server that still asks for an invite code is reported as closed', async () => {
+  matrix.on('register/email/requestToken', () => ({ sid: 'sid-1' }));
+  matrix.on('register', () => interactiveAuth([]));
+  assert.deepEqual(await new Registration(DETAILS).start(), {
+    step: 'form',
+    error: REGISTRATION_CLOSED,
+  });
+  assert.deepEqual(
+    matrix.requests('register').map((r) => (r.body.auth as any)?.type),
+    [undefined],
+    'no invite code is ever sent',
+  );
+});
+
+test('registers with the dummy stage when the server asks for nothing else', async () => {
   matrix.on('register/email/requestToken', () => ({ sid: 'sid-1' }));
   matrix.on('register', (body) => {
     let auth = body.auth as Record<string, unknown> | undefined;
@@ -234,7 +263,7 @@ test('registers with no invite step when the server asks for none', async () => 
       password: 'a-password-1',
       client: 'window',
     },
-    'no invite code to record',
+    'the first sign-in sends no invite code',
   );
 });
 
@@ -281,6 +310,28 @@ test('a username taken by the time the account is made is refused on its field',
   });
 });
 
+test('a username or an email address the server refuses is refused on its field', async () => {
+  matrix.on('register/email/requestToken', () => ({ sid: 'sid-1' }));
+  matrix.on('register', () => ({
+    status: 400,
+    body: { errcode: 'M_INVALID_USERNAME', error: 'User ID is too long' },
+  }));
+  assert.deepEqual(await new Registration(DETAILS).start(), {
+    step: 'form',
+    field: 'username',
+    error: USERNAME_REFUSED,
+  });
+  matrix.on('register/email/requestToken', () => ({
+    status: 400,
+    body: { errcode: 'M_UNKNOWN', error: 'Unable to parse email address' },
+  }));
+  assert.deepEqual(await new Registration(DETAILS).start(), {
+    step: 'form',
+    field: 'email',
+    error: INVALID_EMAIL,
+  });
+});
+
 test('an error from the register request is shown on the form', async () => {
   matrix.on('register/email/requestToken', () => ({ sid: 'sid-1' }));
   matrix.on('register', () => ({
@@ -290,24 +341,6 @@ test('an error from the register request is shown on the form', async () => {
   assert.deepEqual(await new Registration(DETAILS).start(), {
     step: 'form',
     error: 'There was an error registering: Registration has been disabled',
-  });
-});
-
-test('an error from submitting the invite code is shown on its field', async () => {
-  matrix.on('register/email/requestToken', () => ({ sid: 'sid-1' }));
-  let first = true;
-  matrix.on('register', () => {
-    if (first) {
-      first = false;
-      return interactiveAuth([]);
-    }
-    return { network: 'down' };
-  });
-  let registration = new Registration(DETAILS);
-  await registration.start();
-  assert.deepEqual(await registration.submitInviteCode('good-code'), {
-    step: 'invite-code',
-    error: NO_NETWORK_ERROR,
   });
 });
 

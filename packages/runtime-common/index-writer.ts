@@ -10,9 +10,9 @@ import {
   unixTime,
   logger,
 } from './index.ts';
-import { rri } from './realm-identifiers.ts';
+import { isUrlLike, rri } from './realm-identifiers.ts';
 import { executableExtensions } from './constants.ts';
-import { isUrlLike, type VirtualNetwork } from './virtual-network.ts';
+import type { VirtualNetwork } from './virtual-network.ts';
 import { normalizeDependencyForLookup } from './index-runner/dependency-normalization.ts';
 import {
   getCreatedTime,
@@ -46,6 +46,7 @@ import {
 import { unwrittenTransientAttempts } from './prerender-html-reconcile.ts';
 import type { DBAdapter } from './db.ts';
 import type { CaptureManifest } from './capture-spec.ts';
+import type { PubliclyReadablePrerender } from './publicly-readable-prerender.ts';
 import type { RealmMetaTable } from './index-structure.ts';
 import {
   hostRouteTypeRefs,
@@ -86,6 +87,7 @@ import {
   systemInitiatedIndexPriority,
 } from './jobs/indexing.ts';
 import { queueClaimOf, withoutQueueClaim } from './jobs/queue-claim.ts';
+import type { Lane } from './jobs/lane-family.ts';
 
 // One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
 // brace, space or quote in a URL stays inside its element.
@@ -279,6 +281,10 @@ export interface PrerenderedHtmlEntry {
   // captured or carried forward. Absent/null clears the column: the
   // manifest always reflects what THIS pass captured, never a stale one.
   captures?: CaptureManifest | null;
+  // The card rendered as a visitor who isn't signed in, on a batch that makes
+  // publicly readable prerenders (`rendersPubliclyReadablePrerender`). Absent on
+  // a file row.
+  publiclyReadablePrerender?: PubliclyReadablePrerender;
 }
 
 export interface PrerenderedHtmlErrorEntry {
@@ -288,6 +294,11 @@ export interface PrerenderedHtmlErrorEntry {
   // breakdown. Also mirrored onto `error_doc.diagnostics` at write time,
   // matching the `boxel_index` error-row pattern.
   diagnostics?: Diagnostics;
+  // On an instance error of a batch that makes publicly readable prerenders,
+  // the row's copy when the read a visitor who isn't signed in sends didn't
+  // answer 200: such a visitor may no longer read the card, or whether they
+  // may couldn't be asked. Absent, the copy production holds is kept.
+  publiclyReadablePrerender?: PubliclyReadablePrerender;
 }
 
 // The invalidation set an index pass threads to its `prerender_html` job:
@@ -308,6 +319,10 @@ export interface PrerenderedHtmlChange {
 // column keeps for operators and a reader of the card has no need for.
 function errorDocDiagnostics(diagnostics: Diagnostics): Diagnostics {
   return withoutQueueClaim(diagnostics);
+}
+
+function withoutScopedCSS(deps: string[]): string[] {
+  return deps.filter((dep) => !isScopedCSSRequest(dep));
 }
 
 // The HTML half of a fused-visit index entry, in the shape the
@@ -547,6 +562,23 @@ interface FanOutWalk {
   references: Map<string, Promise<ReferencingItem[]>>;
   followRenderEdges: boolean;
   visited: Set<string>;
+  // Whether the walk stops at what the pass already visits. A fan-out that
+  // grows the pass does, since everything past such a node is already in the
+  // pass; `reach` does not, since it asks what a change reaches on its own.
+  stopsAtPass: boolean;
+}
+
+// The node a dependent row `row` is recursed through, as SQL over that row's
+// `url`, `file_alias` and `type`: what `invalidationTraversalAlias` answers.
+// Spelled from `executableExtensions`, with its `.d.ts` exception, so it
+// agrees with the `hasExecutableExtension` the node-by-node walk uses.
+function nextNodeSQL(row: string): string {
+  let executable = executableExtensions
+    .map((extension) => extension.slice(1))
+    .join('|');
+  return `CASE WHEN ${row}.type = 'instance' THEN ${row}.url
+      WHEN ${row}.file_alias IS NOT NULL AND ${row}.url ~ '\\.(${executable})$' AND ${row}.url !~ '\\.d\\.ts$' THEN ${row}.file_alias
+      ELSE ${row}.url END`;
 }
 
 export interface BatchDoneResult extends PendingCleanupResult {
@@ -574,6 +606,25 @@ export interface BatchDoneResult extends PendingCleanupResult {
   // The `incremental-index` job the commit enqueued, in its own transaction,
   // when the rounds ran out with rows still stale.
   followUpJobId?: number;
+  // The `incremental-index` job the commit enqueued, in its own transaction,
+  // to re-index the dependents this pass left (see `LeavesDependents`), and
+  // how many it left.
+  dependentsJobId?: number;
+  leftDependents?: number;
+}
+
+// How a pass leaves its change's dependents to another pass when there are
+// more of them than it should index itself. `Batch.invalidate` then stages
+// only the URLs it was given (and the rows that share their files), and the
+// commit enqueues one `incremental-index` job in `lane` over the dependents,
+// in the commit's own transaction: the job exists exactly when the rows it
+// renders against do, and starts only after they are committed.
+export interface LeavesDependents {
+  // Leave the dependents only when there are more than this many.
+  over: number;
+  lane: Lane;
+  // The args of the job that re-indexes `urls`.
+  jobArgs(urls: string[]): Record<string, unknown>;
 }
 
 // What a commit does about peer passes of its realm that committed while it
@@ -678,6 +729,14 @@ export class Batch {
   // does visit. Always empty on the fused path, whose visits render HTML
   // inline and therefore must visit every renderer.
   #renderOnlyInvalidations = new Set<string>();
+  // The dependents of this pass's change that it left to another pass, and
+  // how it left them (see `LeavesDependents`). Outside `#invalidations`, so
+  // the pass neither visits nor tombstones them, and its commit enqueues the
+  // pass that re-indexes them.
+  #leftDependents = new Set<string>();
+  #leavesDependents: LeavesDependents | undefined;
+  // The job the commit enqueued over `#leftDependents`.
+  #dependentsJobId: number | undefined;
   // The URLs this pass's commit added to `#renderOnlyInvalidations` because
   // it changed the realm's host routes (see `#renderRouteReadersAgain`). The
   // pass had already announced its invalidation set when the commit found
@@ -687,6 +746,10 @@ export class Batch {
   // CSS content hashes this batch has already interned into the `scoped_css`
   // table, so a stylesheet shared by many rows in one pass is written once.
   #internedScopedCSSHashes = new Set<string>();
+  // Each inline scoped-CSS dep this batch has rewritten, keyed to its hashed
+  // form. Rows of one card type share most of their stylesheets, and decoding
+  // and hashing one is synchronous work, so each URL is hashed once a batch.
+  #hashedScopedCSSDeps = new Map<string, string>();
   // Pending-table column lists, read once per batch (see `#pendingColumns`).
   #pendingColumnNames = new Map<string, Promise<string[]>>();
   #nodeResolvedInvalidations: string[] | undefined;
@@ -808,6 +871,8 @@ export class Batch {
   // a host URL is served from that stored HTML (ADR 033 §1.7). Always false
   // on SQLite, which has no host URLs.
   #realmHasHostURL = false;
+  // See `readPubliclyReadablePrerenderEpoch`.
+  #publiclyReadablePrerenderEpoch: number | undefined;
   // A `prerenderHtmlOnly` batch's per-row stamps: each URL's live
   // `boxel_index` generation by row type, read once the job's spawning passes
   // have committed. Undefined until `adoptIndexGenerations` runs.
@@ -866,6 +931,9 @@ export class Batch {
   // `#committedGeneration` is set only once one of them has committed.
   #commitGenerationInTransaction: number | undefined;
   #committedGeneration: number | undefined;
+  // Epoch milliseconds of the commit that published this batch's rows; see
+  // `committedAt`.
+  #committedAt: number | undefined;
   // Identifies this pass on its `realm_index_commits` ledger row, and on the
   // `diagnostics` of every row it writes.
   #passId = uuidv4();
@@ -925,6 +993,47 @@ export class Batch {
     return this.#realmHasHostURL;
   }
 
+  // True when this batch renders each card a second time as a visitor who isn't
+  // signed in and stores that copy beside the realm's own (see
+  // `publicly-readable-prerender.ts`): an HTML batch of a realm with a host
+  // URL.
+  get rendersPubliclyReadablePrerender(): boolean {
+    return this.#prerenderHtmlOnly && this.#realmHasHostURL;
+  }
+
+  // The realm's publicly readable prerender epoch this batch's publicly
+  // readable prerenders are stamped with. Read once the job's spawning passes
+  // have committed and before any publicly readable prerender starts, so a
+  // change to what such a visitor may read that lands after it leaves the
+  // copies stale rather than current.
+  async readPubliclyReadablePrerenderEpoch(): Promise<number> {
+    let [row] = (await this.#query([
+      'SELECT epoch FROM realm_publicly_readable_prerender_epoch WHERE realm_url =',
+      param(this.realmURL.href),
+    ])) as { epoch: number | string }[];
+    this.#publiclyReadablePrerenderEpoch = row ? Number(row.epoch) : 0;
+    return this.#publiclyReadablePrerenderEpoch;
+  }
+
+  // How the publicly readable prerender production holds for `url` ended, and
+  // under which epoch, for the visit to tell a card that such a visitor could
+  // read and no longer can.
+  async priorPubliclyReadablePrerender(
+    url: URL,
+  ): Promise<{ status: string | null; epoch: number | null } | undefined> {
+    let row = await this.getPrerenderedHtmlProductionVersion(url, 'instance');
+    if (!row) {
+      return undefined;
+    }
+    return {
+      status: row.publicly_readable_prerender_status ?? null,
+      epoch:
+        row.publicly_readable_prerender_epoch == null
+          ? null
+          : Number(row.publicly_readable_prerender_epoch),
+    };
+  }
+
   // The URL this batch's renders are made against, which each rendering it
   // writes records in `prerendered_html.rendered_against_url` (ADR 033 §1.8).
   // Every render is made against the realm's URL.
@@ -949,6 +1058,15 @@ export class Batch {
       );
     }
     return this.#committedGeneration;
+  }
+
+  // When this batch's commit made its rows visible to readers: the moment its
+  // swap's transaction committed, in epoch milliseconds on this process's
+  // clock. An index batch's ledger `committed_at` is stamped earlier, inside
+  // the transaction, before the generation update that may wait on the
+  // realm's `realm_generations` row. Undefined until `done()` commits.
+  get committedAt(): number | undefined {
+    return this.#committedAt;
   }
 
   // The committed `current_generation` this batch was set up against.
@@ -1435,6 +1553,13 @@ export class Batch {
       };
     }
     return getContentMeta(this.#dbAdapter, this.realmURL.href, localPath);
+  }
+
+  // The content size recorded at write time for a file this batch prefetched,
+  // in bytes; undefined when the batch holds no recorded size for it. Answers
+  // from memory only, for callers that need an estimate before reading.
+  prefetchedContentSize(localPath: string): number | undefined {
+    return this.#fileMetaCache.get(localPath)?.contentSize;
   }
 
   private get nodeResolvedInvalidations() {
@@ -2042,13 +2167,22 @@ export class Batch {
     // over from an earlier write may hold any spelling. Normalizing here keeps
     // one canonical form on disk; dependency invalidation already searches both
     // the real and prefix forms.
+    //
+    // `boxel_index` keeps no scoped-CSS deps. The meta route leaves them out
+    // of an index visit's deps, but they still arrive here: an unsplit pass
+    // unions the HTML visit's deps into the entry, a render error carries the
+    // render's own, and a row written before the rule carries them in its
+    // last known good deps. The row has no use for them: invalidation matches
+    // deps against the URL of a changed file, which is never a stylesheet's,
+    // and HTML serving reads stylesheets from `prerendered_html`. The HTML
+    // half below is built from `entry`, so `prerendered_html.deps` keeps them.
     if (preparedEntry.deps) {
-      preparedEntry.deps = await this.internScopedCSSDeps(
+      preparedEntry.deps = withoutScopedCSS(
         this.virtualNetwork.unresolveURLs(preparedEntry.deps),
       );
     }
     if (preparedEntry.last_known_good_deps) {
-      preparedEntry.last_known_good_deps = await this.internScopedCSSDeps(
+      preparedEntry.last_known_good_deps = withoutScopedCSS(
         this.virtualNetwork.unresolveURLs(preparedEntry.last_known_good_deps),
       );
     }
@@ -2058,9 +2192,10 @@ export class Batch {
       );
     }
     if (preparedEntry.error_doc?.deps) {
-      preparedEntry.error_doc.deps = await this.internScopedCSSDeps(
-        preparedEntry.error_doc.deps,
-      );
+      preparedEntry.error_doc = {
+        ...preparedEntry.error_doc,
+        deps: withoutScopedCSS(preparedEntry.error_doc.deps),
+      };
     }
 
     // Strip jsonb-illegal code points from the entire row before persisting.
@@ -2237,6 +2372,97 @@ export class Batch {
     );
   }
 
+  // The publicly readable prerender columns of an instance row this batch
+  // rendered, stamped with the epoch the batch read before rendering. A visit
+  // that made no publicly readable prerender render records that as an error,
+  // so the row is not served as current.
+  #publiclyReadablePrerenderColumns(
+    url: URL,
+    publiclyReadablePrerender: PubliclyReadablePrerender | undefined,
+  ): Record<string, unknown> {
+    let rendered =
+      publiclyReadablePrerender?.status === 'rendered'
+        ? publiclyReadablePrerender
+        : undefined;
+    return {
+      publicly_readable_prerender_isolated_html: rendered?.isolatedHtml ?? null,
+      publicly_readable_prerender_head_html: rendered?.headHtml ?? null,
+      publicly_readable_prerender_atom_html: rendered?.atomHtml ?? null,
+      publicly_readable_prerender_embedded_html: rendered?.embeddedHtml ?? null,
+      publicly_readable_prerender_fitted_html: rendered?.fittedHtml ?? null,
+      publicly_readable_prerender_deps: rendered?.deps
+        ? this.virtualNetwork.unresolveURLs([...new Set(rendered.deps)])
+        : null,
+      publicly_readable_prerender_status:
+        publiclyReadablePrerender?.status ?? 'error',
+      publicly_readable_prerender_epoch:
+        this.#currentPubliclyReadablePrerenderEpoch(url),
+      publicly_readable_prerender_diagnostics: publiclyReadablePrerender
+        ? (publiclyReadablePrerender.diagnostics ?? null)
+        : { message: 'the visit made no publicly readable prerender' },
+    };
+  }
+
+  // The publicly readable prerender columns of an instance row whose render
+  // failed, where a visitor who isn't signed in may still read the card. The
+  // copy production holds is kept while it is current, as the realm's own
+  // HTML is kept. One rendered under an earlier epoch is dropped
+  // and the row recorded as current with no copy, so the reconcile sweep, which
+  // renders stale copies again, does not render a failing card again every time
+  // it runs.
+  #keptPubliclyReadablePrerenderColumns(
+    production: PrerenderedHtmlTable | undefined,
+  ): Record<string, unknown> {
+    let epoch = this.#currentPubliclyReadablePrerenderEpoch();
+    if (
+      production?.publicly_readable_prerender_status &&
+      production.publicly_readable_prerender_epoch != null &&
+      Number(production.publicly_readable_prerender_epoch) === epoch
+    ) {
+      return {
+        publicly_readable_prerender_isolated_html:
+          production.publicly_readable_prerender_isolated_html ?? null,
+        publicly_readable_prerender_head_html:
+          production.publicly_readable_prerender_head_html ?? null,
+        publicly_readable_prerender_atom_html:
+          production.publicly_readable_prerender_atom_html ?? null,
+        publicly_readable_prerender_embedded_html:
+          production.publicly_readable_prerender_embedded_html ?? null,
+        publicly_readable_prerender_fitted_html:
+          production.publicly_readable_prerender_fitted_html ?? null,
+        publicly_readable_prerender_deps:
+          production.publicly_readable_prerender_deps ?? null,
+        publicly_readable_prerender_status:
+          production.publicly_readable_prerender_status,
+        publicly_readable_prerender_epoch: epoch,
+        publicly_readable_prerender_diagnostics:
+          production.publicly_readable_prerender_diagnostics ?? null,
+      };
+    }
+    return {
+      publicly_readable_prerender_isolated_html: null,
+      publicly_readable_prerender_head_html: null,
+      publicly_readable_prerender_atom_html: null,
+      publicly_readable_prerender_embedded_html: null,
+      publicly_readable_prerender_fitted_html: null,
+      publicly_readable_prerender_deps: null,
+      publicly_readable_prerender_status: 'error',
+      publicly_readable_prerender_epoch: epoch,
+      publicly_readable_prerender_diagnostics: {
+        message: 'the card failed to render',
+      },
+    };
+  }
+
+  #currentPubliclyReadablePrerenderEpoch(url?: URL): number {
+    if (this.#publiclyReadablePrerenderEpoch === undefined) {
+      throw new Error(
+        `the prerender-html batch for ${this.realmURL.href} wrote an publicly readable prerender${url ? ` of ${url.href}` : ''} before reading the realm's publicly readable prerender epoch`,
+      );
+    }
+    return this.#publiclyReadablePrerenderEpoch;
+  }
+
   // The prerendered_html row write shared by the two producers of renderings:
   // a `prerenderHtmlOnly` batch (via `updatePrerenderedHtmlEntry`) and a fused
   // batch (via `updateEntry`, which lands each visit's HTML half here inline).
@@ -2309,6 +2535,12 @@ export class Batch {
           diagnostics,
           captures: entry.captures ?? null,
           rendered_against_url: this.renderedAgainstURL,
+          ...(entry.type === 'instance' && this.rendersPubliclyReadablePrerender
+            ? this.#publiclyReadablePrerenderColumns(
+                url,
+                entry.publiclyReadablePrerender,
+              )
+            : {}),
         };
         break;
       }
@@ -2473,6 +2705,14 @@ export class Batch {
           // The kept HTML names the URL its own render was made against, so
           // the row keeps that URL with it.
           rendered_against_url: production?.rendered_against_url ?? null,
+          ...(type === 'instance' && this.rendersPubliclyReadablePrerender
+            ? entry.publiclyReadablePrerender
+              ? this.#publiclyReadablePrerenderColumns(
+                  url,
+                  entry.publiclyReadablePrerender,
+                )
+              : this.#keptPubliclyReadablePrerenderColumns(production)
+            : {}),
         };
         break;
       }
@@ -2481,7 +2721,11 @@ export class Batch {
           `Unsupported prerendered-html entry type: ${(entry as { type: string }).type}`,
         );
     }
-    for (let key of ['deps', 'last_known_good_deps'] as const) {
+    for (let key of [
+      'deps',
+      'last_known_good_deps',
+      'publicly_readable_prerender_deps',
+    ] as const) {
       if (Array.isArray(payload[key])) {
         payload[key] = await this.internScopedCSSDeps(payload[key] as string[]);
       }
@@ -2700,6 +2944,7 @@ export class Batch {
         });
       });
       this.#committedGeneration = this.#provisionalGeneration;
+      this.#committedAt = Date.now();
       return {
         totalIndexEntries: this.#invalidations.size,
         ...commit,
@@ -2760,6 +3005,7 @@ export class Batch {
       }
     }
     this.#committedGeneration = this.commitGeneration;
+    this.#committedAt = Date.now();
     let cleanup = await this.clearPendingRows();
 
     let totalIndexEntries = await this.numberOfIndexEntries();
@@ -2768,6 +3014,12 @@ export class Batch {
       totalIndexEntries,
       ...commit,
       commitLockWaitMs,
+      ...(this.#dependentsJobId !== undefined
+        ? {
+            dependentsJobId: this.#dependentsJobId,
+            leftDependents: this.#leftDependents.size,
+          }
+        : {}),
       ...(checked
         ? {
             ...validated,
@@ -2856,6 +3108,10 @@ export class Batch {
           leftStale,
         );
       }
+      // Set on every run of the transaction, as the follow-up's id is.
+      this.#dependentsJobId = this.#leavesDependents
+        ? await this.#enqueueLeftDependents(this.#leavesDependents)
+        : undefined;
       await this.recordCommit();
       await this.publishGeneration();
     });
@@ -2937,8 +3193,11 @@ export class Batch {
         this.#dependencyForms(ours),
         candidates,
       );
+      // A dependent this pass left to the job its commit enqueues is re-indexed
+      // by that job, which starts after this commit, so the pass doesn't
+      // extend to it.
       for (let url of dependents.index) {
-        if (!oursSet.has(url)) {
+        if (!oursSet.has(url) && !this.#leftDependents.has(url)) {
           extend.add(url);
         }
       }
@@ -2946,7 +3205,11 @@ export class Batch {
       // dependent: it is stamped and re-rendered, not re-visited, the same
       // as one the fan-out found through `relationship_deps`.
       for (let url of dependents.linkOnly) {
-        if (!oursSet.has(url) && !this.#renderOnlyInvalidations.has(url)) {
+        if (
+          !oursSet.has(url) &&
+          !this.#renderOnlyInvalidations.has(url) &&
+          !this.#leftDependents.has(url)
+        ) {
           renderOnly.add(url);
         }
       }
@@ -3289,6 +3552,148 @@ export class Batch {
       `${jobIdentity(this.jobInfo)} commit of ${this.realmURL.href} is going ahead after ${COMMIT_VALIDATION_MAX_ROUNDS} validation rounds with ${urls.length} URL(s) still stale; enqueued follow-up job ${followUpJobId} to re-index them`,
     );
     return followUpJobId;
+  }
+
+  // Enqueues, in the commit's transaction, the pass over the dependents this
+  // pass left (see `LeavesDependents`). It runs at this pass's priority, in
+  // the lane the pass named, and records the writers this pass's job names in
+  // `initiated_by`, so a wait on the job table scoped to one of them
+  // (`awaitRealmIndexSettled`'s `initiatedBy`) covers it. No request awaits
+  // it. Only a batch in a queue job leaves dependents, so the job row is there
+  // to read.
+  //
+  // A pass the lane has not claimed yet takes the dependents instead of a new
+  // job, so a writer saving the same card again and again while their fan-out
+  // runs queues one pass behind it rather than one per save.
+  async #enqueueLeftDependents(
+    leavesDependents: LeavesDependents,
+  ): Promise<number> {
+    let urls = [...this.#leftDependents].sort();
+    let joined = await this.#joinPendingDependentsPass(leavesDependents, urls);
+    if (joined !== undefined) {
+      this.#log.info(
+        `${jobIdentity(this.jobInfo)} commit of ${this.realmURL.href} left ${urls.length} dependent(s) to pending job ${joined} in ${leavesDependents.lane.concurrencyGroup}`,
+      );
+      return joined;
+    }
+    let rows = (await this.#query([
+      'INSERT INTO jobs (args, job_type, concurrency_group, lane_family, priority, timeout, initiated_by) VALUES',
+      ...addExplicitParens(
+        separatedByCommas([
+          [
+            'CAST(',
+            param(JSON.stringify(leavesDependents.jobArgs(urls))),
+            'AS jsonb)',
+          ],
+          [param('incremental-index')],
+          [param(leavesDependents.lane.concurrencyGroup)],
+          [param(leavesDependents.lane.laneFamily)],
+          [param(this.jobInfo!.priority)],
+          [param(INCREMENTAL_INDEX_JOB_TIMEOUT_SEC)],
+          [
+            '(SELECT initiated_by FROM jobs WHERE id =',
+            param(this.jobInfo!.jobId),
+            ')',
+          ],
+        ]),
+      ),
+      'RETURNING id',
+    ] as Expression)) as { id: number | string }[];
+    // Delivered when the transaction commits, so no worker looks for the job
+    // before it exists.
+    await this.#query(['NOTIFY jobs'] as Expression);
+    let jobId = Number(rows[0].id);
+    this.#log.info(
+      `${jobIdentity(this.jobInfo)} commit of ${this.realmURL.href} left ${urls.length} dependent(s) to job ${jobId} in ${leavesDependents.lane.concurrencyGroup}`,
+    );
+    return jobId;
+  }
+
+  // Merges `urls` into the dependents of the newest pass waiting unclaimed in
+  // `leavesDependents.lane`, and returns its id; undefined when the lane has
+  // none. Only a pass with no changes of its own is joined: one with changes
+  // has callers waiting on it (a module write's publish, for example), and
+  // merging dependents into it would make them wait longer, so the left
+  // dependents queue behind it in a pass of their own instead. A pass
+  // indexing an automation run's commit indexes nothing else (see
+  // `RunIndexing`), so it is never joined either. The row is locked before its
+  // reservation is read, in a statement of its own: a worker claiming it
+  // locks the row too, so either this sees the claim's reservation, or the
+  // claim waits for this commit and runs the merged args.
+  async #joinPendingDependentsPass(
+    leavesDependents: LeavesDependents,
+    urls: string[],
+  ): Promise<number | undefined> {
+    let [pending] = (await this.#query([
+      `SELECT id, args, initiated_by, priority FROM jobs WHERE`,
+      ...every([
+        [`status = 'unfulfilled'`],
+        [`job_type = 'incremental-index'`],
+        ['concurrency_group =', param(leavesDependents.lane.concurrencyGroup)],
+        [`(args->'runIndexing' IS NULL OR args->'runIndexing' = 'null')`],
+        [`jsonb_array_length(COALESCE(args->'changes', '[]'::jsonb)) = 0`],
+      ]),
+      'ORDER BY id DESC LIMIT 1 FOR UPDATE',
+    ] as Expression)) as {
+      id: number | string;
+      args: Record<string, unknown>;
+      initiated_by: string[] | null;
+      priority: number;
+    }[];
+    if (!pending) {
+      return undefined;
+    }
+    let [reserved] = (await this.#query([
+      `SELECT 1 FROM job_reservations WHERE`,
+      ...every([
+        ['job_id =', param(pending.id)],
+        ['locked_until > NOW()'],
+        ['completed_at IS NULL'],
+      ]),
+    ] as Expression)) as unknown[];
+    if (reserved) {
+      return undefined;
+    }
+    let ours = leavesDependents.jobArgs(urls);
+    let theirDependents = Array.isArray(pending.args.dependents)
+      ? pending.args.dependents.filter(
+          (url): url is string => typeof url === 'string',
+        )
+      : [];
+    let args = {
+      ...pending.args,
+      dependents: [...new Set([...theirDependents, ...urls])],
+      // One write that announces is enough for the pass to announce.
+      realmEvents:
+        pending.args.realmEvents !== false || ours.realmEvents !== false,
+    };
+    let [ourJob] = (await this.#query([
+      'SELECT initiated_by FROM jobs WHERE id =',
+      param(this.jobInfo!.jobId),
+    ])) as { initiated_by: string[] | null }[];
+    let initiatedBy = [
+      ...new Set([
+        ...(pending.initiated_by ?? []),
+        ...(ourJob?.initiated_by ?? []),
+      ]),
+    ];
+    await this.#query([
+      'UPDATE jobs SET',
+      ...separatedByCommas([
+        ['args = CAST(', param(JSON.stringify(args)), 'AS jsonb)'],
+        ['priority = GREATEST(priority,', param(this.jobInfo!.priority), ')'],
+        initiatedBy.length > 0
+          ? [
+              'initiated_by = CAST(',
+              param(JSON.stringify(initiatedBy)),
+              'AS jsonb)',
+            ]
+          : ['initiated_by = NULL'],
+      ]),
+      'WHERE id =',
+      param(pending.id),
+    ] as Expression);
+    return Number(pending.id);
   }
 
   // Deletes the rows this batch staged, now that its commit has promoted
@@ -5008,7 +5413,14 @@ export class Batch {
     ]);
   }
 
-  async invalidate(urls: URL[]): Promise<void> {
+  // With `leavesDependents`, a change whose dependents number more than its
+  // `over` leaves them to the job its commit enqueues (see
+  // `LeavesDependents`). A batch outside a queue job keeps them, since there
+  // is no lane to enqueue into.
+  async invalidate(
+    urls: URL[],
+    opts?: { leavesDependents?: LeavesDependents },
+  ): Promise<void> {
     if (this.#prerenderHtmlOnly) {
       // The dependency fan-out already ran once in the spawning index pass
       // and is threaded in as `changes` — seed it, don't recompute it.
@@ -5034,7 +5446,42 @@ export class Batch {
     this.#currentInvalidationId = uuidv4();
     this.#writeSeq = 0;
     this.#writePositions.clear();
-    await this.#fanOut(urls);
+    let leavesDependents =
+      this.#dbAdapter.kind === 'pg' && this.jobInfo && this.jobInfo.jobId > 0
+        ? opts?.leavesDependents
+        : undefined;
+    await this.#fanOut(urls, leavesDependents);
+  }
+
+  // The URLs a pass invalidating `urls` would visit, read from the index as
+  // this batch sees it: its own staged rows, and the committed rows for
+  // everything it has not staged. The same walk `invalidate()` runs for the
+  // pass's index visit, but it stages nothing and stops at nothing this pass
+  // already visits, so it answers what another pass over `urls` would do
+  // rather than what it would add to this one.
+  async reach(urls: URL[]): Promise<Set<string>> {
+    await this.ready;
+    let walk: FanOutWalk = {
+      references: new Map(),
+      followRenderEdges: !this.#splitPrerenderHtml,
+      visited: new Set(),
+      stopsAtPass: false,
+    };
+    let reached = new Set<string>();
+    let aliases: string[] = [];
+    for (let seedsOfURL of await this.#invalidationSeedsFor(urls)) {
+      for (let seed of seedsOfURL) {
+        reached.add(seed);
+        let alias = trimExecutableExtension(rri(seed));
+        if (alias) {
+          aliases.push(alias);
+        }
+      }
+    }
+    for (let dependent of await this.#dependentsOf(aliases, walk)) {
+      reached.add(dependent);
+    }
+    return reached;
   }
 
   // Adds `urls` to the pass as render-only dependents, with every renderer
@@ -5046,6 +5493,7 @@ export class Batch {
       references: new Map(),
       followRenderEdges: true,
       visited: new Set(),
+      stopsAtPass: true,
     };
     for (let renderer of [...urls, ...(await this.#dependentsOf(urls, walk))]) {
       if (!this.#invalidations.has(renderer)) {
@@ -5059,8 +5507,12 @@ export class Batch {
   // any the pass already held. `invalidate()` runs it for the pass's
   // triggering change. A validation round runs it for the peer-committed URLs
   // the pass extends to, under the existing correlation id, because that
-  // round continues the same pass.
-  async #fanOut(urls: URL[]): Promise<Set<string>> {
+  // round continues the same pass. With `leavesDependents`, dependents past
+  // its `over` are left out of the pass (see `#leftDependents`).
+  async #fanOut(
+    urls: URL[],
+    leavesDependents?: LeavesDependents,
+  ): Promise<Set<string>> {
     let start = Date.now();
     this.#perfLog.debug(
       `${jobIdentity} starting invalidation of ${urls.map((u) => u.href).join()}`,
@@ -5075,12 +5527,14 @@ export class Batch {
       references: new Map(),
       followRenderEdges: !this.#splitPrerenderHtml,
       visited: new Set(),
+      stopsAtPass: true,
     };
     let renderFanOut: FanOutWalk | undefined = this.#splitPrerenderHtml
       ? {
           references: fanOut.references,
           followRenderEdges: true,
           visited: new Set(),
+          stopsAtPass: true,
         }
       : undefined;
     let invalidations = new Set<string>();
@@ -5097,16 +5551,32 @@ export class Batch {
         }
       }
     }
-    for (let dependent of await this.#dependentsOf(aliases, fanOut)) {
-      invalidations.add(dependent);
-    }
-    if (renderFanOut) {
-      for (let dependent of await this.#dependentsOf(aliases, renderFanOut)) {
-        renderInvalidations.add(dependent);
+    let [indexDependents, renderDependents = []] = await this.#dependentsOfEach(
+      aliases,
+      renderFanOut ? [fanOut, renderFanOut] : [fanOut],
+    );
+    let dependents = indexDependents.filter((url) => !invalidations.has(url));
+    if (leavesDependents && dependents.length > leavesDependents.over) {
+      this.#leavesDependents = leavesDependents;
+      this.#leftDependents = new Set(dependents);
+    } else {
+      for (let dependent of dependents) {
+        // A validation round's walk can reach dependents this pass already
+        // left; the pass its commit enqueues indexes those.
+        if (!this.#leftDependents.has(dependent)) {
+          invalidations.add(dependent);
+        }
       }
     }
+    for (let dependent of renderDependents) {
+      renderInvalidations.add(dependent);
+    }
     for (let url of renderInvalidations) {
-      if (!invalidations.has(url) && !this.#invalidations.has(url)) {
+      if (
+        !invalidations.has(url) &&
+        !this.#invalidations.has(url) &&
+        !this.#leftDependents.has(url)
+      ) {
         this.#renderOnlyInvalidations.add(url);
       }
     }
@@ -5398,7 +5868,7 @@ export class Batch {
       }: { column?: 'deps' | 'relationship_deps'; withLinks?: boolean } = {},
     ) => {
       let results: ScannedRow[] = [];
-      let rows: ScannedRow[] = [];
+      let rows: ScannedRow[];
       let pageNumber = 0;
       do {
         // SQLite does not support cursors when used in the worker thread since
@@ -5540,7 +6010,8 @@ export class Batch {
   ): Promise<string[]> {
     if (
       walk.visited.has(resolvedPath) ||
-      this.nodeResolvedInvalidations.includes(rri(resolvedPath))
+      (walk.stopsAtPass &&
+        this.nodeResolvedInvalidations.includes(rri(resolvedPath)))
     ) {
       return [];
     }
@@ -5572,15 +6043,47 @@ export class Batch {
 
   // The union of `calculateInvalidations` over `seeds`. On Postgres the whole
   // closure is one recursive query, so a change that reaches N cards costs
-  // one statement per walk rather than three or four per card.
+  // one statement per walk rather than three or four per card, and the
+  // worker holds only the dependents' URLs rather than every node's scan.
   async #dependentsOf(seeds: string[], walk: FanOutWalk): Promise<string[]> {
+    let [dependents] = await this.#dependentsOfEach(seeds, [walk]);
+    return dependents;
+  }
+
+  // `#dependentsOf` for each of `walks`, from the same seeds. A realm with a
+  // registered prefix answers them all from one read of its edges, which is
+  // most of what its walk costs (see `#walkRealmEdgesInOneQuery`).
+  async #dependentsOfEach(
+    seeds: string[],
+    walks: FanOutWalk[],
+  ): Promise<string[][]> {
     if (seeds.length === 0) {
-      return [];
+      return walks.map(() => []);
     }
+    if (
+      this.#dbAdapter.kind === 'pg' &&
+      this.#prefixSpelling(this.realmURL.href) !== null &&
+      walks.every(({ stopsAtPass }) => stopsAtPass === walks[0].stopsAtPass)
+    ) {
+      return await this.#walkRealmEdgesInOneQuery(
+        seeds,
+        walks.map(({ followRenderEdges }) => followRenderEdges),
+        walks[0].stopsAtPass ? this.nodeResolvedInvalidations : [],
+      );
+    }
+    let results: string[][] = [];
+    for (let walk of walks) {
+      results.push(await this.#walkOne(seeds, walk));
+    }
+    return results;
+  }
+
+  async #walkOne(seeds: string[], walk: FanOutWalk): Promise<string[]> {
     if (this.#dbAdapter.kind === 'pg') {
       let walked = await this.#walkDependentsInOneQuery(
         seeds,
         walk.followRenderEdges,
+        walk.stopsAtPass ? this.nodeResolvedInvalidations : [],
       );
       if (walked) {
         return walked;
@@ -5610,12 +6113,15 @@ export class Batch {
   // (ADR 002 §1.2), so the query can't spell a node it reaches itself. Each
   // seed carries the spelling the virtual network gives it. Every other node
   // is a row of this realm, so the query runs only for a realm with no
-  // registered prefix, where those rows have no second spelling; a node the
+  // registered prefix, where those rows have no second spelling (a realm with
+  // one takes `#walkRealmEdgesInOneQuery`); a node the
   // virtual network spells all the same (a URL mapping) is caught afterwards.
   // Either way it answers `undefined`, and the caller walks node by node.
   async #walkDependentsInOneQuery(
     seeds: string[],
     followRenderEdges: boolean,
+    // Nodes the walk does not cross (see `FanOutWalk.stopsAtPass`).
+    stopAt: string[],
   ): Promise<string[] | undefined> {
     let realm = this.realmURL.href;
     if (this.#prefixSpelling(realm) !== null) {
@@ -5658,21 +6164,13 @@ export class Batch {
         sources.push(containing('boxel_index', 'relationship_deps'));
       }
     }
-    // A node is what `invalidationTraversalAlias` recurses through.
-    // Spelled from `executableExtensions`, with its `.d.ts` exception, so it
-    // agrees with the `hasExecutableExtension` the node-by-node walk uses.
-    let executable = executableExtensions
-      .map((extension) => extension.slice(1))
-      .join('|');
-    let nextNode = `CASE WHEN e.type = 'instance' THEN e.url
-      WHEN e.file_alias IS NOT NULL AND e.url ~ '\\.(${executable})$' AND e.url !~ '\\.d\\.ts$' THEN e.file_alias
-      ELSE e.url END`;
+    let nextNode = nextNodeSQL('e');
     // The walk's rows are (node, spelling, url): the node to recurse through,
     // its second spelling, and the dependent that led to it. UNION drops a
     // row the walk has already produced, which ends it on a cycle.
     let rows = (await this.#query([
       'WITH RECURSIVE resolved AS (SELECT CAST(',
-      param(JSON.stringify(this.nodeResolvedInvalidations)),
+      param(JSON.stringify(stopAt)),
       'AS jsonb) AS nodes),',
       'walk(node, spelling, url) AS (',
       'SELECT s->>0, s->>1, NULL::text FROM jsonb_array_elements(CAST(',
@@ -5698,6 +6196,141 @@ export class Batch {
       urls.add(url);
     }
     return [...urls];
+  }
+
+  // The same walk as `calculateInvalidations`, for a realm with a registered
+  // prefix, as one recursive query over the realm's own dependency edges. It
+  // answers several walks from the same seeds at once, one closure per entry
+  // of `followRenderEdges`, in the order given.
+  //
+  // Such a realm's dependencies are stored in prefix form, and every realm
+  // that uses one of its modules or cards names it in that same form. A GIN
+  // probe for a prefix-form dependency therefore fetches the matching rows of
+  // every realm, and rechecks each by reading its `deps`, only to discard all
+  // but this realm's. The walk instead reads the realm's own rows once,
+  // unnests their dependencies, and follows the edges in the database. That
+  // read is most of what the walk costs, so walks answered together share it.
+  //
+  // Why the walk needs the virtual network at all: the two ends of an edge are
+  // stored in different forms. A row's `deps` hold identifiers, written in
+  // RRI form, so a dependency on a module of this realm reads
+  // `@scope/realm/module`. A row's own keys, `url` and `file_alias`, are
+  // served URLs (ADR 002 §1.1 lists index-row keys as URLs, not identifiers).
+  // Each step of the walk takes a row it reached and looks for the rows whose
+  // `deps` name it, so it has to turn that row's URL into the RRI its
+  // dependents stored. A realm with no prefix has no second form, which is
+  // why the probe walk needs none of this. Rows carry no RRI column to join
+  // on, and a dependency may also be stored under the URL, so a node matches
+  // either spelling, as in the probe walk.
+  //
+  // Only the virtual network may convert between the forms (ADR 002 §1.2),
+  // and it can't run inside SQL, so the conversion happens before the query:
+  // the realm's nodes are read first, the virtual network spells each one,
+  // and each node's URL and prefix form are bound as `spellings`, keyed to
+  // the node. The query then only looks up strings. An edge is a dependency
+  // that is one of those spellings, recorded against its node.
+  async #walkRealmEdgesInOneQuery(
+    seeds: string[],
+    followRenderEdges: boolean[],
+    // Nodes the walk does not cross (see `FanOutWalk.stopsAtPass`).
+    stopAt: string[],
+  ): Promise<string[][]> {
+    let realm = this.realmURL.href;
+    let notDeleted = 'AND (i.is_deleted = false OR i.is_deleted IS NULL)';
+    // The rows a dependent can be found in, and whether a row found there is
+    // a render edge: one found through `prerendered_html.deps`, or on the
+    // split path through `boxel_index.relationship_deps` (see
+    // `itemsThatReference`).
+    let sources: Expression[] = [
+      [
+        'SELECT i.url, i.file_alias, i.type, i.deps AS deps, false AS render FROM boxel_index_pending i WHERE i.realm_url =',
+        param(realm),
+        'AND i.staging_id =',
+        param(this.#stagingId),
+      ],
+      [
+        'SELECT i.url, i.file_alias, i.type, i.deps, false FROM boxel_index i WHERE i.realm_url =',
+        param(realm),
+        notDeleted,
+      ],
+    ];
+    if (followRenderEdges.some(Boolean)) {
+      sources.push([
+        'SELECT i.url, i.file_alias, i.type, i.deps, true FROM prerendered_html i WHERE i.realm_url =',
+        param(realm),
+      ]);
+      if (this.#splitPrerenderHtml) {
+        sources.push([
+          'SELECT i.url, i.file_alias, i.type, i.relationship_deps, true FROM boxel_index i WHERE i.realm_url =',
+          param(realm),
+          notDeleted,
+        ]);
+      }
+    }
+    let union = (): Expression =>
+      sources.flatMap((source, index) =>
+        index === 0 ? source : ['UNION ALL', ...source],
+      );
+    let nodes = (await this.#query([
+      `SELECT DISTINCT ${nextNodeSQL('e')} AS node FROM (`,
+      ...union(),
+      ') e',
+    ] as Expression)) as { node: string }[];
+    // Each spelling a dependency on a node may be stored under, keyed to the
+    // node: its URL, and its prefix form when it has one.
+    let spellings: Record<string, string> = {};
+    for (let node of new Set([...seeds, ...nodes.map(({ node }) => node)])) {
+      spellings[node] = node;
+      let prefixForm = this.#prefixSpelling(node);
+      if (prefixForm !== null) {
+        spellings[prefixForm] = node;
+      }
+    }
+    // `edges` holds (dep, url, node, render): the node a dependency names,
+    // the row that depends on it, the node that row is recursed through, and
+    // whether the edge is a render edge. Each walk's rows are (node, url) as
+    // in the probe walk, and UNION drops a row the walk has already produced,
+    // which ends it on a cycle.
+    let walks = followRenderEdges.map(
+      (followsRender, index): Expression => [
+        `walk${index}(node, url) AS (`,
+        'SELECT s, NULL::text FROM jsonb_array_elements_text(CAST(',
+        param(JSON.stringify(seeds)),
+        'AS jsonb)) s',
+        'UNION',
+        `SELECT e.node, e.url FROM walk${index} w CROSS JOIN resolved JOIN edges e ON e.dep = w.node`,
+        'WHERE NOT (resolved.nodes ? w.node)',
+        ...(followsRender ? [] : ['AND NOT e.render']),
+        ')',
+      ],
+    );
+    let rows = (await this.#query([
+      'WITH RECURSIVE resolved AS (SELECT CAST(',
+      param(JSON.stringify(stopAt)),
+      'AS jsonb) AS nodes),',
+      'spellings AS (SELECT CAST(',
+      param(JSON.stringify(spellings)),
+      'AS jsonb) AS forms),',
+      // A key lookup per dependency rather than a join: the realm's unnested
+      // dependencies outnumber its spellings by hundreds to one, and a join
+      // the planner hashes on the dependencies side spills to disk.
+      'edges AS MATERIALIZED (SELECT sp.forms ->> d.dep AS dep, e.url,',
+      nextNodeSQL('e'),
+      'AS node, e.render FROM (',
+      ...union(),
+      ') e CROSS JOIN spellings sp CROSS JOIN LATERAL jsonb_array_elements_text(e.deps) d(dep)',
+      'WHERE sp.forms ? d.dep),',
+      ...walks.flatMap((walk, index) => (index === 0 ? walk : [',', ...walk])),
+      ...followRenderEdges.flatMap((_, index) => [
+        ...(index === 0 ? [] : ['UNION ALL']),
+        `SELECT DISTINCT ${index} AS walk, url FROM walk${index} WHERE url IS NOT NULL`,
+      ]),
+    ] as Expression)) as { walk: number; url: string }[];
+    let results = followRenderEdges.map(() => new Set<string>());
+    for (let { walk, url } of rows) {
+      results[Number(walk)].add(url);
+    }
+    return results.map((urls) => [...urls]);
   }
 
   private invalidationTraversalAlias({
@@ -5761,6 +6394,9 @@ export class Batch {
   // each be forgotten at the next write, and the row would get more attempts
   // than the cap allows. The dead retries are read from the jobs table, so only
   // on Postgres and only for a run within the cap, the one a retry continues.
+  // A run whose failing job the queue has since deleted is past its retries,
+  // as the sweep reads it (`transientFailureJobGoneSQL`), so an attempt now
+  // starts a new run rather than continuing one counted without them.
   async #priorTransientRun(
     table: 'boxel_index' | 'prerendered_html',
     prior: PriorTransientAttempt | undefined,
@@ -5776,9 +6412,19 @@ export class Batch {
     ) {
       return undefined;
     }
+    let failingJobId = prior.diagnostics?.transientRenderFailureJobId;
+    if (this.#dbAdapter.kind === 'pg' && failingJobId != null) {
+      let [failingJob] = await query(this.#dbAdapter, [
+        'SELECT 1 AS found FROM jobs WHERE id =',
+        param(failingJobId),
+      ]);
+      if (!failingJob) {
+        return undefined;
+      }
+    }
     if (
       this.#dbAdapter.kind === 'pg' &&
-      prior.diagnostics?.transientRenderFailureJobId != null &&
+      failingJobId != null &&
       failedRenders >= 1 &&
       failedRenders <= TRANSIENT_RENDER_FAILURE_RETRY_CAP
     ) {
@@ -5858,6 +6504,10 @@ export class Batch {
       ) {
         return dep;
       }
+      let hashed = this.#hashedScopedCSSDeps.get(dep);
+      if (hashed !== undefined) {
+        return hashed;
+      }
       let parsed: ReturnType<typeof parseScopedCSSRequest>;
       try {
         parsed = parseScopedCSSRequest(dep);
@@ -5872,7 +6522,9 @@ export class Batch {
         this.#internedScopedCSSHashes.add(hash);
         toInsert.push({ hash, css: parsed.css });
       }
-      return encodeHashedScopedCSSRequest(parsed.fromFile, hash);
+      hashed = encodeHashedScopedCSSRequest(parsed.fromFile, hash);
+      this.#hashedScopedCSSDeps.set(dep, hashed);
+      return hashed;
     });
     // Modest chunks: each value carries a whole stylesheet, and a from-scratch
     // pass interns at most one row per distinct stylesheet in the realm.

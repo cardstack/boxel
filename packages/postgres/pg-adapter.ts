@@ -137,6 +137,27 @@ const log = logger('pg-adapter');
 // another transaction and is expected to succeed when run again.
 const RETRYABLE_TRANSACTION_SQLSTATES = new Set(['40P01', '40001']);
 
+// COMMIT, or its synonym END, with or without WORK / TRANSACTION and
+// AND [NO] CHAIN.
+const COMMIT_STATEMENT =
+  /^\s*(COMMIT|END)\b(\s+(WORK|TRANSACTION))?(\s+AND\s+(NO\s+)?CHAIN)?\s*;?\s*$/i;
+
+// Thrown for a COMMIT that Postgres answered with ROLLBACK, the way it ends a
+// transaction an earlier failed statement left aborted. It carries
+// in_failed_sql_transaction, the SQLSTATE of any other statement sent to that
+// transaction, so it reads like the error the COMMIT would have raised and is
+// not retried as a lost race. `cause` is the statement error that aborted the
+// transaction, which the caller caught and so never reported.
+class CommitRolledBackError extends Error {
+  code = '25P02';
+  constructor(cause: unknown) {
+    super(
+      'COMMIT was answered with ROLLBACK: the transaction had been aborted by an earlier error, and none of its writes were saved',
+      { cause },
+    );
+  }
+}
+
 // One line per file-write lock acquisition. Separate from `pg-adapter`'s own
 // channel because it is operational signal rather than adapter diagnostics,
 // and it answers the question request latency cannot: a write that took a
@@ -315,6 +336,13 @@ const NOTIFICATION_KEEPALIVE_INITIAL_DELAY_MS = 10_000;
 const NOTIFICATION_HEARTBEAT_INTERVAL_MS = 30_000;
 const NOTIFICATION_HEARTBEAT_TIMEOUT_MS = 10_000;
 
+// How long opening a connection may take, from the hostname lookup to
+// Postgres accepting it. An attempt holds its turn in the
+// `ConnectionScheduler` until it ends, so attempts that never ended would take
+// every turn and hang each later query. One that times out fails its query and
+// gives the turn back.
+const CONNECT_TIMEOUT_MS = 10_000;
+
 // `pg` reports a connection dying as an `error` event, and an `error` event
 // with no listener is an uncaught exception — so every connection whose
 // lifecycle this module owns carries one, whether it lives for a query or for
@@ -395,6 +423,7 @@ export class PgAdapter implements DBAdapter {
   // cards never meet here at all. See withFileWriteLocks.
   #fileWriteQueue = new Map<string, Promise<void>>();
   readonly #writeLockWaitMs: number;
+  readonly #connectTimeoutMs: number;
 
   constructor(opts?: {
     autoMigrate?: boolean;
@@ -402,6 +431,8 @@ export class PgAdapter implements DBAdapter {
     // How long a writer may wait for its write locks; see
     // DEFAULT_WRITE_LOCK_WAIT_MS.
     writeLockWaitMs?: number;
+    // How long opening a connection may take; see CONNECT_TIMEOUT_MS.
+    connectTimeoutMs?: number;
     // A pool to check connections out of instead of one this adapter opens,
     // for tests that stand in for Postgres. It gets the same wiring, and must
     // allow the scheduler's ceiling of connections like the one it replaces.
@@ -409,6 +440,7 @@ export class PgAdapter implements DBAdapter {
   }) {
     this.#writeLockWaitMs =
       opts?.writeLockWaitMs ?? configuredWriteLockWaitMs();
+    this.#connectTimeoutMs = opts?.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
     if (opts?.autoMigrate) {
       this.started = this.migrateDb(opts.migrationLogging !== false);
     } else {
@@ -435,6 +467,7 @@ export class PgAdapter implements DBAdapter {
         // connection is held by a hold waiting on nested work. It never
         // grants more than this, so the pool's own queue still never forms.
         max: this.#scheduler.ceiling,
+        connectionTimeoutMillis: this.#connectTimeoutMs,
       });
     // An idle client whose connection dies — a failover, a restart, an
     // administrator terminating the backend — emits `error` on the pool, and
@@ -643,6 +676,7 @@ export class PgAdapter implements DBAdapter {
         ...this.config,
         keepAlive: true,
         keepAliveInitialDelayMillis: NOTIFICATION_KEEPALIVE_INITIAL_DELAY_MS,
+        connectionTimeoutMillis: this.#connectTimeoutMs,
       });
       client.on('notification', (n) => {
         log.debug(`heard pg notification for channel %s`, n.channel);
@@ -1678,7 +1712,13 @@ export class PgAdapter implements DBAdapter {
           return result;
         });
       } catch (err: unknown) {
-        let code = (err as { code?: unknown })?.code;
+        // A lost race the callback caught still aborted the transaction, and
+        // surfaces at COMMIT with the race as its cause.
+        let code = (
+          (err instanceof CommitRolledBackError ? err.cause : err) as {
+            code?: unknown;
+          }
+        )?.code;
         if (
           attempt >= maxAttempts ||
           typeof code !== 'string' ||
@@ -1713,11 +1753,31 @@ export class PgAdapter implements DBAdapter {
       hold: holding,
     });
     let stopRecording = recordConnectionErrors(client, this.url, 'warn');
+    // The first statement error since the last statement that succeeded. Once
+    // a statement aborts the transaction every later one fails until it ends,
+    // and one that succeeds (such as ROLLBACK TO SAVEPOINT) means it no longer
+    // is aborted, so this is the error that aborted it.
+    let abortedBy: unknown;
     let query = async (expression: Expression) => {
       let sql = expressionToSql(this.kind, expression);
       log.debug('search: %s trace: %j', sql.text, sql.values);
-      let { rows } = await client.query(sql);
-      return rows;
+      let result;
+      try {
+        result = await client.query(sql);
+      } catch (e) {
+        abortedBy ??= e;
+        throw e;
+      }
+      let cause = abortedBy;
+      abortedBy = undefined;
+      // Postgres answers the COMMIT of a transaction a failed statement left
+      // aborted with ROLLBACK rather than an error, so a caller that caught
+      // that statement's error would otherwise see its discarded writes as
+      // committed.
+      if (result.command === 'ROLLBACK' && COMMIT_STATEMENT.test(sql.text)) {
+        throw new CommitRolledBackError(cause);
+      }
+      return result.rows;
     };
     try {
       return await holding.run(() => fn(query));
@@ -1766,7 +1826,10 @@ export class PgAdapter implements DBAdapter {
   private async migrateDb(enableLogging: boolean) {
     const config = postgresConfig();
     let client = new Client(
-      Object.assign({}, config, { database: 'postgres' }),
+      Object.assign({}, config, {
+        database: 'postgres',
+        connectionTimeoutMillis: this.#connectTimeoutMs,
+      }),
     );
     recordConnectionErrors(
       client,
@@ -1811,13 +1874,15 @@ export class PgAdapter implements DBAdapter {
             database: config.database,
             password: config.password,
             port: config.port,
+            connectionTimeoutMillis: this.#connectTimeoutMs,
           },
           count: Infinity,
           dir: join(import.meta.dirname, 'migrations'),
-          // Ignore the eslint config and the `package.json` that pins this dir
-          // to `type:commonjs` (the CJS migration files use `exports.up`); both
-          // sit in the migrations dir but aren't migrations.
-          ignorePattern: '.*\\.eslintrc\\.js|package\\.json',
+          // Ignore the `package.json` that pins this dir to `type:commonjs`
+          // (the CJS migration files use `exports.up`), and dotfiles such as
+          // `.DS_Store`. They sit in the migrations dir but aren't migrations.
+          // node-pg-migrate's runner skips nothing unless given a pattern.
+          ignorePattern: '\\..*|package\\.json',
           log: enableLogging ? (...args) => log.info(...args) : () => undefined,
         });
         await this.fixupEnvironmentModePermissions(config);
@@ -1847,7 +1912,10 @@ export class PgAdapter implements DBAdapter {
       .replace(/-+/g, '-')
       .replace(/^-|-$/g, '');
 
-    let client = new Client(config);
+    let client = new Client({
+      ...config,
+      connectionTimeoutMillis: this.#connectTimeoutMs,
+    });
     recordConnectionErrors(
       client,
       'the environment-mode permission fixup',
@@ -1894,7 +1962,10 @@ export class PgAdapter implements DBAdapter {
       return;
     }
 
-    let client = new Client(config);
+    let client = new Client({
+      ...config,
+      connectionTimeoutMillis: this.#connectTimeoutMs,
+    });
     recordConnectionErrors(client, 'the migration-rename fixup', 'warn');
     try {
       await client.connect();

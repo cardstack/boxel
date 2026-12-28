@@ -95,6 +95,7 @@ import {
   dispatchWorkerRequest,
   WORKER_REQUEST_IPC_PREFIX,
 } from './lib/worker-request-forwarder.ts';
+import { indexingStage } from '@cardstack/runtime-common/etc/indexing-stage.cjs';
 import { isDeployedServerURL } from './lib/outbound/client.ts';
 import { withCredentialHeadersMasked } from './lib/request-telemetry.ts';
 import { getInstanceId, INHERITED_INSTANCE_ID_ENV } from './lib/instance-id.ts';
@@ -127,6 +128,10 @@ const WORKER_START_TIMEOUT_MS = (() => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 30_000;
 })();
 
+// Lint reads the stage in each worker, on its first lint. Reading it here makes
+// a value that isn't a stage stop the deploy instead of failing every lint.
+indexingStage();
+
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {
   log.error(
@@ -143,6 +148,7 @@ let {
   userIndexCount = 0,
   automationCount = 0,
   systemIndexCount = 0,
+  shadowIndexCount = 0,
   taskMemoryMb: configuredTaskMemoryMb,
   fromUrl: fromUrls,
   toUrl: toUrls,
@@ -177,6 +183,11 @@ let {
     systemIndexCount: {
       description:
         'The number of workers that claim only indexing job types at or above the system indexing priority — an index lane that a system prerender-html sweep can never occupy, so no index job waits behind HTML rendering (default 0)',
+      type: 'number',
+    },
+    shadowIndexCount: {
+      description:
+        'The number of workers that run only the stage 1 shadow indexer (shadow_index jobs), at a priority below every other lane, so they never take work from indexing and no other worker runs a shadow job. Shadow jobs are enqueued only when SHADOW_INDEX=true (default 0)',
       type: 'number',
     },
     allPriorityCount: {
@@ -281,6 +292,7 @@ if (port != null) {
         automationWorkers: automationCount,
         systemIndexWorkers: systemIndexCount,
         allPriorityWorkers: allPriorityCount,
+        shadowIndexWorkers: shadowIndexCount,
       };
     }
     ctxt.set('Content-Type', 'application/json');
@@ -714,9 +726,12 @@ let secretsKeyringMessage: string | undefined;
     )}, ${systemIndexCount} system-index ${pluralize(
       'worker',
       systemIndexCount,
-    )} and ${allPriorityCount} all-priority ${pluralize(
+    )}, ${allPriorityCount} all-priority ${pluralize(
       'worker',
       allPriorityCount,
+    )} and ${shadowIndexCount} shadow-index ${pluralize(
+      'worker',
+      shadowIndexCount,
     )}`,
   );
   let urlMappings = fromUrls.map((fromUrl, i) => {
@@ -766,6 +781,7 @@ let secretsKeyringMessage: string | undefined;
     automationCount,
     systemIndexCount,
     allPriorityCount,
+    shadowIndexCount,
   });
   let taskMemoryMb = await taskMemoryLimitMb(configuredTaskMemoryMb);
   if (taskMemoryMb !== undefined) {
@@ -774,12 +790,11 @@ let secretsKeyringMessage: string | undefined;
       `task memory limit is ${taskMemoryMb} MB; limiting each worker's heap to ${workerHeapMb} MB`,
     );
   }
-  for (let { priority, indexJobsOnly } of specs) {
-    await startWorker(
-      priority,
-      urlMappings,
-      indexJobsOnly ? { indexJobsOnly } : undefined,
-    );
+  for (let { priority, indexJobsOnly, shadowIndexOnly } of specs) {
+    await startWorker(priority, urlMappings, {
+      indexJobsOnly,
+      shadowIndexOnly,
+    });
   }
   isReady = true;
   log.info('All workers have been started');
@@ -879,7 +894,7 @@ async function markFailedIndexEntry({
 async function startWorker(
   priority: number,
   urlMappings: [URL | string, URL][],
-  opts?: { indexJobsOnly?: boolean },
+  opts?: { indexJobsOnly?: boolean; shadowIndexOnly?: boolean },
 ) {
   let worker = spawn(
     'node',
@@ -894,6 +909,7 @@ async function startWorker(
       `--prerendererUrl=${prerendererUrl}`,
       `--priority=${priority}`,
       ...(opts?.indexJobsOnly ? [`--indexJobsOnly`] : []),
+      ...(opts?.shadowIndexOnly ? [`--shadowIndexOnly`] : []),
       ...skipPrerenderHtmlRealms.map(
         (realmURL) => `--skipPrerenderHtmlRealm=${realmURL}`,
       ),

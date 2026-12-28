@@ -33,9 +33,13 @@
 // refuses for one of those (`holdWaitedAutomationRuns`,
 // `returnAutomationRunToWaiting`): the run goes back to waiting with the
 // base its last batch left, until its automation is active again (ADR 030
-// §1.5). A run that has waited and is refused while its script runs (a key
-// approval it needs, or its payer losing write access or sessions) is still
-// ended, not held: see `docs/adr/remediation/030.md`.
+// §1.5). So does a refusal while its script runs: a key approval it needs,
+// or the person it acts as losing direct write or their sessions
+// (`holdWaitedAutomationRunOnRefusal`), unless the pass has already sent a
+// `callApi` call or an AI request, which its next pass would send again
+// (`passSentOut`, ADR 030 §1.6). Its next pass's admission then asks again,
+// and pauses its automation, holds it, or ends it as it would any later
+// pass.
 
 import { v4 as uuidv4 } from '@lukeed/uuid';
 
@@ -59,7 +63,11 @@ import {
   saveRunJournal,
   type RunJournalEntry,
 } from './automation-run-journal.ts';
-import type { AutomationVersionKey } from './automation-key-approval.ts';
+import {
+  recordedVersionKey,
+  type AutomationVersionKey,
+  type CurrentAutomationVersionKey,
+} from './automation-key-approval.ts';
 import type { DBAdapter } from './db.ts';
 import { hasPendingDecidedCommit } from './run-overlay.ts';
 import { isDirectWriter } from './db-queries/realm-permission-queries.ts';
@@ -100,7 +108,7 @@ export interface AutomationRun extends AutomationRunCounts {
   automationId: RealmResourceIdentifier;
   realm: RealmIdentifier;
   // The trigger's label, and the slot it fired for: the scheduled instant,
-  // a webhook delivery's id, a batch's id, or a click's.
+  // a webhook delivery's id, or a click's.
   trigger: string;
   slot: string;
   // The Matrix user id of the person the run acts as.
@@ -134,6 +142,10 @@ export interface AutomationRun extends AutomationRunCounts {
   // The per-run caps the attempt that admitted the run held it to; they stay
   // once the run has ended. Null for a run no attempt admitted.
   heldCaps: AutomationRunHeldCaps | null;
+  // The daily and monthly credit caps the run's first pass told its script,
+  // which every later pass of a run that waited on a batch tells its script
+  // too. Null for a run no attempt admitted.
+  scriptCreditCaps: AutomationRunScriptCreditCaps | null;
   state: AutomationRunState;
   // For an error, a code such as `script-error`. A run canceled by a pause no
   // person asked for carries that pause's reason here instead.
@@ -153,10 +165,15 @@ export interface AutomationRun extends AutomationRunCounts {
   // Milliseconds of prerender tab time the run's script took, summed over
   // the attempts that ran it (see `addAutomationRunTabTime`).
   prerenderTabMs: number;
-  // The most the run can cost, in whole credits, which its admission held
-  // against its identity's balance (see `holdAutomationRunCredits`). Null
-  // until the spending check admits it.
+  // What the run's admission held against its identity's balance, in whole
+  // credits (see `holdAutomationRunCredits`). Null until the spending check
+  // admits it.
   costCeilingCredits: number | null;
+  // The part of that hold that covers the run's AI: an estimate from its
+  // automation's past runs, 0 when there was none. Once the run has spent
+  // it, the hold grows with what its AI reserves. Null for a run admitted
+  // before runs recorded one, whose hold covers its AI spending cap.
+  aiHoldCredits: number | null;
   // When that hold stopped counting (`releaseAutomationRunCreditHold`).
   creditHoldReleasedAt: string | null;
   createdAt: string;
@@ -171,6 +188,13 @@ export interface AutomationRun extends AutomationRunCounts {
   // The tab time the run's passes took before its current one, which comes
   // off the time limit its current pass gets: its passes share one limit.
   passesTabMs: number;
+  // Whether the run has sent anything out of the realm that its journal
+  // doesn't hold: a `callApi` call or an AI request, each counted against
+  // its cap (`countAutomationRunCall`), since the run started, last went to
+  // waiting, or last kept its journal (`keepRunJournalAndBase`). A later
+  // pass replays only the journal, so holding a pass that has sent one would
+  // send it again (ADR 030 §1.6).
+  passSentOut: boolean;
   // When the attempt that owns the run admitted it (see
   // `automation-admission.ts`). Each attempt admits the run again before it
   // runs the script, so this is the latest admission; an attempt that takes
@@ -478,9 +502,9 @@ export async function startAutomationRunAttempt(
       ]);
       if (base !== null && base !== attempt) {
         await txQuery([
-          'INSERT INTO run_overlay_files (run_id, attempt, granted_realm, path, content, size) SELECT run_id,',
+          'INSERT INTO run_overlay_files (run_id, attempt, granted_realm, path, content, size, removed) SELECT run_id,',
           param(attempt),
-          ', granted_realm, path, content, size FROM run_overlay_files WHERE run_id =',
+          ', granted_realm, path, content, size, removed FROM run_overlay_files WHERE run_id =',
           param(id),
           'AND attempt =',
           param(base),
@@ -491,9 +515,13 @@ export async function startAutomationRunAttempt(
         if (base === null) {
           await clearRunMilestones(txQuery, id);
         }
-        if (started.admitted_at != null || started.version_key != null) {
+        if (
+          started.admitted_at != null ||
+          started.version_capability_key != null ||
+          started.version_scope_key != null
+        ) {
           let [readmitting] = await txQuery([
-            'UPDATE automation_runs SET admitted_at = NULL, version_key = NULL, version_call_api_calls = NULL, version_operations = NULL WHERE id =',
+            'UPDATE automation_runs SET admitted_at = NULL, version_scope_key = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL WHERE id =',
             param(id),
             'RETURNING *',
           ]);
@@ -548,14 +576,17 @@ export async function recordAutomationRunVersion(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
-  version: AutomationVersionKey,
+  version: CurrentAutomationVersionKey,
   operations: readonly AutomationOperationDeclaration[],
 ): Promise<AutomationRun | undefined> {
   return await updateOwned(dbAdapter, id, attempt, [
-    'version_key =',
-    param(version.versionKey),
-    ', version_call_api_calls =',
-    param(version.callApiCalls),
+    'version_scope_key =',
+    param(version.capability.key),
+    ', version_capability_key =',
+    param(version.legacyCapabilityKey),
+    ', version_caps =',
+    param(JSON.stringify(version.capability.caps)),
+    '::jsonb',
     ', version_operations =',
     param(JSON.stringify(operations)),
     '::jsonb',
@@ -575,17 +606,67 @@ export type AutomationRunHeldCaps = Pick<
   | 'seconds'
 >;
 
+// The daily and monthly credit caps a run's script is told: the ones
+// admission held its first pass to, null where none holds.
+export type AutomationRunScriptCreditCaps = Pick<
+  AutomationCaps,
+  'dailyCredits' | 'monthlyCredits'
+>;
+
+// The time a run's time limit counted, in milliseconds (`ms`). Each pass's
+// deadline counts from the pass's start, and the pass gets what the earlier
+// passes' tab time (`passesTabMs`) left of the limit, so the limit counts
+// those passes' tab time and the wall time of the pass the run is in, or
+// last ran, from its start until its script ended. That pass's time takes in
+// admission and the wait for a prerender tab. A wait for batched AI between
+// passes counts nothing, and neither does the run's commit. While the pass's
+// script is still running, `countingSince` is the pass's start and `ms`
+// leaves the pass out, so a reader adds the time since. The time is held to
+// the run's `seconds` cap when the run holds caps, since a timed-out run
+// ends a little after its deadline.
+export function automationRunTimeLimitUse(
+  run: Pick<
+    AutomationRun,
+    | 'state'
+    | 'startedAt'
+    | 'passStartedAt'
+    | 'passesTabMs'
+    | 'scriptEndedAt'
+    | 'finishedAt'
+    | 'heldCaps'
+  >,
+): { ms: number; countingSince: string | null } {
+  // A run that never waited counts from its start, as its deadline does.
+  let passStart =
+    run.passStartedAt ??
+    (run.state !== 'waiting' && run.passesTabMs === 0 ? run.startedAt : null);
+  let passEnd = run.scriptEndedAt ?? run.finishedAt;
+  if (passStart && !passEnd) {
+    return { ms: run.passesTabMs, countingSince: passStart };
+  }
+  let ms =
+    run.passesTabMs +
+    (passStart && passEnd
+      ? Math.max(0, Date.parse(passEnd) - Date.parse(passStart))
+      : 0);
+  let capMs = run.heldCaps ? run.heldCaps.seconds * 1000 : Infinity;
+  return { ms: Math.min(ms, capMs), countingSince: null };
+}
+
 // Records that `attempt` admitted the run, with the per-run caps it holds the
 // run to (`heldCaps`), in one write. The caps outlast the attempt: every call
 // the run makes is held to them (`readRunLimits`), and the automation's view
 // reads them back once the run has ended. With `null`, the run has none
 // recorded, and its calls are held to the card's caps lowered to the caps
-// snapshot. Refused unless the run is running and `attempt` owns it.
+// snapshot. Refused unless the run is running and `attempt` owns it. The
+// credit caps the attempt told the run's script (`scriptCreditCaps`) are
+// recorded with them, for a later pass to tell its script the same.
 export async function recordAutomationRunAdmitted(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
   heldCaps: AutomationRunHeldCaps | null,
+  scriptCreditCaps?: AutomationRunScriptCreditCaps,
 ): Promise<AutomationRun | undefined> {
   return await updateOwned(dbAdapter, id, attempt, [
     'admitted_at = now()',
@@ -593,11 +674,12 @@ export async function recordAutomationRunAdmitted(
       ? [
           ', held_caps =',
           param(
-            JSON.stringify(
-              Object.fromEntries(
+            JSON.stringify({
+              ...Object.fromEntries(
                 HELD_CAP_NAMES.map((name) => [name, heldCaps[name]]),
               ),
-            ),
+              ...(scriptCreditCaps ? { scriptCreditCaps } : {}),
+            }),
           ),
           '::jsonb',
         ]
@@ -605,9 +687,10 @@ export async function recordAutomationRunAdmitted(
   ]);
 }
 
-// Holds `credits`, the most the run can cost, against its identity's balance
-// and its automation's credit caps while it is in flight (see
-// `creditsHeldByRunsInFlight`). Refused unless the run is running and
+// Holds `credits` against the run's identity's balance and its automation's
+// credit caps while it is in flight (see `creditsHeldByRunsInFlight`): the
+// most its compute and network can cost, plus `aiHoldCredits`, the estimate
+// of its AI, when there is one. Refused unless the run is running and
 // `attempt` owns it. A retry's admission holds again, replacing what the
 // earlier attempt held.
 export async function holdAutomationRunCredits(
@@ -615,6 +698,7 @@ export async function holdAutomationRunCredits(
   id: string,
   attempt: number,
   credits: number,
+  aiHoldCredits: number | null = null,
 ): Promise<AutomationRun | undefined> {
   if (!Number.isInteger(credits) || credits < 0) {
     throw new Error(
@@ -624,6 +708,8 @@ export async function holdAutomationRunCredits(
   return await updateOwned(dbAdapter, id, attempt, [
     'cost_ceiling_credits =',
     param(credits),
+    ', ai_hold_credits =',
+    param(aiHoldCredits),
     ', credit_hold_released_at = NULL',
   ]);
 }
@@ -657,11 +743,19 @@ export const UNRELEASED_RUN_HOLD_SECONDS = 60 * 60;
 // than `excludeRunId` when one is named: those of `actsAs` (the balance check), or those of
 // `automationId`'s runs that aren't Previews or Run nows (the credit caps).
 //
-// A run holds its cost ceiling, less what the ledger has charged it for AI
-// (each AI request is charged as it finishes, so the balance already shows
-// it). Only ledger charges count: a request whose cost couldn't be learned
-// adds its reservation to `ai_credits_spent` but charges nothing, so the
-// hold keeps covering it. A run holds from its admission until its hold is
+// A run holds what its admission recorded, less what the ledger has charged
+// it for AI, plain and batched: a request is charged as it finishes and a
+// batch once it ends, and from then the balance shows it (ADR 067 §1.2).
+// What its admission recorded covers its AI with an estimate from its
+// automation's past runs (`ai_hold_credits`, 0 with no history). It also
+// holds what it has spent and reserved past that estimate, each batch at
+// what it holds (`runAICommitted`), since each reservation that goes past it
+// is checked against the balance
+// (`reserveRunAICreditsWithinBalance`); a request whose cost couldn't be
+// learned adds its reservation to `ai_credits_spent` but charges nothing, so
+// the hold keeps covering it. A run admitted before runs recorded an estimate
+// (`ai_hold_credits` null) holds what its admission recorded, which already
+// covers its AI spending cap. A run holds from its admission until its hold is
 // released (`releaseAutomationRunCreditHold`), or for at most
 // `UNRELEASED_RUN_HOLD_SECONDS` after it ends.
 export async function creditsHeldByRunsInFlight(
@@ -672,6 +766,38 @@ export async function creditsHeldByRunsInFlight(
   ) & { excludeRunId?: string },
 ): Promise<number> {
   return (await creditHoldOfRunsInFlight(querier, filter)).credits;
+}
+
+// What a run aliased `r`, joined to its ledger AI charges as `ai`, holds
+// before the floor at 0 (see `creditsHeldByRunsInFlight`).
+const RUN_HOLD = [
+  '(r.cost_ceiling_credits + CASE WHEN r.ai_hold_credits IS NOT NULL THEN GREATEST(',
+  ...runAICommitted('r'),
+  '- r.ai_hold_credits, 0) ELSE 0 END - COALESCE(ai.charged, 0))',
+] as Expression;
+
+// What the run aliased `alias` has spent and reserved on AI, counting each
+// of its batches' reservations at what the batch holds (`held_credits`, an
+// estimate of its bill) rather than at its worst case. Its AI spending cap
+// counts the worst case; holds and balance checks count this.
+export function runAICommitted(alias: string): Expression {
+  return [
+    `(${alias}.ai_credits_spent + ${alias}.ai_credits_reserved - COALESCE((SELECT SUM(GREATEST(CAST(${alias}.ai_reservations ->> hb.run_ai_reservation AS numeric) - hb.held_credits, 0)) FROM ai_batches hb WHERE hb.run_id = ${alias}.id AND hb.held_credits IS NOT NULL), 0))`,
+  ] as Expression;
+}
+
+// `runAICommitted` for one run, 0 when there is no such run.
+export async function runAICreditsCommitted(
+  querier: Querier,
+  runId: string,
+): Promise<number> {
+  let [row] = await querier([
+    'SELECT',
+    ...runAICommitted('r'),
+    'AS committed FROM automation_runs r WHERE r.id =',
+    param(runId),
+  ] as Expression);
+  return Number(row?.committed ?? 0);
 }
 
 // Credits held, and how many runs hold them.
@@ -690,12 +816,16 @@ export async function creditHoldOfRunsInFlight(
   ) & { excludeRunId?: string },
 ): Promise<CreditHold> {
   let [row] = await querier([
-    'SELECT COALESCE(SUM(GREATEST(r.cost_ceiling_credits - COALESCE(ai.charged, 0), 0)), 0) AS held,',
-    // A run whose AI charges have reached its ceiling holds nothing, so it
-    // isn't one of the runs a refusal says hold credits.
-    'COALESCE(SUM(CASE WHEN r.cost_ceiling_credits - COALESCE(ai.charged, 0) > 0 THEN 1 ELSE 0 END), 0) AS runs',
+    'SELECT COALESCE(SUM(GREATEST(',
+    ...RUN_HOLD,
+    ', 0)), 0) AS held,',
+    // A run whose hold nets to nothing isn't one of the runs a refusal says
+    // hold credits.
+    'COALESCE(SUM(CASE WHEN',
+    ...RUN_HOLD,
+    '> 0 THEN 1 ELSE 0 END), 0) AS runs',
     'FROM automation_runs r LEFT JOIN LATERAL (',
-    "SELECT -SUM(l.credit_amount) AS charged FROM credits_ledger l WHERE l.run_id = r.id AND l.charge_kind = 'ai'",
+    "SELECT -SUM(l.credit_amount) AS charged FROM credits_ledger l WHERE l.run_id = r.id AND l.charge_kind IN ('ai', 'batched_ai')",
     ') ai ON true',
     'WHERE',
     ...runCreditHoldCounts('r'),
@@ -1035,7 +1165,10 @@ export async function cancelAutomationRunIn(
 // `caps-raised`) in `error_reason`. With `pendingOnly`, a running run is left
 // to finish and only pending runs are canceled. With `keepWaited`, a run
 // that has waited on a batch, waiting or not, is left for the caller to hold
-// (`holdWaitedAutomationRuns`) rather than canceled. The caller writes each
+// (`holdWaitedAutomationRuns`) rather than canceled, and so is a running run
+// whose first pass has submitted a batch, or is submitting one, which its
+// submit hasn't yet made a run that has waited: the pass is left to wait on
+// its batch, and its next pass is held (ADR 030 §1.5). The caller writes each
 // canceled run's last log line with `logAutomationRunEnded` once its
 // transaction commits.
 export async function cancelUnfinishedAutomationRuns(
@@ -1059,7 +1192,14 @@ export async function cancelUnfinishedAutomationRuns(
     pendingOnly
       ? "AND state = 'pending'"
       : "AND (state IN ('pending', 'waiting') OR (state = 'running' AND commit_started_at IS NULL))",
-    ...(keepWaited ? ['AND overlay_base_attempt IS NULL'] : []),
+    ...(keepWaited
+      ? [
+          'AND overlay_base_attempt IS NULL',
+          "AND NOT (state = 'running' AND (",
+          'EXISTS (SELECT 1 FROM ai_batch_submits s WHERE s.run_id = automation_runs.id AND s.reported_at IS NULL)',
+          'OR EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_id = automation_runs.id)))',
+        ]
+      : []),
     'RETURNING *',
   ]);
   await discardOverlays(
@@ -1067,6 +1207,46 @@ export async function cancelUnfinishedAutomationRuns(
     rows.map((row) => String(row.id)),
   );
   return rows.map(runFromRow);
+}
+
+// Cancels a running first pass whose automation was paused while the pass
+// ran, and which a pause left running only for its batch submit
+// (`cancelUnfinishedAutomationRuns` with `keepWaited`), once the submit
+// leaves it nothing to wait on: the pause would have canceled it (ADR 030
+// §1.5). The realm server calls it when a submit sends nothing or OpenRouter
+// refuses it, before the submit's record is dropped; the worker calls it
+// before the pass's commit, which catches a submit of unknown outcome, whose
+// record stays, and a batch recorded whose journal couldn't be kept, either
+// of which leaves the pass with no base and so going on. A pass that started
+// while its automation was already paused, as a Run now run may, is left
+// alone, and so is one paused by a pause that leaves running passes to
+// finish (`invalid-declaration`) or held by a wait for a key approval.
+// Returns the run when it canceled it, once its last log line is written.
+export async function cancelRunPauseSparedForSubmit(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+): Promise<AutomationRun | undefined> {
+  let [row] = await query(dbAdapter, [
+    "UPDATE automation_runs r SET state = 'canceled', finished_at = now(), canceled_by = a.paused_by, error_reason = a.pause_reason",
+    'FROM automations a WHERE a.automation_id = r.automation_id',
+    "AND a.state = 'paused' AND a.pause_reason <> 'invalid-declaration'",
+    'AND a.updated_at > COALESCE(r.pass_started_at, r.started_at)',
+    'AND r.id =',
+    param(id),
+    "AND r.state = 'running' AND r.commit_started_at IS NULL AND r.overlay_base_attempt IS NULL AND r.attempt =",
+    param(attempt),
+    'AND (EXISTS (SELECT 1 FROM ai_batch_submits s WHERE s.run_id = r.id)',
+    'OR EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_id = r.id))',
+    'RETURNING r.*',
+  ]);
+  if (!row) {
+    return undefined;
+  }
+  await discardOverlays(dbAdapterQuerier(dbAdapter), [String(row.id)]);
+  let run = runFromRow(row);
+  await logAutomationRunEnded(dbAdapter, run);
+  return run;
 }
 
 // Holds the automation's runs that have waited on a batch and haven't ended,
@@ -1079,32 +1259,57 @@ export async function cancelUnfinishedAutomationRuns(
 // replays. A waiting one stays as it is. One whose commit was claimed is
 // left to finish, since its writes may already be landing. With `runId`,
 // only that run is held; with `pendingOnly`, a running one is left to
-// finish. Returns the runs it put back to waiting, which the caller logs and
-// reports once its transaction commits; the tick starts each again once its
-// automation is active.
+// finish. A running one is held only once it has gone to waiting before
+// (`HAS_WAITED`) and its pass has sent nothing out of the realm its journal
+// doesn't hold, as a refusal mid-pass holds it: its next pass would send the
+// rest again (ADR 030 §1.6). With `jobInput` too, a running first pass
+// that has kept its batch's journal and base but hasn't gone to waiting is
+// held as well, and keeps `jobInput` as the input its next pass starts from,
+// as its wait would have kept it. Returns the runs it put back to waiting,
+// which the caller logs and reports once its transaction commits; the tick
+// starts each again once its automation is active.
 export async function holdWaitedAutomationRuns(
   querier: Querier,
   automationId: RealmResourceIdentifier,
   {
     runId,
     pendingOnly = false,
-  }: { runId?: string; pendingOnly?: boolean } = {},
+    jobInput,
+  }: {
+    runId?: string;
+    pendingOnly?: boolean;
+    // Only with `runId`.
+    jobInput?: AutomationJobInput;
+  } = {},
 ): Promise<AutomationRun[]> {
+  let firstPass = Boolean(runId && jobInput);
   let rows = await querier([
     'UPDATE automation_runs SET',
     ...WAITING_RUN,
     'WHERE automation_id =',
     param(automationId),
     'AND overlay_base_attempt IS NOT NULL',
-    pendingOnly
-      ? "AND state = 'pending'"
-      : "AND (state = 'pending' OR (state = 'running' AND commit_started_at IS NULL))",
+    ...(pendingOnly
+      ? ["AND state = 'pending'"]
+      : [
+          "AND (state = 'pending' OR (state = 'running' AND commit_started_at IS NULL AND NOT pass_sent_out",
+          ...(firstPass ? [] : ['AND', ...HAS_WAITED]),
+          '))',
+        ]),
     ...(runId ? ['AND id =', param(runId)] : []),
     'RETURNING *',
   ]);
   let held = rows.map(runFromRow);
-  for (let run of held) {
+  for (let [index, run] of held.entries()) {
     await dropPassFiles(querier, run);
+    if (firstPass) {
+      await keepJobInputUnlessKept(
+        querier,
+        run.id,
+        jobInput!,
+        rows[index].script_hash,
+      );
+    }
   }
   return held;
 }
@@ -1113,11 +1318,23 @@ export async function holdWaitedAutomationRuns(
 // of `attempt`, which owns it, found its automation paused or waiting for a
 // key approval (ADR 030 §1.5), or once the pass's tab couldn't read the
 // answers of a batch that completed. Refused unless the run is running and
-// `attempt` owns it.
+// `attempt` owns it. With `midPass`, for a refusal while the pass runs, it
+// is also refused unless the run has gone to waiting before
+// (`HAS_WAITED`), and once the pass has sent anything out of the realm
+// (`passSentOut`), which its next pass would send again.
+//
+// `jobInput` is what the attempt's job carries. It is kept with the run's
+// journal when the journal keeps none: an attempt that took a pass over
+// right after its batch submit, before that pass's worker waited the run,
+// holds a run whose job input only the jobs carry (ADR 030 §1.2).
 export async function returnAutomationRunToWaiting(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
+  {
+    midPass = false,
+    jobInput,
+  }: { midPass?: boolean; jobInput?: AutomationJobInput } = {},
 ): Promise<AutomationRun | undefined> {
   return await dbAdapter.withTransaction(async (txQuery) => {
     let [row] = await txQuery([
@@ -1127,6 +1344,7 @@ export async function returnAutomationRunToWaiting(
       param(id),
       "AND state = 'running' AND commit_started_at IS NULL AND overlay_base_attempt IS NOT NULL AND attempt =",
       param(attempt),
+      ...(midPass ? ['AND NOT pass_sent_out AND', ...HAS_WAITED] : []),
       'RETURNING *',
     ]);
     if (!row) {
@@ -1134,8 +1352,89 @@ export async function returnAutomationRunToWaiting(
     }
     let run = runFromRow(row);
     await dropPassFiles(txQuery, run);
+    if (jobInput) {
+      await keepJobInputUnlessKept(txQuery, id, jobInput, row.script_hash);
+    }
     return run;
   });
+}
+
+// Makes `payer` the identity of a run that has waited on a batch and still
+// acts as `from`, as a resume that made `payer` the automation's payer while
+// the run's pass was going leaves it (ADR 030 §1.5). Returns the run, or
+// undefined when it doesn't act as `from`, or hasn't waited.
+export async function actAsPayerFromResume(
+  dbAdapter: DBAdapter,
+  id: string,
+  from: string,
+  payer: string,
+): Promise<AutomationRun | undefined> {
+  let [row] = await query(dbAdapter, [
+    'UPDATE automation_runs SET acts_as =',
+    param(payer),
+    'WHERE id =',
+    param(id),
+    'AND acts_as =',
+    param(from),
+    'AND overlay_base_attempt IS NOT NULL',
+    'RETURNING *',
+  ]);
+  return row ? runFromRow(row) : undefined;
+}
+
+// Keeps `jobInput`, and the hash of the script the run's passes ran, with
+// the run's journal, unless the journal keeps a job input already.
+async function keepJobInputUnlessKept(
+  txQuery: Querier,
+  id: string,
+  jobInput: AutomationJobInput,
+  scriptHash: unknown,
+) {
+  await txQuery([
+    'INSERT INTO automation_run_journals (run_id, entries, chars, job_input, script_hash) VALUES (',
+    param(id),
+    ", '[]'::jsonb, 0,",
+    param(JSON.stringify(jobInput)),
+    '::jsonb,',
+    param(scriptHash == null ? null : String(scriptHash)),
+    ') ON CONFLICT (run_id) DO UPDATE SET job_input = COALESCE(automation_run_journals.job_input, EXCLUDED.job_input), script_hash = COALESCE(automation_run_journals.script_hash, EXCLUDED.script_hash)',
+  ]);
+}
+
+// Puts a run that has waited on a batch back to waiting once its pass is
+// refused (`reason`, said as `message`) for a key approval its script needs,
+// or for the person it acts as losing direct write or their sessions. A
+// credential the vendor rejects still ends the run, since admission would
+// refuse its next pass the same way. Ending it would leave its batch's
+// results unread (ADR 030 §1.5). The pass's staged files are dropped, as a
+// pause drops them, and the realm server refuses the pass's next call, which
+// stops its tab. The run's next pass replays the journal its last batch
+// saved, and is admitted as any later pass is, which pauses its automation
+// and holds it again, or ends it, while the refusal still stands. Returns
+// the run when it was held: undefined for a run that never waited (a first
+// pass that has submitted its batch hasn't: its worker waits it once the
+// tab answers), one `attempt` doesn't own, one whose commit is claimed, or
+// one whose pass has sent a `callApi` call or an AI request its journal
+// doesn't hold, which its next pass would send again (ADR 030 §1.6). The
+// caller ends each of those.
+export async function holdWaitedAutomationRunOnRefusal(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+  { reason, message }: { reason: string; message: string },
+): Promise<AutomationRun | undefined> {
+  let held = await returnAutomationRunToWaiting(dbAdapter, id, attempt, {
+    midPass: true,
+  });
+  if (held) {
+    await logRunPlatformLine(dbAdapter, id, {
+      kind: 'admission',
+      level: 'info',
+      message: `The run was held (${reason}): ${message}`,
+      data: { admitted: false, held: true, reason },
+    });
+  }
+  return held;
 }
 
 // Ends `attempt`'s pass on the batch it sent (ADR 030 §1.2): the run waits,
@@ -1201,6 +1500,9 @@ export async function keepRunJournalAndBase(
     let [row] = await txQuery([
       'UPDATE automation_runs SET overlay_base_attempt =',
       param(attempt),
+      // The journal now holds everything the pass sent, so its next pass
+      // sends none of it again.
+      ', pass_sent_out = false',
       'WHERE id =',
       param(id),
       "AND state = 'running' AND commit_started_at IS NULL AND attempt =",
@@ -1221,6 +1523,31 @@ export async function keepRunJournalAndBase(
   });
 }
 
+// Whether the run has gone to waiting on a batch: its wait kept the job
+// input its next pass starts from (`waitAutomationRun`). The base a batch
+// submit keeps (`overlay_base_attempt`) isn't enough, since a first pass
+// keeps it while it still runs.
+const HAS_WAITED: Expression = [
+  'EXISTS (SELECT 1 FROM automation_run_journals j WHERE j.run_id = automation_runs.id AND j.job_input IS NOT NULL)',
+];
+
+// Whether a refusal now, while the run's pass runs, would hold it rather
+// than end it (`holdWaitedAutomationRunOnRefusal`): it has gone to waiting
+// before, and its pass has sent nothing out of the realm its journal
+// doesn't hold.
+export async function automationRunHoldsOnRefusal(
+  dbAdapter: DBAdapter,
+  id: string,
+): Promise<boolean> {
+  let [row] = await query(dbAdapter, [
+    'SELECT 1 AS holds FROM automation_runs WHERE id =',
+    param(id),
+    'AND NOT pass_sent_out AND',
+    ...HAS_WAITED,
+  ]);
+  return Boolean(row);
+}
+
 // The columns of a run that waits: no pass going, so no time limit running;
 // no admission or version, which its next pass's attempt records again; no
 // script end, since its next pass runs the script again; and
@@ -1228,8 +1555,8 @@ export async function keepRunJournalAndBase(
 // run holds nothing against its identity's balance. The attempt stays, which
 // keeps an attempt that ran it from taking it again.
 const WAITING_RUN: Expression = [
-  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, script_ended_at = NULL, passes_tab_ms = prerender_tab_ms,",
-  'version_key = NULL, version_call_api_calls = NULL, version_operations = NULL,',
+  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, script_ended_at = NULL, passes_tab_ms = prerender_tab_ms, pass_sent_out = false,",
+  'version_scope_key = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL,',
   'credit_hold_released_at = CASE WHEN cost_ceiling_credits IS NULL THEN credit_hold_released_at ELSE now() END',
 ];
 
@@ -1246,7 +1573,13 @@ async function dropPassFiles(querier: Querier, run: AutomationRun) {
 
 // Adds the prerender tab time one attempt's script took to the run. The tab
 // was held whatever state the run is in by then, so the time is added in any
-// state, like the counts below.
+// state, like the counts below. A run that has waited on a batch and was put
+// back to waiting while the pass ran (`holdWaitedAutomationRunOnRefusal`)
+// adds it to its passes' tab time too, so its next pass gets only what is
+// left of its time limit. The next pass's job shares this run's concurrency
+// lane, so it isn't claimed until this attempt's job ends. Only a job whose
+// reservation lapsed while its handler ran can let the next pass start
+// first, and that pass misses this time until its own wait.
 export async function addAutomationRunTabTime(
   dbAdapter: DBAdapter,
   id: string,
@@ -1264,6 +1597,9 @@ export async function addAutomationRunTabTime(
   await query(dbAdapter, [
     'UPDATE automation_runs SET prerender_tab_ms = prerender_tab_ms +',
     param(whole),
+    ", passes_tab_ms = CASE WHEN overlay_base_attempt IS NOT NULL AND state IN ('waiting', 'pending') THEN passes_tab_ms +",
+    param(whole),
+    'ELSE passes_tab_ms END',
     'WHERE id =',
     param(id),
   ]);
@@ -1303,6 +1639,29 @@ export async function addAutomationRunCounts(
   ]);
 }
 
+// Adds bytes a run's `callApi` responses read to its total, and answers the
+// total after the add. Responses read at once each add their own bytes to the
+// one row, so the total each sees counts all of them.
+export async function addAutomationRunResponseBytes(
+  dbAdapter: DBAdapter,
+  id: string,
+  bytes: number,
+): Promise<number | undefined> {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) {
+    throw new Error(
+      `a run's callApiResponseBytes count can only grow by a whole number, not ${bytes}`,
+    );
+  }
+  let [row] = await query(dbAdapter, [
+    `UPDATE automation_runs SET ${COUNT_COLUMNS.callApiResponseBytes} = ${COUNT_COLUMNS.callApiResponseBytes} +`,
+    param(bytes),
+    'WHERE id =',
+    param(id),
+    `RETURNING ${COUNT_COLUMNS.callApiResponseBytes} AS total`,
+  ]);
+  return row ? Number(row.total) : undefined;
+}
+
 // The counts a run's caps bound one call at a time: each `callApi` and each
 // `resolve` is one call against its cap.
 export type AutomationRunCallCounter = 'callApiCalls' | 'resolveCalls';
@@ -1324,7 +1683,9 @@ export type AutomationRunCallCount =
 // `counter`, for the attempt that owns it: a batch of AI requests counts each
 // of its requests. The check and the count are one statement, so two calls
 // racing for a run's last call can't both make it, and calls that would pass
-// the cap together are none of them counted.
+// the cap together are none of them counted. A counted call is about to be
+// sent out of the realm, so it marks the pass as having sent one
+// (`passSentOut`).
 export async function countAutomationRunCall(
   dbAdapter: DBAdapter,
   id: string,
@@ -1348,7 +1709,7 @@ export async function countAutomationRunCall(
     dbAdapter,
     id,
     attempt,
-    [`${column} = ${column} +`, param(calls)],
+    [`${column} = ${column} +`, param(calls), ', pass_sent_out = true'],
     [`AND ${column} +`, param(calls), '<=', param(cap)],
   );
   if (run) {
@@ -1438,18 +1799,29 @@ export async function runActsAsDirectWriter(
 // realm at one of its calls, or at its commit (ADR 026 §1.5).
 export const NOT_A_DIRECT_WRITER_REASON = 'not-a-direct-writer';
 
-// Ends a run that a call refused because the person it acts as is not a
-// direct writer of its realm: an error with reason `not-a-direct-writer`.
-// Ending the run, rather than refusing the call alone, makes every later call
-// answer that the run is not running, which is what stops the script in its
-// tab, so a run that catches the refusal can't keep its tab busy until its
-// time limit. Owner only, like any finish; a run that already finished, or
-// that another attempt took over, is left as it is.
-export async function endAutomationRunNotADirectWriter(
+// Stops a run that a call refused because the person it acts as is not a
+// direct writer of its realm. A run that has waited on a batch, and whose
+// pass has sent nothing out of the realm since, goes back to waiting
+// (`holdWaitedAutomationRunOnRefusal`); any other run ends as an error with
+// reason `not-a-direct-writer`. Either way the run stops running,
+// rather than the call alone being refused, so every later call answers that
+// the run is not running, which is what stops the script in its tab, and a
+// run that catches the refusal can't keep its tab busy until its time limit.
+// Owner only, like any finish; a run that already finished, or that another
+// attempt took over, is left as it is.
+export async function stopAutomationRunNotADirectWriter(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
 ): Promise<AutomationRun | undefined> {
+  let held = await holdWaitedAutomationRunOnRefusal(dbAdapter, id, attempt, {
+    reason: NOT_A_DIRECT_WRITER_REASON,
+    message:
+      "The person this run acts as stopped being a direct writer of the automation's workspace, so the run waits with its batch's results until its next pass is admitted",
+  });
+  if (held) {
+    return held;
+  }
   return await finishAutomationRun(dbAdapter, id, attempt, {
     state: 'error',
     reason: NOT_A_DIRECT_WRITER_REASON,
@@ -1562,40 +1934,38 @@ export async function settleAutomationRunAICredits(
   return rows.length > 0;
 }
 
-// Gives back part of the reservation `reservationId` holds, keeping
-// `keep` (0 to 1) of it, in any state. A batch reserves twice its requests'
-// worst case at the normal price on its run's AI spending cap, once for the
-// batch and once for sending the same requests at the normal price when it
-// misses its deadline (ADR 030 §1.4). When a later pass of the run sends
-// them, the requests reserve on the same cap, so the batch gives back the
-// half it held for them. Returns false when the reservation is gone, as one
-// the settle job already settled is.
+// Gives back part of the reservation `reservationId` holds, keeping at most
+// `keepCredits` of it, in any state. A batch reserves its requests' worst
+// case at the batch price plus their worst case at the normal price on its
+// run's AI spending cap, once for the batch and once for sending the same
+// requests at the normal price when it misses its deadline (ADR 067 §1.1).
+// When a later pass of the run sends them, the requests reserve on the same
+// cap, so the batch keeps only its own worst case, what it can still be
+// billed. Returns false when the reservation is gone, as one the settle job
+// already settled is.
 export async function shrinkAutomationRunAIReservation(
   dbAdapter: DBAdapter,
   id: string,
   reservationId: string,
-  keep: number,
+  keepCredits: number,
 ): Promise<boolean> {
-  if (!Number.isFinite(keep) || keep < 0 || keep > 1) {
-    throw new Error(`a reservation keeps 0 to 1 of itself, not ${keep}`);
-  }
+  assertCredits('keep', keepCredits);
   let held = [
     'CAST(ai_reservations ->> CAST(',
     param(reservationId),
     'AS text) AS numeric)',
   ];
+  let kept = ['LEAST(', ...held, ', CAST(', param(keepCredits), 'AS numeric))'];
   let rows = await query(dbAdapter, [
     'UPDATE automation_runs SET ai_credits_reserved = ai_credits_reserved - (',
     ...held,
-    '* (1 - CAST(',
-    param(keep),
-    'AS numeric))), ai_reservations = jsonb_set(ai_reservations, ARRAY[CAST(',
+    '-',
+    ...kept,
+    '), ai_reservations = jsonb_set(ai_reservations, ARRAY[CAST(',
     param(reservationId),
     'AS text)], to_jsonb(',
-    ...held,
-    '* CAST(',
-    param(keep),
-    'AS numeric))) WHERE id =',
+    ...kept,
+    ')) WHERE id =',
     param(id),
     'AND jsonb_exists(ai_reservations, CAST(',
     param(reservationId),
@@ -1751,7 +2121,7 @@ async function keepPreviewBatch(
     ')',
   ]);
   await txQuery([
-    'INSERT INTO automation_preview_files (run_id, granted_realm, path, content, size) SELECT run_id, granted_realm, path, content, size FROM run_overlay_files WHERE run_id =',
+    'INSERT INTO automation_preview_files (run_id, granted_realm, path, content, size, removed) SELECT run_id, granted_realm, path, content, size, removed FROM run_overlay_files WHERE run_id =',
     param(runId),
     'AND attempt =',
     param(Number(row.attempt)),
@@ -1779,16 +2149,17 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     scriptId: (row.script_id as RealmResourceIdentifier | null) ?? null,
     scriptHash: (row.script_hash as string | null) ?? null,
     version:
-      row.version_key == null
+      row.version_scope_key == null
         ? null
-        : {
-            versionKey: String(row.version_key),
-            callApiCalls: Number(row.version_call_api_calls),
-          },
+        : recordedVersionKey({
+            capabilityKey: row.version_scope_key,
+            caps: row.version_caps,
+          }),
     versionOperations: jsonColumn<AutomationOperationDeclaration[]>(
       row.version_operations,
     ),
     heldCaps: heldCapsFromColumn(row.held_caps),
+    scriptCreditCaps: scriptCreditCapsFromColumn(row.held_caps),
     state: row.state as AutomationRunState,
     errorReason: (row.error_reason as string | null) ?? null,
     errorMessage: (row.error_message as string | null) ?? null,
@@ -1805,6 +2176,8 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
       row.cost_ceiling_credits == null
         ? null
         : Number(row.cost_ceiling_credits),
+    aiHoldCredits:
+      row.ai_hold_credits == null ? null : Number(row.ai_hold_credits),
     creditHoldReleasedAt: iso(row.credit_hold_released_at),
     createdAt: iso(row.created_at)!,
     startedAt: iso(row.started_at),
@@ -1814,6 +2187,7 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
         ? null
         : Number(row.overlay_base_attempt),
     passesTabMs: Number(row.passes_tab_ms ?? 0),
+    passSentOut: Boolean(row.pass_sent_out),
     admittedAt: iso(row.admitted_at),
     scriptEndedAt: iso(row.script_ended_at),
     commitStartedAt: iso(row.commit_started_at),
@@ -1840,6 +2214,27 @@ export function heldCapsFromColumn(
     held[name] = cap;
   }
   return held;
+}
+
+// The credit caps a run's `held_caps` column records its script was told, or
+// null when it records none or either isn't a number or null.
+export function scriptCreditCapsFromColumn(
+  value: PgPrimitive | undefined,
+): AutomationRunScriptCreditCaps | null {
+  let caps = jsonColumn<unknown>(value);
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)) {
+    return null;
+  }
+  let recorded = (caps as Record<string, unknown>).scriptCreditCaps;
+  if (!recorded || typeof recorded !== 'object' || Array.isArray(recorded)) {
+    return null;
+  }
+  let isCap = (cap: unknown): cap is number | null =>
+    cap === null || (typeof cap === 'number' && Number.isFinite(cap));
+  let { dailyCredits, monthlyCredits } = recorded as Record<string, unknown>;
+  return isCap(dailyCredits) && isCap(monthlyCredits)
+    ? { dailyCredits, monthlyCredits }
+    : null;
 }
 
 const HELD_CAP_NAMES: readonly (keyof AutomationRunHeldCaps)[] = [

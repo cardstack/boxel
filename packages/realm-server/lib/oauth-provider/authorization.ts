@@ -50,7 +50,11 @@ import {
   CONFIRMATION_CODE,
   CONFIRMATION_CODE_PARAM,
 } from '@cardstack/secure-origin/security/confirmation-code.js';
-import { logOAuthEvent, networkOf } from './events.ts';
+import {
+  logOAuthEvent,
+  networkOf,
+  type ConfirmationCodeProblem,
+} from './events.ts';
 import type { PreRegisteredClients } from './pre-registered-clients.ts';
 import type { OAuthResource } from './registry.ts';
 
@@ -92,6 +96,8 @@ interface Refusal {
   // prompts. The client chose them, so a log line shows them only through
   // `unsupportedForLogs`.
   unsupported?: Unsupported[];
+  // What was wrong with a `confirmation-code` refusal's code.
+  confirmationCode?: ConfirmationCodeProblem;
 }
 
 interface Unsupported {
@@ -203,7 +209,9 @@ function many(query: Query, name: string): string[] {
 // The parameters a request may carry: the ones Boxel reads, and `prompt`,
 // whose `login` and `consent` change nothing, since consent shows on every
 // flow and sign-in happens on the secure origin either way, so a client that
-// sends one isn't refused for it. The confirmation code is one Boxel reads:
+// sends one isn't refused for it. `ui_locales` is accepted and ignored the
+// same way: Boxel's pages are in one language, and ChatGPT sends it on every
+// request. The confirmation code is one Boxel reads:
 // the check on it below says which clients must send it and refuses it from
 // every other.
 // The library refuses some others itself, such as a request object, a
@@ -219,6 +227,7 @@ const ACCEPTED_PARAMETERS: ReadonlySet<string> = new Set([
   'code_challenge',
   'code_challenge_method',
   'prompt',
+  'ui_locales',
   CONFIRMATION_CODE_PARAM,
 ]);
 
@@ -291,6 +300,7 @@ export function checkAuthorizationRequest(
     scopeParam === REPEATED ||
     single(query, 'redirect_uri') === REPEATED ||
     single(query, 'state') === REPEATED ||
+    single(query, 'ui_locales') === REPEATED ||
     single(query, CONFIRMATION_CODE_PARAM) === REPEATED
   ) {
     return refuse('invalid_request', 'malformed');
@@ -384,12 +394,12 @@ export function checkAuthorizationRequest(
   let code = single(query, CONFIRMATION_CODE_PARAM);
   let codeRequired =
     preRegistered.get(client.clientId)?.place === 'this-computer';
-  if (
-    codeRequired
-      ? typeof code !== 'string' || !CONFIRMATION_CODE.test(code)
-      : code !== undefined
-  ) {
-    return refuse('invalid_request', 'confirmation-code');
+  let codeProblem = confirmationCodeProblem(code, codeRequired);
+  if (codeProblem) {
+    return {
+      ...refuse('invalid_request', 'confirmation-code'),
+      confirmationCode: codeProblem,
+    };
   }
 
   // Scopes.
@@ -418,6 +428,24 @@ export function checkAuthorizationRequest(
     }
   }
   return { refused: false, resources, fromScopes };
+}
+
+// What is wrong with a flow's confirmation code, if anything: one is
+// required from a pre-registered app on the user's computer, in its form, and
+// refused from any other client. A repeated parameter is malformed.
+function confirmationCodeProblem(
+  code: ReturnType<typeof single>,
+  required: boolean,
+): ConfirmationCodeProblem | undefined {
+  if (!required) {
+    return code === undefined ? undefined : 'unexpected';
+  }
+  if (code === undefined || code === '') {
+    return 'missing';
+  }
+  return typeof code === 'string' && CONFIRMATION_CODE.test(code)
+    ? undefined
+    : 'malformed';
 }
 
 function refuse(
@@ -506,6 +534,7 @@ export function authorizationHandler({
 }): Koa.Middleware {
   let alert = new CallerLimitAlert(
     limit,
+    'flows-started',
     ({ overall, alertAfter }) =>
       `more than ${alertAfter} OAuth flows started within ${overall.windowSeconds} seconds; ` +
       `starting one is refused for everyone at ${overall.requests}`,
@@ -562,8 +591,9 @@ export function authorizationHandler({
           error: check.error,
           client: clientName,
           network: networkOf(ctxt),
+          confirmationCode: check.confirmationCode,
         },
-        `authorization refused: ${check.reason} (${check.error})${check.unsupported ? `: ${unsupportedForLogs(check.unsupported)}` : ''}, client ${clientName}`,
+        `authorization refused: ${check.reason} (${check.error})${check.unsupported ? `: ${unsupportedForLogs(check.unsupported)}` : ''}${check.confirmationCode ? `: ${check.confirmationCode}` : ''}, client ${clientName}`,
       );
       let reference = await storeRefusal(dbAdapter, {
         error: check.error,

@@ -2,13 +2,11 @@ import type Modifier from 'ember-modifier';
 import GlimmerComponent from '@glimmer/component';
 import { isEqual } from 'lodash-es';
 import { WatchedArray, rawArrayValues } from './watched-array';
-import {
-  BoxelInput,
-  BrokenLinkTemplate,
-  CopyButton,
+import { BoxelInput, CopyButton } from '@cardstack/boxel-ui/components';
+import BrokenLink, {
   type BrokenLinkFormat,
   type BrokenLinkItemType,
-} from '@cardstack/boxel-ui/components';
+} from '@cardstack/boxel-host/components/broken-link';
 import {
   markdownEscape,
   type MenuItemOptions,
@@ -474,6 +472,9 @@ export interface CardContext<T extends CardDef = CardDef> {
   // Optional runtime mode/submode hints used by cards that render differently per context.
   mode?: 'host' | 'operator';
   submode?: 'interact' | 'code' | 'host';
+  // Whether the host build has Host Mode v2, which serves a workspace at a
+  // host URL. Cards hide what only works there, such as a site's status pages.
+  hostModeV2?: boolean;
 }
 
 export interface FieldConstructor<T> {
@@ -1906,7 +1907,7 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
                   ...attributes
                 />
               {{else if broken}}
-                <BrokenLinkTemplate
+                <BrokenLink
                   @brokenUrl={{broken.reference}}
                   @errorDoc={{broken.errorDoc}}
                   @state={{broken.kind}}

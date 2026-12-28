@@ -660,6 +660,16 @@ module(basename(import.meta.filename), function () {
         assert.strictEqual(response.status, 200, 'Should return 200 status');
 
         assert.strictEqual(
+          response.headers['content-type'],
+          'text/event-stream',
+          'Should be served as an event stream',
+        );
+        assert.strictEqual(
+          response.headers['transfer-encoding'],
+          'chunked',
+          'Should be framed in chunks, so a cut stream is not taken as whole',
+        );
+        assert.strictEqual(
           response.headers['cache-control'],
           'no-cache, no-store, must-revalidate',
           'Should have correct cache control',

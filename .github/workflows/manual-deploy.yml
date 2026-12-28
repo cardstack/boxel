@@ -234,6 +234,20 @@ jobs:
       build-args: |
         "worker_script=scripts/start-worker-${{ inputs.environment }}.sh"
 
+  build-realm-historian:
+    name: Build realm-historian Docker image
+    concurrency:
+      group: deploy-${{ inputs.environment }}-build-realm-historian
+      cancel-in-progress: ${{ inputs.environment == 'staging' }}
+    uses: cardstack/gh-actions/.github/workflows/docker-ecr.yml@main
+    with:
+      repository: "boxel-realm-historian-${{ inputs.environment }}"
+      environment: ${{ inputs.environment }}
+      dockerfile: "packages/realm-historian/Dockerfile"
+      platforms: "linux/amd64,linux/arm64"
+      build-args: |
+        "realm_historian_script=start-${{ inputs.environment }}.sh"
+
   build-pg-migration:
     name: Build pg-migration Docker image
     concurrency:
@@ -251,7 +265,7 @@ jobs:
   # phase cannot start on a partial set of images — and so a run whose build
   # was superseded never reaches it.
   #
-  # Waiting for all eight trades some deploy latency for that atomicity. It
+  # Waiting for all nine trades some deploy latency for that atomicity. It
   # is usually free: the prerender image is normally the slowest build and it
   # sits at the head of the release chain, so the phase would have waited for
   # it anyway. When some other image is slower — a cold layer cache — the
@@ -268,6 +282,7 @@ jobs:
         build-prerender-manager,
         build-prerender,
         build-worker,
+        build-realm-historian,
         build-pg-migration,
         deploy-catalog-before-release,
       ]
@@ -285,6 +300,7 @@ jobs:
       prerender-manager-image: ${{ needs.build-prerender-manager.outputs.image }}
       realm-server-image: ${{ needs.build-realm-server.outputs.image }}
       worker-image: ${{ needs.build-worker.outputs.image }}
+      realm-historian-image: ${{ needs.build-realm-historian.outputs.image }}
 
   finalize-deployment:
     name: Update GitHub deployment status
@@ -298,6 +314,7 @@ jobs:
         build-prerender-manager,
         build-prerender,
         build-worker,
+        build-realm-historian,
         build-pg-migration,
         release,
       ]

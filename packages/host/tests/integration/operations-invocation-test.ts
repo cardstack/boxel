@@ -23,6 +23,10 @@ import {
   testRealmURL,
 } from '../helpers';
 import { setupMockMatrix } from '../helpers/mock-matrix';
+import {
+  registerRealmServerRoute,
+  unregisterRealmServerRoute,
+} from '../helpers/realm-server-mock/routes';
 import { setupRenderingTest } from '../helpers/setup';
 
 import type { TestRealmAdapter } from '../helpers/adapter';
@@ -297,6 +301,52 @@ module('Integration | operations invocation', function (hooks) {
   }
 
   module('one operation at a time', function () {
+    test('a batch the realm turns away for now is sent again after the interval it names', async function (assert) {
+      // The realm turns a write away this way when it wrote nothing, such as
+      // one that waited past its limit for a module pass already in progress.
+      let report = await cardAt('report-transformed');
+      let routePath = `${new URL(testRealmURL).pathname}_operations`;
+      let turnedAway = 0;
+      registerRealmServerRoute({
+        path: routePath,
+        handler: async (req) => {
+          if (req.method !== 'POST' || turnedAway >= 1) {
+            return null;
+          }
+          turnedAway++;
+          return new Response(
+            JSON.stringify({
+              errors: [{ status: 503, title: 'Indexing in progress' }],
+            }),
+            {
+              status: 503,
+              headers: {
+                'content-type': 'application/json',
+                'Retry-After': '0',
+              },
+            },
+          );
+        },
+      });
+      try {
+        await (operations(report) as any).addComment({
+          body: 'Sent twice, written once.',
+        });
+      } finally {
+        unregisterRealmServerRoute(routePath);
+      }
+
+      assert.strictEqual(turnedAway, 1, 'the realm turned the batch away once');
+      let stored = await storedCard('report-transformed.json');
+      assert.deepEqual(
+        (stored.data.attributes.comments as { body: string }[]).map(
+          (c) => c.body,
+        ),
+        ['Sent twice, written once.'],
+        'and the batch sent after it landed',
+      );
+    });
+
     test('a named transform answers with the card it wrote, and the card holds the change', async function (assert) {
       let report = await cardAt('report-transformed');
       let result = (await (operations(report) as any).addComment({

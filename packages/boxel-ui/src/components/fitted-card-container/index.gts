@@ -2,8 +2,8 @@ import type { SafeString } from '@ember/template';
 import Component from '@glimmer/component';
 
 import {
-  type FittedFormatId,
   fittedFormatById,
+  type FittedFormatId,
   fittedFormatIds,
   sanitizeHtmlSafe,
 } from '../../helpers.gts';

@@ -5,10 +5,10 @@ import Component from '@glimmer/component';
 import CaptionsIcon from '@cardstack/boxel-icons/captions';
 import FileCode from '@cardstack/boxel-icons/file-code';
 import PlusIcon from '@cardstack/boxel-icons/plus';
+import { eq } from '@cardstack/pretui/helpers';
 import { restartableTask } from 'ember-concurrency';
 
 import { BoxelSelect } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import { chooseCard, baseCardRef, chooseFile } from '@cardstack/runtime-common';
 

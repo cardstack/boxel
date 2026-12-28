@@ -153,7 +153,9 @@ export default class ApplyMarkdownEditTool extends HostBaseTool<
     try {
       data = await response.response.json();
     } catch (e: any) {
-      throw new Error(`Failed to parse OpenRouter response: ${e.message}`);
+      throw new Error(`Failed to parse OpenRouter response: ${e.message}`, {
+        cause: e,
+      });
     }
 
     const newContent = data.choices?.[0]?.message?.content;

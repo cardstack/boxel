@@ -2,6 +2,8 @@ import { getComponent, type CardContext, type CreateCardFn } from './card-api';
 import { isLiveRender } from './render-context';
 import { now } from './helpers/clock';
 import {
+  AUTOMATION_FILE_LIMIT,
+  AUTOMATION_FOLDER_FILE_LIMIT,
   ensureTrailingSlash,
   realmConfigCardURL,
   rri,
@@ -27,10 +29,21 @@ import { Field } from '@cardstack/pretui/components/field';
 import { FormatDate } from '@cardstack/pretui/components/format-date';
 import { Item } from '@cardstack/pretui/components/item';
 import { List } from '@cardstack/pretui/components/list';
+import { Pagination } from '@cardstack/pretui/components/pagination';
+import { FilterChips } from '@cardstack/pretui/components/filter-chips';
+import {
+  LayoutControl,
+  type LayoutControlChoice,
+  type LayoutControlForm,
+} from '@cardstack/pretui/components/layout-control';
+import { Select } from '@cardstack/pretui/components/select';
 import { Spinner } from '@cardstack/pretui/components/spinner';
+import ArrowUpDownIcon from '@cardstack/boxel-icons/arrow-up-down';
 import CalendarClockIcon from '@cardstack/boxel-icons/calendar-clock';
 import PlusIcon from '@cardstack/boxel-icons/plus';
 import AuthedFetchTool from '@cardstack/boxel-host/tools/authed-fetch';
+import ListWaitingAutomationApprovalsTool from '@cardstack/boxel-host/tools/list-waiting-automation-approvals';
+import OpenSecureWindowTool from '@cardstack/boxel-host/tools/open-secure-window';
 import ShowCardTool from '@cardstack/boxel-host/tools/show-card';
 import { concat, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
@@ -162,9 +175,10 @@ function runsGoOn(automation: Automation) {
   );
 }
 
-// The automation's run in progress, when the run is waiting for batched AI
-// between passes and the automation's state has nothing more pressing to
-// say. A pause or a wait for key approval holds a waiting run too, so the
+// The automation's run in progress, when the run is between passes on
+// batched AI (waiting for the batched AI, or resuming with its next pass
+// queued) and the automation's state has nothing more pressing to say. A
+// pause or a wait for key approval holds a waiting run too, so the
 // automation's state says why. Waiting for credits doesn't hold the run, but
 // the payer has to add credits for the run's next pass to go on, so the
 // chip says that.
@@ -174,13 +188,17 @@ function runWaitingForBatchedAI(automation: Automation) {
 }
 
 // The automation's state as a chip. A running run reads as Running whatever
-// the row's state, and a run waiting for batched AI reads as Waiting for
-// batched AI while the automation is on, since the run is what a viewer
+// the row's state, and a run between passes on batched AI reads as Waiting
+// for batched AI, or as Resuming once its next pass is
+// queued, while the automation is on, since the run is what a viewer
 // watches.
 export function automationStateLook(automation: Automation): StateLook {
   let { attributes } = automation;
-  if (runWaitingForBatchedAI(automation)) {
-    return { label: 'Waiting for batched AI', tone: 'info', dot: true };
+  let betweenPasses = runWaitingForBatchedAI(automation);
+  if (betweenPasses) {
+    return betweenPasses.goingOn
+      ? { label: 'Resuming', tone: 'info', dot: true }
+      : { label: 'Waiting for batched AI', tone: 'info', dot: true };
   }
   if (attributes.currentRun && !attributes.currentRun.waiting) {
     return { label: 'Running', tone: 'info', dot: false };
@@ -227,6 +245,7 @@ const PAUSED_BECAUSE: Record<string, string> = {
     'Boxel paused the automation because someone archived this workspace.',
   'repeated-failures':
     'Boxel paused the automation after the automation’s runs failed several times in a row.',
+  'too-many-files': `Boxel paused the automation because the automation’s runs created too many files. An automation can keep up to ${AUTOMATION_FOLDER_FILE_LIMIT.toLocaleString('en-US')} files in one folder, and ${AUTOMATION_FILE_LIMIT.toLocaleString('en-US')} files in all.`,
   'invalid-declaration':
     'Boxel paused the automation because the automation’s settings have problems.',
 };
@@ -253,6 +272,7 @@ const PAUSED_SHORT: Record<string, string> = {
     'Paused: someone deleted a workspace the automation reads or writes',
   'realm-archived': 'Paused: someone archived this workspace',
   'repeated-failures': 'Paused: the runs failed several times in a row',
+  'too-many-files': 'Paused: the runs created too many files',
   'invalid-declaration': 'Paused: the automation’s settings have problems',
 };
 
@@ -292,6 +312,21 @@ function workspaceList(realms: readonly string[]): string {
   return realms.length === 1
     ? realms[0]!
     : `${realms.slice(0, -1).join(', ')} and ${realms[realms.length - 1]}`;
+}
+
+// A sentence, after a space, naming the folder where the automation created the
+// most files, so the payer knows where to delete, or '' when the notice names
+// none.
+function fullestFolder({ folder }: AutomationNotice): string {
+  if (!folder) {
+    return '';
+  }
+  let where = folder.path
+    ? `the folder “${folder.path}”`
+    : 'the workspace’s top folder';
+  let workspace = folder.realm ? ` of ${workspaceList([folder.realm])}` : '';
+  let files = `${folder.files.toLocaleString('en-US')} ${folder.files === 1 ? 'file' : 'files'}`;
+  return ` The fullest is ${where}${workspace}, with ${files} the automation created.`;
 }
 
 // `realms` names the workspaces the runs can't read, for a pause about them.
@@ -374,6 +409,11 @@ export function automationNoticeText(
         fix: notice.credential
           ? credentialFix(notice)
           : 'The payer should fix what the runs fail on, check the fix with a Preview, and then resume the automation.',
+      };
+    case 'too-many-files':
+      return {
+        happened: `${paused(notice.reason)}${fullestFolder(notice)}`,
+        fix: 'The payer should delete files the automation created, change the automation so that the automation creates fewer files, and then resume the automation.',
       };
     case 'payer-lost-access':
       return {
@@ -460,8 +500,8 @@ export function automationNoticeText(
       };
     case 'waiting-for-credits':
       return {
-        happened: `Boxel has paused every run of ${name} because the payer has no credits left.`,
-        fix: 'The payer should add credits, and then Boxel runs the automation at the next scheduled time.',
+        happened: `A run of ${name} didn’t start because the payer’s available credits were below one run’s minimum balance. Available credits are the payer’s balance less what the payer’s automation runs in flight, unsettled batched AI and uncharged file traffic hold.`,
+        fix: 'Boxel checks the payer’s available credits again each minute, and the automation runs again once they cover a run. The payer can add credits.',
       };
     case 'credential-rejected':
       return {
@@ -514,9 +554,15 @@ function credentialFix(notice: AutomationNotice): string {
 
 // Where a run in progress is: the milestone the script last reported, with
 // the last task the script reported inside the milestone, the milestone a
-// run waits for batched AI in, or, once the script is over, the commit.
+// run waits for batched AI in or resumes in after batched AI, or, once the
+// script is over, the commit.
 export function runningText(automation: Automation): string | undefined {
   let waiting = runWaitingForBatchedAI(automation);
+  if (waiting?.goingOn) {
+    return waiting.milestone
+      ? `Resuming in “${waiting.milestone}”`
+      : 'Resuming';
+  }
   if (waiting) {
     return waiting.milestone
       ? `Waiting for batched AI in “${waiting.milestone}”`
@@ -551,7 +597,7 @@ function glanceText(automation: Automation): string | undefined {
     case 'paused':
       return pausedBecause(automation);
     case 'waiting-for-credits':
-      return 'The payer has no credits left, so Boxel has paused every run';
+      return 'A run didn’t start because the payer’s available credits were below the run’s minimum balance; Boxel checks again each minute';
     case 'waiting-for-key-approval':
       return 'Boxel has paused every run until someone approves the automation’s use of each key';
     case 'done':
@@ -560,6 +606,109 @@ function glanceText(automation: Automation): string | undefined {
       return attributes.nextRun ? undefined : 'No scheduled run';
   }
 }
+
+// The console's filters, by what the realm's list says of each automation.
+type AutomationShow = 'all' | 'running' | 'attention' | 'paused' | 'failed';
+
+function automationShows(
+  show: AutomationShow,
+  automation: Automation,
+): boolean {
+  let { attributes } = automation;
+  switch (show) {
+    case 'running':
+      return Boolean(attributes.currentRun);
+    case 'attention':
+      return Boolean(attributes.notice?.forViewer);
+    case 'paused':
+      return attributes.switchedOn && attributes.state === 'paused';
+    case 'failed':
+      return attributes.lastResult === 'error';
+    default:
+      return true;
+  }
+}
+
+// The console's orders. Ties keep the realm's own order, by name.
+type AutomationSort = 'ran' | 'next' | 'changed';
+
+const AUTOMATION_SORTS: {
+  value: AutomationSort;
+  label: string;
+  phrase: string;
+}[] = [
+  {
+    value: 'ran',
+    label: 'Most recently run',
+    phrase: 'most recently run first',
+  },
+  {
+    value: 'next',
+    label: 'Soonest next run',
+    phrase: 'soonest next run first',
+  },
+  {
+    value: 'changed',
+    label: 'Most recently changed',
+    phrase: 'most recently changed first',
+  },
+];
+
+// When the automation's latest run started, or the last run finished, as
+// epoch ms, for Most recently run.
+function lastRunAt(automation: Automation): number {
+  let { currentRun, lastFinishedAt } = automation.attributes;
+  let at = Date.parse(currentRun?.startedAt ?? lastFinishedAt ?? '');
+  return Number.isFinite(at) ? at : -Infinity;
+}
+
+// The next run as one instant, so automations in different time zones sort
+// against each other; an automation with no run due sorts last.
+function nextRunAt(automation: Automation): number {
+  let { switchedOn, state, nextRun } = automation.attributes;
+  let at = switchedOn && state === 'active' ? Date.parse(nextRun ?? '') : NaN;
+  return Number.isFinite(at) ? at : Infinity;
+}
+
+function lastChangedAt(automation: Automation): number {
+  let at = Date.parse(automation.attributes.lastChangedAt ?? '');
+  return Number.isFinite(at) ? at : -Infinity;
+}
+
+function sortAutomations(
+  automations: Automation[],
+  sort: AutomationSort,
+): Automation[] {
+  let order = new Map(automations.map((a, i) => [a.id, i]));
+  let tie = (a: Automation, b: Automation) =>
+    order.get(a.id)! - order.get(b.id)!;
+  let by: (a: Automation, b: Automation) => number =
+    sort === 'next'
+      ? (a, b) => nextRunAt(a) - nextRunAt(b)
+      : sort === 'changed'
+        ? (a, b) => lastChangedAt(b) - lastChangedAt(a)
+        : (a, b) => lastRunAt(b) - lastRunAt(a);
+  // Two infinities of the same sign subtract to NaN, which reads as a tie.
+  return [...automations].sort((a, b) => by(a, b) || tie(a, b));
+}
+
+// The forms Show and Sort take as the section narrows, richest first, with
+// each form's starting width in rem; the row measures the real widths.
+const SHOW_FORMS: LayoutControlForm[] = [
+  { name: 'chips', minWidth: 32 },
+  { name: 'few', minWidth: 24 },
+  { name: 'fewest', minWidth: 9 },
+  { name: 'menu', minWidth: 0 },
+];
+const SORT_FORMS: LayoutControlForm[] = [
+  { name: 'labeled', minWidth: 16.5 },
+  { name: 'plain', minWidth: 13 },
+  { name: 'icon', minWidth: 2.5 },
+  { name: 'menu', minWidth: 0 },
+];
+
+// How many automations the console lists on a page.
+const AUTOMATION_PAGE_SIZE = 10;
 
 interface AutomationsFrameSignature {
   Args: { format: 'edit' | 'isolated' | undefined };
@@ -682,6 +831,10 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   @tracked private readersFailed = false;
   @tracked private loadFailed = false;
   @tracked private createFailed = false;
+  // The automations waiting for the viewer's key approval, grouped into one
+  // approval with what changed since the viewer last approved them and the
+  // code the approve page shows (ADR 039), rather than one notice each.
+  @tracked private waiting: WaitingApprovals | undefined;
   // The automation an automation card opened the console on, which the
   // console marks until someone opens another automation from the list.
   @tracked private focused: string | undefined;
@@ -690,6 +843,17 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   // automation card opened the console on, or the one a notice's Show asked
   // for.
   @tracked private toReveal: string | undefined;
+  @tracked private show: AutomationShow = 'all';
+  @tracked private sort: AutomationSort = 'ran';
+  @tracked private page = 1;
+  // The ids of the automations Show lists, in the order the reader last saw
+  // them sorted. The list is read again on every run event, and Most
+  // recently run moves an automation to the top when its run starts, so
+  // once the reader pages past the first page the section keeps this order
+  // until the reader changes Sort or Show or goes back to the first page.
+  // Otherwise a row could move onto a page the reader already read, and
+  // paging forward would skip it or show another row twice.
+  @tracked private heldOrder: string[] = [];
 
   // The last reveal request the section took, so a re-render never takes
   // the same request again.
@@ -755,6 +919,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
           // and says so, so that viewer sees no section.
           this.visible = document?.meta?.directWriter === true;
           this.automations = this.visible ? [...(document?.data ?? [])] : [];
+          this.holdOrder();
           this.readers =
             this.visible && readers.ok
               ? [
@@ -764,13 +929,14 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
               : [];
           this.readersFailed = this.visible && !readers.ok;
           this.loadFailed = false;
-          this.args.onNotices?.(this.noticed);
+          this.waiting = await this.readWaiting(realm);
+          this.args.onNotices?.(this.forViewer);
         } else if (result.status === 401 || result.status === 403) {
           this.visible = false;
           this.automations = [];
           this.readers = [];
           this.loadFailed = false;
-          this.args.onNotices?.(this.noticed);
+          this.args.onNotices?.(this.forViewer);
         } else {
           // A failed read says so with a way to try again, but only in a
           // section already showing: until the realm says the viewer is a
@@ -782,6 +948,61 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       }
     },
   );
+
+  // The automations waiting for the viewer's key approval, when any listed
+  // automation waits for a key approval at all. A failed read leaves each
+  // automation's own notice to say it waits.
+  private async readWaiting(realm: string) {
+    let toolContext = this.toolContext;
+    if (
+      !toolContext ||
+      !this.automations.some(
+        (automation) =>
+          automation.attributes.state === 'waiting-for-key-approval',
+      )
+    ) {
+      return undefined;
+    }
+    try {
+      let result = await new ListWaitingAutomationApprovalsTool(
+        toolContext,
+      ).execute({ realm });
+      return result.visible && result.automations.length > 0
+        ? {
+            automations: result.automations.map(
+              (a: { id: string; title?: string }) => ({
+                id: a.id,
+                title: a.title,
+              }),
+            ),
+            changes: [...result.changes],
+            code: result.code,
+          }
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Opens the approve page once for every automation waiting on the viewer.
+  // The page alone records the approval; the section reads the automations
+  // again from the events the approval sends.
+  private reviewWaiting = task(async () => {
+    let toolContext = this.toolContext;
+    let waiting = this.waiting;
+    if (!toolContext || !waiting) {
+      return;
+    }
+    await new OpenSecureWindowTool(toolContext).execute({
+      mode: 'approve',
+      automations: waiting.automations.map((a) => a.id),
+      reason: `Approve ${waiting.automations.length === 1 ? 'an automation' : `${waiting.automations.length} automations`} from Workspace settings`,
+    });
+  });
+
+  private openWaitingApproval = () => {
+    this.reviewWaiting.perform();
+  };
 
   // Makes a new automation in the realm through the store, with no round
   // trip through the realm's index, and opens it in its edit view in the
@@ -816,6 +1037,168 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
 
   private rowLabel = (automation: Automation) => automationTitle(automation);
 
+  private get showOptions() {
+    let count = (show: AutomationShow) =>
+      this.automations.filter((a) => automationShows(show, a)).length;
+    return [
+      { value: 'all', label: 'All', count: this.automations.length },
+      { value: 'running', label: 'Running now', count: count('running') },
+      {
+        value: 'attention',
+        label: 'Needs attention',
+        count: count('attention'),
+      },
+      { value: 'paused', label: 'Paused', count: count('paused') },
+      { value: 'failed', label: 'Failed', count: count('failed') },
+    ];
+  }
+
+  private get sortOptions() {
+    return AUTOMATION_SORTS.map(({ value, label }) => ({ value, label }));
+  }
+
+  // Show and Sort as the row's ⋯ menu lists them once they fold into it.
+  private get showChoices(): LayoutControlChoice[] {
+    return this.showOptions.map(({ value, label, count }) => ({
+      label: `${label} (${count})`,
+      value,
+      group: 'show',
+      checked: this.show === value,
+      onSelect: () => this.setShow(value),
+    }));
+  }
+
+  private get sortChoices(): LayoutControlChoice[] {
+    return AUTOMATION_SORTS.map(({ value, label }) => ({
+      label,
+      value,
+      group: 'sort',
+      checked: this.sort === value,
+      onSelect: () => this.setSort(value),
+    }));
+  }
+
+  // The automations Show lists, in the order the reader last saw them.
+  private get matches(): Automation[] {
+    let byId = new Map(this.automations.map((a) => [a.id, a]));
+    return this.heldOrder.flatMap((id) => byId.get(id) ?? []);
+  }
+
+  // The ids of the automations Show lists, in the chosen order.
+  private get sortedIds(): string[] {
+    return sortAutomations(
+      this.automations.filter((a) => automationShows(this.show, a)),
+      this.sort,
+    ).map((a) => a.id);
+  }
+
+  // Sorts the automations again, for a reader who changed Sort or Show or
+  // went back to the first page.
+  private resort() {
+    this.heldOrder = this.sortedIds;
+  }
+
+  // After a read, keeps the order the reader saw on a later page: an
+  // automation Show no longer lists drops out, and one it lists now for the
+  // first time goes after the others. On the first page, or when the list
+  // fits on one page, no row can move onto a page the reader already read,
+  // so the list is sorted again instead, and the order the reader pages
+  // forward from is the one the first page showed last.
+  private holdOrder() {
+    let sorted = this.sortedIds;
+    if (sorted.length <= AUTOMATION_PAGE_SIZE || this.currentPage === 1) {
+      this.heldOrder = sorted;
+      return;
+    }
+    let listed = new Set(sorted);
+    let kept = this.heldOrder.filter((id) => listed.has(id));
+    let seen = new Set(kept);
+    this.heldOrder = [...kept, ...sorted.filter((id) => !seen.has(id))];
+  }
+
+  private get pages(): number {
+    return Math.max(1, Math.ceil(this.matches.length / AUTOMATION_PAGE_SIZE));
+  }
+
+  // The page showing: the one holding the automation to reveal, while there
+  // is one, so the row the reveal scrolls to is listed.
+  private get currentPage(): number {
+    let index = this.toReveal
+      ? this.matches.findIndex((a) => a.id === this.toReveal)
+      : -1;
+    if (index >= 0) {
+      return Math.floor(index / AUTOMATION_PAGE_SIZE) + 1;
+    }
+    return Math.min(this.page, this.pages);
+  }
+
+  private get pageItems(): Automation[] {
+    let start = (this.currentPage - 1) * AUTOMATION_PAGE_SIZE;
+    return this.matches.slice(start, start + AUTOMATION_PAGE_SIZE);
+  }
+
+  private get paged(): boolean {
+    return this.pages > 1;
+  }
+
+  // A filter that matches nothing offers Clear filter in its empty state
+  // instead.
+  private get filtering(): boolean {
+    return this.show !== 'all' && this.matches.length > 0;
+  }
+
+  private get rangeLabel(): string {
+    let n = this.matches.length;
+    if (!n) {
+      return '0 automations';
+    }
+    if (n === 1) {
+      return '1 automation';
+    }
+    let start = (this.currentPage - 1) * AUTOMATION_PAGE_SIZE + 1;
+    let end = Math.min(n, start + AUTOMATION_PAGE_SIZE - 1);
+    let phrase = AUTOMATION_SORTS.find((s) => s.value === this.sort)!.phrase;
+    return `${start}–${end} of ${n}, ${phrase}`;
+  }
+
+  private setShow = (value: string) => {
+    this.show = (value || 'all') as AutomationShow;
+    this.page = 1;
+    this.resort();
+  };
+
+  private setSort = (value: string) => {
+    this.sort = (value || 'ran') as AutomationSort;
+    this.page = 1;
+    this.resort();
+  };
+
+  private setPage = (page: number) => {
+    this.page = page;
+    if (page === 1) {
+      this.resort();
+    }
+  };
+
+  private clearFilter = () => {
+    this.show = 'all';
+    this.page = 1;
+    this.resort();
+  };
+
+  // Shows every automation before revealing one, so no filter hides the
+  // automation's row.
+  private revealAutomation(automation: string) {
+    if (
+      !this.matches.some((a) => a.id === automation) &&
+      this.automations.some((a) => a.id === automation)
+    ) {
+      this.show = 'all';
+      this.resort();
+    }
+    this.toReveal = automation;
+  }
+
   // A click on an automation, or Enter on its row, opens the automation's
   // card in its isolated view.
   private openAutomation = (automation: Automation) => {
@@ -828,10 +1211,24 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   private isFocused = (automation: Automation) =>
     this.focused === automation.id;
 
-  // The listed automations with a notice for the viewer, in the list's order.
-  private get noticed(): Automation[] {
+  // The listed automations with a notice for the viewer, in the list's order,
+  // as the view around the section lists them at its top.
+  private get forViewer(): Automation[] {
     return this.automations.filter(
       (automation) => automation.attributes.notice?.forViewer,
+    );
+  }
+
+  // The notices the section lists itself. One waiting for the viewer's key
+  // approval is in the grouped approval instead.
+  private get noticed(): Automation[] {
+    let grouped = new Set(this.waiting?.automations.map((a) => a.id) ?? []);
+    return this.forViewer.filter(
+      (automation) =>
+        !(
+          automation.attributes.notice?.reason === 'waiting-for-key-approval' &&
+          grouped.has(automation.id)
+        ),
     );
   }
 
@@ -851,7 +1248,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   // A notice's Show: scrolls the automation's row into view, moves the list's
   // focus to the row, and marks the row.
   private revealNoticed = (automation: string) => {
-    this.toReveal = automation;
+    this.revealAutomation(automation);
   };
 
   // Takes each reveal request from the view around the section once, after
@@ -864,7 +1261,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       }
       this.takenRevealRequest = request;
       schedule('afterRender', () => {
-        this.toReveal = request.automation;
+        this.revealAutomation(request.automation);
       });
     },
   );
@@ -884,6 +1281,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
         if (removed || this.toReveal !== id) {
           return;
         }
+        // The page that holds the row stays showing once the reveal ends.
+        this.page = this.currentPage;
         this.toReveal = undefined;
         this.focused = id;
         element.scrollIntoView({ block: 'center' });
@@ -957,6 +1356,13 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                 </:action>
               </Alert>
             {{/if}}
+            {{#if this.waiting}}
+              <WaitingKeyApprovals
+                @waiting={{this.waiting}}
+                @busy={{this.reviewWaiting.isRunning}}
+                @onReview={{this.openWaitingApproval}}
+              />
+            {{/if}}
             {{#if this.listsNotices}}
               <RealmAutomationNotices
                 @noticed={{this.noticed}}
@@ -987,8 +1393,109 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                 the rows agree with the notices a view lists from the
                 same reads. }}
             {{#if this.automations.length}}
+              {{! As the section narrows, Show keeps its first chips and the
+                  chosen one behind +N, and Sort drops its visible label, then
+                  shows only its icon, before either folds into the row's ⋯
+                  menu. Sort folds first: the range line names the order, but
+                  nothing else says what Show lists. }}
+              <LayoutControl
+                @label='Find automations'
+                @overflowLabel='Show and sort'
+                role='search'
+                data-test-realm-automations-controls
+                as |lc|
+              >
+                <lc.Slot
+                  @id='show'
+                  @label='Show'
+                  @priority={{1}}
+                  @forms={{SHOW_FORMS}}
+                  @menuItems={{this.showChoices}}
+                  as |form|
+                >
+                  <FilterChips
+                    @options={{this.showOptions}}
+                    @value={{this.show}}
+                    @onValueChange={{this.setShow}}
+                    @label='Show'
+                    @display={{if (eq form 'chips') 'all' 'few'}}
+                    @visibleCount={{if (eq form 'fewest') 1 3}}
+                    data-test-realm-automations-show
+                  />
+                </lc.Slot>
+                <lc.Slot
+                  @id='sort'
+                  @label='Sort'
+                  @priority={{2}}
+                  @align='end'
+                  @forms={{SORT_FORMS}}
+                  @menuItems={{this.sortChoices}}
+                  as |form|
+                >
+                  {{#if (eq form 'labeled')}}
+                    <label class='sort'>
+                      <span class='sort-label'>Sort</span>
+                      <Select
+                        class='sort-select'
+                        @options={{this.sortOptions}}
+                        @value={{this.sort}}
+                        @onValueChange={{this.setSort}}
+                        data-test-realm-automations-sort
+                      />
+                    </label>
+                  {{else if (eq form 'icon')}}
+                    <Select
+                      @display='icon'
+                      @icon={{ArrowUpDownIcon}}
+                      @label='Sort'
+                      @options={{this.sortOptions}}
+                      @value={{this.sort}}
+                      @onValueChange={{this.setSort}}
+                      data-test-realm-automations-sort
+                    />
+                  {{else}}
+                    <Select
+                      class='sort-select'
+                      @label='Sort'
+                      @options={{this.sortOptions}}
+                      @value={{this.sort}}
+                      @onValueChange={{this.setSort}}
+                      data-test-realm-automations-sort
+                    />
+                  {{/if}}
+                </lc.Slot>
+              </LayoutControl>
+              <div class='results-head'>
+                <span class='range-line'>
+                  <span
+                    class='range'
+                    role='status'
+                    data-test-realm-automations-range
+                  >{{this.rangeLabel}}</span>
+                  {{#if this.filtering}}
+                    <Button
+                      @size='xs'
+                      @appearance='plain'
+                      {{on 'click' this.clearFilter}}
+                      data-test-realm-automations-clear-filter
+                    >
+                      Clear filter
+                    </Button>
+                  {{/if}}
+                </span>
+                {{#if this.paged}}
+                  <Pagination
+                    @pages={{this.pages}}
+                    @page={{this.currentPage}}
+                    @onPageChange={{this.setPage}}
+                    data-test-realm-automations-pagination
+                  />
+                {{/if}}
+              </div>
+            {{/if}}
+            {{#if this.pageItems.length}}
               <List
-                @items={{this.automations}}
+                @items={{this.pageItems}}
                 @label='Automations'
                 @rowLabel={{this.rowLabel}}
                 @divided={{false}}
@@ -1004,6 +1511,23 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                   />
                 </:item>
               </List>
+            {{else if this.automations.length}}
+              <EmptyState
+                @title='No automations match the filter'
+                @message='Clear the filter to list every automation in this workspace.'
+                @size='s'
+                data-test-realm-automations-no-match
+              >
+                <:action>
+                  <Button
+                    @size='s'
+                    {{on 'click' this.clearFilter}}
+                    data-test-realm-automations-no-match-clear
+                  >
+                    Clear filter
+                  </Button>
+                </:action>
+              </EmptyState>
             {{else if this.listsEmptyState}}
               <EmptyState
                 @title='No automations'
@@ -1095,6 +1619,38 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       }
       .realm-automations:not(:has(*)) {
         display: none;
+      }
+      .sort {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+      }
+      .sort-label {
+        font-size: var(--boxel-eyebrow-font-size);
+        font-weight: var(--boxel-eyebrow-font-weight);
+        line-height: var(--boxel-eyebrow-line-height);
+        letter-spacing: var(--boxel-eyebrow-letter-spacing);
+        text-transform: uppercase;
+        color: var(--muted-foreground);
+      }
+      .sort-select {
+        inline-size: 13rem;
+      }
+      .results-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--boxel-sp-xs);
+      }
+      .range-line {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+      }
+      .range {
+        color: var(--muted-foreground);
+        font-size: var(--boxel-font-size-sm);
       }
       .readers {
         display: grid;
@@ -1204,6 +1760,99 @@ export class RealmAutomationNotices extends GlimmerComponent<RealmAutomationNoti
   </template>
 }
 
+interface WaitingApprovals {
+  automations: { id: string; title: string | undefined }[];
+  // What changed since the viewer last approved them, as the short lines
+  // every surface shows.
+  changes: string[];
+  code: string | undefined;
+}
+
+interface WaitingKeyApprovalsSignature {
+  Args: { waiting: WaitingApprovals; busy: boolean; onReview: () => void };
+}
+
+// The automations waiting for the viewer's key approval, as one approval:
+// how many, what changed, and one button that opens the approve page for all
+// of them, which shows the same code.
+class WaitingKeyApprovals extends GlimmerComponent<WaitingKeyApprovalsSignature> {
+  private get count() {
+    return this.args.waiting.automations.length;
+  }
+
+  private get title() {
+    return this.count === 1
+      ? 'An automation waits for your key approval'
+      : `${this.count} automations wait for your key approval`;
+  }
+
+  private get names() {
+    return this.args.waiting.automations.map((a) => a.title ?? a.id).join(', ');
+  }
+
+  <template>
+    <Alert
+      @tone='warning'
+      @title={{this.title}}
+      data-test-waiting-key-approvals
+    >
+      <:default>
+        <div class='waiting'>
+          <p
+            class='names'
+            data-test-waiting-key-approvals-names
+          >{{this.names}}</p>
+          {{#if @waiting.changes.length}}
+            <ul class='changes' aria-label='What changed since you approved'>
+              {{#each @waiting.changes as |line|}}
+                <li data-test-waiting-key-approvals-change>{{line}}</li>
+              {{/each}}
+            </ul>
+          {{/if}}
+          {{#if @waiting.code}}
+            <p class='code' data-test-waiting-key-approvals-code>
+              Approve only if the Boxel popup shows code
+              <code>{{@waiting.code}}</code>. A different code means the popup
+              asks about something else.
+            </p>
+          {{/if}}
+        </div>
+      </:default>
+      <:action>
+        <Button
+          @size='s'
+          @busy={{@busy}}
+          {{on 'click' @onReview}}
+          data-test-waiting-key-approvals-review
+        >
+          {{if
+            (eq this.count 1)
+            'Review and approve…'
+            (concat 'Review and approve ' this.count '…')
+          }}
+        </Button>
+      </:action>
+    </Alert>
+    <style scoped>
+      .waiting {
+        display: grid;
+        gap: var(--boxel-sp-4xs);
+      }
+      .names,
+      .code {
+        margin: 0;
+      }
+      .changes {
+        margin: 0;
+        padding-inline-start: var(--boxel-sp);
+      }
+      .code code {
+        font-family: var(--font-mono);
+      }
+    </style>
+  </template>
+}
+
 interface AutomationGlanceSignature {
   Args: { automation: Automation };
 }
@@ -1222,11 +1871,13 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
   // The open batches of an automation whose runs go on, with no run
   // running, when the earliest deadline comes before the next run: the
   // automation's run waits on batched AI until then. Past the deadline, the
-  // run waits for the tick to start its next pass.
+  // run waits for the tick to start its next pass. A run whose next pass is
+  // queued waits on no batch, so the glance says where the run resumes.
   private get waitingBatches() {
     let { attributes } = this.args.automation;
     let batches =
-      (!attributes.currentRun || attributes.currentRun.waiting) &&
+      (!attributes.currentRun ||
+        (attributes.currentRun.waiting && !attributes.currentRun.goingOn)) &&
       runsGoOn(this.args.automation)
         ? attributes.openBatches
         : null;

@@ -1,4 +1,6 @@
 import { isStagedFile } from '../staged-file.ts';
+import type { DroppedField } from '../file-serializer.ts';
+import { RESOURCE_ALREADY_EXISTS_TITLE } from '../constants.ts';
 import {
   computeContentHash,
   computeContentHashFromRanges,
@@ -8,15 +10,9 @@ import type { PolicyAuditOptions } from '../policy-share-audit.ts';
 import type { WriteContext } from '../realm-history.ts';
 import type { AutomationRunWrite } from '../automation-files.ts';
 import { isCardResource } from '../resource-types.ts';
+import { RealmPaths, reservedPathReason, type LocalPath } from '../paths.ts';
 import {
-  CAPTURE_SERVING_PREFIX,
-  PARTIAL_WRITE_SUFFIX,
-  RealmPaths,
-  isCaptureServingPath,
-  isPartialWritePath,
-  type LocalPath,
-} from '../paths.ts';
-import {
+  assertCreationPathAllowed,
   createIdentity,
   includedResources,
   localIdOf,
@@ -43,7 +39,10 @@ import {
 } from './executors.ts';
 import { isSplicedSource, type SplicedSource } from '../spliced-content.ts';
 import { emitOperationPerf } from './telemetry.ts';
-import { withLocksAfterDrain } from '../drain-before-locks.ts';
+import {
+  StagingWaitLimit,
+  withLocksAfterDrain,
+} from '../drain-before-locks.ts';
 import {
   OperationFailure,
   isOperationFailure,
@@ -137,6 +136,13 @@ export interface BatchCore {
   // terms. Absent, the batch refuses it as a reserved path (422
   // `invalid-params`). `reason` says which reservation the path falls under.
   reservedWriteRefusal?(localPath: LocalPath, reason: string): OperationFailure;
+  // The refusal of a staged write beneath `holder`, a file this core already
+  // holds, in this core's own terms. Absent, the batch refuses it as
+  // conflicting entries (400 `invalid-params`).
+  fileBeneathAFileRefusal?(
+    localPath: LocalPath,
+    holder: LocalPath,
+  ): Promise<OperationFailure>;
   // Waits for the indexing already in flight that can move what this batch
   // resolves. A card's serialization resolves the definitions its type is
   // built from, and a module written moments earlier may still be indexing,
@@ -149,10 +155,32 @@ export interface BatchCore {
   // indexing skips this too — see `CommitBatchOptions.waitForIndex`, which
   // owns that trade.
   //
+  // A batch that reads index rows as well — `readsIndexedValues`, set for one
+  // holding a program transform — also waits for every pass over changed
+  // modules to settle, not just for its definitions to be dropped. Those
+  // passes re-render the module's dependents, and until they do a dependent's
+  // row holds the computed values the old module produced (see
+  // `indexedCardValues`).
+  //
   // Undefined when nothing it covers is in flight, the realm gate's own
   // contract, so the coordinator can re-check synchronously once it holds its
   // locks (see `withLocksAfterDrain`).
-  drainIndexing(): Promise<void> | undefined;
+  //
+  // `dependsOnModules` narrows the wait for whole module passes to passes over
+  // modules the batch's read cards were built from (see
+  // `indexedModuleDependencies`).
+  drainIndexing(opts?: {
+    readsIndexedValues?: boolean;
+    dependsOnModules?: { modules: Set<string>; asOf: number };
+  }): Promise<void> | undefined;
+  // The modules the index rows of these cards name, resolved and without
+  // their extensions, with the realm's pass count they were read against
+  // (passes registered after it are waited for whole). Undefined when there
+  // is nothing to narrow or the index cannot say for one of the cards.
+  // Absent, a batch that reads index rows waits for every module pass to end.
+  indexedModuleDependencies?(
+    urls: URL[],
+  ): Promise<{ modules: Set<string>; asOf: number } | undefined>;
   // Whether the realm's ignore rules exclude this URL. An ignored file is
   // never visited by indexing, so it never gets an index row.
   isIgnored(url: URL): Promise<boolean>;
@@ -169,9 +197,13 @@ export interface BatchCore {
   // layered from. Called inside the lock, so
   // no other writer of these files can move the row underneath the batch —
   // but the row is the index as it stands, not as some other card's pending
-  // fan-out will leave it. A program reads indexed values eventually
-  // consistently, and a row that is absent or not yet caught up is reported
-  // as such rather than waited for.
+  // fan-out will leave it. A program reads other cards' edits eventually
+  // consistently, and a row that is absent is reported as such rather than
+  // waited for. A change to the card's own module is the exception, because
+  // it leaves the row stale with no sign of it: a computed the old module left
+  // empty is missing from the row just as one it did not declare is. So a
+  // batch that reads this drains every pass over changed modules to its end
+  // first (see `drainIndexing`).
   indexedCardValues(url: URL): Promise<IndexedCardValues | undefined>;
 
   // The realm's unlocked commit: writes, additions to the end of a file, and
@@ -206,6 +238,10 @@ export interface BatchCore {
       // a slow write — so the commit marks them on the caller's timeline
       // rather than leaving the caller one bucket it cannot read.
       stageCursor?: StageCursor;
+      // The batch's limit on waiting for indexing in flight before staging,
+      // which the commit's own gate draws on too. See
+      // `CommitBatchOptions.stagingWaitLimitMs`.
+      stagingWaitLimit?: StagingWaitLimit;
       // Called once the commit's bytes are durable and before it indexes
       // them, so a caller holding write locks over those files can end its
       // critical section at the boundary the locks are actually for.
@@ -230,6 +266,7 @@ export interface BatchCore {
   serializeCard(
     doc: LooseSingleCardDocument,
     relativeTo: URL,
+    onDropped?: (dropped: DroppedField) => void,
   ): Promise<LooseSingleCardDocument>;
   codeRefKey(codeRef: CodeRef, relativeTo: URL): string;
   resolveModuleId(
@@ -245,6 +282,10 @@ export interface BatchCore {
     codeRef: CodeRef,
     relativeTo: URL,
   ): Promise<Definition | undefined>;
+  lookupAdoptionChain(
+    codeRef: CodeRef,
+    relativeTo: URL,
+  ): Promise<string[] | undefined>;
   // The realm's own settings, as `realmConfig()` answers with them. A realm
   // that declares none answers with an empty map, which is what tells a
   // program naming a setting that this realm has none.
@@ -301,6 +342,21 @@ export interface CommitBatchOptions {
   // isn't signed in is counted against their address's budget: only a batch
   // that would otherwise commit costs them anything.
   beforeCommit?: () => Promise<void>;
+  // Whether an entry's `baseVersion` must still hold for the batch to commit.
+  // Set, a batch with any entry whose base version differs from the version
+  // its card held when the batch started is refused whole with 412
+  // `version-conflict`, naming every such entry and that version, and nothing
+  // is written. Absent, a moved base is applied and answers
+  // `baseMatched: false`, which leaves what it means to the caller.
+  //
+  // Set, the version at the start of the batch is also what `baseMatched`
+  // reports against, rather than the version the entry staged over. The two
+  // differ only for an entry composed over an earlier entry's change to the
+  // same card, whose staged-over version no file ever held and so no caller
+  // could have read. Every entry that names a base version is checked,
+  // including one whose result reports no `baseMatched` because a later entry
+  // removed its card; an entry that names none is not checked.
+  enforceBaseVersions?: boolean;
   // Whether to return only once the batch's index job has landed. Waiting is
   // the default: a caller that reports a version and a generation per entry
   // needs the generation, and a caller reading the cards back needs the rows.
@@ -336,8 +392,14 @@ export interface CommitBatchOptions {
   // HTTP bounds it, so a stalled pool costs them a pending generation rather
   // than a write that never answers. It bounds only the batch's own pass: the
   // drain ahead of staging is what the batch's serialization resolves
-  // against.
+  // against, and has a limit of its own (`stagingWaitLimitMs`).
   indexWaitBudgetMs?: number;
+  // The longest a batch that waits for indexing spends, in all, on the drain
+  // ahead of staging, in milliseconds. Past it the batch is refused with
+  // `staging-wait-timeout`, a 503 with `Retry-After`, having written nothing:
+  // every drain, the commit's own gate included, comes before its first byte.
+  // Absent, it waits for as long as the passes it drains take.
+  stagingWaitLimitMs?: number;
   // When false, the batch is written and indexed as usual but announces
   // nothing to the realm's subscribers. For writers replacing a realm's
   // content out of band, whose subscribers pick it up on their next load
@@ -384,7 +446,9 @@ export interface CommitBatchOptions {
   // mints is stored under an id the realm mints instead. The `lid` still names
   // the card inside the batch: it is the key another entry links to it by, and
   // the one its result is reported under. It does not name the file, though
-  // it is held to the rule a card's id is, as any caller's is.
+  // it is held to the rule a card's id is, as any caller's is. A creation path
+  // still names its card's file, and is refused unless the create allows one
+  // (see `assertCreationPathAllowed`).
   //
   // It is for a caller the realm ACL won't let read the realm. What a create
   // answers depends on what is stored where it lands: it mints a card where
@@ -515,11 +579,17 @@ export async function commitBatch(
   // read before widening or removing either copy.
   //
   // The set it waits on is narrower too: only passes that touched an
-  // executable module or the realm's config document — the two things a
-  // batch resolves out of the index rather than off disk. An instance-only
-  // fan-out moves neither, so no batch has a reason to wait for one, which
-  // is what keeps a hub card's fan-out from gating every other writer in
-  // the realm.
+  // executable module or the realm's config document — the module's
+  // definitions, which a batch resolves through the definition cache, and the
+  // config document's row, which it reads out of the index. A module pass is
+  // waited for only until its definitions are dropped, unless the batch holds
+  // a transform: a transform reads computed values off the card's index row,
+  // which the pass's re-render of the module's dependents brings up to date,
+  // so such a batch waits for the whole pass of a module the transformed
+  // cards were built from, and for any other module pass only as long as an
+  // update would. An instance-only fan-out moves
+  // none of these, so no batch has a reason to wait for one, which is what
+  // keeps a hub card's fan-out from gating every other writer in the realm.
   //
   // So this is not reserved for entries that serialize nothing. A caller
   // whose response does not read indexed state can take it, and a
@@ -533,7 +603,38 @@ export async function commitBatch(
   // gate applies the same rule to a commit that only removes files, so such
   // a batch waits for no indexing at all, inside its locks or out.
   let drains = opts.waitForIndex !== false && entries.some(stagesContent);
-  let drain = () => (drains ? core.drainIndexing() : undefined);
+  let readCards = entries.flatMap((entry) =>
+    entry.op === 'transform' ? [new URL(entry.href)] : [],
+  );
+  let readsIndexedValues = readCards.length > 0;
+  // Read once, before the first wait. The set can move under the batch — a
+  // pass it waits for can add an import — but only through a pass, and every
+  // module pass registered after the read is waited for to its end, so the
+  // modules such a pass adds are covered without reading the rows again.
+  let dependsOnModules =
+    drains && readsIndexedValues
+      ? await core.indexedModuleDependencies?.(readCards)
+      : undefined;
+  let drain = () =>
+    drains
+      ? core.drainIndexing(
+          readsIndexedValues
+            ? {
+                readsIndexedValues: true,
+                ...(dependsOnModules ? { dependsOnModules } : {}),
+              }
+            : undefined,
+        )
+      : undefined;
+  // One limit for every wait below, the commit's own gate included.
+  let stagingWaitLimit =
+    drains && opts.stagingWaitLimitMs !== undefined
+      ? new StagingWaitLimit(opts.stagingWaitLimitMs)
+      : undefined;
+  let waitFor = (pending: Promise<void>) =>
+    timed('drain', () =>
+      stagingWaitLimit ? stagingWaitLimit.wait(pending) : pending,
+    );
   return await withLocksAfterDrain({
     drain,
     lock: (fn) => core.withWriteLocks(lockPaths(entries, paths, lids), fn),
@@ -541,13 +642,13 @@ export async function commitBatch(
     // needs is told apart from one waiting on indexing — from the handler the
     // two are otherwise indistinguishable.
     onLocked: (waitedMs) => timings?.add('lock', waitedMs),
-    onDrain: (pending) => timed('drain', () => pending),
+    onDrain: waitFor,
     run: async (releaseLocks) => {
       // What the re-check left: nothing, unless a pass kept registering
       // between the drain and the locks for every turn the writer was given.
       let pending = drain();
       if (pending) {
-        await timed('drain', () => pending);
+        await waitFor(pending);
       }
       // After the drain, so the state a precondition reads is the realm as this
       // batch is about to change it, and before staging, so a refusal costs
@@ -555,17 +656,23 @@ export async function commitBatch(
       await opts.precondition?.();
       let staged: StagedChange[];
       let baseHashes: (string | undefined)[];
+      // What each entry's `baseVersion` is compared against: the version it
+      // staged over, or, for a batch that enforces base versions, the version
+      // its card held when the batch started (see `stageBatch`).
+      let matchedAgainst: (string | undefined)[];
       // Stamped from a `finally`: an entry that cannot be carried out throws
       // from the staging work, and a write that failed is exactly the one whose
       // time someone is trying to account for.
       let stageStart = Date.now();
       try {
-        ({ staged, baseHashes } = await stageBatch(
+        let startHashes: (string | undefined)[] | undefined;
+        ({ staged, baseHashes, startHashes } = await stageBatch(
           core,
           planned,
           opts,
           realmConfig,
         ));
+        matchedAgainst = startHashes ?? baseHashes;
         // First, because linking a side-load to the card already stored
         // takes its write out of the batch, and the checks after it have to
         // see the batch that will commit.
@@ -574,6 +681,11 @@ export async function commitBatch(
         assertLinkedCardsSurvive(staged, paths, positions);
         assertWritesFit(core, staged, positions);
         await assertRemovalsAllowed(core, paths, staged, positions);
+        // Last, so a stale base is the only thing wrong with a batch it
+        // refuses: a caller that re-reads and resends has nothing else to fix.
+        if (opts.enforceBaseVersions) {
+          assertBaseVersionsHold(entries, staged, matchedAgainst, positions);
+        }
       } finally {
         timings?.add('stage', Date.now() - stageStart);
       }
@@ -593,10 +705,12 @@ export async function commitBatch(
           entries,
           staged,
           baseHashes,
+          matchedAgainst,
           positions,
           opts,
           cursor,
           releaseLocks,
+          stagingWaitLimit,
         );
       } finally {
         cursor?.mark('commit');
@@ -719,9 +833,16 @@ function planBatch(
 async function stageBatch(
   core: BatchCore,
   { paths, tree, entries, positions, lids, foreignLids }: PlannedBatch,
-  opts: Pick<CommitBatchOptions, 'actor' | 'foreignSideLoadLink'>,
+  opts: Pick<
+    CommitBatchOptions,
+    'actor' | 'foreignSideLoadLink' | 'enforceBaseVersions'
+  >,
   realmConfig: () => Promise<Record<string, JsonValue>>,
-): Promise<{ staged: StagedChange[]; baseHashes: (string | undefined)[] }> {
+): Promise<{
+  staged: StagedChange[];
+  baseHashes: (string | undefined)[];
+  startHashes?: (string | undefined)[];
+}> {
   // Filled by position rather than appended to: a parallel group's members
   // finish in whatever order their work takes, and everything downstream
   // reads these in the order the caller sent them.
@@ -732,6 +853,15 @@ async function stageBatch(
   // entry to touch a file merged over.
   let baseHashes: (string | undefined)[] = new Array(entries.length);
   let { stored, storedMeta } = await readPreState(core, entries, paths);
+  // The realm as the batch found it, kept for a batch that enforces base
+  // versions: such a batch compares each entry against the version its card
+  // held here, which is the version a caller can have read. `stored` moves as
+  // entries compose, and an entry composed over an earlier one's staged bytes
+  // merged over a version no file ever held. Copied rather than shared because
+  // `compose` replaces these maps' values as the batch stages.
+  let atStart = opts.enforceBaseVersions
+    ? { stored: new Map(stored), storedMeta: new Map(storedMeta) }
+    : undefined;
   // The cards the batch read before any entry staged, which is how an
   // entry admitted under the lock tells a card an earlier entry removed
   // from one the batch never read.
@@ -775,6 +905,7 @@ async function stageBatch(
           storedLink: core.storedLink,
           resolvedLink: core.resolvedLink,
           lookupDefinition: core.lookupDefinition,
+          lookupAdoptionChain: core.lookupAdoptionChain,
         });
       return entry.admit
         ? stageAdmitted(entry, entry.admit, position, stage, () =>
@@ -783,7 +914,16 @@ async function stageBatch(
         : stage();
     },
   });
-  return { staged, baseHashes };
+  if (!atStart) {
+    return { staged, baseHashes };
+  }
+  let startHashes = staged.map((change) =>
+    change.primaryPath
+      ? (atStart.stored.get(change.primaryPath)?.contentHash ??
+        atStart.storedMeta.get(change.primaryPath)?.contentHash)
+      : undefined,
+  );
+  return { staged, baseHashes, startHashes };
 }
 
 // The position each entry is reported under, in batch order.
@@ -1422,6 +1562,49 @@ function assertVersionable(entry: BatchEntry, position: EntryPosition): void {
   });
 }
 
+// Refuse the batch when any entry's `baseVersion` differs from the version its
+// card held when the batch started (see
+// `CommitBatchOptions.enforceBaseVersions`). One refusal names every stale
+// entry, with the version it sent and the version its target holds, so a
+// caller re-reads all of them at once instead of discovering them one resend
+// at a time.
+function assertBaseVersionsHold(
+  entries: readonly BatchEntry[],
+  staged: readonly StagedChange[],
+  matchedAgainst: readonly (string | undefined)[],
+  positions: readonly EntryPosition[],
+): void {
+  let stale = entries.flatMap((entry, index) => {
+    let { baseVersion } = entry;
+    if (baseVersion === undefined || matchedAgainst[index] === baseVersion) {
+      return [];
+    }
+    let version = matchedAgainst[index];
+    return [
+      {
+        entry: positions[index],
+        id: staged[index].id,
+        baseVersion,
+        ...(version === undefined ? {} : { version }),
+      },
+    ];
+  });
+  if (stale.length === 0) {
+    return;
+  }
+  let named = stale.map((each) => each.entry).join(', ');
+  throw new OperationFailure({
+    status: 412,
+    code: 'version-conflict',
+    title: 'Base version moved',
+    detail:
+      `${stale.length === 1 ? 'entry' : 'entries'} ${named} ` +
+      `${stale.length === 1 ? 'names a base version its target has' : 'name base versions their targets have'} ` +
+      `moved from; nothing was written`,
+    meta: { entry: stale[0].entry, stale },
+  });
+}
+
 function atEntry(err: unknown, position: EntryPosition): OperationFailure {
   if (isOperationFailure(err)) {
     return new OperationFailure({
@@ -1596,6 +1779,9 @@ function indexLids(
       // identities staging will ask for and refuses a malformed payload in
       // the same terms.
       if (entry.op === 'create') {
+        // Checked for every create, not only one a later entry can link to:
+        // staging places an unnamed card at its creation path too.
+        assertCreationPathAllowed(entry, { mintIds });
         let primaryLid = localIdOf(entry);
         if (primaryLid !== undefined) {
           claim(
@@ -1795,6 +1981,10 @@ function targetRead(
   } catch {
     return undefined;
   }
+  if (entry.op === 'delete' && entry.rawSource) {
+    // Whether the path holds a file is all a verbatim removal asks.
+    return { path: localPath, form: 'meta' };
+  }
   if (entry.op !== 'update' || entry.content === undefined) {
     return { path: cardSourcePath(localPath), form: 'text' };
   }
@@ -1856,8 +2046,7 @@ function cardSourcePathOf(
 
 // A batch is the third way into a realm, after direct writes and `/_atomic`,
 // so it holds its staged writes to the same reservations both of those refuse
-// — read from `isCaptureServingPath` and `isPartialWritePath`, which state
-// them once for all three. Removals are not covered, deliberately: they are
+// — read from `reservedPathReason`, which states them once for all three. Removals are not covered, deliberately: they are
 // the recovery path for anything already stored under either name, which is
 // why the other two admit them as well. A core that answers reserved writes
 // in its own terms (`BatchCore.reservedWriteRefusal`) gives the refusal.
@@ -1868,12 +2057,7 @@ function assertWritesAllowed(
 ): void {
   for (let [index, change] of staged.entries()) {
     for (let write of [...change.writes, ...change.appends]) {
-      let reserved = isCaptureServingPath(write.path)
-        ? `"${CAPTURE_SERVING_PREFIX}" is reserved for serving captures`
-        : isPartialWritePath(write.path)
-          ? `"${PARTIAL_WRITE_SUFFIX}" names a file the realm is part-way ` +
-            `through writing, which is no part of the realm`
-          : undefined;
+      let reserved = reservedPathReason(write.path);
       if (reserved) {
         throw atEntry(
           core.reservedWriteRefusal?.(write.path, reserved) ??
@@ -2101,7 +2285,7 @@ async function settleDestinations(
         throw new OperationFailure({
           status: 409,
           code: 'invalid-params',
-          title: 'Resource already exists',
+          title: RESOURCE_ALREADY_EXISTS_TITLE,
           detail:
             `a card is already stored at ${path}; a create mints a card ` +
             `rather than replacing one`,
@@ -2112,7 +2296,7 @@ async function settleDestinations(
       throw new OperationFailure({
         status: 409,
         code: 'invalid-params',
-        title: 'Resource already exists',
+        title: RESOURCE_ALREADY_EXISTS_TITLE,
         detail:
           `the linked card included in this save as "${lid}" would be ` +
           `stored at ${path}, where a card of another type is already ` +
@@ -2308,11 +2492,102 @@ function adoptsFromOf(content: string): CodeRef | undefined {
     : undefined;
 }
 
+// A file and a file stored beneath it can't both land, since the one path
+// would have to be a file and the directory holding the other. The realm
+// writes a batch's files one at a time, so a commit that reached the pair
+// would store the files ahead of the one that fails and leave them unindexed.
+// Refused here instead, whichever entry comes first, while the realm is still
+// untouched. Entries reach such a pair only through paths their caller names.
+//
+// The file above can also be one already stored rather than one the batch
+// writes, and is refused the same way. That holds even when an entry removes
+// it: the realm writes a batch's files before it removes any, so the stored
+// file is still there when the one beneath it is written. `fileExists` is true
+// of a directory too, which is what every other ancestor is, so a stored
+// ancestor counts only when it reads as a file.
+async function assertNoFileBeneathAFile(
+  core: BatchCore,
+  writes: Map<LocalPath, StagedContent>,
+  appends: Map<LocalPath, string>,
+  writtenBy: Map<LocalPath, number>,
+  appendedBy: Map<LocalPath, number>,
+  positions: readonly EntryPosition[],
+): Promise<void> {
+  let files = new Map<LocalPath, number>();
+  for (let path of appends.keys()) {
+    files.set(path, appendedBy.get(path)!);
+  }
+  for (let path of writes.keys()) {
+    files.set(path, writtenBy.get(path)!);
+  }
+  for (let [path, index] of files) {
+    let segments = path.split('/');
+    for (let depth = 1; depth < segments.length; depth++) {
+      let holder = segments.slice(0, depth).join('/') as LocalPath;
+      let owner = files.get(holder);
+      if (owner === undefined) {
+        continue;
+      }
+      let holderFirst = owner <= index;
+      let earlier = holderFirst
+        ? { index: owner, path: holder }
+        : { index, path };
+      let later = holderFirst
+        ? { index, path }
+        : { index: owner, path: holder };
+      throw new OperationFailure({
+        status: 400,
+        code: 'invalid-params',
+        title: 'Conflicting entries',
+        detail:
+          `entry ${positions[earlier.index]} writes ${earlier.path} and ` +
+          `entry ${positions[later.index]} writes ${later.path}; ${holder} ` +
+          `can't be both a file and the directory ${path} is stored in`,
+        meta: {
+          entry: positions[later.index],
+          conflictsWith: positions[earlier.index],
+        },
+      });
+    }
+  }
+  let storedFile = new Map<LocalPath, Promise<boolean>>();
+  for (let [path, index] of files) {
+    let segments = path.split('/');
+    for (let depth = 1; depth < segments.length; depth++) {
+      let holder = segments.slice(0, depth).join('/') as LocalPath;
+      let isFile = storedFile.get(holder);
+      if (!isFile) {
+        isFile = (async () =>
+          (await core.fileExists(holder)) &&
+          (await core.readSourceFile(holder)) !== undefined)();
+        storedFile.set(holder, isFile);
+      }
+      if (!(await isFile)) {
+        continue;
+      }
+      let refusal = await core.fileBeneathAFileRefusal?.(path, holder);
+      if (refusal) {
+        throw refusal;
+      }
+      throw new OperationFailure({
+        status: 400,
+        code: 'invalid-params',
+        title: 'Conflicting entries',
+        detail:
+          `entry ${positions[index]} writes ${path}, but ${holder} is a ` +
+          `stored file, so it can't be the directory ${path} is stored in`,
+        meta: { entry: positions[index] },
+      });
+    }
+  }
+}
+
 async function commitStaged(
   core: BatchCore,
   entries: BatchEntry[],
   staged: StagedChange[],
   baseHashes: (string | undefined)[],
+  matchedAgainst: readonly (string | undefined)[],
   positions: readonly EntryPosition[],
   opts: CommitBatchOptions,
   stageCursor: StageCursor | undefined,
@@ -2322,6 +2597,9 @@ async function commitStaged(
   // and reads nothing off them: the results are assembled from what this batch
   // staged and what the commit returned.
   releaseLocks: () => void,
+  // What is left of the batch's limit on waiting before staging, for the
+  // commit's own gate (`CommitBatchOptions.stagingWaitLimitMs`).
+  stagingWaitLimit?: StagingWaitLimit,
 ): Promise<BatchEntryResult[]> {
   // One entry per file, in batch order. Two entries may name one card, and
   // the second built on the first rather than racing it — it merged over the
@@ -2378,6 +2656,25 @@ async function commitStaged(
         });
       }
       let owner = writtenBy.get(write.path);
+      if (owner !== undefined && change.mints.includes(write.path)) {
+        // A create mints a card rather than replacing one, and that holds for
+        // a card an earlier entry in the batch staged as much as for a stored
+        // one, which `settleDestinations` refuses. Two creates reach one path
+        // only when a caller names it: a creation path, or one that matches
+        // where another entry's local id lands. Letting the later one land
+        // would replace the earlier entry's card while both reported it
+        // created, under one id.
+        throw new OperationFailure({
+          status: 409,
+          code: 'invalid-params',
+          title: RESOURCE_ALREADY_EXISTS_TITLE,
+          detail:
+            `entry ${positions[index]} creates ${write.path}, which entry ` +
+            `${positions[owner]} also writes; a create mints a card rather ` +
+            `than replacing one`,
+          meta: { entry: positions[index], conflictsWith: positions[owner] },
+        });
+      }
       if (owner !== undefined && change.replacesContent) {
         // Two entries changing one card compose because the later one merges
         // over what the earlier staged. A replacement of a file's content
@@ -2452,6 +2749,14 @@ async function commitStaged(
       appends.delete(path);
     }
   }
+  await assertNoFileBeneathAFile(
+    core,
+    writes,
+    appends,
+    writtenBy,
+    appendedBy,
+    positions,
+  );
   let deletes = [...deleted];
   // The file list is assembled, so the window that closes here is that
   // assembly and the refusals above it. Closed before the realm is reached
@@ -2501,6 +2806,7 @@ async function commitStaged(
       ...(opts.automationRun ? { automationRun: opts.automationRun } : {}),
       ...(opts.policyAudit ? { policyAudit: opts.policyAudit } : {}),
       ...(stageCursor ? { stageCursor } : {}),
+      ...(stagingWaitLimit ? { stagingWaitLimit } : {}),
       onDurable: releaseLocks,
     },
   );
@@ -2569,13 +2875,26 @@ async function commitStaged(
         ...(opts.reportStoredContent
           ? { storedContent: primaryContent(change) }
           : {}),
+        ...(change.droppedAttributes
+          ? { droppedAttributes: change.droppedAttributes }
+          : {}),
+        ...(change.droppedRelationships
+          ? { droppedRelationships: change.droppedRelationships }
+          : {}),
+        ...(change.droppedFieldsTruncated
+          ? { droppedFieldsTruncated: change.droppedFieldsTruncated }
+          : {}),
         ...(change.diagnostics ? { diagnostics: change.diagnostics } : {}),
         // Compared against the fingerprint the file carried before the commit,
-        // read inside this same lock. A mismatch is not an error — the write
-        // happened, and what a moved base means is the caller's to decide.
+        // read inside this same lock: the version the entry staged over, or,
+        // for a batch that enforces base versions, the version the card held
+        // when the batch started. Such a batch was refused before the commit
+        // on any mismatch, so it only ever reports `true` here. Otherwise a
+        // mismatch is not an error — the write happened, and what a moved
+        // base means is the caller's to decide.
         ...(baseVersion === undefined
           ? {}
-          : { baseMatched: baseHashes[index] === baseVersion }),
+          : { baseMatched: matchedAgainst[index] === baseVersion }),
       },
     };
   });

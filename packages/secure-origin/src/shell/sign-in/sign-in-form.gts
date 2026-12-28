@@ -19,6 +19,7 @@ import { Input } from '@cardstack/pretui/components/input';
 import { bool } from '@cardstack/pretui/helpers';
 import SignInScreen from '../../screens/sign-in.gts';
 import { navigation } from '../navigation.js';
+import { submittedForm } from '../submitted-form.ts';
 import { asSentence, signInFailed } from '../sign-in-copy.js';
 import { cliParams, pageURL } from '../urls.js';
 
@@ -51,6 +52,10 @@ interface Signature {
     // Whether the heading takes focus in place of the first field: for a
     // page that falls back to a sign-in from something the user was in.
     focusTitle?: boolean;
+    // Whether Google shows its account chooser even when the browser is
+    // signed in to one Google account: for adding another Boxel account, or
+    // signing in again as a kept one.
+    chooseGoogleAccount?: boolean;
   };
   // What signing in grants, under the heading, in place of the line
   // inviting a new user to start with Google.
@@ -64,6 +69,8 @@ const Fields: TemplateOnlyComponent<{
     password: string;
     onUsername: (value: string) => void;
     onPassword: (value: string) => void;
+    usernameError?: string;
+    passwordError?: string;
     focusUsername: boolean;
     focusPassword: boolean;
   };
@@ -77,8 +84,11 @@ const Fields: TemplateOnlyComponent<{
       @controlId={{controlId}}
       @type='text'
       autocomplete='username'
-      @placeholder='Your email address'
+      placeholder='Your email address'
       @value={{@username}}
+      @invalid={{if @usernameError true false}}
+      @errorMessage={{@usernameError}}
+      @announceErrors={{true}}
       @onInput={{@onUsername}}
       name='username'
       data-test-secure-username
@@ -94,8 +104,11 @@ const Fields: TemplateOnlyComponent<{
       @controlId={{controlId}}
       @type='password'
       autocomplete='current-password'
-      @placeholder='Your password'
+      placeholder='Your password'
       @value={{@password}}
+      @invalid={{if @passwordError true false}}
+      @errorMessage={{@passwordError}}
+      @announceErrors={{true}}
       @onInput={{@onPassword}}
       name='password'
       data-test-secure-password
@@ -114,7 +127,7 @@ export default class SignInForm extends Component<Signature> {
         @google={{bool this.state.google}}
         @googleSubtitle={{bool this.state.google}}
         @startingGoogle={{this.state.startingGoogle}}
-        @submitDisabled={{this.submitDisabled}}
+        @submitDisabled={{this.state.submitting}}
         @submitting={{this.state.submitting}}
         @error={{this.state.error}}
         @onSubmit={{this.submit}}
@@ -131,6 +144,8 @@ export default class SignInForm extends Component<Signature> {
             @password={{this.state.password}}
             @onUsername={{this.setUsername}}
             @onPassword={{this.setPassword}}
+            @usernameError={{this.state.usernameError}}
+            @passwordError={{this.state.passwordError}}
             @focusUsername={{this.focusUsername}}
             @focusPassword={{this.focusPassword}}
           />
@@ -142,7 +157,7 @@ export default class SignInForm extends Component<Signature> {
         @google={{bool this.state.google}}
         @googleSubtitle={{bool this.state.google}}
         @startingGoogle={{this.state.startingGoogle}}
-        @submitDisabled={{this.submitDisabled}}
+        @submitDisabled={{this.state.submitting}}
         @submitting={{this.state.submitting}}
         @error={{this.state.error}}
         @onSubmit={{this.submit}}
@@ -157,6 +172,8 @@ export default class SignInForm extends Component<Signature> {
           @password={{this.state.password}}
           @onUsername={{this.setUsername}}
           @onPassword={{this.setPassword}}
+          @usernameError={{this.state.usernameError}}
+          @passwordError={{this.state.passwordError}}
           @focusUsername={{this.focusUsername}}
           @focusPassword={{this.focusPassword}}
         />
@@ -169,6 +186,8 @@ export default class SignInForm extends Component<Signature> {
     password: '',
     submitting: false,
     error: undefined as string | undefined,
+    usernameError: undefined as string | undefined,
+    passwordError: undefined as string | undefined,
     google: undefined as unknown,
     startingGoogle: false,
   });
@@ -187,15 +206,6 @@ export default class SignInForm extends Component<Signature> {
     this.state.google = await googleSignInConfig(this.args.config);
   }
 
-  // Sign In waits for both fields, as the app's does.
-  private get submitDisabled() {
-    return (
-      this.state.submitting ||
-      !this.state.username.trim() ||
-      !this.state.password
-    );
-  }
-
   // The pages a sign-in links to carry the CLI along, so finishing there
   // still hands the CLI its session.
   private get pageParams() {
@@ -206,11 +216,13 @@ export default class SignInForm extends Component<Signature> {
   private setUsername = (value: string) => {
     this.state.username = value;
     this.state.error = undefined;
+    this.state.usernameError = undefined;
   };
 
   private setPassword = (value: string) => {
     this.state.password = value;
     this.state.error = undefined;
+    this.state.passwordError = undefined;
   };
 
   private forgotPassword = () => {
@@ -223,7 +235,25 @@ export default class SignInForm extends Component<Signature> {
 
   private submit = async (event: Event) => {
     event.preventDefault();
-    if (this.submitDisabled) {
+    if (this.state.submitting) {
+      return;
+    }
+    let form = submittedForm(event);
+    let username = form.value('username');
+    let password = form.value('password');
+    this.state.username = username;
+    this.state.password = password;
+    this.state.usernameError = username.trim()
+      ? undefined
+      : 'Enter your email address or username.';
+    this.state.passwordError = password ? undefined : 'Enter your password.';
+    let missing = this.state.usernameError
+      ? 'username'
+      : this.state.passwordError
+        ? 'password'
+        : undefined;
+    if (missing) {
+      form.focus(missing);
       return;
     }
     this.state.submitting = true;
@@ -231,10 +261,9 @@ export default class SignInForm extends Component<Signature> {
     let session;
     try {
       session = await signInWithPassword(this.args.config, {
-        username: this.state.username,
-        password: this.state.password,
+        username,
+        password,
         client: this.args.client,
-        registrationToken: undefined,
       });
     } catch (e) {
       this.state.error = signInFailed(e);
@@ -254,13 +283,17 @@ export default class SignInForm extends Component<Signature> {
     this.state.error = undefined;
     try {
       navigation.assign(
-        await beginGoogleSignIn(this.state.google, {
-          client: this.args.client,
-          cli: this.args.cli,
-          username: this.args.username,
-          interaction: this.args.interaction,
-          page: this.args.oauthPage,
-        }),
+        await beginGoogleSignIn(
+          this.state.google,
+          {
+            client: this.args.client,
+            cli: this.args.cli,
+            username: this.args.username,
+            interaction: this.args.interaction,
+            page: this.args.oauthPage,
+          },
+          { chooseAccount: this.args.chooseGoogleAccount },
+        ),
       );
     } catch (e: any) {
       this.state.error = asSentence(e.message);

@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import { RealmPaths, ri } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../lib/host-base-tool';
@@ -53,6 +55,10 @@ export default class CopyCardToRealmTool extends HostBaseTool<
     let newCardId = await this.store.create(doc, {
       realm: targetRealm,
       localDir,
+      clientRequestId: this.aiWriteClientRequestId(
+        'copy-card',
+        `instance:${uuidv4()}`,
+      ),
     });
     if (typeof newCardId !== 'string') {
       throw new Error(

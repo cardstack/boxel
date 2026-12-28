@@ -346,59 +346,6 @@ export function readOpenRouterBatch(
   };
 }
 
-// The most batches one page of OpenRouter's batch list holds.
-export const OPENROUTER_BATCH_LIST_PAGE_SIZE = 100;
-
-// A page of OpenRouter's batch list, newest first, for the batches created
-// after `createdAfter`, continuing after the batch `after` names.
-export function openRouterBatchListURL({
-  createdAfter,
-  after,
-}: {
-  createdAfter: Date;
-  after?: string;
-}): string {
-  let url = new URL(OPENROUTER_BATCHES_URL);
-  url.searchParams.set('limit', String(OPENROUTER_BATCH_LIST_PAGE_SIZE));
-  url.searchParams.set(
-    'created_after',
-    String(Math.floor(createdAfter.getTime() / 1000)),
-  );
-  if (after) {
-    url.searchParams.set('after', after);
-  }
-  return url.href;
-}
-
-// The Sentry message the settle job reports each listed batch with no
-// `ai_batches` row under. The batch's id is the event's `ai-batch-id` tag.
-export const UNRECORDED_AI_BATCH_MESSAGE =
-  'An OpenRouter batch has no ai_batches row, so nothing bills it';
-
-// Reads a page of OpenRouter's batch list, or undefined when the answer isn't
-// one. `lastId` is what the next page continues after, while `hasMore`.
-export function readOpenRouterBatchList(
-  json: unknown,
-):
-  | { batches: OpenRouterBatch[]; lastId: string | null; hasMore: boolean }
-  | undefined {
-  if (!json || typeof json !== 'object' || Array.isArray(json)) {
-    return undefined;
-  }
-  let list = json as Record<string, unknown>;
-  if (!Array.isArray(list.data)) {
-    return undefined;
-  }
-  let batches = list.data
-    .map((item) => readOpenRouterBatch(item))
-    .filter((batch): batch is OpenRouterBatch => batch !== undefined);
-  return {
-    batches,
-    lastId: typeof list.last_id === 'string' ? list.last_id : null,
-    hasMore: list.has_more === true,
-  };
-}
-
 function unixTime(value: unknown): Date | null {
   return typeof value === 'number' && Number.isFinite(value)
     ? new Date(value * 1000)

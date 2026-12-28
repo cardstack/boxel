@@ -282,6 +282,11 @@ export class OpenSecureWindowInput extends CardDef {
   // The `approve` mode's automation card: the window approves every key
   // approval the switched-on automation is missing that the user can give.
   @field automation = contains(StringField);
+  // The `approve` mode's automation cards, all in one workspace: the window
+  // approves them in one confirmation, showing what changed since the user
+  // last approved them and the code `list-waiting-automation-approvals`
+  // answered.
+  @field automations = containsMany(StringField);
   // The `connect` mode's connection to sign in again: the key id of one of
   // the user's connections that its service no longer accepts.
   @field reconnect = contains(StringField);
@@ -343,6 +348,34 @@ export class RealmKeyShareField extends FieldDef {
 export class RealmKeySharesResult extends CardDef {
   @field visible = contains(BooleanField);
   @field shares = containsMany(RealmKeyShareField);
+}
+
+// The workspace whose waiting automations to list, or, with `automation` (its
+// card id), that one automation alone. The code covers exactly the automations
+// listed, so it matches a popup opened for the same ones.
+export class WaitingAutomationApprovalsInput extends CardDef {
+  @field realm = contains(StringField);
+  @field automation = contains(StringField);
+}
+
+// The automations of a workspace that wait for key approvals the user can
+// give, each by its card and title.
+export class WaitingAutomationField extends FieldDef {
+  @field id = contains(StringField);
+  @field title = contains(StringField);
+}
+
+// A workspace's automations waiting for the user's key approval, what changed
+// in them since the user last approved them, as short lines, and the code the
+// approve page shows beside its Approve button. `visible` is false when the
+// user isn't one of the workspace's direct writers.
+export class WaitingAutomationApprovalsResult extends CardDef {
+  @field visible = contains(BooleanField);
+  @field automations = containsMany(WaitingAutomationField);
+  @field changes = containsMany(StringField);
+  @field code = contains(StringField);
+  @field calls = contains(NumberField);
+  @field remaining = contains(NumberField);
 }
 
 export class KeyShareInput extends CardDef {
@@ -774,6 +807,10 @@ export class RunRealmCodeResult extends CardDef {
   // or `Switched on <card> (active)`. Each spends, and stays done when the
   // run fails later.
   @field automationActions = containsMany(StringField);
+  // What the script's `realm.hostURLs` calls changed, in order, one line
+  // each, such as `Mounted <url>`. Each changes what visitors can open, and
+  // stays done when the run fails later.
+  @field hostURLActions = containsMany(StringField);
   // The `realm.index` calls the script made, in order, such as `reindex` or
   // `invalidate <paths>`. The realm server does the indexing after each call.
   @field indexActions = containsMany(StringField);
@@ -815,6 +852,7 @@ export class RunRealmCodeResult extends CardDef {
       !this.createdWorkspaces?.length &&
       !this.deletedWorkspaces?.length &&
       !this.automationActions?.length &&
+      !this.hostURLActions?.length &&
       !this.failedUiActions.length &&
       !this.showError
     );
@@ -859,6 +897,12 @@ export class RunRealmCodeResult extends CardDef {
         {{/each}}
         {{#each @model.automationActions as |line|}}
           <div class='line' data-test-realm-code-automation-action>
+            <span class='glyph done' aria-hidden='true'>✓</span>
+            <span class='text'>{{line}}</span>
+          </div>
+        {{/each}}
+        {{#each @model.hostURLActions as |line|}}
+          <div class='line' data-test-realm-code-host-url-action>
             <span class='glyph done' aria-hidden='true'>✓</span>
             <span class='text'>{{line}}</span>
           </div>
@@ -1281,6 +1325,11 @@ export class ListingCreateInput extends CardDef {
   @field targetRealm = contains(RealmField);
 }
 
+// The card whose version history to open, by its URL.
+export class OpenCardHistoryInput extends CardDef {
+  @field cardId = contains(StringField);
+}
+
 export class ListingCreateResult extends CardDef {
   @field listing = linksTo(CardDef);
 }
@@ -1443,10 +1492,12 @@ export class ExecuteAtomicOperationsResult extends CardDef {
 // One invocation of one operation a card's type declares. 'payload' carries
 // the operation's params, keyed exactly as its 'params' schema names them.
 //
-// The operation is reached through exactly one of 'cardId' and 'type'. A card
-// id names a card to act on, and through that card's class its type. 'type'
-// names the type itself, by module and export, for an operation that acts on
-// a type - such as a create - where no card of it is at hand.
+// The operation is reached through 'cardId' or 'type'. A card id names a card
+// to act on, and through that card's class its type. 'type' alone names the
+// type itself, by module and export, for an operation that acts on a type -
+// such as a create - where no card of it is at hand. Beside 'cardId', 'type'
+// names the card's type for a card the user can't read, whose class the host
+// can't learn from the card.
 //
 // 'realm' is where a type's operation runs, so a call naming 'type' needs it.
 // With 'cardId' it is read only for the plain 'create', as where the minted
@@ -1634,6 +1685,10 @@ export class AuthedFetchInput extends CardDef {
   @field url = contains(StringField);
   @field method = contains(StringField);
   @field acceptHeader = contains(StringField);
+  // The request's body, sent as given, and its media type. A request with no
+  // body sends no `Content-Type`.
+  @field body = contains(StringField);
+  @field contentType = contains(StringField);
 }
 
 export class AuthedFetchResult extends CardDef {

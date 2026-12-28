@@ -14,6 +14,7 @@ import {
   Deferred,
   streamSpliced,
   unixTime,
+  type LintArgs,
   type LintResult,
 } from '@cardstack/runtime-common';
 import { computeContentHash } from '@cardstack/runtime-common/content-hash';
@@ -230,6 +231,9 @@ export class TestRealmAdapter implements RealmAdapter {
     }
   }
 
+  // Nothing outside this process writes the files.
+  async revalidateDirectory(_path: LocalPath): Promise<void> {}
+
   async exists(path: LocalPath): Promise<boolean> {
     try {
       this.#traverseExisting(path.split('/'));
@@ -263,7 +267,7 @@ export class TestRealmAdapter implements RealmAdapter {
 
     let value = content.content;
 
-    let fileRefContent: string | Uint8Array = '';
+    let fileRefContent: string | Uint8Array;
 
     if (value instanceof Uint8Array) {
       fileRefContent = value;
@@ -303,6 +307,17 @@ export class TestRealmAdapter implements RealmAdapter {
 
     if (fileRefContent === shimmedModuleIndicator) {
       fileRef[Symbol.for('shimmed-module')] = value as object;
+    } else {
+      // The realm fingerprints a file it streams through its ranges, and
+      // validates on the whole second of its modification time without them.
+      // A shimmed module goes without: its text is the same for every module.
+      fileRef.createRangeStream = (start, end) => {
+        let bytes =
+          fileRefContent instanceof Uint8Array
+            ? fileRefContent
+            : new TextEncoder().encode(fileRefContent);
+        return new Blob([bytes.slice(start, end + 1)]).stream();
+      };
     }
 
     return fileRef;
@@ -620,12 +635,9 @@ export class TestRealmAdapter implements RealmAdapter {
     this.#subscriber = undefined;
   }
 
-  async lintStub(
-    request: Request,
-    _requestContext: RequestContext,
-  ): Promise<LintResult> {
+  async lintStub({ source }: LintArgs): Promise<LintResult> {
     return {
-      output: await request.text(),
+      output: source,
       fixed: false,
       messages: [],
     };

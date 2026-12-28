@@ -370,6 +370,25 @@ export function identifyCard(
   }
 }
 
+// A class and each one it descends from, up to `BaseDef`, with the ref that
+// names it. A class its module doesn't export is always the ancestor of the
+// class before it: `identifyCard` names one only once something has reached it
+// through another class, by whichever class that was, so its answer depends on
+// what else has been loaded. Empty when `card` itself has no ref.
+export function identifyLineage(
+  card: typeof BaseDef,
+): { card: typeof BaseDef; ref: CodeRef }[] {
+  let lineage: { card: typeof BaseDef; ref: CodeRef }[] = [];
+  let current: unknown = card;
+  let ref = identifyCard(card);
+  while (ref && isBaseDef(current)) {
+    lineage.push({ card: current, ref });
+    current = Reflect.getPrototypeOf(current);
+    ref = identify(current) ?? { type: 'ancestorOf', card: ref };
+  }
+  return lineage;
+}
+
 export function getField<T extends BaseDef>(
   instanceOrClass: T | typeof BaseDef,
   fieldName: string,
@@ -580,12 +599,11 @@ export async function getNarrowestType(
   type: CodeRef,
   loader: Loader,
 ) {
-  let narrowTypeExists = false;
   // Since the only place this function is used is inside of the spec preview,
   // We use isCardDef (a shortcut) because it's a faster check to determine if `typeConstraint` is in the same inheritance chain as `type`
   // As `type` is always a card, checking that the typeConstraint isCardDef is a sufficient condition
   // TODO: This will have to be made more generic in consideration of other scenarios. This commit shows a solution that was more generic https://github.com/cardstack/boxel/pull/2105/commits/02e8408b776f4dea179978271b6f1febc0246f9b
-  narrowTypeExists = (await isCardDef(typeConstraint, loader)) ?? false;
+  let narrowTypeExists = (await isCardDef(typeConstraint, loader)) ?? false;
   let narrowestType =
     narrowTypeExists && typeConstraint ? typeConstraint : type;
   return narrowestType;

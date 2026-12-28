@@ -1,7 +1,10 @@
-import { logger } from '@cardstack/runtime-common';
+import { logger, type RealmFileRewrite } from '@cardstack/runtime-common';
 import {
   BROADCAST_REALM_EVENT,
   postWorkerRequest,
+  REWRITE_REALM_FILES,
+  type RewriteRealmFilesAnswer,
+  type RewriteRealmFilesPayload,
   type WorkerRequestBody,
 } from '@cardstack/runtime-common/worker-request';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
@@ -232,4 +235,52 @@ export function dispatchWorkerRequest(
       );
       return Promise.resolve(false);
   }
+}
+
+// Asks the realm server to rewrite files of a realm on the platform's behalf,
+// for a job, which gets the answer: what was done with each file, or why the
+// rewrite was refused. It runs in the worker itself, since the manager's
+// bridge carries nothing back. Anything short of an answer throws, and the job
+// decides whether to send the rewrite again, which is safe: a file an earlier
+// attempt wrote comes back as already applied.
+export async function requestRealmRewrite({
+  realmURL,
+  files,
+  urlMappings,
+  secret,
+  fetch = globalThis.fetch,
+}: {
+  realmURL: string;
+  files: RealmFileRewrite[];
+  urlMappings: [URL | string, URL][];
+  secret: string;
+  fetch?: typeof globalThis.fetch;
+}): Promise<RewriteRealmFilesAnswer> {
+  let target = resolveWorkerRealmEventTarget(urlMappings, realmURL);
+  if (!target) {
+    throw new Error(`no realm server is configured for realm ${realmURL}`);
+  }
+  let response = await postWorkerRequest({
+    realmServerURL: target.origin,
+    secret,
+    type: REWRITE_REALM_FILES,
+    payload: {
+      realmURL: target.realmURL,
+      files,
+    } satisfies RewriteRealmFilesPayload,
+    fetch,
+  });
+  let body = await response.text();
+  let answer: Partial<RewriteRealmFilesAnswer> | undefined;
+  try {
+    answer = JSON.parse(body);
+  } catch {
+    // Not the realm server's answer: a proxy's error page, say.
+  }
+  if (answer?.kind === 'rewritten' || answer?.kind === 'refused') {
+    return answer as RewriteRealmFilesAnswer;
+  }
+  throw new Error(
+    `the realm server answered a rewrite of ${target.realmURL} with ${response.status}: ${body.slice(0, 500)}`,
+  );
 }

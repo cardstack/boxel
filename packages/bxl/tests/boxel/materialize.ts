@@ -243,6 +243,51 @@ check('the stamp alone materializes nested contains shapes', () => {
   strictEqual(out.badge!.text, 'warm');
 });
 
+// ---------------------------------------------------------------- Values the program read
+
+// A built value may hold values the card already has: an instance of the
+// field's class or of a subclass, and a primitive field's own object.
+
+class StampedHotBadge extends StampedBadge {
+  heat: number = 0;
+}
+class StampedDate extends StampedBase {}
+Object.defineProperty(StampedDate, Symbol.for('cardstack-primitive'), {
+  value: undefined,
+});
+class StampedEvent extends StampedBase {
+  badge: StampedBadge | null = null;
+  badges: StampedBadge[] = [];
+  on: Date | null = null;
+}
+stampedFieldMaps.set(StampedEvent, {
+  badge: { fieldType: 'contains', card: StampedBadge },
+  badges: { fieldType: 'containsMany', card: StampedBadge },
+  on: { fieldType: 'contains', card: StampedDate },
+});
+
+check('a value read from the card keeps its class inside a built one', () => {
+  const badge = Object.assign(new StampedHotBadge(), { text: 'hot', heat: 9 });
+  const on = new Date(0);
+  const compute = expression(jq`{ badge: .badge, badges: [.badge], on: .on }`, {
+    as: StampedEvent,
+  });
+  const out = compute.call({ badge, on }) as StampedEvent;
+  ok(out instanceof StampedEvent);
+  strictEqual(out.badge, badge);
+  strictEqual(out.badges[0], badge);
+  strictEqual(out.on, on);
+});
+
+check('a value read from the card is returned as it is', () => {
+  const badge = Object.assign(new StampedHotBadge(), { text: 'hot' });
+  const compute = expression(jq`.badge // { text: "none" }`, {
+    as: StampedBadge,
+  });
+  strictEqual(compute.call({ badge }), badge);
+  strictEqual((compute.call({ badge: null }) as StampedBadge).text, 'none');
+});
+
 console.log(
   `BXL Boxel materialize-as fallback: ${pass}/${pass + fail} cases passed`,
 );

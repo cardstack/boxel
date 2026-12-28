@@ -325,13 +325,35 @@ export async function readLastRunMilestones(
   return run ? await milestonesOf(dbAdapter, run, Date.now()) : undefined;
 }
 
-// The automation's run in progress, with its milestones so far: a run that
-// is running, or one waiting for batched AI between passes (ADR 030 §1.2),
-// whose last milestone is the one its pass sent the batched AI requests
-// from. A waiting run holds no queue job, so another of the automation's runs
-// can run meanwhile; the running run is the one in progress then. A running
-// run's milestone reads as `current`, with the time spent in it so far. A
-// Preview in progress is left out, as in `readLastRunMilestones`.
+// Whether a run (its `automation_runs` row aliased `alias`, or unaliased)
+// is in progress, as the automation's surfaces show it: running, waiting for
+// batched AI between passes (ADR 030 §1.2), or pending after such a wait.
+// A run whose wait is over is pending, with its next pass's job queued,
+// until a worker takes the job; it has waited on a batch
+// (`overlay_base_attempt` is set), and its milestones so far stay with it,
+// so it is still the run in progress, in the milestone it waited in. A run
+// pending for its first pass hasn't started, and isn't.
+export function runInProgress(alias?: string): string {
+  let column = (name: string) => (alias ? `${alias}.${name}` : name);
+  return `(${column('state')} IN ('running', 'waiting') OR (${column('state')} = 'pending' AND ${column('overlay_base_attempt')} IS NOT NULL))`;
+}
+
+// The order the automation's runs in progress are picked in, first first: a
+// running run, then a run whose next pass is queued, then a run waiting for
+// batched AI, each the latest started first. A waiting run holds no queue
+// job, so another of the automation's runs can run, or have its pass queued,
+// meanwhile.
+export function runInProgressOrder(alias?: string): string {
+  let column = (name: string) => (alias ? `${alias}.${name}` : name);
+  return `CASE ${column('state')} WHEN 'running' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, ${column('started_at')} DESC NULLS LAST, ${column('id')}`;
+}
+
+// The automation's run in progress (`runInProgress`), with its milestones so
+// far. A waiting run's last milestone is the one its pass sent the batched
+// AI requests from, and a run whose next pass is queued is still in that
+// milestone. A running run's milestone reads as `current`, with the time
+// spent in it so far. A Preview in progress is left out, as in
+// `readLastRunMilestones`.
 export async function readCurrentRunMilestones(
   dbAdapter: DBAdapter,
   automationId: RealmResourceIdentifier,
@@ -340,8 +362,8 @@ export async function readCurrentRunMilestones(
   let [run] = (await query(dbAdapter, [
     `SELECT ${RUN_COLUMNS} FROM automation_runs WHERE automation_id =`,
     param(automationId),
-    "AND state IN ('running', 'waiting') AND NOT dry_run",
-    "ORDER BY state = 'running' DESC, started_at DESC NULLS LAST, id LIMIT 1",
+    `AND ${runInProgress()} AND NOT dry_run`,
+    `ORDER BY ${runInProgressOrder()} LIMIT 1`,
   ])) as unknown as RunRow[];
   return run ? await milestonesOf(dbAdapter, run, now) : undefined;
 }

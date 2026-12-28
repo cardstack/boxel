@@ -1,6 +1,9 @@
 import 'decorator-transforms/globals';
 import './lib/public-path'; // this should be first
 import './lib/setup-globals'; // This should be second
+// Offers the prerender server its run channel while the app boots, before
+// any card module can load.
+import './lib/run-channel';
 import './deprecation-workflow';
 import Application from '@ember/application';
 import setupInspector from '@embroider/legacy-inspector-support/ember-source-4.12';

@@ -1,4 +1,4 @@
-import { type PickerOption, Picker } from '@cardstack/boxel-ui/components';
+import { Picker, type PickerOption } from '@cardstack/boxel-ui/components';
 import { validateSelectAllOption } from '@cardstack/boxel-ui/components/picker/index';
 import {
   click,

@@ -4,8 +4,9 @@ import { service } from '@ember/service';
 
 import { Resource } from 'ember-modify-based-class-resource';
 
+import type { HostURL } from '@cardstack/runtime-common/realm-operations';
+
 import type HostURLService from '@cardstack/host/services/host-url-service';
-import type { HostURL } from '@cardstack/host/services/realm-server';
 
 interface Args {
   named: { realmURL: string | undefined; owner: Owner };

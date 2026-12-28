@@ -8,6 +8,7 @@ import type { PgAdapter } from '@cardstack/postgres';
 import {
   insertPermissions,
   removeRealmPermissions,
+  VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { removeRealmDatabaseArtifacts } from '../handlers/realm-destruction-utils.ts';
 import {
@@ -1108,7 +1109,11 @@ module(basename(import.meta.filename), function () {
       let shareId = await sharedId();
       let elsewhere = await sharedId(OWNER, 'Elsewhere', OTHER_REALM);
       await removeRealmPermissions(dbAdapter, new URL(REALM));
-      await removeRealmDatabaseArtifacts({ dbAdapter, realmURL: REALM });
+      await removeRealmDatabaseArtifacts({
+        dbAdapter,
+        realmURL: REALM,
+        virtualNetwork: new VirtualNetwork(),
+      });
       assert.strictEqual(await shareState(shareId), undefined);
       let [{ count }] = await dbAdapter.execute(
         `SELECT COUNT(*)::int AS count FROM key_share_notices WHERE share_id = $1`,

@@ -4,7 +4,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import FreestyleUsage from 'ember-freestyle/components/freestyle/usage';
 
-import { type FittedFormatId, cn, fittedFormatById } from '../../helpers.gts';
+import { cn, fittedFormatById, type FittedFormatId } from '../../helpers.gts';
 import {
   Card as CardIcon,
   Grid3x3 as GridIcon,
@@ -16,10 +16,10 @@ import type { ViewItem } from '../view-selector/index.gts';
 import ViewSelector from '../view-selector/index.gts';
 import { KanbanColumnConfigSidebar } from './column-config-sidebar.gts';
 import {
-  type KanbanColumnConfig,
-  type KanbanPlacement,
   autoPlaceKanban,
   cardsInColumn,
+  type KanbanColumnConfig,
+  type KanbanPlacement,
 } from './engine.ts';
 import { KanbanPlane } from './plane.gts';
 

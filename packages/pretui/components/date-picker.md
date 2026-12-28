@@ -36,7 +36,7 @@ What is right: `aria-haspopup="dialog"` and `aria-expanded` are both present on 
 
 Gaps, and they stack:
 
-- **The Popover's own gaps are inherited.** Focus is not moved into the panel on open and not restored to the trigger on close, and **Escape only works once focus is already inside the panel** — so opening the calendar with the keyboard and pressing Escape does nothing. For a date picker that is a genuine trap: the user has opened a surface they cannot dismiss without tabbing into it first.
+- **Opening moves focus to the calendar's first control, a month button, not the selected day** as APG's date picker dialog does. Focus handling otherwise comes from Popover: Escape closes it from anywhere, and closing it, by Escape, the backdrop or a pick, returns focus to the trigger.
 - **All of Calendar's keyboard gaps apply**: Arrow keys only, no Home/End, no Page Up/Down for month, no Shift+Page for year, and no live-region announcement of month changes.
 - **Typed input is not validated or parsed against the calendar.** The trigger is an `Input`; what happens when a user types "next tuesday" or "3/4/26" into it is unspecified by the component, and there is no `aria-invalid`, no error message, and no format hint. **WCAG 3.3.2** wants the expected format stated — use **FormField**'s `@description`.
 - **No accessible name of its own, and no `controlId` arg to wire one.** Unlike **Input**, this component does not accept an id for a wrapper's `<label for>`, so outside a labelling wrapper the name has to arrive as an `aria-label` through `...attributes`.

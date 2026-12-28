@@ -546,6 +546,10 @@ export interface OperationsOptions {
   // default, in which case the realm waits for the write's own pass — for a
   // few seconds at most, past which it answers as if this were set.
   skipIndexWait?: boolean;
+  // The id a write is sent with, which the realm stamps on the index event
+  // it produces. A host that sends writes for someone else, such as the AI
+  // assistant, names the write by it. Each write mints its own otherwise.
+  clientRequestId?: string;
 }
 
 export interface OperationsEnvironment {
@@ -586,14 +590,26 @@ const SCOPE: Readonly<Record<BaseOperation, 'instance' | 'type'>> = {
   query: 'type',
   // Invocable in both scopes; see `carriesMember`.
   callApi: 'instance',
+  readHistory: 'instance',
+  readAtRevision: 'instance',
+  dryRunRevert: 'instance',
+  revertHistory: 'instance',
 };
 
-// The behaviors reached somewhere other than a batch, which therefore have no
-// member at all: stored bytes are served by the card source and byte routes.
-// Their absence is the API — a member that only ever threw would be a name
-// TypeScript has to hide and a caller can only reach through a cast, which
-// says less than not being there.
-const REACHED_ELSEWHERE: readonly BaseOperation[] = ['readSource'];
+// The behaviors reached somewhere other than a card's or file's bucket, which
+// therefore have no member at all: stored bytes are served by the card source
+// and byte routes, and a realm's history is read by path, through an
+// `/_operations` entry that names the path, never through the card a path
+// holds. Their absence is the API — a member that only ever threw would be a
+// name TypeScript has to hide and a caller can only reach through a cast,
+// which says less than not being there.
+const REACHED_ELSEWHERE: readonly BaseOperation[] = [
+  'readSource',
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
+];
 
 // A base behavior with no declaration on it runs whatever the realm's own
 // executor does, and a transform's executor runs a program — which a batch
@@ -718,14 +734,17 @@ async function invokeOne(
   }
   let optimistic = optimisticCandidate(subject, info, name, entry);
   let skipIndexWait = isWrite(info.base) && env.options?.skipIndexWait;
+  let clientRequestId =
+    travelsAsWrite(info.base) && env.options?.clientRequestId;
   let answer = await env.transport.send(
     realmURL,
     travelsAsWrite(info.base) ? 'POST' : 'QUERY',
     { 'boxel:operations': [entry] },
-    optimistic || skipIndexWait
+    optimistic || skipIndexWait || clientRequestId
       ? {
           ...(optimistic ? { optimistic } : {}),
           ...(skipIndexWait ? { skipIndexWait: true } : {}),
+          ...(clientRequestId ? { clientRequestId } : {}),
         }
       : undefined,
   );
@@ -1434,16 +1453,18 @@ async function sendBatch(
   // because the caller asked for its answer in a shape nothing can read.
   let projection = projectionOf(root.batch, returned, 'an atomic() builder');
   let skipIndexWait = root.writes && env.options?.skipIndexWait;
+  let clientRequestId = root.writes && env.options?.clientRequestId;
   let answer = await env.transport.send(
     root.batch.realmURL,
     root.writes ? 'POST' : 'QUERY',
     { 'boxel:operations': root.members.map((member) => member.wire) },
-    root.batch.adopted.length || skipIndexWait
+    root.batch.adopted.length || skipIndexWait || clientRequestId
       ? {
           ...(root.batch.adopted.length
             ? { adopted: [...root.batch.adopted] }
             : {}),
           ...(skipIndexWait ? { skipIndexWait: true } : {}),
+          ...(clientRequestId ? { clientRequestId } : {}),
         }
       : undefined,
   );

@@ -5,19 +5,10 @@ import { getOwner, setOwner } from '@ember/owner';
 import { service } from '@ember/service';
 import { cached, tracked } from '@glimmer/tracking';
 
-import ArchiveIcon from '@cardstack/boxel-icons/archive';
-import CopyIcon from '@cardstack/boxel-icons/copy';
-import FileSettingsIcon from '@cardstack/boxel-icons/file-settings';
-import RefreshIcon from '@cardstack/boxel-icons/refresh-cw';
-import IconTrash from '@cardstack/boxel-icons/trash-2';
-
 import { format as formatDate } from 'date-fns';
 import { didCancel, dropTask, task } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
-
-import { MenuItem } from '@cardstack/boxel-ui/helpers';
-import { Star, StarFilled } from '@cardstack/boxel-ui/icons';
 
 import {
   ensureTrailingSlash,
@@ -26,19 +17,19 @@ import {
   now,
   RealmPaths,
   resolveRRIReference,
+  ri,
   rri,
   SKILLS_REALM_PREFIX,
   SupportedMimeType,
   type RealmIdentifier,
 } from '@cardstack/runtime-common';
 
-import { automationNoticeCount } from '@cardstack/host/components/operator-mode/dashboard/automation-notice-count';
 import {
   realmURLDisplayText,
   urlDisplayText,
 } from '@cardstack/host/lib/realm-utils';
 import { publishedRealmURLsFromInfo } from '@cardstack/host/lib/utils';
-import { wallpaperImage } from '@cardstack/host/lib/workspace-list';
+import { siteURLs, wallpaperImage } from '@cardstack/host/lib/workspace-list';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
@@ -46,6 +37,8 @@ import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 import type RecentFilesService from '@cardstack/host/services/recent-files-service';
 import type WorkspaceDuplicationService from '@cardstack/host/services/workspace-duplication';
+
+import type { MenuEntry } from '@cardstack/pretui/internal/menu';
 
 const log = logger('workspace-actions');
 
@@ -87,13 +80,6 @@ export class WorkspaceActions {
   @tracked reindexError: string | undefined;
 
   #getRealmIdentifier: () => RealmIdentifier;
-
-  // The count of the workspace's automation notices under Realm Settings,
-  // made once, so the menu doesn't remount it on every read of its items.
-  @cached
-  private get automationNoticeCount() {
-    return automationNoticeCount(this.realmIdentifier);
-  }
 
   // Destroyed with `parent`, which cancels its tasks.
   constructor(parent: object, getRealmIdentifier: () => RealmIdentifier) {
@@ -253,55 +239,49 @@ export class WorkspaceActions {
     return this.matrixService.workspaceFavorites.includes(this.realmIdentifier);
   }
 
-  get menuItems() {
-    let items = [
-      new MenuItem({
+  get menuItems(): MenuEntry[] {
+    let items: MenuEntry[] = [
+      {
         label: this.isFavorited ? 'Unfavorite' : 'Favorite',
-        icon: this.isFavorited ? StarFilled : Star,
-        action: this.toggleFavorite,
-      }),
+        icon: this.isFavorited ? 'star-off' : 'star',
+        onSelect: this.toggleFavorite,
+      },
     ];
     // Only the skills realm duplicates: its contents are all relative
     // references, which a file-by-file copy keeps intact.
     if (this.canDuplicateWorkspace) {
-      items.push(
-        new MenuItem({
-          label: 'Duplicate Workspace',
-          icon: CopyIcon,
-          action: this.openDuplicateModal,
-        }),
-      );
+      items.push({
+        label: 'Duplicate Workspace',
+        icon: 'copy',
+        onSelect: this.openDuplicateModal,
+      });
     }
-    items.push(
-      new MenuItem({
-        id: 'realm-settings',
-        label: 'Realm Settings',
-        icon: FileSettingsIcon,
-        action: this.openRealmConfig,
-        subtextComponent: this.automationNoticeCount,
-      }),
-    );
+    items.push({
+      label: 'Realm Settings',
+      icon: 'file-settings',
+      onSelect: this.openRealmConfig,
+    });
     if (this.canAdminister) {
       items.push(
-        new MenuItem({
+        {
           label: 'Re-index',
-          icon: RefreshIcon,
-          action: this.reindexWorkspaceTask.perform,
+          icon: 'refresh-cw',
+          onSelect: this.reindexWorkspaceTask.perform,
           // The live indexing flag, not the task, which resolves as soon as
           // the server accepts the request.
           disabled: this.realmInfo.isIndexing,
-        }),
-        new MenuItem({
+        },
+        {
           label: 'Archive Workspace',
-          icon: ArchiveIcon,
-          action: this.openArchiveModal,
-        }),
-        new MenuItem({
+          icon: 'archive',
+          onSelect: this.openArchiveModal,
+        },
+        {
           label: 'Delete Workspace',
-          icon: IconTrash,
-          action: this.openDeleteModal,
-          dangerous: true,
-        }),
+          icon: 'trash-2',
+          onSelect: this.openDeleteModal,
+          destructive: true,
+        },
       );
     }
     return items;
@@ -323,23 +303,30 @@ export class WorkspaceActions {
     }
   }
 
+  // The published copies, which go with the workspace when it is deleted.
   get publishedRealmURLs() {
     return publishedRealmURLsFromInfo(this.realmInfo);
   }
 
-  get hasPublishedRealms() {
-    return this.publishedRealmURLs.length > 0;
+  // Where the workspace is on the web: its host URLs, the canonical one
+  // first, then its published copies.
+  get siteURLs() {
+    return siteURLs(this.realmInfo);
   }
 
-  get primaryPublishedURL() {
-    return this.publishedRealmURLs[0] ?? '';
+  get isHosted() {
+    return this.siteURLs.length > 0;
   }
 
-  get displayPublishedURL() {
-    return urlDisplayText(this.primaryPublishedURL);
+  get primarySiteURL() {
+    return this.siteURLs[0] ?? '';
   }
 
-  @action openPublishedRealm(url: string) {
+  get displaySiteURL() {
+    return urlDisplayText(this.primarySiteURL);
+  }
+
+  @action openSite(url: string) {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 
@@ -508,11 +495,20 @@ export class WorkspaceActions {
     );
   }
 
-  private async leaveRemovedWorkspace(wasActive: boolean) {
-    if (wasActive) {
-      this.operatorModeStateService.clearStacks();
-      await this.operatorModeStateService.updateCodePath(null);
-      this.operatorModeStateService.openWorkspaceChooser();
+  // The published copies removed along with the workspace count as it does.
+  // Each is checked before it is forgotten: while nothing else is open, it
+  // is the current realm only as the workspace last opened.
+  private async leaveRemovedWorkspace(
+    realmIdentifier: RealmIdentifier,
+    removedCopies: string[] = [],
+  ) {
+    let removed = [realmIdentifier, ...removedCopies.map(ri)];
+    let wasOnScreen = removed.some((id) => this.isOnScreen(id));
+    for (let id of removed) {
+      this.operatorModeStateService.forgetRemovedWorkspace(id);
+    }
+    if (wasOnScreen) {
+      await this.operatorModeStateService.leaveRemovedWorkspace();
     }
   }
 
@@ -527,7 +523,7 @@ export class WorkspaceActions {
     // Archiving seals the realm; its session goes so background requests
     // don't loop on 403. Restoring creates a new one.
     this.realm.removeRealm(realmIdentifier);
-    await this.leaveRemovedWorkspace(this.isOnScreen(realmIdentifier));
+    await this.leaveRemovedWorkspace(realmIdentifier);
   }
 
   archiveWorkspaceTask = dropTask(async () => {
@@ -608,7 +604,7 @@ export class WorkspaceActions {
       this.recentFilesService.removeRecentFilesForRealmURL(publishedRealmURL);
     }
     this.realm.removeRealm(realmIdentifier);
-    await this.leaveRemovedWorkspace(this.isOnScreen(realmIdentifier));
+    await this.leaveRemovedWorkspace(realmIdentifier, publishedRealmURLs);
   }
 
   deleteWorkspaceTask = dropTask(async () => {

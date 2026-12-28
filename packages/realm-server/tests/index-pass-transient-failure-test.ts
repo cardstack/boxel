@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 
 import {
+  CardError,
   IndexQueryEngine,
   IndexWriter,
   TRANSIENT_RENDER_FAILURE_RETRY_BASE_MS,
@@ -22,6 +23,7 @@ import {
   type ResolvedCodeRef,
   type SerializedError,
 } from '@cardstack/runtime-common';
+import { serializableError } from '@cardstack/runtime-common/error';
 import { IndexRunner } from '@cardstack/runtime-common/index-runner';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -30,6 +32,7 @@ import {
   prepareTestDB,
   testRealm,
 } from './helpers/index.ts';
+import { recordFinishedPass } from './helpers/transient-render-fixture.ts';
 
 // The index pass's twin of transient-render-failure-test.ts. A realm reset
 // re-indexed a JSON Lines log whose visit timed out under an overloaded
@@ -81,7 +84,30 @@ const pageCrash: SerializedError = {
 // `aborts` is a prerender request that failed transiently, as the prerender
 // client throws it (marked); `refused` is one the prerender path refused, a
 // 4xx (unmarked).
-type LogOutcome = 'good' | 'times-out' | 'aborts' | 'refused' | 'broken';
+// `session-expired` is a visit whose fetch was refused because the render's own
+// session had expired.
+type LogOutcome =
+  | 'good'
+  | 'times-out'
+  | 'aborts'
+  | 'refused'
+  | 'broken'
+  | 'session-expired';
+
+// The error a render's fetch meets once its session has expired, as the realm
+// refuses it.
+async function sessionExpired(): Promise<SerializedError> {
+  let file = url(logName);
+  return serializableError(
+    await CardError.fromFetchResponse(
+      file,
+      new Response('Token expired', {
+        status: 401,
+        statusText: 'Unauthorized',
+      }),
+    ),
+  );
+}
 
 // The post's visit fuses its file extract into the card render, so a card
 // render that kills the page (a timeout, or a crash that wedges the tab)
@@ -142,9 +168,14 @@ function prerenderer(
   logOutcome: () => LogOutcome,
   postOutcome: () => PostOutcome,
   virtualNetwork: VirtualNetwork,
+  sessionsUsed: string[],
 ): Prerenderer {
   return {
-    async prerenderVisit(args: { url: string }): Promise<RenderVisitResponse> {
+    async prerenderVisit(args: {
+      url: string;
+      auth: string;
+    }): Promise<RenderVisitResponse> {
+      sessionsUsed.push(args.auth);
       if (args.url === url(logName)) {
         let outcome = logOutcome();
         if (outcome === 'aborts') {
@@ -159,7 +190,12 @@ function prerenderer(
             'Prerender request to http://prerender.test/prerender-visit failed with status 400: URL is required',
           );
         }
-        if (outcome === 'times-out' || outcome === 'broken') {
+        if (outcome !== 'good') {
+          let errors = {
+            'times-out': renderTimeout,
+            broken: genuineError,
+            'session-expired': await sessionExpired(),
+          };
           return {
             fileExtract: {
               id: url(logName),
@@ -169,7 +205,7 @@ function prerenderer(
               deps: [],
               error: {
                 type: 'file-error',
-                error: outcome === 'times-out' ? renderTimeout : genuineError,
+                error: errors[outcome],
               },
             },
           } as unknown as RenderVisitResponse;
@@ -273,6 +309,8 @@ module(basename(import.meta.filename), function (hooks) {
   let virtualNetwork: VirtualNetwork;
   let logOutcome: LogOutcome;
   let postOutcome: PostOutcome;
+  let sessionsUsed: string[];
+  let sessionsAsked: number;
   let jobCounter = 3_000_000;
 
   hooks.beforeEach(async function () {
@@ -281,6 +319,8 @@ module(basename(import.meta.filename), function (hooks) {
     virtualNetwork = new VirtualNetwork();
     logOutcome = 'good';
     postOutcome = 'good';
+    sessionsUsed = [];
+    sessionsAsked = 0;
   });
 
   hooks.afterEach(async function () {
@@ -296,10 +336,11 @@ module(basename(import.meta.filename), function (hooks) {
       `SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM jobs`,
     )) as { next_id: number | string }[];
     jobCounter = Math.max(jobCounter, Number(next_id));
+    let passJobId = jobCounter++;
     let runner = new IndexRunner({
       realmURL: new URL(testRealm),
       jobInfo: {
-        jobId: jobCounter++,
+        jobId: passJobId,
         reservationId: 1,
         priority: 0,
         queueWaitMs: null,
@@ -320,8 +361,9 @@ module(basename(import.meta.filename), function (hooks) {
         () => logOutcome,
         () => postOutcome,
         virtualNetwork,
+        sessionsUsed,
       ),
-      auth: 'auth',
+      auth: () => `sessions-${++sessionsAsked}`,
       // Only a card's error path fetches: the realm's info, to read the
       // module cache for the card's dependency errors.
       fetch: (async (input: string) => {
@@ -341,6 +383,7 @@ module(basename(import.meta.filename), function (hooks) {
         operation: 'update' as const,
       })),
     });
+    await recordFinishedPass(adapter, passJobId, 'incremental-index');
   }
 
   async function row(name: string, type: 'file' | 'instance') {
@@ -370,22 +413,26 @@ module(basename(import.meta.filename), function (hooks) {
     return cards.map((c) => String(c.id));
   }
 
-  // The URLs the reconcile sweep would re-index, every index row aged past
-  // its backoff. `includeLegacy` is the hourly sweep's.
-  async function retriesDue(opts: { includeLegacy?: boolean } = {}) {
-    await adapter.execute(`UPDATE boxel_index SET indexed_at = 0`);
-    return (
-      (await findTransientIndexRetryRows(adapter, opts)).get(testRealm) ?? []
+  // The URLs the reconcile sweep would re-index, every index row aged a day,
+  // past its backoff.
+  async function retriesDue() {
+    await adapter.execute(
+      `UPDATE boxel_index SET indexed_at = (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - 86400000`,
     );
+    return (await findTransientIndexRetryRows(adapter)).get(testRealm) ?? [];
   }
 
   // Records an incremental pass over `name` that finished, `minutesAgo`,
-  // without writing its row, as a rejected or timed-out retry leaves it. Its
-  // id follows the job that wrote the failed attempt, as a retry enqueued
-  // after that write would.
-  async function retryDied(name: string, minutesAgo: number) {
+  // without writing its row. Its id follows the job that wrote the failed
+  // attempt, as a pass enqueued after that write would.
+  async function passFinished(
+    name: string,
+    minutesAgo: number,
+    status: 'resolved' | 'rejected',
+    result: Record<string, unknown> | null,
+  ) {
     await adapter.execute(
-      `INSERT INTO jobs (id, job_type, concurrency_group, args, status, timeout, finished_at)
+      `INSERT INTO jobs (id, job_type, concurrency_group, args, status, result, timeout, finished_at)
        SELECT GREATEST(
                 COALESCE((i.diagnostics ->> 'transientRenderFailureJobId')::int, 0),
                 COALESCE((SELECT MAX(id) FROM jobs), 0)
@@ -393,15 +440,50 @@ module(basename(import.meta.filename), function (hooks) {
               'incremental-index', 'indexing:' || i.realm_url,
               jsonb_build_object('realmURL', i.realm_url,
                 'changes', jsonb_build_array(jsonb_build_object('url', i.url, 'operation', 'update'))),
-              'rejected', 60, NOW() - ($2 || ' minutes')::interval
+              $3, $4::jsonb, 60, NOW() - ($2 || ' minutes')::interval
          FROM boxel_index i
         WHERE i.url = $1 AND i.type = 'file'`,
-      { bind: [url(name), String(minutesAgo)] },
+      {
+        bind: [
+          url(name),
+          String(minutesAgo),
+          status,
+          result === null ? null : JSON.stringify(result),
+        ],
+      },
     );
   }
 
-  for (let outcome of ['times-out', 'aborts'] as const) {
-    test(`a linked log whose visit ${outcome === 'times-out' ? 'times out' : 'aborts'} keeps its last good row, and the linking card stays searchable`, async function (assert) {
+  // A retry that was rejected or timed out before writing its row.
+  async function retryDied(name: string, minutesAgo: number) {
+    await passFinished(name, minutesAgo, 'rejected', null);
+  }
+
+  // A pass that handed its work to the pass queued behind it and stopped
+  // without rendering anything.
+  async function passHandedOff(name: string, minutesAgo: number) {
+    await passFinished(name, minutesAgo, 'resolved', { handedOffTo: 1 });
+  }
+
+  // A pass that ran to its commit, as one whose writer skipped the row would
+  // leave it.
+  async function passResolved(name: string, minutesAgo: number) {
+    await passFinished(name, minutesAgo, 'resolved', { generation: 1 });
+  }
+
+  test('each visit renders with the sessions current when it starts', async function (assert) {
+    // A pass can outlast one set of sessions, so it can't hold the first.
+    await pass(logName, postName);
+    assert.deepEqual(sessionsUsed, ['sessions-1', 'sessions-2']);
+  });
+
+  const failures = {
+    'times-out': 'times out',
+    aborts: 'aborts',
+    'session-expired': 'meets its own expired session',
+  } as const;
+  for (let outcome of Object.keys(failures) as (keyof typeof failures)[]) {
+    test(`a linked log whose visit ${failures[outcome]} keeps its last good row, and the linking card stays searchable`, async function (assert) {
       await pass(logName, postName);
       assert.false(Boolean((await row(logName, 'file')).has_error));
       assert.deepEqual(await searchPosts(), [url('Post/p1')]);
@@ -558,6 +640,22 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('retries that died stay spent once the queue has deleted their jobs, though the row is restamped', async function (assert) {
+    await pass(logName, postName);
+    logOutcome = 'times-out';
+    await pass(logName);
+    for (let i = 0; i < TRANSIENT_RENDER_FAILURE_RETRY_CAP; i++) {
+      await retryDied(logName, 60);
+    }
+    assert.deepEqual(await retriesDue(), [], 'the retries are spent');
+
+    // A month on, the job-queue cleanup has deleted the failing pass's job and
+    // the dead retries, and a render-only pass has since moved the row's
+    // `indexed_at` (as `retriesDue` does) without an attempt.
+    await adapter.execute(`DELETE FROM jobs`);
+    assert.deepEqual(await retriesDue(), [], 'the row is not retried again');
+  });
+
   test('a retry that fails after retries that died carries them in its run', async function (assert) {
     await pass(logName, postName);
     logOutcome = 'times-out';
@@ -579,36 +677,26 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await retriesDue(), [], 'the retries are spent');
   });
 
-  test('the hourly sweep re-indexes a legacy row’s stored timeout once', async function (assert) {
+  test('a pass that handed its work off is not a retry attempt, and one that ran to its commit is', async function (assert) {
     await pass(logName, postName);
-    // A timeout an earlier release stored as the log's error, with no verdict.
-    await adapter.execute(
-      `UPDATE boxel_index
-          SET has_error = TRUE, error_doc = $1::jsonb, diagnostics = NULL
-        WHERE url = $2 AND type = 'file'`,
-      {
-        bind: [
-          JSON.stringify({ ...renderTimeout, renderTimeout: undefined }),
-          url(logName),
-        ],
-      },
+    logOutcome = 'times-out';
+    await pass(logName);
+    for (let i = 0; i < TRANSIENT_RENDER_FAILURE_RETRY_CAP; i++) {
+      await passHandedOff(logName, 24 * 60);
+    }
+    assert.deepEqual(
+      await retriesDue(),
+      [url(logName)],
+      'passes that handed their work off spend none of the retries',
     );
+
+    for (let i = 0; i < TRANSIENT_RENDER_FAILURE_RETRY_CAP; i++) {
+      await passResolved(logName, 24 * 60);
+    }
     assert.deepEqual(
       await retriesDue(),
       [],
-      'the every-minute sweep leaves errored rows alone',
-    );
-    assert.deepEqual(
-      await retriesDue({ includeLegacy: true }),
-      [url(logName)],
-      'the hourly sweep re-indexes it',
-    );
-
-    await retryDied(logName, 60);
-    assert.deepEqual(
-      await retriesDue({ includeLegacy: true }),
-      [],
-      'once: after a re-index that died, it is left as it is',
+      'passes that ran to their commit spend them',
     );
   });
 

@@ -34,6 +34,7 @@ import {
   oauthEvents,
   readableMessage,
 } from './helpers/oauth-provider-events.ts';
+import { pseudonym } from '../lib/oauth-provider/events.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
 import type { LoopbackNetworkCheck } from '../lib/oauth-provider/network-binding.ts';
 import { FINISH_NETWORK_TTL_SECONDS } from '../lib/oauth-provider/objects.ts';
@@ -118,6 +119,16 @@ module(basename(import.meta.filename), function (hooks) {
       loopbackNetworkCheck: 'enforce',
       tokenLimit,
     });
+  }
+
+  async function grantPseudonyms(): Promise<{ grant: string; user: string }[]> {
+    let rows = (await db.execute(
+      `SELECT id, user_id FROM oauth_provider_grants`,
+    )) as { id: string; user_id: string }[];
+    return rows.map(({ id, user_id }) => ({
+      grant: pseudonym(id),
+      user: pseudonym(user_id),
+    }));
   }
 
   async function grantEnds(): Promise<
@@ -238,7 +249,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('the token-issued event carries the comparison as networkMatch, and neither network', async function (assert) {
+  test('the token-issued event carries the comparison as networkMatch, its grant and user by pseudonym, and neither network', async function (assert) {
     let code = await cliCodeFinishedAt(HOME);
     let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
       let exchanged = await cliExchangeFrom(ELSEWHERE, code);
@@ -250,6 +261,11 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(issued.length, 1, 'one token-issued event');
     assert.strictEqual(issued[0].networkMatch, 'other');
     assert.strictEqual(issued[0].client, 'boxel-cli');
+    assert.deepEqual(
+      [{ grant: issued[0].grant, user: issued[0].user }],
+      await grantPseudonyms(),
+      'the grant and its user, so an alert can count users',
+    );
     assert.false('network' in issued[0], 'no network pseudonym');
   });
 
@@ -423,6 +439,11 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(event.error, 'invalid_grant');
       assert.strictEqual(event.client, 'boxel-cli');
       assert.strictEqual(event.networkMatch, 'other');
+      assert.deepEqual(
+        [{ grant: event.grant, user: event.user }],
+        await grantPseudonyms(),
+        'the grant it ended, and its user',
+      );
 
       let retried = await cliExchangeFrom(HOME, code);
       assert.strictEqual(

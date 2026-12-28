@@ -1,6 +1,16 @@
 import { JqEvaluateError } from '../../errors.ts';
 import { cannotIndexError, cannotSliceError } from '../evaluateErrors.ts';
 import { compare } from '../compare.ts';
+import type { RegexMatch } from './regex.ts';
+import {
+  chargeAllocation,
+  chargeJsonEncoding,
+  chargeSort,
+  chargeWork,
+  sizeOfNumberArray,
+  sizeOfString,
+  sizeOfValue,
+} from '../runtimeState.ts';
 
 export type EvaluateInput<T = any> = IterableIterator<T> | T[];
 export type EvaluateOutput<T = any> = IterableIterator<T>;
@@ -29,6 +39,9 @@ export function isSliceAccessor(val: any): val is SliceAccessor {
 export interface Item<T = any> {
   value: T;
   path: Path;
+  // Set only while a run follows them (`UndefinedReads`): the value is `null`
+  // where the JavaScript a formula was translated from saw `undefined`.
+  fromUndefined?: boolean;
 }
 
 export type ItemIterator<T = any> = IterableIterator<Item<T>>;
@@ -122,7 +135,8 @@ export function isPath(val: any): val is Path {
         case 'string':
           return true;
         case 'number':
-          return Number.isInteger(item);
+          // A fractional index names the element its integer part does.
+          return Number.isFinite(item);
         case 'object':
           return isSliceAccessor(item);
         default:
@@ -140,27 +154,44 @@ export function isTrue(val: any): boolean {
   return val !== null && val !== false;
 }
 
+/**
+ * How many strings `str.split(separator)` returns, counted without splitting,
+ * so a caller can check the output's size before it is allocated.
+ */
+export function countSplitPieces(str: string, separator: string): number {
+  if (separator === '') return str.length;
+  let pieces = 1;
+  for (
+    let at = str.indexOf(separator);
+    at !== -1;
+    at = str.indexOf(separator, at + separator.length)
+  ) {
+    pieces++;
+  }
+  return pieces;
+}
+
 export function repeatString(str: string, num: number): string | null {
   if (num <= 0) {
     return null;
   }
-  let out = '';
-  for (let i = 0; i < Math.floor(num); i++) {
-    out += str;
-  }
-
-  return out;
+  const count = Math.floor(num);
+  chargeAllocation(sizeOfString(str.length * count));
+  return str.repeat(count);
 }
 
-export function* recursiveDescent(val: any): IterableIterator<any> {
-  yield val;
-  if (typeOf(val) === 'object') {
-    for (const child of Object.values(val)) {
-      yield* recursiveDescent(child);
+// `..`: the value and everything inside it, each with its path, so that
+// `path(..)` and `.. |= f` see where each value sits.
+export function* recursiveDescent(item: Item): ItemIterator {
+  yield item;
+  const { value, path } = item;
+  if (typeOf(value) === 'object') {
+    for (const [key, child] of Object.entries(value)) {
+      yield* recursiveDescent(createItem(child, [...path, key]));
     }
-  } else if (typeOf(val) === 'array') {
-    for (const child of val) {
-      yield* recursiveDescent(child);
+  } else if (typeOf(value) === 'array') {
+    for (let i = 0; i < value.length; i++) {
+      yield* recursiveDescent(createItem(value[i], [...path, i]));
     }
   }
 }
@@ -176,6 +207,7 @@ export function toString(val: any): string {
       return val;
     case Type.array:
     case Type.object:
+      chargeJsonEncoding(val);
       return JSON.stringify(val);
   }
 }
@@ -187,9 +219,16 @@ export function indices<T extends string | any[]>(
   // TODO optimize
   const out: number[] = [];
   for (let i = 0; i < haystack.length; i++) {
+    // Each position tried can compare the whole needle.
+    chargeWork(needle.length);
     for (let j = 0; j < needle.length; j++) {
       if (compare(haystack[i + j], needle[j]) !== 0) break;
       if (j + 1 === needle.length) {
+        // The output can hold a number for every position: checked as it
+        // grows, so it stops before it passes the allocation limit.
+        if (out.length % 4096 === 4095) {
+          chargeAllocation(sizeOfNumberArray(out.length + 1));
+        }
         out.push(i);
       }
     }
@@ -220,7 +259,7 @@ export function setOwn(obj: any, key: string | number, value: any): void {
 
 export function access(val: any, index: PathItem | any[]) {
   if (typesMatch(index, val, Type.number, Type.array)) {
-    return val[normalizeArrayIndex(val.length, index as number)] ?? null;
+    return val[elementIndex(val.length, index as number)] ?? null;
   } else if (typesMatch(index, val, Type.string, Type.object)) {
     return ownValue(val, index as string);
   } else if (typesMatch(index, val, Type.array, Type.array)) {
@@ -245,6 +284,12 @@ export function access(val: any, index: PathItem | any[]) {
 
 export function normalizeArrayIndex(arrayLength: number, index: number) {
   return index < 0 ? arrayLength + index : index;
+}
+
+// The array element an index names. jq drops an index's fraction (`.[1.7]`
+// is `.[1]`, `.[-1.7]` is `.[-1]`) and counts a negative one from the end.
+export function elementIndex(arrayLength: number, index: number) {
+  return normalizeArrayIndex(arrayLength, Math.trunc(index));
 }
 
 export function normalizeSliceAccessor(
@@ -352,7 +397,17 @@ export function deepMerge(a: any, b: any): any {
   }
 }
 
+// A copy is as large as everything the value reaches, counted once per path
+// to it, so it is charged before it is made: a value that shares its parts can
+// be cheap to hold and enormous to copy.
 export function deepClone<T>(value: T): T {
+  if (value !== null && typeof value === 'object') {
+    chargeAllocation(sizeOfValue(value));
+  }
+  return cloneEveryPart(value);
+}
+
+function cloneEveryPart<T>(value: T): T {
   switch (typeOf(value)) {
     case Type.null:
     case Type.boolean:
@@ -360,12 +415,12 @@ export function deepClone<T>(value: T): T {
     case Type.string:
       return value;
     case Type.array:
-      return (value as unknown as any[]).map(deepClone) as any;
+      return (value as unknown as any[]).map(cloneEveryPart) as any;
     case Type.object:
       return Object.fromEntries(
         (Object.entries(value as any) as [string, any][]).map(([k, v]) => [
           k,
-          deepClone(v),
+          cloneEveryPart(v),
         ]),
       ) as any;
   }
@@ -407,44 +462,61 @@ export function getChildPaths(paths: Path[]): Record<string, Path[]> {
 
 export function delPaths(value: any, paths: Path[]) {
   if (paths.length === 0) return value;
+  // Deleting the empty path deletes the whole value.
+  if (paths.some((path) => path.length === 0)) return null;
+  if (value === null) return null;
   const type = typeOf(value);
-  if (typeIsOneOf(value, Type.array, Type.object)) {
-    let clone = shallowClone(value);
-    const normalizedPaths = paths.map((path) =>
-      normalizeLeadingSliceAccessors(
-        typeOf(value) === Type.array ? value.length : 0,
-        path,
-      ),
-    );
-    for (const path of normalizedPaths) {
-      if (path.length !== 1) continue;
-      const accessor = path[0];
-      access(clone, accessor);
-      if (isSliceAccessor(accessor)) {
-        const normalizedAccessor = normalizeSliceAccessor(
-          value.length,
-          accessor,
-        );
-        for (const key of resolveNormalizedSliceAccessor(normalizedAccessor)) {
-          delete clone[key];
-        }
-      } else {
-        delete clone[accessor];
-      }
-    }
-    if (type === Type.array)
-      clone = clone.filter((item: any) => item !== undefined);
-
-    for (const [key, childPaths] of Object.entries(
-      getChildPaths(normalizedPaths),
-    )) {
-      if (Array.isArray(clone) ? key in clone : Object.hasOwn(clone, key))
-        setOwn(clone, key, delPaths(clone[key], childPaths));
-    }
-    return clone;
-  } else {
+  if (!typeIsOneOf(value, Type.array, Type.object)) {
     throw new JqEvaluateError(`Cannot delete fields from ${type}`);
   }
+  const isArray = type === Type.array;
+  // A path naming an element outside the array deletes nothing.
+  const normalizedPaths = paths.flatMap((path): Path[] => {
+    const normalized: Path = normalizeLeadingSliceAccessors(
+      isArray ? value.length : 0,
+      path,
+    );
+    const accessor = normalized[0];
+    if (isArray && typeof accessor === 'number') {
+      const index = elementIndex(value.length, accessor);
+      if (index < 0 || index >= value.length) return [];
+      return [[index, ...normalized.slice(1)]];
+    }
+    return [normalized];
+  });
+  // The keys this level deletes, so that paths inside them are skipped.
+  const deletedKeys = new Set<string | number>();
+  for (const path of normalizedPaths) {
+    if (path.length !== 1) continue;
+    const accessor = path[0];
+    access(value, accessor);
+    if (isSliceAccessor(accessor)) {
+      const normalizedAccessor = normalizeSliceAccessor(value.length, accessor);
+      for (const key of resolveNormalizedSliceAccessor(normalizedAccessor)) {
+        deletedKeys.add(key);
+      }
+    } else {
+      deletedKeys.add(accessor as string | number);
+    }
+  }
+  let clone = shallowClone(value);
+  // Deeper paths go before this level's deletions, which shift the indexes
+  // after them that the deeper paths still name.
+  for (const [key, childPaths] of Object.entries(
+    getChildPaths(normalizedPaths),
+  )) {
+    if (deletedKeys.has(isArray ? Number(key) : key)) continue;
+    if (isArray ? key in clone : Object.hasOwn(clone, key))
+      setOwn(clone, key, delPaths(clone[key], childPaths));
+  }
+  if (isArray) {
+    if (deletedKeys.size > 0) {
+      clone = clone.filter((_item: unknown, i: number) => !deletedKeys.has(i));
+    }
+  } else {
+    for (const key of deletedKeys) delete clone[key as string];
+  }
+  return clone;
 }
 
 export function range(upto: number): IterableIterator<number>;
@@ -518,12 +590,16 @@ export function has(value: any[] | Record<string, any>, key: string | number) {
       `Cannot check whether ${typeOf(value)} has a ${typeOf(key)} key`,
     );
   }
-  return typeOf(value) === Type.object
-    ? Object.hasOwn(value, key as string)
-    : key in value;
+  if (typeOf(value) === Type.object) {
+    return Object.hasOwn(value, key as string);
+  }
+  // A negative index is no key of an array, and a fraction is dropped.
+  const index = Math.trunc(key as number);
+  return index >= 0 && index < (value as any[]).length;
 }
 
 export function sort(values: any[]) {
+  chargeSort(values.length);
   return values.sort(compare);
 }
 
@@ -570,28 +646,26 @@ export function captureGroupNames(pattern: string): (string | null)[] {
   return names;
 }
 
-export function transformRegExpMatch(
-  match: RegExpMatchArray,
+export function jqRegexMatch(
+  str: string,
+  match: RegexMatch,
   captureNames: (string | null)[] = [],
 ): JqRegExpMatch {
-  const indices: ([number, number] | undefined)[] | undefined = (match as any)
-    .indices;
-  if (match.index === undefined || indices === undefined)
-    throw new JqEvaluateError('RegExp match item transformation error');
-  const offset = match.index;
+  const text = str.slice(match.start, match.end);
   return {
-    offset,
-    length: match[0].length,
-    string: match[0],
-    captures: match.slice(1).map((item, i) => {
+    offset: match.start,
+    length: text.length,
+    string: text,
+    captures: match.groups.map((span, i) => {
       const name = captureNames[i] ?? null;
       // An optional group that did not participate has no text and no span.
-      if (item === undefined)
+      if (span === undefined)
         return { offset: -1, length: 0, string: null, name };
+      const captured = str.slice(span[0], span[1]);
       return {
-        offset: indices[i + 1]![0],
-        length: item.length,
-        string: item,
+        offset: span[0],
+        length: captured.length,
+        string: captured,
         name,
       };
     }),

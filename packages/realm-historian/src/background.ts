@@ -19,7 +19,10 @@
 // ends promptly once its signal fires, and is safe to start again. A job that
 // fails, or that its recorder can't run because the realm stalled or the
 // recorder stopped, is logged and tried again after the kind's retry delay.
-// A kind skipped on a realm for an hour on end logs a warning, once an hour.
+// A kind skipped on a realm for an hour on end logs a warning, once an hour,
+// and a kind due on a realm for 3 hours without running, for whatever
+// reason, logs one every 3 hours. Each job that ends writes a `background`
+// record (`telemetry.ts`) saying why it was due and how it ended.
 // A kind that runs outside the queue (`outsideQueue`) is never skipped.
 
 import { logger } from '@cardstack/runtime-common';
@@ -29,6 +32,8 @@ import type {
   BackgroundOutcome,
   ManagedRecorder,
 } from './recorder.ts';
+
+import { emitRealmHistory, msSince, type DueReason } from './telemetry.ts';
 
 const log = logger('realm-historian:background');
 
@@ -41,6 +46,11 @@ const SKIPPED_RETRY_AFTER_MS = 1000;
 // often the warning repeats while it still is.
 const SKIPPED_WARN_AFTER_MS = 60 * 60_000;
 const DEFAULT_POLL_EVERY_MS = 60_000;
+// How long a kind is due on a realm without running before a warning says
+// so, and how often the warning repeats while it still is. A realm that
+// never goes quiet still gets its maintenance pass every hour, so 3 hours
+// means its passes keep being skipped, failing, or waiting for a turn.
+export const DUE_WARN_AFTER_MS = 3 * 60 * 60_000;
 
 export interface BackgroundResult {
   // Makes the kind due on the realm again this long from now, whether or not
@@ -119,6 +129,15 @@ interface Due {
   // or was unavailable, and when that was last warned of.
   skippedSince: number;
   skipWarnedAt: number;
+  // What set `timerAt`.
+  timerBy: 'start' | 'every' | 'again';
+  // When the kind came due of the times since it last ran, and when its
+  // being due that long was last warned of.
+  dueSince: number;
+  dueWarnedAt: number;
+  // Whether a job of the kind is running on the realm. A running kind
+  // isn't due: its timer and commits move only once the job ends.
+  running: boolean;
 }
 
 type Ending =
@@ -194,6 +213,10 @@ export class BackgroundScheduler {
           notBefore: -Infinity,
           skippedSince: Infinity,
           skipWarnedAt: -Infinity,
+          timerBy: kind.atStart ? 'start' : 'every',
+          dueSince: Infinity,
+          dueWarnedAt: -Infinity,
+          running: false,
         });
       }
       this.#schedule.set(id, kinds);
@@ -235,6 +258,7 @@ export class BackgroundScheduler {
       return;
     }
     this.#startPolls();
+    this.#trackDue(this.#now());
     let free = this.#concurrency - this.#jobs.size;
     if (free <= 0) {
       return;
@@ -349,19 +373,91 @@ export class BackgroundScheduler {
   }
 
   #dueAt(kind: BackgroundKind, due: Due): number {
+    let at = this.#cameDueAt(kind, due).at;
+    return at === Infinity ? Infinity : Math.max(at, due.notBefore);
+  }
+
+  // When the kind comes due on the realm, leaving out the wait after a skip
+  // or a failure, and what makes it due.
+  #cameDueAt(kind: BackgroundKind, due: Due): { at: number; by: DueReason } {
     let byCommits =
       kind.afterCommits !== undefined && due.commits >= kind.afterCommits
         ? due.lastCommitAt + (kind.quietMs ?? 0)
         : Infinity;
     let at = Math.min(due.timerAt, due.requestedAt, byCommits);
-    return at === Infinity ? Infinity : Math.max(at, due.notBefore);
+    let by: DueReason =
+      at === due.requestedAt
+        ? 'requested'
+        : at === byCommits
+          ? 'commits'
+          : due.timerBy;
+    return { at, by };
+  }
+
+  // Notes when each kind came due on each realm, and warns of one due for
+  // `DUE_WARN_AFTER_MS` without running.
+  #trackDue(now: number): void {
+    for (let [realmId, kinds] of this.#schedule) {
+      for (let kind of this.#kinds) {
+        let due = kinds.get(kind.name)!;
+        if (due.running) {
+          continue;
+        }
+        let { at } = this.#cameDueAt(kind, due);
+        if (at > now) {
+          // Commits since it came due can move it past now again.
+          due.dueSince = Infinity;
+          due.dueWarnedAt = -Infinity;
+          continue;
+        }
+        due.dueSince = Math.min(due.dueSince, at);
+        if (
+          now - due.dueSince >= DUE_WARN_AFTER_MS &&
+          now - due.dueWarnedAt >= DUE_WARN_AFTER_MS
+        ) {
+          due.dueWarnedAt = now;
+          log.warn(
+            `${kind.name} on ${this.#realms.get(realmId)?.url ?? realmId} has been due for ${Math.floor((now - due.dueSince) / 60_000)} minutes without running: it keeps being skipped, failing, or waiting for a turn`,
+          );
+        }
+      }
+    }
+  }
+
+  // The kinds that have been due on a realm for at least `minMs` without
+  // running, for the task's sample (`telemetry.ts`).
+  overdue(
+    minMs: number,
+  ): { realm: RecordedRealm; job: string; dueMs: number }[] {
+    let now = this.#now();
+    let overdue: { realm: RecordedRealm; job: string; dueMs: number }[] = [];
+    for (let [realmId, kinds] of this.#schedule) {
+      let realm = this.#realms.get(realmId);
+      for (let kind of this.#kinds) {
+        let due = kinds.get(kind.name)!;
+        if (
+          realm &&
+          !due.running &&
+          this.#cameDueAt(kind, due).at <= now &&
+          now - due.dueSince >= minMs
+        ) {
+          overdue.push({ realm, job: kind.name, dueMs: now - due.dueSince });
+        }
+      }
+    }
+    return overdue;
   }
 
   #start(realm: RecordedRealm, kind: BackgroundKind, due: Due): void {
     this.#busyRealms.add(realm.id);
+    due.running = true;
+    let now = this.#now();
     let started = {
       commits: due.commits,
-      request: due.requestedAt <= this.#now() ? due.requestedAt : Infinity,
+      request: due.requestedAt <= now ? due.requestedAt : Infinity,
+      at: performance.now(),
+      dueBy: this.#cameDueAt(kind, due).by,
+      dueMs: due.dueSince <= now ? now - due.dueSince : 0,
     };
     if (started.request !== Infinity) {
       due.requestedAt = Infinity;
@@ -405,10 +501,33 @@ export class BackgroundScheduler {
     kind: BackgroundKind,
     due: Due,
     ending: Ending,
-    // The commits counted and the request taken when the job started.
-    started: { commits: number; request: number },
+    // The commits counted and the request taken when the job started, and
+    // for its record, when and why.
+    started: {
+      commits: number;
+      request: number;
+      at: number;
+      dueBy: DueReason;
+      dueMs: number;
+    },
   ): void {
     let now = this.#now();
+    due.running = false;
+    // A skipped job is tried again a second later, so a record per skip
+    // would be one a second for as long as the realm stays busy. The `due`
+    // sample and the skip warning show a kind kept waiting.
+    if (ending.outcome !== 'skipped') {
+      emitRealmHistory({
+        kind: 'background',
+        job: kind.name,
+        realm: realm.url,
+        dueBy: started.dueBy,
+        outcome: ending.outcome,
+        durationMs: msSince(started.at),
+        dueMs: started.dueMs,
+        ...(ending.outcome === 'failed' ? { error: String(ending.error) } : {}),
+      });
+    }
     let retryAfterMs = kind.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS;
     if (ending.outcome !== 'ran') {
       due.requestedAt = Math.min(due.requestedAt, started.request);
@@ -421,10 +540,14 @@ export class BackgroundScheduler {
       case 'ran': {
         due.timerAt =
           kind.everyMs !== undefined ? now + kind.everyMs : Infinity;
+        due.timerBy = 'every';
         let againAfterMs = ending.result?.againAfterMs;
-        if (againAfterMs !== undefined) {
-          due.timerAt = Math.min(due.timerAt, now + againAfterMs);
+        if (againAfterMs !== undefined && now + againAfterMs < due.timerAt) {
+          due.timerAt = now + againAfterMs;
+          due.timerBy = 'again';
         }
+        due.dueSince = Infinity;
+        due.dueWarnedAt = -Infinity;
         due.commits = Math.max(0, due.commits - started.commits);
         due.notBefore = -Infinity;
         log.debug(`${kind.name} ran on ${realm.url}`);

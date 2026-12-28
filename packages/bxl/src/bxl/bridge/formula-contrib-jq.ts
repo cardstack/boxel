@@ -6,18 +6,6 @@ def FALSE: false;
 def NA: "#N/A" | error;
 def INDEX(array; row): _EXCEL_INDEX(array; row);
 def INDEX(array; row; column): _EXCEL_INDEX(array; row; column);
-# IF and IFS carry a second implementation in the compiled-scalar fast path,
-# jqtools/evaluate/compiledScalar.ts, which answers any formula that compiles
-# wholly to scalars — so these definitions run only for the rest. Keep the two
-# in step. Both read a condition with jq truthiness: only null and false are
-# false, so the number 0 takes the true branch where Excel takes the false one.
-def IF(test; value_if_true; value_if_false):
-  . as $xl_in
-  | if ($xl_in | test)
-      then ($xl_in | value_if_true)
-      else ($xl_in | value_if_false)
-    end;
-def IF(test; value_if_true): IF(test; value_if_true; false);
 def IFERROR(value; value_if_error):
   . as $xl_in
   | try ($xl_in | value) catch ($xl_in | value_if_error);
@@ -47,20 +35,6 @@ def ERROR_TYPE(value):
     )
   )
   | if . == "__XL_NO_ERROR__" then NA else . end;
-def IFS(c1; v1; c2; v2):
-  . as $in | if ($in | c1) then ($in | v1) elif ($in | c2) then ($in | v2) else NA end;
-def IFS(c1; v1; c2; v2; c3; v3):
-  . as $in | if ($in | c1) then ($in | v1) elif ($in | c2) then ($in | v2) elif ($in | c3) then ($in | v3) else NA end;
-def IFS(c1; v1; c2; v2; c3; v3; c4; v4):
-  . as $in | if ($in | c1) then ($in | v1) elif ($in | c2) then ($in | v2) elif ($in | c3) then ($in | v3) elif ($in | c4) then ($in | v4) else NA end;
-def IFS(c1; v1; c2; v2; c3; v3; c4; v4; c5; v5):
-  . as $in | if ($in | c1) then ($in | v1) elif ($in | c2) then ($in | v2) elif ($in | c3) then ($in | v3) elif ($in | c4) then ($in | v4) elif ($in | c5) then ($in | v5) else NA end;
-def IFS(c1; v1; c2; v2; c3; v3; c4; v4; c5; v5; c6; v6):
-  . as $in | if ($in | c1) then ($in | v1) elif ($in | c2) then ($in | v2) elif ($in | c3) then ($in | v3) elif ($in | c4) then ($in | v4) elif ($in | c5) then ($in | v5) elif ($in | c6) then ($in | v6) else NA end;
-def IFS(c1; v1; c2; v2; c3; v3; c4; v4; c5; v5; c6; v6; c7; v7):
-  . as $in | if ($in | c1) then ($in | v1) elif ($in | c2) then ($in | v2) elif ($in | c3) then ($in | v3) elif ($in | c4) then ($in | v4) elif ($in | c5) then ($in | v5) elif ($in | c6) then ($in | v6) elif ($in | c7) then ($in | v7) else NA end;
-def IFS(c1; v1; c2; v2; c3; v3; c4; v4; c5; v5; c6; v6; c7; v7; c8; v8):
-  . as $in | if ($in | c1) then ($in | v1) elif ($in | c2) then ($in | v2) elif ($in | c3) then ($in | v3) elif ($in | c4) then ($in | v4) elif ($in | c5) then ($in | v5) elif ($in | c6) then ($in | v6) elif ($in | c7) then ($in | v7) elif ($in | c8) then ($in | v8) else NA end;
 
 # BXL-native helpers (lowercase) + Excel helpers not yet expressed in jq.
 # ISBLANK is defined as a native filter elsewhere with Excel-strict

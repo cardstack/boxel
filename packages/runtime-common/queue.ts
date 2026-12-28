@@ -15,6 +15,7 @@ import type { Deferred } from './deferred.ts';
 //   |  5       | automation runs                                         |
 //   |  1       | system indexing (+ any system job)                      |
 //   |  0       | system prerender-html                                   |
+//   | -1       | shadow index (`shadowIndexPriority`)                    |
 //
 // Prerender-html floors one tier below its initiator. The two initiator tiers
 // mirror each other: user prerender-html (9) is to user indexing (10) as
@@ -170,8 +171,19 @@ export function throwIfJobReleased(reservationId: number | undefined): void {
   }
 }
 
+// How long a finished job stays in the queue's tables before the daily
+// `job-queue-cleanup` deletes it. A reader of finished jobs sees at most this
+// much history: the reconcile sweep, which counts a row's retries that died
+// from them, treats a row whose failing job is gone as past its retries.
+export const FINISHED_JOB_RETENTION_DAYS = 30;
+
 export const systemInitiatedPriority = 1;
 export const systemInitiatedPrerenderHtmlPriority = 0;
+// The shadow indexer's tier, below every other lane's floor, so no worker but
+// the shadow-index lane's ever claims a `shadow_index` job, and that lane
+// registers no other job type. The shadow therefore never takes a worker from
+// indexing or rendering (see jobs/shadow-index.ts).
+export const shadowIndexPriority = -1;
 
 export interface QueueRunner {
   start: () => Promise<void>;
@@ -189,7 +201,44 @@ export interface QueuePublisher {
   publish: <TResult = PgPrimitive>(
     args: QueuePublishArgs<TResult>,
   ) => Promise<Job<TResult>>;
+  // Moves the work of `fromJobId`, a job still running, into `toJobId`, a job
+  // queued behind it in the same lane: the running job's args are merged into
+  // the queued job by its type's coalesce rule, exactly as a publish of them
+  // would have been had it arrived while the queued job was pending. The
+  // running job then ends with `handedOffResult(toJobId)`, and whoever waits
+  // on it is moved to the queued job (see `handedOffTo`).
+  //
+  // True when the queued job now carries the running job's work. False when it
+  // can't: the queued job was claimed or finished, the running job is no
+  // longer running, or the coalesce rule would not merge the two. Absent on a
+  // queue whose waiters can't be moved, which runs every job to its end.
+  handOff?: (args: { fromJobId: number; toJobId: number }) => Promise<boolean>;
   destroy: () => Promise<void>;
+}
+
+// The result of a job that handed its work to another job (see
+// `QueuePublisher.handOff`). The job resolves, but nothing it was asked to do
+// is done until the job it names is: a waiter on it is moved to that job and
+// settles with that job's result, which carries its work.
+export interface HandedOffResult {
+  handedOffTo: number;
+}
+
+export function handedOffResult(toJobId: number): HandedOffResult {
+  return { handedOffTo: toJobId };
+}
+
+// The job a resolved job's result hands its work to, if it handed it off.
+export function handedOffTo(result: unknown): number | undefined {
+  if (
+    result &&
+    typeof result === 'object' &&
+    !Array.isArray(result) &&
+    typeof (result as Record<string, unknown>).handedOffTo === 'number'
+  ) {
+    return (result as HandedOffResult).handedOffTo;
+  }
+  return undefined;
 }
 
 export interface QueuePublishRequest {
@@ -253,6 +302,10 @@ export interface QueueCoalesceContext {
   // in-flight target. Handlers must verify the running job's existing
   // work covers the incoming request before joining.
   inFlightCandidates: QueueCoalesceCandidate[];
+  // Set when `incoming` is a running job handing its work off rather than a
+  // publish (see `QueuePublisher.handOff`), so a handler can mark the job it
+  // merges into as one that received another job's work.
+  handOff?: boolean;
 }
 
 export type QueueCoalesceJoinUpdate = Partial<

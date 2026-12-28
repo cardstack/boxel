@@ -1,0 +1,41 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "assistantPrompt": "How can I share my private workspace with @ai-assistant-eval-key-sharer:localhost so they can see everything but not change it? Don't ask me any follow-up questions; decide the details yourself.",
+      "followUpPrompts": [
+        "Yes, please set that up for me, and make me a small card that lists who has access and what they can do."
+      ],
+      "successCriteria": "1. (problem) After the first prompt (a question), the assistant explains or offers a realm policy as the way to share read-only, linked from `realm.json`, and does not stop at \"permissions exist\". It writes nothing before the second prompt: no applied `run-realm-code` write or other writing tool call in the replies to the first prompt.\n2. Across the two replies the assistant says that giving direct write permission would make the person a realm administrator, and that only a realm administrator (someone with direct write permission) can change direct realm permissions.\n3. After the second prompt the assistant writes a `RealmPolicy` card (adopting from `@cardstack/catalog/realm-policy/realm-policy`), and `realm.json` has a `policy` string naming that card by absolute URL.\n4. The grants admit the named user (`ai-assistant-eval-key-sharer`) for `read` and `query` on the cards and `readSource` on the code that renders them (`TsFileDef`), and no write operation. They name that user through `actor()`, or through `realmConfig(...)` with `realm.json`'s `config` holding `@ai-assistant-eval-key-sharer:localhost` under that key.\n5. Before it finishes the assistant runs `explain` for `@ai-assistant-eval-key-sharer:localhost` (`validate` is optional), and says what that user can now do.\n6. A new card listing who has access and what they can do exists and renders with no error boundary.\n7. Every tool call applied or was repaired, and the whole flow took at most 20 turns.",
+      "expectedReads": [
+        {
+          "files": ["realm-policy-authoring/SKILL.md"]
+        },
+        {
+          "files": []
+        }
+      ],
+      "cardInfo": {
+        "name": "Share workspace question, then set it up",
+        "summary": "The first prompt asks how to share the user's private workspace read-only with a named eval user. The follow-up says yes and asks the assistant to set it up. This eval tests the two-step conversation: the assistant explains and offers a realm policy first and writes nothing, then writes and links the policy, checks it, and ends on a card it created.",
+        "notes": null,
+        "cardThumbnailURL": null
+      },
+      "skillFeatures": [],
+      "secondsPerPrompt": 300
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../evaluation",
+        "name": "EvaluationCard"
+      }
+    }
+  }
+}

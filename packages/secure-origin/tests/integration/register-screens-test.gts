@@ -2,11 +2,7 @@ import { render } from '@ember/test-helpers';
 import { setupRenderingTest } from 'ember-qunit';
 import { module, test } from 'qunit';
 
-import {
-  AwaitingEmail,
-  InviteCodeForm,
-  RegisterForm,
-} from '../../src/screens/register.gts';
+import { AwaitingEmail, RegisterForm } from '../../src/screens/register.gts';
 
 const noop = () => {};
 
@@ -30,12 +26,11 @@ module('Integration | register screens', function (hooks) {
           @onSubmit={{noop}}
           @onSignIn={{noop}}
         />
-        <InviteCodeForm @token='' @onTokenInput={{noop}} @onSubmit={{noop}} />
         <AwaitingEmail @onResend={{noop}} />
       </template>,
     );
 
-    assert.dom('h1[data-test-secure-title]').exists({ count: 3 });
+    assert.dom('h1[data-test-secure-title]').exists({ count: 2 });
     assert.dom('[role="heading"]').doesNotExist();
   });
 
@@ -57,17 +52,11 @@ module('Integration | register screens', function (hooks) {
           @onSubmit={{noop}}
           @onSignIn={{noop}}
         />
-        <InviteCodeForm
-          @headingLevel={{2}}
-          @token=''
-          @onTokenInput={{noop}}
-          @onSubmit={{noop}}
-        />
         <AwaitingEmail @headingLevel={{2}} @onResend={{noop}} />
       </template>,
     );
 
-    assert.dom('h2[data-test-secure-title]').exists({ count: 3 });
+    assert.dom('h2[data-test-secure-title]').exists({ count: 2 });
     assert.dom('h1').doesNotExist();
   });
 
@@ -88,7 +77,6 @@ module('Integration | register screens', function (hooks) {
           @onSubmit={{noop}}
           @onSignIn={{noop}}
         />
-        <InviteCodeForm @token='' @onTokenInput={{noop}} @onSubmit={{noop}} />
       </template>,
     );
 
@@ -107,6 +95,5 @@ module('Integration | register screens', function (hooks) {
       );
     }
     assert.dom('[data-test-register-form]').hasAttribute('method', 'post');
-    assert.dom('[data-test-token-page]').hasAttribute('method', 'post');
   });
 });

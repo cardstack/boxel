@@ -54,7 +54,12 @@ function fixMissingImport(
       node.type === 'ImportDeclaration' &&
       modulesAreEquivalent(node.source.value, module) &&
       // Skip type-only imports
-      node.importKind !== 'type',
+      node.importKind !== 'type' &&
+      // A named import can't join a namespace import (`* as api`)
+      (exportedName === 'default' ||
+        !node.specifiers.some(
+          (specifier) => specifier.type === 'ImportNamespaceSpecifier',
+        )),
   );
 
   if (importDeclarations.length > 0) {
@@ -73,10 +78,11 @@ function fixMissingImport(
         // Default import already exists - nothing to do
         return null;
       } else {
-        // Add default import to existing named imports
+        // Add the default import ahead of the existing specifiers: after the
+        // `import` keyword, outside the braces of named ones.
         if (existingImport.specifiers.length > 0) {
           return fixer.insertTextBefore(
-            existingImport.specifiers[0],
+            sourceCode.getFirstToken(existingImport, { skip: 1 }),
             `${consumedName}, `,
           );
         } else {

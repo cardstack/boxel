@@ -1,6 +1,6 @@
 ---
 name: indexing-diagnostics
-description: Investigate slow or failing indexing using the per-row diagnostics persisted split by visit — the index visit's breakdown on `boxel_index.diagnostics`, the prerender-html visit's render breakdown (launch/wait/render timings, per-format render timings) on `prerendered_html.diagnostics`, each mirrored onto its table's `error_doc.diagnostics` for error rows, joinable per row via url + the two request ids — plus the matching prerender-server / manager logs. Covers (1) a render inside indexing timed out — classify which part of the prerender pipeline stalled, (2) an incremental or full reindex was slow but didn't fail — attribute time across the invalidation fan-out and find the rows that cost the most, (3) enumerating cards with broken `linksTo` / `linksToMany` targets via `diagnostics.brokenLinks` (those cards index cleanly, so this is the only indexed signal), (4) verifying the module pre-warm phase populates the definition cache under a key the indexer / on-demand prerender reads actually hit — i.e. it isn't a silent no-op — via the `definition-cache-key` hit/miss log channel, and (5) attributing a slow in-render `_search` round-trip to the realm-server's own request→response stages (parse / SQL / loadLinks / serialize / queue) via the `realm:search-timing`, `realm:requests` (`dur=`), and `realm:health` log channels keyed by the `x-boxel-logging-correlation-id` correlation id, and (6) capturing full CPU profiles / CDP traces / heap-allocation profiles to the prerender S3 artifact bucket (`boxel-prerender-artifacts-<env>`) when the summary signals name a hot function but you need the whole call tree, a JS-vs-GC-vs-layout breakdown, or a heap-growth story — the streaming trace is the only capture that survives a fully-wedged renderer; gated behind `PRERENDER_PROFILE_AFFINITY` + per-mode SSM flags and pulled with the `boxel-claude-readonly` S3 read grant, and (7) attributing a slow search-doc build to specific fields and link loads — the settle loop's per-target load timings (`searchDocSettleMs` / `searchDocLinkLoads`) vs the field walk's per-dotted-path evaluation timings (`searchDocMs` / `searchDocFieldsMs`), both on `boxel_index.diagnostics`, and (8) decomposing the between-visit / non-render slice of an index job's wall — the once-per-job phases (invalidation discovery, dependency ordering, module pre-warm, aggregate row writes, the final swap) on `jobs.result.phaseTimings` plus the per-row client overhead (file read / render round-trip transport / post-render bookkeeping) on `boxel_index.diagnostics.indexVisitClientMs` — the wall that runs serially between the server renders and is invisible in the per-row `totalElapsedMs`, and (9) decomposing a trivial card's fixed per-visit floor — the route machinery (the meta / icon / file-extract route transitions, instantiation, and per-visit request plumbing) around the search-doc work — into per-route wall-clock buckets on `boxel_index.diagnostics.indexRoutesMs` (the index-half sibling of the render channel's `renderFormatsMs`), so a floor that isn't the search doc reads as measured route steps rather than an inference from `renderElapsedMs`, and (10) recognizing a batch-level setup-phase failure of an incremental job — N error docs sharing one `error_doc.message` and `job_id`, carrying no visit diagnostics, from a rejected job whose whole batch failed before its visit loop — vs per-row render failures, and the re-push recovery those error docs enable, and (11) explaining a missing declared capture / thumbnail via `prerendered_html.diagnostics.captureErrors` (the row publishes normally — this is the only indexed signal, with per-slot `consecutiveFailures` reporting and the row-level `captureFailureRenders` counter the reconcile sweep's retry cap is enforced against) and attributing slow captures per slot via `captureTimingsMs`, the per-name decomposition of `renderFormatsMs.card.captures`, and (12) attributing a card-instance visit's dominant cost — the parent `render` route's model build, which runs inside whichever route step triggered the parent transition and so sits unbroken-down inside `indexRoutesMs.card.meta` — across `diagnostics.buildModelMs` (`fetchSource` / `deriveType` / `hydrate` / `storeSettle`) with per-module (`moduleEvaluationsMs`), per-field (`hydrateFieldsMs`) and per-load (`storeSettleWaits`) detail under the dominant stage, plus the explicitly measured plumbing residual `unattributedMs`, and (13) reconstructing the order a pass wrote its rows in — `diagnostics.writeSeq` (a per-batch 0-based write counter on both channels; `indexedAt` is millisecond-resolution and a buffered multi-row upsert stamps a whole flush identically, so it cannot order rows within a pass), which separates the URLs a write actually named from the dependents its fan-out discovered (an incremental index pass writes its targets first) and says how far into its plan a stalled job got, and (14) explaining why an index pass re-visited cards at commit because a peer pass of the same realm committed while it ran — the commit-time validation against the `realm_index_commits` ledger, read from `phaseTimings.validationMs` / `validationRounds` / `revisitCount` / `extendCount` / `followUpJobId` and `boxel_index.diagnostics.validationRound` — and finding the follow-up `incremental-index` job a commit enqueues when its peers kept leaving rows stale. Use when indexing fails with "Render timeout", when a user sees a 504, when a reindex took much longer than expected, when an `.gts` edit triggers a surprising amount of re-render work, when investigating prerender-saturation incidents, when a render stalls in `waiting-stability` on a `_search` whose SQL is fast but whose response is slow to come back, when a row's index visit is slow and you need to know which field or link load inside the search doc ate the time, when a trivial-search-doc card still costs far more per visit than its doc justifies and you need to attribute the per-visit floor to a route step, when a card-instance visit's `meta` route bucket dwarfs the search-doc work inside it and you need to know whether the module graph, the hydration, or the link loads carry it, when you need to know what order a pass indexed its rows in or which of them the triggering write actually named, when a pass re-visited cards at commit or an `incremental-index` job appeared that no write published, or when asked to list / count cards with broken links in a realm, or to find the index passes and render job an automation run's commit caused and what they measured for its indexing charge. For staging/prod investigations this skill layers on top of `aws-access`, which provides the AWS session and the SSM port-forward path into the in-VPC database (authenticated as `claude_readonly_user`) — read that skill first when the question is about a deployed environment.
+description: Investigate slow or failing indexing using the per-row diagnostics persisted split by visit — the index visit's breakdown on `boxel_index.diagnostics`, the prerender-html visit's render breakdown (launch/wait/render timings, per-format render timings) on `prerendered_html.diagnostics`, each mirrored onto its table's `error_doc.diagnostics` for error rows, joinable per row via url + the two request ids — plus the matching prerender-server / manager logs. Covers (1) a render inside indexing timed out — classify which part of the prerender pipeline stalled, (2) an incremental or full reindex was slow but didn't fail — attribute time across the invalidation fan-out and find the rows that cost the most, (3) enumerating cards with broken `linksTo` / `linksToMany` targets via `diagnostics.brokenLinks` (those cards index cleanly, so this is the only indexed signal), (4) verifying the module pre-warm phase populates the definition cache under a key the indexer / on-demand prerender reads actually hit — i.e. it isn't a silent no-op — via the `definition-cache-key` hit/miss log channel, and (5) attributing a slow in-render `_search` round-trip to the realm-server's own request→response stages (parse / SQL / loadLinks / serialize / queue) via the `realm:search-timing`, `realm:requests` (`dur=`), and `realm:health` log channels keyed by the `x-boxel-logging-correlation-id` correlation id, and (6) capturing full CPU profiles / CDP traces / heap-allocation profiles to the prerender S3 artifact bucket (`boxel-prerender-artifacts-<env>`) when the summary signals name a hot function but you need the whole call tree, a JS-vs-GC-vs-layout breakdown, or a heap-growth story — the streaming trace is the only capture that survives a fully-wedged renderer; gated behind `PRERENDER_PROFILE_AFFINITY` + per-mode SSM flags and pulled with the `boxel-claude-readonly` S3 read grant, and (7) attributing a slow search-doc build to specific fields and link loads — the settle loop's per-target load timings (`searchDocSettleMs` / `searchDocLinkLoads`) vs the field walk's per-dotted-path evaluation timings (`searchDocMs` / `searchDocFieldsMs`), both on `boxel_index.diagnostics`, and (8) decomposing the between-visit / non-render slice of an index job's wall — the once-per-job phases (invalidation discovery, dependency ordering, module pre-warm, aggregate row writes, the final swap) on `jobs.result.phaseTimings` plus the per-row client overhead (file read / render round-trip transport / post-render bookkeeping) on `boxel_index.diagnostics.indexVisitClientMs` — the wall that runs serially between the server renders and is invisible in the per-row `totalElapsedMs`, and (9) decomposing a trivial card's fixed per-visit floor — the route machinery (the meta / icon / file-extract route transitions, instantiation, and per-visit request plumbing) around the search-doc work — into per-route wall-clock buckets on `boxel_index.diagnostics.indexRoutesMs` (the index-half sibling of the render channel's `renderFormatsMs`), so a floor that isn't the search doc reads as measured route steps rather than an inference from `renderElapsedMs`, and (10) recognizing a batch-level setup-phase failure of an incremental job — N error docs sharing one `error_doc.message` and `job_id`, carrying no visit diagnostics, from a rejected job whose whole batch failed before its visit loop — vs per-row render failures, and the re-push recovery those error docs enable, and (11) explaining a missing declared capture / thumbnail via `prerendered_html.diagnostics.captureErrors` (the row publishes normally — this is the only indexed signal, with per-slot `consecutiveFailures` reporting and the row-level `captureFailureRenders` counter the reconcile sweep's retry cap is enforced against) and attributing slow captures per slot via `captureTimingsMs`, the per-name decomposition of `renderFormatsMs.card.captures`, and (12) attributing a card-instance visit's dominant cost — the parent `render` route's model build, which runs inside whichever route step triggered the parent transition and so sits unbroken-down inside `indexRoutesMs.card.meta` — across `diagnostics.buildModelMs` (`fetchSource` / `deriveType` / `hydrate` / `storeSettle`) with per-module (`moduleEvaluationsMs`), per-field (`hydrateFieldsMs`) and per-load (`storeSettleWaits`) detail under the dominant stage, plus the explicitly measured plumbing residual `unattributedMs`, and (13) reconstructing the order a pass wrote its rows in — `diagnostics.writeSeq` (a per-batch 0-based write counter on both channels; `indexedAt` is millisecond-resolution and a buffered multi-row upsert stamps a whole flush identically, so it cannot order rows within a pass), which separates the URLs a write actually named from the dependents its fan-out discovered (an incremental index pass writes its targets first) and says how far into its plan a stalled job got, and (14) explaining why an index pass re-visited cards at commit because a peer pass of the same realm committed while it ran — the commit-time validation against the `realm_index_commits` ledger, read from `phaseTimings.validationMs` / `validationRounds` / `revisitCount` / `extendCount` / `followUpJobId` and `boxel_index.diagnostics.validationRound` — and finding the follow-up `incremental-index` job a commit enqueues when its peers kept leaving rows stale, and (15) splitting the index visit's `render.meta` step and the worker's pre-render file read into measured sub-steps — the runner's transitions, route wait, settle and payload capture (`metaStepMs`, `metaSettle`, `metaPayloadBytes`), the meta hook's own phases (`metaModelMs`, `routerToModelMs`, `depsUnionMs`, `typesMs`), and the read's HTTP headers/body, re-reads and index lookups (`indexVisitReadMs`) — with reconciliation queries bucketed by deps count, and (16) reading the browser indexer's per-card cost and the indexing outcomes — the index visit's round trip as the pass waits on it (`boxel_index.diagnostics.indexVisitClientMs.indexVisit`, the browser side of the Node indexer's per-card cost ratio), write-to-queryable latency per realm and full-reindex time (`jobs.result.phaseTimings.enqueueToCommitMs` on `incremental-index` / `from-scratch-index` jobs), and the HTML channel's lag behind the index commit (`jobs.result.phaseTimings.indexCommitToHtmlMs` on `prerender_html` jobs), at p50 / p95 by realm and by definition, and (17) reading `indexer_version`, the build's content hash of the code that shapes the Node indexer's output (today the Module IR parser and `@cardstack/bxl`; the resolver and the Node indexer join it as they land), which will key `builder = 'node'` rows in the `modules` definition cache — what it covers, how to read it from a running realm server or worker (its startup log line), and what two values at once mean, and (18) showing that a change to a local realm's definitions, such as converting its computed fields to BXL, didn't change what its cards index as — recording the realm's card rows before it and comparing them after a reindex with `mise run index-rows`. Use when indexing fails with "Render timeout", when a pull request converts a realm's definitions or must show its cards still index the same, when a user sees a 504, when a reindex took much longer than expected, when an `.gts` edit triggers a surprising amount of re-render work, when investigating prerender-saturation incidents, when a render stalls in `waiting-stability` on a `_search` whose SQL is fast but whose response is slow to come back, when a row's index visit is slow and you need to know which field or link load inside the search doc ate the time, when a trivial-search-doc card still costs far more per visit than its doc justifies and you need to attribute the per-visit floor to a route step, when a card-instance visit's `meta` route bucket dwarfs the search-doc work inside it and you need to know whether the module graph, the hydration, or the link loads carry it, when you need to know what order a pass indexed its rows in or which of them the triggering write actually named, when a pass re-visited cards at commit or an `incremental-index` job appeared that no write published, when asked what a card costs the browser indexer or how long writes take to become searchable, how long a full reindex takes, or whether HTML is falling behind the index, when asked which code built a definition cache entry or which `indexer_version` a process runs, or when asked to list / count cards with broken links in a realm, or to find the index passes and render job an automation run's commit caused and what they measured for its indexing charge. For staging/prod investigations this skill layers on top of `aws-access`, which provides the AWS session and the SSM port-forward path into the in-VPC database (authenticated as `claude_readonly_user`) — read that skill first when the question is about a deployed environment.
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
@@ -18,6 +18,9 @@ Every indexer write (`IndexWriter.updateEntry`) persists a diagnostic blob on th
 - **A trivial card still costs a fixed per-visit floor** — a card whose search doc is near-free (`searchDocMs`/`searchDocSettleMs` ~0) still pays a per-visit amount for the route machinery around the work (route transitions, instantiation, per-visit request plumbing). `indexRoutesMs` decomposes that floor into the wall-clock of each index-visit route step — `meta` / `icon` for a card, `fileExtract` / `icon` for a file — so the floor reads as measured buckets rather than being inferred from `renderElapsedMs`. See [Mode L](#mode-l--the-index-visits-per-route-floor-meta--icon--file-extract).
 - **A save waited in the queue** — split a save's index wait into the time its pass sat in the queue and the pass's own run, and tell whether it was held behind its own writer's earlier pass or behind someone else's, using the claim every index job records on `jobs.result.queueClaim` and on each row it writes. See [Mode P](#mode-p--a-save-waited-in-the-queue).
 - **A card-instance visit's `meta` bucket dwarfs its search doc** — the usual case, and normally where a card's indexing time actually goes. Transitioning into `render.meta` runs the parent `render` route's model build inside the same timer, so `indexRoutesMs.card.meta` contains it. `buildModelMs` splits that build into `fetchSource` / `deriveType` / `hydrate` / `storeSettle`, with per-module (`moduleEvaluationsMs`), per-field (`hydrateFieldsMs`) and per-load (`storeSettleWaits`) detail under the stage that dominates. See [Mode N](#mode-n--the-model-build-inside-a-visit-source--type--hydrate--settle).
+- **The `meta` step or the file read doesn't add up** — the parts of a visit no stage above names: inside `indexRoutesMs.card.meta`, the runner's own sub-steps around the host route (the transitions, the route wait, the settle, the payload capture) and the meta hook's phases outside the doc build (router time to the hook, the deps union, the types chain); inside `indexVisitClientMs.read`, the HTTP fetch from the realm split into headers and body, the re-reads, and the index lookups. Each is measured around its own span, so the reconciliation against its bucket tests the split. See [Mode R](#mode-r--inside-the-meta-step-and-the-index-read).
+- **What a card costs the browser indexer, and how long indexing takes end to end** — the per-card cost (`indexVisitClientMs.indexVisit`: the index visit's round trip, tab wait included), the time from a write to its pass's commit (`phaseTimings.enqueueToCommitMs` on an `incremental-index` job), a realm's full-reindex time (the same field on a `from-scratch-index` job), and the time from a pass's commit to its HTML rows (`phaseTimings.indexCommitToHtmlMs` on the `prerender_html` job), at p50 / p95 by realm and by definition, charted on the "Indexing speedup" Grafana dashboard. See [Mode S](#mode-s--the-browser-indexers-per-card-cost-and-indexing-outcomes).
+- **Whether a change to a realm's definitions changed its cards' index rows** — record a local realm's card rows before the change and compare them after a reindex. See [Mode U](#mode-u--did-a-definition-change-alter-a-realms-index-rows).
 
 The first three read from the same `diagnostics` column; the difference is the query you start with. Modes F and G are log-based.
 
@@ -25,13 +28,13 @@ The first three read from the same `diagnostics` column; the difference is the q
 
 Eight places, all correlated:
 
-1. **`boxel_index.diagnostics` (and `boxel_index_pending.diagnostics`, for rows a pass has staged but not yet committed)** — JSONB column, populated for **every** row the indexer writes, regardless of `has_error`. Source of truth for the **index visit** of a card/file: the `RenderTimeoutDiagnostics` server timings of that visit plus the host-side `PrerenderMetaDiagnostics` block (`serializeMs`, `searchDocMs`, `searchDocSettleMs`/`searchDocSettlePasses`, `searchDocFieldsMs`, `searchDocLinkLoads`, `computedCalls`/`computedCacheHits`), the per-route `indexRoutesMs` breakdown (the index-half sibling of the render channel's `renderFormatsMs` — the wall-clock of each index-visit route step, so the per-visit floor decomposes into `meta` / `icon` / `fileExtract` buckets; see [Mode L](#mode-l--the-index-visits-per-route-floor-meta--icon--file-extract)), and the write-side stamps: `invalidationId`, `passId` (the batch that wrote the row — the id its commit's `realm_index_commits.pass_id` carries, so a committed row joins to the commit that published it), `indexedAt`, `writeSeq` (this row's position in its pass's write order — the only field that orders two rows of the same pass; see [Reconstructing a pass's write order](#reconstructing-a-passs-write-order)), and `requestId`, plus `queueClaim` — how the queue claimed the job that wrote the row (see [Mode P](#mode-p--a-save-waited-in-the-queue)). It also carries an `indexVisitClientMs` block (`read` / `renderRpc` / `bookkeeping`) — the indexer's per-row client-side overhead _outside_ the server render, i.e. this row's slice of the between-visit wall (see [Mode K](#mode-k--the-index-jobs-between-visit-wall-non-render-overhead)) — and a `brokenLinks` array on any card row whose render found a broken `linksTo` / `linksToMany` target — see [Mode E](#mode-e--enumerate-cards-with-broken-links). Note `brokenLinks` is the one block that isn't about _timing_: a card with broken links still indexes as a clean `type='instance'` (the broken slot renders a placeholder), so it's the only indexed signal that the row has a broken reference. Rows written by a fused single-visit pass (the SQLite in-browser path) carry one **combined** blob covering both visits here instead.
+1. **`boxel_index.diagnostics` (and `boxel_index_pending.diagnostics`, for rows a pass has staged but not yet committed)** — JSONB column, populated for **every** row the indexer writes, regardless of `has_error`. Source of truth for the **index visit** of a card/file: the `RenderTimeoutDiagnostics` server timings of that visit plus the host-side `PrerenderMetaDiagnostics` block (`serializeMs`, `searchDocMs`, `searchDocSettleMs`/`searchDocSettlePasses`, `searchDocFieldsMs`, `searchDocLinkLoads`, `computedCalls`/`computedCacheHits`), the per-route `indexRoutesMs` breakdown (the index-half sibling of the render channel's `renderFormatsMs` — the wall-clock of each index-visit route step, so the per-visit floor decomposes into `meta` / `icon` / `fileExtract` buckets; see [Mode L](#mode-l--the-index-visits-per-route-floor-meta--icon--file-extract)), and the write-side stamps: `invalidationId`, `passId` (the batch that wrote the row — the id its commit's `realm_index_commits.pass_id` carries, so a committed row joins to the commit that published it), `indexedAt`, `writeSeq` (this row's position in its pass's write order — the only field that orders two rows of the same pass; see [Reconstructing a pass's write order](#reconstructing-a-passs-write-order)), and `requestId`, plus `queueClaim` — how the queue claimed the job that wrote the row (see [Mode P](#mode-p--a-save-waited-in-the-queue)). It also carries an `indexVisitClientMs` block (`read` / `renderRpc` / `bookkeeping`) — the indexer's per-row client-side overhead _outside_ the server render, i.e. this row's slice of the between-visit wall (see [Mode K](#mode-k--the-index-jobs-between-visit-wall-non-render-overhead)) — plus `indexVisit` in the same block, the whole index visit's round trip as the pass waited on it, which is the browser indexer's per-card cost (see [Mode S](#mode-s--the-browser-indexers-per-card-cost-and-indexing-outcomes)) — and a `brokenLinks` array on any card row whose render found a broken `linksTo` / `linksToMany` target — see [Mode E](#mode-e--enumerate-cards-with-broken-links). Note `brokenLinks` is the one block that isn't about _timing_: a card with broken links still indexes as a clean `type='instance'` (the broken slot renders a placeholder), so it's the only indexed signal that the row has a broken reference. Rows written by a fused single-visit pass (the SQLite in-browser path) carry one **combined** blob covering both visits here instead.
 2. **`prerendered_html.diagnostics` (and `prerendered_html_pending.diagnostics`)** — JSONB column, populated for every row the `prerender_html` job writes, success and render-error alike. Source of truth for the **prerender-html visit**: launch/wait timings, `renderElapsedMs`/`totalElapsedMs`, the per-format `renderFormatsMs` breakdown, and the visit's HTTP correlation id under `prerenderHtmlRequestId` (never `requestId` — that name always means an index visit). On instance rows it also carries the declared-capture channel: `captureTimingsMs` (per-slot capture wall-clock) and `captureErrors` (per-slot capture failures with their `consecutiveFailures` retry bookkeeping) — see [Mode M](#mode-m--declared-capture-capture-failures-and-per-slot-timings). It carries the same write-side stamps as the index channel — `invalidationId`, `passId`, `indexedAt`, `writeSeq`, and the `prerender_html` job's own `queueClaim` — on **every** live row, whether or not the render reported timings of its own, so a `prerender_html` job's fan-out groups and orders exactly like an index pass's. **The two channels' `invalidationId`s are different**: the id is scoped to a `Batch`, and an index pass and the `prerender_html` job it spawns are separate batches. Each id groups its own channel; join the channels on `url` (plus `generation`), never on `invalidationId`. See [Two visits, two tables](#two-visits-two-tables--which-timings-live-where).
 3. **`modules.diagnostics`** — JSONB column, populated for every row `persistModuleCacheEntry` writes (success and error paths). Source of truth for **module** renders (`prerenderModule` → definition extraction). Same `RenderTimeoutDiagnostics` shape with `requestId` flattened in; none of the write-side stamps — no `invalidationId` and no `writeSeq` (module rows aren't written by a `Batch` at all). The row's existing `created_at` column is the wall-clock stamp for cross-table joins. See [Mode D](#mode-d--a-module-render-was-slow-or-hung) below.
 4. **`error_doc.diagnostics`** — derived copy of the same table's `diagnostics`, written only for error rows: an index error's copy rides `boxel_index.error_doc`, a render error's rides `prerendered_html.error_doc` (an instance's effective error is the union of the two). Exists so the existing UI read path (`error_doc` → `CardErrorJSONAPI.meta.diagnostics` via `formattedError`) keeps working without a schema rename. Non-error rows have `error_doc = null`; go to `diagnostics` directly.
 5. **Logs** — `prerender-server`, `manager`, and `remote-prerenderer` lines all carry `requestId=…`. `grep requestId=<uuid>` collates one call across all three processes. The same id lands on `boxel_index.diagnostics->>'requestId'` and `modules.diagnostics->>'requestId'` — and, for the render channel, on `prerendered_html.diagnostics->>'prerenderHtmlRequestId'` — so a hung card render and the module renders it triggered (via `getDefinition`) can be joined back to one investigation. For saturation incidents there's also the periodic `prerender-queue-snapshot` line on each prerender server.
 6. **Realm-server search-timing logs** — separate from the prerender `requestId` chain above. The realm-server emits, per instrumented `_federated-search`, a `realm:search-timing` line (request→response stage breakdown) and a `realm:requests` `-->` line with `dur=` (total) — both keyed by `corr=<id>`, the `x-boxel-logging-correlation-id` the prerendered host stamps. A periodic `realm:health` line reports event-loop lag + in-flight `_search` count during saturation windows. These are the _server's_ view of the search the card is blocked on; the card's `boxel_index.diagnostics` only has the _client's_ view (`queryLoadsInFlight`). See [Mode G](#mode-g--an-in-render-_search-was-slow-server-side-search-timing).
-7. **`jobs.result.phaseTimings`** (and `jobs.result.queueClaim`, see [Mode P](#mode-p--a-save-waited-in-the-queue)) — JSONB, one object per completed index job (on the `from-scratch-index` / `incremental-index` row's `result` column). The **job-level** phase decomposition: the once-per-job phases that surround and interleave the serial visit loop (`setupMs`, `discoverMs`, `orderMs`, `preWarmMs`, `swapMs` with its transaction's `swapAttempts` / `swapRetryMs` and the post-commit `pendingCleanupMs` with the janitor's `janitorRowsCleared` / `janitorStagingsCleared`, and the from-scratch-only `mtimesMs`), plus `visitLoopMs` (the whole serial loop), `writeMs` (the aggregate row-write time — tracked here, not per row, because a row can't time its own INSERT), and `totalMs`. This is the only place the _between-visit_ wall is attributed; the per-row server render lives on `boxel_index.diagnostics.totalElapsedMs` and the per-row client overhead on `boxel_index.diagnostics.indexVisitClientMs`. See [Mode K](#mode-k--the-index-jobs-between-visit-wall-non-render-overhead).
+7. **`jobs.result.phaseTimings`** (and `jobs.result.queueClaim`, see [Mode P](#mode-p--a-save-waited-in-the-queue)) — JSONB, one object per completed index job (on the `from-scratch-index` / `incremental-index` row's `result` column). The **job-level** phase decomposition: the once-per-job phases that surround and interleave the serial visit loop (`setupMs`, `discoverMs`, `orderMs`, `preWarmMs`, `swapMs` with its transaction's `swapAttempts` / `swapRetryMs` and the post-commit `pendingCleanupMs` with the janitor's `janitorRowsCleared` / `janitorStagingsCleared`, and the from-scratch-only `mtimesMs`), plus `visitLoopMs` (the whole serial loop), `writeMs` (the aggregate row-write time — tracked here, not per row, because a row can't time its own INSERT), `totalMs`, and `enqueueToCommitMs` (the job's enqueue to its commit, queue wait included: write-to-queryable on an incremental, full-reindex time on a from-scratch; see [Mode S](#mode-s--the-browser-indexers-per-card-cost-and-indexing-outcomes)). A `prerender_html` job's `phaseTimings` carries `indexCommitToHtmlMs`, the time from its spawning pass's commit to its own. This is the only place the _between-visit_ wall is attributed; the per-row server render lives on `boxel_index.diagnostics.totalElapsedMs` and the per-row client overhead on `boxel_index.diagnostics.indexVisitClientMs`. See [Mode K](#mode-k--the-index-jobs-between-visit-wall-non-render-overhead).
 8. **`realm_index_commits`** — one row per committed index swap: the ledger of which pass took each generation of a realm, the URLs its commit promoted, and the committed generation it started from (`base_generation`). `realm_generations` holds only the newest generation; this holds the recent ones, in commit order, kept for seven days. See [Reading the commit ledger](#reading-the-commit-ledger).
 
 For UI triage you'll typically read the JSON error response (which surfaces `error_doc.diagnostics` as `meta.diagnostics`). For operator / SQL triage — especially slow non-failing reindexes — query the `diagnostics` column directly.
@@ -1301,7 +1304,7 @@ visitLoopMs  ≈  Σ totalElapsedMs        (server render — the well-instrumen
               + writeMs                 (aggregate row writes — the I/O the tab doesn't need)
 ```
 
-The `≈` covers small un-bucketed residue (loop control, progress events, resumed-row skips). `setupMs` is `createBatch` (generation bump + resumable-row scan); `mtimesMs` / `preWarmMs` are from-scratch-only (incremental omits both). `writeMs` is aggregate on the job, **not** per row — a row can't time its own INSERT, so per-row `indexVisitClientMs` stops at `bookkeeping` (the pre-write window) and the writes roll up here.
+The `≈` covers small un-bucketed residue (loop control, progress events, resumed-row skips). Leave `indexVisitClientMs.indexVisit` out of the sum: it is the whole index visit, server render and transport included, so it overlaps `totalElapsedMs` and `renderRpc` (see [Mode S](#mode-s--the-browser-indexers-per-card-cost-and-indexing-outcomes)). `setupMs` is `createBatch` (generation bump + resumable-row scan); `mtimesMs` / `preWarmMs` are from-scratch-only (incremental omits both). `writeMs` is aggregate on the job, **not** per row — a row can't time its own INSERT, so per-row `indexVisitClientMs` stops at `bookkeeping` (the pre-write window) and the writes roll up here.
 
 **Per-VISIT vs per-ROW — the sum has to respect this.** A card-instance `.json` produces **two** rows (`type='instance'` + `type='file'`) from one visit, and they **share** the visit's blob: the same `totalElapsedMs`, `read`, and `renderRpc` land on both. So those three are per-VISIT — sum them over **one row per URL** (filter to `type='file'`, which exists exactly once per visited file) or you double-count every card `.json`. `bookkeeping` is the exception: the card indexer and the file indexer each stamp their **own** value (card dependency resolution vs file-row construction — distinct work in the same visit), so `bookkeeping` is per-ROW and is summed across **all** rows. Step 2's query does both.
 
@@ -1368,7 +1371,7 @@ LIMIT 20;
 
 ### Reading each bucket
 
-- **`read`** — file read + the file-metadata lookups (`ensureFileCreatedAt`, content hash/size). Usually small; a large `read` fleet-wide points at slow EFS / reader, not the render.
+- **`read`** — the visit's wait on its file read + the file-metadata lookups (`ensureFileCreatedAt`, content hash/size), which the loop runs a few visits ahead, plus building the render options. Usually small; a large `read` fleet-wide means the reads aren't keeping ahead of the renders, which points at a slow realm / reader, not the render. `indexVisitReadMs` splits it into the HTTP fetch (headers vs body), the re-reads and each lookup — see [Mode R](#mode-r--inside-the-meta-step-and-the-index-read).
 - **`renderRpc`** — the client-observed prerender round-trip minus the server's own `totalElapsedMs`: serialization + the wire hop to the prerender server + any wait the server doesn't count. Large `renderRpc` with small server render means the transport/queue is the cost, not the render. ~0 on the fused / in-browser path (no wire hop).
 - **`bookkeeping`** — dependency resolution + index-entry construction between the render finishing and the write. The per-row cost that varies with a card's dependency shape; the top of step 3 names the heavy cards.
 - **`writeMs`** (job-level) — the Σ of the pending-table upserts. This is I/O the render tab doesn't need, so it's the leading pipelining candidate (overlap it with the next visit).
@@ -1532,7 +1535,7 @@ WHERE realm_url = 'https://localhost:4201/user/your-realm/'
 
 - **The plumbing residual isn't itemized.** `renderElapsedMs − Σ indexRoutesMs` is one number; it lumps every transition and settle handoff together. Which specific transition dominates it isn't captured per row.
 - **A memo-hit icon reads as absent, not zero.** An absent `icon` key means either the per-type memo served it (the common case) or the icon route genuinely didn't run; the row alone doesn't distinguish them. The `card icon memo hit` debug log line does.
-- **Inside `meta`, the doc build is only part of the story.** `card.meta` minus (`searchDocMs` + `searchDocSettleMs` + `serializeMs`) is mostly the **model build** the parent `render` route runs inside that transition — normally the dominant part of the bucket. [Mode N](#mode-n--the-model-build-inside-a-visit-source--type--hydrate--settle) breaks it into `fetchSource` / `deriveType` / `hydrate` / `storeSettle`, with per-module, per-field and per-load detail under each. What survives both is the meta route's own transition plus its types / displayNames / deps resolution; profiling inside that is Mode H territory.
+- **Inside `meta`, the doc build is only part of the story.** `card.meta` minus (`searchDocMs` + `searchDocSettleMs` + `serializeMs`) is mostly the **model build** the parent `render` route runs inside that transition — normally the dominant part of the bucket. [Mode N](#mode-n--the-model-build-inside-a-visit-source--type--hydrate--settle) breaks it into `fetchSource` / `deriveType` / `hydrate` / `storeSettle`, with per-module, per-field and per-load detail under each. What survives both is itemized by [Mode R](#mode-r--inside-the-meta-step-and-the-index-read): the runner's transitions, route wait, settle and capture around the route, and the hook's router time, deps union and types chain.
 - **The fused (SQLite in-browser) path carries a combined blob.** A fused single-visit pass records the index routes on the same `boxel_index.diagnostics` as the render formats; the split-pipeline separation of index-vs-render doesn't apply there.
 
 ## Mode M — declared capture failures and per-slot timings
@@ -1540,6 +1543,8 @@ WHERE realm_url = 'https://localhost:4201/user/your-realm/'
 **When to use this mode.** A card's declared capture (`static captures`) is missing, `captureURLs.<name>` / `meta.captures.<name>` comes back undefined, a thumbnail unexpectedly fell through its fallback chain, or the prerender-html visit's `renderFormatsMs.card.captures` bucket is large and you need to know which slot ate the time.
 
 **The failure model (the broken-links model).** A declared-capture failure never errors its row: the `prerendered_html` instance row publishes normally (no `error_doc`), the manifest (`prerendered_html.captures`) simply omits the failed name, and `diagnostics.captureErrors` records why — the only indexed signal that a declared capture is missing. The card stays fully served and searchable throughout; thumbnail consumers fall through their chain.
+
+One failure is the visit's instead of the slot's: the render's own session expired or was revoked while a capture rendered, including when the only thing refused was an image the card shows or a file its capture-only component loads, such as a video. The visit then fails with a `sessionExpired` error, which is transient, so the row keeps its last good content and captures and the reconcile sweep retries it. Nothing about it lands in `captureErrors`.
 
 ```jsonc
 "captureErrors": [
@@ -1812,7 +1817,7 @@ Each round re-visits under a render scope of its own (`<realm-url>@<job-id>~<rou
 
 Then the commit runs again and checks the peers that committed during the round. After 3 rounds that still find something stale, the commit goes ahead anyway. In the same transaction it inserts a follow-up `incremental-index` job for the URLs still stale, taking the lane (`concurrency_group` and `lane_family`), `priority` and `initiated_by` of the pass's own job row. The follow-up carries no `coalescedCallers`, so no write waits on it, and it announces its own pass when it lands: an incremental index event through the worker's event bridge, and `NOTIFY realm_index_updated`.
 
-Batches that cannot re-visit never check: the setup-phase error recording, the worker's failed-entry marking, a copy, and `prerender_html` jobs. A peer commits during a pass when another writer's pass of the realm, in its own writer lane, finishes first; a pass that no peer committed beside skips the check, and the validation fields are absent from its `phaseTimings`. One writer's own passes share a lane and run in order, so they never validate against each other.
+Batches that cannot re-visit never check: the setup-phase error recording, the worker's failed-entry marking, a copy, and `prerender_html` jobs. A peer commits during a pass when another writer's pass of the realm, in its own writer lane, finishes first; a pass that no peer committed beside skips the check, and the validation fields are absent from its `phaseTimings`. One writer's own passes in their own lane run in order, so they never validate against each other. A writer's fan-out lane (`…#user:<id>#fan-out`) runs beside it, though: a module pass, or the dependents a data pass left (`dependentsJobId` below), commits there while the writer's next save commits in their own lane, and the two validate against each other as two writers' passes do.
 
 **Where it is recorded.**
 
@@ -1822,6 +1827,7 @@ Batches that cannot re-visit never check: the setup-phase error recording, the w
   - `revisitCount`: URLs re-visited, summed across rounds.
   - `extendCount`: peer-committed URLs extended to, summed across rounds.
   - `followUpJobId`: present when the rounds ran out.
+- `jobs.result.phaseTimings.dependentsJobId` and `leftDependents`, present whether or not a check ran: a pass in a writer's own lane whose change reached more index dependents than `WRITER_PASS_DEPENDENTS_LIMIT` indexed only its changed files, and its commit enqueued `dependentsJobId` in the writer's fan-out lane over the `leftDependents` it left. That job carries them in `args.dependents`, with empty `args.changes`.
 - `boxel_index.diagnostics.validationRound` on every row a round wrote, tombstones included, alongside the pass's `passId`.
 - The ledger row the pass commits lists the extended URLs in `urls`. `base_generation` stays the generation it was set up against.
 - The `index-writer` logger writes one `info` line per round (`commit of <realm> rolled back for N peer commit(s) through generation G: re-visiting …`) and a `warn` when the rounds run out (`… enqueued follow-up job <id> to re-index them`, or `… no follow-up job to re-index them` under SQLite).
@@ -1897,9 +1903,18 @@ LIMIT 20;
 A job runs in a lane, its `concurrency_group`. Lanes group into **lane families** (`jobs.lane_family`), and a realm's index lanes are one family named `indexing:<realm-url>`; its prerender-html lanes are another, `prerender-html:<realm-url>`.
 
 - **Exclusive work** runs in the group named for the family. So does every job published without a family (`lane_family IS NULL`), which is how from-scratch and scoped-css-gc are published.
-- **Writer lanes** are groups of their own inside the family, and record the family in `lane_family`. Every incremental pass runs in one: `indexing:<realm-url>#user:<matrix-id>` for a write someone made, `indexing:<realm-url>#owner` for work nobody initiated (a file-watcher echo, system work). One writer's passes share a lane, so they coalesce and run in order; different writers' passes run side by side and are never coalesced.
+- **Writer lanes** are groups of their own inside the family, and record the family in `lane_family`. Every incremental pass runs in one: `indexing:<realm-url>#user:<matrix-id>` for a write someone made, `indexing:<realm-url>#owner` for work nobody initiated (a file-watcher echo, system work). A platform rewrite is the exception: it names the platform as its writer (see below). One writer's passes share a lane, so they coalesce and run in order; different writers' passes run side by side and are never coalesced.
 - **A `prerender_html` job follows the lane of the index pass that spawned it** into the `prerender-html:<realm-url>` family: an incremental pass's render runs in the same writer's `#user:` / `#owner` lane there, and a from-scratch pass's render, like a reconcile repair, is that family's exclusive work. The bulk-write render hold names the writing user's render lane and ends when that writer's own indexing settles, so it delays that writer's renders only.
 - **Two render jobs of one realm can render the same card at once.** The swap keeps the higher stamp (the live index generation the job adopted once its spawning passes committed), and a job reuses its spawning pass's render scope only when the ledger shows nothing else committed around that pass. Otherwise it renders under its own scope and reads everything afresh; the `index-perf` debug line `renders under its own scope: the realm moved around spawning job <id> (read <base>, committed <gen>, adopted <gen>)` says which.
+
+**A platform rewrite's passes** (`Realm.rewriteFiles`, which a worker job reaches with a `rewrite-realm-files` worker request) are incremental passes nobody asked for, over files the platform changed. Recognize one by all of these together:
+
+- `jobs.initiated_by` is `["boxel-system"]`, and the lane is `indexing:<realm-url>#user:boxel-system`, or `…#user:boxel-system#fan-out` when the rewrite changed a module. It never coalesces with a person's pass.
+- `priority` is `1` (system-initiated), and its `prerender_html` job runs at `0` in the `#user:boxel-system` lane of the `prerender-html:` family. In the base realm the index pass is at `10`, as all of that realm's system-initiated indexing is (`systemInitiatedIndexPriority`), and its render is still at `0`.
+- It sends no realm events, so a browser with the card open shows the old render until something else reloads it. That is expected, not a lost event. A code-mode tab with a rewritten file open also keeps its old copy. The realm answers the next save from it with a 412, and the tab asks whether to load the newer version or save over it, so a 412 on a source write after a rewrite is expected too.
+- The realm's history has a revision by `boxel-system` on channel `system` at the time the job was created.
+
+Such a pass can wait hours behind a system-tier backlog such as a full reindex. No user write's read gate waits for it beyond its module definition phase, so until it lands an operation's program reads the values its dependents were indexed with before the rewrite. Once claimed, though, it holds one of the realm's two writer slots like any running pass, for the whole fan-out when the rewrite changed a module, so it can lengthen a save's queue wait.
 
 The claim query applies these rules (`PgQueueRunner.processJobs`):
 
@@ -2118,6 +2133,399 @@ Each line starts with the run's tag, `[automation-run] automation=<id> run=<id> 
 
 A run whose last job failed or never ran has no charge either: check the jobs query above for a job that isn't `resolved`.
 
+## Mode R — inside the meta step and the index read
+
+**When to use this mode.** A pass is slow, and Modes J, K, L and N leave a large part of each visit unnamed: `indexRoutesMs.card.meta` is much bigger than everything its host-side fields name, or `indexVisitClientMs.read` is tens of milliseconds while the realm's `realm:requests` line for the file shows a few. Both gaps can grow with a card's dependency count, because the deps list travels in the meta payload. This mode names the pieces of both.
+
+### The meta step, from the prerender server's side
+
+`metaStepMs` splits the `card.meta` bucket into the runner's sub-steps, each timed around its own span:
+
+| Sub-step      | What runs                                                                                                       | Reading when it dominates                                                                                                                                                                                                                                             |
+| ------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `transition`  | The CDP call asking the page to enter `render.meta` with the card's id, nonce and options.                      | The call returns once the router has started the transition synchronously: route recognition and the hooks up to their first `await` run inside it. A large value is a busy main thread or the synchronous part of route resolution.                                  |
+| `transition2` | `renderMeta`'s own transition request.                                                                          | Same as `transition`.                                                                                                                                                                                                                                                 |
+| `routeWait`   | Waiting until the page's URL names this render's meta route. The parent model build and the meta hook run here. | Compare with `routerToModelMs + metaModelMs`. The excess is the time between the hook resolving and the wait noticing it: rendering the payload into the page plus the wait's polling interval. The wait polls on animation frames, which a background tab throttles. |
+| `settle`      | The page's load-stability loop after the route resolved. `metaSettle` gives its passes and its two waits.       | `metaSettle.frameWaitMs` near `settle` means frame waits; a large `storeLoadMs` means in-flight loads.                                                                                                                                                                |
+| `captureWait` | Waiting for `[data-prerender]` to report a terminal status.                                                     | Also polls on animation frames, so read it like the route wait's excess.                                                                                                                                                                                              |
+| `captureRead` | The CDP call reading the payload text out of the page.                                                          | Grows with `metaPayloadBytes`, which the deps list dominates.                                                                                                                                                                                                         |
+| `parse`       | `JSON.parse` of the payload on the prerender server.                                                            | Grows with `metaPayloadBytes`.                                                                                                                                                                                                                                        |
+
+Σ `metaStepMs` against `card.meta` leaves only the runner's own wrapping of the step (the timeout race and step bookkeeping), which should be a millisecond or two.
+
+### The meta step, from the page's side
+
+The meta route reports its own phases. `metaModelMs` is the hook from entry to return, and these sit inside it, each measured on its own: `cardApiLoadMs`, `readySettleMs`, `searchableLoadMs`, `searchDocMs`, `searchDocSettleMs`, `depsUnionMs`, `serializeMs`, `typesMs`, `brokenLinksMs`, `depsUnresolveMs` and, on a fused-capable host, `fileExtractMs`. What `metaModelMs` has left after them is the hook's un-itemized bookkeeping (pruning the timing lists, stripping relationship data), which should be small. `depsUnionMs` and `depsUnresolveMs` grow with `depsCount`.
+
+`routerToModelMs` runs from the prerender server's transition request to the hook starting, read off the page's own clock: the server stamps `__boxelRenderStepStartedAt` in the same CDP call that requests the transition. On an index visit the parent `render` route builds the model in this span, so `routerToModelMs − Σ buildModelMs` is the router's own time to resolve the transition. It is absent when the step's transition carried no stamp.
+
+### The read, from the worker's side
+
+The visit loop reads files ahead of the visit rendering: a window of `INDEX_VISIT_READ_AHEAD` visits (default 6, `0` turns it off), which stops starting reads while the reads it holds unclaimed, in flight or finished, reach `INDEX_VISIT_READ_AHEAD_CHARS` characters of content (default 33,554,432). A read in flight counts the file's size recorded at write time, and its length once it finishes. So the read mostly runs while earlier visits render, and two walls describe it:
+
+- `indexVisitReadMs.readStage` is the read's own wall, from its first request to its last lookup. `readAhead` is how long before the visit asked for the read it had started, and `readWait` is how long the visit then waited on it.
+- `indexVisitClientMs.read` is the visit's critical-path wall: from asking for its read to sending the render request, which is `readWait` plus `prep` (building the render options). On a pass where read-ahead keeps up, `readWait` is 0 and `read` is roughly `prep`.
+
+Inside `readStage`, `indexVisitReadMs` has the read's serial spans, each measured on its own: `fileRead` (the first read, every URL tried and every retried attempt), `reread` (only when the first read found no file: the re-reads through the realm's stale-view window), `createdAt` (`ensureFileCreatedAt`), `parse` (`JSON.parse` of the file) and `contentMeta` (`getContentMeta`). Their sum against `readStage` leaves the read's un-itemized bookkeeping: the URL setup before the first read, and the synchronous work between `parse` and `contentMeta`. A read made ahead that finds no file stops there and leaves its re-reads to its visit, so the pass's re-read budget is spent one visit at a time. The visit reads the file afresh before any wait, and its `reread` covers that read and any re-reads after it. Such a read's `readStage` also covers the time it sat unclaimed between the miss and the visit.
+
+Inside `fileRead`, `fetchHeaders` and `fetchBody` are summed over the read's `fetches` HTTP requests, and `fetchMetadata` over the requests that served the file. `fetchMetadata` is dating the file from its response: a response with no last-modified header waits there on the realm's modification-time list, which the reader fetches once. `fetchHeaders` runs from the request leaving the worker to the response headers arriving. That covers the hop to the realm (through the load balancer on a deployed environment), any queueing before the realm-server dispatches the request, and the realm's handler up to its first byte. The realm's `realm:requests` `dur=` starts at the request-logging middleware and ends when the response finishes, so it leaves out everything before dispatch. A `fetchHeaders` far larger than the matching `dur=` therefore puts the time on the path to the realm or in the realm-server's event loop, not in the handler.
+
+`loopLag` is how late a zero-delay timer set as the read began fired on the worker. A large value means the worker's own event loop was busy (the previous card's writes draining, for one) and the read waited on it.
+
+### Step 1 — decompose one pass, bucketed by deps count
+
+A job's rows are the `boxel_index` rows whose `indexedAt` falls in the job's run window: from its first reservation's `created_at` to `finished_at` plus a few minutes. `jobs.created_at` and the reservation timestamps are `timestamp without time zone` holding UTC.
+
+```sql
+WITH win AS (
+  SELECT min(r.created_at) AS start_at, max(j.finished_at) + interval '5 minutes' AS end_at
+  FROM jobs j JOIN job_reservations r ON r.job_id = j.id
+  WHERE j.id = <job-id>
+), rows AS (
+  SELECT b.diagnostics AS d, jsonb_array_length(b.deps) AS n_deps
+  FROM boxel_index b, win
+  WHERE b.realm_url = '<realm-url>'
+    AND b.type = 'instance'
+    AND to_timestamp((b.diagnostics->>'indexedAt')::bigint / 1000) AT TIME ZONE 'UTC'
+        BETWEEN win.start_at AND win.end_at
+)
+SELECT
+  CASE WHEN n_deps < 200 THEN '<200' WHEN n_deps < 400 THEN '200-399' ELSE '400+' END AS deps,
+  count(*) AS cards,
+  round(avg((d->'indexRoutesMs'->'card'->>'meta')::numeric)) AS meta,
+  round(avg(COALESCE((d->'metaStepMs'->>'transition')::numeric, 0)
+    + (d->'metaStepMs'->>'transition2')::numeric)) AS transitions,
+  round(avg((d->'metaStepMs'->>'routeWait')::numeric)) AS route_wait,
+  round(avg((d->>'routerToModelMs')::numeric)) AS router_to_model,
+  round(avg((d->>'metaModelMs')::numeric)) AS model_hook,
+  round(avg((d->'metaStepMs'->>'settle')::numeric)) AS settle,
+  round(avg((d->'metaStepMs'->>'captureWait')::numeric)) AS capture_wait,
+  round(avg((d->'metaStepMs'->>'captureRead')::numeric
+    + (d->'metaStepMs'->>'parse')::numeric)) AS capture_read_parse,
+  round(avg((d->>'metaPayloadBytes')::numeric) / 1024) AS payload_kb,
+  round(avg((d->>'depsUnionMs')::numeric + (d->>'depsUnresolveMs')::numeric)) AS deps_ms,
+  round(avg((d->'indexVisitClientMs'->>'read')::numeric)) AS read,
+  round(avg((d->'indexVisitReadMs'->>'fetchHeaders')::numeric)) AS fetch_headers,
+  round(avg((d->'indexVisitReadMs'->>'fetchBody')::numeric)) AS fetch_body,
+  round(avg(COALESCE((d->'indexVisitReadMs'->>'createdAt')::numeric, 0)
+    + COALESCE((d->'indexVisitReadMs'->>'contentMeta')::numeric, 0))) AS index_lookups,
+  round(avg((d->'indexVisitReadMs'->>'loopLag')::numeric)) AS loop_lag
+FROM rows
+GROUP BY 1
+ORDER BY 1;
+```
+
+### Step 2 — check the reconciliation
+
+Run with the same `win` and `rows` CTEs as step 1:
+
+```sql
+SELECT
+  round(avg((d->'indexRoutesMs'->'card'->>'meta')::numeric
+    - (SELECT sum(v::numeric) FROM jsonb_each_text(d->'metaStepMs') AS t(k, v)))) AS meta_unexplained,
+  round(avg((d->>'metaModelMs')::numeric
+    - COALESCE((d->>'cardApiLoadMs')::numeric, 0) - COALESCE((d->>'readySettleMs')::numeric, 0)
+    - COALESCE((d->>'searchableLoadMs')::numeric, 0) - COALESCE((d->>'searchDocMs')::numeric, 0)
+    - COALESCE((d->>'searchDocSettleMs')::numeric, 0) - COALESCE((d->>'depsUnionMs')::numeric, 0)
+    - COALESCE((d->>'serializeMs')::numeric, 0) - COALESCE((d->>'typesMs')::numeric, 0)
+    - COALESCE((d->>'brokenLinksMs')::numeric, 0) - COALESCE((d->>'depsUnresolveMs')::numeric, 0)
+    - COALESCE((d->>'fileExtractMs')::numeric, 0))) AS hook_unexplained,
+  round(avg((d->'indexVisitReadMs'->>'readStage')::numeric
+    - (SELECT sum(v::numeric) FROM jsonb_each_text(d->'indexVisitReadMs') AS t(k, v)
+       WHERE k IN ('fileRead', 'reread', 'createdAt', 'parse', 'contentMeta')))) AS read_unexplained,
+  round(avg((d->'indexVisitClientMs'->>'read')::numeric
+    - (d->'indexVisitReadMs'->>'readWait')::numeric
+    - (d->'indexVisitReadMs'->>'prep')::numeric)) AS critical_read_unexplained
+FROM rows;
+```
+
+Each `*_unexplained` should be a few milliseconds. One that isn't names the span to instrument next.
+
+### What Mode R can't tell you
+
+- **What the route wait's excess is made of.** The excess over `routerToModelMs + metaModelMs` lumps rendering the payload into the page with the wait's polling latency. Compare a foreground tab (a local repro) with the pooled tabs of a deployed prerender server to separate them.
+- **Where in the hop `fetchHeaders` goes.** The load balancer's access log (`request_processing_time` vs `target_processing_time`) splits the hop from the realm-server's own time; the worker sees only the total.
+- **A row written without these fields.** Absence means "not measured", not "zero"; reindex to populate.
+
+## Mode S — the browser indexer's per-card cost and indexing outcomes
+
+**When to use this mode.** Someone asks what a card costs to index, how long a write takes to become searchable, how long a full reindex takes, or whether HTML is falling behind the index. `indexVisit` is the browser indexer's per-card cost, the side a Node indexer's per-card cost compares against, and the outcomes measure the end-to-end experience. The browser (prerender) indexer writes these rows; no field records which indexer wrote a row.
+
+### Where the numbers live
+
+- **`boxel_index.diagnostics.indexVisitClientMs.indexVisit`**: the index visit's round trip as the pass waited on it, from sending the request to the prerender server to its response, the wait for a tab and the server's render included. One number per visit, shared by a card's `instance` and `file` rows. It covers the index visit alone, so on the split pipeline (Postgres) it equals `totalElapsedMs + indexVisitClientMs.renderRpc` whenever the client saw at least the server's time, and on the fused pipeline (the SQLite index) it leaves out the prerender-html visit that follows. A visit that threw records no row diagnostics, so it has none.
+- **`jobs.result.phaseTimings.enqueueToCommitMs`** on `incremental-index` and `from-scratch-index` jobs: from the job's enqueue to the commit that made its rows queryable. It is `queueClaim.queueWaitMs` (database clock, enqueue to the claim of the attempt that ran) plus the task's run from its start to the commit (worker clock), so a retried job counts its failed attempts too. It ends when the commit's transaction completed, on the worker's clock. On an incremental a write published, it is the write's write-to-queryable latency; on a from-scratch it is the realm's full-reindex time, which ends when the realm is searchable on the new index; its HTML follows `indexCommitToHtmlMs` later on the spawned `prerender_html` job. Unlike `totalMs` it counts the queue wait and stops at the commit, before the pending-row cleanup.
+- **`jobs.result.phaseTimings.indexCommitToHtmlMs`** on `prerender_html` jobs: from the latest `realm_index_commits.committed_at` among the job's spawning passes to the job's own commit of its HTML rows. The job is enqueued before its spawning pass commits, so this spans whatever ran after that commit: the rest of the queue wait, the rest of the pre-warm, the renders and the swap. The ledger stamps `committed_at` inside the index pass's transaction, before its generation update, so a wait on the realm's `realm_generations` row lands here rather than in the index job's `enqueueToCommitMs`. The two ends come from two workers' clocks, so clock skew shifts it, and a negative difference reads as 0.
+
+Telemetry here carries URLs, type keys, counts and timings, never field values.
+
+### The "Indexing speedup" dashboard
+
+The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the Boxel Status folder) charts these numbers for the time range, limited by its Realm picker. Its panels run the queries in the steps below, so start there for a trend or a ranking, and come back to SQL to filter further or to drill into one job. Each panel answers one question:
+
+| Row                      | Panel                                                | What it answers                                                                                                                        |
+| ------------------------ | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Per-card browser cost    | Per-card cost (p50, p95, Cards measured)             | What one card costs the browser indexer, over the cards whose latest visit ran in the range (Step 1).                                  |
+|                          | Per-card cost over time (p50 / p95)                  | Whether that cost is moving since the last full reindex, bucketed by `diagnostics.indexedAt`.                                          |
+|                          | Per-card cost by realm                               | Which realms the browser indexer spends its time on: `total` is the sum of their cards' costs, and `errors` counts visits that failed. |
+|                          | Per-card cost by definition                          | Which definitions cost the most, by `types->>0`, with the realms each appears in.                                                      |
+| Write to queryable       | Write-to-queryable latency (p50 / p95)               | How long a write takes to become searchable, bucketed by when its pass finished (Step 2).                                              |
+|                          | Write-to-queryable latency by realm                  | Which realms wait longest, and how much of it is queue wait (`queue_p50`); hand a queue-bound realm to Mode P.                         |
+| Full reindex             | Full reindex p50 / p95 (per realm), Realms reindexed | How long a realm's from-scratch pass takes to make it searchable, and how many realms were reindexed (Step 3).                         |
+|                          | First enqueue to last commit                         | A fleet reindex's wall time, once the range is narrowed to that one wave.                                                              |
+|                          | Full reindexes                                       | Each from-scratch job, slowest first, with its queue wait and visit loop; `job_id` feeds Mode K.                                       |
+| Commit to prerender HTML | Commit-to-HTML latency (p50 / p95), by realm         | How far HTML trails the index, and which realms' HTML queues longest (Step 4).                                                         |
+
+The per-card panels read `boxel_index`, which keeps only each card's newest row: a card counts once, at its latest visit, and a card re-indexed after the range ends drops out of it. They filter and bucket on `diagnostics.indexedAt`, when that visit ran, because `indexed_at` also moves when a render-only dependent's row is re-stamped without a visit. A visit whose render failed or timed out is counted at the time it took, since the browser paid it; a timeout can move p95 and `total` on its own, so check `errors` first. A full reindex replaces every card's row, so the over-time chart starts at the last one, and visits during it include the fleet's wait for a tab.
+
+### Step 1: per-card cost by realm and by definition
+
+One row per visit: filter to `type = 'instance'` for cards (the `file` row repeats the same number), and to a window by `indexedAt`.
+
+```sql
+SELECT realm_url,
+       count(*) AS cards,
+       percentile_cont(0.5)  WITHIN GROUP (ORDER BY (diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50_ms,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY (diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95_ms
+FROM boxel_index
+WHERE type = 'instance'
+  AND diagnostics->'indexVisitClientMs' ? 'indexVisit'
+  AND (diagnostics->>'indexedAt')::bigint > (extract(epoch FROM now() - interval '1 day') * 1000)
+GROUP BY realm_url
+ORDER BY p95_ms DESC
+LIMIT 20;
+```
+
+By definition, group on the card's own type, the first entry of `types`:
+
+```sql
+SELECT types->>0 AS definition,
+       count(*) AS cards,
+       percentile_cont(0.5)  WITHIN GROUP (ORDER BY (diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p50_ms,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY (diagnostics->'indexVisitClientMs'->>'indexVisit')::numeric) AS p95_ms
+FROM boxel_index
+WHERE type = 'instance'
+  AND diagnostics->'indexVisitClientMs' ? 'indexVisit'
+GROUP BY 1
+ORDER BY cards DESC
+LIMIT 20;
+```
+
+A high `indexVisit` with a small `totalElapsedMs` puts the cost in transport and the prerender server's queueing (`renderRpc`); otherwise the render itself dominates, and Modes J, L and N say where inside it.
+
+### Step 2: write-to-queryable latency per realm
+
+Read incrementals that a write published: their result names the publishes in `coalescedCallers`. A commit's follow-up and a writer pass's dependents job carry none, and a pass that handed its work on records no `enqueueToCommitMs`.
+
+```sql
+SELECT j.args->>'realmURL' AS realm_url,
+       count(*) AS passes,
+       percentile_cont(0.5)  WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric) AS p50_ms,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric) AS p95_ms,
+       percentile_cont(0.5)  WITHIN GROUP (ORDER BY (j.result->'queueClaim'->>'queueWaitMs')::numeric) AS p50_queue_ms
+FROM jobs j
+WHERE j.job_type = 'incremental-index'
+  AND j.status = 'resolved'
+  AND j.result->'phaseTimings' ? 'enqueueToCommitMs'
+  AND jsonb_array_length(coalesce(j.result->'coalescedCallers', '[]'::jsonb)) > 0
+  AND j.finished_at > now() - interval '1 day'
+GROUP BY 1
+ORDER BY p95_ms DESC;
+```
+
+When the queue wait is most of it, Mode P says who held the pass. Otherwise the pass's own run is the cost, and Mode B / Mode K take over.
+
+### Step 3: full-reindex time
+
+Each realm's from-scratch pass records its own full-reindex time, up to the moment the realm is searchable on the new index. To include the realm's HTML, add the `indexCommitToHtmlMs` of the `prerender_html` job whose `result->'spawningIndexJobIds'` names the from-scratch job. A fleet reindex (a deploy's or `_full-reindex`) is the span from its first enqueue to its last commit:
+
+```sql
+SELECT count(*) AS realms,
+       max(j.created_at + make_interval(secs => (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric / 1000))
+         - min(j.created_at) AS fleet_wall,
+       percentile_cont(0.5)  WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric) AS p50_realm_ms,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric) AS p95_realm_ms
+FROM jobs j
+WHERE j.job_type = 'from-scratch-index'
+  AND j.status = 'resolved'
+  AND j.result->'phaseTimings' ? 'enqueueToCommitMs'
+  AND j.created_at BETWEEN '<wave start>' AND '<wave end>';
+```
+
+### Step 4: the HTML channel's lag behind the index
+
+```sql
+SELECT j.args->>'realmURL' AS realm_url,
+       count(*) AS jobs,
+       percentile_cont(0.5)  WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'indexCommitToHtmlMs')::numeric) AS p50_ms,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY (j.result->'phaseTimings'->>'indexCommitToHtmlMs')::numeric) AS p95_ms
+FROM jobs j
+WHERE j.job_type = 'prerender_html'
+  AND j.status = 'resolved'
+  AND j.result->'phaseTimings' ? 'indexCommitToHtmlMs'
+  AND j.finished_at > now() - interval '1 day'
+GROUP BY 1
+ORDER BY p95_ms DESC;
+```
+
+A rising lag with flat render times (Σ `prerendered_html.diagnostics.totalElapsedMs` over the job's `type = 'file'` rows: a card's instance and file rows share one visit's diagnostics) means HTML jobs queue longer: read the job's `queueClaim` and the prerender-html lane in Mode P.
+
+### Caveats
+
+- **Absent means not measured.** Rows and jobs written before these fields existed have none, and neither does a job no queue claimed (`queueWaitMs` unknown).
+- **`enqueueToCommitMs` measures from the job's own enqueue.** A publish that coalesced into the pending job later waited less, so a coalesced pass reports its earliest write. A pass that received a handoff (`args.receivedHandOff`) carries writes enqueued on the job that handed off, so it reports less than they waited.
+- **`indexCommitToHtmlMs` measures from the latest spawning commit.** A job that merged several passes' render sets waited on each, and the earlier passes' HTML lagged more than the number shows. A job spawned from committed state (a reconcile repair) has no spawning pass and no number.
+
+## Mode T — `indexer_version`: which Node indexer code an entry was built by
+
+**Applies to:** stage 1 (shadow) of the indexing speedup. The Node definition builder keys its `modules` entries by it. The Node indexer will key its index rows by it once it lands.
+
+**What it is.** `indexer_version` is a 16-hex-character content hash of the code that shapes what the Node indexer writes. It covers every file under the paths in `INDEXER_VERSION_INPUTS` (`packages/runtime-common/indexer-version.ts`: today `packages/bxl/src`, the Module IR parser in `packages/runtime-common/module-ir`, the definition resolver in `packages/runtime-common/definition-resolver`, the `computeVia` translator in `packages/runtime-common/translator`, the platform's icon modules in `packages/boxel-icons/src/icons` and `packages/boxel-ui/src/icons`, whose markup resolved definitions hold, the code that shapes a Node entry in `packages/runtime-common/node-definitions/build-entry.ts`, the Node indexer in `packages/runtime-common/node-indexer` with the serializers it runs, and operation lowering with the files it takes its rules from), by repo-relative path and contents, plus the pnpm store entries (version, peers, patch) of the npm packages in `INDEXER_VERSION_PACKAGES` (today what bxl, the parser and the serializers import, such as `jstat`, `@babel/parser`, `ember-source` and `date-fns`) and what they depend on. A realm-server test (`indexer-version-test.ts`) fails when a file under an input imports code outside the inputs or a package not on that list, so the hash can't silently miss code the indexer runs. Operation lowering is the exception: its files are hashed (`INDEXER_VERSION_OPERATION_LOWERING`), but some of what they import isn't, and `INDEXER_VERSION_UNHASHED_IMPORTS` lists it. Nobody bumps it by hand. A deploy changes it only when one of those inputs changed; a deploy that touched none of them keeps it, so the entries keyed by it stay valid. A release of `@cardstack/bxl` that only bumps its `package.json` version doesn't change it.
+
+**Where it is stored.**
+
+- **`modules.indexer_version`**, beside `modules.builder`. A `builder = 'tab'` row (built by rendering the module in a prerender tab) always has `''`. A `builder = 'node'` row carries the version of the code that built it. A process reads only entries of its own version, so after a deploy that changes the version each module gets a new entry on its next build (see "Entries the Node builder wrote" below).
+- **`boxel_index`** has no such column yet. From stage 2, Node-built rows are planned to carry it in place of `host_shell_generation`.
+
+```sql
+-- Which code built the definition cache's entries.
+SELECT builder, indexer_version, count(*) AS entries
+FROM modules
+GROUP BY builder, indexer_version
+ORDER BY builder, entries DESC;
+```
+
+### Entries the Node builder wrote (`builder = 'node'`)
+
+**What they are.** The Node builder compiles a module's definitions from its authored source, without a prerender tab and without running the module. In stage 1 they are shadow entries: every reader (searches, card operations, the indexer) uses the `tab` entries, so a wrong or missing `node` entry breaks nothing a user sees. A module can have a `tab` row and a `node` row with the same `url`, `resolved_realm_url`, `cache_scope` and `auth_user_id`, so **filter on `builder` in any query over `modules`**, or it counts modules twice.
+
+**When they are written.** A `shadow_index` job builds one for each module among the URLs its index pass indexed, and for each module of another realm those reach, stored under that realm's key. This needs `SHADOW_DEFINITIONS=true` on the shadow-index worker, besides what the shadow itself needs (`SHADOW_INDEX=true` and `--shadowIndexCount`; see `node-index-diagnosis`). It is off by default, and read when the worker starts. An entry already in place is used as it is, unless it was built before the index pass the job follows committed. A module that imports an edited one is not among the pass's URLs, so it loses its entry and gets a new one when a job next reaches it. The job then compares each entry with the module's `tab` entry and records a verdict per definition (`node-index-diagnosis`, "Definition verdicts"). It builds a `tab` entry the cache lacks, at priority -1, so with the flag on **a `tab` row can exist for a module no reader asked for**.
+
+**What a row holds.** `definitions` has the shape of a tab entry's, and each definition adds `extends`, `icon`, `route` and `translation`: `authored`; `translated`, with the `fields` whose JavaScript `computeVia` the resolver turned into BXL; or `rejected`, with reason codes. A computed field's formula is in its `fieldDefs` entry, as `computed.source`. For a translated field that is the formula the codemod would write into the module. `deps` names the modules its definitions reach through `extends`, field types, operations and the helpers their computed fields call, JavaScript functions included, so it is shorter than a tab entry's, which names every module the import graph loads. A platform icon's module is not among them: no realm serves it, and `indexer_version` covers its source. `diagnostics` is null: no render ran.
+
+**What removes them.** Whatever removes tab entries, with one exception:
+
+- An edit to a module deletes its rows, whoever built them, and those of its dependents in the realm, when it is written and again when its index pass settles. The second time, `node` rows whose build started after that pass committed (`created_at` at or after its `realm_index_commits.committed_at`) are kept: they are what the pass's shadow job built. Dependents are found separately for each builder, from the `deps` its own rows record, so a `node` row's `deps` never delete a `tab` row.
+- A reindex deletes the realm's rows. One the realm runs itself deletes them when it settles, with the same exception. One an operator asks for, and a publish, delete them before the index pass.
+- A realm server that starts, and the post-deployment and full-reindex handlers, delete every realm's rows. So **after a deploy there are few `node` rows** until index passes reach the modules again. `REALM_SERVER_SKIP_MODULES_CACHE_CLEAR_ON_STARTUP=true` turns off the one at startup.
+- The realm's next shadow job deletes rows of another `indexer_version` once they are a day old.
+
+For a `node` row, `created_at` is when its build started; for a `tab` row, when it was stored.
+
+```sql
+-- One module's entries side by side.
+SELECT builder, indexer_version, to_timestamp(created_at::bigint / 1000) AS built_at,
+       error_doc->'error'->>'message' AS error, deps
+FROM modules
+WHERE resolved_realm_url = '<realmURL>' AND file_alias = '<module URL without its extension>'
+ORDER BY builder;
+
+-- A realm's modules that have a tab entry but no Node entry.
+SELECT t.url
+FROM modules t
+WHERE t.resolved_realm_url = '<realmURL>' AND t.builder = 'tab'
+  AND NOT EXISTS (
+    SELECT 1 FROM modules n
+    WHERE n.url = t.url AND n.builder = 'node'
+      AND n.indexer_version = '<running indexer_version>');
+
+-- Node entries that hold an error the tab entry doesn't.
+SELECT n.url, n.error_doc->'error'->>'status' AS status,
+       n.error_doc->'error'->>'message' AS message
+FROM modules n
+JOIN modules t ON t.url = n.url AND t.builder = 'tab' AND t.error_doc IS NULL
+WHERE n.builder = 'node' AND n.error_doc IS NOT NULL
+  AND n.resolved_realm_url = '<realmURL>';
+
+-- Definitions by how their computed fields got their formulas.
+SELECT entry->'definition'->'translation'->>'status' AS status, count(*)
+FROM modules, jsonb_each(definitions) AS d(key, entry)
+WHERE builder = 'node' AND resolved_realm_url = '<realmURL>'
+  AND entry->>'type' = 'definition'
+GROUP BY 1 ORDER BY 2 DESC;
+
+-- Definitions the resolver rejected, by reason code.
+SELECT reason->>'code' AS code, count(*)
+FROM modules, jsonb_each(definitions) AS d(key, entry),
+     jsonb_array_elements(entry->'definition'->'translation'->'reasons') AS reason
+WHERE builder = 'node' AND resolved_realm_url = '<realmURL>'
+  AND entry->'definition'->'translation'->>'status' = 'rejected'
+GROUP BY 1 ORDER BY 2 DESC;
+```
+
+**Reading a reject reason.** A JavaScript `computeVia` never gives `js-compute`, which only lint reports: it is translated, or rejected with the translator's codes, which the `bxl-engine` skill's `references/translator-reasons.md` explains. Every other code has an entry in `docs/card-definition-syntax.md`. `field` is the definition's field that leads to the reason, and `module` and `span` are where it sits, which for a function the body calls is that function's module.
+
+**Reading an error.** `406` means the module, or one it imports, doesn't parse. `404` means an import doesn't exist, or is in a realm the importing realm's owner may not read; the message names it. `500` most often means a module doesn't export the name asked of it, or a definition's icon isn't one the platform has. A source read that got no answer, or an answer other than the file or a 404, stores no row: the job tries the module once more at its end, then counts it in `definitionsFailed`. An error row is rebuilt by the first job that reaches the module after it expires.
+
+**Reading it from a running process.** The realm server and each worker compute it once when they start (`computeIndexerVersion` in `packages/realm-server/lib/indexer-version.ts`, about 50 ms, most of it reading the icon modules) and log it on the `indexer-version` channel at `info`, as one line: `indexer_version=<hash>`. The line is written only at startup, so search back to when the task started:
+
+```sh
+packages/observability/scripts/tail-logs.sh --env staging --service realm-server --filter 'indexer_version=' --since 24h --no-follow
+packages/observability/scripts/tail-logs.sh --env staging --service worker --filter 'indexer_version=' --since 24h --no-follow
+```
+
+For a checkout, compute it directly:
+
+```sh
+cd packages/realm-server && NODE_NO_WARNINGS=1 node --input-type=module \
+  -e "console.log((await import('./lib/indexer-version.ts')).computeIndexerVersion())"
+```
+
+**Reading a mismatch.** The realm server and worker images of one build are built from the same commit and lockfile, so they log the same value. Two values at once mean two builds are running, as during a rolling deploy, or locally two checkouts. A `Could not compute indexer_version` error on the same channel, in place of the line, means the process can't key Node entries; any code that asks it for the version throws.
+
+## Mode U — did a definition change alter a realm's index rows
+
+**Applies to:** a local realm, for as long as the browser indexes its cards (stage 1 of the indexing speedup, and stage 2's browser-routed definitions).
+
+`mise run index-rows` records a realm's card rows, then compares the rows it has later with the recorded ones. Run it for a pull request that changes definitions and must not change what their cards index as, above all one that converts a realm's computed fields to BXL. It only reads the database `PGDATABASE` names, so with `BOXEL_ENVIRONMENT` set it reads that environment's.
+
+```sh
+REALM=https://localhost:4201/experiments/
+
+# 1. Before the change, with the realm fully indexed.
+mise run index-rows record "$REALM"
+
+# 2. Reindex without changing anything, then compare. This lists what differs
+#    without your change: a field that reads the clock, or a card whose first
+#    index ran before something it reads was indexed.
+curl -sk -X POST -H "Authorization: Bearer shhh! it's a secret" \
+  "https://localhost:4201/_grafana-reindex?realm=experiments"
+mise run index-rows compare "$REALM"
+
+# 3. Record again, so that what a first index left behind isn't in the way.
+mise run index-rows record "$REALM"
+
+# 4. Make the change, reindex the whole realm as in step 2, then compare. The
+#    first line should say every card was re-indexed.
+curl -sk -X POST -H "Authorization: Bearer shhh! it's a secret" \
+  "https://localhost:4201/_grafana-reindex?realm=experiments"
+mise run index-rows compare "$REALM"
+```
+
+The task refuses while an index pass of the realm is queued or running, so a refusal means wait and run it again. Don't rely on the index pass a running dev server starts when you save the file: it visits only the cards that invalidation finds, and a card it misses keeps its old row, which would read as the same. The reindex must come from a server that serves the changed files. The recording stays until the next `record` for the same database and realm. It holds the cards' contents, in a file only you can read under the system's temporary directory. Don't commit it or attach it to a pull request. The task's output holds URLs, paths and codes, never values, so it can go in one.
+
+**Differences without your change.** Keep step 2's output and set step 4's against it, because the browser's rows also depend on which cards its tab had already loaded. In a realm with many links between cards, step 2 can list a linked card's `id` in `search_doc`, `brokenLinks` entries, and now and then a `deps` entry or a computed field that reads through a link. The same path on the same card in both outputs says nothing about your change. A path only step 4 lists isn't proof either: repeat step 2 with the old definitions and see whether it turns up. These stay listed as differences because they are real ones in the row. For example, an `id` can be written in its realm's prefix form in one pass and as a URL in the next, and an `eq` filter on it matches only the form it was given.
+
+**What is compared.** The rows go through `compareIndexResults`, the comparison the shadow uses: `pristine_doc`, `search_doc`, `types`, `display_names`, `deps`, the links in `relationship_deps`, broken links and the kind of any error. The messages of two errors are compared too. Both sides come from the browser indexer, so none of the differences the shadow allows the Node indexer are allowed here, apart from `loaded-link-spelling`. The browser can spell a link in `pristine_doc` two ways, depending on which cards its tab had already loaded, so two spellings of one link count as the same. A `deps` entry must match exactly, because invalidation does: a card is always its `.json` URL there. Rows indexed before `searchable.ts` wrote that form can hold a card's bare id, so reindex the realm before you record. File rows aren't compared, and neither are the file times in `pristine_doc.meta`.
+
+**Reading the output.** The task exits 0 only when every card was re-indexed and every card is the same.
+
+| Section                            | What it means                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First line                         | How many cards were compared, and how many an index visit has written since the recording. The two should be equal. A card that wasn't re-indexed still has its recorded row, so the comparison shows nothing about it, and the line below counts such cards. Reindex as in step 2 and compare again.                                                                                                                                                                                                                                                                                                                |
+| Missing, New                       | Cards with a row on one side only. A definition change should cause neither.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Newly in error, No longer in error | The new error's status, and a marker such as `stack-overflow` when it has one. Read the message with the query below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Not compared, own file changed     | The card's own file changed since the recording, so a difference wouldn't be the definition's doing. Record again with the same card files on both sides.                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Not compared, visit failed         | The card's last index visit timed out, or met a gateway or stale-shell failure, before the change or after it. The index keeps the earlier row then, so it says nothing about the change. These cards don't count as re-indexed. Reindex as in step 2 until the section is empty; if a card failed when you recorded, reindex the old definitions and record again.                                                                                                                                                                                                                                                  |
+| Different                          | Each difference's column and path. The same field in both `pristine_doc` and `search_doc` is one changed value. A `deps` entry here is a linked card the card started or stopped reading. `error_doc message` is a card in error on both sides whose message changed; read it with the query below. Text that became `null` can be the accepted case of a `catch` that returned fallback text: check that the old value is exactly the text the `catch` returned, and that the read in the `try` fails for that card. `extra-broken-links` is a broken link the row didn't list before.                              |
+| To confirm                         | Differences in the shapes ADR 069 §1.4 names: a number where there was `null`, "null" where the text said "undefined", `true` where there was `false`, or a `null` key that was absent. BXL gives these where the JavaScript read an omitted field or an empty link. The browser doesn't report such reads, so check in the old body and the card's file that one happened. For a `search_doc` path through a link, such as `author.cardTitle`, that is the linked card's file. If none happened, the translation is wrong. A path that isn't a converted computed, or a field that reads one, is a real difference. |
+| Modules                            | Modules the cards started or stopped loading, with how many cards. This doesn't affect the exit code, because editing imports causes it, and so does what the tab had already loaded: a reindex with no change can list a few modules with one or two cards each. Check the ones with more cards against the imports the change added or removed. A dep counts as a card or file when the index has a row for it, when it ends in `.json`, or when a card links to it, so one on a server that isn't yours can be listed here.                                                                                       |
+
+```sql
+SELECT url, error_doc->>'message' FROM boxel_index
+WHERE realm_url = 'https://localhost:4201/experiments/' AND type = 'instance' AND has_error;
+```
+
 ## Field-by-field reading
 
 `diagnostics` carries `RenderTimeoutDiagnostics` (defined in `packages/runtime-common/index.ts`) plus the write-side stamps `invalidationId` / `indexedAt` / `writeSeq` and the HTTP id `requestId`. The three write-side stamps are on every live row of either channel; every render-side field is optional — absent means the hook wasn't available in that build or the page died before the capture could read it.
@@ -2210,6 +2618,44 @@ A run whose last job failed or never ran has no charge either: check the jobs qu
                                  // ran no route on that side. See Mode L.
     "card": { "meta": 210, "icon": 34 },
     "file": { "fileExtract": 47, "icon": 31 }
+  },
+  "metaStepMs": {                // the runner's sub-steps of the card.meta step,
+                                 // each timed around its own span. See Mode R.
+    "transition": 1,             // CDP call requesting the step's route (absent on
+                                 // a fused visit, which starts at transition2)
+    "transition2": 1,            // renderMeta's own transition request
+    "routeWait": 150,            // until the URL names this render's meta route; the
+                                 // parent model build and the meta hook run in here
+    "settle": 20,                // the page's load-stability wait (see metaSettle)
+    "captureWait": 18,           // until [data-prerender] reports a terminal status
+    "captureRead": 3,            // CDP read of the payload text
+    "parse": 1                   // JSON.parse of it on the prerender server
+  },
+  "metaPayloadBytes": 48210,     // size of that payload text (it carries the deps list)
+  "metaSettle": { "passes": 2, "storeLoadMs": 1, "frameWaitMs": 17, "totalMs": 19 },
+                                 // the page's settle report for metaStepMs.settle
+  "metaModelMs": 120,            // the meta route's model hook, entry to return
+  "routerToModelMs": 40,         // step's transition request → meta hook start, on the
+                                 // page's clock; contains buildModelMs on an index visit
+  "depsUnionMs": 6,              // snapshot + union of the row's deps
+  "depsUnresolveMs": 4,          // converting them to registered-prefix form
+  "depsCount": 240,
+  "typesMs": 1,                  // class-chain walk for types + display names
+  "brokenLinksMs": 2,            // getBrokenLinks scan
+  "indexVisitReadMs": {          // the read, run ahead of the visit, split into its spans. See Mode R.
+    "fileRead": 120,             // the first read from the realm
+    "fetchHeaders": 112,         //   inside it: request → response headers, summed
+    "fetchBody": 6,              //   inside it: headers → last body byte, summed
+    "fetchMetadata": 0,          //   inside it: dating the file from the response
+    "fetches": 1,                //   HTTP requests made (URLs tried + retries)
+    "createdAt": 3,              // ensureFileCreatedAt
+    "parse": 1,                  // JSON.parse of the file to tell a card instance
+    "contentMeta": 2,            // getContentMeta (hash + size)
+    "prep": 0,                   // building the render options, after the read
+    "readStage": 126,            // the read's wall, fileRead through contentMeta
+    "readAhead": 410,            // how long before the visit asked the read had started
+    "readWait": 0,               // how long the visit waited on it (on the critical path)
+    "loopLag": 0                 // how late a zero-delay timer set at read start fired
   },
   "unattributedMs": 38,          // renderElapsedMs minus every step bucket above
                                  // (indexRoutesMs + renderFormatsMs) — the render
@@ -2453,7 +2899,9 @@ All ms values are server-observed walltime.
 - `waits.semaphoreMs` + `waits.admissionMs` + `waits.tabQueueMs` + `waits.tabStartupMs` + `waits.tabProbeMs` ≤ `launchMs`. `launchMs` is measured around the full `PagePool.getPage` call; the sub-waits cover its awaits (semaphore acquire, file admission, affinity-entry selection, standby warmup, warm-tab liveness probe) but not the synchronous bookkeeping between them (LRU touch, standby top-up kickoff). For a healthy fleet the residual is < 5 ms; a large residual is unusual and worth inspecting `PagePool` directly.
 - `renderElapsedMs` is wall time _inside_ `withTimeout()` — includes host fetches, store settle, and the actual render pass. It hits the configured `RENDER_TIMEOUT_MS` on a timeout.
 - `indexRoutesMs.{card,file}.*` sum to **less** than `renderElapsedMs`: each is one index-visit route step's wall-clock, and the gap between their sum and `renderElapsedMs` is the inter-route plumbing (route transitions, instantiation, settle handoffs) — the part of the per-visit floor that isn't a route step. A route step's own transition + settle is inside its number, so `meta` on a near-zero-search-doc card is mostly route machinery, not the doc build (`searchDocMs` / `searchDocSettleMs` break the doc build out of the `meta` number). An `icon` leg served by the per-type memo contributes nothing this visit and isn't recorded.
-- `Σ buildModelMs` + `cardApiLoadMs` + `readySettleMs` + `searchableLoadMs` + `fileExtractMs` + (`searchDocSettleMs` + `searchDocMs` + `serializeMs`) accounts for nearly all of `indexRoutesMs.card.meta` on an index visit — `fileExtractMs` included, because a card-instance visit's `meta` is the fused transition and does the file row's extract inside it. The remainder is the route transition plus the types / displayNames / deps resolution, a cheap prototype-chain walk. The model build is normally the larger half — a `meta` bucket that dwarfs the doc build is a Mode N question, not a Mode J one. On a fused visit the same identity holds against `renderFormatsMs.card.isolated` instead, because that render triggered the parent transition.
+- `Σ buildModelMs` + `cardApiLoadMs` + `readySettleMs` + `searchableLoadMs` + `fileExtractMs` + (`searchDocSettleMs` + `searchDocMs` + `serializeMs`) accounts for nearly all of `indexRoutesMs.card.meta` on an index visit — `fileExtractMs` included, because a card-instance visit's `meta` is the fused transition and does the file row's extract inside it. The remainder is the route transition plus the types / displayNames / deps resolution, which `metaStepMs` and the meta hook's phase fields measure (Mode R). The model build is normally the larger half — a `meta` bucket that dwarfs the doc build is a Mode N question, not a Mode J one. On a fused visit the same identity holds against `renderFormatsMs.card.isolated` instead, because that render triggered the parent transition.
+- Σ `metaStepMs` ≤ `indexRoutesMs.card.meta`; the gap is the runner's per-step wrapping (the timeout race, the step bookkeeping). `routerToModelMs` + `metaModelMs` fall inside `metaStepMs.transition` + `transition2` + `routeWait`, since the route wait ends only once the hook has resolved. The hook's phase fields (`cardApiLoadMs`, `readySettleMs`, `searchableLoadMs`, `searchDocMs`, `searchDocSettleMs`, `depsUnionMs`, `serializeMs`, `typesMs`, `brokenLinksMs`, `depsUnresolveMs`, `fileExtractMs`) sum to ≤ `metaModelMs`. See Mode R.
+- `indexVisitReadMs.fileRead` + `reread` + `createdAt` + `parse` + `contentMeta` ≤ `indexVisitReadMs.readStage`, `readWait` + `prep` ≤ `indexVisitClientMs.read`, and `fetchHeaders` + `fetchBody` + `fetchMetadata` ≤ `fileRead`. See Mode R.
 - `unattributedMs` = `renderElapsedMs` − Σ(`indexRoutesMs` + `renderFormatsMs`), computed server-side rather than left to the reader. On a row produced by two visits it is the sum of both visits' residuals, matching how `renderElapsedMs` itself merges.
 - `moduleEvaluationsMs` is a subset of `recentModuleEvaluations` scoped to this visit's model build. `recentModuleEvaluations` is the Loader's whole rolling window (every render this tab served, timeout path only); `moduleEvaluationsMs` is the part this row paid for, and rides every successful row. Both are drawn from the same slowest-N history, so both under-report once it saturates — `moduleEvaluationCount` / `moduleEvaluationTotalMs` are the uncapped totals for this row's build and are what a "did it evaluate anything" question must read.
 - `stageAgeMs` is host-observed — it's computed as `Date.now() - stageSetAt` at the moment the post-timeout capture ran, so there can be a small read-delay offset vs. `renderElapsedMs`. For triage, `stageAgeMs` represents "how long the render has been stuck in its current stage".

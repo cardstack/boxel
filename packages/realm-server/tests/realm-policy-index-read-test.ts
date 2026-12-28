@@ -269,7 +269,7 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
-  test('the reads left to the ACL refuse a caller the policy grants a card', async function (assert) {
+  test('the reads left to the ACL, and lint, refuse a caller the policy grants a card but no module', async function (assert) {
     let auth = teacherIn(education);
     let cardJson = await request
       .get(new URL(ROOM_204).pathname)

@@ -3,7 +3,7 @@
 | File                                                                       | Purpose                                                                                            |
 | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `syntax-reference.md`                                                      | Canonical public BXL syntax                                                                        |
-| `syntax-modes.md`                                                          | Boxel `computeVia`, `jq`, and `fx` call-site modes                                                 |
+| `syntax-modes.md`                                                          | The `bxl` tag, `jq` and `fx` in a Boxel `computeVia`                                               |
 | `grammar.ebnf`                                                             | Formal grammar (matches the implementation)                                                        |
 | `profiles.md`                                                              | Execution profile contracts and use cases                                                          |
 | `formulas.md`                                                              | Excel helper matrix, including the gaps                                                            |

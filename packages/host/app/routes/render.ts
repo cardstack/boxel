@@ -9,7 +9,7 @@ import { service } from '@ember/service';
 
 import { isTesting } from '@embroider/macros';
 
-import RSVP from 'rsvp';
+import { on as onRSVP, off as offRSVP } from 'rsvp';
 
 import { TrackedMap } from 'tracked-built-ins';
 
@@ -26,6 +26,7 @@ import {
   isCardError,
   isJsonContentType,
   rri,
+  unixTime,
   type CardErrorsJSONAPI,
   type CardSourceVisitArgs,
   type DeclaredCaptureRoster,
@@ -40,6 +41,7 @@ import {
   type BuildModelStagesMs,
   type ModuleEvaluation,
   type StoreSettleWait,
+  type RenderSettleReport,
 } from '@cardstack/runtime-common';
 import { Deferred } from '@cardstack/runtime-common/deferred';
 import {
@@ -185,6 +187,10 @@ export default class RenderRoute extends Route<Model> {
     | undefined;
   private lastRenderErrorSignature: string | undefined;
   #windowListenersAttached = false;
+  // The loader service's replacement count as this route's previous visit
+  // left it. Kept on the route rather than the window, so it lives exactly
+  // as long as the loader service whose count it is.
+  #replacementsAtPreviousVisit: number | undefined;
   #cardTypeTracker = new RenderCardTypeTracker();
   #modelStates = new Map<Model, ModelState>();
   #pendingReadyModels = new Set<Model>();
@@ -209,6 +215,7 @@ export default class RenderRoute extends Route<Model> {
     ) {
       return;
     }
+    error = this.#authGuard.sessionExpiredError ?? error;
     this.#markPrerenderUnusable(error);
     this.#setAllModelStatuses('unusable');
     this.handleRenderError(error);
@@ -220,6 +227,13 @@ export default class RenderRoute extends Route<Model> {
     }
     if (isBenignResizeObserverError(event)) {
       return;
+    }
+    let sessionExpiredError = this.#authGuard.sessionExpiredError;
+    if (sessionExpiredError) {
+      event.preventDefault();
+      event = new CustomEvent(event.type, {
+        detail: { reason: sessionExpiredError },
+      });
     }
     let elements = this.#ensurePrerenderElements();
     windowErrorHandler({
@@ -274,6 +288,7 @@ export default class RenderRoute extends Route<Model> {
     (globalThis as any).__boxelRenderDiagnostics = undefined;
     (globalThis as any).__waitForRenderLoadStability = undefined;
     this.#detachWindowErrorListeners();
+    this.#removeCreatedPrerenderElements();
     this.lastStoreResetKey = undefined;
     this.renderBaseParams = undefined;
     this.#buildModelMs = undefined;
@@ -284,6 +299,13 @@ export default class RenderRoute extends Route<Model> {
     this.#modelStates.clear();
     this.#pendingReadyModels.clear();
     this.#modelPromises.clear();
+    // The cards a visit loaded stay for the next one, and so do the results of
+    // their query fields. A visit that lost its session leaves results that
+    // are missing rows, which the next visit would read without searching.
+    if (this.#authGuard.sessionExpiredError) {
+      this.store.resetCache();
+      this.cardContextStore.resetCache();
+    }
     this.#authGuard.unregister();
     this.#cardTypeTracker.clear();
     this.#restoreRenderTimers?.();
@@ -355,6 +377,7 @@ export default class RenderRoute extends Route<Model> {
     this.renderErrorState.clear();
     this.currentTransition = transition;
     let parsedOptions = parseRenderRouteOptions(options);
+    this.#authGuard.failOnRefusedData(!parsedOptions.asAnonymousVisitor);
     let canonicalOptions = serializeRenderRouteOptions(parsedOptions);
     this.#setupTransitionHelper(id, nonce, canonicalOptions);
     // Stamp the "consuming realm" — the realm that owns the card being
@@ -446,15 +469,20 @@ export default class RenderRoute extends Route<Model> {
         recentQueryLoads: storeService.recentQueryLoads?.() ?? [],
       };
     };
-    (globalThis as any).__waitForRenderLoadStability = async () => {
+    // Resolves with the loop's settle report, which the prerender server
+    // records on the step it settled; undefined when an auth error ended the
+    // wait.
+    (globalThis as any).__waitForRenderLoadStability = async (): Promise<
+      RenderSettleReport | undefined
+    > => {
       try {
-        await this.#authGuard.race(() =>
+        return await this.#authGuard.race(() =>
           this.#waitForRenderLoadStability(this.#normalizeCardId(id)),
         );
       } catch (error) {
         if (this.#authGuard.isAuthError(error)) {
           this.#processRenderError(error);
-          return;
+          return undefined;
         }
         throw error;
       }
@@ -531,6 +559,19 @@ export default class RenderRoute extends Route<Model> {
     // reader looking at `moduleEvaluationCount` needs to know whether this
     // visit caused it.
     let loaderResetReason: BuildModelDiagnostics['loaderResetReason'];
+    let loaderReplacedBy: string | undefined;
+
+    // The render route is not the only thing that replaces this tab's loader:
+    // the module route keeps its own epoch series, and anything else holding
+    // the loader service can reset it too. Compared against the replacement
+    // count this route left behind on its previous visit, so a graph emptied
+    // between two visits is named on the visit that pays to rebuild it.
+    let replacedBetweenVisits =
+      this.#replacementsAtPreviousVisit !== undefined &&
+      this.#replacementsAtPreviousVisit !== this.loaderService.replacementCount;
+    if (replacedBetweenVisits) {
+      loaderReplacedBy = this.loaderService.lastReplacementReason;
+    }
 
     // Loader-epoch synchronization: indexing renders thread the realm's
     // loader epoch (re-minted whenever an index pass invalidates executable
@@ -579,6 +620,13 @@ export default class RenderRoute extends Route<Model> {
       });
       this.#resetStoreOnce(id, nonce);
     }
+    // A reset this visit made above would have emptied the graph anyway, so
+    // its own reason is the more specific one. Recorded after those resets, so
+    // the next visit compares against the loader this one builds on.
+    if (replacedBetweenVisits) {
+      loaderResetReason ??= 'betweenVisits';
+    }
+    this.#replacementsAtPreviousVisit = this.loaderService.replacementCount;
     // The store half on its own. An index pass sends this on its first render
     // whether or not it changed a module, because a pass must never be handed
     // an instance, a cached document, or a local-id pairing another pass left
@@ -867,7 +915,11 @@ export default class RenderRoute extends Route<Model> {
               type: 'card',
               meta: {
                 ...doc.data.meta,
-                lastModified: lastModified.getTime(),
+                // Epoch seconds, as card-api documents `meta.lastModified` and
+                // as every card document the realm serves carries it, so a
+                // computed field that reads it indexes the value a live read
+                // of the card computes.
+                lastModified: unixTime(lastModified.getTime()),
                 realmURL: realmURL as RealmIdentifier,
                 realmInfo: { ...this.realm.info(id) },
                 ...(capturesMeta ? { captures: capturesMeta } : {}),
@@ -924,13 +976,28 @@ export default class RenderRoute extends Route<Model> {
     );
     let prunedHydrateFieldsMs = pruneTimingPaths(hydrateFieldsMs);
     let moduleTotalsAfter = loader.moduleEvaluationTotals;
+    let moduleEvaluationCount =
+      moduleTotalsAfter.count - moduleTotalsBefore.count;
+    // Named in full when there are only a few: a handful of cheap evaluations
+    // on a warm tab is the case the floor-pruned list above cannot explain.
+    let evaluatedModules =
+      moduleEvaluationCount > 0
+        ? loader.lastModuleEvaluations(moduleEvaluationCount)
+        : undefined;
     model.buildModelDiagnostics = {
       buildModelMs,
-      moduleEvaluationCount: moduleTotalsAfter.count - moduleTotalsBefore.count,
+      moduleEvaluationCount,
+      moduleReEvaluationCount:
+        moduleTotalsAfter.reEvaluationCount -
+        moduleTotalsBefore.reEvaluationCount,
+      ...(evaluatedModules ? { evaluatedModules } : {}),
       moduleEvaluationTotalMs: roundMs(
         moduleTotalsAfter.totalMs - moduleTotalsBefore.totalMs,
       ),
       ...(loaderResetReason ? { loaderResetReason } : {}),
+      ...(loaderResetReason === 'betweenVisits' && loaderReplacedBy
+        ? { loaderReplacedBy }
+        : {}),
       ...(cardSourceFrom ? { cardSourceFrom } : {}),
       ...(moduleEvaluationsMs ? { moduleEvaluationsMs } : {}),
       ...(prunedHydrateFieldsMs
@@ -1091,8 +1158,13 @@ export default class RenderRoute extends Route<Model> {
   // failure is never a gateway failure, so it is rethrown untouched and never
   // spends the one retry — the caller's auth handling deals with it.
   async #fetchCardSourceWithGatewayRetry(id: string): Promise<Response> {
+    // A card+source read resolves a name with no extension as a file, trying
+    // module extensions before `.json`, so a card's bare id answers with a
+    // module that shares its path (`Folder/app.gts` beside `Folder/app.json`).
+    // The instance is always its `.json` file, so read that.
+    let sourceURL = id.endsWith('.json') ? id : `${id}.json`;
     let attempt = () =>
-      this.network.authedFetch(id, {
+      this.network.authedFetch(sourceURL, {
         method: 'GET',
         headers: {
           Accept: SupportedMimeType.CardSource,
@@ -1448,7 +1520,9 @@ export default class RenderRoute extends Route<Model> {
     });
   }
 
-  async #waitForRenderLoadStability(cardId: string): Promise<void> {
+  async #waitForRenderLoadStability(
+    cardId: string,
+  ): Promise<RenderSettleReport> {
     (globalThis as any).__boxelSetRenderStage?.('waiting-stability');
     let settleStartMs = nowMs();
     let stablePasses = 0;
@@ -1498,6 +1572,12 @@ export default class RenderRoute extends Route<Model> {
         `waitForRenderLoadStability hit max passes cardId=${cardId} stablePasses=${stablePasses} requiredStablePasses=${READY_SETTLE_REQUIRED_STABLE_PASSES} totalMs=${formatMs(totalSettleMs)}`,
       );
     }
+    return {
+      passes: passesCompleted,
+      storeLoadMs: roundMs(storeLoadWaitMs),
+      frameWaitMs: roundMs(frameWaitMs),
+      totalMs: roundMs(totalSettleMs),
+    };
   }
 
   async #waitForNextRenderFrame(): Promise<void> {
@@ -1707,6 +1787,10 @@ export default class RenderRoute extends Route<Model> {
     if (this.isDestroying || this.isDestroyed) {
       return;
     }
+    // A card that needs a row its refused search would have found throws an
+    // error of its own, which says no more about the card than the expired
+    // session does (ADR 051 §1.1).
+    error = this.#authGuard.sessionExpiredError ?? error;
     this.currentTransition?.abort();
     this.#rejectAllModelStates('error');
     let context = this.#deriveErrorContext(transition);
@@ -2081,7 +2165,7 @@ export default class RenderRoute extends Route<Model> {
     }
     window.addEventListener('error', this.errorHandler);
     window.addEventListener('unhandledrejection', this.errorHandler);
-    RSVP.on('error', this.#handleUnhandledError);
+    onRSVP('error', this.#handleUnhandledError);
     this.#windowListenersAttached = true;
   }
 
@@ -2091,17 +2175,19 @@ export default class RenderRoute extends Route<Model> {
     }
     window.removeEventListener('error', this.errorHandler);
     window.removeEventListener('unhandledrejection', this.errorHandler);
-    RSVP.off('error', this.#handleUnhandledError);
+    offRSVP('error', this.#handleUnhandledError);
     this.#windowListenersAttached = false;
   }
 
   // The markers `#ensurePrerenderElements` mints when no render template put
   // them on the page. A container it creates hangs off `document.body`,
-  // outside the application's root element, so tearing the app down leaves it
-  // behind; they're removed when this route is destroyed instead. Outside
-  // tests the route lives as long as the page, so this changes nothing there.
-  // In a host test run one page hosts every test's app, and a leftover
-  // `[data-prerender-error]` would answer the next test's query for one.
+  // outside the application's root element, so neither leaving this route nor
+  // tearing the app down removes it. A leftover one holds an earlier render's
+  // error, which the prerenderer would report for the next card this tab
+  // renders, so they're removed when the route deactivates. They're also
+  // removed when it's destroyed: in a host test run one page hosts every
+  // test's app, and a leftover `[data-prerender-error]` would answer the next
+  // test's query for one.
   #createdPrerenderElements: HTMLElement[] = [];
   #createdPrerenderElementsDestructorRegistered = false;
 
@@ -2115,12 +2201,14 @@ export default class RenderRoute extends Route<Model> {
       return;
     }
     this.#createdPrerenderElementsDestructorRegistered = true;
-    registerDestructor(this, () => {
-      for (let element of this.#createdPrerenderElements) {
-        element.remove();
-      }
-      this.#createdPrerenderElements = [];
-    });
+    registerDestructor(this, () => this.#removeCreatedPrerenderElements());
+  }
+
+  #removeCreatedPrerenderElements() {
+    for (let element of this.#createdPrerenderElements) {
+      element.remove();
+    }
+    this.#createdPrerenderElements = [];
   }
 
   #ensurePrerenderElements(): {

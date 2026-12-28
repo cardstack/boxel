@@ -1,7 +1,9 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
+import { eq } from '@cardstack/pretui/helpers';
+
 import { BoxelButton, CircleSpinner } from '@cardstack/boxel-ui/components';
-import { cn, eq } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 import {
   CheckMark,
   Exclamation,

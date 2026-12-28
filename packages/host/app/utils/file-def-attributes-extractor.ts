@@ -7,9 +7,10 @@ import {
   FRONTMATTER_DIAGNOSTICS_SYMBOL,
   FRONTMATTER_FILE_META_VALUE_SYMBOL,
   FRONTMATTER_PARSE_ERROR_SYMBOL,
-  identifyCard,
+  identifyLineage,
   inferContentType,
   internalKeyFor,
+  isCardError,
   SupportedMimeType,
   unixTime,
   type CodeRef,
@@ -88,6 +89,9 @@ export class FileDefAttributesExtractor {
   #buildError: (url: string, error: unknown) => RenderError;
   #toolContext: ToolContext | undefined;
   #cancelAttempt: (() => Promise<void>) | undefined;
+  // The refusal a read of the file met because the session it carried had
+  // expired.
+  #sessionExpiredError: CardError | undefined;
 
   constructor({
     loaderService,
@@ -257,6 +261,13 @@ export class FileDefAttributesExtractor {
           ? 'Base FileDef module did not export extractAttributes'
           : 'FileDef module did not export extractAttributes';
       let searchDoc = await tryExtract(klass, missingMessage);
+      // An expired session says nothing about the file, so what a class makes
+      // without its bytes isn't the file's extract: neither an ancestor that
+      // needs no read, nor a class that carries on after a failed one.
+      if (this.#sessionExpiredError) {
+        error = this.#buildError(this.#fileURL, this.#sessionExpiredError);
+        break;
+      }
       if (searchDoc) {
         let typeCodeRefs = getTypes(klass);
         let types = typeCodeRefs.map((type) =>
@@ -422,6 +433,7 @@ export class FileDefAttributesExtractor {
         fileURL: this.#fileURL,
         error,
       });
+      this.#noteSessionExpired(error);
       throw error;
     }
     if (!response.ok) {
@@ -429,7 +441,9 @@ export class FileDefAttributesExtractor {
         fileURL: this.#fileURL,
         status: response.status,
       });
-      throw await CardError.fromFetchResponse(this.#fileURL, response);
+      let error = await CardError.fromFetchResponse(this.#fileURL, response);
+      this.#noteSessionExpired(error);
+      throw error;
     }
     // A file response carries the realm's `last-modified` (and, when the
     // realm knows it, `x-created`) header. Keep them as the fallback
@@ -441,6 +455,12 @@ export class FileDefAttributesExtractor {
       response.headers.get('x-created'),
     );
     return response;
+  }
+
+  #noteSessionExpired(error: unknown) {
+    if (isCardError(error) && error.sessionExpired) {
+      this.#sessionExpiredError = error;
+    }
   }
 
   // Extract query field definitions (linksTo/linksToMany with a query) from
@@ -485,51 +505,24 @@ export class FileDefAttributesExtractor {
   }
 }
 
+// `BaseDef` is the final element, matching the card-side getTypes
+// (routes/render/meta.ts) so a `{ type: baseRef }` filter spans file and card
+// rows. getDisplayNames below intentionally leaves it out.
 export function getTypes(klass: FileDefConstructor): CodeRef[] {
-  let types = [];
-  let current: FileDefConstructor | undefined = klass;
-
-  while (current) {
-    let ref = identifyCard(current as unknown as typeof BaseDef);
-    if (!ref) {
-      break;
-    }
-    types.push(ref);
-    // Include BaseDef as the final element then stop, matching the card-side
-    // getTypes (routes/render/meta.ts) so a `{ type: baseRef }` filter spans
-    // file and card rows. getDisplayNames below intentionally does not.
-    if (isEqual(ref, baseRef)) {
-      break;
-    }
-    current = Reflect.getPrototypeOf(current) as FileDefConstructor | undefined;
-  }
-  return types;
+  return identifyLineage(klass as unknown as typeof BaseDef).map(
+    ({ ref }) => ref,
+  );
 }
 
-// Walks the FileDef subclass prototype chain and collects each level's
-// `static displayName` (e.g. `MarkdownDef.displayName === 'Markdown'`).
+// Each level's `static displayName` in the FileDef subclass chain (e.g.
+// `MarkdownDef.displayName === 'Markdown'`), or its class name without one.
 // Mirrors the card-side getDisplayNames in routes/render/meta.ts so the same
 // `boxel_index.display_names` semantics apply to file rows.
 export function getDisplayNames(klass: FileDefConstructor): string[] {
-  let displayNames: string[] = [];
-  let current: FileDefConstructor | undefined = klass;
-  while (current) {
-    let ref = identifyCard(current as unknown as typeof BaseDef);
-    if (!ref || isEqual(ref, baseRef)) {
-      break;
-    }
-    let kAny = current as {
-      displayName?: string;
-      name?: string;
-    };
-    if (typeof kAny.displayName === 'string' && kAny.displayName) {
-      displayNames.push(kAny.displayName);
-    } else if (typeof kAny.name === 'string' && kAny.name) {
-      displayNames.push(kAny.name);
-    }
-    current = Reflect.getPrototypeOf(current) as FileDefConstructor | undefined;
-  }
-  return displayNames;
+  return identifyLineage(klass as unknown as typeof BaseDef)
+    .filter(({ ref }) => !isEqual(ref, baseRef))
+    .map(({ card }) => card.displayName || card.name)
+    .filter(Boolean);
 }
 
 // An RFC 7231 date header as epoch seconds — the form every producer of a

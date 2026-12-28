@@ -34,6 +34,8 @@ function testPricing(): Pricing {
     PRICING_USD_PER_DOWNLOADED_GB: '0.045',
     PRICING_USD_PER_FILE_STORAGE_GB_MONTH: '0.30',
     PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH: '0.115',
+    PRICING_USD_PER_FILE_READ_GB: '0.03',
+    PRICING_USD_PER_FILE_WRITTEN_GB: '0.06',
     PRICING_MARGIN: '2',
     PRICING_MINIMUM_BALANCE_FLOOR_CREDITS: '1000',
   });
@@ -80,6 +82,8 @@ function estimate(
     caps: CAPS,
     pricing: testPricing(),
     now: NOW,
+    // Past runs put a run's AI at its whole cap.
+    aiHold: 500,
     ...extra,
   });
 }
@@ -92,22 +96,6 @@ module(basename(import.meta.filename), function () {
       close(assert, ceiling.networkCredits, NETWORK_CREDITS, 'network');
       assert.strictEqual(ceiling.aiCredits, 500, 'AI carries no margin');
       close(assert, ceiling.totalCredits, PER_RUN_CREDITS, 'total');
-    });
-
-    test('counts the AI cap twice for an automation that batches AI, and once otherwise', function (assert) {
-      let batched = runCostCeiling({ ...CAPS, batchedAI: true }, testPricing());
-      assert.strictEqual(
-        batched.aiCredits,
-        1000,
-        'each batched request counts for the batch and its normal-price fallback',
-      );
-      close(assert, batched.computeCredits, COMPUTE_CREDITS, 'compute');
-      close(assert, batched.networkCredits, NETWORK_CREDITS, 'network');
-      close(assert, batched.totalCredits, PER_RUN_CREDITS + 500, 'total');
-      assert.strictEqual(
-        runCostCeiling({ ...CAPS, batchedAI: false }, testPricing()).aiCredits,
-        500,
-      );
     });
 
     test('a zero cap adds nothing for its charge', function (assert) {
@@ -193,7 +181,7 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(result.pricingVersion, testPricing().version);
     });
 
-    test('an automation that batches AI counts each run’s AI twice', function (assert) {
+    test('with no past run that spent on AI, leaves AI out of what a run is likely to cost, not priced at its cap', function (assert) {
       let daily: AutomationTrigger[] = [
         {
           kind: 'cron',
@@ -202,16 +190,21 @@ module(basename(import.meta.filename), function () {
           timeZone: CHICAGO,
         },
       ];
-      let batched = estimate(daily, { caps: { ...CAPS, batchedAI: true } });
-      assert.strictEqual(batched.perRun.aiCredits, 1000);
+      let result = estimate(daily, { aiHold: null });
+      assert.strictEqual(result.expectedPerRun.aiCredits, 0);
+      assert.true(result.aiUnmeasured);
+      assert.strictEqual(result.perRun.aiCredits, 500, 'the most stays');
       assert.strictEqual(
-        batched.credits,
-        Math.ceil((PER_RUN_CREDITS + 500) * 30),
+        result.credits,
+        Math.ceil((COMPUTE_CREDITS + NETWORK_CREDITS) * 30),
       );
-      assert.strictEqual(
-        estimate(daily).credits,
-        Math.ceil(PER_RUN_CREDITS * 30),
-        'an automation that doesn’t batch is unchanged',
+      let none = estimate(daily, {
+        aiHold: null,
+        caps: { ...CAPS, aiCredits: 0 },
+      });
+      assert.false(
+        none.aiUnmeasured,
+        'an automation with no AI has none to measure',
       );
     });
 
@@ -219,6 +212,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(estimate([]).uncountedChargeKinds, [
         'run_indexing',
         'storage',
+        'file_traffic',
       ]);
     });
 

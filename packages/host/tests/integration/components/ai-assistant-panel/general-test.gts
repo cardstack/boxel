@@ -596,7 +596,7 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
       .dom('[data-test-message-idx="3"] [data-test-ai-message-content]')
       .hasText('Thinking...');
 
-    partialEventId = simulateRemoteMessage(
+    simulateRemoteMessage(
       roomId,
       '@aibot:localhost',
       {

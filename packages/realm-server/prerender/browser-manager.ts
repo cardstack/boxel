@@ -3,6 +3,7 @@ import {
   CHROME_NO_SANDBOX_ARGS,
   chromeSandboxEnabled,
 } from '@cardstack/runtime-common/chrome-sandbox';
+import { isHttpsLoopback } from '@cardstack/runtime-common/is-https-loopback';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -10,7 +11,6 @@ import puppeteer, { type Browser, type LaunchOptions } from 'puppeteer';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
-import { isHttpsLoopback } from '../lib/is-https-loopback.ts';
 import {
   v8ProfEnabled,
   v8ProfJsFlags,
@@ -114,6 +114,17 @@ export class BrowserManager {
     // 25.5.0 on; below that, this flag is what turns them off. Puppeteer
     // merges it into its own `--disable-features` list.
     launchArgs.push(`--disable-features=${CHROME_DISABLED_UI_FEATURES}`);
+
+    // WebGL renders on SwiftShader, Chrome's software rasterizer, chosen
+    // explicitly. Captures such as the 3D model still need a WebGL context,
+    // and a headless Chrome from 159 on gives a page none at all unless a
+    // renderer is named: it no longer falls back to SwiftShader by itself.
+    // `swiftshader-webgl`, not `swiftshader`: the latter moves compositing
+    // onto SwiftShader as well, which changes every capture's pixels and
+    // makes a clip differ from the same region of a fullPage capture. This
+    // deliberately lets card code reach SwiftShader WebGL, as Chrome's
+    // fallback did before 159; the ECS task is the boundary (see above).
+    launchArgs.push('--use-angle=swiftshader-webgl');
 
     let extraArgs =
       process.env.PUPPETEER_CHROME_ARGS?.split(/\s+/).filter(Boolean);

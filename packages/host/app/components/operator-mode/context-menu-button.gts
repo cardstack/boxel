@@ -1,13 +1,11 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { array } from '@ember/helper';
 
-import {
-  BoxelDropdown,
-  ContextButton,
-  Menu,
-} from '@cardstack/boxel-ui/components';
+import { BoxelDropdown, Menu } from '@cardstack/boxel-ui/components';
 import { menuDivider, menuItem } from '@cardstack/boxel-ui/helpers';
 import { Warning as WarningIcon } from '@cardstack/boxel-ui/icons';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 interface Signature {
   Args: {
@@ -27,7 +25,7 @@ const ContextMenuButton: TemplateOnlyComponent<Signature> = <template>
         class='context-menu-trigger'
         @icon='context-menu-vertical'
         @size='small'
-        @label='field options'
+        @label='Field options'
         {{bindings}}
         ...attributes
       />
@@ -62,7 +60,15 @@ const ContextMenuButton: TemplateOnlyComponent<Signature> = <template>
     }
 
     .context-menu-trigger {
+      /* the row hides overflow and has no right padding, so an outer focus
+         ring would be cut off */
+      --host-outline-offset: -2px;
       margin-left: 2px;
+    }
+
+    /* the inset ring and the hover fill are the same color */
+    .context-menu-trigger:focus-visible:hover {
+      outline-color: var(--primary-foreground);
     }
 
     .context-menu-list {

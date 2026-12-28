@@ -31,12 +31,37 @@ import {
 import { cn, coalesce } from '@cardstack/boxel-ui/helpers';
 import { IconTrash, FourLines, IconPlus } from '@cardstack/boxel-ui/icons';
 import { task } from 'ember-concurrency';
+import { startCase } from 'lodash-es';
 import { action } from '@ember/object';
 import {
   SortableGroupModifier as sortableGroup,
   SortableHandleModifier as sortableHandle,
   SortableItemModifier as sortableItem,
 } from '@cardstack/boxel-ui/modifiers';
+
+// Names one item of a plural field's editor by the field's label and the
+// item's position, such as "Rules, item 2", so an item and the controls that
+// act on it can be told apart from its siblings.
+export function pluralItemLabel(
+  field: Field<typeof BaseDef>,
+  index: number,
+): string {
+  return `${startCase(field.name)}, item ${index + 1}`;
+}
+
+export function sortItemLabel(
+  field: Field<typeof BaseDef>,
+  index: number,
+): string {
+  return `Sort ${pluralItemLabel(field, index)}`;
+}
+
+export function removeItemLabel(
+  field: Field<typeof BaseDef>,
+  index: number,
+): string {
+  return `Remove ${pluralItemLabel(field, index)}`;
+}
 
 interface ContainsManyEditorSignature {
   Args: {
@@ -110,7 +135,7 @@ class ContainsManyEditor extends GlimmerComponent<ContainsManyEditorSignature> {
                     @width='18px'
                     @height='18px'
                     class='sort'
-                    aria-label='Sort'
+                    aria-label={{sortItemLabel @field entry.index}}
                     data-test-sort-handle
                     data-test-sort={{entry.index}}
                   />
@@ -121,10 +146,14 @@ class ContainsManyEditor extends GlimmerComponent<ContainsManyEditorSignature> {
                     class='remove'
                     {{on 'click' (fn this.remove entry.index)}}
                     data-test-remove={{entry.index}}
-                    aria-label='Remove'
+                    aria-label={{removeItemLabel @field entry.index}}
                   />
                 {{/if}}
-                <div class='item-container'>
+                <div
+                  class='item-container'
+                  role='group'
+                  aria-label={{pluralItemLabel @field entry.index}}
+                >
                   {{#let
                     (getBoxComponent
                       (@cardTypeFor @field entry.box) entry.box @field

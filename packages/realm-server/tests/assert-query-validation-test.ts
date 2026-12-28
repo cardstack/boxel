@@ -41,5 +41,9 @@ module(basename(import.meta.filename), function () {
     test('assertQuery treats a relevance sort the same with or without on', async function (assert) {
       await runSharedTest(assertQueryValidationTests, assert, {});
     });
+
+    test('assertQuery bounds how deeply a filter nests', async function (assert) {
+      await runSharedTest(assertQueryValidationTests, assert, {});
+    });
   });
 });

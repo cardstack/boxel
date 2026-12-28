@@ -35,7 +35,11 @@ import {
   commandRequestId,
 } from '@cardstack/runtime-common/command-request-storage';
 import type { ConsoleErrorEntry, PagePool } from './page-pool.ts';
-import { renderSessionOf, toAffinityKey } from './affinity.ts';
+import {
+  isRunAffinityKey,
+  renderSessionOf,
+  toAffinityKey,
+} from './affinity.ts';
 import { batchStaleAfterMs } from './prerender-constants.ts';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 import type { UnresponsiveTabReport } from './unresponsive-tab-tracker.ts';
@@ -56,6 +60,7 @@ import {
   renderHTML,
   renderIcon,
   renderMeta,
+  type MetaStepRecord,
   renderTypes,
   type RenderCapture,
   type CaptureOptions,
@@ -66,6 +71,7 @@ import {
   waitForFunctionUntil,
   withTimeout,
   transitionTo,
+  transitionToStartingStep,
   buildCommandRunnerURL,
   buildInvalidModuleResponseError,
   buildInvalidFileExtractResponseError,
@@ -79,6 +85,7 @@ import {
   type VisitMemory,
 } from './chrome-memory.ts';
 import { parsePostRenderResetMs, resetTabToStandby } from './tab-reset.ts';
+import { deliverRunRequest, hasRunChannel, readRunEnd } from './run-channel.ts';
 
 // Budget for reading an automation run's tab heap as its command ends. The
 // read sits between the script's answer and the worker's commit, inside the
@@ -154,13 +161,14 @@ const HOST_CHUNK_IMPORT_FAILURE_RE =
   /Failed to fetch dynamically imported module:?\s*(\S*)/;
 
 // Chrome's message for a fetch that failed at the network layer, in the forms
-// it reaches a capture's error: bare (`Failed to fetch`, a `fetch()` that
-// rejected with `TypeError: Failed to fetch`), after the `: ` or inside the
-// parentheses a wrapping message puts it in, or as a native `import()` whose
-// fetch failed (HOST_CHUNK_IMPORT_FAILURE_RE). It is anchored because the
-// host also writes "Failed to fetch <what> for <url>: <status>" for a request
-// the server answered — a 403 or 404 that fails the same way every time.
-const CAPTURE_FETCH_FAILURE_RE =
+// it reaches a capture's or a module render's error: bare (`Failed to fetch`,
+// a `fetch()` that rejected with `TypeError: Failed to fetch`), after the `: `
+// or inside the parentheses a wrapping message puts it in, or as a native
+// `import()` whose fetch failed (HOST_CHUNK_IMPORT_FAILURE_RE). It is anchored
+// because the host also writes "Failed to fetch <what> for <url>: <status>"
+// for a request the server answered — a 403 or 404 that fails the same way
+// every time.
+const FETCH_FAILURE_RE =
   /(?:^|: |\()(?:TypeError: )?Failed to fetch(?:$|\)| dynamically imported module)/;
 
 // Who a render runs as, read from the auth this server hands its tab: the
@@ -181,10 +189,11 @@ export function renderActorFor(auth: string): string | null {
     : null;
 }
 
-// Whether a tab is handed its sessions in the page's memory rather than in
-// localStorage: an automation run's token (ADR 026 §1.2), and an OAuth app's
-// tab tokens, which reach code the app chose. Anything a tab keeps in storage
-// its BrowserContext's other tabs can read.
+// Whether a capture's or module check's tab is handed its sessions in the
+// page's memory rather than in localStorage: an automation run's token (ADR
+// 026 §1.2), and an OAuth app's tab tokens, which reach code the app chose.
+// Anything a tab keeps in storage its BrowserContext's other tabs can read. A
+// command's tab always takes its sessions in memory (`runCommandAttempt`).
 export function sessionsGoInMemory(auth: string): boolean {
   let kind = renderSessionOf(auth).kind;
   return kind === 'run' || kind === 'oauth-tab';
@@ -354,7 +363,7 @@ export class RenderRunner {
       `post-render reset of tab ${pageId} for ${affinityKey} ` +
         (outcome.status === 'timed-out'
           ? `did not reach the standby route within ${this.#postRenderResetMs}ms`
-          : `failed: ${outcome.error ?? 'unknown error'}`) +
+          : `failed after ${outcome.elapsedMs}ms: ${outcome.error ?? 'unknown error'}`) +
         `; retiring the tab so its rendered card cannot keep running into the next render`,
     );
     await this.#retireUnresetTab(affinityKey, pageId, 'reset-failed');
@@ -600,7 +609,11 @@ export class RenderRunner {
     auth: string;
     command: string;
     commandInput?: Record<string, unknown> | null;
-    opts?: { timeoutMs?: number; simulateTimeoutMs?: number };
+    opts?: {
+      timeoutMs?: number;
+      tabWaitMs?: number;
+      simulateTimeoutMs?: number;
+    };
     priority?: number;
     signal?: AbortSignal;
   }): Promise<{
@@ -613,15 +626,57 @@ export class RenderRunner {
     log.info(
       `running command ${command ?? '<unknown>'}, nonce=${this.#nonce} affinity=${affinityKey}`,
     );
+    let isRun = renderSessionOf(auth).kind === 'run';
 
-    const { page, reused, launchMs, waits, pageId, release } =
-      await this.#getPageForAffinity(
+    // A command given `tabWaitMs` waits no longer than that for a tab. When
+    // the wait runs out it answers that it never got one, rather than leaving
+    // its caller to give up on a request that says nothing of why. An
+    // automation run gives what is left of its time limit, past which its
+    // script couldn't start.
+    let tabWaitLimitMs = opts?.tabWaitMs;
+    let tabWaitStart = Date.now();
+    let tabWaitOver =
+      tabWaitLimitMs !== undefined ? new AbortController() : undefined;
+    let tabWaitTimer = tabWaitOver
+      ? setTimeout(
+          () => tabWaitOver.abort('the command waited out its tabWaitMs'),
+          tabWaitLimitMs,
+        )
+      : undefined;
+    tabWaitTimer?.unref?.();
+    let pageInfo: Awaited<ReturnType<PagePool['getPage']>>;
+    try {
+      pageInfo = await this.#getPageForAffinity(
         affinityKey,
         auth,
         'command',
-        signal,
+        tabWaitOver
+          ? AbortSignal.any(
+              signal ? [signal, tabWaitOver.signal] : [tabWaitOver.signal],
+            )
+          : signal,
         priority,
       );
+    } catch (e) {
+      if (
+        e instanceof PrerenderCancelledError &&
+        tabWaitOver?.signal.aborted &&
+        !signal?.aborted
+      ) {
+        return this.#commandWaitedOutItsTabWait({
+          heldByAnotherRun: isRun && e.waitedForTabHolder,
+          affinityKey,
+          affinityType,
+          affinityValue,
+          command,
+          waitedMs: Date.now() - tabWaitStart,
+        });
+      }
+      throw e;
+    } finally {
+      clearTimeout(tabWaitTimer);
+    }
+    const { page, reused, launchMs, waits, pageId, release } = pageInfo;
     const poolInfo: PoolInfo = {
       pageId: pageId ?? 'unknown',
       affinityType,
@@ -631,14 +686,13 @@ export class RenderRunner {
       timedOut: false,
     };
     this.#pagePool.resetConsoleErrors(pageId);
-    // An automation run's token goes to the tab in memory only, never into
-    // anything the tab keeps (ADR 026 §1.2), and so do an OAuth app's tab
-    // tokens. The host drops them as the command answers, and a command that
-    // doesn't answer loses its tab. Such a tab holds no other session, so its
-    // storage is cleared of any. Every other command takes its sessions from
-    // storage.
-    let sessionsInMemory = sessionsGoInMemory(auth);
-    let isRun = renderSessionOf(auth).kind === 'run';
+    // A command's sessions go to the tab in memory only, never into anything
+    // the tab keeps (ADR 026 §1.2): an automation run's token, an OAuth app's
+    // tab tokens, and the sessions any other command holds for its realm and
+    // the realms its caller named. The host drops them as the command
+    // answers, and a command that doesn't answer loses its tab, so the next
+    // command in the tab never finds them. The tab holds no other session,
+    // so its storage is cleared of any.
     const markTimeout = (status?: RunCommandResponse['status']) => {
       if (!poolInfo.timedOut && status === 'unusable') {
         poolInfo.timedOut = true;
@@ -657,17 +711,39 @@ export class RenderRunner {
       // check lives inside the try so `finally { release() }` frees the
       // tab slot if the caller aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
+      if (isRun && !hasRunChannel(page)) {
+        // A run's request goes in, and how its script ended comes out, only
+        // through the host's run channel, which page code can't reach (ADR
+        // 025 §1.4). A tab whose host offered none runs no automation. The
+        // tab is retired, counted with the tabs retired after a throw, so
+        // the affinity's next run gets a fresh tab, which takes the channel
+        // as it boots, rather than this one again.
+        log.warn(
+          `tab ${pageId} for ${affinityKey} has no run channel; it runs no automation, and is retired`,
+        );
+        await this.#retireUnresetTab(affinityKey, pageId, 'render-threw');
+        return {
+          response: {
+            status: 'error',
+            error:
+              "The run's tab has no run channel to its host, so it runs no automation",
+          },
+          timings: { launchMs, renderMs: 0, waits },
+          pool: poolInfo,
+        };
+      }
       renderStart = Date.now();
       let createdAt = Date.now();
       let requestId = commandRequestId(createdAt, randomUUID());
       let nonce = String(this.#nonce);
       let requestKey = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${requestId}`;
-      storageKey = requestKey;
+      // A run's request goes through its tab's run channel, where page code
+      // can't rewrite it; any other command's goes through storage.
+      storageKey = isRun ? undefined : requestKey;
       await abortable(signal, () =>
         page.evaluate(
           (
             sessionAuth,
-            inMemory,
             sessionsGlobal,
             actor,
             key,
@@ -678,13 +754,8 @@ export class RenderRunner {
             requestPrefix,
             abandonedBefore,
           ) => {
-            if (inMemory) {
-              localStorage.removeItem('boxel-session');
-              (globalThis as any)[sessionsGlobal] = JSON.parse(sessionAuth);
-            } else {
-              localStorage.setItem('boxel-session', sessionAuth);
-              delete (globalThis as any)[sessionsGlobal];
-            }
+            localStorage.removeItem('boxel-session');
+            (globalThis as any)[sessionsGlobal] = JSON.parse(sessionAuth);
             (globalThis as any).__boxelRenderActor = actor;
             // Other tabs sharing this browser context may have stored
             // requests their commands haven't read yet, so only a request
@@ -703,29 +774,48 @@ export class RenderRunner {
                 localStorage.removeItem(stored);
               }
             }
-            localStorage.setItem(
-              key,
-              JSON.stringify({
-                command: commandToRun,
-                input,
-                nonce: requestNonce,
-                createdAt,
-              }),
-            );
+            if (key) {
+              localStorage.setItem(
+                key,
+                JSON.stringify({
+                  command: commandToRun,
+                  input,
+                  nonce: requestNonce,
+                  createdAt,
+                }),
+              );
+            }
           },
           auth,
-          sessionsInMemory,
           inMemorySessionsGlobal,
           renderActorFor(auth),
-          requestKey,
-          command,
-          commandInput ?? null,
+          storageKey ?? null,
+          // A run's request goes to the tab once, through its run channel
+          // below, so nothing is stored for it and its input (a script and
+          // any webhook body, which can be large) isn't sent here.
+          isRun ? null : command,
+          isRun ? null : (commandInput ?? null),
           nonce,
           createdAt,
           COMMAND_REQUEST_STORAGE_KEY_PREFIX,
           createdAt - COMMAND_REQUEST_TTL_MS,
         ),
       );
+      if (isRun) {
+        let delivered = await abortable(signal, () =>
+          deliverRunRequest(page, requestId, nonce, {
+            command,
+            input: commandInput ?? null,
+            nonce,
+            createdAt,
+          }),
+        );
+        if (!delivered) {
+          throw new Error(
+            "The run's request couldn't be delivered through its tab's run channel",
+          );
+        }
+      }
       await abortable(signal, () =>
         transitionTo(page, 'command-runner', requestId, nonce),
       );
@@ -807,9 +897,9 @@ export class RenderRunner {
           error: waitResult.error.message,
         };
         markTimeout(response.status);
-        await this.#closeUnansweredRunTab(
-          sessionsInMemory,
+        await this.#closeUnansweredCommandTab(
           affinityKey,
+          pageId,
           poolInfo,
           'timeout',
         );
@@ -840,6 +930,17 @@ export class RenderRunner {
         status: payload.status,
         cardResultString: payload.cardResultString ?? undefined,
       };
+      if (isRun) {
+        // The page's answer is only what the page shows, and page code can
+        // write it. How the run's script ended comes from the host's own
+        // report, through the run channel, keyed by this attempt's request.
+        // It is read whatever the page answered, so no report outlives its
+        // attempt.
+        let scriptEnded = await readRunEnd(page, requestId);
+        if (payload.status === 'ready' && scriptEnded) {
+          response.scriptEnded = scriptEnded;
+        }
+      }
 
       if (payload.status !== 'ready') {
         let consoleErrorSummary =
@@ -894,9 +995,9 @@ export class RenderRunner {
         throw e;
       }
       log.error('Error running command in headless chrome:', e);
-      await this.#closeUnansweredRunTab(
-        sessionsInMemory,
+      await this.#closeUnansweredCommandTab(
         affinityKey,
+        pageId,
         poolInfo,
         'unusable',
       );
@@ -925,6 +1026,62 @@ export class RenderRunner {
       }
       release();
     }
+  }
+
+  // The answer of a command that waited out its `tabWaitMs` without a tab.
+  // `heldByAnotherRun` is true for a run that was queued behind the holder of
+  // its affinity's tab: a run affinity has one tab, so the holder was another
+  // run of the same realm and identity. A command that waited for anything
+  // else (a render slot, a fresh tab, file admission) had no tab free.
+  #commandWaitedOutItsTabWait({
+    heldByAnotherRun,
+    affinityKey,
+    affinityType,
+    affinityValue,
+    command,
+    waitedMs,
+  }: {
+    heldByAnotherRun: boolean;
+    affinityKey: string;
+    affinityType: AffinityType;
+    affinityValue: string;
+    command: string;
+    waitedMs: number;
+  }): { response: RunCommandResponse; timings: Timings; pool: PoolInfo } {
+    log.warn(
+      `command ${command} got no tab within its tabWaitMs: waited ${waitedMs}ms affinity=${affinityKey} heldByAnotherRun=${heldByAnotherRun}`,
+    );
+    return {
+      response: {
+        status: 'error',
+        error: heldByAnotherRun
+          ? `waited ${waitedMs} ms for a tab while another run of the same realm and identity held it`
+          : `waited ${waitedMs} ms for a tab while the prerender server had no tab free for it`,
+        tabWait: { waitedMs, heldByAnotherRun },
+      },
+      // The whole wait is the call's launch. Only a wait behind another run
+      // in the tab's queue is tab-queue time: `getPage` threw, so a wait that
+      // ran out elsewhere has no measure of its stages.
+      timings: {
+        launchMs: waitedMs,
+        renderMs: 0,
+        waits: {
+          semaphoreMs: 0,
+          admissionMs: 0,
+          tabQueueMs: heldByAnotherRun ? waitedMs : 0,
+          tabStartupMs: 0,
+          tabProbeMs: 0,
+        },
+      },
+      pool: {
+        pageId: 'unknown',
+        affinityType,
+        affinityValue,
+        reused: false,
+        evicted: false,
+        timedOut: false,
+      },
+    };
   }
 
   async runCaptureAttempt({
@@ -1110,6 +1267,7 @@ export class RenderRunner {
           expectedNonce: nonce,
           simulateTimeoutMs: renderOpts?.simulateTimeoutMs,
           timeoutMs: renderOpts?.timeoutMs,
+          renderStartedAt: renderStart,
           ...(captureSpec ? { captureSpec } : {}),
         };
         capture = await withTimeout(
@@ -1145,7 +1303,7 @@ export class RenderRunner {
         let isUnusable = poolInfo.evicted || renderError.evict === true;
         if (
           isUnusable ||
-          CAPTURE_FETCH_FAILURE_RE.test(renderError.error?.message ?? '')
+          FETCH_FAILURE_RE.test(renderError.error?.message ?? '')
         ) {
           this.#logFailedCapture({
             isUnusable,
@@ -1298,6 +1456,7 @@ export class RenderRunner {
     auth,
     opts,
     renderOptions,
+    separateTab,
     priority,
     signal,
     onTabAcquired,
@@ -1309,6 +1468,7 @@ export class RenderRunner {
     auth: string;
     opts?: { timeoutMs?: number; simulateTimeoutMs?: number };
     renderOptions?: RenderRouteOptions;
+    separateTab?: boolean;
     priority?: number;
     signal?: AbortSignal;
     // Fires after `getPageForAffinity` resolves AND the per-page
@@ -1329,7 +1489,12 @@ export class RenderRunner {
     pool: PoolInfo;
   }> {
     this.#nonce++;
-    let affinityKey = toAffinityKey({ affinityType, affinityValue, auth });
+    let affinityKey = toAffinityKey({
+      affinityType,
+      affinityValue,
+      auth,
+      separateTab,
+    });
     log.info(
       `module prerendering url ${url}, nonce=${this.#nonce} affinity=${affinityKey} realm=${realm} loaderEpoch=${renderOptions?.loaderEpoch ?? 'none'}`,
     );
@@ -1362,14 +1527,23 @@ export class RenderRunner {
       // inside the try so `finally { release() }` frees the tab slot
       // if the caller aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
+      // An OAuth app's module check holds tab tokens, which go to the tab in
+      // memory only, as a capture's do.
+      let sessionsInMemory = sessionsGoInMemory(auth);
       await abortable(signal, () =>
         page.evaluate(
-          (sessionAuth, actor, sessionsGlobal) => {
-            localStorage.setItem('boxel-session', sessionAuth);
-            delete (globalThis as any)[sessionsGlobal];
+          (sessionAuth, inMemory, actor, sessionsGlobal) => {
+            if (inMemory) {
+              localStorage.removeItem('boxel-session');
+              (globalThis as any)[sessionsGlobal] = JSON.parse(sessionAuth);
+            } else {
+              localStorage.setItem('boxel-session', sessionAuth);
+              delete (globalThis as any)[sessionsGlobal];
+            }
             (globalThis as any).__boxelRenderActor = actor;
           },
           auth,
+          sessionsInMemory,
           renderActorFor(auth),
           inMemorySessionsGlobal,
         ),
@@ -1494,6 +1668,19 @@ export class RenderRunner {
       }
 
       response.error = this.#mergeConsoleErrors(pageId, response.error);
+      let fetchFailure = this.moduleFetchFailure({ response, pool: poolInfo });
+      if (fetchFailure) {
+        // The error carries only Chrome's `Failed to fetch`. The tab's failed
+        // requests name the URL and the `net::ERR_*` reason, which a retry
+        // that succeeds would otherwise lose.
+        log.error(
+          `module render of ${url} failed a fetch after ${
+            Date.now() - renderStart
+          }ms: ${fetchFailure}; failedRequests=${JSON.stringify(
+            getFailedNetworkRequests(page, renderStart),
+          )}`,
+        );
+      }
       return {
         response,
         timings: { launchMs, renderMs: Date.now() - renderStart, waits },
@@ -1658,6 +1845,27 @@ export class RenderRunner {
         RenderTimeoutDiagnostics['indexRoutesMs']
       > = (diagnostics.indexRoutesMs ??= {});
       (indexRoutesMs[rendering] ??= {})[route] = ms;
+    };
+    // The `render.meta` step's sub-step breakdown, recorded beside its
+    // `indexRoutesMs.card.meta` bucket. The record is filled as each sub-step
+    // completes and written out once the step ends, so a step that failed
+    // part-way reports the sub-steps it finished.
+    let newMetaStepRecord = (): MetaStepRecord => ({ stepMs: {} });
+    let recordMetaStep = (record: MetaStepRecord) => {
+      if (Object.keys(record.stepMs).length === 0) {
+        return;
+      }
+      let meta = (response.meta ??= {});
+      let diagnostics = (meta.diagnostics ??= {});
+      // Copied: a step abandoned at its timeout keeps running in the page
+      // and would otherwise keep writing into the response.
+      diagnostics.metaStepMs = { ...record.stepMs };
+      if (record.payloadBytes !== undefined) {
+        diagnostics.metaPayloadBytes = record.payloadBytes;
+      }
+      if (record.settle) {
+        diagnostics.metaSettle = record.settle;
+      }
     };
 
     let threw = false;
@@ -2007,6 +2215,7 @@ export class RenderRunner {
           expectedNonce: nonce,
           simulateTimeoutMs: opts?.simulateTimeoutMs,
           timeoutMs: opts?.timeoutMs,
+          renderStartedAt: renderStart,
         };
         if (runHtmlSteps) {
           reproduceLog.debug(
@@ -2107,13 +2316,13 @@ export class RenderRunner {
           } else {
             isolatedHTML = isolatedResult as string;
           }
-          if (visitType === 'prerender-html' && !cardShortCircuit) {
-            // The card's runtime deps normally ride on render.meta, which a
-            // prerender-html visit never runs. The render route publishes the
-            // settle-time dependency snapshot (unresolved form) on a global;
-            // read it here so the HTML rendering still reports what it
-            // pulled in — the indexing job unions this with the index
-            // visit's meta deps.
+          if (!cardShortCircuit) {
+            // The render route publishes the settle-time dependency snapshot
+            // (unresolved form) on a global; read it here so the visit reports
+            // what the HTML rendering pulled in, scoped CSS included, which
+            // render.meta leaves out of its deps. A prerender-html visit runs
+            // no render.meta, and the indexing job unions these deps with the
+            // index visit's.
             capturedDeps = await abortable(signal, () =>
               this.#readCapturedDeps(page),
             );
@@ -2128,21 +2337,30 @@ export class RenderRunner {
           // captured markup, skipping the icon route. On a fused index pass
           // this one transition also returns the file row's extract inside
           // the payload.
+          let metaStep = newMetaStepRecord();
           let metaResult = await runTimedStep<FusedIndexMeta>(
             'visit card render.meta',
             async () => {
-              await transitionTo(
+              let transitionStart = performance.now();
+              await transitionToStartingStep(
                 page,
                 'render.meta',
                 url,
                 nonce,
                 serializedOptions,
               );
-              return await renderMeta(page, captureOptions);
+              metaStep.stepMs.transition = Math.round(
+                performance.now() - transitionStart,
+              );
+              return await renderMeta(page, captureOptions, {
+                startsStep: false,
+                record: metaStep,
+              });
             },
             undefined,
             'meta',
           );
+          recordMetaStep(metaStep);
           if (metaResult !== undefined) {
             // Split the extract off before `meta` is spread into
             // `cardResponse` below — the card row's payload must never
@@ -2376,7 +2594,7 @@ export class RenderRunner {
           }
         }
 
-        if (visitType === 'prerender-html' && !cardShortCircuit) {
+        if (runHtmlSteps && !cardShortCircuit) {
           // The settle-time deps snapshot read after the isolated render
           // predates the renders above. What only another format reads (a
           // linked card that only the fitted template shows), and a
@@ -2400,12 +2618,14 @@ export class RenderRunner {
         // marked the linksTo / linksToMany fields they read as "used"; the
         // index visit ran meta as its entry instead.
         if (!cardShortCircuit && runIndexSteps && runHtmlSteps) {
+          let metaStep = newMetaStepRecord();
           let finalMetaResult = await runTimedStep<PrerenderMeta>(
             'visit card render.meta',
-            () => renderMeta(page, captureOptions),
+            () => renderMeta(page, captureOptions, { record: metaStep }),
             undefined,
             'meta',
           );
+          recordMetaStep(metaStep);
           if (finalMetaResult !== undefined) {
             meta = finalMetaResult;
           }
@@ -2413,7 +2633,13 @@ export class RenderRunner {
 
         let cardResponse: RenderResponse = {
           ...(meta as PrerenderMeta),
-          ...(capturedDeps ? { deps: capturedDeps } : {}),
+          // A fused visit reports both halves' deps: the meta step's and the
+          // HTML renders'.
+          ...(capturedDeps
+            ? {
+                deps: [...new Set([...(meta.deps ?? []), ...capturedDeps])],
+              }
+            : {}),
           ...(cardError ? { error: cardError } : {}),
           ...(cardCaptures ? { captures: cardCaptures } : {}),
           ...(unresolvedHostRouteLinks?.links.length
@@ -2521,9 +2747,15 @@ export class RenderRunner {
             : undefined);
         let effectiveTypes = types ?? response.fileExtract?.types ?? undefined;
         if (!effectiveFileData) {
-          // Without fileData we can't populate the host route's model. This is
-          // a caller error — mark the sub-response accordingly rather than
-          // throwing so the other passes' results remain usable.
+          // Without fileData we can't populate the host route's model. Mark the
+          // sub-response accordingly rather than throwing so the other passes'
+          // results remain usable. When the extract failed, its error is why
+          // there is none, and says whether the failure is transient; otherwise
+          // this is a caller error.
+          let extractError =
+            response.fileExtract?.status === 'error'
+              ? response.fileExtract.error
+              : undefined;
           response.fileRender = {
             isolatedHTML: null,
             headHTML: null,
@@ -2534,7 +2766,7 @@ export class RenderRunner {
             markdown: null,
             error: {
               type: 'file-error',
-              error: {
+              error: extractError?.error ?? {
                 message:
                   'prerenderVisit requested fileRender pass without fileData (and fileExtract did not supply a resource)',
                 status: 500,
@@ -2554,6 +2786,7 @@ export class RenderRunner {
             expectedNonce: nonce,
             simulateTimeoutMs: opts?.simulateTimeoutMs,
             timeoutMs: opts?.timeoutMs,
+            renderStartedAt: renderStart,
           };
 
           // The index visit's only page work for a file is its icon, which
@@ -3056,8 +3289,8 @@ export class RenderRunner {
   // attempt. It comes back `unusable` when it evicted the tab and `error`
   // when the render caught it. The capture's own failures — a target that
   // matches nothing, a page cap — and a request the server answered with an
-  // error status never name one (see CAPTURE_FETCH_FAILURE_RE). A capture
-  // that ran out of time is not retried either: its time is spent.
+  // error status never name one (see FETCH_FAILURE_RE). A capture that ran out
+  // of time is not retried either: its time is spent.
   captureFetchFailure(result: {
     response: CapturePrerenderResponse;
     pool: PoolInfo;
@@ -3067,7 +3300,37 @@ export class RenderRunner {
       return undefined;
     }
     let message = response.error ?? '';
-    return CAPTURE_FETCH_FAILURE_RE.test(message) ? message : undefined;
+    return FETCH_FAILURE_RE.test(message) ? message : undefined;
+  }
+
+  // The failed fetch a module render's error reports, if that is why it
+  // failed: Chrome's network-layer failure for the module's source, for a
+  // module it imports, or for the HEAD request that reads the module's
+  // timestamps, or a host chunk whose failed import evicted the tab. A chunk
+  // named only by the tab's console errors is not why the render failed, and
+  // didn't evict the tab.
+  //
+  // Such a failure usually says the connection dropped, but Chrome words a
+  // CORS refusal, a hostname that doesn't resolve and an unsupported URL
+  // scheme the same way, so a module that imports from such a URL matches on
+  // every render. `TRANSIENT_MODULE_FAILURE_LIMIT` bounds how long a
+  // definition lookup reads that as transient.
+  moduleFetchFailure(result: {
+    response: ModuleRenderResponse;
+    pool: PoolInfo;
+  }): string | undefined {
+    let { response, pool } = result;
+    if (response.status === 'ready') {
+      return undefined;
+    }
+    let message = response.error?.error.message ?? '';
+    if (FETCH_FAILURE_RE.test(message)) {
+      return message;
+    }
+    let failedChunk = pool.evicted
+      ? this.failedHostChunkImport(response.error)
+      : undefined;
+    return failedChunk && `host chunk ${failedChunk}`;
   }
 
   #isAuthError(err?: RenderError): boolean {
@@ -3507,20 +3770,36 @@ export class RenderRunner {
     }
   }
 
-  // A run that didn't answer may still be running its script in the tab,
-  // holding its token in the page's memory: the host drops a run's sessions
-  // only as the run answers. Closing the tab ends both, so the pool never
-  // hands that page to another visit.
-  async #closeUnansweredRunTab(
-    sessionsInMemory: boolean,
+  // A command that didn't answer may still be running in the tab, holding
+  // its sessions in the page's memory: the host drops a command's sessions
+  // only as the command answers. Closing the tab ends both, so the pool never
+  // hands that page to another visit. A run's affinity holds its one tab, so
+  // the affinity goes. Any other command's affinity may hold tabs still
+  // serving other commands, and a tab never passes to another affinity, so
+  // only this tab is retired.
+  async #closeUnansweredCommandTab(
     affinityKey: string,
+    pageId: string,
     poolInfo: PoolInfo,
     reason: 'timeout' | 'unusable',
   ) {
-    if (sessionsInMemory) {
+    if (isRunAffinityKey(affinityKey)) {
       await this.#evictAffinity(affinityKey, 'command-runner', reason);
-      poolInfo.evicted = true;
+    } else {
+      log.warn(
+        `retiring tab ${pageId} for ${affinityKey}: its command did not answer (${reason})`,
+      );
+      try {
+        await this.#pagePool.retireUnresettableTab(
+          affinityKey,
+          pageId,
+          'render-threw',
+        );
+      } catch (e) {
+        log.warn(`Error retiring unanswered command tab ${pageId}:`, e);
+      }
     }
+    poolInfo.evicted = true;
   }
 
   async #evictAffinity(
@@ -3540,6 +3819,8 @@ export class RenderRunner {
       // in the BrowserContext is still valid — keep it as an orphan
       // so the next visit for this affinity spawns a fresh page in
       // the warm context and skips the cold module-source waterfall.
+      // An automation run's affinity is the exception: the pool closes
+      // its context with its tab, since a run never opens a page in one.
       await this.#pagePool.disposeAffinity(affinityKey, {
         awaitIdle: false,
         retainConsoleErrors: true,

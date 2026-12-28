@@ -145,7 +145,7 @@ module(basename(import.meta.filename), function () {
             username: 'custom-named-server',
             serverName: 'localhost',
           },
-          matrixInviteCheckSecret: configuredSecret,
+          matrixModuleSecret: configuredSecret,
         } as any),
       );
       app.use(router.routes());

@@ -10,17 +10,15 @@ import {
 } from '../billing-queries.ts';
 import type { StripeCheckoutSessionCompletedWebhookEvent } from './index.ts';
 
-import type { PgAdapter } from '@cardstack/postgres';
-import { TransactionManager } from '@cardstack/postgres';
-
 export async function handleCheckoutSessionCompleted(
   dbAdapter: DBAdapter,
   event: StripeCheckoutSessionCompletedWebhookEvent,
 ) {
-  let txManager = new TransactionManager(dbAdapter as PgAdapter);
-
-  await txManager.withTransaction(async () => {
-    await insertStripeEvent(dbAdapter, event);
+  // Recording the event, granting the credits and marking the event processed
+  // commit together, so a delivery that fails partway leaves nothing behind and
+  // Stripe's retry of it grants the credits.
+  await dbAdapter.withTransaction(async (txQuery) => {
+    await insertStripeEvent(txQuery, event);
 
     let stripeCustomerId = event.data.object.customer;
     let userId = event.data.object.metadata.user_id; // We are adding this in handle-create-stripe-session.ts
@@ -31,7 +29,7 @@ export async function handleCheckoutSessionCompleted(
       );
     }
 
-    let user = await getUserById(dbAdapter, userId);
+    let user = await getUserById(txQuery, userId);
 
     if (!user) {
       throw new Error(`User not found for id: ${userId}`);
@@ -49,19 +47,16 @@ export async function handleCheckoutSessionCompleted(
 
       if (stripeCustomerId) {
         await updateUserStripeCustomerEmail(
-          dbAdapter,
+          txQuery,
           stripeCustomerId,
           stripeCustomerEmail,
         );
 
-        let subscription = await getCurrentActiveSubscription(
-          dbAdapter,
-          user.id,
-        );
+        let subscription = await getCurrentActiveSubscription(txQuery, user.id);
 
         if (subscription) {
           let subscriptionCycle = await getMostRecentSubscriptionCycle(
-            dbAdapter,
+            txQuery,
             subscription!.id,
           );
 
@@ -69,14 +64,14 @@ export async function handleCheckoutSessionCompleted(
         }
       }
 
-      await addToCreditsLedger(dbAdapter, {
+      await addToCreditsLedger(txQuery, {
         userId: user.id,
         creditAmount: creditReloadAmount,
         creditType: 'extra_credit',
         subscriptionCycleId: subscriptionCycleId ?? null,
       });
     }
-  });
 
-  await markStripeEventAsProcessed(dbAdapter, event.id);
+    await markStripeEventAsProcessed(txQuery, event.id);
+  });
 }

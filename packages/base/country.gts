@@ -3,12 +3,14 @@ import StringField from './string';
 import World from '@cardstack/boxel-icons/world';
 import MapPinned from '@cardstack/boxel-icons/map-pinned';
 import { Select } from '@cardstack/pretui/components/select';
+import { not } from '@cardstack/pretui/helpers';
 import type { SelectOption } from '@cardstack/pretui/components/select';
 import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
 import { restartableTask } from 'ember-concurrency';
 import type Owner from '@ember/owner';
+import { startCase } from 'lodash-es';
 // @ts-ignore
 import { countries as countryData } from './helpers/country';
 
@@ -72,6 +74,12 @@ class CountryFieldEdit extends Component<typeof CountryField> {
     );
   }
 
+  // The picker names itself after the field, in the words its label shows:
+  // a form may label the field with an element that names no control.
+  get label() {
+    return this.args.fieldName ? startCase(this.args.fieldName) : 'Country';
+  }
+
   @action onSelectCountry(code: string) {
     let country = this.options.find((option) => option.value === code);
     if (!country) {
@@ -86,11 +94,13 @@ class CountryFieldEdit extends Component<typeof CountryField> {
       Loading countries...
     {{else}}
       <Select
+        @label={{this.label}}
         @placeholder='Choose a country'
         @options={{this.options}}
         @value={{@model.code}}
         @onValueChange={{this.onSelectCountry}}
         @searchEnabled={{true}}
+        @disabled={{not @canEdit}}
         class='country-field-edit'
       />
     {{/if}}

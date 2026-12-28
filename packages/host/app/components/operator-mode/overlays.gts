@@ -18,6 +18,7 @@ import { linkInside, plainLinkClickURL } from '@cardstack/host/lib/link-clicks';
 import type CardService from '@cardstack/host/services/card-service';
 import type HostRouteLinksService from '@cardstack/host/services/host-route-links';
 import type NetworkService from '@cardstack/host/services/network';
+import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 
 import type { RenderedCardForOverlayActions } from '../../resources/element-tracker';
@@ -174,6 +175,8 @@ export default class Overlays extends Component<OverlaySignature> {
   @service('host-route-links')
   declare private hostRouteLinks: HostRouteLinksService;
   @service declare protected network: NetworkService;
+  @service
+  declare protected operatorModeStateService: OperatorModeStateService;
   @service declare protected realm: RealmService;
 
   @tracked
@@ -523,8 +526,10 @@ export default class Overlays extends Component<OverlaySignature> {
     ) => {
       let cardId =
         typeof cardDefOrId === 'string' ? cardDefOrId : cardDefOrId.id;
-      let canWrite = this.realm.canWrite(cardId);
-      format = canWrite ? format : 'isolated';
+      let canEdit = cardId
+        ? this.operatorModeStateService.canEditCard(cardId)
+        : false;
+      format = canEdit ? format : 'isolated';
       if (this.args.viewCard) {
         let target =
           typeof cardDefOrId === 'string' ? rri(cardDefOrId) : cardDefOrId;

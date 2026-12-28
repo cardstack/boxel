@@ -474,7 +474,9 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
           return Boolean(parsed?.[roomId]);
         } catch (e: any) {
           // Fail the test if JSON parsing fails
-          throw new Error(`Failed to parse localStorage draft: ${e.message}`);
+          throw new Error(`Failed to parse localStorage draft: ${e.message}`, {
+            cause: e,
+          });
         }
       },
       {

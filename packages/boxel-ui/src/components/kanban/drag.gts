@@ -1,18 +1,18 @@
 // KanbanDragManager — Drag interaction for Kanban boards.
 // Uses insertion model: cards insert BETWEEN other cards.
 
-import { type Timer, cancel, scheduleOnce } from '@ember/runloop';
+import { cancel, scheduleOnce, type Timer } from '@ember/runloop';
 import { tracked } from '@glimmer/tracking';
 import { restartableTask, timeout } from 'ember-concurrency';
 
 import {
+  cardsInColumn,
   type DragRect,
+  findInsertionFromDragRect,
+  findInsertionFromPointer,
   type InsertionPoint,
   type KanbanColumnConfig,
   type KanbanPlacement,
-  cardsInColumn,
-  findInsertionFromDragRect,
-  findInsertionFromPointer,
   resolveInsertion,
 } from './engine.ts';
 

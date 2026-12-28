@@ -15,7 +15,6 @@ export interface AIBatchSettleResult extends JSONTypes.Object {
   settled: number;
   open: number;
   failed: number;
-  unrecorded: number;
 }
 
 export { aiBatchSettle };
@@ -55,17 +54,17 @@ const aiBatchSettle: Task<AIBatchSettleArgs, AIBatchSettleResult> = ({
         log.error(
           `${tag}: this worker can't settle batches, so none is billed`,
         );
-        return { settled: 0, open: 0, failed: 0, unrecorded: 0 };
+        return { settled: 0, open: 0, failed: 0 };
       }
-      // A pass over a large backlog reads OpenRouter once per batch and per
-      // page of its batch list, so it heartbeats after each one.
+      // A pass over a large backlog reads OpenRouter once per batch, so it
+      // heartbeats after each one.
       let result = await aiBatchSettlement.settle({
         onProgress: () => heartbeatJob(jobInfo?.reservationId),
       });
-      let { settled, open, failed, unrecorded } = result;
-      if (settled + failed + unrecorded > 0) {
+      let { settled, open, failed } = result;
+      if (settled + failed > 0) {
         log.info(
-          `${tag}: ${settled} settled, ${open} still open, ${failed} not read or billed, ${unrecorded} unrecorded found`,
+          `${tag}: ${settled} settled, ${open} still open, ${failed} not read or billed`,
         );
       } else {
         log.debug(`${tag}: ${open} still open`);

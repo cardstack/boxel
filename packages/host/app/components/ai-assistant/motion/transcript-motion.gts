@@ -3,9 +3,8 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import { Choreo } from '@cardstack/choreo';
+import { not } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
-
-import { not } from '@cardstack/boxel-ui/helpers';
 
 import {
   DURATION,

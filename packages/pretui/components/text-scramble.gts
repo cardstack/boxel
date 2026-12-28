@@ -1,7 +1,7 @@
 // Pretui — TextScramble: text that resolves out of deterministic glyph noise.
 import Component from '@glimmer/component';
 import { htmlSafe } from '@ember/template';
-import { pick, seedFrom } from '../examples';
+import { pick, seedFrom } from '../examples-kit';
 
 // ── TextScramble ─────────────────────────────────────────────────────────
 // Letters resolve out of noise — CSS-drivable approximation of

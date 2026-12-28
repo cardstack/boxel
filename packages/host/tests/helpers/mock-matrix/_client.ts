@@ -488,12 +488,23 @@ export class MockClient implements ExtendedClient {
     throw new Error('Method not implemented.');
   }
 
+  loginRequest(data: {
+    type: string;
+    token?: string;
+    device_id?: string;
+  }): Promise<MatrixSDK.LoginResponse> {
+    return this.login(data.type, data);
+  }
+
   logout(_stopClient?: boolean | undefined): Promise<{}> {
     if (_stopClient) {
       this.stopClient();
     }
     this.clientOpts.userId = undefined;
-    return Promise.resolve({});
+    return (
+      this.sdkOpts.logoutInterceptor?.(this.clientOpts.accessToken) ??
+      Promise.resolve({})
+    );
   }
 
   roomState(_roomId: string): Promise<MatrixSDK.IStateEventWithRoomId[]> {
@@ -951,14 +962,15 @@ export class MockClient implements ExtendedClient {
 
   async recacheContentHash(contentHash: string, url: string): Promise<void> {
     const canonicalKey = canonicalizeMatrixMediaKey(url) || url;
-    if (this.fileDefManager.invalidUrlCache.has(canonicalKey)) {
+    const checkKey = `${canonicalKey} ${contentHash}`;
+    if (this.fileDefManager.invalidUrlCache.has(checkKey)) {
       // Skipping re-caching for this url as it was previously checked and is invalid
       return;
     }
 
     let normalizedUrl = url;
     if (canonicalKey.startsWith('mxc://')) {
-      normalizedUrl = this.mxcUrlToHttp(canonicalKey);
+      normalizedUrl = this.mediaDownloadUrl(canonicalKey);
     }
 
     let contentArrayBuffer =
@@ -974,7 +986,7 @@ export class MockClient implements ExtendedClient {
       console.warn(
         `Content hash mismatch for URL: ${url}, skipping re-caching step`,
       );
-      this.fileDefManager.invalidUrlCache.add(canonicalKey);
+      this.fileDefManager.invalidUrlCache.add(checkKey);
       return;
     }
 
@@ -1025,7 +1037,7 @@ export class MockClient implements ExtendedClient {
         `MockClient.uploadContent: unsupported file type ${typeof file}`,
       );
     }
-    this.serverState.addContent(this.mxcUrlToHttp(contentUri), buffer);
+    this.serverState.addContent(this.mediaDownloadUrl(contentUri), buffer);
     return { content_uri: contentUri };
   }
 
@@ -1046,13 +1058,37 @@ export class MockClient implements ExtendedClient {
     throw new Error('Method not implemented: downloadAsFileInBrowser');
   }
 
-  mxcUrlToHttp(mxcUrl: string): string {
-    // Produce URLs that include /_matrix/media/ so they are recognized as
-    // Matrix media URLs by isMatrixMediaUrl and canonicalizeMatrixMediaKey.
-    // mxc://mock-server/id → http://mock-server/_matrix/media/v3/download/mock-server/id
+  // Builds download URLs in the shapes matrix-js-sdk does: the authenticated
+  // media endpoint when asked for authentication, as the host always does,
+  // and the legacy media endpoint otherwise.
+  mxcUrlToHttp(
+    mxcUrl: string,
+    _width?: number,
+    _height?: number,
+    _resizeMethod?: string,
+    _allowDirectLinks?: boolean,
+    _allowRedirects?: boolean,
+    useAuthentication?: boolean,
+  ): string {
     let [serverName, ...rest] = mxcUrl.replace('mxc://', '').split('/');
     let mediaId = rest.join('/');
-    return `http://mock-server/_matrix/media/v3/download/${serverName}/${mediaId}`;
+    return useAuthentication
+      ? `http://mock-server/_matrix/client/v1/media/download/${serverName}/${mediaId}?allow_redirect=true`
+      : `http://mock-server/_matrix/media/v3/download/${serverName}/${mediaId}`;
+  }
+
+  // The URL the host stores for a media item, which the mock server's
+  // content is keyed by.
+  private mediaDownloadUrl(mxcUrl: string): string {
+    return this.mxcUrlToHttp(
+      mxcUrl,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
   }
 
   async slidingSync(

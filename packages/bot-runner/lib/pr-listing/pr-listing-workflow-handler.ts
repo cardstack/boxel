@@ -60,6 +60,10 @@ interface WorkflowContext {
   workflowCardUrl: string | null;
   workflowCardRealm: string;
   branchName: string;
+  // The realms besides the listing's own that the submitter's tab found the
+  // listing's files in. The collect command holds a session only for the
+  // listing's realm and these.
+  realms: string[] | null;
   // CreateListingPRHandler requires type === 'pr-listing-create', so retry
   // hands it a synthesized event with that shape.
   syntheticCreateEvent: BotTriggerEventContent;
@@ -84,6 +88,13 @@ export interface PrListingWorkflowHandlerDeps {
   lintSubmissionFiles: LintSubmissionFilesFn;
   linkCheckDelayMs?: number;
 }
+
+// The workflow card's lint findings, cleared.
+const NO_LINT_FINDINGS = {
+  lintErrors: [],
+  lintWarnings: [],
+  lintWarningCount: null,
+};
 
 const LINK_CHECK_ATTEMPTS = 5;
 const DEFAULT_LINK_CHECK_DELAY_MS = 2000;
@@ -170,6 +181,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
       workflowCardUrl,
       workflowCardRealm,
       branchName,
+      realms: optionalStringList(input.realms),
       syntheticCreateEvent: {
         ...eventContent,
         input: { ...(input as Record<string, unknown>), branchName },
@@ -243,6 +255,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
       workflowCardUrl,
       workflowCardRealm,
       branchName,
+      realms: optionalStringList(input.realms),
       syntheticCreateEvent: {
         type: PR_LISTING_CREATE,
         realm: realmURL,
@@ -319,6 +332,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
         listingId: ctx.listingId,
         listingRealm: ctx.realmURL,
       },
+      realms: ctx.realms,
     });
     requireReady(result, 'collect-submission-files');
 
@@ -347,7 +361,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
     // Drop any prior run's findings as this one starts: every terminal state
     // below writes the findings it produced, so leftovers would contradict it.
     await this.patchWorkflowCard(ctx, {
-      attributes: { lintStatus: 'in-progress', lintErrors: [] },
+      attributes: { lintStatus: 'in-progress', ...NO_LINT_FINDINGS },
     });
     log.info('pr-listing-create: linting files', {
       fileCount: textFiles.length,
@@ -363,7 +377,11 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
       let message = lintError?.message ?? 'lint runner crashed';
       log.error('pr-listing-create: lint runner crashed', { error: message });
       await this.patchWorkflowCard(ctx, {
-        attributes: { lintStatus: 'failed', lintErrors: [message] },
+        attributes: {
+          lintStatus: 'failed',
+          ...NO_LINT_FINDINGS,
+          lintErrors: [message],
+        },
       });
       throw new Error(message, { cause: lintError });
     }
@@ -377,7 +395,12 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
         },
       );
       await this.patchWorkflowCard(ctx, {
-        attributes: { lintStatus: 'failed', lintErrors: outcome.lintErrors },
+        attributes: {
+          lintStatus: 'failed',
+          lintErrors: outcome.lintErrors,
+          lintWarnings: outcome.lintWarnings,
+          lintWarningCount: outcome.lintWarningCount,
+        },
       });
       // The individual errors are already persisted in lintErrors above;
       // keep the thrown message short so prCreationError doesn't repeat them.
@@ -398,6 +421,8 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
       attributes: {
         lintStatus: 'passed',
         lintErrors: [],
+        lintWarnings: outcome.lintWarnings,
+        lintWarningCount: outcome.lintWarningCount,
         lintFixedCount: outcome.fixedFileCount,
       },
     });
@@ -556,13 +581,19 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
     throw lastError;
   }
 
-  // Retry reuses a card still carrying the previous attempt's failure; clear
-  // it up front so an active attempt doesn't display a stale error. Cosmetic
-  // only — a patch failure must not abort the retry.
+  // Retry reuses a card still carrying the previous attempt's failure and lint
+  // findings; clear them up front so an active attempt, or one that fails
+  // before it lints, doesn't display them. Cosmetic only — a patch failure must
+  // not abort the retry.
   private async clearStaleWorkflowError(ctx: WorkflowContext): Promise<void> {
     try {
       await this.patchWorkflowCard(ctx, {
-        attributes: { prCreationError: null, failedStep: null },
+        attributes: {
+          prCreationError: null,
+          failedStep: null,
+          lintStatus: 'pending',
+          ...NO_LINT_FINDINGS,
+        },
       });
     } catch (patchError: any) {
       log.warn('pr-listing-retry: failed to clear stale workflow error', {
@@ -727,6 +758,17 @@ function requireSubmissionBranchName(branchName: string): string {
     throw new Error(`'${branchName}' is not a submission branch name`);
   }
   return branchName;
+}
+
+// A list of strings, or null for anything else: the realms a trigger names
+// are each held to the submitter's own permissions, so a malformed list only
+// names fewer.
+function optionalStringList(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  let strings = value.filter(
+    (entry): entry is string => typeof entry === 'string' && entry.length > 0,
+  );
+  return strings.length ? strings : null;
 }
 
 function optionalString(value: unknown): string | null {

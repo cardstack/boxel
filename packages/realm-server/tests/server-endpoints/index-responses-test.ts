@@ -41,11 +41,10 @@ import fsExtra from 'fs-extra';
 const { copySync, ensureDirSync } = fsExtra;
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
 
-// A single readiness request holds for as long as its own gates take:
-// READINESS_REQUEST_BUDGET_MS across startup / in-flight index / index-lane
-// settle, then `awaitPublishedHtmlReady`'s own budget on top. Roughly 70s
-// today. `waitUntil` tests its deadline between attempts and never abandons
-// one in flight, so a poll can overshoot its budget by a whole request.
+// A single readiness request holds for at most READINESS_REQUEST_BUDGET_MS,
+// shared across all of its gates, prerendered HTML included. `waitUntil`
+// tests its deadline between attempts and never abandons one in flight, so a
+// poll can overshoot its budget by a whole request.
 const READINESS_POLL_TIMEOUT_MS = 90_000;
 
 // Budget for a published-realm module's per-test setup hook: realm boot on
@@ -1612,14 +1611,16 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           errorRows[0].last_known_good_deps,
           'last_known_good_deps is preserved',
         );
-        assert.ok(
+        // The stylesheets live on the HTML row, which serves them below.
+        assert.false(
           errorRows[0].last_known_good_deps!.some((dep: string) =>
             dep.includes('.glimmer-scoped.css'),
           ),
-          'last_known_good_deps contains scoped CSS URL',
+          'the index row keeps no scoped CSS URL in last_known_good_deps',
         );
 
-        // Now request the HTML again - it should still include scoped CSS from last_known_good_deps
+        // The HTML is still served with the last good render's scoped CSS, from
+        // the prerendered_html row.
         let errorStateResponse = await request
           .get('/test/scoped-css-test')
           .set('Accept', 'text/html');
@@ -1631,11 +1632,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
         assert.ok(
           errorStateResponse.text.includes('data-boxel-scoped-css'),
-          'scoped CSS style tag is still present after error (from last_known_good_deps)',
+          'scoped CSS style tag is still present after error',
         );
         assert.ok(
           errorStateResponse.text.includes('--scoped-css-marker: 1'),
-          'scoped CSS content is preserved from last_known_good_deps after card enters error state',
+          'scoped CSS content is preserved after card enters error state',
         );
       });
 
@@ -2168,9 +2169,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
                   hostRoutingRules: [
                     { path: '/' },
                     { path: '/pricing' },
-                    // Redirect rules: a realm-relative target using
-                    // the default status code, and an external
-                    // target with an explicit permanent code.
+                    // Redirect rules: a realm-relative target, and an
+                    // external target written with 301, which answers
+                    // 302 like every redirect.
                     { path: '/tos', redirectTo: '/terms' },
                     {
                       path: '/external',
@@ -2321,11 +2322,38 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Host', publishedRealmHost)
           .set('Accept', 'text/html');
 
-        assert.strictEqual(response.status, 301);
+        assert.strictEqual(response.status, 302);
         assert.strictEqual(
           response.headers['location'],
           'https://example.com/landing?utm_source=newsletter',
           'only the foreign param rides along',
+        );
+      });
+
+      test('a redirect rule keeps a simulated host mode on a target of its own origin, and only there', async function (assert) {
+        let hostModeOrigin = encodeURIComponent('https://site.example');
+        let local = await request
+          .get(`${publishedRealmPath}tos?hostModeOrigin=${hostModeOrigin}`)
+          .set('Host', publishedRealmHost)
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(local.status, 302);
+        assert.strictEqual(
+          local.headers['location'],
+          `http://${publishedRealmHost}${publishedRealmPath}terms?hostModeOrigin=${hostModeOrigin}`,
+          'the target on the same origin still simulates host mode',
+        );
+
+        let external = await request
+          .get(`${publishedRealmPath}external?hostModeOrigin=${hostModeOrigin}`)
+          .set('Host', publishedRealmHost)
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(external.status, 302);
+        assert.strictEqual(
+          external.headers['location'],
+          'https://example.com/landing',
+          'a third-party target is not handed the param',
         );
       });
 
@@ -2343,7 +2371,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
-      test('a redirect rule may target an external URL with an explicit status code', async function (assert) {
+      test('a redirect rule written with 301 targets an external URL with a 302', async function (assert) {
         let response = await request
           .get(`${publishedRealmPath}external`)
           .set('Host', publishedRealmHost)
@@ -2351,8 +2379,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
         assert.strictEqual(
           response.status,
-          301,
-          'the authored status code is used',
+          302,
+          'a browser keeps a 301, so the rule answers 302',
         );
         assert.strictEqual(
           response.headers['location'],

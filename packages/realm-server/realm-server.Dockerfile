@@ -1,10 +1,21 @@
 # syntax=docker/dockerfile:1
 
+# git, built in a stage of its own by the script realm-historian's image
+# builds it with, so that once the realm server reads the history repos, it
+# reads them with the git that wrote them
+# (packages/realm-historian/docker/build-git.sh).
+FROM node:24.22.1-slim AS git
+COPY packages/realm-historian/docker/build-git.sh /tmp/build-git.sh
+RUN sh /tmp/build-git.sh
+
 FROM node:24.22.1-slim AS base
 
 WORKDIR /realm-server
 
-RUN apt-get update && apt-get install -y ca-certificates curl unzip postgresql jq rsync git
+# libcurl4 is git's, for HTTPS.
+RUN apt-get update && apt-get install -y ca-certificates curl unzip postgresql jq rsync libcurl4
+COPY --from=git /opt/git /opt/git
+ENV PATH=/opt/git/bin:$PATH
 RUN npm install -g pnpm@12.7.0
 
 # Cache-friendly dependency fetch: this layer only re-runs when the lockfile,
@@ -42,6 +53,11 @@ ENV PUPPETEER_SKIP_DOWNLOAD=true
 COPY . ./
 RUN CI=1 pnpm install -r --offline
 COPY --from=boxel-icons /realm-server/packages/boxel-icons/dist ./packages/boxel-icons/dist
+
+# The Boxel skills `/mcp`'s `boxel_docs` serves: the boxel-skills release the
+# marketplace pins, cloned here so each image serves the release its commit
+# pins (`lib/mcp-docs.ts`).
+RUN node packages/boxel-cli/scripts/boxel-skills.mts
 
 # The Choreo gallery realm's films run from a built app that isn't committed.
 # Building it into the realm here means setup:choreo-gallery-in-deployment

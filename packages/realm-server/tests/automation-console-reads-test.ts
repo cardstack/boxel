@@ -36,7 +36,10 @@ import {
 } from '@cardstack/runtime-common/ai-batches';
 import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
 import {
+  addAutomationRunTabTime,
+  finishAutomationRun,
   previewFilesKeptUntil,
+  recordAutomationRunScriptEnded,
   returnAutomationRunToWaiting,
   startAutomationRunAttempt,
   waitAutomationRun,
@@ -59,7 +62,7 @@ import {
   setupProcessPricing,
 } from './helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
-import { resolveLogLine } from '../handlers/handle-request-forward.ts';
+import { resolveLogLine } from '../realm-procedures/procedures/request-forward.ts';
 import { exactMeteredCredits, recordPricing } from '../lib/metered-charge.ts';
 import { BYTES_PER_GB, currentPricing } from '../lib/pricing.ts';
 
@@ -394,6 +397,86 @@ module(basename(import.meta.filename), function (hooks) {
         refusedReport.body.data.attributes.heldCaps,
         null,
         'a run refused before admission has none',
+      );
+    });
+
+    test('a run’s report gives the time its time limit counted, which leaves out a wait for batched AI and the commit', async function (assert) {
+      let run = await newRun(OWNER);
+      let timings = async () => {
+        let response = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+          run: run.id,
+        });
+        assert.strictEqual(response.status, 200, response.text);
+        return response.body.data.attributes.timings;
+      };
+
+      // The first pass runs its script for 40 seconds of tab time, which
+      // its attempt records before the run waits on the pass's batch.
+      await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      await addAutomationRunTabTime(dbAdapter, run.id, 40_000);
+      await waitOn(run, 1, 'batch-tab-time', { requestCount: 1 });
+      let waiting = await timings();
+      assert.strictEqual(
+        waiting.countedMs,
+        40_000,
+        'the first pass’s tab time',
+      );
+      assert.strictEqual(
+        waiting.countingSince,
+        null,
+        'a waiting run has no pass running',
+      );
+
+      // The batch is answered an hour later, and the next pass starts.
+      await setRun(run.id, `started_at = now() - interval '1 hour'`);
+      await nextPass(run.id, 2);
+      let running = await timings();
+      assert.strictEqual(
+        running.countedMs,
+        40_000,
+        'while a pass’s script runs, the tab time of the passes before it',
+      );
+      assert.strictEqual(
+        typeof running.countingSince,
+        'string',
+        'and when the running pass started, which its time counts from',
+      );
+      assert.true(
+        Date.parse(running.countingSince) >
+          Date.parse(running.startedAt) + 30 * 60 * 1000,
+        'the running pass started long after the run did',
+      );
+
+      // The second pass's script ends 20 seconds after the pass started,
+      // and the run commits.
+      await setRun(run.id, `pass_started_at = now() - interval '20 seconds'`);
+      await recordAutomationRunScriptEnded(dbAdapter, run.id, 2);
+      let committing = await timings();
+      assert.strictEqual(
+        committing.countingSince,
+        null,
+        'the clock stops when the script ends',
+      );
+      assert.true(
+        committing.countedMs >= 60_000,
+        `the passes before and the pass until its script ended: ${committing.countedMs}`,
+      );
+      assert.true(
+        committing.countedMs < 62_000,
+        `and nothing after the script ended: ${committing.countedMs}`,
+      );
+
+      await finishAutomationRun(dbAdapter, run.id, 2, { state: 'complete' });
+      let ended = await timings();
+      assert.strictEqual(
+        ended.countedMs,
+        committing.countedMs,
+        'an ended run counts neither the hour it waited nor its commit',
+      );
+      assert.strictEqual(ended.countingSince, null);
+      assert.true(
+        ended.runMs >= 60 * 60 * 1000,
+        'the run’s time from start to finish still takes in the wait',
       );
     });
 
@@ -875,6 +958,35 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
+  // File traffic the realm servers counted on `day`, and its price.
+  async function countedTraffic(
+    day: string,
+    read: number,
+    written: number,
+    credits: number,
+    { payer = OWNER, byHand = false, realmURL = realm.url } = {},
+  ) {
+    await query(dbAdapter, [
+      'INSERT INTO automation_file_traffic_days (automation_id, day, payer, by_hand, realm, read_bytes, written_bytes, credits) VALUES (',
+      param(rri(automationURL())),
+      ',',
+      param(day),
+      '::date,',
+      param(payer),
+      ',',
+      param(byHand),
+      ',',
+      param(ri(realmURL)),
+      ',',
+      param(read),
+      ',',
+      param(written),
+      ',',
+      param(credits),
+      ')',
+    ]);
+  }
+
   module('an automation’s storage', function () {
     async function writeAsRun(runId: string, path: string, content: string) {
       await realm.write(path, content, {
@@ -1011,6 +1123,22 @@ module(basename(import.meta.filename), function (hooks) {
         'the storage charges written so far, newest first, each with no measured day to list',
       );
       assert.false(a.moreCharges, 'every charge is listed');
+      assert.deepEqual(a.trafficThisMonth, {
+        readBytes: 0,
+        writtenBytes: 0,
+        credits: 0,
+      });
+      await countedTraffic(daysAgo(0), 5000, 600, 1.5);
+      await countedTraffic(daysAgo(40), 9000, 900, 9);
+      await countedTraffic(daysAgo(0), 7000, 700, 7, { byHand: true });
+      response = await get(AUTOMATION_STORAGE_PATH, WRITER, {
+        automation: automationURL(),
+      });
+      assert.deepEqual(
+        response.body.data.attributes.trafficThisMonth,
+        { readBytes: 5000, writtenBytes: 600, credits: 1.5 },
+        "this month's traffic of the automation's own runs, before any charge for it",
+      );
     });
 
     test('each charge lists the days it billed since the charge before, from the switch-on day, with their bytes averaged', async function (assert) {
@@ -1385,6 +1513,17 @@ module(basename(import.meta.filename), function (hooks) {
         day: daysAgo(1),
         pricingVersion: 'test',
       });
+      // Traffic counts on the day it happened, charged or not, and the charge
+      // for it doesn't count again on the day after.
+      await countedTraffic(daysAgo(0), 5000, 600, 1.5);
+      await countedTraffic(daysAgo(2), 5000, 600, 2.5);
+      await spendCredits(dbAdapter, owner.id, 3, {
+        kind: 'file_traffic',
+        realm: ri(realm.url),
+        automationId: rri(automationURL()),
+        day: daysAgo(2),
+        pricingVersion: 'test',
+      });
       // A Run now is charged to whoever clicked, so it isn't counted.
       let runNow = await newRun(OWNER);
       await spendCredits(dbAdapter, owner.id, 40, {
@@ -1435,13 +1574,15 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(todays.credits.ai, 7);
       assert.strictEqual(todays.credits.indexing, 2);
       assert.strictEqual(todays.credits.storage, 1);
-      near(assert, todays.total, runCredits + 10);
+      assert.strictEqual(todays.credits.fileTraffic, 1.5);
+      near(assert, todays.total, runCredits + 11.5);
 
       let threeDaysAgo = a.days[26];
       assert.deepEqual(threeDaysAgo.credits, { runTime: 5 });
       assert.strictEqual(threeDaysAgo.runs, 1);
-      assert.deepEqual(a.days[27].credits, {}, 'a day with no charge is 0');
-      assert.strictEqual(a.days[27].total, 0);
+      assert.deepEqual(a.days[27].credits, { fileTraffic: 2.5 });
+      assert.deepEqual(a.days[28].credits, {}, 'a day with no charge is 0');
+      assert.strictEqual(a.days[28].total, 0);
 
       let spentToday = await automationCreditsSince(
         dbAdapterQuerier(dbAdapter),
@@ -1637,6 +1778,13 @@ module(basename(import.meta.filename), function (hooks) {
         usd: 0.009,
         estimated: false,
       });
+      // The file traffic of the Run nows and the Preview, each on its
+      // clicker's account.
+      await countedTraffic(daysAgo(0), 5000, 600, 0.5, { byHand: true });
+      await countedTraffic(daysAgo(0), 5000, 600, 1.5, {
+        payer: WRITER,
+        byHand: true,
+      });
       // A Run now recorded in another realm, whose clicker writes that
       // realm, isn't this realm's.
       let elsewhere = await createAutomationRun(dbAdapter, {
@@ -1653,6 +1801,10 @@ module(basename(import.meta.filename), function (hooks) {
         runId: elsewhere.id,
         realm: ri(OTHER_REALM),
       });
+      await countedTraffic(daysAgo(1), 5000, 600, 8, {
+        byHand: true,
+        realmURL: OTHER_REALM,
+      });
 
       let response = await costGet(WRITER);
       assert.strictEqual(response.status, 200, response.text);
@@ -1668,8 +1820,8 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(
         todays.byHand,
         {
-          credits: { ai: 17, runTime: 3, indexing: 1 },
-          total: 21,
+          credits: { ai: 17, runTime: 3, indexing: 1, fileTraffic: 2 },
+          total: 23,
           runs: 2,
         },
         'today’s Run now and Preview, with the earlier Run now’s batch',

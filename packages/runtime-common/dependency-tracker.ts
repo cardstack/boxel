@@ -89,7 +89,7 @@ function normalizeModuleURL(url: string): string | undefined {
 // its own: files are tracked through `trackFile`, so an instance reference here
 // is never a file path, and a card id never ends in `.json` — that suffix
 // belongs to the row, not to the id.
-function normalizeInstanceURL(url: string): string | undefined {
+export function instanceDependencyURL(url: string): string | undefined {
   let canonical = canonicalURL(url);
   if (!canonical) {
     return undefined;
@@ -100,7 +100,7 @@ function normalizeInstanceURL(url: string): string | undefined {
   return canonical;
 }
 
-function normalizeFileURL(url: string): string | undefined {
+export function fileDependencyURL(url: string): string | undefined {
   return canonicalURL(url);
 }
 
@@ -112,9 +112,9 @@ function normalizeByKind(
     case 'module':
       return normalizeModuleURL(url);
     case 'instance':
-      return normalizeInstanceURL(url);
+      return instanceDependencyURL(url);
     case 'file':
-      return normalizeFileURL(url);
+      return fileDependencyURL(url);
   }
 }
 

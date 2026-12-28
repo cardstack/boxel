@@ -9,6 +9,7 @@ import {
   classifyBumpFromTitle,
   computeRelease,
   detectSurfaces,
+  nextFreeUnstable,
   unstableCounters,
   type ComputeReleaseInput,
 } from '../../scripts/compute-release.ts';
@@ -192,6 +193,24 @@ describe('unstableCounters', () => {
   });
 });
 
+describe('nextFreeUnstable', () => {
+  it('skips a counter that only npm time lists, as an unpublished version', () => {
+    // The keys of `npm view … time --json`: `created`/`modified` plus every
+    // version ever published, including 1.0.0-unstable.1, which was
+    // unpublished and so is missing from `npm view … versions`.
+    const timeKeys = [
+      'created',
+      'modified',
+      '1.0.0-unstable.0',
+      '1.0.0-unstable.1',
+      '0.13.0-unstable.37',
+    ];
+    expect(nextFreeUnstable('1.0.0', timeKeys)).toBe('1.0.0-unstable.2');
+    expect(nextFreeUnstable('0.13.0', timeKeys)).toBe('0.13.0-unstable.38');
+    expect(nextFreeUnstable('0.14.0', timeKeys)).toBe('0.14.0-unstable.0');
+  });
+});
+
 describe('computeRelease', () => {
   it('skips both surfaces when prefix is chore: even if surfaces touched', () => {
     const r = computeRelease(
@@ -283,7 +302,7 @@ describe('computeRelease', () => {
     expect(r.nextNpm).toBe('0.2.0-unstable.4');
   });
 
-  it('escalates to major when breaking change lands on a minor prerelease base', () => {
+  it('keeps a breaking change on a 0.x prerelease base at the next minor', () => {
     const r = computeRelease(
       baseInput({
         prTitle: 'feat!: rename profile command',
@@ -295,7 +314,41 @@ describe('computeRelease', () => {
       }),
     );
     expect(r.npmBump).toBe('major');
-    expect(r.nextNpm).toBe('1.0.0-unstable.4');
+    // 0.x never moves to 1.0.0 on its own: the breaking bump is a minor over
+    // 0.1.4, the base the line is already on.
+    expect(r.nextNpm).toBe('0.2.0-unstable.4');
+  });
+
+  it('moves a breaking change on a 0.x patch prerelease base up to the next minor', () => {
+    const r = computeRelease(
+      baseInput({
+        prTitle: 'fix!: change error shape',
+        changedFiles: ['packages/boxel-cli/src/profile.ts'],
+        currentNpm: '0.1.5-unstable.3',
+        currentPlugin: '0.1.5',
+        prereleaseN: 4,
+        lastStableNpmBase: '0.1.4',
+      }),
+    );
+    expect(r.nextNpm).toBe('0.2.0-unstable.4');
+  });
+
+  it('still bumps the major for a breaking change once past 0.x', () => {
+    const r = computeRelease(
+      baseInput({
+        prTitle: 'feat!: rename profile command',
+        changedFiles: [
+          'packages/boxel-cli/src/profile.ts',
+          'packages/boxel-cli/plugin/skills/x/SKILL.md',
+        ],
+        currentNpm: '1.2.0-unstable.3',
+        currentPlugin: '2.0.2',
+        prereleaseN: 4,
+        lastStableNpmBase: '1.1.0',
+      }),
+    );
+    expect(r.nextNpm).toBe('2.0.0-unstable.4');
+    expect(r.nextPlugin).toBe('3.0.0');
   });
 
   it('plugin bumps cleanly without prerelease suffix', () => {

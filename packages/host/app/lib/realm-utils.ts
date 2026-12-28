@@ -104,6 +104,22 @@ export function canonicalRealmIdentifier(
 }
 
 /**
+ * The innermost of `realms` that contains `location`. `canonical` puts each
+ * spelling of a realm in one form, so a realm matches by any of its spellings;
+ * the longest match wins, so a realm nested in another is still found.
+ */
+export function innermostRealm<T extends string>(
+  location: string,
+  realms: T[],
+  canonical: (identifier: string) => string,
+): T | undefined {
+  let target = rri(canonical(location));
+  return realms
+    .filter((realm) => new RealmPaths(ri(canonical(realm))).inRealm(target))
+    .sort((a, b) => canonical(b).length - canonical(a).length)[0];
+}
+
+/**
  * A realm list in the form card ids carry: each entry folded by
  * `canonicalRealmIdentifier`, duplicates dropped, first spelling first. For
  * keys and comparisons that must treat every spelling of a realm as one.

@@ -8,8 +8,9 @@ import { cached } from '@glimmer/tracking';
 
 import { Button } from '@cardstack/pretui/components/button';
 
-import { RealmIcon } from '@cardstack/boxel-ui/components';
 import { cssVar } from '@cardstack/boxel-ui/helpers';
+
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import {
   isHostedRealm,

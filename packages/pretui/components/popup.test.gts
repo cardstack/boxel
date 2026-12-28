@@ -91,4 +91,77 @@ module('Pretui | components/popup', function (hooks) {
       fixed.remove();
     }
   });
+
+  test('a panel whose @matchWidth turns off while open loses its minimum width', async function (assert) {
+    class State {
+      @tracked matchWidth = true;
+    }
+    let state = new State();
+    let fixed = document.createElement('style');
+    fixed.textContent = 'span:has(> [data-test-panel]) { position: fixed; }';
+    document.head.append(fixed);
+    try {
+      await render(
+        <template>
+          {{! template-lint-disable no-inline-styles }}
+          <Popup @open={{true}} @matchWidth={{state.matchWidth}}>
+            <:anchor><button type='button' style='width: 20rem' data-test-anchor>Open</button></:anchor>
+            <:default><div style='width: 4rem; height: 4rem' data-test-panel>panel</div></:default>
+          </Popup>
+        </template>,
+      );
+      let content = document.querySelector('[data-test-panel]') as HTMLElement;
+      let panel = content.parentElement as HTMLElement;
+      let painted = () => panel.getBoundingClientRect().width;
+      assert.notStrictEqual(panel.style.minWidth, '', 'it sets a minimum width while matching');
+
+      state.matchWidth = false;
+      await settled();
+      assert.strictEqual(panel.style.minWidth, '', 'the minimum width it set is gone');
+      let contentWidth = content.getBoundingClientRect().width;
+      assert.ok(Math.abs(painted() - contentWidth) <= 1, `paints ${painted()}px, as wide as its ${contentWidth}px content`);
+    } finally {
+      fixed.remove();
+    }
+  });
+
+  for (let [scale, empty] of [
+    [undefined, false],
+    [1.5, false],
+    [undefined, true],
+  ] as const) {
+    test(`a @matchWidth panel inside a scaled ancestor paints as wide as its anchor (@scale ${scale ?? 'unset'}${empty ? ', empty panel' : ''})`, async function (assert) {
+      let fixed = document.createElement('style');
+      // The anchor's own styles make it an inline block, as in the app.
+      fixed.textContent = 'span:has(> [data-test-panel]) { position: fixed; } span:has(> [data-test-anchor]) { display: inline-block; }';
+      document.head.append(fixed);
+      try {
+        await render(
+          <template>
+            {{! template-lint-disable no-inline-styles }}
+            <div style='transform: scale(0.5); transform-origin: top left'>
+              <Popup @open={{true}} @matchWidth={{true}} @scale={{scale}}>
+                <:anchor><button type='button' style='width: 20rem' data-test-anchor>Open</button></:anchor>
+                <:default>
+                  {{#if empty}}
+                    <div style='height: 4rem' data-test-panel></div>
+                  {{else}}
+                    <div style='width: 4rem; height: 4rem' data-test-panel>panel</div>
+                  {{/if}}
+                </:default>
+              </Popup>
+            </div>
+          </template>,
+        );
+        let panel = (document.querySelector('[data-test-panel]') as HTMLElement).parentElement as HTMLElement;
+        let anchor = document.querySelector('[data-test-anchor]') as HTMLElement;
+        let painted = panel.getBoundingClientRect().width;
+        let anchorWidth = anchor.getBoundingClientRect().width;
+        assert.ok(anchorWidth < anchor.offsetWidth, `the anchor paints scaled: ${anchorWidth}px of ${anchor.offsetWidth}px`);
+        assert.ok(Math.abs(painted - anchorWidth) <= 1, `paints ${painted}px under a ${anchorWidth}px anchor`);
+      } finally {
+        fixed.remove();
+      }
+    });
+  }
 });

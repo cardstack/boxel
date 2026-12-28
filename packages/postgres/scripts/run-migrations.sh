@@ -31,15 +31,15 @@ if [ "$DIR" = "migrations" ]; then
   node ./scripts/fix-migration-names.ts
 fi
 
-# --ignore-pattern keeps node-pg-migrate from treating non-migration files in
-# the migrations directory (the `{ "type": "commonjs" }` package.json that pins
-# migrations to CommonJS, plus .eslintrc.js) as migrations. Without it,
-# package.json is loaded as a migration, has no `up` export, and the whole `up`
-# run errors and rolls back — so no migrations apply. (.eslintrc.js is a dotfile
-# and ignored by default; package.json is not, so it must be listed explicitly.)
+# --ignore-pattern keeps node-pg-migrate from treating the `{ "type":
+# "commonjs" }` package.json that pins migrations to CommonJS as a migration.
+# Without it, package.json is loaded as a migration, has no `up` export, and
+# the whole `up` run errors and rolls back — so no migrations apply. Dotfiles
+# such as `.DS_Store` are listed too: node-pg-migrate skips them by default
+# only when no pattern is given.
 exec ./node_modules/.bin/node-pg-migrate \
   --check-order false \
   --migrations-dir "$DIR" \
   --migrations-table "$TABLE" \
-  --ignore-pattern '.*\.eslintrc\.js|package\.json' \
+  --ignore-pattern '\..*|package\.json' \
   up
