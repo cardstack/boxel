@@ -54,7 +54,12 @@ function fixMissingImport(
       node.type === 'ImportDeclaration' &&
       modulesAreEquivalent(node.source.value, module) &&
       // Skip type-only imports
-      node.importKind !== 'type',
+      node.importKind !== 'type' &&
+      // A named import can't join a namespace import (`* as api`)
+      (exportedName === 'default' ||
+        !node.specifiers.some(
+          (specifier) => specifier.type === 'ImportNamespaceSpecifier',
+        )),
   );
 
   if (importDeclarations.length > 0) {
