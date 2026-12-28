@@ -527,7 +527,12 @@ module('Integration | pretui components', function (hooks) {
                 @open={{true}}
                 @items={{array
                   (hash label='Open' onSelect=noop)
-                  (hash label='Unpublish' destructive=true onSelect=noop)
+                  (hash
+                    label='Unpublish'
+                    icon='trash-2'
+                    destructive=true
+                    onSelect=noop
+                  )
                 }}
               >
                 <:trigger>
@@ -556,6 +561,11 @@ module('Integration | pretui components', function (hooks) {
         getComputedStyle(item).color,
         getComputedStyle(probe).color,
         `${theme}: the destructive item is --destructive-ink`,
+      );
+      assert.strictEqual(
+        getComputedStyle(item.querySelector('svg')!).color,
+        getComputedStyle(probe).color,
+        `${theme}: its icon matches its text`,
       );
     }
   });
