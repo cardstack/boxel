@@ -382,6 +382,57 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(fetched, []);
     });
 
+    test('says whether a link is broken from the committed row alone, and records no read', async function (assert) {
+      await indexCard(REALM, `${REALM}Person/mango`, cardFile('Mango'));
+      await indexCard(REALM, `${REALM}Person/bad`, cardFile('Bad'), {
+        error: true,
+      });
+      await indexCard(REALM, `${REALM}Person/removed`, cardFile('Removed'), {
+        deleted: true,
+      });
+      await indexCard(PUBLIC_REALM, `${PUBLIC_REALM}Person/ann`, 'x');
+      await indexCard(PRIVATE_REALM, `${PRIVATE_REALM}Person/bob`, 'x');
+      await indexCard(ARCHIVED_REALM, `${ARCHIVED_REALM}Person/kept`, 'x');
+      files.set(`${OTHER_SERVER}Person/far.json`, { status: 200, body: 'x' });
+      files.set(`${OTHER_SERVER}Person/down.json`, { status: 500 });
+
+      await snapshot(async ({ links }) => {
+        for (let [id, status] of [
+          [`${REALM}Person/mango`, 'found'],
+          [`${REALM}Person/mango.json`, 'found'],
+          [`${REALM}Person/bad`, 'error'],
+          [`${REALM}Person/removed`, 'not-found'],
+          [`${REALM}Person/missing`, 'not-found'],
+          [`${PUBLIC_REALM}Person/ann`, 'found'],
+          [`${PRIVATE_REALM}Person/bob`, 'error'],
+          [`${ARCHIVED_REALM}Person/kept`, 'error'],
+          ['@cardstack/unregistered/Person/x', 'error'],
+        ]) {
+          assert.strictEqual(await links.linkStatus(id, 'card'), status, id);
+        }
+        // The card's row isn't the row of its file.
+        assert.strictEqual(
+          await links.linkStatus(`${REALM}Person/mango.json`, 'file'),
+          'not-found',
+        );
+        assert.deepEqual(fetched, [], 'no file is read on this server');
+        for (let [name, status] of [
+          ['far', 'found'],
+          ['gone', 'not-found'],
+          ['down', 'error'],
+        ]) {
+          assert.strictEqual(
+            await links.linkStatus(`${OTHER_SERVER}Person/${name}`, 'card'),
+            status,
+            `${name} on another server`,
+          );
+        }
+        assert.deepEqual(links.sameRealmReads, []);
+        assert.deepEqual(links.crossRealmReads, []);
+        assert.deepEqual(links.offSnapshotReads, []);
+      });
+    });
+
     test('reads a target in another readable realm on this server from its committed row', async function (assert) {
       let publicCard = cardFile('Public');
       let sharedCard = cardFile('Shared');

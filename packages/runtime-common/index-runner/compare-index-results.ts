@@ -62,7 +62,8 @@ export type AllowedDifferenceCode =
   // A link in the serialized document that both results point at the same card,
   // spelled as the card's file has it in the Node result and by the loaded
   // target's own id in the browser's. The browser rewrites only the links the
-  // tab had loaded, so neither spelling is the one it always gives.
+  // tab had loaded, so neither spelling is the one it always gives. The same
+  // goes for the `{ id }` a search doc holds for a link it doesn't expand.
   | 'loaded-link-spelling'
   // A difference in a result that read outside the snapshot.
   | 'off-snapshot-read'
@@ -292,6 +293,12 @@ export function compareIndexResults(
     let allowances: FieldAllowances = {
       fallbacks: new Map(),
       undefinedReads: (node.undefinedReads ?? []).flatMap(documentPaths),
+      // The search doc holds absolute ids, so the target's own differs from the
+      // card's spelling only by a realm's prefix and the `.json`.
+      isLoadedSpelling: (loaded, stored) => {
+        let target = options.unresolveURL?.(stored) ?? stored;
+        return loaded === target || `${loaded}.json` === target;
+      },
     };
     // Each fallback-null field, by column and path, with its fallback text
     // when the Node producer knows it.
@@ -539,6 +546,9 @@ interface FieldAllowances {
   // Computed fields whose value a read JavaScript sees as `undefined` reached,
   // each as `column:fieldPath`, without item indexes.
   undefinedReads: string[];
+  // Whether the first is the own id of the card that the second, a link's
+  // absolute reference, leads to.
+  isLoadedSpelling?(loaded: string, stored: string): boolean;
 }
 
 // A `nulledFields` path's keys and item indexes: `items[0].title` is
@@ -579,6 +589,20 @@ function diffJSON(
     return;
   }
   if (isPlainObject(a) && isPlainObject(b)) {
+    if (
+      column === 'search_doc' &&
+      isUnexpandedLink(a) &&
+      isUnexpandedLink(b) &&
+      a.id !== b.id &&
+      allowances.isLoadedSpelling?.(a.id, b.id)
+    ) {
+      out.push({
+        column,
+        path: joinKey(path, 'id'),
+        code: 'loaded-link-spelling',
+      });
+      return;
+    }
     let keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (let key of [...keys].sort()) {
       let keyPath = joinKey(path, key);
@@ -639,6 +663,13 @@ function diffJSON(
     code = 'undefined-read';
   }
   out.push(code ? { column, path, code } : { column, path });
+}
+
+// What a search doc holds for a link it doesn't expand.
+function isUnexpandedLink(
+  value: Record<string, unknown>,
+): value is Record<string, unknown> & { id: string } {
+  return typeof value.id === 'string' && Object.keys(value).length === 1;
 }
 
 // Whether a field is, or sits inside the value of, a computed field whose

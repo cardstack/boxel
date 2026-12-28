@@ -1116,6 +1116,13 @@ await check(
     strictEqual(await valueOf('readsOwn'), null);
     strictEqual(await valueOf('unreturned'), false);
     strictEqual((await p.evaluateField(card, 'own')).undefinedRead, undefined);
+    // Only a field with no empty value says that its `null` is an `undefined`.
+    const isUndefined = async (name: string) =>
+      (await p.evaluateField(card, name)).isUndefined;
+    strictEqual(await isUndefined('text'), true);
+    strictEqual(await isUndefined('flag'), undefined);
+    strictEqual(await isUndefined('own'), undefined);
+    strictEqual(await isUndefined('authored'), undefined);
   },
 );
 
@@ -1285,6 +1292,10 @@ await check(
             },
           },
         },
+        unset: {
+          type: 'contains',
+          computed: { native: (card) => card.nick },
+        },
       },
     };
     const p = createLinkedEvaluationPass(reader);
@@ -1297,6 +1308,10 @@ await check(
     const broken = await p.evaluateField(card, 'broken');
     strictEqual(broken.value, null);
     strictEqual(broken.reason, 'evaluation-error');
+    strictEqual(broken.isUndefined, undefined);
+    const unset = await p.evaluateField(card, 'unset');
+    strictEqual(unset.value, null);
+    strictEqual(unset.isUndefined, true);
   },
 );
 

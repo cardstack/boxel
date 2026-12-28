@@ -239,6 +239,56 @@ module(basename(import.meta.filename), function () {
       }
     });
 
+    test('the id a search doc holds for a link it does not expand may be spelled by the loaded target', function (assert) {
+      let catalog = 'https://catalog.test/catalog/';
+      let dark = '@cardstack/catalog/themes/dark';
+      let compareThemes = (browser: unknown, node: unknown) =>
+        compareIndexResults(
+          cardResult({ searchDoc: { cardInfo: { theme: browser } } }),
+          cardResult({ searchDoc: { cardInfo: { theme: node } } }),
+          {
+            ...options,
+            unresolveURL: (url) => url.replace(catalog, '@cardstack/catalog/'),
+          },
+        );
+      for (let [browser, node] of [
+        [dark, `${catalog}themes/dark`],
+        [dark, `${dark}.json`],
+        [`${realm}a`, `${realm}a.json`],
+      ]) {
+        assert.deepEqual(
+          compareThemes({ id: browser }, { id: node }),
+          {
+            verdict: 'match',
+            differences: [
+              {
+                column: 'search_doc',
+                path: 'cardInfo.theme.id',
+                code: 'loaded-link-spelling',
+              },
+            ],
+          },
+          `${browser} for ${node}`,
+        );
+      }
+      for (let [browser, node] of [
+        [{ id: dark }, { id: `${catalog}themes/light` }],
+        // The browser writes the target's own id or the card's spelling, and
+        // the Node result the card's.
+        [{ id: `${catalog}themes/dark` }, { id: dark }],
+        [{ id: `${realm}a.json` }, { id: `${realm}a` }],
+        // An expanded target has one spelling.
+        [
+          { id: dark, name: 'Dark' },
+          { id: `${dark}.json`, name: 'Dark' },
+        ],
+      ]) {
+        let { verdict, differences } = compareThemes(browser, node);
+        assert.strictEqual(verdict, 'mismatch', JSON.stringify(node));
+        assert.strictEqual(differences[0].code, undefined);
+      }
+    });
+
     test('a key that is not an identifier is quoted in the path', function (assert) {
       let browser = cardResult({
         serialized: {

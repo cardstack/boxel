@@ -240,6 +240,12 @@ export interface LinkedFieldEvaluation {
    * `LinkedCompound` that holds it when it has a type of its own.
    */
   value: unknown;
+  /**
+   * Set when `value` is `null` where JavaScript computes `undefined`: the
+   * formula is a translation of JavaScript that gives it, or the field is a
+   * host's function that returned it, and the field's type has no empty value.
+   */
+  isUndefined?: true;
   /** Why `value` is `null` when the formula itself didn't produce it. */
   reason?: LinkedNullReason;
   /** The error message, when `reason` is `evaluation-error`. */
@@ -484,6 +490,9 @@ class Pass implements LinkedEvaluationPass {
               );
               return {
                 value: this.#toJSON(evaluated.value ?? null),
+                ...(evaluated.value === undefined
+                  ? { isUndefined: true as const }
+                  : {}),
                 ...(evaluated.reason ? { reason: evaluated.reason } : {}),
                 ...(evaluated.undefinedRead
                   ? { undefinedRead: true as const }

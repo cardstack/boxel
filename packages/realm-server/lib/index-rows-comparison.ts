@@ -364,13 +364,11 @@ function compareRows(
   let respelled = new Set(
     [...coded, ...compareIndexResults(is, was, options).differences]
       .filter((d) => d.code === 'loaded-link-spelling')
-      .map((d) => d.path),
+      .map((d) => `${d.column} ${d.path}`),
   );
   return {
     verdict,
-    differences: coded.filter(
-      (d) => !(d.column === 'pristine_doc' && respelled.has(d.path)),
-    ),
+    differences: coded.filter((d) => !respelled.has(`${d.column} ${d.path}`)),
   };
 }
 
