@@ -32,7 +32,7 @@ Pretui does _not_ attempt Vaul's drag-to-dismiss. That is the visible feature ga
 
 Governing pattern: APG **Dialog (Modal)** — a drawer is a dialog with geometry, and there is no separate pattern for it. Focus trap, Escape, `::backdrop`, inert background and stacking all come from `showModal()`. The accessible name comes from `@label` or, without it, from the `<:title>` block through `aria-labelledby`.
 
-**A body that scrolls takes a tab stop**, as a `role="region"` named by `@label`, else the `<:title>` block, else "Drawer content", so it scrolls from the keyboard whatever it holds (WCAG 2.1.1). A body that fits has neither. The cost is one extra Tab press in a scrolling drawer that also holds controls. The stop is only there once the drawer is open, so it never changes where the initial focus lands.
+**A body that scrolls, down or sideways, takes a tab stop**, as a `role="region"` named by `@label`, else the `<:title>` block, else "Drawer content", so it scrolls from the keyboard whatever it holds (WCAG 2.1.1). A body that fits has neither. The cost is one extra Tab press in a scrolling drawer that also holds controls. The stop is only there once the drawer is open, so it never changes where the initial focus lands.
 
 Gaps, the same ones Dialog has and worth repeating rather than cross-referencing:
 

@@ -52,9 +52,14 @@ export class Drawer extends Component<DrawerSignature> {
     }
     let update = () => {
       // a focused body keeps its stop, since losing the tabindex can drop focus
-      this.bodyTakesFocus =
+      let takesFocus =
         body.scrollHeight - body.clientHeight > 1 ||
+        body.scrollWidth - body.clientWidth > 1 ||
         (this.bodyTakesFocus && document.activeElement === body);
+      // setting a tracked field to the same value still renders again
+      if (takesFocus !== this.bodyTakesFocus) {
+        this.bodyTakesFocus = takesFocus;
+      }
     };
     // a frame later, because closing the drawer can blur the body mid-render
     let frame = 0;

@@ -9,8 +9,8 @@ import { module, test } from 'qunit';
 import { on } from '@ember/modifier';
 import {
   render,
-  settled,
   click,
+  settled,
   triggerEvent,
   triggerKeyEvent,
   waitUntil,
@@ -40,6 +40,7 @@ function q(sel: string): HTMLElement | null {
 }
 
 const TALL = htmlSafe('height: 400px');
+const WIDE = htmlSafe('width: 4000px; height: 10px');
 
 class BodyState {
   @tracked open = true;
@@ -276,6 +277,8 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
     let writes = 0;
     let observer = new MutationObserver((records) => (writes += records.length));
     observer.observe(body, { attributes: true });
+    // a content change measures again, with the same answer
+    q('[data-test-edit]')!.append(' all');
     await frames();
     observer.disconnect();
     assert.strictEqual(writes, 0, 'measuring settles');
@@ -290,6 +293,21 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
     await waitUntil(() => !hasStop());
     assert.false(body.hasAttribute('role'), 'no region once the content fits');
     assert.false(body.hasAttribute('aria-label'), 'and no name without a role');
+  });
+
+  test('a Drawer body that scrolls only sideways has a tab stop', async function (assert) {
+    await render(
+      <template>
+        <Drawer @open={{true}} @onClose={{noop}} @label='Notes'>
+          <:default><div style={{WIDE}}></div></:default>
+        </Drawer>
+      </template>,
+    );
+    let body = scrollBodies()[0]!;
+    await frames();
+    assert.true(body.scrollHeight <= body.clientHeight, 'it fits in height');
+    assert.strictEqual(body.getAttribute('tabindex'), '0');
+    assert.strictEqual(body.getAttribute('role'), 'region');
   });
 
   test('a Drawer body has no tab stop when the drawer opens again', async function (assert) {
