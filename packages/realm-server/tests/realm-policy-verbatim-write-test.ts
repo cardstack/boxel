@@ -1167,6 +1167,22 @@ export class Flyer extends CardDef {}
         ],
       },
     ];
+    // The same, but a memo or a tally is read only where a condition on it
+    // holds.
+    const CONDITIONAL_READ_RULES: Rule[] = CHECK_RULES.map((rule) => ({
+      ...rule,
+      grants: rule.grants.map((grant) =>
+        grant.operation !== 'read'
+          ? grant
+          : {
+              ...grant,
+              where:
+                rule.targetType === MEMO
+                  ? '.body == "Hello"'
+                  : '.label == "boom"',
+            },
+      ),
+    }));
 
     hooks.beforeEach(async function () {
       await org.write('policies/checks.json', policyCard(CHECK_RULES));
@@ -1314,7 +1330,14 @@ export class Flyer extends CardDef {}
         memoFindings,
         'the memo it broke is reported, as a reader of the realm sees it',
       );
-      assert.ok(memoFindings.length > 0);
+      assert.ok(
+        body.data.some(
+          ({ type, attributes }) =>
+            type === 'indexing-error' &&
+            attributes.url === `${EDUCATION}memos/m0.json`,
+        ),
+        'the memo’s indexing error is among them',
+      );
       assert.strictEqual(
         body.meta.write.withheld,
         whole.data.length - memoFindings.length,
@@ -1372,6 +1395,51 @@ export class Flyer extends CardDef {}
         source.status,
         404,
         `the card's stored document stays closed to them: ${status(source)}`,
+      );
+    });
+
+    test('a conditional read is judged against a broken card’s stored document, and admits no card whose type no longer loads', async function (assert) {
+      await org.write(
+        'policies/conditional.json',
+        policyCard(CONDITIONAL_READ_RULES),
+      );
+      await org.indexing();
+      await pointAt('policies/conditional');
+
+      let created = await request
+        .post(new URL(EDUCATION).pathname)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Authorization', AUTH.teacher())
+        .set('X-Boxel-Client-Request-Id', 'teacher-tally')
+        .send(card(TALLY, { label: 'boom' }));
+      assert.strictEqual(created.status, 201, status(created));
+      let id = (created.body as { data: { id: string } }).data.id;
+      let tally = (await report(AUTH.teacher(), 'teacher-tally'))
+        .body as Report;
+      assert.deepEqual(
+        tally.data.map(({ type, attributes }) => `${type} ${attributes.url}`),
+        [`indexing-error ${id}.json`],
+        'the tally’s type still loads, so the condition holds on its stored document',
+      );
+
+      let written = await write(
+        'memo.gts',
+        AUTH.teacher(),
+        BROKEN_MEMO_MODULE,
+        'teacher-module',
+      );
+      assert.strictEqual(written.status, 204, status(written));
+      let memo = (await report(AUTH.teacher(), 'teacher-module'))
+        .body as Report;
+      assert.notOk(
+        memo.data.some(
+          ({ attributes }) => attributes.url === `${EDUCATION}memos/m0.json`,
+        ),
+        'the memo’s type no longer loads, so nothing can judge the condition on it',
+      );
+      assert.ok(
+        (memo.meta.write.withheld ?? 0) > 0,
+        'and it is counted as withheld',
       );
     });
 
