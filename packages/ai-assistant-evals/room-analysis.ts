@@ -78,6 +78,16 @@ export interface RoomAnalysis {
   filesWritten: string[];
   showCardIds: string[];
   lastBotBody: string;
+  // Every reply that handed the turn back to the user (text and no tool
+  // call), with the prompt it answered (one-based) and its last line. `asks`
+  // is set when that line is a question or offers the next step ("I can do
+  // that next, if you'd like"): the reply stopped for the user, whatever it
+  // asked about.
+  turnEndings: {
+    prompt: number;
+    asks: boolean;
+    lastLine: string;
+  }[];
 }
 
 const BOXEL_MESSAGE_MSGTYPE = 'app.boxel.message';
@@ -94,6 +104,10 @@ const WRITE_TOOL =
 // path in their second argument.
 const REALM_CODE_WRITE =
   /realm\.(?:fs\.(?:(?:writeText|replace|writeBytes|(delete))\(\s*|(?:copy|download)\(\s*(?:(['"`])[^'"`]*\2|[^,()]+)\s*,\s*)|cards\.update\(\s*)(?:(['"`])([^'"`]+)\3)?/g;
+// A line that asks the user something or offers the next step. Markdown
+// emphasis, a closing quote or an emoji can follow the question mark.
+const ASKS_USER =
+  /\?[^\p{L}\p{N}]*$|\b(?:if you(?:'d| would) like|if you want|want me to|shall i|should i|would you like|do you want)\b/iu;
 const REALM_SEARCH = /realm\.(cards|entries)\.search\(/g;
 // A realm.fs.readText call with a literal path.
 const REALM_CODE_READ = /realm\.fs\.readText\(\s*(['"`])([^'"`]+)\1/g;
@@ -178,6 +192,7 @@ export function analyzeRoom(
     filesWritten: [],
     showCardIds: [],
     lastBotBody: '',
+    turnEndings: [],
   };
 
   // Each applied read with the turn that asked for it, to compare with
@@ -296,6 +311,14 @@ export function analyzeRoom(
     let body: string = content.body ?? '';
     if (body) {
       result.lastBotBody = body;
+    }
+    if (body.trim() && toolNames.length === 0) {
+      let lastLine = body.trim().split('\n').at(-1)!.trim();
+      result.turnEndings.push({
+        prompt: result.readsByPrompt.length,
+        asks: ASKS_USER.test(lastLine),
+        lastLine,
+      });
     }
 
     for (let request of content[TOOL_REQUESTS_KEY] ?? []) {

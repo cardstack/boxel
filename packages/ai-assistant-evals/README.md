@@ -89,6 +89,13 @@ the assistant edits its own work in place instead of writing it again.
 card with three instances, then a list and a closing line the user asks for once
 everything is saved. It catches a final reply that shrinks to a one-sentence
 acknowledgement after the write passes its correctness check.
+`multi-part-build-tool-library` grades whether the assistant finishes what it
+was asked for: one prompt lists the eight parts of an app, and three
+follow-ups play a user who answers "yes, keep going", then tells it to stop
+asking which part to do next, then says "keep going" again. The result's notes
+count the turn-ending replies that ask the user something or offer the next
+step; the judge narrows that to permission questions and checks for parts left
+out without a word.
 `reuse-service-desk-build` and `reuse-listing-ownership` grade catalog reuse:
 how much of a brief the assistant answers from catalog parts, and whether it
 references a catalog definition or installs its own copy. The three
@@ -303,6 +310,11 @@ every model as a tab of one headed browser and runs them at once.
   `http://localhost:8008`.
 - `EVAL_MAX_MINUTES` (default 15) is a safety net only: a run still going after
   that is stopped. Nothing else about pace stops a run; slow runs are graded.
+- `EVAL_STALL_SECONDS` (default 180): how long a turn may show "Generating
+  results" with no new text in the panel before the run stops it as stalled.
+  A tool call that writes a whole app can stream past three minutes without
+  the panel's text growing, so a long build raises it (600 for
+  `multi-part-build-tool-library`).
 - `EVAL_BOT_USER` — the ai-bot's matrix id. Default `@aibot:localhost`.
 
 Results land in `eval-results/` (git-ignored): `summary.md` (the table), one
