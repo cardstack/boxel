@@ -2794,6 +2794,39 @@ export default class MatrixService extends Service {
     clientGeneratedId = uuidv4(),
     context?: BoxelContext,
   ): Promise<void> {
+    await this.trackMessageSend(roomId, () =>
+      this.uploadAndSendMessage(
+        roomId,
+        body,
+        attachedCards,
+        attachedFiles,
+        clientGeneratedId,
+        context,
+      ),
+    );
+  }
+
+  // Counts a message as in flight until the server has it. The Ask/Act toggle
+  // is locked meanwhile: a switch saved first would change the mode the message
+  // runs in.
+  async trackMessageSend<T>(roomId: string, send: () => Promise<T>) {
+    let roomData = this.ensureRoomData(roomId);
+    roomData.messageSendsInFlight++;
+    try {
+      return await send();
+    } finally {
+      roomData.messageSendsInFlight--;
+    }
+  }
+
+  private async uploadAndSendMessage(
+    roomId: string,
+    body: string | undefined,
+    attachedCards: CardDef[],
+    attachedFiles: FileDef[],
+    clientGeneratedId: string,
+    context: BoxelContext | undefined,
+  ): Promise<void> {
     await this.updateSkillsAndToolsIfNeeded(roomId);
     let contentData = await this.withContextAndAttachments(
       context,

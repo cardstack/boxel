@@ -64,7 +64,10 @@ import {
   SupportedMimeType,
 } from '@cardstack/runtime-common';
 import { AI_BOT_EXECUTOR } from '@cardstack/runtime-common/commands';
-import { LOCAL_SOURCE_URL_PREFIX } from '@cardstack/runtime-common/matrix-constants';
+import {
+  type LLMMode,
+  LOCAL_SOURCE_URL_PREFIX,
+} from '@cardstack/runtime-common/matrix-constants';
 import type { Query } from '@cardstack/runtime-common/query';
 
 import ENV from '@cardstack/host/config/environment';
@@ -490,8 +493,8 @@ export default class Room extends Component<Signature> {
                     <LLMModeToggle
                       class='llm-mode-toggle'
                       @selected={{@roomResource.activeLLMMode}}
-                      @onChange={{perform @roomResource.activateLLMModeTask}}
-                      @disabled={{@roomResource.isActivatingLLMMode}}
+                      @onChange={{this.switchLLMMode}}
+                      @disabled={{this.isLLMModeLocked}}
                     />
                   {{/if}}
                 </div>
@@ -1741,7 +1744,8 @@ export default class Room extends Component<Signature> {
   }
 
   @action private resendLastMessage() {
-    if (this.args.roomResource.isActivatingLLMMode) {
+    // A second click must not send twice.
+    if (this.doSendMessage.isRunning) {
       return;
     }
     if (!this.room) {
@@ -2174,6 +2178,10 @@ export default class Room extends Component<Signature> {
       keepInputAndAttachments = false,
       typedByUser = true,
     ) => {
+      // Only a retry gets here during a switch; the panel says why one failed.
+      if (!(await this.args.roomResource.llmModeSwitchSettled())) {
+        return;
+      }
       this.unknownMessageSendError = undefined;
       this.args.roomResource.clearLLMSwitchError();
       const isRetry = keepInputAndAttachments;
@@ -2350,6 +2358,24 @@ export default class Room extends Component<Signature> {
 
   private get isSending() {
     return this.doSendMessage.isRunning;
+  }
+
+  // A message runs in the mode the room is in when the server gets it, so the
+  // mode can't change while one is on its way.
+  private get isLLMModeLocked() {
+    return (
+      this.isSending ||
+      this.args.roomResource.isSendingMessage ||
+      this.args.roomResource.isActivatingLLMMode
+    );
+  }
+
+  @action
+  private switchLLMMode(mode: LLMMode) {
+    // The toggle renders as locked only after a send has started.
+    if (!this.isLLMModeLocked) {
+      this.args.roomResource.activateLLMModeTask.perform(mode);
+    }
   }
 
   private get canSend() {

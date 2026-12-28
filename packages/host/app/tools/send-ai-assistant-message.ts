@@ -37,17 +37,26 @@ export default class SendAiAssistantMessageTool extends HostBaseTool<
   protected async run(
     input: BaseToolModule.SendAiAssistantMessageInput,
   ): Promise<BaseToolModule.SendAiAssistantMessageResult> {
-    let { matrixService, operatorModeStateService } = this;
-    let roomId = input.roomId;
+    let { matrixService } = this;
 
     // Checked first: the steps below wait for the room's lock, which the
     // mode's save holds until it fails.
-    let room = matrixService.roomResources.get(roomId);
-    if (room?.isActivatingLLMMode && !(await room.activateLLMModeTask.last)) {
+    let room = matrixService.roomResources.get(input.roomId);
+    if (room && !(await room.llmModeSwitchSettled())) {
       throw new Error(
         'The message was not sent, because the chat could not switch between Ask and Act.',
       );
     }
+    return await matrixService.trackMessageSend(input.roomId, () =>
+      this.uploadAndSend(input),
+    );
+  }
+
+  private async uploadAndSend(
+    input: BaseToolModule.SendAiAssistantMessageInput,
+  ): Promise<BaseToolModule.SendAiAssistantMessageResult> {
+    let { matrixService, operatorModeStateService } = this;
+    let roomId = input.roomId;
 
     let attachedOpenCards: CardAPI.CardDef[] = [];
     if (input.openCardIds) {

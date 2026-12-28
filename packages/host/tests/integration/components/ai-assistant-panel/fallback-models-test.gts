@@ -617,7 +617,9 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
       assert.dom(mode('act')).isChecked('the toggle is back on Act');
       assert
         .dom('[data-test-llm-switch-error]')
-        .includesText("Couldn't switch to Ask. This chat is still in Act.");
+        .includesText(
+          "Couldn't switch to Ask. This chat is still in Act. Try again.",
+        );
 
       await click(sendButton);
       await waitUntil(() => sentMessages() === 2);
@@ -642,7 +644,7 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
       assert
         .dom('[data-test-llm-switch-error]')
         .includesText(
-          "Couldn't switch models. Try again. Couldn't switch to Act. This chat is still in Ask.",
+          "Couldn't switch models. Try again. Couldn't switch to Act. This chat is still in Ask. Try again.",
         );
 
       MockClient.prototype.sendStateEvent = sendStateEvent;
@@ -652,6 +654,264 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
         .includesText("Couldn't switch models. Try again.")
         .doesNotIncludeText('Ask');
     });
+
+    let modeOption = (value: string) =>
+      `[data-test-llm-mode-toggle] [data-test-pretui-segmented-option="${value}"]`;
+    let sendButton = '[data-test-send-message-btn]';
+    let switchError = '[data-test-llm-switch-error]';
+    let pause = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+    // Not `click()`, for the reason `pickModel` gives.
+    let clickNow = (selector: string) =>
+      (find(selector) as HTMLElement).click();
+    let messagesFromUser = (roomId: string) =>
+      getRoomEvents(roomId).filter(
+        (e) =>
+          e.type === 'm.room.message' && e.sender === '@testuser:localhost',
+      );
+    let sendWithTool = (roomId: string) =>
+      new SendAiAssistantMessageTool(getService('tool-service').toolContext)
+        .execute({ roomId, prompt: 'From a tool' })
+        .then(
+          () => 'sent',
+          (e: Error) => e.message,
+        );
+    let modeOfMessage = async (roomId: string, eventId: string) => {
+      let room = getMatrixService().roomResources.get(roomId)!;
+      await waitUntil(() => room.events.some((e) => e.event_id === eventId));
+      return room.getActiveLLMModeForMessage(eventId);
+    };
+
+    // Answers a write of `eventType` without storing it, as a server does whose
+    // sync is slow. `deliver` lets the event arrive.
+    function acceptWithoutDelivering(eventType: string) {
+      let writes: (() => void)[] = [];
+      MockClient.prototype.sendStateEvent = async function (
+        this: MockClient,
+        ...args: any[]
+      ) {
+        if (args[1] !== eventType) {
+          return (sendStateEvent as any).apply(this, args);
+        }
+        writes.push(() => (sendStateEvent as any).apply(this, args));
+        return { event_id: '$accepted' };
+      } as typeof sendStateEvent;
+      return { writes, deliver: () => writes.forEach((write) => write()) };
+    }
+
+    test('a switch to Act that sync delivers 3 seconds later shows no error, and messages wait for it', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      await fillIn('[data-test-message-field]', 'Do it');
+      let { writes, deliver } = acceptWithoutDelivering(APP_BOXEL_LLM_MODE);
+
+      (find(modeOption('act')) as HTMLElement).focus();
+      clickNow(modeOption('act'));
+      await waitUntil(() => writes.length === 1);
+      let toolSend = sendWithTool(roomId);
+      await pause(3000);
+      assert.dom(switchError).doesNotExist();
+      assert.dom(modeOption('act')).isChecked().isFocused();
+      assert.dom(sendButton).isDisabled();
+      assert.strictEqual(messagesFromUser(roomId).length, 0);
+
+      deliver();
+      assert.strictEqual(await toolSend, 'sent');
+      await settled();
+      await click(sendButton);
+      await waitUntil(() => messagesFromUser(roomId).length === 2);
+      for (let { event_id } of messagesFromUser(roomId)) {
+        assert.strictEqual(await modeOfMessage(roomId, event_id!), 'act');
+      }
+      assert.dom(switchError).doesNotExist();
+    });
+
+    test('a saved switch that sync never delivers stops holding messages back, and the toggle keeps the saved mode', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      await fillIn('[data-test-message-field]', 'Do it');
+      let { writes, deliver } = acceptWithoutDelivering(APP_BOXEL_LLM_MODE);
+
+      clickNow(modeOption('act'));
+      await waitUntil(() => writes.length === 1);
+      assert.dom(sendButton).isDisabled();
+      await waitUntil(() => !(find(sendButton) as HTMLButtonElement).disabled, {
+        timeout: 15_000,
+      });
+      assert.dom(modeOption('act')).isChecked();
+      assert.dom(switchError).doesNotExist();
+
+      deliver();
+      MockClient.prototype.sendStateEvent = sendStateEvent;
+      await settled();
+      await getMatrixService().sendLLMModeEvent(roomId, 'ask');
+      await settled();
+      assert
+        .dom(modeOption('ask'))
+        .isChecked('a later change made elsewhere is shown');
+    });
+
+    test('a switch that times out here but reached the server counts as saved', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      let deliver: (() => void) | undefined;
+      MockClient.prototype.sendStateEvent = function (
+        this: MockClient,
+        ...args: any[]
+      ) {
+        deliver = () => (sendStateEvent as any).apply(this, args);
+        return new Promise(() => {});
+      } as typeof sendStateEvent;
+      let reads = 0;
+      MockClient.prototype.getStateEvent = async function (
+        this: MockClient,
+        ...args: any[]
+      ) {
+        if (args[1] === APP_BOXEL_LLM_MODE) {
+          reads++;
+          return { mode: 'act' };
+        }
+        return (getStateEvent as any).apply(this, args);
+      } as typeof getStateEvent;
+
+      clickNow(modeOption('act'));
+      await waitUntil(() => deliver);
+      MockClient.prototype.sendStateEvent = sendStateEvent;
+      let toolSend = sendWithTool(roomId);
+      // The write gives up after 10 seconds.
+      await waitUntil(() => reads === 1, { timeout: 15_000 });
+      await pause(200);
+      assert.dom(switchError).doesNotExist();
+      assert.dom(modeOption('act')).isChecked();
+      assert.strictEqual(messagesFromUser(roomId).length, 0);
+
+      deliver!();
+      assert.strictEqual(await toolSend, 'sent');
+      await settled();
+      let [message] = messagesFromUser(roomId);
+      assert.strictEqual(await modeOfMessage(roomId, message.event_id!), 'act');
+    });
+
+    test('when neither the save nor the read back answers, no mode is named as a fact', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      MockClient.prototype.sendStateEvent = async () => {
+        throw new Error('write failed');
+      };
+      MockClient.prototype.getStateEvent = async () => {
+        throw new Error('read failed');
+      };
+
+      await click(modeOption('act'));
+      await waitFor(switchError);
+      assert
+        .dom(switchError)
+        .includesText(
+          "Couldn't confirm the switch to Act. This chat may be in Act. Try again.",
+        )
+        .doesNotIncludeText('still');
+      assert.dom(modeOption('ask')).isChecked();
+
+      MockClient.prototype.sendStateEvent = sendStateEvent;
+      MockClient.prototype.getStateEvent = getStateEvent;
+      await getMatrixService().sendLLMModeEvent(roomId, 'act');
+      await settled();
+      assert
+        .dom(switchError)
+        .doesNotExist('it goes away once the room is known to be in Act');
+    });
+
+    test('a saved model that sync delivers late shows no error', async function (assert) {
+      await renderPanelOnOriginalModel();
+      let { writes, deliver } = acceptWithoutDelivering(APP_BOXEL_ACTIVE_LLM);
+
+      await pickModel(FIRST);
+      await waitUntil(() => writes.length === 1);
+      await pause(1500);
+      assert.dom(switchError).doesNotExist();
+      assert
+        .dom('[data-test-llm-select-selected]')
+        .hasAttribute('data-test-llm-select-selected', FIRST);
+
+      await pickModel(ORIGINAL);
+      // The model sync still shows can be picked again.
+      await waitUntil(() => writes.length === 2);
+      deliver();
+      await settled();
+      assert
+        .dom('[data-test-llm-select-selected]')
+        .hasAttribute('data-test-llm-select-selected', ORIGINAL);
+    });
+
+    test('Retry waits for a switch and then sends once, however often it is clicked', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      await getMatrixService().sendMessage(roomId, 'Earlier message');
+      simulateRemoteMessage(roomId, '@aibot:localhost', {
+        body: 'There was an error',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+        errorMessage: 'AI bot error',
+      });
+      let retry = '[data-test-alert-action-button="Retry"]';
+      await waitFor(retry);
+      let { writes, deliver } = acceptWithoutDelivering(APP_BOXEL_LLM_MODE);
+
+      clickNow(modeOption('act'));
+      await waitUntil(() => writes.length === 1);
+      clickNow(retry);
+      clickNow(retry);
+      await pause(300);
+      assert.strictEqual(messagesFromUser(roomId).length, 1);
+
+      deliver();
+      await waitUntil(() => messagesFromUser(roomId).length === 2);
+      await settled();
+      assert.strictEqual(messagesFromUser(roomId).length, 2);
+      assert.strictEqual(
+        await modeOfMessage(roomId, messagesFromUser(roomId)[1].event_id!),
+        'act',
+      );
+    });
+
+    for (let sender of ['composer', 'tool']) {
+      test(`the mode can't change while a message from the ${sender} is on its way`, async function (assert) {
+        let roomId = await renderPanelOnOriginalModel();
+        await fillIn('[data-test-message-field]', 'Do it');
+        let release: (() => void) | undefined;
+        // The first step of a send, before its uploads.
+        MockClient.prototype.getStateEvent = async function (
+          this: MockClient,
+          ...args: any[]
+        ) {
+          if (!release) {
+            await new Promise<void>((resolve) => (release = resolve));
+          }
+          return (getStateEvent as any).apply(this, args);
+        } as typeof getStateEvent;
+
+        (find(modeOption('ask')) as HTMLElement).focus();
+        if (sender === 'composer') {
+          clickNow(sendButton);
+        } else {
+          sendWithTool(roomId);
+          await waitUntil(() => release);
+        }
+        clickNow(modeOption('act'));
+        await waitUntil(() => release);
+        await pause(100);
+        assert.dom(modeOption('ask')).isChecked().isFocused();
+        assert.dom(modeOption('act')).isDisabled();
+
+        release!();
+        await waitUntil(() => messagesFromUser(roomId).length === 1);
+        await settled();
+        let [message] = messagesFromUser(roomId);
+        assert.strictEqual(
+          await modeOfMessage(roomId, message.event_id!),
+          'ask',
+        );
+        assert.dom(modeOption('act')).isEnabled();
+        await click(modeOption('act'));
+        assert.dom(modeOption('act')).isChecked();
+      });
+    }
 
     test('an Ask/Act save waits for the model save before it', async function (assert) {
       let roomId = await renderPanelOnOriginalModel();
