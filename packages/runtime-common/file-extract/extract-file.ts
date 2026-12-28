@@ -63,8 +63,9 @@ export interface FileTypeStep {
 export type FileExtractResult = FileDefExtractResult & {
   // Set when the result lacks something the browser's extract of the same
   // file would hold, with what: `skill-tool-definitions` for a skill that
-  // declares tools, whose generated definitions take running the tools' code.
-  unsupported?: { reason: 'skill-tool-definitions' };
+  // declares tools, whose generated definitions take running the tools' code,
+  // and `audio-waveform` for audio that takes a browser to decode.
+  unsupported?: { reason: 'skill-tool-definitions' | 'audio-waveform' };
 };
 
 type RegistryExtract = (
@@ -180,7 +181,8 @@ const FILE_API_MODULE = baseRRI('file-api');
 //
 // A skill whose frontmatter declares tools gets its tools as authored, and the
 // result says it is `unsupported`: generating their definitions means loading
-// the tools' modules.
+// the tools' modules. So does the result for a FLAC, Ogg or M4A file, whose
+// waveform is read from audio that only a browser's decoder gives.
 export async function extractFile(
   fileURL: string,
   getStream: () => Promise<ByteStream>,
@@ -254,6 +256,9 @@ export async function extractFile(
     buildError,
     typeKey,
   });
+  if (result.resource?.attributes?.waveform?.decodeStatus === 'unsupported') {
+    unsupported = { reason: 'audio-waveform' };
+  }
   return {
     ...result,
     deps: [...new Set([...result.deps, FILE_API_MODULE])],

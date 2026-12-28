@@ -1,3 +1,5 @@
+import { RuntimeLimitError } from '@cardstack/bxl/jqtools/evaluate/runtimeState';
+
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { computeContentHash } from '../content-hash.ts';
 import type {
@@ -77,6 +79,9 @@ export interface NodeIndexVisitOptions extends Pick<
   unresolveURL(url: string): string;
   // Where the host's icon modules are served, without a trailing slash.
   iconsURL: string;
+  // The environment's file-size ceiling, which bounds what some extractors
+  // read. Without one, they use the platform's default.
+  fileSizeLimitBytes?: number;
 }
 
 // What a Node visit gives beside a browser visit's output.
@@ -86,9 +91,19 @@ export interface NodeIndexVisitOutput
   // rows for, with why. `card` is then an error that says so, which is not the
   // card's fault: a comparison takes the visit as `rejected`.
   rejected?: { reasons: string[] };
+  // Set when a formula the card needs ran out of time. That depends on how busy
+  // the process is and says nothing about the card, so there is no `card`, and
+  // nothing may be written for it: a comparison takes the visit as `timeout`.
+  // The file's extract stands.
+  timedOut?: { message: string };
+  // The card's fields that are `null` because their formula failed, by path as
+  // in `nulledFields`. The browser gives `null` only for a spreadsheet error,
+  // such as `#DIV/0!`, and for any other fails to index the card.
+  failedFields?: { field: string; error: string }[];
   // Set when the file's extract lacks something that takes running realm code
-  // to make, with what: `skill-tool-definitions` for a skill that declares
-  // tools. The file's half of a comparison can't be a match then.
+  // or a browser to make, with what: `skill-tool-definitions` for a skill that
+  // declares tools, and `audio-waveform` for audio that only a browser decodes.
+  // The file's half of a comparison can't be a match then.
   fileRejected?: { reasons: string[] };
   // Cards read whose files no longer hold the bytes their committed rows were
   // built from. They read as broken links, so the result can't be compared.
@@ -101,8 +116,9 @@ export interface NodeIndexVisitOutput
 //
 // It keeps the definitions, modules and linked cards it reads for the visits
 // after, so it must not outlive the snapshot its visits read from: make one for
-// each index pass. It visits one file at a time, and a visit asked for
-// meanwhile waits, so that each visit's timings are its own.
+// each index pass, whose visits all read linked cards through one reader. It
+// visits one file at a time, and a visit asked for meanwhile waits, so that each
+// visit's timings are its own.
 export class NodeIndexVisitProducer implements IndexVisitProducer {
   readonly kind = 'node';
   readonly version: string;
@@ -151,7 +167,16 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
 
     let resource = fileRead.parsedCardResource;
     let { brokenLinks, ...result } = resource
-      ? await this.#visitCard(input, resource)
+      ? await this.#visitCard(input, resource).catch((error) => {
+          if (isTimeout(error)) {
+            return {
+              card: undefined,
+              timedOut: { message: error.message },
+              brokenLinks: [],
+            };
+          }
+          throw error;
+        })
       : { brokenLinks: [] };
     // Looked up ahead of the extract, whose time then has none of the lookups'.
     let fileType = await this.#fileType(input.url);
@@ -231,7 +256,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         pass,
       });
     } catch (error) {
-      if (this.#isFailure(error)) {
+      if (this.#isFailure(error) || isTimeout(error)) {
         throw error;
       }
       let failed = await this.#cardError(card, pass, error);
@@ -269,6 +294,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
       brokenLinks: row.brokenLinks,
       renderEdgeModules,
       nulledFields: row.nulledFields,
+      failedFields: row.failedFields,
       undefinedReads: row.undefinedReads,
       unexpandedLinks: row.unexpandedLinks,
       errorRowReads: row.errorRowReads,
@@ -289,15 +315,19 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     pass: ComputedFieldsPass,
     error: unknown,
   ): Promise<{ response: RenderResponse; renderEdgeModules: string[] }> {
-    let { unresolveURL } = this.#options;
+    let { resolveURL, unresolveURL } = this.#options;
     let types: string[] | undefined;
-    let reads: Awaited<ReturnType<typeof pass.linksReachedFrom>> = [];
+    let reads: Awaited<ReturnType<typeof pass.linksReadBy>> = [];
     try {
       let stored = await readStoredFields(card.resource, card);
       types = typesOf(stored.definition);
-      reads = await pass.linksReachedFrom(stored);
+      reads = await pass.linksReadBy(
+        stored,
+        { ...card, resolveURL },
+        (failure) => this.#isFailure(failure) || isTimeout(failure),
+      );
     } catch (readError) {
-      if (this.#isFailure(readError)) {
+      if (this.#isFailure(readError) || isTimeout(readError)) {
         throw readError;
       }
       // What failed the card failed this too.
@@ -364,9 +394,13 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     let isWhole =
       fileContentHash !== undefined &&
       computeContentHash(bytes) === fileContentHash;
-    // An extractor takes a read that fails for a file it can't make sense of,
-    // and leaves it to a supertype that may not need the bytes.
+    // An extractor takes a read that fails, at the start or partway, for a file
+    // it can't make sense of, and leaves it to a supertype that may not need
+    // the bytes.
     let failure: { error: unknown } | undefined;
+    let onFailure = (error: unknown) => {
+      failure ??= { error };
+    };
     let extracted = await extractFile(
       url.href,
       async (): Promise<ByteStream> => {
@@ -374,9 +408,9 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
           return bytes;
         }
         try {
-          return await openFile();
+          return watched(await openFile(), onFailure);
         } catch (error) {
-          failure = { error };
+          onFailure(error);
           throw error;
         }
       },
@@ -387,6 +421,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         contentSize: fileContentSize,
         lastModified: fileRead.lastModified,
         createdAt: fileRead.resourceCreatedAt,
+        fileSizeLimitBytes: this.#options.fileSizeLimitBytes,
         buildError: (id, error): RenderError => ({
           type: 'instance-error',
           error: { ...errorOf(error), id },
@@ -400,7 +435,12 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
   }
 
   #passFor(links: LinkedCardReader): ComputedFieldsPass {
-    if (this.#pass?.links !== links) {
+    if (this.#pass && this.#pass.links !== links) {
+      throw new Error(
+        'a Node index visit producer reads linked cards through one reader: make a producer for each index pass',
+      );
+    }
+    if (!this.#pass) {
       this.#pass = {
         links,
         computed: new ComputedFieldsPass({
@@ -489,6 +529,41 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
       typeof error === 'object' && error !== null && this.#failures.has(error)
     );
   }
+}
+
+function isTimeout(error: unknown): error is RuntimeLimitError {
+  return error instanceof RuntimeLimitError && error.limit === 'maxMillis';
+}
+
+// The same bytes, telling `onFailure` of a read that fails. It reads no further
+// ahead than it is read, so a failure past what the reader needs isn't one.
+function watched(
+  stream: ByteStream,
+  onFailure: (error: unknown) => void,
+): ByteStream {
+  if (stream instanceof Uint8Array) {
+    return stream;
+  }
+  let reader = stream.getReader();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          let { done, value } = await reader.read();
+          if (done) {
+            controller.close();
+          } else {
+            controller.enqueue(value);
+          }
+        } catch (error) {
+          onFailure(error);
+          throw error;
+        }
+      },
+      cancel: (reason) => reader.cancel(reason),
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 const noHTML = {

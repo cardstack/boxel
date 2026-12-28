@@ -161,5 +161,11 @@ function comparedFile(
     types: extract.types ?? null,
     displayNames: extract.displayNames ?? null,
     deps: rowDeps(extract.deps),
+    frontmatterDiagnostics: {
+      ...extract.frontmatterDiagnostics,
+      ...(extract.frontmatterParseError
+        ? { frontmatterParseError: extract.frontmatterParseError }
+        : {}),
+    },
   };
 }

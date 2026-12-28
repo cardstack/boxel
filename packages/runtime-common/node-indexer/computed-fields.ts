@@ -232,10 +232,32 @@ export class ComputedFieldsPass {
     return total;
   }
 
+  // The link targets a card whose evaluation fails reads, the target it fails
+  // on included, and those of every other link in the cards it reads. The card
+  // is evaluated again in a pass of its own, since this one also holds what
+  // other cards read, and the result can't depend on which came before. Throws
+  // what the evaluation does when `isFatal` says it isn't the card's failure.
+  async linksReadBy(
+    stored: StoredFields,
+    input: ComputedFieldsInput,
+    isFatal: (error: unknown) => boolean,
+  ): Promise<LinkedRead[]> {
+    let alone = new ComputedFieldsPass(this.#options);
+    try {
+      await alone.#evaluateCard(stored, input);
+    } catch (error) {
+      if (isFatal(error)) {
+        throw error;
+      }
+    } finally {
+      this.#statsAlone.push(alone.stats());
+    }
+    return await alone.#linksReachedFrom(stored);
+  }
+
   // Every link target that can be reached from a card through the cards the
-  // pass holds. When the card's evaluation fails, what it read is among them,
-  // the target it failed on included.
-  async linksReachedFrom(stored: StoredFields): Promise<LinkedRead[]> {
+  // pass holds.
+  async #linksReachedFrom(stored: StoredFields): Promise<LinkedRead[]> {
     let reads = new Map<string, LinkedRead>();
     let pending = [stored];
     // An array grows safely while it is iterated.

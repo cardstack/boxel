@@ -1,5 +1,5 @@
 import type { SerializedError } from '../error.ts';
-import type { BrokenLinkSummary } from '../index.ts';
+import type { BrokenLinkSummary, Diagnostics } from '../index.ts';
 import type { LinkCheck } from './linked-card-reader.ts';
 import {
   isPrefixForm,
@@ -99,6 +99,8 @@ export type IndexResultColumn =
   | 'deps'
   | 'relationship_deps'
   | 'diagnostics.brokenLinks'
+  // The file row's frontmatter findings.
+  | 'diagnostics'
   | 'error_doc'
   | 'source_content_hash';
 
@@ -1095,6 +1097,9 @@ export interface ComparedFileResult {
   types: string[] | null;
   displayNames: string[] | null;
   deps: string[];
+  // What the extract found wrong with the file's frontmatter, as the row's
+  // `diagnostics` hold it.
+  frontmatterDiagnostics?: Partial<Diagnostics>;
 }
 
 // Compares two producers' file rows, which must match exactly: there are no
@@ -1130,6 +1135,11 @@ export function compareFileResults(
   diff('pristine_doc', browser.resource, node.resource);
   diff('types', browser.types, node.types);
   diff('display_names', browser.displayNames, node.displayNames);
+  diff(
+    'diagnostics',
+    browser.frontmatterDiagnostics,
+    node.frontmatterDiagnostics,
+  );
   let browserDeps = new Set(browser.deps);
   let nodeDeps = new Set(node.deps);
   for (let dep of [...new Set([...browserDeps, ...nodeDeps])].sort()) {
