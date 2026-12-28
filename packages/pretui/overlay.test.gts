@@ -20,6 +20,7 @@ import { tracked } from '@glimmer/tracking';
 import { modifier } from 'ember-modifier';
 import { Dialog } from './components/dialog';
 import { Drawer } from './components/drawer';
+import { Menu } from './components/menu';
 import { Popover } from './components/popover';
 import { resolveDrawerPlacement, resolveOpen, resolvePlacement } from './internal/overlay';
 
@@ -454,6 +455,15 @@ class Reorder {
 
 const isA = (id: string) => id === 'a';
 
+const SHARE_MENU = [
+  { label: 'Rename' },
+  {
+    kind: 'submenu' as const,
+    label: 'Share',
+    items: [{ label: 'Copy link' }, { label: 'Email' }],
+  },
+];
+
 module('Pretui | a modal whose ancestor moves', function (hooks) {
   setupCardTest(hooks);
 
@@ -608,6 +618,158 @@ module('Pretui | a modal whose ancestor moves', function (hooks) {
     state.hide();
     await settled();
     assert.dom('[data-test-opener]').isFocused('focus returns to the page');
+  });
+
+  test('a dialog on top of a moved one keeps its scroll position', async function (assert) {
+    let state = new Reorder();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <Dialog @open={{state.outsideOpen}} @label='Outside' data-test-outside>
+          <button type='button'>Top</button>
+          <div
+            style='height: 100px; overflow: auto; scroll-behavior: smooth'
+            data-test-scroller
+          >
+            <div style='height: 3000px'></div>
+          </div>
+          <div style='height: 3000px'></div>
+        </Dialog>
+        {{#each state.ids key='@identity' as |id|}}
+          <div>
+            {{#if (isA id)}}
+              <Dialog @open={{state.open}} @label='Moved'>Moved</Dialog>
+            {{/if}}
+          </div>
+        {{/each}}
+      </template>,
+    );
+    state.show();
+    await settled();
+    state.showOutside();
+    await settled();
+    let outside = q('[data-test-outside]')!;
+    let scroller = q('[data-test-scroller]')!;
+    outside.scrollTop = 900;
+    scroller.scrollTo({ top: 700, behavior: 'instant' });
+
+    await state.move();
+    assertModalOnTop(assert, '[data-test-outside]', 'after the move');
+    assert.strictEqual(outside.scrollTop, 900, 'the dialog is where it was');
+    assert.strictEqual(scroller.scrollTop, 700, 'and so is a list inside it');
+  });
+
+  test('a moved dialog scrolls back to its focused field', async function (assert) {
+    let state = new Reorder();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        {{#each state.ids key='@identity' as |id|}}
+          <div>
+            {{#if (isA id)}}
+              <Dialog @open={{state.open}} @label='Moved' data-test-moved>
+                <button type='button'>Top</button>
+                <div style='height: 3000px'></div>
+                <input aria-label='Low' data-test-low />
+              </Dialog>
+            {{/if}}
+          </div>
+        {{/each}}
+      </template>,
+    );
+    state.show();
+    await settled();
+    let low = q('[data-test-low]')!;
+    low.focus();
+    let inView = () => {
+      let box = q('[data-test-moved]')!.getBoundingClientRect();
+      let { top, bottom } = low.getBoundingClientRect();
+      return top >= box.top && bottom <= box.bottom;
+    };
+    // WebKit scrolls to a focused field after focus() returns.
+    await waitUntil(inView);
+
+    // The browser resets the dialog's scroll position as it moves.
+    await state.move();
+    await waitUntil(inView);
+    assert.dom(low).isFocused();
+    assert.true(inView(), 'the field is in view');
+  });
+
+  test('a menu open in a dialog on top of a moved one stays open above it', async function (assert) {
+    let state = new Reorder();
+    let changes: boolean[] = [];
+    let onOpenChange = (open: boolean) => changes.push(open);
+    await render(
+      <template>
+        <Dialog @open={{state.outsideOpen}} @label='Outside' data-test-outside>
+          <Menu @items={{SHARE_MENU}} @onOpenChange={{onOpenChange}}>
+            <:trigger as |_open toggle|>
+              <button
+                type='button'
+                data-test-menu-trigger
+                {{on 'click' toggle}}
+              >Actions</button>
+            </:trigger>
+          </Menu>
+        </Dialog>
+        {{#each state.ids key='@identity' as |id|}}
+          <div data-test-item={{id}}>
+            {{#if (isA id)}}
+              <Dialog @open={{state.open}} @label='Moved'>Moved</Dialog>
+            {{/if}}
+          </div>
+        {{/each}}
+      </template>,
+    );
+    state.show();
+    await settled();
+    state.showOutside();
+    await settled();
+    await click('[data-test-menu-trigger]');
+    let menu = q('[data-test-pretui-menu-panel="0"]')!;
+    await click(menu.querySelectorAll<HTMLElement>('[data-menu-key]')[1]!);
+    await waitUntil(() => q('[data-test-pretui-menu-panel="1"]'));
+    let submenu = q('[data-test-pretui-menu-panel="1"]')!;
+    let item = submenu.querySelector<HTMLElement>('[data-menu-key]')!;
+    item.focus();
+
+    // Both panels in the dialog's middle, so only their order decides which
+    // one is on top. `boxel test` loads no scoped styles, so the opening
+    // transition is here too.
+    let style = document.createElement('style');
+    style.textContent = `
+      [data-test-pretui-menu-panel] {
+        inset: 0 !important; margin: auto !important; transition: opacity 10s;
+      }
+      [data-test-pretui-menu-panel='0'] { width: 300px; height: 300px; }
+      [data-test-pretui-menu-panel='1'] { width: 100px; height: 100px; }
+      @starting-style {
+        [data-test-pretui-menu-panel]:popover-open { opacity: 0; }
+      }`;
+    q('[data-test-item="b"]')!.append(style);
+    let middle = { x: innerWidth / 2, y: innerHeight / 2 };
+    let at = (offset: number) =>
+      document.elementFromPoint(middle.x + offset, middle.y + offset);
+    assert.true(submenu.contains(at(0)), 'the submenu starts on top');
+    changes.length = 0;
+
+    await state.move();
+    assert.true(q('[data-test-outside]')!.matches(':modal'), 'still modal');
+    assert.true(menu.contains(at(-100)), 'the menu is above the dialog');
+    assert.true(submenu.contains(at(0)), 'the submenu is above the menu');
+    assert.strictEqual(document.activeElement, item, 'its item keeps focus');
+    assert.strictEqual(
+      getComputedStyle(menu).opacity,
+      '1',
+      'its opening transition does not play again',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(changes, [], 'it never asked to close or open');
+    assert.true(
+      menu.isConnected && submenu.isConnected,
+      'both levels are still open',
+    );
   });
 
   test('a dialog the browser closed counts as newly opened next time', async function (assert) {

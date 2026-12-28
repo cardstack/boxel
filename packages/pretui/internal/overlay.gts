@@ -416,20 +416,43 @@ function restoreMovedModals() {
   }
   // showModal() puts a dialog on top, so the ones opened after a moved one are
   // shown again too, to stay above it. All of them come down first: while one
-  // is up, an opener outside it is inert and can't take focus.
-  let affected = modals
-    .slice(firstMoved)
-    .map(([el, { opener, focused }]) => ({ el, opener, focused }));
+  // is up, an opener outside it is inert and can't take focus. One that didn't
+  // move still has its scroll positions and its open popovers, which being
+  // shown again would reset and cover.
+  let affected = modals.slice(firstMoved).map(([el, { opener, focused }]) => ({
+    el,
+    opener,
+    focused,
+    scrolls: el.matches(':modal')
+      ? [el, ...el.querySelectorAll('*')].map((node) => ({
+          node,
+          top: node.scrollTop,
+          left: node.scrollLeft,
+        }))
+      : [],
+    popovers: [...el.querySelectorAll<HTMLElement>(':popover-open')],
+  }));
   for (let { el } of [...affected].reverse()) {
     takeDown(el);
   }
-  for (let { el, opener, focused } of affected) {
+  for (let { el, opener, focused, scrolls, popovers } of affected) {
     // showModal() returns focus on close to whatever has it now.
     (opener as HTMLElement | null)?.focus({ preventScroll: true });
     el.showModal();
+    // Document order puts a submenu back above its parent menu.
+    for (let popover of popovers) {
+      popover.hidePopover();
+      popover.showPopover();
+    }
     focused?.focus();
-    // It was already open, so it doesn't play its opening transition again.
-    for (let animation of el.getAnimations()) {
+    // Written even when it reads the same: WebKit reports the old position until
+    // its next layout, then resets it.
+    for (let { node, top, left } of scrolls) {
+      node.scrollTo({ top, left, behavior: 'instant' });
+    }
+    // It was already open, so neither it nor a popover in it plays its opening
+    // transition again.
+    for (let animation of el.getAnimations({ subtree: true })) {
       if (animation instanceof CSSTransition) {
         animation.cancel();
       }

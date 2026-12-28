@@ -1924,7 +1924,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 694658,
+      "bytes": 694982,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2271,8 +2271,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "internal/overlay.gts",
-          "sha256": "95798bd6d371034ccbb1fed92ca6b93b450079b5084a66a41a38b333750b405f",
-          "size": 6051
+          "sha256": "01935f229fc217e5e8fb5d6955fb9ccb4ef4ad7f03869c17f050de84f6fcece5",
+          "size": 6492
         },
         {
           "package": "@cardstack/pretui@0.0.0",
