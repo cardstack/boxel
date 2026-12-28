@@ -67,6 +67,19 @@ module('Pretui | components/ai-instructions', function (hooks) {
     assert.deepEqual(removed, ['r1']);
   });
 
+  test('a click on the text toggles its own switch once and keeps the name', async function (assert) {
+    let toggled: [string, boolean][] = [];
+    const onToggle = (i: AiInstruction, enabled: boolean) => toggled.push([i.id, enabled]);
+    await render(<template><AiInstructions @instructions={{RULES}} @onToggle={{onToggle}} /></template>);
+    let labels = root().querySelectorAll<HTMLLabelElement>('[data-test-pretui-ai-instructions-label]');
+    assert.strictEqual(labels.length, 2);
+    await click(labels[1]!);
+    assert.deepEqual(toggled, [['r2', true]]);
+    await click(labels[0]!);
+    assert.deepEqual(toggled, [['r2', true], ['r1', false]]);
+    assert.strictEqual(switchAt(0).getAttribute('aria-label'), 'In force: Answer in British English.');
+  });
+
   test('adds a trimmed instruction on submit and clears the field; blank drafts cannot be added', async function (assert) {
     let added: string[] = [];
     const onAdd = (t: string) => added.push(t);
