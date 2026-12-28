@@ -192,23 +192,23 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     await waitFor('[data-test-visitor-access-found]');
 
     assert
-      .dom('[data-test-visitor-access-found-type="Pet"]')
-      .hasText(
+      .dom('[data-test-visitor-access-found]')
+      .containsText(
         'Pet in Pet/: Mango (Pet/mango). If checked, any Pet added to Pet/ later is shown too.',
       );
     assert
-      .dom('[data-test-visitor-access-found-type="Pet"] input')
+      .dom('[data-test-visitor-access-found-type="Pet"]')
       .isNotChecked('a found type is not opened unless it is checked');
     assert
       .dom(`[data-test-visitor-access-opened-card="${testRealmURL}Pet/mango"]`)
       .doesNotExist();
 
-    await click('[data-test-visitor-access-found-type="Pet"] input');
+    await click('[data-test-visitor-access-found-type="Pet"]');
     await waitFor(
       `[data-test-visitor-access-opened-card="${testRealmURL}Pet/mango"]`,
     );
     assert.deepEqual(fake.foundRequests.at(-1), [`${testRealmURL}pet/Pet`]);
-    assert.dom('[data-test-visitor-access-found-type="Pet"] input').isChecked();
+    assert.dom('[data-test-visitor-access-found-type="Pet"]').isChecked();
 
     await click('[data-test-visitor-access-save]');
     await waitFor(

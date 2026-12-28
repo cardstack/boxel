@@ -734,6 +734,8 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         padding: 0 0 var(--boxel-sp-xs);
         min-inline-size: 0;
         overflow-wrap: anywhere;
+        /* A row's text runs to several lines, so its box sits by the first. */
+        --pretui-checkbox-align: flex-start;
         border: none;
         border-bottom: 1px solid var(--border);
       }
