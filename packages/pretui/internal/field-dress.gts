@@ -26,8 +26,9 @@ interface FieldDressSignature {
     invalid?: boolean;
     disabled?: boolean;
     errorMessage?: string;
-    /** Announce an error that appears later. Only for errors that arrive on
-     * a discrete commit, never ones that change while the user types. */
+    /** Announce the error line when it appears; for an error set on a commit,
+     * or one of a few fixed messages shown while an entry is invalid, never
+     * for text that changes with each keystroke. */
     announceErrors?: boolean;
     helperText?: string;
   };

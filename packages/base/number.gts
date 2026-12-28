@@ -1,6 +1,6 @@
 import GlimmerComponent from '@glimmer/component';
-import { eq, not } from '@cardstack/boxel-ui/helpers';
-import { BoxelInput } from '@cardstack/boxel-ui/components';
+import { eq, not } from '@cardstack/pretui/helpers';
+import { Input } from '@cardstack/pretui/components/input';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import {
   Component,
@@ -219,19 +219,35 @@ export default class NumberField extends BaseNumberField {
     </template>
   };
 
+  // A text input rather than Pret UI's NumberInput: a number input reports
+  // text it can't parse, such as `-` or `3.`, as empty, so it couldn't say
+  // what is wrong with an entry.
   static edit = class Edit extends Component<typeof this> {
     <template>
-      <BoxelInput
-        @value={{this.textInputValidator.asString}}
-        @onInput={{this.textInputValidator.onInput}}
-        @errorMessage={{this.textInputValidator.errorMessage}}
-        @state={{if this.textInputValidator.isInvalid 'invalid' 'none'}}
-        @min={{numberOption @configuration 'min'}}
-        @max={{numberOption @configuration 'max'}}
-        @disabled={{not @canEdit}}
-        {{ignoredByPasswordManagers}}
-        data-test-number-input
-      />
+      <div class='number-field-edit'>
+        <Input
+          @value={{this.textInputValidator.asString}}
+          @onInput={{this.textInputValidator.onInput}}
+          @invalid={{this.textInputValidator.isInvalid}}
+          @errorMessage={{this.textInputValidator.errorMessage}}
+          @announceErrors={{true}}
+          @disabled={{not @canEdit}}
+          min={{numberOption @configuration 'min'}}
+          max={{numberOption @configuration 'max'}}
+          {{ignoredByPasswordManagers}}
+          data-test-number-input
+        />
+      </div>
+      <style scoped>
+        .number-field-edit {
+          --pretui-field-h: var(--boxel-form-control-height);
+          --pretui-field-font-size: var(--boxel-font-size-sm);
+        }
+        /* an invalid entry stays red while focused */
+        .number-field-edit:has([aria-invalid='true']) {
+          --ring: var(--destructive-ink);
+        }
+      </style>
     </template>
 
     textInputValidator: TextInputValidator<number> = new TextInputValidator(
