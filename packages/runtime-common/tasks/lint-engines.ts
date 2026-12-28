@@ -214,7 +214,8 @@ async function initESLint(): Promise<LoadedESLint> {
         // reported is a fix round. Each save is linted on its own, so an
         // import may be unused only until a later edit uses it. The rule
         // removes only the imports the inject rules put back when a usage
-        // appears (`restorableImports`). Any other unused import, such as a
+        // appears (`restorableImports`); an invokable comes back only from a
+        // use inside `<template>`. Any other unused import, such as a
         // sibling module or a Pret UI component, is kept and not reported.
         // Unused *variables* stay reported via
         // @typescript-eslint/no-unused-vars — deleting those would change
