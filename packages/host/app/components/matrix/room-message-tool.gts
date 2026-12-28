@@ -319,6 +319,9 @@ const REPORT_PART_STARTS = [
   'The room changes it asked for',
   'The UI actions it asked for',
   'The card updates it asked for',
+  'Lint errors in',
+  'Lint could not save',
+  'Lint did not run on',
   'Lint reported on the card definition syntax of',
   'Research calls this run made:',
 ];

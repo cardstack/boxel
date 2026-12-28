@@ -476,6 +476,26 @@ type ReadSource = (url: string) => Promise<{
 }>;
 // The files lint runs on: modules.
 const LINTED_FILE = /\.(gts|ts)$/;
+// The calls that read the index or render, before which lint runs on the
+// modules the run has saved since their last lint: lint adds imports a
+// definition needs, so the index reads an unlinted module as broken.
+const READS_INDEX = new Set<RealmRunnerCallMethod>([
+  'cards.search',
+  'cards.get',
+  'cards.update',
+  'entries.search',
+  'operations.invoke',
+  'operations.invokeBatchOperation',
+  'operations.capabilities',
+  'capture',
+  'index.invalidate',
+  'index.reindex',
+  'index.fullReindex',
+  'automations.estimate',
+  'automations.preview',
+  'automations.runNow',
+  'automations.switchOn',
+]);
 
 // Saves one file and returns the content that was saved (lint may reformat
 // it, unless `lint` is false). `expected` is the content the script last saw,
@@ -485,7 +505,8 @@ type WriteFile = (
   url: string,
   content: string,
   expected: string | undefined,
-  options?: { lint?: boolean },
+  // `signal` stops a lint before its save.
+  options?: { lint?: boolean; signal?: AbortSignal },
 ) => Promise<string | undefined>;
 
 // The most distinct definition syntax messages named for one saved file. The
@@ -543,6 +564,10 @@ type DownloadFile = (
 
 // What a DownloadFile throws for a body larger than `maxBytes`.
 class DownloadTooLarge extends Error {}
+// Lint found errors its fixes can't repair, so the file wasn't saved.
+class LintErrors extends Error {}
+// The realm no longer holds what the script last saw of the file.
+class FileChanged extends Error {}
 
 // What `lookup` finds for a file that is not UTF-8 text.
 const BINARY = Symbol('binary');
@@ -1040,11 +1065,18 @@ class RealmFsSession {
   // the run (lint removes unused imports). The result says so rather than
   // reporting them saved.
   readonly unchanged = new Set<string>();
-  // Modules this run saved as the script wrote them. Lint runs on each once
+  // Modules this run saved as the script wrote them. Lint runs on each before
+  // the next call that reads the index or renders (`READS_INDEX`), and once
   // the script has finished (`lintSavedModules`), so it sees the whole edit:
-  // an import one write adds is unused until a later write uses it, and the
-  // script's later searches match the text it wrote.
+  // an import one write adds is unused until a later write uses it.
   private unlinted = new Set<string>();
+  // Why lint couldn't save a module the run saved, by file URL: lint errors,
+  // or someone else's edit. The module isn't linted again until the run
+  // writes it again, and the run fails once the script has finished.
+  private lintFailures = new Map<string, unknown>();
+  // What the lint after the script says about the modules it couldn't save
+  // or didn't run on, for the failure report.
+  lintNotes: string[] = [];
   // Files this run created that still exist, so a delete is reported as
   // undoing the run's own write rather than removing an earlier file.
   private created = new Set<string>();
@@ -1777,6 +1809,10 @@ class RealmFsSession {
     args: unknown[],
     release: () => void,
   ): Promise<unknown> {
+    // What the call reads or renders sees the modules as lint leaves them.
+    if (this.unlinted.size > 0 && READS_INDEX.has(method)) {
+      await this.lintPending(this.inFlight.signal);
+    }
     switch (method) {
       case 'fs.readText': {
         let other = this.inOtherRealm(args[0]);
@@ -1914,9 +1950,9 @@ class RealmFsSession {
       }
       // Copies the content as it is, the same as a readText then a writeText.
       // Relative imports and card references are not rewritten, so they stay
-      // correct only in a copy at the same folder depth. The content is
-      // already in the realm, so it is saved without lint, which could only
-      // make the copy differ from its source.
+      // correct only in a copy at the same folder depth. A source lint has
+      // already run on is saved without lint, which could only make the copy
+      // differ from it; a copy of one still waiting for lint waits too.
       case 'fs.copy': {
         let from = this.resolve(method, args[0]);
         let to = this.resolve(method, args[1]);
@@ -1927,7 +1963,14 @@ class RealmFsSession {
         if ((await this.lookup(to)) !== undefined) {
           throw new Error(`File already exists: ${to}`);
         }
-        await this.save(method, to, content, undefined, { lint: false });
+        let linted = !this.unlinted.has(from) && !this.lintFailures.has(from);
+        await this.save(
+          method,
+          to,
+          content,
+          undefined,
+          linted ? { lint: false } : undefined,
+        );
         let copied = this.edits.get(to);
         if (copied) {
           copied.copiedFrom = from;
@@ -2702,29 +2745,32 @@ class RealmFsSession {
     }
   }
 
-  get unlintedModules(): string[] {
-    return [...this.unlinted];
-  }
-
-  // Lints each module the run saved, once the script has finished, and saves
-  // what lint fixed. A module lint finds errors in stays as the script wrote
-  // it; the others are still linted and saved, and then this throws naming
-  // each error.
-  async lintSavedModules(): Promise<void> {
-    let failures: string[] = [];
+  // Lints each module saved since its last lint, and saves what lint fixed.
+  // A module lint can't save keeps the reason in `lintFailures`. Stops before
+  // the next module, or before the save, once `signal` aborts, and leaves the
+  // module unlinted.
+  private async lintPending(signal: AbortSignal): Promise<void> {
     for (let url of [...this.unlinted]) {
-      this.unlinted.delete(url);
+      if (signal.aborted) {
+        return;
+      }
       let content = this.known.get(url);
       if (content === undefined) {
+        this.unlinted.delete(url);
         continue;
       }
       let saved;
       try {
-        saved = await this.writeFile(url, content, content);
+        saved = await this.writeFile(url, content, content, { signal });
       } catch (error) {
-        failures.push(describeError(error));
+        if (signal.aborted) {
+          return;
+        }
+        this.unlinted.delete(url);
+        this.lintFailures.set(url, error);
         continue;
       }
+      this.unlinted.delete(url);
       if (saved === undefined) {
         continue;
       }
@@ -2737,11 +2783,31 @@ class RealmFsSession {
         this.unchanged.add(url);
       }
     }
-    if (failures.length > 0) {
-      throw new Error(
-        `${failures.join('; ')}. Lint runs once the script has finished, so each of these files is saved as the script wrote it`,
+  }
+
+  // Lints the modules still waiting, once the script has finished, until
+  // `signal` aborts. Returns false, with `lintNotes` naming each module, when
+  // lint couldn't save one or didn't run on one.
+  async lintSavedModules(signal: AbortSignal): Promise<boolean> {
+    await this.lintPending(signal);
+    for (let [url, error] of this.lintFailures) {
+      this.lintNotes.push(
+        error instanceof LintErrors
+          ? `${sentenceOf(error.message)} It stays as the script wrote it.`
+          : error instanceof FileChanged
+            ? `Lint could not save ${url}: the file changed while the script ran, and it now holds someone else's edit. Read it again before changing it.`
+            : `Lint could not save ${url}: ${sentenceOf(describeError(error))}`,
       );
     }
+    let skipped = [...this.unlinted];
+    if (skipped.length > 0) {
+      this.lintNotes.push(
+        skipped.length === 1
+          ? `Lint did not run on ${skipped[0]}, which stays as the script wrote it.`
+          : `Lint did not run on ${skipped.join(', ')}, which stay as the script wrote them.`,
+      );
+    }
+    return this.lintNotes.length === 0;
   }
 
   // An operation names the card it acts on by its path, as cards.update does,
@@ -3835,6 +3901,7 @@ class RealmFsSession {
     } else {
       this.unlinted.delete(url);
     }
+    this.lintFailures.delete(url);
     this.unchanged.delete(url);
     this.noteEdit(url, expected, saved);
     this.known.set(url, saved);
@@ -3879,6 +3946,7 @@ class RealmFsSession {
     this.saved.delete(url);
     this.unchanged.delete(url);
     this.unlinted.delete(url);
+    this.lintFailures.delete(url);
     this.binary.delete(url);
     this.binaryDigests.delete(url);
     this.known.set(url, undefined);
@@ -4651,6 +4719,13 @@ function fileDiff(session: RealmFsSession, url: string): string | undefined {
 
 // What a failed run reports: the error, and everything the run already did,
 // so the model knows what state it left and a retry does not repeat it.
+// A thrown message is often a full sentence already; end it with one period,
+// not two.
+function sentenceOf(message: string): string {
+  let trimmed = message.trimEnd();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
 function failureReport(
   session: RealmFsSession,
   error: unknown,
@@ -4666,10 +4741,7 @@ function failureReport(
   log.debug(
     `run failed: saved=${saved.length} refusedAfterClose=${session.refusedAfterClose}: ${message}`,
   );
-  // A thrown message is often a full sentence already; end it with one
-  // period, not two.
-  let trimmed = message.trimEnd();
-  let sentence = /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+  let sentence = sentenceOf(message);
   let report =
     saved.length > 0
       ? `${sentence} Files already saved by this run: ${saved.join(', ')}`
@@ -4726,6 +4798,10 @@ function failureReport(
   // a failed run saved none of them.
   if (session.pendingCardUpdates > 0) {
     report += ' The card updates it asked for were not saved.';
+  }
+  // What the lint after the script couldn't save or didn't run on.
+  for (let note of session.lintNotes) {
+    report += ` ${note}`;
   }
   // The chat shows the user the report only up to here
   // (`shownFailureMessage`): what follows is for the model.
@@ -5541,24 +5617,12 @@ export default class RunRealmCodeTool extends HostBaseTool<
         // this report nor be missing from it.
         session.close();
         await this.idleOrStopped(session);
-        // The modules the script saved before it failed are linted too,
-        // unless the run was stopped or ran out of time, when nothing more is
-        // saved before the report.
-        let lintNotes: string[] = [];
-        let unlinted = session.unlintedModules;
-        if (unlinted.length > 0) {
-          if (deadline.signal.aborted || this.stopper.signal.aborted) {
-            lintNotes.push(
-              `Lint did not run on ${unlinted.join(', ')}, which stays as the script wrote it.`,
-            );
-          } else {
-            try {
-              await session.lintSavedModules();
-            } catch (lintError) {
-              lintNotes.push(`${describeError(lintError)}.`);
-            }
-          }
-        }
+        // The modules the script saved before it failed are linted too, up
+        // to the call's deadline or Stop, after which nothing more is saved
+        // before the report.
+        await session.lintSavedModules(
+          AbortSignal.any([deadline.signal, this.stopper.signal]),
+        );
         this.publishEdits(session);
         let fixed =
           error instanceof RealmScriptError &&
@@ -5578,7 +5642,6 @@ export default class RunRealmCodeTool extends HostBaseTool<
                 ]
               : []),
             ...(fixed ? [fixed.rejected] : []),
-            ...lintNotes,
           ];
           throw new Error(
             [failureReport(session, error, syntaxIssues), ...notes].join(' '),
@@ -5594,13 +5657,25 @@ export default class RunRealmCodeTool extends HostBaseTool<
       }
     }
 
-    clearTimeout(deadlineTimer);
     session.close();
     await this.idleOrStopped(session);
     try {
-      // A module lint finds errors in fails the run, as a failed call would,
+      // Lint runs within the call's deadline, and stops at Stop. A module it
+      // couldn't save or didn't run on fails the run, as a failed call would,
       // so its card updates are not saved.
-      await session.lintSavedModules();
+      let linted = await session.lintSavedModules(
+        AbortSignal.any([deadline.signal, this.stopper.signal]),
+      );
+      clearTimeout(deadlineTimer);
+      if (!linted) {
+        throw this.stopper.signal.aborted
+          ? this.stopper.signal.reason
+          : deadline.signal.aborted
+            ? deadline.signal.reason
+            : new Error(
+                'Lint could not finish on the modules this run saved, so the run failed',
+              );
+      }
       await session.saveCardUpdates();
     } catch (error) {
       this.publishEdits(session);
@@ -5965,7 +6040,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     url: string,
     content: string,
     expected: string | undefined,
-    options?: { lint?: boolean },
+    options?: { lint?: boolean; signal?: AbortSignal },
     syntaxIssues?: Map<string, string[]>,
   ): Promise<string | undefined> {
     let issues: string[] = [];
@@ -5980,8 +6055,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
         (issue) => !isDefinitionSyntaxIssue(issue),
       );
       if (errors.length) {
-        throw new Error(`Lint errors in ${url}: ${errors.join('; ')}`);
+        throw new LintErrors(`Lint errors in ${url}: ${errors.join('; ')}`);
       }
+      options?.signal?.throwIfAborted();
       issues = (lint.lintIssues ?? []).filter(isDefinitionSyntaxIssue);
       content = lint.output;
       // Recorded before the save: lint after a run's script often leaves a
@@ -6002,7 +6078,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       current.binary ||
       current.content !== expected
     ) {
-      throw new Error(`File changed while the script ran: ${url}`);
+      throw new FileChanged(`File changed while the script ran: ${url}`);
     }
     let clientRequestId = roomId
       ? this.toolService.trackAiAssistantCardRequest({

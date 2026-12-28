@@ -778,6 +778,131 @@ await realm.fs.replace('tracker.gts', '<p>Tracker</p>', '<Chart /><Button>Go</Bu
     assert.deepEqual(linted, ['tracker.gts'], 'the module is linted once');
   });
 
+  // A lint that marks each module it fixes on its first line.
+  function markingLint(linted: string[]) {
+    return async ({ source, filename }: LintArgs): Promise<LintResult> => {
+      linted.push(filename!);
+      let output = source.startsWith('// linted\n')
+        ? source
+        : `// linted\n${source}`;
+      return { output, fixed: output !== source, messages: [] };
+    };
+  }
+
+  test('lint runs before a call that reads the index, and on a copy of a module waiting for it', async function (assert) {
+    let toolService = getService('tool-service');
+    let cardService = getService('card-service');
+    let linted: string[] = [];
+    let passThrough = adapter.lintStub;
+    adapter.lintStub = markingLint(linted);
+    let result;
+    try {
+      result = await new RunRealmCodeTool(toolService.toolContext).execute({
+        realm: testRealmURL,
+        roomId: '!room:example.com',
+        code: `await realm.fs.writeText('first.gts', 'export const a = 1;\\n');
+await realm.fs.copy('first.gts', 'copied.gts');
+await realm.fs.writeText('moved.gts', 'export const b = 1;\\n');
+await realm.fs.copy('moved.gts', 'moved-to.gts');
+await realm.fs.delete('moved.gts');
+await realm.cards.get('Pet/mango');
+return await realm.fs.readText('first.gts');`,
+      });
+    } finally {
+      adapter.lintStub = passThrough;
+    }
+    assert.strictEqual(
+      JSON.parse(result.scriptResult!),
+      '// linted\nexport const a = 1;\n',
+      'the script reads the module as lint left it',
+    );
+    for (let [path, content] of [
+      ['copied.gts', 'export const a = 1;\n'],
+      ['moved-to.gts', 'export const b = 1;\n'],
+    ]) {
+      assert.strictEqual(
+        (await cardService.getSource(new URL(`${testRealmURL}${path}`)))
+          .content,
+        `// linted\n${content}`,
+        `${path} is linted`,
+      );
+    }
+    assert.deepEqual(
+      linted,
+      ['first.gts', 'copied.gts', 'moved-to.gts'],
+      'each module is linted once',
+    );
+  });
+
+  test('Stop ends the lint after the script before its next save', async function (assert) {
+    let toolService = getService('tool-service');
+    let cardService = getService('card-service');
+    let command = new RunRealmCodeTool(toolService.toolContext);
+    let linted: string[] = [];
+    let passThrough = adapter.lintStub;
+    let marking = markingLint(linted);
+    adapter.lintStub = async (args: LintArgs) => {
+      command.stop();
+      return await marking(args);
+    };
+    try {
+      await assert.rejects(
+        command.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code: `await realm.fs.writeText('stop-a.gts', 'export const a = 1;\\n');
+await realm.fs.writeText('stop-b.gts', 'export const b = 1;\\n');`,
+        }),
+        (error: Error) =>
+          /stopped/i.test(error.message) &&
+          error.message.includes(
+            `Lint did not run on ${testRealmURL}stop-a.gts, ${testRealmURL}stop-b.gts, which stay as the script wrote them.`,
+          ),
+      );
+    } finally {
+      adapter.lintStub = passThrough;
+    }
+    assert.deepEqual(linted, ['stop-a.gts'], 'the second module is not linted');
+    for (let path of ['stop-a.gts', 'stop-b.gts']) {
+      assert.false(
+        (
+          await cardService.getSource(new URL(`${testRealmURL}${path}`))
+        ).content.startsWith('// linted'),
+        `${path} stays as the script wrote it`,
+      );
+    }
+  });
+
+  test('lint after the script reports a module someone else changed as theirs', async function (assert) {
+    let toolService = getService('tool-service');
+    let cardService = getService('card-service');
+    let fileUrl = new URL(`${testRealmURL}shared.gts`);
+    let passThrough = adapter.lintStub;
+    adapter.lintStub = async ({ source }: LintArgs): Promise<LintResult> => {
+      await cardService.saveSource(fileUrl, '// theirs\n', 'editor');
+      return { output: `// linted\n${source}`, fixed: true, messages: [] };
+    };
+    try {
+      await assert.rejects(
+        new RunRealmCodeTool(toolService.toolContext).execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code: `await realm.fs.writeText('shared.gts', 'export const a = 1;\\n');`,
+        }),
+        (error: Error) =>
+          error.message.includes(
+            `Lint could not save ${fileUrl.href}: the file changed while the script ran, and it now holds someone else's edit.`,
+          ) && !error.message.includes('as the script wrote it'),
+      );
+    } finally {
+      adapter.lintStub = passThrough;
+    }
+    assert.strictEqual(
+      (await cardService.getSource(fileUrl)).content,
+      '// theirs\n',
+    );
+  });
+
   test('a module is linted under its path in the realm', async function (assert) {
     let toolService = getService('tool-service');
     let filenames: string[] = [];
@@ -916,15 +1041,27 @@ throw new Error('stop here');`),
         'a failed run reports on the files it had saved',
       );
 
+      let mangoName = async () =>
+        JSON.parse((await read('Pet/mango.json')).content).data.attributes.name;
+      let nameBefore = await mangoName();
       await assert.rejects(
         run(
-          `await realm.fs.writeText('refused.gts', '// rejected missing\\n');`,
+          `await realm.cards.update('Pet/mango', { name: 'Not saved' });
+await realm.fs.writeText('refused.gts', '// rejected missing\\n');`,
         ),
         (error: Error) =>
           error.message.includes('no-undef') &&
-          error.message.includes('saved as the script wrote it') &&
+          error.message.includes('It stays as the script wrote it.') &&
+          error.message.includes(
+            'The card updates it asked for were not saved.',
+          ) &&
           !error.message.includes(syntaxMessage),
         'the run fails naming only the lint error',
+      );
+      assert.strictEqual(
+        await mangoName(),
+        nameBefore,
+        "a lint error keeps the run's card updates from saving",
       );
       assert.strictEqual(
         (await read('refused.gts')).content,
