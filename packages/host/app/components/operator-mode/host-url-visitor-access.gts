@@ -10,7 +10,7 @@ import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Checkbox } from '@cardstack/pretui/components/checkbox';
 import { RadioGroup } from '@cardstack/pretui/components/radio-group';
-import { eq } from '@cardstack/pretui/helpers';
+import { eq, or } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 
 import type {
@@ -175,6 +175,10 @@ export default class HostURLVisitorAccess extends Component<Signature> {
     return this.linked?.foundTypes ?? [];
   }
 
+  private get foundInOpenFolders(): VisitorAccessFoundType[] {
+    return this.linked?.foundInOpenFolders ?? [];
+  }
+
   private isFoundChosen = (type: VisitorAccessFoundType) =>
     this.chosenFound ? this.chosenFound.includes(typeKey(type)) : type.included;
 
@@ -189,23 +193,31 @@ export default class HostURLVisitorAccess extends Component<Signature> {
     this.proposalTask.perform(this.chosenFound);
   }
 
-  // "Author in people/: Ada (people/ada), people/bob and 3 more. If checked,
-  // any Author added to people/ later is shown too."
-  private foundSummary = (type: VisitorAccessFoundType) => {
-    let { name } = type.targetType;
+  // "Author in people/: Ada (people/ada), people/bob and 3 more."
+  private foundSample = (type: VisitorAccessFoundType) => {
     let names = type.cards
       .slice(0, FOUND_LISTED)
       .map((card) => this.label(card));
     let more = type.count - names.length;
     let sample =
       more > 0 ? `${names.join(', ')} and ${more} more` : names.join(', ');
-    let folders = type.paths.filter((path) => path.endsWith('/'));
-    let later =
-      folders.length > 0
-        ? ` If checked, any ${name} added to ${folders.join(', ')} later is shown too.`
-        : '';
-    return `${name} in ${type.paths.join(', ')}: ${sample}.${later}`;
+    return `${type.targetType.name} in ${type.paths.join(', ')}: ${sample}.`;
   };
+
+  // The sample, then "If checked, every Author in people/ is shown,
+  // including ones added later." The rule opens the whole folder, so it
+  // opens cards there that the search left out too.
+  private foundSummary = (type: VisitorAccessFoundType) => {
+    let folders = type.paths.filter((path) => path.endsWith('/'));
+    let folderLine =
+      folders.length > 0
+        ? ` If checked, every ${type.targetType.name} in ${folders.join(', ')} is shown, including ones added later.`
+        : '';
+    return `${this.foundSample(type)}${folderLine}`;
+  };
+
+  private openFolderSummary = (type: VisitorAccessFoundType) =>
+    `${this.foundSample(type)} Visitors see these anyway, because linked ${type.targetType.name} cards open the same folder.`;
 
   // Whether the checked found types open other cards than the saved rules.
   private get foundChanged(): boolean {
@@ -482,12 +494,15 @@ export default class HostURLVisitorAccess extends Component<Signature> {
 
         {{#if this.preview}}
           <div class='preview' data-test-visitor-access-preview>
-            {{#if this.foundTypes.length}}
+            {{#if (or this.foundTypes.length this.foundInOpenFolders.length)}}
               <fieldset class='found' data-test-visitor-access-found>
                 <legend class='subtitle'>Cards only a page’s search shows</legend>
                 <p class='muted'>
                   No card links to these cards, but a search in a card’s
-                  template shows them. Check each type visitors can see.
+                  template shows them.
+                  {{#if this.foundTypes.length}}
+                    Check each type visitors can see.
+                  {{/if}}
                 </p>
                 {{! Each proposal lists the same types in the same order, so
                     keying by index keeps the checkbox someone just toggled,
@@ -500,13 +515,25 @@ export default class HostURLVisitorAccess extends Component<Signature> {
                     data-test-visitor-access-found-type={{type.targetType.name}}
                   >{{this.foundSummary type}}</Checkbox>
                 {{/each}}
+                {{#each this.foundInOpenFolders as |type|}}
+                  <p
+                    data-test-visitor-access-found-open={{type.targetType.name}}
+                  >{{this.openFolderSummary type}}</p>
+                {{/each}}
               </fieldset>
             {{/if}}
-            <p data-test-visitor-access-opened-count>
-              Visitors will see
-              {{this.preview.openedCount}}
-              {{if (eq this.preview.openedCount 1) 'card' 'cards'}}.
-            </p>
+            <div role='status' data-test-visitor-access-status>
+              {{#if this.proposalTask.isRunning}}
+                <p class='muted' data-test-visitor-access-updating>
+                  Updating what visitors will see…
+                </p>
+              {{/if}}
+              <p data-test-visitor-access-opened-count>
+                Visitors will see
+                {{this.preview.openedCount}}
+                {{if (eq this.preview.openedCount 1) 'card' 'cards'}}.
+              </p>
+            </div>
             <ul class='cards' data-test-visitor-access-opened>
               {{#each (this.listed this.preview.opened) as |card|}}
                 <li data-test-visitor-access-opened-card={{card.id}}>
@@ -729,7 +756,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
       .found {
         display: flex;
         flex-direction: column;
-        gap: var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-2xs);
         margin: 0;
         padding: 0 0 var(--boxel-sp-xs);
         min-inline-size: 0;
@@ -738,6 +765,9 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         --pretui-checkbox-align: flex-start;
         border: none;
         border-bottom: 1px solid var(--border);
+      }
+      .found legend {
+        padding: 0;
       }
       .cards {
         margin: 0;

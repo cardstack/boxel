@@ -173,7 +173,15 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       ],
       source: 'host-urls-dialog',
     };
+    let featured = {
+      targetType: { module: rri(`${testRealmURL}person`), name: 'Person' },
+      included: true,
+      cards: [{ id: `${testRealmURL}Person/hassan`, title: 'Hassan' }],
+      count: 1,
+      paths: ['Person/'],
+    };
     linked.foundTypes = [pet];
+    linked.foundInOpenFolders = [featured];
     fake.visitorAccessFor = (found) =>
       found.includes(`${testRealmURL}pet/Pet`)
         ? {
@@ -185,6 +193,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
                 openedCount: 3,
               },
               foundTypes: [{ ...pet, included: true }],
+              foundInOpenFolders: [featured],
             },
           }
         : fake.visitorAccessOptions;
@@ -194,7 +203,13 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert
       .dom('[data-test-visitor-access-found]')
       .containsText(
-        'Pet in Pet/: Mango (Pet/mango). If checked, any Pet added to Pet/ later is shown too.',
+        'Pet in Pet/: Mango (Pet/mango). If checked, every Pet in Pet/ is shown, including ones added later.',
+      );
+    assert
+      .dom('[data-test-visitor-access-found-open="Person"]')
+      .hasText(
+        'Person in Person/: Hassan (Person/hassan). Visitors see these anyway, because linked Person cards open the same folder.',
+        'a found card in a folder the linked cards open is listed with no checkbox',
       );
     assert
       .dom('[data-test-visitor-access-found-type="Pet"]')
