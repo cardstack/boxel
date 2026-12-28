@@ -394,6 +394,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
 
         <h4 id='visitor-access-choice' class='subtitle'>Visitors can see</h4>
         <RadioGroup
+          class='choice'
           @options={{this.options}}
           @value={{this.selected}}
           @onValueChange={{this.choose}}
@@ -640,6 +641,11 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-xs);
+      }
+      /* The choices read at the size of the dialog's other text. */
+      .choice {
+        --text-ui-md: var(--boxel-font-size-sm);
+        --pretui-radio-description-font-size: var(--boxel-font-size-sm);
       }
       .subtitle {
         font-size: var(--boxel-font-size-sm);

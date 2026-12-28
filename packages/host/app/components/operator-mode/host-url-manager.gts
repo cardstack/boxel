@@ -1047,7 +1047,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
                 class='fold-toggle'
                 @tone='neutral'
                 @appearance='plain'
-                @size='sm'
+                @size='l'
                 aria-expanded={{if this.showsNewAddress 'true' 'false'}}
                 aria-controls='host-urls-mount-targets'
                 {{on 'click' this.toggleNewAddress}}
@@ -1388,6 +1388,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         line-height: var(--boxel-line-height-sm);
       }
       .section {
+        --pretui-alert-font-size: var(--boxel-font-size-sm);
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-xs);
@@ -1490,6 +1491,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         overflow-wrap: break-word;
       }
       .v1-notice {
+        --pretui-alert-font-size: var(--boxel-font-size-sm);
         margin-bottom: var(--boxel-sp-lg);
       }
       .notice-text {

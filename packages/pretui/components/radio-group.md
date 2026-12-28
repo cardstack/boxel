@@ -44,7 +44,7 @@ Gaps:
 
 ## Theming
 
-`--pretui-control-rest` (→ `--field`), `--pretui-control-border` (→ `--input`), `--pretui-control-hover` (→ `--hover`), `--pretui-control-checked-border` (the checked edge, → `--primary` mixed with `--border`), `--ring` (focus), `--pretui-radio-checked-fill` (the checked fill, → `--primary`; a theme whose `--primary` is too faint to mark the chosen radio at 3:1 sets an ink here), `--boxel-font-size-xs` and `--muted-foreground` (an option's description), `--card` (the dot), `--border` (mixed into the checked hairline), `--pretui-edge-highlight`, `--text-ui-md`.
+`--pretui-control-rest` (→ `--field`), `--pretui-control-border` (→ `--input`), `--pretui-control-hover` (→ `--hover`), `--pretui-control-checked-border` (the checked edge, → `--primary` mixed with `--border`), `--ring` (focus), `--pretui-radio-checked-fill` (the checked fill, → `--primary`; a theme whose `--primary` is too faint to mark the chosen radio at 3:1 sets an ink here), `--boxel-font-size-xs` and `--muted-foreground` (an option's description), `--card` (the dot), `--border` (mixed into the checked hairline), `--pretui-edge-highlight`, `--text-ui-md`. `--pretui-radio-description-font-size` sets the size of an option's description, `--boxel-font-size-xs` unless a caller sets it, for a group whose descriptions should read at the size of the text around it.
 
 The 15px circle, 6px dot and 7px row gap are fixed. A theme that sets `--card` close to `--primary` erases the dot; define them as a contrasting pair, exactly as with Checkbox's `--primary` / `--primary-foreground`.
 

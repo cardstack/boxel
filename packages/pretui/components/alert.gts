@@ -129,7 +129,7 @@ export class Alert extends Component<AlertSignature> {
           background-color: color-mix(in oklch, var(--pretui-alert-hue) var(--pretui-alert-mix), var(--card));
           color: var(--foreground);
           box-shadow: 0 0 0 1px color-mix(in oklch, var(--pretui-alert-hue) 25%, var(--border));
-          font-size: var(--boxel-font-size-xs);
+          font-size: var(--pretui-alert-font-size, var(--boxel-font-size-xs));
         }
         .pretui-alert-glyph {
           width: 1rem;

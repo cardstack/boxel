@@ -199,7 +199,10 @@ export class RadioGroup extends Component<RadioGroupSignature> {
           min-inline-size: 0;
         }
         .pretui-radio-description {
-          font-size: var(--boxel-font-size-xs);
+          font-size: var(
+            --pretui-radio-description-font-size,
+            var(--boxel-font-size-xs)
+          );
           color: var(--muted-foreground);
           overflow-wrap: break-word;
         }
