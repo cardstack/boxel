@@ -45,6 +45,7 @@ import type { LoweredOperation } from '../lib/operation-ledger';
 import type CardService from './card-service';
 import type LoaderService from './loader-service';
 import type MatrixService from './matrix-service';
+import type OperatorModeStateService from './operator-mode-state-service';
 import type RealmService from './realm';
 import type StoreService from './store';
 
@@ -82,6 +83,7 @@ export default class OperationsService
   @service declare private cardService: CardService;
   @service declare private loaderService: LoaderService;
   @service declare private matrixService: MatrixService;
+  @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
   @service declare private store: StoreService;
 
@@ -112,11 +114,12 @@ export default class OperationsService
     });
   }
 
-  // The realm a class-scoped create lands in when the caller names none. The
-  // same realm a card created through the store lands in, so a card minted by
-  // an operation and one minted by the store end up in the same place.
+  // The realm a class-scoped create lands in when the caller names none: the
+  // open workspace when this session can write to it. The same realm a card
+  // created through the store lands in, so a card minted by an operation and
+  // one minted by the store end up in the same place.
   defaultWritableRealm(): string | undefined {
-    return this.realm.defaultWritableRealm?.path;
+    return this.operatorModeStateService.defaultCreateRealmURL;
   }
 
   // What a saved search needs from this session.

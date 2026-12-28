@@ -24,6 +24,7 @@ import {
 
 import type MessageService from './message-service';
 import type NetworkService from './network';
+import type OperatorModeStateService from './operator-mode-state-service';
 import type RealmService from './realm';
 import type SecureWindowService from './secure-window';
 import type SessionService from './session';
@@ -118,6 +119,7 @@ export default class CapabilitiesService
 {
   @service declare private messageService: MessageService;
   @service declare private network: NetworkService;
+  @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
   @service declare private secureWindow: SecureWindowService;
   @service declare private session: SessionService;
@@ -273,7 +275,7 @@ export default class CapabilitiesService
     if (typeof target === 'function') {
       let ref = identifyCard(target);
       let realmURL =
-        opts?.realm ?? this.realm.defaultWritableRealm?.path ?? undefined;
+        opts?.realm ?? this.operatorModeStateService.defaultCreateRealmURL;
       return ref && isResolvedCodeRef(ref) && realmURL
         ? { realmURL, check: { target: ref, operation } }
         : undefined;

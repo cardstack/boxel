@@ -1175,8 +1175,9 @@ function instanceRealm(subject: InstanceSubject, name: string): string {
 }
 
 // Where a class-scoped call lands: the realm the caller named, or the realm
-// the session writes to by default — the same realm a card created through the
-// store lands in when nothing says otherwise.
+// the transport defaults to (in the host, the open workspace when the session
+// can write to it) — the same realm a card created through the store lands in
+// when nothing says otherwise.
 function writableRealm(
   env: OperationsEnvironment,
   realm: string | URL | undefined,
