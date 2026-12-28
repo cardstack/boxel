@@ -92,17 +92,18 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
   <template>
     <div class='factory-index'>
       <header class='factory-index-header'>
-        {{#if @model.cardInfo.name}}
-          <div class='factory-index-title-group'>
-            {{#if @model.cardThumbnailURL}}
-              <div
-                class='factory-index-header-logo'
-                style={{setBackgroundImage @model.cardThumbnailURL}}
-              />
-            {{/if}}
-            <h1 class='factory-index-title'>{{@model.cardInfo.name}}</h1>
-          </div>
-        {{/if}}
+        <div class='factory-index-title-group'>
+          {{#if @model.cardThumbnailURL}}
+            <div
+              class='factory-index-header-logo'
+              style={{setBackgroundImage @model.cardThumbnailURL}}
+            />
+          {{/if}}
+          <h1
+            class='factory-index-title'
+            data-test-dashboard-title
+          >{{@model.cardTitle}}</h1>
+        </div>
         <Tabs
           class='factory-index-tabs'
           @options={{TABS}}
@@ -236,7 +237,9 @@ export class RealmDashboard extends CardDef {
 
   @field cardTitle = contains(StringField, {
     computeVia: function (this: RealmDashboard) {
-      return this.cardInfo.name ?? this[realmInfo]?.name;
+      return this.cardInfo.name?.trim()
+        ? this.cardInfo.name
+        : this[realmInfo]?.name;
     },
   });
   @field cardsGrid = linksTo(() => CardsGrid);

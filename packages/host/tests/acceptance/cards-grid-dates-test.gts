@@ -163,7 +163,7 @@ module('Acceptance | cards grid | dates', function (hooks) {
 
   test('picking a view in the header switches the list to it', async function (assert) {
     const VIEW = '[data-test-cards-grid-header] [data-test-pretui-segmented]';
-    const LIST = '[data-test-cards-grid-cards] .boxel-card-list';
+    const LIST = '[data-test-cards-grid-cards] [data-test-card-list]';
     await visitOperatorMode({
       stacks: [[{ id: `${testRealmURL}index`, format: 'isolated' }]],
     });

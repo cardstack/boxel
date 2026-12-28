@@ -398,14 +398,12 @@ export class AppCardTemplate extends GlimmerComponent<{
           app-card-header-foreground=(getContrastColor this.headerColor)
         }}
       >
-        {{#if @model.cardTitle}}
-          <div class='app-card-title-group'>
-            {{#if @model.headerIcon.base64}}
-              <@fields.headerIcon />
-            {{/if}}
-            <h1 class='app-card-title'>{{@model.cardTitle}}</h1>
-          </div>
-        {{/if}}
+        <div class='app-card-title-group'>
+          {{#if @model.headerIcon.base64}}
+            <@fields.headerIcon />
+          {{/if}}
+          <h1 class='app-card-title'>{{@model.cardTitle}}</h1>
+        </div>
         {{#if this.tabOptions.length}}
           <Tabs
             class='app-card-tabs'
