@@ -48,6 +48,7 @@ import { LoadingState } from '@cardstack/pretui/components/loading-state';
 import { Menu } from '@cardstack/pretui/components/menu';
 import { ProgressBar } from '@cardstack/pretui/components/progress-bar';
 import { ProgressRadial } from '@cardstack/pretui/components/progress-radial';
+import { RadioCard } from '@cardstack/pretui/components/radio-card';
 import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { SegmentedControl } from '@cardstack/pretui/components/segmented-control';
 import { Select } from '@cardstack/pretui/components/select';
@@ -72,6 +73,7 @@ const ROAST_ITEMS = ROASTS.map(({ value, label }) => ({
   id: value,
   text: label,
 }));
+const ROAST_CARDS = ROASTS.map(({ value, label }) => ({ value, title: label }));
 
 const TABS = [
   { value: 'orders', label: 'Orders' },
@@ -241,7 +243,7 @@ export class ComponentSpecimens extends GlimmerComponent {
     <ComponentSpecimen
       @label='Radio group'
       @from='RadioInput'
-      @to='Pret UI RadioGroup'
+      @to='Pret UI RadioGroup and RadioCard'
     >
       <:before>
         <RadioInput
@@ -259,6 +261,14 @@ export class ComponentSpecimens extends GlimmerComponent {
         <RadioGroup
           @label='Roast'
           @options={{ROASTS}}
+          @value={{this.roast}}
+          @onValueChange={{this.setRoast}}
+        />
+        <RadioCard
+          class='full'
+          @label='Roast, as cards'
+          @orientation='horizontal'
+          @options={{ROAST_CARDS}}
           @value={{this.roast}}
           @onValueChange={{this.setRoast}}
         />
@@ -312,6 +322,14 @@ export class ComponentSpecimens extends GlimmerComponent {
             @appearance='outlined'
             @size='l'
           >Large</Button>
+        </div>
+        <div class='row'>
+          <Button @shape='pill'>Save (pill)</Button>
+          <Button
+            @tone='neutral'
+            @appearance='outlined'
+            @shape='pill'
+          >Cancel (pill)</Button>
         </div>
       </:after>
     </ComponentSpecimen>
