@@ -56,7 +56,9 @@ module('Acceptance | host URL manager', function (hooks) {
     assert.dom('[data-test-home-page-viewable]').exists();
     assert
       .dom('[data-test-visibility-note]')
-      .containsText('the workspace’s owner rendered it');
+      .containsText(
+        'a linked card they can’t read, in this workspace or another, is left out',
+      );
   });
 
   test('with no card open, the Host URLs button is disabled, so it can’t act on a fallback realm', async function (assert) {
