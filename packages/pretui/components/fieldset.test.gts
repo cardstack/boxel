@@ -11,25 +11,13 @@ import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Fieldset } from './fieldset';
 import { Checkbox } from './checkbox';
 import { Input } from './input';
+import { componentCss } from '../test-support/component-css';
 
 function root(): HTMLFieldSetElement {
   return document.querySelector('[data-test-pretui-fieldset]') as HTMLFieldSetElement;
 }
 function legend(): HTMLLegendElement | null {
   return root().querySelector('legend');
-}
-
-// The <style scoped> block of fieldset.gts, verbatim. Its selectors are plain
-// classes before scoping, so they match the rendered markup as they are. The
-// harness names the workspace it serves in its page's realmURL parameter.
-async function componentCss(): Promise<string> {
-  let realm = new URLSearchParams(location.search).get('realmURL');
-  if (!realm) throw new Error('the harness page has no realmURL parameter');
-  let source = await (await fetch(new URL('components/fieldset.gts', realm))).text();
-  let match = source.match(/<style scoped>([\s\S]*?)<\/style>/);
-  if (!match) throw new Error('fieldset.gts has no <style scoped> block');
-  // the harness serves the template body escaped, so a comment ends `*\/`
-  return match[1]!.replace(/\\\//g, '/');
 }
 
 module('Pretui | components/fieldset', function (hooks) {
@@ -146,7 +134,7 @@ module('Pretui | components/fieldset', function (hooks) {
     let sheet: HTMLStyleElement;
     hooks.beforeEach(async function () {
       sheet = document.head.appendChild(document.createElement('style'));
-      sheet.textContent = `${await componentCss()}
+      sheet.textContent = `${await componentCss('fieldset')}
         [data-test-context] { font-size: 20px; }
         [data-test-gap] { --pretui-fieldset-gap: 24px; }`;
     });
