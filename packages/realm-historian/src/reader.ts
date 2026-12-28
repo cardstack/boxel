@@ -50,6 +50,7 @@ import {
   parseRawLog,
   parseSizeOnlyMarker,
   parseTrailers,
+  isInOtherObjectFormat,
   repoPath,
   SIZE_ONLY_MARKER_NAME,
   type RawEntry,
@@ -68,6 +69,8 @@ export const DEFAULT_MISSING_OBJECT_RETRY_DELAYS_MS = [
 ];
 
 const log = logger('realm-historian:reader');
+
+const HISTORY_UNAVAILABLE = { kind: 'history-unavailable' } as const;
 
 export interface GitRealmHistoryReaderOptions {
   historyRoot: string;
@@ -251,34 +254,58 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     this.#retryDelaysMs = missingObjectRetryDelaysMs;
   }
 
-  readHistory(
+  async readHistory(
     realmId: string,
     params: ReadHistoryParams,
   ): Promise<ReadHistoryResult> {
+    if (await this.#inOtherObjectFormat(realmId)) {
+      return HISTORY_UNAVAILABLE;
+    }
     return this.#retrying('readHistory', realmId, () =>
       this.#readHistory(realmId, params),
     );
   }
 
-  readAtRevision(
+  async readAtRevision(
     realmId: string,
     revision: string,
     path: string,
     range?: { start: number; length: number },
   ): Promise<ReadAtRevisionResult> {
+    if (await this.#inOtherObjectFormat(realmId)) {
+      return HISTORY_UNAVAILABLE;
+    }
     return this.#retrying('readAtRevision', realmId, () =>
       this.#readAtRevision(realmId, revision, path, range),
     );
   }
 
-  readTreeAtRevision(
+  async readTreeAtRevision(
     realmId: string,
     revision: string,
     path = '/',
   ): Promise<ReadTreeAtRevisionResult> {
+    if (await this.#inOtherObjectFormat(realmId)) {
+      return HISTORY_UNAVAILABLE;
+    }
     return this.#retrying('readTreeAtRevision', realmId, () =>
       this.#readTreeAtRevision(realmId, revision, path),
     );
+  }
+
+  // A repo still in the SHA-1 object format, recorded before history repos
+  // were SHA-256, is read as no history at all: its 40-hex ids match none of
+  // the reader's patterns, so reading it would look like missing objects and
+  // retry for nothing. It stays unreadable until the realm is reset.
+  async #inOtherObjectFormat(realmId: string): Promise<boolean> {
+    let gitDir = this.#gitDir(realmId);
+    if (await isInOtherObjectFormat(gitDir)) {
+      log.warn(
+        `realm ${realmId} has a history repo that isn't SHA-256, so its history is unavailable`,
+      );
+      return true;
+    }
+    return false;
   }
 
   // Runs the read, and again from the start, HEAD included, while it finds

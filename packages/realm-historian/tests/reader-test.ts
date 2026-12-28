@@ -10,6 +10,7 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -1552,5 +1553,62 @@ module('reader: a realm without history', () => {
       await unavailableHistoryReader.readTreeAtRevision('realm', 'abc1234'),
       { kind: 'history-unavailable' },
     );
+  });
+});
+
+module('reader: a repo in the SHA-1 object format', (hooks) => {
+  let root: string;
+
+  hooks.beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'realm-reader-sha1-'));
+  });
+
+  hooks.afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  test('answers history-unavailable to every read, without retrying', async (assert) => {
+    let realmId = '22222222-2222-2222-2222-222222222222';
+    let work = join(root, 'work');
+    let git = (...args: string[]) =>
+      execFileSync('git', args, { encoding: 'utf8' }).trim();
+    git('init', '--quiet', '--object-format=sha1', '-b', 'main', work);
+    await writeFile(join(work, 'card.json'), '{}');
+    git('-C', work, 'add', 'card.json');
+    git(
+      '-C',
+      work,
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '--quiet',
+      '--no-verify',
+      '-m',
+      'Add card.json',
+    );
+    let head = git('-C', work, 'rev-parse', 'HEAD');
+    let historyRoot = join(root, 'history');
+    git('clone', '--quiet', '--bare', work, repoPath(historyRoot, realmId));
+    // A read that took the repo's ids for missing objects would wait here.
+    let reader = new GitRealmHistoryReader({
+      historyRoot,
+      missingObjectRetryDelaysMs: [10_000],
+    });
+
+    let began = Date.now();
+    assert.deepEqual(await reader.readHistory(realmId, {}), {
+      kind: 'history-unavailable',
+    });
+    assert.deepEqual(await reader.readAtRevision(realmId, head, 'card.json'), {
+      kind: 'history-unavailable',
+    });
+    assert.deepEqual(await reader.readTreeAtRevision(realmId, head), {
+      kind: 'history-unavailable',
+    });
+    assert.ok(Date.now() - began < 5000, 'no read was retried');
   });
 });

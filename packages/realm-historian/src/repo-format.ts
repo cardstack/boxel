@@ -176,11 +176,25 @@ export async function initRepo(gitDir: string): Promise<void> {
   await mkdir(join(gitDir, 'refs', 'tags'), { recursive: true });
   await createWhole(join(gitDir, 'HEAD'), `ref: ${MAIN_REF}\n`);
   await createWhole(join(gitDir, 'config'), REPO_CONFIG);
-  if (
-    !SHA256_FORMAT_LINE.test(await readFile(join(gitDir, 'config'), 'utf8'))
-  ) {
+  if (await isInOtherObjectFormat(gitDir)) {
     throw new ObjectFormatError(gitDir);
   }
+}
+
+// Whether `gitDir` holds a repo in an object format other than SHA-256, such
+// as one recorded before realm-historian wrote SHA-256 repos. False when
+// there is no repo yet.
+export async function isInOtherObjectFormat(gitDir: string): Promise<boolean> {
+  let config: string;
+  try {
+    config = await readFile(join(gitDir, 'config'), 'utf8');
+  } catch (error: any) {
+    if (error?.code === 'ENOENT') {
+      return false;
+    }
+    throw error;
+  }
+  return !SHA256_FORMAT_LINE.test(config);
 }
 
 // Whether the git on PATH reads and writes SHA-256 repos, found by making
