@@ -1,7 +1,7 @@
 import type { SerializeOpts } from '@cardstack/base/card-api';
 
 import type { CodeRef } from '../code-ref.ts';
-import { captureNameURLFor } from '../capture-spec.ts';
+import { captureNameURLFor } from '../capture-name-url.ts';
 import { baseRef } from '../constants.ts';
 import type { ResolvedDefinition } from '../definition-resolver/types.ts';
 import type { SingleCardDocument } from '../document-types.ts';

@@ -1,3 +1,4 @@
+import { captureNameURLFor } from './capture-name-url.ts';
 import { isPlainObject } from './is-plain-object.ts';
 import { computeMediaCacheKey } from './media-cache.ts';
 import { CAPTURE_SERVING_PREFIX } from './paths.ts';
@@ -1404,22 +1405,6 @@ export function captureLedgerSourceURL(
   kind: 'instance' | 'file',
 ): string {
   return kind === 'instance' ? url.replace(/\.json$/, '') : url;
-}
-
-// The durable served URL for one *declared* capture of one instance —
-// the name-addressed twin of `captureURLFor`. Names are pre-validated by
-// `CAPTURE_NAME_PATTERN` (URL-safe characters only), so no encoding is
-// needed.
-export function captureNameURLFor({
-  realmURL,
-  instanceLocalPath,
-  name,
-}: {
-  realmURL: string;
-  instanceLocalPath: string;
-  name: string;
-}): string {
-  return `${realmURL}${CAPTURE_SERVING_PREFIX}${instanceLocalPath}?name=${name}`;
 }
 
 // One name's entry in a card+json document's `meta.captures` — the public

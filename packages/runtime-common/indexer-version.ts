@@ -110,6 +110,7 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   // import beyond the above.
   'packages/runtime-common/node-indexer',
   'packages/runtime-common/serializers',
+  'packages/runtime-common/capture-name-url.ts',
   'packages/runtime-common/constants.ts',
   'packages/runtime-common/file-def-code-ref.ts',
   'packages/runtime-common/host-package-names.ts',
