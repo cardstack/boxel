@@ -24,7 +24,7 @@
         }
       ]
     },
-    "description": "What indexing costs per card and end to end. Read with the indexing-diagnostics skill (Mode S).",
+    "description": "What indexing costs per card and end to end, and how the shadow Node indexer compares. Read with the indexing-diagnostics (Mode S) and node-index-diagnosis skills.",
     "editable": true,
     "fiscalYearStartMonth": 0,
     "graphTooltip": 1,
@@ -1163,6 +1163,1904 @@
           }
         ],
         "title": "Commit-to-HTML latency by realm",
+        "type": "table"
+      },
+      {
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 77
+        },
+        "id": 18,
+        "panels": [],
+        "title": "Shadow: per-card cost ratio",
+        "type": "row"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (reading the file to having the row ready), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "No data",
+            "unit": "suffix:x"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "ratio_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "suffix:x"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                },
+                {
+                  "id": "displayName",
+                  "value": "Ratio p50"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "ratio_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "suffix:x"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                },
+                {
+                  "id": "displayName",
+                  "value": "Ratio p95"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "ratio_p5"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "suffix:x"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                },
+                {
+                  "id": "displayName",
+                  "value": "Ratio p5"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "browser_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "displayName",
+                  "value": "Browser p50"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "node_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "displayName",
+                  "value": "Node p50"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "cards"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "none"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                },
+                {
+                  "id": "displayName",
+                  "value": "Cards measured"
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 24,
+          "x": 0,
+          "y": 78
+        },
+        "id": 19,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "vertical",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "/.*/",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, browser_cost_ms, node_cost_ms\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p95,\n       percentile_cont(0.05) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p5,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p50,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p50,\n       NULLIF(count(*), 0) AS cards\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n WHERE c.verdict IN ('match', 'mismatch')\n   AND c.node_cost_ms > 0\n   AND c.browser_cost_ms IS NOT NULL;",
+            "refId": "A"
+          }
+        ],
+        "title": "Browser cost over Node cost, per card",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (reading the file to having the row ready), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "browser_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "browser_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "node_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "node_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "ratio_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "suffix:x"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "ratio_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "suffix:x"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "ratio_p5"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "suffix:x"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "realm"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 300
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 82
+        },
+        "id": 20,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "cards",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, browser_cost_ms, node_cost_ms\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT REGEXP_REPLACE(c.realm_url, '^https?://', '') AS realm,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p95,\n       percentile_cont(0.05) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p5,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p95\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n WHERE c.verdict IN ('match', 'mismatch')\n   AND c.node_cost_ms > 0\n   AND c.browser_cost_ms IS NOT NULL\n GROUP BY 1\n ORDER BY cards DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Cost ratio by realm",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (reading the file to having the row ready), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range. The definition is the card's own type, the first entry of `boxel_index.types`.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "browser_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "browser_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "node_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "node_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 350
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "ratio_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "suffix:x"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "ratio_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "suffix:x"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "ratio_p5"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "suffix:x"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 90
+        },
+        "id": 21,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "cards",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, browser_cost_ms, node_cost_ms\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p95,\n       percentile_cont(0.05) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p5,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p95\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n WHERE c.verdict IN ('match', 'mismatch')\n   AND c.node_cost_ms > 0\n   AND c.browser_cost_ms IS NOT NULL\n GROUP BY 1\n ORDER BY cards DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Cost ratio by definition",
+        "type": "table"
+      },
+      {
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 99
+        },
+        "id": 22,
+        "panels": [],
+        "title": "Shadow: row verdicts",
+        "type": "row"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How the Node indexer's row compared with the browser's: `match`, `mismatch`, `superseded` (the two weren't built from the same inputs), `timeout` (the Node indexer ran out of time) or `rejected` (it refused the definition). Every check counts, bucketed by when it ran.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisLabel": "checks",
+              "axisPlacement": "auto",
+              "drawStyle": "bars",
+              "fillOpacity": 70,
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "showPoints": "never",
+              "spanNulls": false,
+              "stacking": {
+                "mode": "normal"
+              }
+            },
+            "mappings": [],
+            "min": 0,
+            "unit": "short"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/(^| )match$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "green"
+                  }
+                },
+                {
+                  "id": "displayName",
+                  "value": "match"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/(^| )mismatch$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "red"
+                  }
+                },
+                {
+                  "id": "displayName",
+                  "value": "mismatch"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/(^| )superseded$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "blue"
+                  }
+                },
+                {
+                  "id": "displayName",
+                  "value": "superseded"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/(^| )timeout$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "orange"
+                  }
+                },
+                {
+                  "id": "displayName",
+                  "value": "timeout"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byRegexp",
+                "options": "/(^| )rejected$/"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "mode": "fixed",
+                    "fixedColor": "purple"
+                  }
+                },
+                {
+                  "id": "displayName",
+                  "value": "rejected"
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 100
+        },
+        "id": 23,
+        "options": {
+          "legend": {
+            "calcs": [
+              "sum"
+            ],
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "time_series",
+            "rawQuery": true,
+            "rawSql": "SELECT to_timestamp(floor(checked_at / $__interval_ms) * $__interval_ms / 1000.0) AS time,\n       verdict AS metric,\n       count(*) AS checks\n  FROM shadow_index\n WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND ('__all' IN ($realm) OR realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY 1;",
+            "refId": "A"
+          }
+        ],
+        "title": "Row verdicts over time",
+        "type": "timeseries"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How the Node indexer's row compared with the browser's: `match`, `mismatch`, `superseded` (the two weren't built from the same inputs), `timeout` (the Node indexer ran out of time) or `rejected` (it refused the definition). Each card or file counts once, at its latest check in the range. `reason` is `shadow_index.reason`, `(none)` when the check gave none.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "share"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "percentunit"
+                },
+                {
+                  "id": "decimals",
+                  "value": 1
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 100
+        },
+        "id": 24,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "rows",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, reason\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT verdict,\n       coalesce(reason, '(none)') AS reason,\n       count(*) AS rows,\n       count(DISTINCT realm_url) AS realms,\n       count(*) / sum(count(*)) OVER () AS share\n  FROM checks\n GROUP BY 1, 2\n ORDER BY rows DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Row verdicts by reason",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How the Node indexer's row compared with the browser's: `match`, `mismatch`, `superseded` (the two weren't built from the same inputs), `timeout` (the Node indexer ran out of time) or `rejected` (it refused the definition). Each card or file counts once, at its latest check in the range. `match_rate` is matches over matches and mismatches.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "match_rate"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "percentunit"
+                },
+                {
+                  "id": "decimals",
+                  "value": 1
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "realm"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 300
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 108
+        },
+        "id": 25,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "mismatch",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT REGEXP_REPLACE(c.realm_url, '^https?://', '') AS realm,\n       count(*) AS rows,\n       count(*) FILTER (WHERE c.verdict = 'match') AS match,\n       count(*) FILTER (WHERE c.verdict = 'mismatch') AS mismatch,\n       count(*) FILTER (WHERE c.verdict = 'superseded') AS superseded,\n       count(*) FILTER (WHERE c.verdict = 'timeout') AS timeout,\n       count(*) FILTER (WHERE c.verdict = 'rejected') AS rejected,\n       count(*) FILTER (WHERE c.verdict = 'match')::numeric\n         / NULLIF(count(*) FILTER (WHERE c.verdict IN ('match', 'mismatch')), 0) AS match_rate\n  FROM checks c\n GROUP BY 1\n ORDER BY mismatch DESC, rows DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Row verdicts by realm",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How the Node indexer's row compared with the browser's: `match`, `mismatch`, `superseded` (the two weren't built from the same inputs), `timeout` (the Node indexer ran out of time) or `rejected` (it refused the definition). Each card or file counts once, at its latest check in the range. `match_rate` is matches over matches and mismatches. Cards only; the definition is the card's own type.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 440
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "match_rate"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "percentunit"
+                },
+                {
+                  "id": "decimals",
+                  "value": 1
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 116
+        },
+        "id": 26,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "mismatch",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       count(*) FILTER (WHERE c.verdict = 'match') AS match,\n       count(*) FILTER (WHERE c.verdict = 'mismatch') AS mismatch,\n       count(*) FILTER (WHERE c.verdict = 'superseded') AS superseded,\n       count(*) FILTER (WHERE c.verdict = 'timeout') AS timeout,\n       count(*) FILTER (WHERE c.verdict = 'rejected') AS rejected,\n       count(*) FILTER (WHERE c.verdict = 'match')::numeric\n         / NULLIF(count(*) FILTER (WHERE c.verdict IN ('match', 'mismatch')), 0) AS match_rate\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n GROUP BY 1\n ORDER BY mismatch DESC, cards DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Row verdicts by definition",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Where mismatched rows differ, from `shadow_index.differences`: the index column and the JSON path in it, with list positions as `*`. Only differences with no allowed-difference code, which are the ones that make a mismatch. Each card or file counts once, at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "column"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 200
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "path"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 260
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 125
+        },
+        "id": 27,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "rows",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, differences\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT d->>'column' AS \"column\",\n       regexp_replace(regexp_replace(d->>'path', '\\[\\d+\\]', '[*]', 'g'), '\\.\\d+(?=[.\"]|$)', '.*', 'g') AS path,\n       count(DISTINCT (c.realm_url, c.url)) AS rows,\n       count(DISTINCT c.realm_url) AS realms\n  FROM checks c, jsonb_array_elements(c.differences) AS d\n WHERE c.verdict = 'mismatch'\n   AND d->>'code' IS NULL\n GROUP BY 1, 2\n ORDER BY rows DESC\n LIMIT 50;",
+            "refId": "A"
+          }
+        ],
+        "title": "Most frequent mismatching paths",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Differences the comparison allows, by code, counted apart so they never hide in a match. `rows` have at least one; `matching` of them matched otherwise. `off-snapshot-read` and the other read codes make a row `superseded` instead. Each card or file counts once, at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 125
+        },
+        "id": 28,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "rows",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, differences\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT d->>'code' AS code,\n       count(DISTINCT (c.realm_url, c.url)) AS rows,\n       count(DISTINCT (c.realm_url, c.url)) FILTER (WHERE c.verdict = 'match') AS matching,\n       count(DISTINCT c.realm_url) AS realms\n  FROM checks c, jsonb_array_elements(c.differences) AS d\n WHERE d->>'code' IS NOT NULL\n GROUP BY 1\n ORDER BY rows DESC;",
+            "refId": "A"
+          }
+        ],
+        "title": "Intended differences",
+        "type": "table"
+      },
+      {
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 133
+        },
+        "id": 29,
+        "panels": [],
+        "title": "Shadow: definition verdicts and backlog",
+        "type": "row"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Each definition's latest verdict, from `shadow_definitions`, whenever it was checked: the time range doesn't apply. A definition with several reasons counts under each. `rejected` means Node can't build it, so its cards stay on the browser.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 440
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 134
+        },
+        "id": 30,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "definitions",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT d.verdict,\n       coalesce(r.reason, '(none)') AS reason,\n       count(*) AS definitions,\n       count(DISTINCT d.realm_url) AS realms\n  FROM shadow_definitions d\n  LEFT JOIN LATERAL jsonb_array_elements_text(d.reasons) AS r(reason) ON true\n WHERE ('__all' IN ($realm) OR d.realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY definitions DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Definition verdicts by reason",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Each definition's latest verdict, from `shadow_definitions`, whenever it was checked: the time range doesn't apply. Where mismatched definitions differ from the browser-built ones, with field names as `*`.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 440
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 134
+        },
+        "id": 31,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "definitions",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT diff->>'code' AS code,\n       regexp_replace(diff->>'path', '^fields\\.[^.\\[]+', 'fields.*') AS path,\n       count(DISTINCT (d.realm_url, d.module_url, d.name)) AS definitions,\n       count(DISTINCT d.realm_url) AS realms\n  FROM shadow_definitions d, jsonb_array_elements(d.differences) AS diff\n WHERE d.verdict = 'mismatch'\n   AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY definitions DESC\n LIMIT 50;",
+            "refId": "A"
+          }
+        ],
+        "title": "Most frequent mismatching definition paths",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Definitions the Node indexer can't build yet, by why. `cards` are cards whose own type is such a definition, in any realm, and `card_realms` the realms holding them, so the Realm picker limits the definitions and not the cards. A field definition has no cards of its own; the cards using it count under the card definitions it holds back. A definition with several reasons counts under each. `from_catalog` is how many of them have the cause in a catalog module, their own or one they reach. A copy of a catalog card in another realm isn't counted there: nothing records that it was copied.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 560
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 142
+        },
+        "id": 32,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "cards",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH rejected AS MATERIALIZED (\n  SELECT d.realm_url, d.module_url, d.name, d.translation->'reasons' AS reasons,\n         ARRAY[d.module_url || '/' || d.name,\n               regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name] AS keys,\n         rr.kind = 'bootstrap' AS platform\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n   WHERE d.verdict = 'rejected'\n     AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n), cards AS MATERIALIZED (\n  SELECT types->>0 AS key, realm_url, count(*) AS cards\n    FROM boxel_index\n   WHERE type = 'instance' AND is_deleted IS NOT TRUE\n   GROUP BY 1, 2\n), held AS (\n  SELECT r.realm_url, r.module_url, r.name, r.reasons, c.realm_url AS card_realm, coalesce(c.cards, 0) AS cards\n    FROM rejected r\n    CROSS JOIN LATERAL unnest(CASE WHEN r.platform THEN r.keys ELSE r.keys[1:1] END) WITH ORDINALITY AS k(key, n)\n    LEFT JOIN cards c ON c.key = k.key\n   WHERE k.n = 1 OR c.key IS NOT NULL\n), reasons AS (\n  SELECT realm_url, module_url, name, reason->>'code' AS code, bool_or(reason->>'module' LIKE '@cardstack/catalog/%') AS from_catalog\n    FROM rejected, jsonb_array_elements(reasons) AS reason\n   GROUP BY 1, 2, 3, 4\n)\nSELECT x.code AS reason,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) AS definitions,\n       count(DISTINCT x.realm_url) AS definition_realms,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) FILTER (WHERE x.from_catalog) AS from_catalog,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.card_realm) AS card_realms\n  FROM reasons x\n  JOIN held h USING (realm_url, module_url, name)\n GROUP BY 1\n ORDER BY cards DESC, definitions DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Backlog: rejected definitions by reason",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Definitions the Node indexer can't build yet, by why. `cards` are cards whose own type is such a definition, in any realm, and `card_realms` the realms holding them, so the Realm picker limits the definitions and not the cards. A field definition has no cards of its own; the cards using it count under the card definitions it holds back. `from_catalog` says whether any of its reasons is in a catalog module.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 560
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 151
+        },
+        "id": 33,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "cards",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH rejected AS MATERIALIZED (\n  SELECT d.realm_url, d.module_url, d.name, d.translation->'reasons' AS reasons,\n         ARRAY[d.module_url || '/' || d.name,\n               regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name] AS keys,\n         rr.kind = 'bootstrap' AS platform\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n   WHERE d.verdict = 'rejected'\n     AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n), cards AS MATERIALIZED (\n  SELECT types->>0 AS key, realm_url, count(*) AS cards\n    FROM boxel_index\n   WHERE type = 'instance' AND is_deleted IS NOT TRUE\n   GROUP BY 1, 2\n), held AS (\n  SELECT r.realm_url, r.module_url, r.name, r.reasons, c.realm_url AS card_realm, coalesce(c.cards, 0) AS cards\n    FROM rejected r\n    CROSS JOIN LATERAL unnest(CASE WHEN r.platform THEN r.keys ELSE r.keys[1:1] END) WITH ORDINALITY AS k(key, n)\n    LEFT JOIN cards c ON c.key = k.key\n   WHERE k.n = 1 OR c.key IS NOT NULL\n)\nSELECT REGEXP_REPLACE(h.module_url, '^https?://', '') || '/' || h.name AS definition,\n       (SELECT string_agg(DISTINCT reason->>'code', ', ') FROM jsonb_array_elements(h.reasons) AS reason) AS reasons,\n       EXISTS (SELECT 1 FROM jsonb_array_elements(h.reasons) AS reason WHERE reason->>'module' LIKE '@cardstack/catalog/%') AS from_catalog,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.card_realm) AS card_realms\n  FROM held h\n GROUP BY h.realm_url, h.module_url, h.name, h.reasons\n ORDER BY cards DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Backlog: rejected definitions by cards affected",
+        "type": "table"
+      },
+      {
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 160
+        },
+        "id": 34,
+        "panels": [],
+        "title": "Shadow: lag and overhead",
+        "type": "row"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How far the shadow runs behind indexing: `shadow_index.checked_at - pass_committed_at`, from the commit of the pass that wrote a row to the shadow's verdict on it. A row whose pass is no longer on the ledger has none.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisLabel": "commit to verdict",
+              "axisPlacement": "auto",
+              "drawStyle": "line",
+              "fillOpacity": 0,
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "showPoints": "always",
+              "spanNulls": false,
+              "stacking": {
+                "mode": "none"
+              }
+            },
+            "mappings": [],
+            "min": 0,
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 16,
+          "x": 0,
+          "y": 161
+        },
+        "id": 35,
+        "options": {
+          "legend": {
+            "calcs": [
+              "mean",
+              "max"
+            ],
+            "displayMode": "table",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "time_series",
+            "rawQuery": true,
+            "rawSql": "SELECT to_timestamp(floor(checked_at / $__interval_ms) * $__interval_ms / 1000.0) AS time,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY checked_at - pass_committed_at) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY checked_at - pass_committed_at) AS p95\n  FROM shadow_index\n WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND pass_committed_at IS NOT NULL\n   AND ('__all' IN ($realm) OR realm_url IN ($realm))\n GROUP BY 1\n ORDER BY 1;",
+            "refId": "A"
+          }
+        ],
+        "title": "Shadow lag (p50 / p95)",
+        "type": "timeseries"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "`shadow_index` jobs not finished yet, and how long ago the oldest was enqueued, now rather than over the range. Coalescing keeps about one waiting job per realm; a count that keeps growing means the shadow lane has too few workers, or none.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "fixed",
+              "fixedColor": "blue"
+            },
+            "mappings": [],
+            "noValue": "No data",
+            "unit": "none"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "waiting"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "none"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                },
+                {
+                  "id": "displayName",
+                  "value": "Waiting"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "oldest"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                },
+                {
+                  "id": "displayName",
+                  "value": "Oldest"
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 8,
+          "x": 16,
+          "y": 161
+        },
+        "id": 36,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "/.*/",
+            "values": false
+          },
+          "textMode": "auto"
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT count(*) AS waiting,\n       (EXTRACT(EPOCH FROM LOCALTIMESTAMP - min(created_at)) * 1000)::bigint AS oldest\n  FROM jobs j\n WHERE j.job_type = 'shadow_index'\n   AND j.status = 'unfulfilled'\n   AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm));",
+            "refId": "A"
+          }
+        ],
+        "title": "Shadow jobs waiting",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "How far the shadow runs behind indexing: `shadow_index.checked_at - pass_committed_at`, from the commit of the pass that wrote a row to the shadow's verdict on it. A row whose pass is no longer on the ledger has none.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "realm"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 300
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 7,
+          "w": 24,
+          "x": 0,
+          "y": 169
+        },
+        "id": 37,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "p95",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT REGEXP_REPLACE(realm_url, '^https?://', '') AS realm,\n       count(*) AS checks,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY checked_at - pass_committed_at) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY checked_at - pass_committed_at) AS p95\n  FROM shadow_index\n WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n   AND pass_committed_at IS NOT NULL\n   AND ('__all' IN ($realm) OR realm_url IN ($realm))\n GROUP BY 1\n ORDER BY p95 DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Shadow lag by realm",
+        "type": "table"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "What the shadow costs the browser indexer: write-to-queryable latency (as in Write to queryable) of the passes that finished with the shadow on beside those with it off. It counts as on while any `shadow_index` job in the environment is waiting or running, and for the minute before one is enqueued, since every pass enqueues one as it commits. Pick a range that spans a switch, with like traffic on both sides: a busier day moves these numbers too.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisLabel": "write to queryable",
+              "axisPlacement": "auto",
+              "drawStyle": "line",
+              "fillOpacity": 0,
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "showPoints": "always",
+              "spanNulls": false,
+              "stacking": {
+                "mode": "none"
+              }
+            },
+            "mappings": [],
+            "min": 0,
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 10,
+          "x": 0,
+          "y": 176
+        },
+        "id": 38,
+        "options": {
+          "legend": {
+            "calcs": [
+              "mean",
+              "max"
+            ],
+            "displayMode": "table",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "time_series",
+            "rawQuery": true,
+            "rawSql": "WITH shadow AS MATERIALIZED (\n  SELECT created_at - interval '1 minute' AS since, coalesce(finished_at, 'infinity') AS until\n    FROM jobs\n   WHERE job_type = 'shadow_index'\n     AND created_at <= $__timeTo()::timestamp + interval '1 minute'\n     AND coalesce(finished_at, 'infinity') >= $__timeFrom()::timestamp\n), passes AS (\n  SELECT j.finished_at,\n         (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric AS latency,\n         (j.result->'phaseTimings'->>'visitLoopMs')::numeric\n           / NULLIF((j.result->'stats'->>'filesIndexed')::numeric, 0) AS per_file,\n         CASE WHEN EXISTS (SELECT 1 FROM shadow s WHERE j.finished_at BETWEEN s.since AND s.until)\n              THEN 'on' ELSE 'off' END AS shadow\n    FROM jobs j\n   WHERE j.job_type = 'incremental-index'\n     AND j.status = 'resolved'\n     AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n     AND jsonb_array_length(coalesce(j.result->'coalescedCallers', '[]'::jsonb)) > 0\n     AND $__timeFilter(j.finished_at)\n     AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n)\nSELECT $__timeGroupAlias(finished_at, $__interval),\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency) FILTER (WHERE shadow = 'on') AS shadow_on,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency) FILTER (WHERE shadow = 'off') AS shadow_off\n  FROM passes\n GROUP BY 1\n ORDER BY 1;",
+            "refId": "A"
+          }
+        ],
+        "title": "Write-to-queryable p95 with the shadow on and off",
+        "type": "timeseries"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "What the shadow costs the browser indexer: write-to-queryable latency (as in Write to queryable) of the passes that finished with the shadow on beside those with it off. It counts as on while any `shadow_index` job in the environment is waiting or running, and for the minute before one is enqueued, since every pass enqueues one as it commits. Pick a range that spans a switch, with like traffic on both sides: a busier day moves these numbers too. `per_file` is the pass's visit loop over the files it indexed, which leaves out the queue.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "per_file_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "per_file_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 14,
+          "x": 10,
+          "y": 176
+        },
+        "id": 39,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": [
+            {
+              "displayName": "shadow",
+              "desc": true
+            }
+          ]
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH shadow AS MATERIALIZED (\n  SELECT created_at - interval '1 minute' AS since, coalesce(finished_at, 'infinity') AS until\n    FROM jobs\n   WHERE job_type = 'shadow_index'\n     AND created_at <= $__timeTo()::timestamp + interval '1 minute'\n     AND coalesce(finished_at, 'infinity') >= $__timeFrom()::timestamp\n), passes AS (\n  SELECT j.finished_at,\n         (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric AS latency,\n         (j.result->'phaseTimings'->>'visitLoopMs')::numeric\n           / NULLIF((j.result->'stats'->>'filesIndexed')::numeric, 0) AS per_file,\n         CASE WHEN EXISTS (SELECT 1 FROM shadow s WHERE j.finished_at BETWEEN s.since AND s.until)\n              THEN 'on' ELSE 'off' END AS shadow\n    FROM jobs j\n   WHERE j.job_type = 'incremental-index'\n     AND j.status = 'resolved'\n     AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n     AND jsonb_array_length(coalesce(j.result->'coalescedCallers', '[]'::jsonb)) > 0\n     AND $__timeFilter(j.finished_at)\n     AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n)\nSELECT shadow,\n       count(*) AS passes,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY latency) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency) AS p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY per_file) AS per_file_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY per_file) AS per_file_p95\n  FROM passes\n GROUP BY 1\n ORDER BY 1;",
+            "refId": "A"
+          }
+        ],
+        "title": "Shadow overhead",
         "type": "table"
       }
     ],
