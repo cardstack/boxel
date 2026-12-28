@@ -246,8 +246,9 @@ export class Message implements RoomMessageInterface {
     if (!this.body) {
       return this.body;
     }
+    // Sanitized like every other markdown render: a markdown link can carry
+    // a `javascript:` URL that escaping `<` and `>` does not touch.
     return markdownToHtml(escapeHtmlOutsideCodeBlocks(this.body)!, {
-      sanitize: false,
       escapeHtmlInCodeBlocks: true,
       // A person's Shift+Enter in the composer is one newline, and the
       // message shows it as typed. The bot writes markdown, where a single
