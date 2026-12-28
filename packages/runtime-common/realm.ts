@@ -330,6 +330,7 @@ import {
   getCreatedTime,
   getContentMeta,
   getFileMetaForPaths,
+  recordedContentMetaFor,
 } from './file-meta.ts';
 import {
   SYSTEM_AUTHOR,
@@ -3364,33 +3365,28 @@ function computeContentSize(content: string | Uint8Array): number {
   return new TextEncoder().encode(content).byteLength;
 }
 
-async function computeContentSizeFromRef(
-  ref: FileRef,
-): Promise<number | undefined> {
-  try {
-    let content = ref.content;
-    if (typeof content === 'string' || content instanceof Uint8Array) {
-      return computeContentSize(content);
-    }
-    let bytes = await fileContentToBytes({ content });
-    return computeContentSize(bytes);
-  } catch {
-    return undefined;
+// A file's content hash and size from the file itself, for one whose record
+// can't vouch for them (see `recordedContentMetaFor`). The hash is read in
+// bounded ranges where the adapter serves them, and from the whole content
+// otherwise; the size is the adapter's stat where it reports one. `content`
+// is single-use, so it is read at most once.
+async function contentMetaFromDisk(ref: FileRef): Promise<{
+  contentHash: string | undefined;
+  contentSize: number | undefined;
+}> {
+  // A ranged hash needs the size, so one is always there beside it.
+  let rangedHash = await contentHashFromRanges(ref);
+  if (rangedHash !== undefined) {
+    return { contentHash: rangedHash, contentSize: ref.size };
   }
-}
-
-async function computeContentHashFromRef(
-  ref: FileRef,
-): Promise<string | undefined> {
   try {
-    let content = ref.content;
-    if (typeof content === 'string' || content instanceof Uint8Array) {
-      return computeContentHash(content);
-    }
-    let bytes = await fileContentToBytes({ content });
-    return computeContentHash(bytes);
+    let bytes = await fileContentToBytes({ content: ref.content });
+    return {
+      contentHash: computeContentHash(bytes),
+      contentSize: ref.size ?? bytes.byteLength,
+    };
   } catch {
-    return undefined;
+    return { contentHash: undefined, contentSize: ref.size };
   }
 }
 
@@ -21750,17 +21746,28 @@ export class Realm {
       return undefined;
     }
     let createdAt = await this.getCreatedTime(localPath);
-    let persistedMeta = this.#dbAdapter
-      ? await getContentMeta(this.#dbAdapter, this.url, localPath)
-      : { contentHash: undefined, contentSize: undefined };
+    let { contentHash, contentSize } =
+      recordedContentMetaFor(
+        await this.#recordedContentMeta(localPath),
+        fileRef.size,
+      ) ?? (await contentMetaFromDisk(fileRef));
     return await this.#fileMetaDocumentOf(localPath, {
       lastModified: fileRef.lastModified,
       createdAt: createdAt ?? fileRef.lastModified,
-      contentHash:
-        persistedMeta.contentHash ?? (await computeContentHashFromRef(fileRef)),
-      contentSize:
-        persistedMeta.contentSize ?? (await computeContentSizeFromRef(fileRef)),
+      contentHash,
+      contentSize,
     });
+  }
+
+  // The content hash and size the realm recorded the last time it wrote the
+  // file at `localPath`, either undefined where it holds none.
+  async #recordedContentMeta(localPath: LocalPath): Promise<{
+    contentHash: string | undefined;
+    contentSize: number | undefined;
+  }> {
+    return this.#dbAdapter
+      ? await getContentMeta(this.#dbAdapter, this.url, localPath)
+      : { contentHash: undefined, contentSize: undefined };
   }
 
   // The metadata document of a file a run staged (ADR 027 §1.3), derived from
@@ -21856,11 +21863,24 @@ export class Realm {
     // production row, so a card linking the file sees the file's index row at
     // its previous contentHash/contentSize. The indexed values remain as
     // fallbacks for files whose bytes were never hashed at write time.
-    let persistedMeta = this.#dbAdapter
-      ? await getContentMeta(this.#dbAdapter, this.url, localPath)
-      : { contentHash: undefined, contentSize: undefined };
-    let contentHash = persistedMeta.contentHash ?? searchHash;
-    let contentSize = persistedMeta.contentSize ?? searchSize;
+    //
+    // A record is checked against the file's size on disk first, which costs
+    // a stat. One that disagrees describes bytes replaced without the realm
+    // writing them, and so may the indexed values, which an index pass takes
+    // from the record where it can: both are passed over for values read from
+    // the file.
+    let recorded = await this.#recordedContentMeta(localPath);
+    let fileRef =
+      recorded.contentHash !== undefined || recorded.contentSize !== undefined
+        ? await this.#adapter.openFile(localPath)
+        : undefined;
+    let { contentHash, contentSize } =
+      fileRef && !recordedContentMetaFor(recorded, fileRef.size)
+        ? await contentMetaFromDisk(fileRef)
+        : {
+            contentHash: recorded.contentHash ?? searchHash,
+            contentSize: recorded.contentSize ?? searchSize,
+          };
     let adoptsFrom =
       codeRefFromInternalKey(fileEntry.types?.[0]) ??
       (isCodeRef(fileEntry.resource?.meta?.adoptsFrom)
