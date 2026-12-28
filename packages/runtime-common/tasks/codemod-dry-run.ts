@@ -11,7 +11,7 @@ import {
   rri,
   type DBAdapter,
 } from '../index.ts';
-import { indexerVersion } from '../indexer-version.ts';
+import { codemodVersion } from '../indexer-version.ts';
 import {
   enqueueCodemodDryRuns,
   type CodemodDryRunArgs,
@@ -85,7 +85,7 @@ const codemodDryRun: Task<CodemodDryRunArgs, CodemodDryRunResult> = (
     // A run that was cancelled or timed out during its last read stores
     // nothing: a newer run may have stored its report already.
     throwIfJobReleased(jobInfo?.reservationId);
-    let translatorVersion = indexerVersion();
+    let translatorVersion = codemodVersion();
     let state =
       outcome &&
       (await store(dbAdapter, realmURL, {

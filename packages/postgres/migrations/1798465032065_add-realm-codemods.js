@@ -11,8 +11,8 @@ exports.shorthands = undefined;
 //   counts and hashes, never source text or a card's values. Its `files` holds
 //   the content hash of each file it read, and whether the codemod would change
 //   it. Null for a skipped realm.
-// - `translator_version` is the build hash of the code that translated
-//   (`indexerVersion()`).
+// - `translator_version` is the build hash of the codemod and the translator it
+//   runs (`codemodVersion()`).
 // - `applied` lists what was applied, oldest first. A dry run replaces every
 //   other column and leaves this one.
 //

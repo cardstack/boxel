@@ -264,15 +264,15 @@ A `rejected` job is a realm whose files couldn't be read, or whose run failed or
 
 One row per realm that has had a dry run. Deleting the realm deletes it.
 
-| Column               | Meaning                                                                                                                                                                                                         |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `state`              | See below                                                                                                                                                                                                       |
-| `skip_reason`        | Why a `skipped` realm was skipped                                                                                                                                                                               |
-| `report`             | The codemod's report: outcomes, reason codes, counts, module URLs and hashes, never source or card values. `files` has the `contentHash` of each file read and whether it would be `changed`. Null when skipped |
-| `translator_version` | The `indexer_version` of the worker that ran it, which hashes the translator. It doesn't cover the codemod's own files in `runtime-common/codemod`                                                              |
-| `job_id`             | The job that ran it                                                                                                                                                                                             |
-| `dry_run_at`         | When it ran, epoch ms                                                                                                                                                                                           |
-| `applied`            | What was applied to the realm. A dry run never changes it                                                                                                                                                       |
+| Column               | Meaning                                                                                                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `state`              | See below                                                                                                                                                                                                          |
+| `skip_reason`        | Why a `skipped` realm was skipped                                                                                                                                                                                  |
+| `report`             | The codemod's report: outcomes, reason codes, counts, module URLs and hashes, never source or card values. `files` has the `contentHash` of each file read and whether it would be `changed`. Null when skipped    |
+| `translator_version` | The version of the codemod that ran: the worker's `indexer_version`, which covers the translator, then a hash of `runtime-common/codemod`. A row with another value than the newest rows have came from other code |
+| `job_id`             | The job that ran it                                                                                                                                                                                                |
+| `dry_run_at`         | When it ran, epoch ms                                                                                                                                                                                              |
+| `applied`            | What was applied to the realm. A dry run never changes it                                                                                                                                                          |
 
 ### What state is a realm in?
 
@@ -291,6 +291,8 @@ SELECT state, skip_reason, translator_version, to_timestamp(dry_run_at / 1000) A
 | `skipped`          | The realm wasn't read: `repo-backed` (a bootstrap realm, whose files are converted in their repo), `archived`, or `no-local-owner` (no account on this homeserver owns it, so none can read it) |
 
 No row means no dry run has finished for the realm. A row describes the realm's files as they were at `dry_run_at`. Published copies have rows of their own.
+
+**A `converted` field or state doesn't prove that values stay the same.** It says the translator found nothing it can't express. A formula can still give another value than the JavaScript did, mostly for an input the card leaves unset, and the report has no reason for it. With `due`, `note` or a sort key `rank` unset, `new Date(this.due).getTime()` gives 0 (1970) instead of `NaN`, `String(this.note)` gives `"null"` instead of `"undefined"`, and a sort by `a.rank - b.rank` takes the missing key as 0. "Where a translation can still differ" in the `bxl-engine` skill's `references/translator-reasons.md` lists the cases and the guards that avoid them.
 
 ### Why wasn't a definition converted?
 

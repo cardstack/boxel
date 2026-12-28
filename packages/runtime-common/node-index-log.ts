@@ -97,7 +97,7 @@ export interface CodemodDryRunEvent {
   // Files the codemod would change, and files it couldn't read.
   filesToChange?: number;
   filesUnread?: number;
-  // The build hash of the translator (`indexerVersion()`).
+  // The version of the codemod and its translator (`codemodVersion()`).
   translatorVersion: string;
   dryRunMs: number;
 }

@@ -21,7 +21,7 @@ import {
 import { convertRealm } from '@cardstack/runtime-common/codemod/convert-realm';
 import type { RealmReport } from '@cardstack/runtime-common/codemod/realm-report';
 import { computeContentHash } from '@cardstack/runtime-common/content-hash';
-import { setIndexerVersion } from '@cardstack/runtime-common/indexer-version';
+import { setCodemodVersion } from '@cardstack/runtime-common/indexer-version';
 import {
   CODEMOD_DRY_RUN_SLOTS,
   codemodDryRunConcurrencyGroup,
@@ -179,7 +179,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   hooks.beforeEach(async function () {
-    setIndexerVersion(VERSION);
+    setCodemodVersion(VERSION);
     await insertSourceRealmInRegistry(dbAdapter, {
       url: garden,
       diskId: 'garden',
