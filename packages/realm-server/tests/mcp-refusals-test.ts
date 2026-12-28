@@ -96,9 +96,14 @@ import { clearedDepsFor, inProcessHostFor } from './helpers/workspace-list.ts';
 // what its user may read on each, never more than its scopes or its user's
 // permission allow, and loses it on the next call once either is taken away.
 // A read-only connection writes nothing, a connection changes no realm's
-// policy, and none reaches key management, permissions, publishing, realm
-// deletion or a command. The policy gate's counters show when the policy was
-// asked.
+// policy, and none reaches key management or a realm's permissions through
+// the procedures that serve them. Sharing, publishing, archiving, realm
+// deletion and commands are kept from a connection by the connector alone:
+// it has no call for them, and an `/mcp` token is refused on every route
+// outside `/mcp`. Clear admits a `boxel:write` OAuth caller who administers a
+// realm to archive, delete or publish it, as it does a Boxel API token, so
+// the pinned list of the connector's calls is what fences them off. The
+// policy gate's counters show when the policy was asked.
 //
 // The rest of `/mcp`'s refusals are proven beside the code they refuse in:
 // - a token refused at `/mcp` itself is `oauth-provider-mcp-test.ts`'s, and
@@ -113,7 +118,7 @@ import { clearedDepsFor, inProcessHostFor } from './helpers/workspace-list.ts';
 //   against what `RealmAccess` answers for the same call, is
 //   `realm-endpoints/clear-test.ts`'s ("… through /mcp" modules), and the
 //   mapper and its inverse round-tripping every recorded refusal
-//   `refusal-matrix/mapper-test.ts`'s.
+//   `refusal-matrix/mapper-test.ts`'s;
 // - a write from a version that has moved, and a retry of each write tool,
 //   are in each tool's own suite (`mcp-update-cards-test.ts`,
 //   `mcp-create-cards-test.ts`, `mcp-create-files-test.ts`,
@@ -585,12 +590,29 @@ module(basename(import.meta.filename), function (hooks) {
           );
 
           // Sent as a read, the batch is cleared at read, and the batch
-          // itself refuses the entry that writes.
+          // itself refuses the entry that writes. Its read may ask the
+          // policy, as the read alone does, but its write asks nothing more.
+          let beforeRead = consulted(kind);
+          let readAlone = await send('read', [read]);
+          assert.false(
+            isRealmRefusal(readAlone),
+            `${kind}: the read alone is answered: ${JSON.stringify(readAlone)}`,
+          );
+          let readCost =
+            consulted(kind).predicateEvaluations -
+            beforeRead.predicateEvaluations;
+          let beforeBoth = consulted(kind);
           let asRead = await send('read', [read, update]);
           assert.strictEqual(
             isRealmRefusal(asRead) ? asRead.refused : 'saved',
             'invalid-input',
             `${kind}: a batch sent as a read refuses its write`,
+          );
+          assert.strictEqual(
+            consulted(kind).predicateEvaluations -
+              beforeBoth.predicateEvaluations,
+            readCost,
+            `${kind}: no grant was evaluated for the write the batch refused`,
           );
           assert.strictEqual(
             await storedPerson(kind),

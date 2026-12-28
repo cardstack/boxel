@@ -21,8 +21,7 @@ import { boxelApiToken } from './helpers/workspace-list.ts';
 // ============================================================================
 // `boxel_invoke_operation` through `/mcp`, with tokens the provider holds: a
 // declared operation runs and saves, and runs again when retried, an
-// unknown name is answered with the
-// names the caller may run, an operation that sends a request outside the
+// unknown name is answered with the names the caller may run, an operation that sends a request outside the
 // realm is refused, a user the realm's policy grants an operation without
 // `read` runs it, and a `boxel:read` token may not call the tool at all.
 // ============================================================================
