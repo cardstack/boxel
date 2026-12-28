@@ -42,6 +42,8 @@ import {
   readDataKeyStatus,
   startReseal,
 } from './realm-procedures/procedures/data-keys.ts';
+import { startCodemodDryRunsCodec } from './handlers/handle-codemod.ts';
+import { startCodemodDryRuns } from './realm-procedures/procedures/codemod.ts';
 import {
   addSystemKeyCodec,
   listSystemKeysCodec,
@@ -1217,6 +1219,14 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_data-keys/reseal',
     operatorAuthorization(args.realmSecretSeed, 'data-keys', args.serverURL),
     serve(startReseal, server, dataKeyResealCodec),
+  );
+
+  // Starting the BXL codemod's dry run on one realm or on all of them. Only an
+  // operator token for `codemod` reaches it.
+  router.post(
+    '/_codemod/dry-runs',
+    operatorAuthorization(args.realmSecretSeed, 'codemod', args.serverURL),
+    serve(startCodemodDryRuns, server, startCodemodDryRunsCodec),
   );
 
   // System keys: the platform's own vendor keys that `_request-forward`

@@ -31,6 +31,7 @@ import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
 import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
 import type { NodeDefinitions } from './node-definitions/node-definitions.ts';
+import { CODEMOD_DRY_RUN_JOB_TYPE } from './jobs/codemod-dry-run.ts';
 import * as Tasks from './tasks/index.ts';
 import type {
   WorkerArgs,
@@ -183,7 +184,11 @@ export interface Reader {
     opts?: ReadFileOptions,
   ) => Promise<TextFileRef | undefined>;
   readStream: (url: URL) => Promise<StreamFileRef | undefined>;
-  mtimes: () => Promise<{ [url: string]: number }>;
+  // A listing the realm server fails to answer reads as no files, unless the
+  // caller asks for it to throw.
+  mtimes: (opts?: {
+    throwOnFailure?: boolean;
+  }) => Promise<{ [url: string]: number }>;
 }
 
 export interface JobInfo extends JSONTypes.Object {
@@ -466,6 +471,11 @@ export class Worker {
         this.#queue.register(
           SHADOW_INDEX_JOB_TYPE,
           Tasks['shadowIndex'](taskArgs),
+        ),
+      [CODEMOD_DRY_RUN_JOB_TYPE]: () =>
+        this.#queue.register(
+          CODEMOD_DRY_RUN_JOB_TYPE,
+          Tasks['codemodDryRun'](taskArgs),
         ),
       'media-cache-gc': () =>
         this.#queue.register(`media-cache-gc`, Tasks['mediaCacheGc'](taskArgs)),
@@ -1058,7 +1068,7 @@ export function getReader(
         };
       }),
 
-    mtimes: async () => {
+    mtimes: async (opts) => {
       // Env-mode boot race: the realm-server writes its Traefik dynamic
       // route file in `registerService`, but Traefik picks the file up
       // via inotify a short moment later. A worker that begins indexing
@@ -1107,9 +1117,11 @@ export function getReader(
           responseText = '';
         }
         let details = responseText ? `: ${responseText}` : '';
-        console.warn(
-          `mtimes request failed for ${realmURL}_mtimes (${response!.status} ${response!.statusText})${details}`,
-        );
+        let message = `mtimes request failed for ${realmURL}_mtimes (${response!.status} ${response!.statusText})${details}`;
+        if (opts?.throwOnFailure) {
+          throw new Error(message);
+        }
+        console.warn(message);
         return {};
       }
       let {

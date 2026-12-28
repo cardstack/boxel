@@ -296,6 +296,14 @@ const SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSON,
   },
   {
+    label: 'POST /_codemod/dry-runs',
+    lands: 'POST /_codemod/dry-runs',
+    method: 'POST',
+    path: '/_codemod/dry-runs',
+    contentType: SupportedMimeType.JSON,
+    accept: SupportedMimeType.JSON,
+  },
+  {
     label: `GET ${PLATFORM_SECRETS_PATH}`,
     lands: `GET ${PLATFORM_SECRETS_PATH}`,
     method: 'GET',
