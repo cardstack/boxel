@@ -23,6 +23,7 @@ export interface LintThreadRequest {
   filename: string;
   importedTargets?: ImportedTargets;
   check?: LintCheck;
+  final?: boolean;
 }
 
 // A step of the thread's start: when it completed (epoch ms), and the CPU time
@@ -69,6 +70,7 @@ parentPort?.on(
     filename,
     importedTargets,
     check,
+    final,
   }: LintThreadRequest) => {
     let response: LintThreadResponse;
     try {
@@ -82,6 +84,7 @@ parentPort?.on(
               filename,
               (pass) => post({ id, pass }),
               importedTargets,
+              final,
             ),
       };
     } catch (e) {
