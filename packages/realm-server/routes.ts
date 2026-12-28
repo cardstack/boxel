@@ -118,6 +118,7 @@ import {
   identifiesTelemetrySender,
   monitoringAuthorization,
   stripeAuthorization,
+  incomingWebhookAuthorization,
   workerRequestAuthorization,
 } from './middleware/service-callers.ts';
 import handleReindex from './handlers/handle-reindex.ts';
@@ -254,7 +255,8 @@ import {
   deleteWebhookCommand,
   listWebhookCommands,
 } from './realm-procedures/procedures/webhook-commands.ts';
-import handleWebhookReceiverRequest from './handlers/handle-webhook-receiver.ts';
+import { webhookDeliveryCodec } from './handlers/handle-webhook-receiver.ts';
+import { receiveWebhookDelivery } from './realm-procedures/procedures/webhook-delivery.ts';
 import handleRunCommand from './handlers/handle-run-command.ts';
 import { captureCodec } from './handlers/handle-capture.ts';
 import { buildCreatePrerenderAuth } from './prerender/auth.ts';
@@ -1547,10 +1549,8 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.post(
     '/_webhooks/:webhookPath',
-    checksItself(
-      'incoming webhook signature',
-      handleWebhookReceiverRequest(args),
-    ),
+    incomingWebhookAuthorization(args.dbAdapter),
+    serve(receiveWebhookDelivery, server, webhookDeliveryCodec),
   );
 
   return router;
