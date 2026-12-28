@@ -54,7 +54,8 @@ import {
   typeForIndexEntry,
 } from './helpers/indexing.ts';
 import stripScopedCSSAttributes from '@cardstack/runtime-common/helpers/strip-scoped-css-attributes';
-import { basename } from 'path';
+import { basename, join } from 'path';
+import { utimesSync } from 'fs';
 import { createHash } from 'crypto';
 import type { PgAdapter } from '@cardstack/postgres';
 
@@ -5652,6 +5653,7 @@ module(basename(import.meta.filename), function () {
     module('error recovery and deletion', function (hooks) {
       let realm: Realm;
       let adapter: RealmAdapter;
+      let realmPath: string;
 
       async function depsFor(
         url: string,
@@ -5694,10 +5696,16 @@ module(basename(import.meta.filename), function () {
           '*': ['read'],
         },
         fileSystem: makeTestRealmFileSystem(),
-        onRealmSetup({ dbAdapter, testRealm: r, testRealmAdapter }) {
+        onRealmSetup({
+          dbAdapter,
+          testRealm: r,
+          testRealmAdapter,
+          testRealmPath,
+        }) {
           testDbAdapter = dbAdapter;
           realm = r;
           adapter = testRealmAdapter;
+          realmPath = testRealmPath;
         },
       });
 
@@ -6050,6 +6058,66 @@ module(basename(import.meta.filename), function () {
           doc.data.attributes?.contentSize,
           content.length,
           'contentSize reflects the bytes on disk, not the indexed value',
+        );
+      });
+
+      test('a file replaced on disk with a different length is indexed and served with its own contentHash/contentSize', async function (assert) {
+        await realm.write('replaced-note.txt', 'written through the realm');
+        // The write's render pass reads the file too, so it settles before
+        // the file is replaced behind the realm's back.
+        await settlePrerenderHtmlJobs(testDbAdapter, realm.url);
+
+        // Replaced without the realm writing it, as a deploy or an operator
+        // editing the volume would: the realm's record keeps the hash and size
+        // of the bytes it wrote.
+        let replacement = 'replaced on disk by something other than the realm';
+        await adapter.write('replaced-note.txt', replacement);
+        // A modification time apart from the realm's write, so the full
+        // index sees the file changed even when both writes land in the same
+        // second.
+        let replacedAt = new Date('2026-01-01T00:00:00Z');
+        utimesSync(
+          join(realmPath, 'replaced-note.txt'),
+          replacedAt,
+          replacedAt,
+        );
+        realm.__testOnlyClearCaches();
+        await realm.realmIndexUpdater.fullIndex();
+        await settlePrerenderHtmlJobs(testDbAdapter, realm.url);
+
+        let expectedHash = createHash('md5').update(replacement).digest('hex');
+        let [row] = (await testDbAdapter.execute(
+          `SELECT search_doc FROM boxel_index WHERE url = '${testRealm}replaced-note.txt' AND type = 'file'`,
+        )) as { search_doc: Record<string, unknown> | string }[];
+        let searchDoc =
+          typeof row?.search_doc === 'string'
+            ? JSON.parse(row.search_doc)
+            : row?.search_doc;
+        assert.strictEqual(
+          searchDoc?.contentHash,
+          expectedHash,
+          'the index holds the hash of the bytes on disk',
+        );
+        assert.strictEqual(
+          searchDoc?.contentSize,
+          replacement.length,
+          'the index holds the size of the bytes on disk',
+        );
+
+        let response = await fetch(`${testRealm}replaced-note.txt`, {
+          headers: { Accept: SupportedMimeType.FileMeta },
+        });
+        assert.strictEqual(response.status, 200, 'file meta response is ok');
+        let doc = (await response.json()) as LooseSingleCardDocument;
+        assert.strictEqual(
+          doc.data.attributes?.contentHash,
+          expectedHash,
+          'the file meta document carries the hash of the bytes on disk',
+        );
+        assert.strictEqual(
+          doc.data.attributes?.contentSize,
+          replacement.length,
+          'the file meta document carries the size of the bytes on disk',
         );
       });
 
