@@ -14,9 +14,12 @@ import {
 } from './constants.ts';
 import {
   asBxl,
+  distinctDifferences,
   inSourceOrder,
+  omittedGiven,
   translateBody,
   translateHelper,
+  type ArgumentPart,
   type ComputedFieldType,
   type ComputeViaTranslation,
   type ConstantRead,
@@ -24,9 +27,11 @@ import {
   type HelperFunction,
   type HelperNode,
   type ModulePlace,
+  type Omitted,
   type TranslatedFunction,
   type TranslatedHelper,
   type TranslatorReason,
+  type ValueDifference,
 } from './translate.ts';
 
 // A module as authored, and its IR, which says what it imports and exports.
@@ -395,6 +400,47 @@ export class HelperTranslator {
       return [...called];
     };
     include(body);
+    let differences: ValueDifference[] = [];
+    let gathered = new Set<string>();
+    // Takes the differences in a function, and in the helpers it calls, that
+    // happen when it is given `given`.
+    let gather = (
+      { differences: found, calls }: TranslatedFunction,
+      given: ReadonlyMap<ArgumentPart, Omitted>,
+      within?: HelperFunction,
+    ) => {
+      let key = JSON.stringify([
+        within?.module,
+        within?.local,
+        [...given.keys()].sort(),
+      ]);
+      if (gathered.has(key)) {
+        return;
+      }
+      gathered.add(key);
+      for (let { kind, module = within?.module, when } of found) {
+        if (omittedGiven(when, given)) {
+          differences.push(
+            module === undefined || module === home.ir.moduleURL
+              ? { kind }
+              : { kind, module },
+          );
+        }
+      }
+      for (let { helper, discarded, given: passed } of calls) {
+        if (!discarded) {
+          let parts = [...passed.keys()].filter((part) =>
+            omittedGiven(passed.get(part), given),
+          );
+          gather(
+            translationOf(helper),
+            new Map(parts.map((part) => [part, true])),
+            helper,
+          );
+        }
+      }
+    };
+    gather(body, new Map());
     return {
       status: 'translated',
       formula: {
@@ -404,6 +450,7 @@ export class HelperTranslator {
       },
       helpers,
       constants: [...constants.values()],
+      differences: distinctDifferences(differences),
     };
   }
 

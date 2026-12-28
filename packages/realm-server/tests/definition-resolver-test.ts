@@ -13,7 +13,11 @@ import {
   type FieldDefinition,
   type ModuleDefinitionResult,
 } from '@cardstack/runtime-common';
-import { definitionProblems } from '@cardstack/runtime-common/definition-resolver/definition-markers';
+import {
+  definitionMarkers,
+  definitionProblems,
+} from '@cardstack/runtime-common/definition-resolver/definition-markers';
+import { importedTargets } from '@cardstack/runtime-common/definition-resolver/imported-targets';
 import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
 import type {
   PlatformIconSpecifier,
@@ -710,8 +714,9 @@ export class AsType extends CardDef { @field f = contains(Hidden, { computeVia: 
       });
     });
 
-    // Lint judges a formula with only the module it is in. What it reports has
-    // to hold whatever the helpers it can't see are.
+    // Lint judges a formula with the module it is in, and what it could look up
+    // of the helpers from others. Without that, what it reports has to hold
+    // whatever those helpers are.
     test('rejects every formula lint reports', async function (assert) {
       let helpers = `
 import { fx, jq } from '@cardstack/bxl';
@@ -721,6 +726,8 @@ export const rate = jq\`def rate: 0.2;\`;
 export const since = jq\`def since(d): now - d;\`;
 export const sum = jq\`def sum(a; b): a + b;\`;
 export const loop = jq\`def loop(n): loop(n);\`;
+export const broken = jq\`def broken(n): (n;\`;
+export const pair = jq\`def pair(n): n; def other: 1;\`;
 `;
       // Each formula with the code it is rejected with.
       let formulas: [string, string][] = [
@@ -739,9 +746,11 @@ export const loop = jq\`def loop(n): loop(n);\`;
         ['bxl.with({ since })`since(Price)`', 'derive-call-banned'],
         ['bxl.with({ sum })`sum(Price; 1)`', 'helper-shadows-builtin'],
         ['bxl.with({ loop })`loop(Price)`', 'recursive-helper'],
+        ['bxl.with({ broken })`broken(Price)`', 'bxl-syntax'],
+        ['bxl.with({ pair })`pair(Price)`', 'helper-not-one-def'],
       ];
-      // What each formula is: the resolver's answer, and lint's when the
-      // helpers are in the formula's module and when they are in another.
+      // What each formula is: the resolver's answer, lint's from the module
+      // alone, and lint's with what its imports were found to be.
       let judge = async (imported: boolean) => {
         let source = `
 ${CARD_API}
@@ -750,7 +759,7 @@ import { bxl } from '@cardstack/bxl';
 ${
   imported
     ? `import { fx, jq } from '@cardstack/bxl';
-import { twice, pick, rate, since, sum, loop } from './helpers';`
+import { twice, pick, rate, since, sum, loop, broken, pair } from './helpers';`
     : helpers
 }
 export const local = fx\`def local(n): twice(n) + 1;\`;
@@ -762,29 +771,40 @@ ${formulas
   .join('\n')}
 `;
         let files = { 'a.gts': source, 'helpers.ts': helpers };
-        let { ir } = await readModule(`${REALM}a.gts`, source);
+        let module = await readModule(`${REALM}a.gts`, source);
+        let { ir } = module;
+        let targets = await importedTargets(
+          module,
+          contextFor(REALM, files).lookupModule,
+        );
         return await Promise.all(
           formulas.map(async (_, i) => {
             let name = `C${i}`;
             let resolved = reasonsOf(await resolveOne(files, 'a.gts', name));
             // Lint is given the one card, since it reports a fault in a helper
             // once for the whole module.
-            let linted = definitionProblems({
+            let card = {
               ...ir,
               classes: ir.classes.filter(({ local }) => local === name),
-            });
+            };
             return [
-              resolved.map(({ code }) => code),
-              linted.map(({ code }) => code),
-            ];
+              resolved,
+              definitionProblems(card),
+              definitionProblems(card, targets),
+            ].map((found) => found.map(({ code }) => code));
           }),
         );
       };
       let [here, elsewhere] = [await judge(false), await judge(true)];
       for (let [i, [formula, expected]] of formulas.entries()) {
         let codes = expected === 'accepted' ? [] : [expected];
-        assert.deepEqual(here[i], [codes, codes], formula);
-        assert.deepEqual(elsewhere[i][0], codes, `${formula}, imported`);
+        assert.deepEqual(here[i], [codes, codes, codes], formula);
+        let [resolved, , lookedUp] = elsewhere[i];
+        assert.deepEqual(
+          [resolved, lookedUp],
+          [codes, codes],
+          `${formula}, imported`,
+        );
       }
       // An imported helper hides only the faults it could explain.
       assert.deepEqual(
@@ -802,6 +822,238 @@ ${formulas
           ].includes(formula),
         ),
       );
+    });
+
+    test('rejects each class lint says is not a definition, and no other', async function (assert) {
+      let files: Record<string, string> = {
+        'fields.gts': `
+${CARD_API}
+import { Packaged } from 'some-package';
+import { looped } from './a';
+export class Good extends FieldDef { @field s = contains(StringField); }
+export class Leaves extends Packaged {}
+export class Panel extends Packaged { @tracked open = false; }
+export class Plain {}
+export class Derived extends Plain {}
+export class Made extends make(FieldDef) {}
+export const notClass = () => looped;
+export const Alias = Good;
+export { Packaged };
+export { default as Text } from '@cardstack/base/string';
+`,
+        'index.gts': `export * from './fields'; export { Good as Renamed } from './index';`,
+      };
+      // Each class body's codes. Lint gives them all but those marked as
+      // another module's to report.
+      let cases: [string, string[], 'elsewhere'?][] = [
+        ['extends CardDef { @field f = contains(Good); }', []],
+        ['extends CardDef { @field f = contains(ns.Good); }', []],
+        ['extends CardDef { @field f = contains(Text); }', []],
+        ['extends Good {}', []],
+        [
+          'extends CardDef { @field f = contains(Packaged); }',
+          ['non-realm-definition'],
+        ],
+        [
+          'extends CardDef { @field f = contains(Direct); }',
+          ['non-realm-definition'],
+        ],
+        [
+          'extends CardDef { @field f = linksTo(() => Leaves); }',
+          ['non-realm-definition'],
+        ],
+        [
+          'extends CardDef { @field f = contains(ns.Leaves); }',
+          ['non-realm-definition'],
+        ],
+        [
+          'extends Leaves { @field f = contains(StringField); }',
+          ['non-realm-definition'],
+        ],
+        [
+          'extends Direct { @field f = contains(StringField); }',
+          ['non-realm-definition'],
+        ],
+        // Neither is a definition, so there is nothing to reject.
+        ['extends Direct {}', []],
+        ['extends Panel { static icon = Good; }', []],
+        [
+          'extends CardDef { @field f = contains(notClass); }',
+          ['class-factory'],
+        ],
+        ['extends CardDef { @field f = contains(Alias); }', ['class-factory']],
+        [
+          'extends CardDef { @field f = contains(Derived); }',
+          ['class-factory'],
+        ],
+        ['extends CardDef { @field f = contains(Mine); }', ['class-factory']],
+        [
+          'extends CardDef { @field f = contains(Made); }',
+          ['non-literal-extends'],
+          'elsewhere',
+        ],
+        [
+          'extends CardDef { @field f = contains(FieldDef, { computeVia: bxl(jq`{}`, { as: Good }) }); }',
+          [],
+        ],
+        ...['Panel', 'notClass', 'Direct', 'Mine', 'Hidden', 'Shown'].map(
+          (as): [string, string[]] => [
+            `extends CardDef { @field f = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: ${as} }) }); }`,
+            as === 'Shown' ? [] : ['bxl-options'],
+          ],
+        ),
+        [
+          'extends CardDef { @field h = contains(Hidden); @field f = contains(FieldDef, { computeVia: bxl(jq`{}`, { as: Hidden }) }); }',
+          [],
+        ],
+      ];
+      files['a.gts'] = `
+${CARD_API}
+import { bxl, jq } from '@cardstack/bxl';
+import { Packaged as Direct } from 'some-package';
+import { Good, Packaged, Leaves, Panel, Derived, Made, Text, Alias, notClass } from './index';
+import * as ns from './index';
+class Mine {}
+class Hidden extends FieldDef {}
+export class Shown extends FieldDef {}
+export const looped = 1;
+${cases.map(([body], i) => `export class C${i} ${body}`).join('\n')}
+`;
+      let module = await readModule(`${REALM}a.gts`, files['a.gts']);
+      let { lookupModule } = contextFor(REALM, files);
+      let targets = await importedTargets(module, lookupModule);
+      let shared = ['Mine', 'Hidden', 'Shown'];
+      let resolved = await resolveAll(files, 'a.gts');
+      for (let [i, [body, codes, reportedBy]] of cases.entries()) {
+        let entry = resolved[`C${i}`];
+        assert.deepEqual(
+          // A class that isn't a definition has no entry.
+          entry
+            ? 'error' in entry
+              ? [entry.error.message]
+              : reasonsOf(entry.definition).map(({ code }) => code)
+            : [],
+          codes as any,
+          `the resolver: ${body}`,
+        );
+        let ir = {
+          ...module.ir,
+          classes: module.ir.classes.filter(
+            ({ local }) => local === `C${i}` || shared.includes(local),
+          ),
+        };
+        assert.deepEqual(
+          [
+            ...definitionMarkers(ir, targets).map(({ reason }) => reason),
+            ...definitionProblems(ir, targets).map(({ code }) => code),
+          ],
+          (reportedBy ? [] : codes) as any,
+          `lint: ${body}`,
+        );
+      }
+
+      // A module that can't be had leaves only what depends on it unsaid.
+      delete files['fields.gts'];
+      assert.deepEqual(
+        await importedTargets(module, contextFor(REALM, files).lookupModule),
+        {},
+      );
+    });
+
+    test('rejects what lint reports in a class the module keeps to itself, and nothing lint leaves out', async function (assert) {
+      let files: Record<string, string> = {
+        'parts.gts': `import { Packaged } from 'some-package'; export class Fancy extends Packaged {}`,
+        'helpers.ts': `import { jq } from '@cardstack/bxl'; export const since = jq\`def since(d): now - d;\`;`,
+      };
+      // Each module with the codes of its exported definitions.
+      let cases: [string, string[]][] = [
+        // Everything wrong in the parent is declared again.
+        [
+          `class B extends CardDef {
+  static icon = makeIcon();
+  @field type = contains(Fancy);
+  @field js = contains(StringField, { computeVia() { return document.title; } });
+  @field formula = contains(StringField, { computeVia: bxl.with({ since })\`since(Type)\` });
+  @field as = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Fancy }) });
+  @field held = contains(OnlyHeldByParent);
+}
+class OnlyHeldByParent extends FieldDef { @field type = contains(Fancy); }
+class Icon {}
+export class C extends B {
+  static icon = Icon;
+  @field type = contains(StringField);
+  @field js = contains(StringField);
+  @field formula = contains(StringField);
+  @field as = contains(StringField);
+  @field held = contains(StringField);
+}`,
+          [],
+        ],
+        // One of two definitions still has the parent's field.
+        [
+          `class B extends CardDef { @field type = contains(Fancy); }
+export class C extends B { @field type = contains(StringField); }
+export class D extends B {}`,
+          ['non-realm-definition'],
+        ],
+        ['class Unused extends CardDef { @field type = contains(Fancy); }', []],
+        [
+          `class Held extends FieldDef { @field type = contains(Fancy); }
+export class C extends CardDef { @field held = contains(Held); }`,
+          ['non-realm-definition'],
+        ],
+        // The field that holds the shape is declared again with another type.
+        [
+          `class Shape extends FieldDef {}
+class B extends CardDef { @field shape = contains(Shape); }
+export class C extends B {
+  @field shape = contains(StringField);
+  @field made = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Shape }) });
+}`,
+          ['bxl-options'],
+        ],
+        [
+          `class B extends FieldDef { static [fieldSerializer] = 'no-such-serializer'; }
+export class C extends B { static [fieldSerializer] = 'date'; }`,
+          [],
+        ],
+      ];
+      for (let [body, codes] of cases) {
+        files['a.gts'] = `
+${CARD_API}
+import { fieldSerializer } from '@cardstack/runtime-common';
+import { bxl, jq } from '@cardstack/bxl';
+import { Fancy } from './parts';
+import { since } from './helpers';
+${body}
+`;
+        let module = await readModule(`${REALM}a.gts`, files['a.gts']);
+        let targets = await importedTargets(
+          module,
+          contextFor(REALM, files).lookupModule,
+        );
+        let resolved = Object.values(await resolveAll(files, 'a.gts'));
+        let resolverCodes = resolved.flatMap((entry) =>
+          'error' in entry
+            ? [entry.error.message]
+            : reasonsOf(entry.definition).map(({ code }) => code),
+        );
+        assert.deepEqual(
+          [...new Set(resolverCodes)],
+          codes as any,
+          `the resolver: ${body}`,
+        );
+        assert.deepEqual(
+          [
+            ...definitionMarkers(module.ir, targets).map(
+              ({ reason }) => reason,
+            ),
+            ...definitionProblems(module.ir, targets).map(({ code }) => code),
+          ],
+          codes as any,
+          `lint: ${body}`,
+        );
+      }
     });
 
     test('gives a JavaScript computed field the formula its body translates to', async function (assert) {

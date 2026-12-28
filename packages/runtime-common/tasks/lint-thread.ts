@@ -6,7 +6,7 @@
 // check is a single pass and posts none.
 import { parentPort } from 'node:worker_threads';
 
-import type { ImportedHelperNames } from '../definition-resolver/helper-names.ts';
+import type { ImportedTargets } from '../definition-resolver/imported-targets.ts';
 import type { LintCheck } from '../lint-headers.ts';
 
 import {
@@ -21,7 +21,7 @@ export interface LintThreadRequest {
   id: number;
   source: string;
   filename: string;
-  helperNames?: ImportedHelperNames;
+  importedTargets?: ImportedTargets;
   check?: LintCheck;
   final?: boolean;
 }
@@ -68,7 +68,7 @@ parentPort?.on(
     id,
     source,
     filename,
-    helperNames,
+    importedTargets,
     check,
     final,
   }: LintThreadRequest) => {
@@ -78,12 +78,12 @@ parentPort?.on(
       response = {
         id,
         result: check
-          ? await checkDefinitions(source, filename, helperNames)
+          ? await checkDefinitions(source, filename, importedTargets)
           : await lintOne(
               source,
               filename,
               (pass) => post({ id, pass }),
-              helperNames,
+              importedTargets,
               final,
             ),
       };

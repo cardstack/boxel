@@ -47,3 +47,8 @@ export function definitionsNotCheckedNote(
   }
   return `${FG_YELLOW}Note:${RESET} the card definitions in ${file} couldn't be checked as written, so the line of any problem with them is its line after autofix: ${reason}`;
 }
+
+/** Says that a file's definitions were checked without what they import. */
+export function importsNotCheckedNote(file: string, reason: string): string {
+  return `${FG_YELLOW}Note:${RESET} the card definitions in ${file} were checked without the modules they import, so a problem that only those show isn't listed: ${reason}. Lint it again in a moment.`;
+}

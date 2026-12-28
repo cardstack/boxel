@@ -392,7 +392,7 @@
   "realm-endpoints/indexing-errors-test.ts": 47.2,
   "realm-endpoints/info-test.ts": 106.5,
   "realm-endpoints/invalidate-urls-test.ts": 13,
-  "realm-endpoints/lint-imported-helpers-test.ts": 19.1,
+  "realm-endpoints/lint-imports-test.ts": 19.1,
   "realm-endpoints/lint-test.ts": 77.1,
   "realm-endpoints/markdown-test.ts": 20.7,
   "realm-endpoints/module-definitions-test.ts": 5.5,

@@ -584,7 +584,8 @@ needs a `name` on its issue, or its violations are reported at the whole
 formula, and a new code needs a message in the rule and an entry in
 `docs/card-definition-syntax.md`.
 
-Lint has only one module, so it names the helpers imported from others in
+Lint may not have the helpers a module imports: an editor looks none up, and
+`_lint` can't follow every import. It names those it lacks in
 `unreadHelpers`. A violation one of them could explain is left out: a call by that name, whatever its arguments, and a call to another helper that is only out of order. A name also compiles differently when it is a helper without parameters, and either way can fail to parse where the other doesn't (`Tags[net: 3]`, `End + 1`). So `bxl-syntax` is reported only when the formula fails for every combination of the unread helpers it names, and never when it names more than six. Reporting a formula the resolver accepts is the failure to avoid
 here, so a new violation has to hold for every helper the unread one could be.
 
@@ -1194,12 +1195,16 @@ the `bxl-codemod` skill says how to use it.
   `canWriteRealm` true for the other. `files` then has the other realm's
   modules too, each with its `realm`, and those are written first. Once the
   helper is there, this realm converts with no such permission.
-- **It comments what module-local checks find:** the translator's reasons, the
-  parser's markers, and what `definitionProblems` finds wrong with a name or
-  inside a formula, as lint does. It doesn't run the definition resolver, so a
-  reason that takes more than one module to find, such as `non-realm-definition`
-  or a fault inside an imported helper, isn't in the report. `converted` says the codemod has nothing left to do in a
-  definition, not that the definition routes to Node.
+- **It comments what lint finds:** the translator's reasons, the parser's
+  markers, and what `definitionProblems` finds wrong with a name, a class or a
+  formula, given what the module's imports lead to. It doesn't run the
+  definition resolver, so a reason a definition gets from a class in another
+  module, such as a parent's `non-literal-display-name`, is in the report only
+  for that class. A fault inside an imported helper is the exception: each field
+  that passes the helper has the reason, which names the helper's module, and
+  the comment goes in that module when it is one to convert. `converted` says
+  the codemod has nothing left to do in a definition, not that the definition
+  routes to Node.
 
 The report is plain data. `realmReportMarkdown` in `codemod/realm-report.ts`
 renders it for the realm's owner. It holds names, module URLs, codes, counts and
@@ -1231,10 +1236,46 @@ A definition's `outcome` is one of:
 A field's `outcome` is `converted` or `left`, with its `reasons`, and `inlined`,
 the `module` and `name` of each constant whose value its formula or a helper it
 calls was written with. A later edit to one doesn't reach the field. A converted
-field can have reasons too, for another of its options. A reason is a `code`,
+field also has `differsWhenEmpty`, described below, and can have reasons too, for
+another of its options. A reason is a `code`,
 and a `module` when it isn't in the definition's own: the module of a shared
 function that can't be translated, the one that may change a table, or the one
 that needs the helper.
+
+`differsWhenEmpty` says how a converted field's value can differ from the
+JavaScript's when the card's JSON omits something it reads. Each entry has a
+`kind`, and a `module` when a shared function in another module does it:
+
+- `date`, `number`, `comparison` and `sort`: the formula makes 1970 or 0 of the
+  value, where JavaScript has an invalid date or `NaN`.
+- `text`: the formula says "null" where JavaScript says "undefined".
+
+The translator finds them (`differences` on its result) as it translates. It
+lists a field only when no guard rules the empty value out and the result can
+differ, because most converted fields read something that could be empty and a
+list of them all would bury the few to fix:
+
+- **It follows guards:** `??`, `||`, `&&`, `?:`, an `if` around the code, and one
+  that returns or continues before it. `Translator.present` holds the paths that
+  can't be empty at the point it has reached.
+- **It skips a use that gives the same result for `NaN` and 0,** such as
+  `this.price > 0`, `this.due > '2024-01-01'` or a product that is only tested
+  (`zeroAlike`).
+- **It follows a value through shared functions,** as an argument, an item of a
+  list, or a result (`Held.omitted`), so a function is listed only for a call
+  that can give it an empty value.
+- **It doesn't follow a guard on another name for the value.** These are listed
+  though they need no change: `const p = this.price; if (!p) { return 0; }`
+  before a use of `this.price`, a test held in a variable
+  (`const has = !!this.price`), and a `case` of a `switch`.
+- **It doesn't follow a guard on how long a list is,** such as
+  `this.tags.length > 0` before `this.tags[0]`. Any item read by its index can be
+  past the end.
+- **It doesn't follow a guard that depends on which items a list holds,** such as
+  a `filter` on a property before a sum, so a few listed fields need no change.
+
+A stored report without `differsWhenEmpty` was made before the codemod checked
+for it, which doesn't mean there is nothing to list.
 
 Its tests are in `realm-server/tests/convert-realm-test.ts`, and need no stack.
 

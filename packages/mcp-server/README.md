@@ -129,7 +129,8 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
   size limit, with `definitionSyntaxCount` where they were cut and
   `definitionSyntaxUnlisted` naming each file left with none listed. A file lint
   skipped as too large, or for want of memory, is saved too and named in
-  `notLinted` with the reason. Each file
+  `notLinted` with the reason, as is one lint checked without the modules it
+  imports, because it gave up on looking them up, in `importsNotChecked`. Each file
   is written as autofix left it. After the save, each `.json` is read back
   while the write is checked, since the realm stores a card document as it
   formats it, and each file autofix changed, for its version. Files saved
@@ -165,8 +166,8 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
   `lint-unavailable`, and a caller the realm won't lint for (one its policy
   admits) as `lint-unavailable-for-access`; text autofix changed comes back as
   `lintFixed`, and unsupported card definition syntax, which is saved, as
-  `definitionSyntax`, and a skipped lint as `notLinted`, as for
-  `boxel_create_files`. An edit that leaves a
+  `definitionSyntax`, a skipped lint as `notLinted`, and one without the
+  file's imports as `importsNotChecked`, as for `boxel_create_files`. An edit that leaves a
   `.json` file that parsed unparseable is refused `invalid-input`. It saves through the write core with `writeSource`,
   sending the version as `ifMatch`, which the realm refuses a stale write by.
 - `boxel_update_cards` (`boxel:write`): named fields and links on up to 200

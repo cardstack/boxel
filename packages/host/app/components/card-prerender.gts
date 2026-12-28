@@ -863,12 +863,17 @@ export default class CardPrerender extends Component {
         // the render about what the card is.
         doc = JSON.parse(cardSource.source) as LooseSingleCardDocument;
       } else {
-        let response = await this.network.authedFetch(url, {
-          method: 'GET',
-          headers: {
-            Accept: SupportedMimeType.CardSource,
+        // The instance's own file, as the render route reads it: a bare card id
+        // would resolve to a module that shares its path.
+        let response = await this.network.authedFetch(
+          url.endsWith('.json') ? url : `${url}.json`,
+          {
+            method: 'GET',
+            headers: {
+              Accept: SupportedMimeType.CardSource,
+            },
           },
-        });
+        );
         if (!response.ok) {
           return;
         }
