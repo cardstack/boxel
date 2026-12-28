@@ -246,7 +246,6 @@ export class ComponentSpecimens extends GlimmerComponent {
       <:before>
         <RadioInput
           @groupDescription='Roast'
-          @name='comp-roast-before'
           @items={{ROAST_ITEMS}}
           @checkedId={{this.roast}}
           as |item|
@@ -259,7 +258,6 @@ export class ComponentSpecimens extends GlimmerComponent {
       <:after>
         <RadioGroup
           @label='Roast'
-          @name='comp-roast-after'
           @options={{ROASTS}}
           @value={{this.roast}}
           @onValueChange={{this.setRoast}}

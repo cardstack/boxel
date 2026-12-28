@@ -253,7 +253,7 @@
       },
       "tool": {
         "codeRef": {
-          "module": "@cardstack/boxel-host/commands/show-card",
+          "module": "@cardstack/boxel-host/tools/show-card",
           "name": "default"
         },
         "requiresApproval": true
