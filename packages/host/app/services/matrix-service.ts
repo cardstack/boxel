@@ -208,6 +208,9 @@ const UNREACHABLE_RETRY_INTERVAL_MS = 10_000;
 const MAX_UNREACHABLE_RETRY_ATTEMPTS = 6;
 // How long logout waits for pending card saves before signing out anyway.
 const LOGOUT_SAVE_FLUSH_TIMEOUT_MS = 5_000;
+// How long a room state write may take. It holds the room's lock, so one that
+// never answers would block every later write to the room.
+const STATE_EVENT_TIMEOUT_MS = 10_000;
 
 // Whether Get started's steps are open, and if so minimized.
 type GetStartedSteps = Pick<
@@ -3254,7 +3257,9 @@ export default class MatrixService extends Service {
   ) {
     let roomData = this.ensureRoomData(roomId);
     await roomData.mutex.dispatch(async () => {
-      return this.client.sendStateEvent(roomId, eventType, content, stateKey);
+      return this.client.sendStateEvent(roomId, eventType, content, stateKey, {
+        localTimeoutMs: STATE_EVENT_TIMEOUT_MS,
+      });
     });
   }
 
@@ -3288,6 +3293,7 @@ export default class MatrixService extends Service {
         eventType,
         newContent,
         stateKey,
+        { localTimeoutMs: STATE_EVENT_TIMEOUT_MS },
       );
     });
   }
@@ -3521,7 +3527,7 @@ export default class MatrixService extends Service {
     let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides, {
       systemCard,
     });
-    await this.client.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
+    await this.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
       model,
       toolsSupported: caps.toolsSupported,
       reasoningEffort: caps.reasoningEffort,

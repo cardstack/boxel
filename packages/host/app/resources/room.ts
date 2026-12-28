@@ -186,6 +186,8 @@ export class RoomResource extends Resource<Args> {
   // that updates immediately after the user selects the LLM.
   @tracked private llmBeingActivated: string | undefined;
   @tracked private llmModeBeingActivated: LLMMode | undefined;
+  // A model write may still change the room, so `activeLLM` can be out of date.
+  private hasUnconfirmedLLMWrite = false;
   @service declare private matrixService: MatrixService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private toolService: ToolService;
@@ -626,7 +628,7 @@ export class RoomResource extends Resource<Args> {
     // may configure the same model differently.
     let systemCard = this.matrixService.systemCard;
     await this.processing;
-    if (this.activeLLM === key) {
+    if (!this.hasUnconfirmedLLMWrite && this.activeLLM === key) {
       return;
     }
     this.llmBeingActivated = key;
@@ -659,6 +661,7 @@ export class RoomResource extends Resource<Args> {
         }
       }
 
+      this.hasUnconfirmedLLMWrite = true;
       await this.matrixService.sendActiveLLMEvent(
         this.matrixRoom.roomId,
         modelId,
@@ -673,6 +676,7 @@ export class RoomResource extends Resource<Args> {
       if (remainingRetries === 0) {
         throw new Error('Failed to activate LLM');
       }
+      this.hasUnconfirmedLLMWrite = false;
     } finally {
       this.llmBeingActivated = undefined;
     }

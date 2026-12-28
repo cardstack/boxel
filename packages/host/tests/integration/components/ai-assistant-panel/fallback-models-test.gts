@@ -1,4 +1,4 @@
-import { click, waitFor, waitUntil } from '@ember/test-helpers';
+import { click, find, settled, waitFor, waitUntil } from '@ember/test-helpers';
 
 import GlimmerComponent from '@glimmer/component';
 
@@ -29,6 +29,7 @@ import {
   withCachedRealmSetup,
 } from '../../../helpers';
 import { setupMockMatrix } from '../../../helpers/mock-matrix';
+import { MockClient } from '../../../helpers/mock-matrix/_client';
 import { renderComponent } from '../../../helpers/render-component';
 import { setupRenderingTest } from '../../../helpers/setup';
 
@@ -339,5 +340,122 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
           `picker shows ${row.displayName} from the curated fallback list`,
         );
     }
+  });
+
+  module('switching models twice', function (hooks) {
+    const [ORIGINAL, FIRST, SECOND] = DEFAULT_FALLBACK_MODELS.map(
+      (m) => m.modelId,
+    );
+
+    let sendStateEvent = MockClient.prototype.sendStateEvent;
+    let releaseFirstWrite: () => void;
+    let requestedModels: string[];
+
+    hooks.beforeEach(function () {
+      requestedModels = [];
+    });
+
+    hooks.afterEach(function () {
+      releaseFirstWrite();
+      MockClient.prototype.sendStateEvent = sendStateEvent;
+    });
+
+    // Holds the first model write until `releaseFirstWrite()`. With
+    // `neverAnswers`, the write only ends by the request timeout it was sent
+    // with, which passes at once.
+    function holdFirstModelWrite({ neverAnswers = false } = {}) {
+      let held = new Promise<void>((resolve) => (releaseFirstWrite = resolve));
+      MockClient.prototype.sendStateEvent = async function (
+        this: MockClient,
+        ...args: any[]
+      ) {
+        let [, eventType, content, , opts] = args;
+        if (eventType === APP_BOXEL_ACTIVE_LLM) {
+          requestedModels.push(content.model);
+          if (requestedModels.length === 1) {
+            if (neverAnswers && opts?.localTimeoutMs) {
+              throw new Error('request timed out');
+            }
+            await held;
+          }
+        }
+        return (sendStateEvent as any).apply(this, args);
+      } as typeof sendStateEvent;
+    }
+
+    // Not `click()`: it waits for the app to settle, which it can't do while a
+    // write is held.
+    async function pickModel(modelId: string) {
+      find('[data-test-llm-select-selected]')!
+        .closest<HTMLElement>('[data-test-pill-menu-button]')!
+        .click();
+      let option = `[data-test-llm-select-item="${modelId}"] [data-test-llm-select-option-button]`;
+      await waitFor(option);
+      (find(option) as HTMLElement).click();
+      await waitFor(`[data-test-llm-select-selected="${modelId}"]`);
+    }
+
+    async function renderPanelOnOriginalModel() {
+      let roomId = await renderAiAssistantPanel();
+      await getMatrixService().sendActiveLLMEvent(roomId, ORIGINAL);
+      await waitFor(`[data-test-llm-select-selected="${ORIGINAL}"]`);
+      return roomId;
+    }
+
+    let modelOf = (roomId: string) =>
+      getRoomState(roomId, APP_BOXEL_ACTIVE_LLM, '')?.model;
+
+    test('the room ends on the second model when the first write is slow', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      holdFirstModelWrite();
+
+      await pickModel(FIRST);
+      await waitUntil(() => requestedModels.length === 1);
+      await pickModel(SECOND);
+      assert
+        .dom('[data-test-llm-select-selected]')
+        .hasAttribute(
+          'data-test-llm-select-selected',
+          SECOND,
+          'the picker shows the second model while the first write is held',
+        );
+
+      releaseFirstWrite();
+      await waitUntil(() => requestedModels.length === 2);
+      await settled();
+      assert.deepEqual(requestedModels, [FIRST, SECOND]);
+      assert.strictEqual(modelOf(roomId), SECOND, 'the room is on the second');
+      assert
+        .dom('[data-test-llm-select-selected]')
+        .hasAttribute('data-test-llm-select-selected', SECOND);
+    });
+
+    test('the second model is written when the first write never answers', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      holdFirstModelWrite({ neverAnswers: true });
+
+      getMatrixService()
+        .sendActiveLLMEvent(roomId, FIRST)
+        .catch(() => {});
+      await waitUntil(() => requestedModels.length === 1);
+      await pickModel(SECOND);
+
+      await waitUntil(() => modelOf(roomId) === SECOND);
+      assert.deepEqual(requestedModels, [FIRST, SECOND]);
+    });
+
+    test('the room ends on its original model when that is picked again during a switch', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      holdFirstModelWrite();
+
+      await pickModel(FIRST);
+      await waitUntil(() => requestedModels.length === 1);
+      await pickModel(ORIGINAL);
+
+      releaseFirstWrite();
+      await settled();
+      await waitUntil(() => modelOf(roomId) === ORIGINAL);
+      assert.deepEqual(requestedModels, [FIRST, ORIGINAL]);
+    });
   });
 });
