@@ -1112,6 +1112,97 @@ export class Person extends CardDef { static displayName='Person';
         }
       });
 
+      test('a check of a source that does not import a platform name it uses says so, and nothing else', async function (assert) {
+        process.env.INDEXING_STAGE = 'node-only';
+        let thread = new LintThread();
+        try {
+          for (let [imported, names, line, column] of [
+            // Without `field` no definition is recognized, and without
+            // `contains` every field looks like it has the wrong value.
+            ['CardDef, contains', ['field'], 5, 8],
+            ['CardDef, field', ['contains'], 5, 21],
+            ['CardDef', ['field', 'contains'], 5, 8],
+          ] as const) {
+            let source = UNFORMATTED.replace(
+              'CardDef, contains, field',
+              imported,
+            );
+            let { messages, ...result } = await lintArgs(
+              { source, filename: 'person.gts', check: 'definitions' },
+              thread,
+            );
+            assert.deepEqual(
+              result,
+              {
+                passed: false,
+                output: source,
+                fixed: false,
+                stage: 'node-only',
+              },
+              imported,
+            );
+            assert.deepEqual(
+              messages.map(({ ruleId, severity, line, column, code }) => ({
+                ruleId,
+                severity,
+                line,
+                column,
+                code,
+              })),
+              [
+                {
+                  ruleId: '@cardstack/boxel/missing-card-api-import',
+                  severity: 2,
+                  line,
+                  column,
+                  code: undefined,
+                },
+              ],
+              imported,
+            );
+            assert.true(
+              messages[0].message.endsWith(
+                `Not imported: ${names.map((name) => `\`${name}\``).join(', ')}.`,
+              ),
+              messages[0].message,
+            );
+          }
+
+          // No definition is read from the class a template extends.
+          let source = UNFORMATTED.replace(
+            'static embedded = ',
+            'static embedded = class extends Component<typeof Person> {}; static atom = ',
+          );
+          let { messages } = await lintArgs(
+            { source, filename: 'person.gts', check: 'definitions' },
+            thread,
+          );
+          assert.deepEqual(
+            messages.map(({ code }) => code),
+            ['js-compute', 'bxl-string-form'],
+          );
+
+          // An import can't be added to a namespace import.
+          let namespace = `import * as api from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+export class Person extends api.CardDef {
+  @api.field greeting = api.contains(StringField, { computeVia: () => 'x' });
+  static embedded = class extends Component<typeof Person> {};
+}
+`;
+          let checked = await lintArgs(
+            { source: namespace, filename: 'person.gts', check: 'definitions' },
+            thread,
+          );
+          assert.deepEqual(
+            checked.messages.map(({ code, line }) => ({ code, line })),
+            [{ code: 'js-compute', line: 4 }],
+          );
+        } finally {
+          await thread.terminate();
+        }
+      });
+
       test('a check leaves out what ESLint says about directive comments for other rules', async function (assert) {
         process.env.INDEXING_STAGE = 'browser-fallback';
         let thread = new LintThread();

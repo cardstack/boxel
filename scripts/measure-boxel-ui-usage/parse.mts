@@ -167,9 +167,20 @@ function regexCanStart(
   return !ENDS_OPERAND.has(previous);
 }
 
+const EMPTIED_TEMPLATE = new Map<ts.SyntaxKind, string>([
+  [ts.SyntaxKind.NoSubstitutionTemplateLiteral, '``'],
+  [ts.SyntaxKind.TemplateHead, '`${'],
+  [ts.SyntaxKind.TemplateMiddle, '}${'],
+  [ts.SyntaxKind.TemplateTail, '}`'],
+]);
+
 // Removes JS comments with TypeScript's scanner, which knows where strings,
-// template literals and regex literals start and end.
-export function stripJS(text: string): string {
+// template literals and regex literals start and end. `templateLiterals: false`
+// also empties template literals, keeping their substitutions.
+export function stripJS(
+  text: string,
+  { templateLiterals = true } = {},
+): string {
   let scanner = ts.createScanner(
     ts.ScriptTarget.Latest,
     false,
@@ -223,7 +234,10 @@ export function stripJS(text: string): string {
     ) {
       out += ' ';
     } else {
-      out += text.slice(at, end);
+      out +=
+        !templateLiterals && !scanner.isUnterminated()
+          ? (EMPTIED_TEMPLATE.get(kind) ?? text.slice(at, end))
+          : text.slice(at, end);
       if (
         kind !== ts.SyntaxKind.WhitespaceTrivia &&
         kind !== ts.SyntaxKind.NewLineTrivia

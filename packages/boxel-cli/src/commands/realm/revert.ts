@@ -40,7 +40,7 @@ import { skipLocalCheckpointsDeprecationNotice } from '../../lib/local-checkpoin
 // is never overwritten unless `--force` says to. Not to be confused with
 // `boxel realm restore`, which brings back an archived realm.
 
-const REVISION_PATTERN = /^[0-9a-f]{4,40}$/i;
+const REVISION_PATTERN = /^[0-9a-f]{4,64}$/i;
 
 const ACTION_MARK = {
   create: `${FG_GREEN}A${RESET}`,
