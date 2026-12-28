@@ -4,6 +4,7 @@ import {
   find,
   findAll,
   focus,
+  rerender,
   settled,
   triggerEvent,
   triggerKeyEvent,
@@ -2188,7 +2189,11 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
   const PINS_SETTING = '[data-test-links-to-many="entryPoints"]';
 
   // Opens the card's edit view with these cards linked as its pins.
-  async function editPins(links: string[], card = 'index') {
+  async function editPins(
+    links: string[],
+    card = 'index',
+    beforeVisit?: () => void,
+  ) {
     await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
     await mainRealm.write('roadmap.json', JSON.stringify(cardJSON('Roadmap')));
     await mainRealm.write(
@@ -2201,10 +2206,36 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
         ),
       ),
     );
+    beforeVisit?.();
     await visitOperatorMode({
       stacks: [[{ id: `${realmURL}${card}`, format: 'edit' }]],
     });
     await waitFor(`${PINS_SETTING} [data-test-add-new]`);
+  }
+
+  // Serves the Workspace card without its pinned cards, so each pin loads with
+  // a request of its own, which `answer` can hold or fail.
+  function loadPinsApart(answer: (url: string) => Promise<Response | null>) {
+    let { virtualNetwork } = getService('network') as NetworkService;
+    let handler = async (request: Request) => {
+      if (/\/(roadmap|style-guide)\.json(\?|$)/.test(request.url)) {
+        return await answer(request.url);
+      }
+      if (
+        request.method !== 'GET' ||
+        request.url !== `${realmURL}index` ||
+        request.headers.has('x-test-pass')
+      ) {
+        return null;
+      }
+      let headers = new Headers(request.headers);
+      headers.set('x-test-pass', 'true');
+      let response = await virtualNetwork.fetch(request.url, { headers });
+      let { included: _included, ...doc } = await response.json();
+      return new Response(JSON.stringify(doc), response);
+    };
+    virtualNetwork.mount(handler, { prepend: true });
+    return () => virtualNetwork.unmount(handler);
   }
 
   test("the Workspace edit view's pin chooser offers only this realm's unpinned cards, not the Workspace card", async function (assert) {
@@ -2325,6 +2356,107 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       'the list shows the pins left, none of them grabbed',
     );
     assert.dom(`${PINS_SETTING} [data-test-remove="0"]`).isFocused();
+  });
+
+  test("the Workspace edit view keeps a pin's move going while the pinned cards load", async function (assert) {
+    let load!: () => void;
+    let loading = new Promise<void>((resolve) => (load = resolve));
+    let held = new Set<string>();
+    let restore: (() => void) | undefined;
+    const HANDLE = `${PINS_SETTING} [data-test-pretui-reorder-handle]`;
+    let handles = () =>
+      findAll(HANDLE).map((handle) => [
+        handle.getAttribute('aria-label'),
+        handle.getAttribute('aria-pressed'),
+      ]);
+    // Dispatched directly: the test helpers wait for the held loads.
+    let press = async (key: string) => {
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
+      await rerender();
+    };
+    let edit = editPins(
+      ['./roadmap', './notes', `${catalogRealmURL}style-guide`],
+      'index',
+      () => {
+        restore = loadPinsApart(async (url) => {
+          held.add(url);
+          await loading;
+          return null;
+        });
+      },
+    );
+    try {
+      await waitUntil(() => findAll(HANDLE).length === 3 && held.size === 2, {
+        timeout: 10000,
+      });
+      (find(HANDLE) as HTMLElement).focus();
+      await press('Enter');
+      await press('ArrowDown');
+      assert.deepEqual(
+        handles()[1],
+        ['Reorder ./roadmap, position 2 of 3', 'true'],
+        'the pin is moved before its card loads',
+      );
+    } finally {
+      load();
+      await edit;
+      await settled();
+      restore?.();
+    }
+
+    assert.deepEqual(
+      handles(),
+      [
+        ['Reorder Notes, position 1 of 3', 'false'],
+        ['Reorder Roadmap, position 2 of 3', 'true'],
+        ['Reorder Style Guide, position 3 of 3', 'false'],
+      ],
+      'the pin is still being moved once the cards load',
+    );
+    assert
+      .dom(`${PINS_SETTING} [data-test-item="1"]`)
+      .includesText('Roadmap', 'its row shows the loaded card');
+    await triggerKeyEvent(document.activeElement!, 'keydown', 'Enter');
+    let [first, second] = await savedPins(2);
+    assert.deepEqual([first, second], ['./notes', './roadmap']);
+  });
+
+  test("the Workspace edit view doesn't pin a card twice when its pin failed to load", async function (assert) {
+    let restore: (() => void) | undefined;
+    try {
+      await editPins(['./roadmap'], 'index', () => {
+        restore = loadPinsApart(
+          async () =>
+            new Response(
+              JSON.stringify({ errors: [{ status: 500, title: 'Down' }] }),
+              { status: 500 },
+            ),
+        );
+      });
+      await waitFor(`${PINS_SETTING} [data-test-broken-link-state="error"]`);
+    } finally {
+      restore?.();
+    }
+
+    await click(`${PINS_SETTING} [data-test-add-new]`);
+    await waitFor(`[data-test-item-button="${realmURL}notes"]`);
+    assert
+      .dom(`[data-test-item-button="${realmURL}roadmap"]`)
+      .doesNotExist('the card is not offered again');
+
+    // A pasted URL gets past the chooser's filter.
+    await click(`[data-test-item-button="${realmURL}notes"]`);
+    await fillIn(
+      '[data-test-card-chooser-modal] [data-test-search-field]',
+      `${realmURL}roadmap`,
+    );
+    await waitFor(`[data-test-item-button="${realmURL}roadmap"]`);
+    await click(`[data-test-item-button="${realmURL}roadmap"]`);
+    await click('[data-test-card-chooser-go-button]');
+
+    assert.deepEqual(await savedPins(3), ['./roadmap', './notes', undefined]);
   });
 
   test('the Workspace edit view reorders pins from the keyboard and keeps one whose card is missing', async function (assert) {

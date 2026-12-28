@@ -20,7 +20,7 @@ import {
 import { and, bool, cn, eq } from '@cardstack/boxel-ui/helpers';
 import BrokenLink from '@cardstack/boxel-host/components/broken-link';
 import { Button as PretButton } from '@cardstack/pretui/components/button';
-import { moveItem, Reorder } from '@cardstack/pretui/components/reorder';
+import { Reorder } from '@cardstack/pretui/components/reorder';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import BooleanField from './boolean';
 // host-mode mutation: publishing and workspace pins use registered host tools
@@ -105,6 +105,7 @@ import {
   contains,
   field,
   getCardMeta,
+  getStore,
   linksTo,
   linksToMany,
   Component,
@@ -307,29 +308,42 @@ function homeModulesOf(model: Partial<Workspace>): string[] {
   return configured;
 }
 
+// The id of a pin's card, the same before and after the card loads: the link
+// of one that isn't loaded can be relative to the Workspace card, or a URL.
+function pinId(
+  model: Partial<Workspace>,
+  pin: unknown,
+): RealmResourceIdentifier | undefined {
+  if (isCardInstance(pin)) {
+    return pin.id ? rri(pin.id) : undefined;
+  }
+  if (!isNonPresentLink(pin)) {
+    return undefined;
+  }
+  try {
+    let linked = resolveRRIReference(
+      pin.reference,
+      model.id ? rri(model.id) : undefined,
+    );
+    return rri(
+      getStore(model as Workspace).canonicalizeId(trimJsonExtension(linked)),
+    );
+  } catch {
+    return rri(pin.reference);
+  }
+}
+
 // A file edit or the AI can link a Workspace card to itself, which every way
 // to pin in the app refuses. Such a pin isn't shown: the Home and the
-// Library are already that card. A pin is a loaded card, or the link of one
-// that isn't loaded, so both are compared; the realm's root URL names its
-// index card.
+// Library are already that card. The realm's root URL names its index card.
 function isSelfPin(model: Partial<Workspace>, pin: unknown): boolean {
   if (!model.id) {
     return false;
   }
-  if (isCardInstance(pin)) {
-    return pin.id === model.id;
-  }
-  if (!isNonPresentLink(pin)) {
-    return false;
-  }
-  try {
-    let id = rri(model.id);
-    let linked = trimJsonExtension(resolveRRIReference(pin.reference, id));
-    let folder = resolveRRIReference('./', id);
-    return linked === id || (linked === folder && id === `${folder}index`);
-  } catch {
-    return false;
-  }
+  let id = rri(model.id);
+  let linked = pinId(model, pin);
+  let folder = resolveRRIReference('./', id);
+  return linked === id || (linked === folder && id === `${folder}index`);
 }
 
 // The pins the Library lists: those whose card loaded, less a self-pin.
@@ -4010,8 +4024,7 @@ export class Workspace extends CardDef {
       this.args.model.entryPoints = pins as CardDef[];
     };
 
-    pinKey = (pin: unknown) =>
-      isNonPresentLink(pin) ? pin.reference : ((pin as CardDef)?.id ?? '');
+    pinKey = (pin: unknown) => pinId(this.args.model, pin) ?? '';
 
     pinLabel = (pin: unknown) =>
       isNonPresentLink(pin)
@@ -4031,11 +4044,6 @@ export class Workspace extends CardDef {
       return link?.kind === 'error' || link?.kind === 'not-found'
         ? link
         : undefined;
-    };
-
-    // From the current pins, not the list's copy: a pin can load during the move.
-    reorderPins = (_moved: unknown[], from: number, to: number) => {
-      this.setPins(moveItem(this.pins, from, to));
     };
 
     // The pressed button goes with its row. Focus left on the body would let
@@ -4077,22 +4085,22 @@ export class Workspace extends CardDef {
     private addPinsTask = restartableTask(async () => {
       let chosenIds = await choosePins(
         this.args.model,
-        this.pins.flatMap((pin) =>
-          isCardInstance(pin) && pin.id
-            ? [{ not: { eq: { id: pin.id } } }]
-            : [],
-        ),
+        this.pins.flatMap((pin) => {
+          let id = pinId(this.args.model, pin);
+          return id ? [{ not: { eq: { id } } }] : [];
+        }),
       );
       let cards = await Promise.all(
         (chosenIds ?? []).map((id) => this.args.context?.store.get(id)),
       );
       // A card's URL pasted in the chooser gets past its filter.
       let { pins } = this;
+      let pinnedIds = pins.map((pin) => pinId(this.args.model, pin));
       let newPins = cards.filter(
         (card) =>
           isCardInstance(card) &&
           !isSelfPin(this.args.model, card) &&
-          !pins.includes(card),
+          !pinnedIds.includes(pinId(this.args.model, card)),
       );
       if (newPins.length) {
         this.setPins([...pins, ...newPins]);
@@ -4302,7 +4310,7 @@ export class Workspace extends CardDef {
                         @keyFor={{this.pinKey}}
                         @labelFor={{this.pinLabel}}
                         @label='Pinned cards'
-                        @onReorder={{this.reorderPins}}
+                        @onReorder={{this.setPins}}
                         {{on 'keydown' this.keepCancelledMove}}
                         as |pin index|
                       >

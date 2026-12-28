@@ -405,6 +405,7 @@ module('Pretui | reorder | render', function (hooks) {
     let grabbed = () => handles().filter((h) => h.getAttribute('aria-pressed') === 'true').length;
     assert.deepEqual(names(), ['Silver Needle', 'Gyokuro', 'Tieguanyin'], 'exactly the items left');
     assert.strictEqual(grabbed(), 0, 'nothing is grabbed');
+    assert.strictEqual(status(), 'Move cancelled because the list changed.');
 
     state.items = before;
     await settled();
@@ -413,6 +414,41 @@ module('Pretui | reorder | render', function (hooks) {
 
     await triggerKeyEvent(handles()[1] as HTMLElement, 'keydown', 'Enter');
     assert.deepEqual(state.moves, [], 'the next Enter does not commit the old move');
+    assert.true(status().indexOf('grabbed') !== -1, 'it picks a row up, and says so: ' + status());
+  });
+
+  test('an item replaced under its key keeps the move going and shows right away', async function (assert) {
+    class Teas {
+      @tracked items = [
+        { id: 'a', name: 'Loading' },
+        { id: 'b', name: 'Gyokuro' },
+      ];
+      keyFor = (tea: { id: string }) => tea.id;
+      labelFor = (tea: { name: string }) => tea.name;
+      onReorder = (next: { id: string; name: string }[]) => {
+        this.items = next;
+      };
+    }
+    let state = new Teas();
+    await render(
+      <template>
+        <Reorder
+          @items={{state.items}}
+          @keyFor={{state.keyFor}}
+          @labelFor={{state.labelFor}}
+          @onReorder={{state.onReorder}}
+          as |tea|
+        >{{tea.name}}</Reorder>
+      </template>,
+    );
+    await focus(handles()[0] as HTMLElement);
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'Enter');
+    await triggerKeyEvent(handles()[0] as HTMLElement, 'keydown', 'ArrowDown');
+    state.items = [{ id: 'a', name: 'Da Hong Pao' }, state.items[1]!];
+    await settled();
+    assert.deepEqual(names(), ['Gyokuro', 'Da Hong Pao']);
+    await triggerKeyEvent(handles()[1] as HTMLElement, 'keydown', 'Enter');
+    assert.deepEqual(state.items.map((tea) => tea.name), ['Gyokuro', 'Da Hong Pao'], 'the drop commits the new item');
   });
 
   test('a move survives a new array of the same items', async function (assert) {
@@ -463,6 +499,7 @@ module('Pretui | reorder | render', function (hooks) {
     await settled();
     assert.deepEqual(names(), ['Silver Needle', 'Gyokuro', 'Tieguanyin']);
     assert.deepEqual(state.moves, [], 'letting go commits nothing');
+    assert.strictEqual(status(), 'Move cancelled because the list changed.');
   });
 
   test('a disabled list refuses the keyboard path too', async function (assert) {
