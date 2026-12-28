@@ -920,6 +920,25 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
         assert.dom('[data-test-workspace-ring]').exists({ count: 1 });
         assert.strictEqual(ringName(), third);
       });
+
+      // Safari doesn't focus a button on a mouse click. `triggerEvent` sends
+      // the click alone; `click` would focus the button first.
+      test("a workspace's options menu opens when its button doesn't hold focus, and closing it moves the cursor there", async function (assert) {
+        await visitDashboard(assert, 2);
+        let [first, , third] = workspaceNames(RECENT_TILES);
+        await focus(`[data-test-workspace-button="${first}"]`);
+        let trigger = `[data-test-workspace="${third}"] [data-test-workspace-menu-trigger]`;
+
+        await triggerEvent(trigger, 'click');
+
+        assert.dom('[data-test-pretui-menu-item]').isFocused();
+
+        await pressKey('Escape');
+
+        assert.dom('[data-test-pretui-menu-item]').doesNotExist();
+        assert.dom(trigger).isFocused();
+        assert.strictEqual(selectedName(), third);
+      });
     });
   });
 });
