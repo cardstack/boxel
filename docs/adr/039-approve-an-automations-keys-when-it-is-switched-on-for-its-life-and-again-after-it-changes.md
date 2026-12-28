@@ -18,6 +18,7 @@ scope:
   - packages/realm-server/lib/key-binding-batch.ts
   - packages/realm-server/lib/key-binding-revocation.ts
   - packages/realm-server/**/*automation-key-approval*
+  - packages/realm-server/realm-procedures/procedures/waiting-automation-approvals.ts
   - packages/postgres/migrations/*automation*
   - packages/postgres/migrations/*key-binding*
   - packages/secure-origin/src/shell/keys/approve-page.gts
@@ -27,6 +28,7 @@ scope:
   - packages/boxel-cli/src/commands/automations.ts
   - packages/host/app/tools/open-secure-window.ts
   - packages/host/app/tools/list-waiting-automation-approvals.ts
+  - packages/host/app/tools/run-realm-code.ts
   - packages/host/app/services/key-notices.ts
   - packages/host/app/lib/key-notices.ts
 ---

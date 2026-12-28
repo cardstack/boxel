@@ -393,6 +393,11 @@ export interface AutomationViewContext {
   // lines and the code the popup shows too, the status it fails with, or
   // undefined when the viewer has none to give.
   approval: { lines: string[]; code: string } | { status: number } | undefined;
+  // Another automation that answer lists, as a server that ignores the
+  // automation asked about does.
+  alsoWaiting: string | undefined;
+  // While set, a read of that approval waits on it.
+  holdApprovalReads: Promise<void> | undefined;
   // The automation each read of that approval named, in order.
   askedApprovals: (string | null)[];
   realm: Realm;
@@ -487,6 +492,8 @@ export function setupAutomationView(hooks: NestedHooks): AutomationViewContext {
       code: 'K7-4QF',
     };
     view.askedApprovals = [];
+    view.alsoWaiting = undefined;
+    view.holdApprovalReads = undefined;
     getService('network').virtualNetwork.mount(
       async (request: Request) => {
         let url = new URL(request.url);
@@ -495,6 +502,9 @@ export function setupAutomationView(hooks: NestedHooks): AutomationViewContext {
         }
         let automation = url.searchParams.get('automation');
         view.askedApprovals.push(automation);
+        if (view.holdApprovalReads) {
+          await view.holdApprovalReads;
+        }
         if (view.approval && 'status' in view.approval) {
           return new Response(
             JSON.stringify({ errors: [{ detail: 'The server is busy' }] }),
@@ -507,8 +517,14 @@ export function setupAutomationView(hooks: NestedHooks): AutomationViewContext {
               type: 'waiting-automation-approvals',
               attributes: {
                 realm: url.searchParams.get('realm'),
+                // The realm server lists percent-encoded URLs, however the
+                // caller spelled the automation.
                 automations: view.approval
-                  ? [{ id: automation, title: 'Nightly import' }]
+                  ? [automation, view.alsoWaiting].flatMap((id) =>
+                      id
+                        ? [{ id: new URL(id).href, title: 'Nightly import' }]
+                        : [],
+                    )
                   : [],
                 changes: view.approval
                   ? { ...view.approval, digest: 'digest' }

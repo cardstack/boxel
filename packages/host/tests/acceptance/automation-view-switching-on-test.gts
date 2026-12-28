@@ -19,6 +19,7 @@ import {
   automationJSON,
   ACTIVE,
   openIsolated,
+  text,
   waitForStatus,
 } from '../helpers/automation-view';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
@@ -501,12 +502,24 @@ module('Acceptance | automation view | switching on', function (hooks) {
       assert
         .dom(`${callout} [data-test-automation-approval-line]`)
         .exists({ count: 2 });
-      assert.deepEqual(
-        view.askedApprovals,
-        [AUTOMATION],
-        'the code is read once, for the automation the popup opens for',
-      );
       assert.deepEqual(calls, [], 'no popup opens before the person asks');
+      // An edit to the script changes the code, and leaves the key approvals
+      // the switch-on route answers the same.
+      view.approval = { lines: ['The script changed'], code: 'AB-CDE' };
+      window.dispatchEvent(new Event('focus'));
+      await waitUntil(
+        () =>
+          text(`${callout} [data-test-automation-approval-code]`)?.trim() ===
+          'AB-CDE',
+        { timeout: 10000 },
+      );
+      assert
+        .dom(`${callout} [data-test-automation-approval-line]`)
+        .hasText('The script changed');
+      assert.true(
+        view.askedApprovals.every((automation) => automation === AUTOMATION),
+        'each read names only the automation the popup opens for',
+      );
       await click('[data-test-automation-switch-on-reopen-window]');
       await waitUntil(() => calls.length > 0, { timeout: 10000 });
       assert.strictEqual(calls.length, 1, 'one popup opens');

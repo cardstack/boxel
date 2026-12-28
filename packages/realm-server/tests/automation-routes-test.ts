@@ -1984,6 +1984,29 @@ module(basename(import.meta.filename), function (hooks) {
       let unknown = await waitingFor(WRITER, cardURL('Automation/none'));
       assert.strictEqual(unknown.status, 200, unknown.text);
       assert.deepEqual(unknown.body.data.attributes.automations, []);
+      // A realm the caller writes doesn't answer for an automation of another
+      // realm, which waits on the same caller there.
+      let created = await request
+        .post('/_create-realm')
+        .set('Accept', 'application/vnd.api+json')
+        .set('Content-Type', 'application/json')
+        .set('Authorization', auth(WRITER))
+        .send(
+          JSON.stringify({
+            data: {
+              type: 'realm',
+              attributes: { name: 'Other', endpoint: `other-${randomUUID()}` },
+            },
+          }),
+        );
+      assert.strictEqual(created.status, 202, created.text);
+      let fromAnotherRealm = await request
+        .get('/_key-bindings/waiting')
+        .query({ realm: created.body.data.id, automation: cardURL(SHARED) })
+        .set('Authorization', auth(WRITER));
+      assert.strictEqual(fromAnotherRealm.status, 200, fromAnotherRealm.text);
+      assert.deepEqual(fromAnotherRealm.body.data.attributes.automations, []);
+      assert.strictEqual(fromAnotherRealm.body.data.attributes.changes, null);
       let elsewhere = await request
         .get('/_key-bindings/waiting')
         .query({ realm: realmURL.href })
