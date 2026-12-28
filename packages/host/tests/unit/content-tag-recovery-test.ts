@@ -13,14 +13,17 @@ module('Unit | content-tag recovery', function () {
     let preprocessor = contentTagPreprocessor();
     let depth = 1000;
     let hello = `export const Hello = <template>hello</template>;`;
+    let nested = `export const nested = ${'['.repeat(depth)}${']'.repeat(depth)};`;
 
-    assert.throws(
-      () =>
-        preprocessor.parse(
-          `export const nested = ${'['.repeat(depth)}${']'.repeat(depth)};`,
-        ),
-      'the nested source crashes the parser',
-    );
+    // One crash is enough to break an instance where the wasm's stack overflows
+    // first. Where the engine's does, each crash uses up part of the wasm's
+    // stack, and the instance breaks after a few.
+    for (let crash = 1; crash <= 10; crash++) {
+      assert.throws(
+        () => preprocessor.parse(nested),
+        `parse ${crash} of the nested source crashes`,
+      );
+    }
 
     for (let [parser, description] of [
       [preprocessor, 'the preprocessor that crashed'],

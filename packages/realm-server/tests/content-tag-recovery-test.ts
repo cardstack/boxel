@@ -1,8 +1,10 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { basename, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { forceGc } from './helpers/prettier-test-utils.ts';
 
 type ContentTag = typeof import('content-tag');
@@ -15,8 +17,21 @@ module(basename(import.meta.filename), function () {
   let hostRequire = createRequire(
     resolve(import.meta.dirname, '../../host/package.json'),
   );
-  let copies: [string, () => ContentTag][] = [
+  let copies: [string, () => ContentTag | Promise<ContentTag>][] = [
     ['the copy Boxel and ESLint use', () => require('content-tag')],
+    [
+      'the browser build',
+      async () => {
+        let dir = join(dirname(require.resolve('content-tag')), 'standalone');
+        let contentTag = await import(
+          pathToFileURL(join(dir, 'content_tag.js')).href
+        );
+        contentTag.initSync({
+          module: readFileSync(join(dir, 'content_tag_bg.wasm')),
+        });
+        return contentTag;
+      },
+    ],
     [
       'the copy ember-template-lint uses',
       () =>
@@ -30,7 +45,7 @@ module(basename(import.meta.filename), function () {
 
   for (let [name, load] of copies) {
     test(`${name} drops the results of an instance that crashed`, async function (assert) {
-      let { Preprocessor } = load();
+      let { Preprocessor } = await load();
       let preprocessor = new Preprocessor();
       let expected = preprocessor.process(hello).code;
       let held = preprocessor.process(hello);
@@ -38,9 +53,12 @@ module(basename(import.meta.filename), function () {
         new Preprocessor().process(hello);
       }
 
+      // Which stack overflows first, the wasm's or the engine's, depends on the
+      // machine. The engine's throws a RangeError.
       assert.throws(
         () => preprocessor.parse(nested),
-        /memory access out of bounds/,
+        (e: unknown) =>
+          e instanceof WebAssembly.RuntimeError || e instanceof RangeError,
         'the nested source crashes the parser',
       );
       assert.strictEqual(
