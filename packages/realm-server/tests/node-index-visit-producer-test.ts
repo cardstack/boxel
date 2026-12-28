@@ -313,13 +313,6 @@ const KNOWN_GAPS: Record<string, { why: string; differences: string[] }> = {
     why: 'the tab stops at the module that does not parse, before it records what the others import; the Node dep only re-indexes the card more often',
     differences: ['deps (whole column) @cardstack/base/card-api'],
   },
-  'posters/show.json': {
-    why: 'a module’s IR doesn’t record `static captures`, so Node doesn’t know which capture is the thumbnail',
-    differences: [
-      'pristine_doc data.attributes.cardThumbnailURL',
-      'search_doc cardThumbnailURL',
-    ],
-  },
   'files/tooled-skill.md': {
     why: 'a tool’s definition takes running its module, so the producer reports the extract as one it can’t make',
     differences: [

@@ -1,6 +1,7 @@
 import type { SerializeOpts } from '@cardstack/base/card-api';
 
 import type { CodeRef } from '../code-ref.ts';
+import { captureNameURLFor } from '../capture-spec.ts';
 import { baseRef } from '../constants.ts';
 import type { ResolvedDefinition } from '../definition-resolver/types.ts';
 import type { SingleCardDocument } from '../document-types.ts';
@@ -52,9 +53,14 @@ export interface CardRow extends ComputedFieldFacts {
 // which says nothing about its value.
 export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
   let stored = await readStoredFields(input.resource, input);
+  let meta = metaOf(stored.definition, input);
   let { searchDoc, undefinedReads, errorRowReads, ...facts } =
-    await evaluateComputedFields(stored, input);
-  let { attributes, relationships, meta } = serializeFields(stored, {
+    await evaluateComputedFields(stored, { ...input, meta });
+  let {
+    attributes,
+    relationships,
+    meta: fieldMeta,
+  } = serializeFields(stored, {
     id: input.id,
     relativize: (reference) => relativeTo(input, reference),
   });
@@ -65,7 +71,7 @@ export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
         id: input.id,
         attributes,
         ...(Object.keys(relationships).length > 0 ? { relationships } : {}),
-        meta: { ...meta, realmURL: input.realmURL.href },
+        meta: { ...fieldMeta, realmURL: input.realmURL.href },
       },
     } as SingleCardDocument,
     types: typesOf(stored.definition),
@@ -83,6 +89,33 @@ export async function computeCardRow(input: CardRowInput): Promise<CardRow> {
       id,
       fields: withTitle(fields),
     })),
+  };
+}
+
+// The card's metadata, with the capture its type marks as its thumbnail. The URL
+// is the one the capture will have, whether or not it has been taken yet, as the
+// browser's index visit gives it (`declarationCapturesMeta` in
+// `packages/host/app/routes/render.ts`).
+function metaOf(
+  { thumbnailCapture }: ResolvedDefinition,
+  { id, realmURL, resolveURL, meta }: CardRowInput,
+): CardRowInput['meta'] {
+  let url = resolveURL(id, undefined)?.href;
+  if (thumbnailCapture === undefined || !url?.startsWith(realmURL.href)) {
+    return meta;
+  }
+  return {
+    ...meta,
+    captures: {
+      [thumbnailCapture]: {
+        url: captureNameURLFor({
+          realmURL: realmURL.href,
+          instanceLocalPath: url.slice(realmURL.href.length),
+          name: thumbnailCapture,
+        }),
+        useAsThumbnail: true,
+      },
+    },
   };
 }
 

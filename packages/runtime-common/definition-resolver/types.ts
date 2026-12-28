@@ -46,6 +46,10 @@ export interface ResolvedDefinition extends Definition {
   // Absent when no class it adopts from declares one, which only `BaseDef`
   // and a class that extends it directly can lack.
   icon?: ResolvedIcon;
+  // The name of the declared capture that feeds a card's thumbnail, among the
+  // `static captures` of the class and of those it adopts from. Absent when
+  // none does, and when more than one does, which the card API refuses.
+  thumbnailCapture?: string;
   // Which indexer handles the definition's cards. The resolver always says
   // `browser`.
   route: 'node' | 'browser';

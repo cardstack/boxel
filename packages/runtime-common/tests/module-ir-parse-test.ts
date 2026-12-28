@@ -250,6 +250,10 @@ const UNREAD_FIXTURES: Record<
     source: "export class A extends CardDef { static icon = '<svg></svg>'; }",
     at: "static icon = '<svg></svg>';",
   },
+  'non-literal-captures': {
+    source: 'export class A extends CardDef { static captures = someName; }',
+    at: 'static captures = someName;',
+  },
   'serializer-override': {
     source:
       'export class A extends CardDef { static [formatQuery](v) { return v; } }',
@@ -1301,6 +1305,59 @@ export const SpreadIcon = enumField(StringField, { ...extra, displayName: 'Kept'
     );
     assert.deepEqual(ir.icons, { Dot: '<svg><circle r="1"/></svg>' });
     assert.deepEqual(ir.unread, [text, both, spreadIcon]);
+  },
+
+  'reads the names of static captures and which feeds the thumbnail': async (
+    assert,
+  ) => {
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+const WIDTH = 80;
+export class A extends CardDef {
+  static captures: Record<string, CaptureSpec> = {
+    hero: { width: WIDTH, height: 60, useAsThumbnail: true, render: Hero },
+    'og-image': { width: 1200, height: 630 },
+    doc: { type: 'pdf', filename() { return 'x'; } },
+    off: { width: 1, height: 1, useAsThumbnail: false },
+  } satisfies Captures;
+}
+export class B extends CardDef { static captures?: Record<string, CaptureSpec>; }
+export class C extends CardDef { static captures = {}; }
+export class D extends CardDef { static captures = { ...shared }; }
+export class E extends CardDef { static captures = { hero: HERO }; }
+export class F extends CardDef { static captures = { hero: { ...HERO } }; }
+export class G extends CardDef { static captures = { hero: { useAsThumbnail: isOn } }; }
+export class H extends CardDef { static captures = { [name]: {} }; }
+export class I extends CardDef { static get captures() { return {}; } }
+export class J extends CardDef { captures = shared; }
+`;
+    let ir = await parseModuleIR('https://realm/captures.gts', source);
+    let markers = [
+      'static captures = { ...shared };',
+      'static captures = { hero: HERO };',
+      'static captures = { hero: { ...HERO } };',
+      'static captures = { hero: { useAsThumbnail: isOn } };',
+      'static captures = { [name]: {} };',
+      'static get captures() { return {}; }',
+    ].map((form) => unread('non-literal-captures', at(source, form)));
+    assert.deepEqual(
+      ir.classes.map((c) => [c.local, c.captures]),
+      [
+        [
+          'A',
+          {
+            hero: { useAsThumbnail: true },
+            'og-image': { useAsThumbnail: false },
+            doc: { useAsThumbnail: false },
+            off: { useAsThumbnail: false },
+          },
+        ],
+        ['B', undefined],
+        ['C', {}],
+        ...['D', 'E', 'F', 'G', 'H', 'I'].map((name, i) => [name, markers[i]]),
+        ['J', undefined],
+      ],
+    );
+    assert.deepEqual(ir.unread, markers);
   },
 
   'reads a static icon as a local name, an imported Ref or a marker': async (

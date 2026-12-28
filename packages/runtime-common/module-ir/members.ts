@@ -22,6 +22,7 @@ import type {
 type Members = Pick<
   ClassIR,
   | 'icon'
+  | 'captures'
   | 'fields'
   | 'operations'
   | 'primitive'
@@ -47,9 +48,9 @@ type Override = (typeof OVERRIDES)[number];
 
 // A class body's members, as far as the index row depends on them: `@field`
 // and `@operation` members, `static [primitive]`, `static [fieldSerializer]`,
-// overrides of the serialization hooks, and `static icon`. `static
-// displayName` is read with the class header. Templates, methods, getters and
-// other statics are ignored. `owner` is the class's local name, which names an
+// overrides of the serialization hooks, `static icon` and `static captures`.
+// `static displayName` is read with the class header. Templates, methods,
+// getters and other statics are ignored. `owner` is the class's local name, which names an
 // `enumField(…)` written as a field's type.
 export function readClassMembers(
   body: t.ClassBody,
@@ -60,6 +61,7 @@ export function readClassMembers(
   let operations: OperationIR[] = [];
   let overrides: Override[] = [];
   let icon: ClassIR['icon'];
+  let captures: ClassIR['captures'];
   let primitive = false;
   let serializerName: string | Unread | undefined;
 
@@ -120,23 +122,84 @@ export function readClassMembers(
       }
       continue;
     }
-    if (memberName(member) === 'icon') {
+    let name = memberName(member);
+    if (name === 'icon') {
       icon = readIcon(
         member.type === 'ClassProperty' ? member.value : undefined,
         member,
         ctx,
       );
+    } else if (
+      name === 'captures' &&
+      // One with no value, as in `static captures?: Captures`, declares none.
+      !(member.type === 'ClassProperty' && !member.value)
+    ) {
+      captures =
+        (member.type === 'ClassProperty'
+          ? capturesOf(member.value!)
+          : undefined) ?? ctx.marker('non-literal-captures', member);
     }
   }
 
   return {
     ...(icon ? { icon } : {}),
+    ...(captures ? { captures } : {}),
     fields,
     operations,
     ...(primitive ? { primitive: true as const } : {}),
     ...(serializerName !== undefined ? { serializerName } : {}),
     overrides,
   };
+}
+
+// The names in a `static captures`, and which of them feeds the thumbnail. The
+// rest of a declaration, such as its size and its capture-only component, may
+// be any JavaScript. Undefined when a spread, a computed key or a value that
+// isn't written there could hide a name or the flag.
+function capturesOf(
+  node: t.Node,
+): Exclude<ClassIR['captures'], Unread | undefined> | undefined {
+  let captures: Record<string, { useAsThumbnail: boolean }> = {};
+  for (let [name, value] of propertiesOf(node) ?? [[undefined, node]]) {
+    let spec = name === undefined ? undefined : propertiesOf(value);
+    if (name === undefined || !spec) {
+      return undefined;
+    }
+    let useAsThumbnail = false;
+    for (let [key, option] of spec) {
+      if (key === 'useAsThumbnail') {
+        let flag = unwrap(option);
+        if (flag.type !== 'BooleanLiteral') {
+          return undefined;
+        }
+        useAsThumbnail = flag.value;
+      }
+    }
+    captures[name] = { useAsThumbnail };
+  }
+  return captures;
+}
+
+// An object literal's keys and values, or undefined for any other expression
+// and for one with a spread or a key that isn't written plainly.
+function propertiesOf(node: t.Node): [string, t.Node][] | undefined {
+  let object = unwrap(node);
+  if (object.type !== 'ObjectExpression') {
+    return undefined;
+  }
+  let properties: [string, t.Node][] = [];
+  for (let property of object.properties) {
+    let key =
+      property.type === 'SpreadElement' ? undefined : memberName(property);
+    if (key === undefined || property.type === 'SpreadElement') {
+      return undefined;
+    }
+    properties.push([
+      key,
+      property.type === 'ObjectMethod' ? property : property.value,
+    ]);
+  }
+  return properties;
 }
 
 // A later member of the same name replaces an earlier one where it stood, as
