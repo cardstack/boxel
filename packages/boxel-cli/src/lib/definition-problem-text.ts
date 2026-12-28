@@ -32,10 +32,18 @@ export function fixableNote(
   return `${DIM}${count} marked [fixable]. To repair and format the file: ${command}${RESET}`;
 }
 
-/** Says that a file's definitions couldn't be checked as written. */
+/**
+ * Says that a file's definitions couldn't be checked as written. Undefined when
+ * `messages`, the file's own, already give the reason: one that stops the
+ * ordinary lint too, such as a source that doesn't parse.
+ */
 export function definitionsNotCheckedNote(
   file: string,
   reason: string,
-): string {
+  messages: { message: string }[],
+): string | undefined {
+  if (messages.some(({ message }) => message === reason)) {
+    return undefined;
+  }
   return `${FG_YELLOW}Note:${RESET} the card definitions in ${file} couldn't be checked as written, so the line of any problem with them is its line after autofix: ${reason}`;
 }

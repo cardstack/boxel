@@ -116,10 +116,5 @@ export function withCheckedDefinitions(
       ],
     };
   }
-  let notChecked = check.notChecked.get(path);
-  // The lint already gives the reason when it is one that stops both, such as
-  // a source that doesn't parse.
-  return notChecked && !messages.some(({ message }) => message === notChecked)
-    ? { messages, notChecked }
-    : { messages };
+  return { messages, notChecked: check.notChecked.get(path) };
 }

@@ -1181,6 +1181,23 @@ export class Person extends CardDef { static displayName='Person';
             messages.map(({ code }) => code),
             ['js-compute', 'bxl-string-form'],
           );
+
+          // An import can't be added to a namespace import.
+          let namespace = `import * as api from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+export class Person extends api.CardDef {
+  @api.field greeting = api.contains(StringField, { computeVia: () => 'x' });
+  static embedded = class extends Component<typeof Person> {};
+}
+`;
+          let checked = await lintArgs(
+            { source: namespace, filename: 'person.gts', check: 'definitions' },
+            thread,
+          );
+          assert.deepEqual(
+            checked.messages.map(({ code, line }) => ({ code, line })),
+            [{ code: 'js-compute', line: 4 }],
+          );
         } finally {
           await thread.terminate();
         }

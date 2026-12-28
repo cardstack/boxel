@@ -48,7 +48,7 @@ Some messages depend on where lint runs, on what it can see or on what it can fi
 - Messages from other lint rules keep the lines of the text after fixing and formatting.
 - A warning leaves the exit code at 0.
 - With `--json`, each of these problems also has its `code`, its `url` and `fixable`, and the result has the `stage`. At `shadow` the rule is off, so no problem listed doesn't mean there is none. With neither `stage` nor `definitionsNotChecked`, the realm server doesn't have the check: the lines are those after fixing and formatting, and what a fix would repair isn't listed. (`boxel lint` also gives neither for a realm with no modules.)
-- When a file can't be checked as it is, for example because it imports a name twice or doesn't import `field`, a note on stderr says why, and `definitionsNotChecked` does in the JSON. Any of these problems listed for that file are at their lines after fixing and formatting.
+- When a file can't be checked as it is, for example because it imports a name twice or doesn't import `field`, `definitionsNotChecked` in the JSON says why, and so does a note on stderr unless a listed message already does. Any of these problems listed for that file are at their lines after fixing and formatting.
 
 ### Checking a file without changing it
 
@@ -63,7 +63,7 @@ Some messages depend on where lint runs, on what it can see or on what it can fi
 | Reason code and link | In the message               | In the message, and as its `code` and `url`             |
 | Stage                | Not given                    | `stage`, one of the values of `INDEXING_STAGE`          |
 
-A source can't be read when it doesn't parse, or when it uses a platform name that it doesn't import and that `_lint` would import for it, such as `field` or `StringField`. The check then gives only that reason, as an error with no `code`.
+A source can't be read when it doesn't parse, or when it uses a platform name that it doesn't import and that `_lint` would import for it, such as `field` or `StringField`. `Component` and `enumConfig` are exceptions, because no definition is read from them. The check then gives only that reason, as an error with no `code`.
 
 A check in stage 1 reports none of the codes. An answer with no `stage` came from a realm server that doesn't have the check, and holds an ordinary lint. A source too large to lint gets the same warning either way.
 

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { lint, lintAsWritten } from '../../src/commands/file/lint.ts';
 import { lintRealm } from '../../src/commands/lint.ts';
 import { checkDefinitions } from '../../src/lib/definition-check.ts';
+import { definitionsNotCheckedNote } from '../../src/lib/definition-problem-text.ts';
 import type { LintMessage } from '../../src/lib/lint-request.ts';
 import type { ProfileManager } from '../../src/lib/profile-manager.ts';
 
@@ -264,6 +265,16 @@ describe('lint commands', () => {
     expect(result.errorCount).toBe(1);
     expect(result.definitionsNotChecked).toEqual([
       { file: FILES[0], reason: parseError.message },
+      { file: FILES[1], reason: parseError.message },
     ]);
+    // In text, only the first file's needs saying: the second's is listed.
+    let note = (file: string) =>
+      definitionsNotCheckedNote(
+        file,
+        parseError.message,
+        result.violations.filter((violation) => violation.file === file),
+      );
+    expect(note(FILES[0])).toContain(parseError.message);
+    expect(note(FILES[1])).toBeUndefined();
   });
 });

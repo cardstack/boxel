@@ -293,7 +293,14 @@ export function registerLintCommand(program: Command): void {
       }
 
       for (let { file, reason } of result.definitionsNotChecked ?? []) {
-        console.error(definitionsNotCheckedNote(file, reason));
+        let note = definitionsNotCheckedNote(
+          file,
+          reason,
+          result.violations.filter((violation) => violation.file === file),
+        );
+        if (note) {
+          console.error(note);
+        }
       }
 
       if (result.violations.length === 0) {

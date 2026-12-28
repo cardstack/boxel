@@ -219,9 +219,14 @@ export function registerLintCommand(parent: Command): void {
       let warnings = messages.filter((m) => m.severity === 1);
 
       if (result.definitionsNotChecked) {
-        console.error(
-          definitionsNotCheckedNote(filePath, result.definitionsNotChecked),
+        let notChecked = definitionsNotCheckedNote(
+          filePath,
+          result.definitionsNotChecked,
+          messages,
         );
+        if (notChecked) {
+          console.error(notChecked);
+        }
       }
 
       if (messages.length === 0) {
