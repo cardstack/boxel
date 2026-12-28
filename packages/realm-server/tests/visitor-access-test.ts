@@ -61,6 +61,9 @@ const OPENED = 'http://127.0.0.1:4444/visitor-opened/';
 const ROUTED = 'http://127.0.0.1:4444/visitor-routed/';
 const ROUTED_OPENED = 'http://127.0.0.1:4444/visitor-routed-opened/';
 const QUERYING = 'http://127.0.0.1:4444/visitor-querying/';
+// A site whose root route serves a post, so its home card sorts after the
+// author it links to.
+const POST_HOME = 'http://127.0.0.1:4444/visitor-post-home/';
 const OWNER = '@owner:localhost';
 // The address the realm server sets on a visitor's request. The realm refuses
 // a visitor who isn't signed in when the request has no address.
@@ -385,6 +388,27 @@ module(basename(import.meta.filename), function (hooks) {
           permissions: { ...ownerOnly },
         },
         {
+          realmURL: new URL(POST_HOME),
+          fileSystem: siteFiles(
+            JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: {
+                  cardInfo: { name: 'Post Home' },
+                  hostRoutingRules: [{ path: '/', card: './posts/second' }],
+                },
+                meta: {
+                  adoptsFrom: {
+                    module: rri('@cardstack/base/realm-config'),
+                    name: 'RealmConfig',
+                  },
+                },
+              },
+            }),
+          ),
+          permissions: { ...ownerOnly },
+        },
+        {
           realmURL: new URL(QUERYING),
           fileSystem: {
             ...siteFiles(
@@ -474,6 +498,21 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(linked.preview.refusedLinks, []);
     assert.false(linked.preview.truncated);
     assert.strictEqual(linked.preview.unjudgedGrants, 0);
+  });
+
+  test('the home card leads the opened cards, wherever its URL sorts', async function (assert) {
+    let report = await visitorAccess(realm(POST_HOME), db);
+
+    assert.strictEqual(report.homeCardId, `${POST_HOME}posts/second`);
+    assert.deepEqual(
+      report.options.linked!.preview.opened.map(({ id }) => id),
+      [
+        `${POST_HOME}posts/second`,
+        `${POST_HOME}people/ada`,
+        `${POST_HOME}posts/draft`,
+        `${POST_HOME}posts/first`,
+      ],
+    );
   });
 
   test('a field-match route is opened to searches, and the cards the routes serve are walked', async function (assert) {

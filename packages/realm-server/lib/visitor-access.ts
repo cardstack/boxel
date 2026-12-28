@@ -198,6 +198,7 @@ export async function visitorAccess(
       linked: {
         rules: linkedRules,
         preview: await preview(realm, rows, {
+          homeCardId,
           rules: linkedRules,
           kept,
           files: linkedReach.files,
@@ -744,12 +745,14 @@ async function preview(
   realm: Realm,
   rows: Map<string, IndexRow>,
   {
+    homeCardId,
     rules,
     kept,
     files,
     truncated,
     policyCard,
   }: {
+    homeCardId: string;
     rules: VisitorAccessRule[];
     kept: KeptRules;
     files: Set<string>;
@@ -843,8 +846,13 @@ async function preview(
     ...(row.title ? { title: row.title } : {}),
   });
   let byId = (a: IndexRow, b: IndexRow) => a.url.href.localeCompare(b.url.href);
+  // The home card leads the opened cards, so the list the dialog shortens
+  // always names it.
+  let homeFirst = (a: IndexRow, b: IndexRow) =>
+    Number(b.url.href === homeCardId) - Number(a.url.href === homeCardId) ||
+    byId(a, b);
   return {
-    opened: opened.sort(byId).slice(0, MAX_CARDS_LISTED).map(card),
+    opened: opened.sort(homeFirst).slice(0, MAX_CARDS_LISTED).map(card),
     openedCount: opened.length,
     private: closed.sort(byId).slice(0, MAX_CARDS_LISTED).map(card),
     privateCount: closed.length,
