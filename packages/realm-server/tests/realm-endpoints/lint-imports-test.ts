@@ -484,7 +484,7 @@ ${names.map((name) => `  @field ${name.toLowerCase()} = contains(${name});`).joi
 }
 `,
       realmURL: shop,
-      // A module has the second extension tried, so it takes two reads.
+      // `.ts` is the third extension tried, so a module takes three reads.
       fileOf: (path) =>
         path.endsWith('.ts')
           ? `export class ${path.slice(0, -3)} {}`
@@ -494,7 +494,8 @@ ${names.map((name) => `  @field ${name.toLowerCase()} = contains(${name});`).joi
     assert.deepEqual(codes, []);
     assert.strictEqual(realmLists, 1, 'the imports share the list of realms');
     let started = reads();
-    assert.true(started > 0 && started < names.length, `${started} reads`);
+    assert.notStrictEqual(started, 0);
+    assert.true(started < names.length, `${started} reads`);
     await new Promise((r) => setTimeout(r, 2_500));
     assert.strictEqual(reads(), started);
   });
