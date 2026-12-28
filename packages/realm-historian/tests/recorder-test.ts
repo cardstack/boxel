@@ -30,6 +30,7 @@ import { needsBackfill } from '../src/backfill.ts';
 import { LeaseLostError } from '../src/lease.ts';
 import { expireJournal } from '../src/journal-retention.ts';
 import { DEFAULT_GROUPING_LIMITS } from '../src/grouper.ts';
+import { sweepKind } from '../src/sweeper.ts';
 import { Historian } from '../src/historian.ts';
 import { Heartbeat } from '../src/health.ts';
 import {
@@ -2910,7 +2911,16 @@ module('recording through the historian', (hooks) => {
     assert.deepEqual(failures, []);
   });
 
-  test('a realm restored while the task runs records the events after its restored HEAD before a new write', async (assert) => {
+  // A realm whose repo is lost while the task runs: it is stalled by hand and
+  // the task restarted, so the quiet realm has no recorder, and then
+  // `scripts/restore.ts` points it at a backup taken after its first event.
+  // With `loseNotification`, the task never hears the script's notification,
+  // and a sweep the script asked for starts the realm's recorder first. Every
+  // event must be recorded under its own author either way.
+  async function restoreWhileRunning(
+    assert: Assert,
+    { loseNotification }: { loseNotification: boolean },
+  ): Promise<void> {
     let realmsRoot = join(root, 'realms');
     let historyRoot = join(root, 'history');
     let target = await insertRealm(database.db, {
@@ -2922,14 +2932,36 @@ module('recording through the historian', (hooks) => {
     let gitDir = repoPath(historyRoot, target.id);
     let failures: unknown[] = [];
     let polled = new Set<string>();
+    let swept = false;
     setRealmHistorySink((record) => {
       if (record.kind === 'sample') {
         polled.add(record.holder);
       }
+      if (
+        record.kind === 'background' &&
+        record.job === 'sweep' &&
+        record.outcome === 'ran'
+      ) {
+        swept = true;
+      }
     });
-    let start = (holder: string) => {
+    let start = (holder: string, { sweeps = false } = {}) => {
+      let db = database.another();
+      if (loseNotification) {
+        let subscribe = db.subscribe.bind(db);
+        db.subscribe = (channel, handler, options) =>
+          subscribe(
+            channel,
+            (notification) => {
+              if (!notification.payload?.startsWith('restore:')) {
+                handler(notification);
+              }
+            },
+            options,
+          );
+      }
       let task = new Historian({
-        db: database.another(),
+        db,
         historyRoot,
         realmsRoot,
         heartbeat: new Heartbeat(),
@@ -2942,9 +2974,27 @@ module('recording through the historian', (hooks) => {
           holder,
         },
         recording: {
-          limits: { ...DEFAULT_GROUPING_LIMITS, quietPeriodMs: 100 },
+          // A sweep's revision waits out the maximum age after its walk,
+          // long enough for a write to land meanwhile.
+          limits: {
+            ...DEFAULT_GROUPING_LIMITS,
+            quietPeriodMs: 100,
+            maxAgeMs: 3000,
+          },
           clockGraceMs: 0,
         },
+        ...(sweeps
+          ? {
+              background: {
+                kinds: [
+                  {
+                    ...sweepKind({ db: database.db, pollEveryMs: 50 }),
+                    retryAfterMs: 100,
+                  },
+                ],
+              },
+            }
+          : {}),
         retention: false,
       });
       task.run().catch((error) => failures.push(error));
@@ -2988,22 +3038,26 @@ module('recording through the historian', (hooks) => {
       let third = await write(ALICE, 'c.json', '{"c":1}');
       await recordedThrough(third.seq);
 
-      // The repo is lost. As the runbook says, the realm is stalled by hand
-      // and the task restarted; the quiet realm gets no recorder.
       await historian.stop();
       await rm(gitDir, { recursive: true, force: true });
+      // Swept just now, so only the sweep the script asks for comes due.
       await database.db.execute(
         `UPDATE realm_history_state
-         SET status = 'stalled', stalled_reason = 'repo lost'
+         SET status = 'stalled', stalled_reason = 'repo lost',
+             last_swept_at = now()
          WHERE realm_id = $1`,
         { bind: [target.id] },
       );
-      historian = start('after-the-loss');
+      historian = start('after-the-loss', { sweeps: loseNotification });
       await waitUntil(() => polled.has('after-the-loss'), {
         what: 'the restarted task to poll',
       });
 
       await cp(backup, gitDir, { recursive: true });
+      if (loseNotification) {
+        // An edit that bypassed the realm server, for the sweep to record.
+        await writeFile(join(directory, 'e.json'), '{"e":1}');
+      }
       let child = spawn(
         process.execPath,
         [RESTORE, target.url, `--historyRoot=${historyRoot}`],
@@ -3021,9 +3075,22 @@ module('recording through the historian', (hooks) => {
       assert.strictEqual(code, 0, `the script succeeds (log: ${log})`);
       assert.true(log.includes('events to record again: 2'), log);
 
-      // A write right after the restore, before anything else happens.
+      if (loseNotification) {
+        // The sweep's walk is over and its revision waits: its recorder holds
+        // the realm when the write lands.
+        await waitUntil(() => swept, { what: 'the sweep to walk the realm' });
+      }
       let fourth = await write(BOB, 'd.json', '{"d":1}');
       await recordedThrough(fourth.seq);
+      if (loseNotification) {
+        await waitUntil(
+          async () =>
+            (await git(gitDir, 'ls-tree', '--name-only', MAIN_REF))
+              .split('\n')
+              .includes('e.json'),
+          { timeoutMs: 10_000, what: 'the sweep to record e.json' },
+        );
+      }
 
       let head = (await readMain(gitDir))!;
       let revisions = (await readRevisions(gitDir, [head])).reverse();
@@ -3032,13 +3099,17 @@ module('recording through the historian', (hooks) => {
       )
         .trim()
         .split('\n');
+      let described = revisions.map((revision, index) => ({
+        author: authors[index],
+        seqs: (revision.trailers.journalSeq ?? []).map(
+          (value) => parseJournalSeq(value)?.last,
+        ),
+        paths: revision.changedPaths,
+      }));
       assert.deepEqual(
-        revisions.map((revision, index) => ({
-          author: authors[index],
-          seqs: (revision.trailers.journalSeq ?? []).map(
-            (value) => parseJournalSeq(value)?.last,
-          ),
-        })),
+        described
+          .filter((revision) => revision.seqs.length > 0)
+          .map(({ author, seqs }) => ({ author, seqs })),
         [
           { author: ALICE, seqs: [first.seq] },
           { author: BOB, seqs: [second.seq] },
@@ -3047,9 +3118,24 @@ module('recording through the historian', (hooks) => {
         ],
         'each event is recorded under its own author',
       );
+      assert.deepEqual(
+        described
+          .filter((revision) => revision.seqs.length === 0)
+          .map(({ paths }) => paths),
+        loseNotification ? [['e.json']] : [],
+        'only the edit no event covers is recorded without one',
+      );
       assert.deepEqual(failures, []);
     } finally {
       setRealmHistorySink(undefined);
     }
+  }
+
+  test('a realm restored while the task runs records the events after its restored HEAD before a new write', async (assert) => {
+    await restoreWhileRunning(assert, { loseNotification: false });
+  });
+
+  test("a realm restored while the task runs records the events after its restored HEAD even when the task misses the script's notification and a sweep starts its recorder", async (assert) => {
+    await restoreWhileRunning(assert, { loseNotification: true });
   });
 });
