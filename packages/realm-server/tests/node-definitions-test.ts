@@ -27,6 +27,7 @@ import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-re
 import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
 import { definitionTrust } from '@cardstack/runtime-common/node-definitions/definition-trust';
+import { definitionHash } from '@cardstack/runtime-common/node-definitions/definition-hashes';
 import {
   PgQueuePublisher,
   PgQueueRunner,
@@ -1381,7 +1382,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a tab drops the modules it holds only to confirm a difference that another realm can explain', async function (assert) {
+    test('a tab drops the modules it holds only for a module that reaches another realm', async function (assert) {
       for (let name of ['patient', 'visit']) {
         await makeTabRowDiffer(`${clinic}${name}.gts`);
       }
@@ -1769,6 +1770,11 @@ module(basename(import.meta.filename), function (hooks) {
         'newer',
         'it is recorded',
       );
+      assert.deepEqual(
+        await trust(`${clinic}address.gts`, 'Address'),
+        { trusted: true, due: false },
+        'the version that was checked, as after a rollback, still trusts it',
+      );
 
       await edit('address.gts', addressSource.replace('city', 'town'));
       assert.deepEqual(
@@ -1788,5 +1794,116 @@ module(basename(import.meta.filename), function (hooks) {
         null,
       );
     });
+
+    test('a new indexer_version trusts an edited definition only once it has built the checked sources the same way', async function (assert) {
+      await runShadowJob(true, clinic, `${clinic}address.gts`);
+      await edit('address.gts', addressSource.replace('city', 'town'));
+      assert.deepEqual(
+        await trust(`${clinic}address.gts`, 'Address', 'newer'),
+        { trusted: false, reason: 'new-builder' },
+        'an edit since the deploy could hide a builder change',
+      );
+      assert.deepEqual(
+        await trust(`${clinic}address.gts`, 'Address'),
+        { trusted: true, due: true },
+        'the version that was checked keeps trusting it',
+      );
+
+      await runShadowJob(true, clinic, `${clinic}address.gts`);
+      assert.deepEqual(
+        await trust(`${clinic}address.gts`, 'Address', 'newer'),
+        { trusted: true, due: false },
+      );
+      assert.strictEqual(
+        (await verdicts(clinic))[0].indexer_version,
+        'newer',
+        'the verdict names the new version',
+      );
+      await edit('address.gts', addressSource);
+      assert.deepEqual(
+        await trust(`${clinic}address.gts`, 'Address', 'newer'),
+        { trusted: true, due: true },
+        'so a later edit keeps the trust',
+      );
+    });
+  });
+
+  test('the definition hash covers what parity compares, whatever the order of keys', async function (assert) {
+    let definition = {
+      type: 'card-def',
+      codeRef: { module: `${clinic}person`, name: 'Person' },
+      displayName: 'Person',
+      fields: { firstName: 'f1' },
+      fieldDefs: {
+        f1: {
+          type: 'contains',
+          isPrimitive: true,
+          isComputed: false,
+          fieldOrCard: { module: '@cardstack/base/string', name: 'default' },
+          serializerName: undefined,
+        },
+      },
+    } as unknown as Parameters<typeof definitionHash>[0];
+    let types = [`${clinic}person/Person`];
+    let hash = definitionHash(definition, types);
+    let changed = (change: (d: typeof definition) => void) => {
+      let copy = structuredClone(definition);
+      change(copy);
+      return definitionHash(copy, types);
+    };
+
+    assert.strictEqual(
+      definitionHash(
+        {
+          fieldDefs: {
+            f1: {
+              serializerName: undefined,
+              fieldOrCard: {
+                name: 'default',
+                module: '@cardstack/base/string',
+              },
+              isComputed: false,
+              isPrimitive: true,
+              type: 'contains',
+            },
+          },
+          fields: { firstName: 'f1' },
+          displayName: 'Person',
+          codeRef: { name: 'Person', module: `${clinic}person` },
+          type: 'card-def',
+        } as unknown as typeof definition,
+        types,
+      ),
+      hash,
+      'key order and an undefined key do not count',
+    );
+    assert.strictEqual(
+      changed((d) => {
+        d.fields.firstName = 'f2';
+        d.fieldDefs = { f2: d.fieldDefs.f1 };
+      }),
+      hash,
+      'a field is compared by name, not by the id it is stored under',
+    );
+    assert.notStrictEqual(
+      changed((d) => (d.displayName = 'Patron')),
+      hash,
+      'display name',
+    );
+    assert.notStrictEqual(
+      changed((d) => (d.fieldDefs.f1.searchable = true)),
+      hash,
+      "a field's searchable",
+    );
+    assert.notStrictEqual(
+      definitionHash(definition, [...types, `${clinic}base/Base`]),
+      hash,
+      'types',
+    );
+    assert.notStrictEqual(
+      changed((d) => (d.fields.lastName = 'missing')),
+      hash,
+      'a field whose definition is missing',
+    );
   });
 });

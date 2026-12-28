@@ -42,7 +42,7 @@ export function definitionHash(
   let fields: Record<string, unknown> = {};
   for (let name of Object.keys(definition.fields)) {
     let field = definition.fieldDefs[definition.fields[name]];
-    fields[name] = field && pick(field, Object.keys(FIELD_CODES));
+    fields[name] = field ? pick(field, Object.keys(FIELD_CODES)) : null;
   }
   return computeContentHash(
     canonicalJSON({
@@ -55,7 +55,9 @@ export function definitionHash(
 
 // A hash of the sources a Node build read: each module it reached, by URL,
 // with the content hash of its source, or 'missing' for one that doesn't
-// exist.
+// exist. The caller leaves out the platform's modules: they change only with a
+// deploy, and a definition a deploy changes from the same realm sources reads
+// as a builder change, which isn't trusted until it is checked.
 export function sourceHash(sources: Map<string, string>): string {
   return computeContentHash(
     JSON.stringify([...sources].sort(([a], [b]) => (a < b ? -1 : 1))),

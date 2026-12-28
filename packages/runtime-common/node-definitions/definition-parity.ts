@@ -92,7 +92,7 @@ export async function checkDefinitionParity(
         continue;
       }
       let recorded = await readVerdicts(dbAdapter, node);
-      if (verdictsAreCurrent(node, recorded)) {
+      if (verdictsAreCurrent(node, recorded, indexerVersion)) {
         checked.current++;
         continue;
       }
@@ -307,7 +307,9 @@ function isRecordedNodeError(
 
 // Replaces a module's verdicts, those of exports it no longer has included,
 // with what each was checked against. Jobs of two realms can check one module
-// at the same time, so verdicts on a newer entry are left in place.
+// at the same time, so verdicts on a newer entry of the same version are left
+// in place. Entries of two versions are built by two processes, whose times
+// say nothing of which is newer, so the latest check of either stands.
 async function recordVerdicts(
   dbAdapter: DBAdapter,
   { realmURL, moduleURL, indexerVersion, nodeBuiltAt }: EntryIdentity,
@@ -331,9 +333,11 @@ async function recordVerdicts(
     param(realmURL),
     'AND module_url =',
     param(moduleURL),
-    'AND node_built_at <=',
+    'AND (indexer_version <>',
+    param(indexerVersion),
+    'OR node_built_at <=',
     param(nodeBuiltAt),
-    `AND name NOT IN (SELECT name FROM checked)
+    `) AND name NOT IN (SELECT name FROM checked)
      )
      INSERT INTO shadow_definitions
        (realm_url, module_url, name, verdict, reasons, differences,
@@ -364,7 +368,8 @@ async function recordVerdicts(
        source_hash = EXCLUDED.source_hash,
        definition_hash = EXCLUDED.definition_hash,
        builder_changed_version = NULL
-     WHERE shadow_definitions.node_built_at <= EXCLUDED.node_built_at`,
+     WHERE shadow_definitions.indexer_version <> EXCLUDED.indexer_version
+        OR shadow_definitions.node_built_at <= EXCLUDED.node_built_at`,
   ]);
 }
 

@@ -29,16 +29,22 @@ export type UntrustedReason =
   | 'mismatch'
   // The Node builder can't express the definition, now or when it was checked.
   | 'rejected'
-  // A new `indexer_version` built a different definition from the sources
-  // that were checked. The builder changed, not the card, so it can affect many
+  // This `indexer_version` built a different definition from the sources that
+  // were checked. The builder changed, not the card, so it can affect many
   // definitions at once. This holds through later edits, until a check.
-  | 'builder-changed';
+  | 'builder-changed'
+  // This `indexer_version` built it only from sources other than those
+  // checked, so nothing shows that it builds the checked sources the same way:
+  // an edit since a deploy could hide a builder change.
+  | 'new-builder';
 
 // A definition's latest verdict, as `shadow_definitions` has it.
 export interface StoredVerdict {
   name: string;
   verdict: DefinitionVerdict;
   reasons: string[];
+  // The newest `indexer_version` known to build what was checked the same way.
+  indexerVersion: string;
   nodeBuiltAt: number;
   sourceHash: string | null;
   definitionHash: string | null;
@@ -51,7 +57,7 @@ export async function readVerdicts(
   { realmURL, moduleURL }: Pick<ModuleEntry, 'realmURL' | 'moduleURL'>,
 ): Promise<Map<string, StoredVerdict>> {
   let rows = (await query(dbAdapter, [
-    `SELECT name, verdict, reasons, node_built_at, source_hash,
+    `SELECT name, verdict, reasons, indexer_version, node_built_at, source_hash,
             definition_hash, builder_changed_version
      FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
@@ -61,6 +67,7 @@ export async function readVerdicts(
     name: string;
     verdict: DefinitionVerdict;
     reasons: string[];
+    indexer_version: string;
     node_built_at: string;
     source_hash: string | null;
     definition_hash: string | null;
@@ -73,6 +80,7 @@ export async function readVerdicts(
         name: row.name,
         verdict: row.verdict,
         reasons: row.reasons,
+        indexerVersion: row.indexer_version,
         nodeBuiltAt: Number(row.node_built_at),
         sourceHash: row.source_hash,
         definitionHash: row.definition_hash,
@@ -83,11 +91,12 @@ export async function readVerdicts(
 }
 
 // Whether each definition of a Node entry is trusted, by export. An entry that
-// holds an error has none.
+// holds an error has none. `indexerVersion` is the version that built it.
 //
-// A definition that a new `indexer_version` built differently from the
-// sources that were checked is recorded as such, so that a later edit doesn't
-// bring its trust back before the shadow checks it.
+// What it finds about a new version is recorded. A definition it builds
+// differently from the sources that were checked is marked, so that a later
+// edit doesn't bring the trust back before the shadow checks it. A verdict it
+// builds the same is stamped with it, so that a later edit keeps the trust.
 export async function definitionTrust(
   dbAdapter: DBAdapter,
   node: ModuleEntry,
@@ -97,30 +106,44 @@ export async function definitionTrust(
   let trust = new Map<string, DefinitionTrust>();
   for (let [name, definition] of nodeDefinitionsOf(node)) {
     let verdict = verdicts.get(name);
-    let answer = trustOf(verdict, definition);
+    let answer = trustOf(verdict, definition, indexerVersion);
     if (
       verdict &&
-      !verdict.builderChangedVersion &&
       answer.trusted === false &&
-      answer.reason === 'builder-changed'
+      answer.reason === 'builder-changed' &&
+      verdict.builderChangedVersion !== indexerVersion
     ) {
-      await recordBuilderChange(dbAdapter, node, verdict, indexerVersion);
+      await recordVersion(dbAdapter, node, verdict, {
+        builder_changed_version: indexerVersion,
+      });
+    } else if (
+      verdict &&
+      answer.trusted &&
+      !answer.due &&
+      verdict.indexerVersion !== indexerVersion
+    ) {
+      await recordVersion(dbAdapter, node, verdict, {
+        indexer_version: indexerVersion,
+      });
     }
     trust.set(name, answer);
   }
   return trust;
 }
 
-// Whether a definition the Node builder built is trusted, given its latest
-// verdict.
+// Whether a definition that `indexerVersion` built is trusted, given its
+// latest verdict. A builder change binds only the version that made it, so a
+// rollback, or the old version during a rolling deploy, still trusts what it
+// builds as it was checked.
 export function trustOf(
   verdict: StoredVerdict | undefined,
   current: ModuleDefinitionResult,
+  indexerVersion: string,
 ): DefinitionTrust {
   if (!verdict) {
     return { trusted: false, reason: 'never-checked' };
   }
-  if (verdict.builderChangedVersion) {
+  if (verdict.builderChangedVersion === indexerVersion) {
     return { trusted: false, reason: 'builder-changed' };
   }
   if (verdict.verdict !== 'match') {
@@ -132,12 +155,14 @@ export function trustOf(
   if (isRejected(current)) {
     return { trusted: false, reason: 'rejected' };
   }
-  if (verdict.sourceHash !== current.sourceHash) {
-    return { trusted: true, due: true };
+  if (verdict.sourceHash === current.sourceHash) {
+    return verdict.definitionHash === current.definitionHash
+      ? { trusted: true, due: false }
+      : { trusted: false, reason: 'builder-changed' };
   }
-  return verdict.definitionHash === current.definitionHash
-    ? { trusted: true, due: false }
-    : { trusted: false, reason: 'builder-changed' };
+  return verdict.indexerVersion === indexerVersion
+    ? { trusted: true, due: true }
+    : { trusted: false, reason: 'new-builder' };
 }
 
 // Whether a module's verdicts all hold for its Node entry as it is, so that
@@ -149,6 +174,7 @@ export function trustOf(
 export function verdictsAreCurrent(
   node: ModuleEntry,
   verdicts: Map<string, StoredVerdict>,
+  indexerVersion: string,
 ): boolean {
   let definitions = nodeDefinitionsOf(node);
   if (node.entry.error || definitions.size === 0) {
@@ -162,7 +188,7 @@ export function verdictsAreCurrent(
       let verdict = verdicts.get(name);
       return (
         verdict !== undefined &&
-        !verdict.builderChangedVersion &&
+        verdict.builderChangedVersion !== indexerVersion &&
         verdict.definitionHash === definition.definitionHash &&
         outcomeOf(verdict) === outcomeOf(definition)
       );
@@ -211,17 +237,18 @@ function outcomeOf(from: StoredVerdict | ModuleDefinitionResult): string {
   return codes ? `rejected ${[...new Set(codes)].sort().join(' ')}` : '';
 }
 
-// Records that `indexerVersion` built a different definition from the sources
-// a verdict was checked against, unless the verdict has changed meanwhile.
-async function recordBuilderChange(
+// Records what a version was found to build from the sources a verdict was
+// checked against, unless the verdict has changed meanwhile.
+async function recordVersion(
   dbAdapter: DBAdapter,
   { realmURL, moduleURL }: ModuleEntry,
-  { name, sourceHash, definitionHash }: StoredVerdict,
-  indexerVersion: string,
+  { name, sourceHash, definitionHash, indexerVersion }: StoredVerdict,
+  set: { builder_changed_version: string } | { indexer_version: string },
 ): Promise<void> {
+  let [[column, value]] = Object.entries(set);
   await query(dbAdapter, [
-    'UPDATE shadow_definitions SET builder_changed_version =',
-    param(indexerVersion),
+    `UPDATE shadow_definitions SET ${column} =`,
+    param(value),
     'WHERE realm_url =',
     param(realmURL),
     'AND module_url =',
@@ -232,6 +259,7 @@ async function recordBuilderChange(
     param(sourceHash),
     'AND definition_hash =',
     param(definitionHash),
-    'AND builder_changed_version IS NULL',
+    'AND indexer_version =',
+    param(indexerVersion),
   ]);
 }

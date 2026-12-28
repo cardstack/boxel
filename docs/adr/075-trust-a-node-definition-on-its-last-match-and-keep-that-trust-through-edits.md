@@ -36,7 +36,8 @@ be trusted.
 ### 1.3. Verdicts record what was checked
 
 A verdict MUST record two hashes: one of the sources the Node build read (the
-module and every module its definitions reach, by content hash) and one of
+module and every module its definitions reach, by content hash, leaving out
+the base realm's, which change only with a deploy) and one of
 everything parity compares in Node's definition, its `types` included. Each
 definition in a Node entry MUST carry the same two hashes. A verdict MUST NOT
 depend on a `modules` row still existing.
@@ -44,14 +45,20 @@ depend on a `modules` row still existing.
 ### 1.4. An edit keeps the trust until it is checked
 
 When the sources changed since a `match`, the definition MUST stay trusted and
-be due a check. The shadow SHOULD check modules with definitions due a check
+be due a check, as long as the `indexer_version` that built it is one known to
+build the checked sources the same way. When a version is found to build them
+the same way, the verdict MUST record it. The shadow SHOULD check modules with definitions due a check
 before others. A check that finds a difference MUST end the trust.
 
 ### 1.5. A builder change ends the trust until a check
 
 When the sources are the same but the definition differs from the one checked,
-the definition MUST NOT be trusted until a new verdict, and that MUST be
-recorded so that a later edit doesn't bring the trust back.
+the definition MUST NOT be trusted by that `indexer_version` until a new
+verdict, and that MUST be recorded so that a later edit doesn't bring the
+trust back. A version that has built only sources other than those checked
+MUST NOT trust the definition either, since an edit could hide a builder
+change. A builder change MUST bind only the version that made it, so a
+rollback keeps the trust of the version that was checked.
 
 ### 1.6. The shadow builds in a tab only what it can learn from
 

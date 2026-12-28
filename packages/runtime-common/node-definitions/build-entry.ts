@@ -60,6 +60,9 @@ export interface BuildEntryContext {
   depFor(identifier: ResolutionError['module']): string | undefined;
   // The internal key a `types` list and an entry's `definitions` use.
   keyFor(ref: CodeRef): string;
+  // Whether a module is one of the platform's, the base realm's, which a
+  // definition's source hash leaves out.
+  isPlatformModule(dep: string): boolean;
   lowerOperations: LowerOperations;
   lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
 }
@@ -78,6 +81,7 @@ export async function buildDefinitionEntry(
     readModule,
     depFor,
     keyFor,
+    isPlatformModule,
     lowerOperations,
     lookupIconModuleIR,
   }: BuildEntryContext,
@@ -144,10 +148,9 @@ export async function buildDefinitionEntry(
   // records the same sources.
   let sources = sourceHash(
     new Map(
-      [...reached].map(([dep, ir]) => [
-        dep,
-        ir === 'missing' ? ir : ir.contentHash,
-      ]),
+      [...reached]
+        .filter(([dep]) => !isPlatformModule(dep))
+        .map(([dep, ir]) => [dep, ir === 'missing' ? ir : ir.contentHash]),
     ),
   );
   let definitions: DefinitionBuildResult['definitions'] = {};
