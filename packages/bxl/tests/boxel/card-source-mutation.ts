@@ -1488,6 +1488,8 @@ const parityCases: Array<[expression: string, expected: unknown]> = [
     'b',
   ],
   ['realmConfig("minimumTags") as $n | (.tags | length) == $n', true],
+  // Printed bare, an object value's `1,2` split the object.
+  ['[{k: (1, 2)}]', [{ k: 1 }, { k: 2 }]],
 ];
 for (const [expression, expected] of parityCases) {
   const readable = `.image = (${expression} | tojson);`;
@@ -1522,6 +1524,9 @@ const statementCases: Array<[program: string, tags: string[]]> = [
   ],
   // `.tags -= A - A` subtracts nothing; read as `(. - A) - A` it removes "web".
   ['.tags -= ["web"] - ["web"];', ['language', 'web']],
+  // A compound value reads the whole card. Stored as `.tags |= . + [...]`, it
+  // read `.cardInfo` off the tags array.
+  ['.tags += [.cardInfo.name];', ['language', 'web', 'TypeScript']],
 ];
 for (const [program, tags] of statementCases) {
   const stored = storedProgram(program);

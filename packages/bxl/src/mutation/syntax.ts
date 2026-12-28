@@ -5,7 +5,6 @@ import {
   type ReadableSyntaxWarning,
 } from '../bxl/compiler/readable-syntax.ts';
 import type {
-  BinaryOperator,
   ExpressionAst,
   FilterAst,
   IndexAst,
@@ -679,7 +678,7 @@ function isPostfixBase(node: ExpressionAst): boolean {
 // swallow its neighbours into.
 function hasBareCommaOrTail(node: ExpressionAst): boolean {
   if (isOpenEnded(node)) return true;
-  if (node.type !== 'binary' || node.parenthesized) return false;
+  if (node.type !== 'binary') return false;
   if (node.operator === ',') return true;
   return (
     (!groupsAsOperand(node.left, node.operator, 'left') &&
@@ -814,7 +813,9 @@ export function printMutationAst(node: ExpressionAst): string {
  * and, for a single argument, on `,`.
  */
 function printCallArgument(node: ExpressionAst): string {
-  return grouped(node, hasBareCommaOrTail(node));
+  // The argument splitter does not see inside `if … end`, so a comma in a
+  // branch would split the call.
+  return grouped(node, node.type === 'if' || hasBareCommaOrTail(node));
 }
 
 function parseExpression(
@@ -1166,22 +1167,22 @@ export function parseBxlMutationProgram(
       const location = argument(left, options, statementNumber, true);
       const value = argument(right, options, statementNumber, false);
       warnings.push(...location.warnings, ...value.warnings);
-      const canonicalOperator = assignment.operator === '=' ? '=' : '|=';
+      // A compound operator is kept as written: its value is read against the
+      // whole document, which `.n |= . - value` would change to the value at
+      // the location. `.n-=-1` would not split back at `-=`.
       let canonicalValue = value.argument.canonical;
-      if (assignment.operator !== '=' && assignment.operator !== '|=') {
-        // `.n -= 1 - 2` is `.n |= . - (1 - 2)`, so print it as that tree.
-        canonicalValue = printMutationAst({
-          type: 'binary',
-          operator: assignment.operator.slice(0, -1) as BinaryOperator,
-          left: { type: 'identity' },
-          right: value.argument.ast,
-        });
+      if (
+        assignment.operator !== '=' &&
+        assignment.operator !== '|=' &&
+        canonicalValue.startsWith('-')
+      ) {
+        canonicalValue = ` ${canonicalValue}`;
       }
       statements.push({
         kind: 'assignment',
         statement: statementNumber,
         source: statementSource,
-        canonical: `${location.argument.canonical}${canonicalOperator}${canonicalValue}`,
+        canonical: `${location.argument.canonical}${assignment.operator}${canonicalValue}`,
         operator: assignment.operator,
         location: location.argument,
         value: value.argument,
