@@ -66,6 +66,7 @@ module(basename(import.meta.filename), function () {
         'capture',
         'capture-card',
         'capture-oauth',
+        'codemod-dry-run',
         'daily-credit-grant',
         'from-scratch-index',
         'full-reindex',
