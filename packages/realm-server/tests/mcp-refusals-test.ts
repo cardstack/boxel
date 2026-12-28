@@ -593,21 +593,31 @@ module(basename(import.meta.filename), function (hooks) {
           // itself refuses the entry that writes. It resolves every entry,
           // through the policy gate for a caller the ACL declines, before it
           // looks at what an entry does, so on the policy realm the write's
-          // grant is evaluated even though the write is then refused.
+          // grant is evaluated, once, even though the write is then refused.
           let beforeRead = consulted(kind);
+          let readAlone = await send('read', [read]);
+          assert.false(
+            isRealmRefusal(readAlone),
+            `${kind}: the read alone is answered: ${JSON.stringify(readAlone)}`,
+          );
+          let readCost =
+            consulted(kind).predicateEvaluations -
+            beforeRead.predicateEvaluations;
+          let beforeBoth = consulted(kind);
           let asRead = await send('read', [read, update]);
           assert.strictEqual(
             isRealmRefusal(asRead) ? asRead.refused : 'saved',
             'invalid-input',
             `${kind}: a batch sent as a read refuses its write`,
           );
-          if (kind !== 'policy') {
-            assert.deepEqual(
-              consulted(kind),
-              beforeRead,
-              `${kind}: a realm whose ACL admits the caller never asks the policy`,
-            );
-          }
+          assert.strictEqual(
+            consulted(kind).predicateEvaluations -
+              beforeBoth.predicateEvaluations,
+            readCost + (kind === 'policy' ? 1 : 0),
+            kind === 'policy'
+              ? 'policy: the write the batch refused had its grant evaluated once'
+              : `${kind}: a realm whose ACL admits the caller never asks the policy`,
+          );
           assert.strictEqual(
             await storedPerson(kind),
             stored,
@@ -832,6 +842,10 @@ module(basename(import.meta.filename), function (hooks) {
           answer.structuredContent?.refused,
           'forbidden',
           `${label}: ${JSON.stringify(answer.structuredContent)}`,
+        );
+        assert.true(
+          JSON.stringify(answer).includes('connected with OAuth'),
+          `${label}: refused by the policy guard: ${JSON.stringify(answer)}`,
         );
       }
       assert.strictEqual(
