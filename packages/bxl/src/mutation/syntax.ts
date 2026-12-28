@@ -412,7 +412,13 @@ function insertExplicitBulkDots(source: string): string {
   return output;
 }
 
-function solidifiedBulkLocation(source: string): string {
+/**
+ * Split a location at its first `[*` outside a string: the path before it,
+ * the predicate inside it (empty for `[*]`), and the text after its `]`.
+ */
+function splitBulkLocation(
+  source: string,
+): { base: string; predicate: string; suffix: string } | undefined {
   let quote: '"' | "'" | null = null;
   let escaped = false;
   let open = -1;
@@ -430,7 +436,7 @@ function solidifiedBulkLocation(source: string): string {
       break;
     }
   }
-  if (open < 0) return source;
+  if (open < 0) return undefined;
   quote = null;
   escaped = false;
   let depth = 1;
@@ -450,11 +456,160 @@ function solidifiedBulkLocation(source: string): string {
       break;
     }
   }
-  if (close < 0) return source;
-  const base = source.slice(0, open).trim();
-  const predicate = source.slice(open + 2, close).trim();
-  const suffix = source.slice(close + 1).trim();
-  return `${base}[]|select(${predicate})${suffix ? `|${suffix}` : ''}`;
+  if (close < 0) return undefined;
+  return {
+    base: source.slice(0, open).trim(),
+    predicate: source.slice(open + 2, close).trim(),
+    suffix: source.slice(close + 1).trim(),
+  };
+}
+
+/**
+ * Close the groups a location prefix leaves open, as the text before `[*` in
+ * `(.lineItems[* .taxable].discount)` does, so the prefix parses alone.
+ */
+function closeOpenGroups(source: string): string {
+  const closers: string[] = [];
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (const character of source) {
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === quote) quote = null;
+    } else if (character === '"' || character === "'") quote = character;
+    else if (character === '(') closers.push(')');
+    else if (character === '[') closers.push(']');
+    else if (character === '{') closers.push('}');
+    else if (character === ')' || character === ']' || character === '}') {
+      closers.pop();
+    }
+  }
+  return source + closers.reverse().join('');
+}
+
+function solidifiedBulkLocation(source: string): string {
+  const bulk = splitBulkLocation(source);
+  if (!bulk) return source;
+  const { base, predicate, suffix } = bulk;
+  return `${base}[]${predicate ? `|select(${predicate})` : ''}${
+    !suffix ? '' : suffix.startsWith('|') ? suffix : `|${suffix}`
+  }`;
+}
+
+type LocationStep = {
+  node: ExpressionAst;
+  /** Rebuild this step on top of the steps before it. */
+  on(before: ExpressionAst | undefined): ExpressionAst;
+};
+
+/**
+ * A location as the steps of its path, in order: each index, iterator and
+ * slice, and each other expression a `|` runs it through.
+ */
+function locationSteps(node: ExpressionAst): LocationStep[] {
+  switch (node.type) {
+    case 'identity':
+      return [];
+    case 'binary':
+      if (node.operator === '|') {
+        return [...locationSteps(node.left), ...locationSteps(node.right)];
+      }
+      break;
+    case 'index':
+    case 'iterator':
+    case 'slice':
+      return [
+        ...locationSteps(node.expr),
+        {
+          node,
+          on: (before) =>
+            before?.type === 'binary'
+              ? {
+                  type: 'binary',
+                  operator: '|',
+                  left: before,
+                  right: { ...node, expr: { type: 'identity' } },
+                }
+              : { ...node, expr: before ?? { type: 'identity' } },
+        },
+      ];
+  }
+  return [
+    {
+      node,
+      on: (before) =>
+        before
+          ? { type: 'binary', operator: '|', left: before, right: node }
+          : node,
+    },
+  ];
+}
+
+function buildLocationSteps(steps: LocationStep[]): ExpressionAst | undefined {
+  return steps.reduce<ExpressionAst | undefined>(
+    (before, step) => step.on(before),
+    undefined,
+  );
+}
+
+const PATH_STEP_TYPES: ReadonlySet<string> = new Set([
+  'index',
+  'iterator',
+  'slice',
+]);
+
+/**
+ * Print a bulk location with its `[*` marker, which the stored program needs
+ * to read back as bulk: the lowered `x[] | select(p)` would read back as a
+ * location that must match exactly one place. `iteratorsBefore` is how many
+ * iterators the path ahead of the author's `[*` lowered to, so an iterator
+ * the author wrote stays one.
+ */
+function printBulkLocation(
+  node: ExpressionAst,
+  iteratorsBefore: number,
+): string {
+  if (
+    node.type === 'varDeclaration' &&
+    node.destructuring.length === 1 &&
+    node.destructuring[0]?.type === 'var'
+  ) {
+    return `${postfixBase(node.expr)} as ${node.destructuring[0].name}|${printBulkLocation(node.next, iteratorsBefore)}`;
+  }
+  const steps = locationSteps(node);
+  let seen = 0;
+  const at = steps.findIndex(
+    (step) => step.node.type === 'iterator' && seen++ === iteratorsBefore,
+  );
+  if (at < 0) {
+    throw new Error('Cannot find the bulk [* …] step in the location.');
+  }
+  const select = steps[at + 1]?.node;
+  const predicate =
+    select?.type === 'filter' && select.name === 'select/1'
+      ? printMutationAst(select.args[0]!)
+      : undefined;
+  // `[*` attaches to the last term of the path before it.
+  const base = buildLocationSteps(steps.slice(0, at));
+  const printedBase = !base
+    ? '.'
+    : base.type === 'binary' && base.operator === '|'
+      ? `${printMutationAst(base.left)}|${postfixBase(base.right)}`
+      : postfixBase(base);
+  // A `[*` predicate that does not start with `.` gains one when read back.
+  const marker =
+    predicate === undefined
+      ? '[*]'
+      : `[* ${predicate.startsWith('.') ? predicate : `.|${predicate}`}]`;
+  const rest = steps.slice(at + (predicate === undefined ? 1 : 2));
+  const after = buildLocationSteps(rest);
+  const suffix = !after
+    ? ''
+    : PATH_STEP_TYPES.has(rest[0]!.node.type)
+      ? printMutationAst(after)
+      : `|${printMutationAst(after)}`;
+  return `${printedBase}${marker}${suffix}`;
 }
 
 const SYNTHETIC_FIELD_ROOT = '__bxlMutationRoot';
@@ -908,12 +1063,33 @@ function argument(
   location: boolean,
 ): { argument: ParsedMutationArgument; warnings: ReadableSyntaxWarning[] } {
   const parsed = parseExpression(source, options, statement, location);
+  const bulk = location ? splitBulkLocation(source) : undefined;
+  let canonical = parsed.canonical;
+  if (bulk) {
+    const iteratorsBefore = bulk.base
+      ? locationSteps(
+          parseExpression(closeOpenGroups(bulk.base), options, statement, true)
+            .ast,
+        ).filter((step) => step.node.type === 'iterator').length
+      : 0;
+    try {
+      canonical = printBulkLocation(parsed.ast, iteratorsBefore);
+    } catch (error) {
+      throw new BxlMutationError(
+        'parse',
+        'location-syntax',
+        statement,
+        `Cannot parse mutation location: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+  }
   return {
     argument: {
       source: source.trim(),
       ast: parsed.ast,
-      canonical: parsed.canonical,
-      bulk: location && source.includes('[*'),
+      canonical,
+      bulk: bulk !== undefined,
       explicitIndex: location && /\[\s*-?\d+\s*\]/.test(source),
       readPaths: collectMutationReadPaths(parsed.ast),
     },
@@ -1256,7 +1432,13 @@ export function parseBxlMutationProgram(
       source: statementSource,
       name,
       args: args.map((entry) => entry.argument),
-      canonical: `${name}(${args.map((entry) => printCallArgument(entry.argument.ast)).join(';')})`,
+      canonical: `${name}(${args
+        .map((entry) =>
+          entry.argument.bulk
+            ? entry.argument.canonical
+            : printCallArgument(entry.argument.ast),
+        )
+        .join(';')})`,
     });
   }
 

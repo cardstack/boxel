@@ -1542,6 +1542,40 @@ for (const [program, tags] of statementCases) {
   );
 }
 
+// A bulk location writes every item it matches. Stored as `.tags[]` or
+// `.tags[] | select(…)`, it read back as a location that must match exactly
+// one. A realm prepares a solidified program without a schema; readable
+// `[*` needs one to know the field holds items.
+const bulkCases: Array<
+  [program: string, syntax: 'readable' | 'solidified', tags: string[]]
+> = [
+  ['.tags[* . != "x"] = "edited";', 'solidified', ['edited', 'edited']],
+  ['.tags[* . != "x"] = "edited";', 'readable', ['edited', 'edited']],
+  ['.tags[*] = "edited";', 'readable', ['edited', 'edited']],
+  ['.tags[*] = "edited";', 'solidified', ['edited', 'edited']],
+  ['.tags[*] |= . + "!";', 'readable', ['language!', 'web!']],
+  ['del(.tags[*]);', 'readable', []],
+  ['del(.tags[*]);', 'solidified', []],
+  ['del(.tags[* . != "x"]);', 'solidified', []],
+];
+for (const [program, syntax, tags] of bulkCases) {
+  const stored = prepareBxlMutation(program, {
+    schema: syntax === 'readable' ? schema : { fields: [] },
+    targetKind: 'card',
+    syntax,
+  }).canonicalSource;
+  deepStrictEqual(
+    runOnCard(program, syntax).data.attributes?.tags,
+    tags,
+    `${syntax} source: ${program}`,
+  );
+  deepStrictEqual(
+    runOnCard(stored, 'solidified').data.attributes?.tags,
+    tags,
+    `stored program: ${program} (stored as ${stored})`,
+  );
+}
+
 // A plan never shares structure with the host's context object, and a host
 // that reuses that object cannot change a plan already made. The isolation
 // comes from the planner copying every value on its way into the result — the
