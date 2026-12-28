@@ -596,8 +596,8 @@ async function migrateV1SiteRun(
 // Waits until every process has dropped any lookup of a host it cached
 // before the last host URL change: a process that heard the announcement
 // dropped it at once, and one that missed it trusts its lookup no longer than
-// the resolver's `ttlMs`. The extra second covers a lookup that was still
-// running when the change committed.
+// the resolver's `ttlMs`, counted from when that lookup started. The extra
+// second is a margin for timers that fire late.
 async function waitForEveryProcessToKnowHostURLs(
   hostURLResolver: RealmServerDeps['hostURLResolver'],
 ): Promise<void> {
@@ -699,7 +699,7 @@ async function updateHostURLRun(
 async function unmountHostURLRun(
   { id: givenId }: UnmountHostURLInput,
   clearance: Cleared,
-  { dbAdapter, hostURLResolver, queue, reconciler }: ChangeReads,
+  { dbAdapter, hostURLResolver, queue, reconciler, serverURL }: ChangeReads,
 ): Promise<void | Refusal> {
   // The database returns a uuid in lowercase, and accepts one in any case.
   let id = givenId.toLowerCase();
@@ -720,6 +720,25 @@ async function unmountHostURLRun(
           refused: unprocessable(
             requester,
             'This host URL is canonical. Mark another host URL canonical before you remove this one.',
+          ),
+        };
+      }
+      // A migration that stopped before it deleted the v1 copy leaves the copy
+      // at the host URL's address. Unmounting would let the copy answer there
+      // again, where a removed host URL must answer 404 (ADR 033 §1.3), so the
+      // copy is migrated or removed first.
+      let address = hostURLOfRow(row, serverURL);
+      let [copy] = (await q([
+        `SELECT url FROM realm_registry WHERE kind = 'published' AND url =`,
+        param(address),
+        `AND source_url =`,
+        param(realm.url),
+      ])) as { url: string }[];
+      if (copy) {
+        return {
+          refused: unprocessable(
+            requester,
+            `The old copy of the site at ${displayAddress(address)} is still there. Migrate the site to finish moving it, or remove the old copy first.`,
           ),
         };
       }

@@ -62,8 +62,9 @@ type Current =
   | 'policy'
   | 'private';
 
-// How many cards each list in the preview names before it says how many more
-// there are.
+// How many files and left-out links the preview names before it says how many
+// more there are. The cards a visitor will see and the cards that stay
+// private are named in full, as far as the server names them.
 const LISTED = 8;
 
 const CHOICE_LABELS: Record<Choice, string> = {
@@ -362,6 +363,10 @@ export default class HostURLVisitorAccess extends Component<Signature> {
   private more = (total: number, items: unknown[]) =>
     Math.max(0, total - Math.min(items.length, LISTED));
 
+  // How many cards the server counts but doesn't name.
+  private unnamed = (total: number, items: unknown[]) =>
+    Math.max(0, total - items.length);
+
   private refusedLinksListed = (preview: VisitorAccessPreview) =>
     preview.refusedLinks.slice(0, LISTED);
 
@@ -399,48 +404,76 @@ export default class HostURLVisitorAccess extends Component<Signature> {
 
         {{#if this.preview}}
           <div class='preview' data-test-visitor-access-preview>
-            <p data-test-visitor-access-opened-count>
-              Visitors will see
-              {{this.preview.openedCount}}
-              {{if (eq this.preview.openedCount 1) 'card' 'cards'}}.
-            </p>
-            <ul class='cards' data-test-visitor-access-opened>
-              {{#each (this.listed this.preview.opened) as |card|}}
-                <li data-test-visitor-access-opened-card={{card.id}}>
-                  {{this.label card}}
-                </li>
-              {{/each}}
-              {{#let
-                (this.more this.preview.openedCount this.preview.opened)
-                as |more|
-              }}
-                {{#if more}}
-                  <li class='muted'>and {{more}} more</li>
+            <div class='card-lists'>
+              <div class='card-list'>
+                <p
+                  id='visitor-access-opened'
+                  data-test-visitor-access-opened-count
+                >
+                  Visitors will see
+                  {{this.preview.openedCount}}
+                  {{if (eq this.preview.openedCount 1) 'card' 'cards'}}
+                </p>
+                <ul
+                  class='cards scrolls'
+                  tabindex='0'
+                  aria-labelledby='visitor-access-opened'
+                  data-test-visitor-access-opened
+                >
+                  {{#each this.preview.opened as |card|}}
+                    <li data-test-visitor-access-opened-card={{card.id}}>
+                      {{this.label card}}
+                    </li>
+                  {{/each}}
+                  {{#let
+                    (this.unnamed this.preview.openedCount this.preview.opened)
+                    as |more|
+                  }}
+                    {{#if more}}
+                      <li class='muted'>and {{more}} more</li>
+                    {{/if}}
+                  {{/let}}
+                </ul>
+              </div>
+              <div class='card-list'>
+                <p
+                  id='visitor-access-private'
+                  data-test-visitor-access-private-count
+                >
+                  {{this.preview.privateCount}}
+                  {{if
+                    (eq this.preview.privateCount 1)
+                    'card stays'
+                    'cards stay'
+                  }}
+                  private
+                </p>
+                {{#if this.preview.privateCount}}
+                  <ul
+                    class='cards scrolls'
+                    tabindex='0'
+                    aria-labelledby='visitor-access-private'
+                    data-test-visitor-access-private
+                  >
+                    {{#each this.preview.private as |card|}}
+                      <li data-test-visitor-access-private-card={{card.id}}>
+                        {{this.label card}}
+                      </li>
+                    {{/each}}
+                    {{#let
+                      (this.unnamed
+                        this.preview.privateCount this.preview.private
+                      )
+                      as |more|
+                    }}
+                      {{#if more}}
+                        <li class='muted'>and {{more}} more</li>
+                      {{/if}}
+                    {{/let}}
+                  </ul>
                 {{/if}}
-              {{/let}}
-            </ul>
-            <p data-test-visitor-access-private-count>
-              {{this.preview.privateCount}}
-              {{if (eq this.preview.privateCount 1) 'card stays' 'cards stay'}}
-              private.
-            </p>
-            {{#if this.preview.privateCount}}
-              <ul class='cards' data-test-visitor-access-private>
-                {{#each (this.listed this.preview.private) as |card|}}
-                  <li data-test-visitor-access-private-card={{card.id}}>
-                    {{this.label card}}
-                  </li>
-                {{/each}}
-                {{#let
-                  (this.more this.preview.privateCount this.preview.private)
-                  as |more|
-                }}
-                  {{#if more}}
-                    <li class='muted'>and {{more}} more</li>
-                  {{/if}}
-                {{/let}}
-              </ul>
-            {{/if}}
+              </div>
+            </div>
             {{#if this.preview.fileCount}}
               <p data-test-visitor-access-file-count>
                 Visitors will also see
@@ -627,6 +660,34 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         margin: 0;
         padding-inline-start: var(--boxel-sp);
         overflow-wrap: anywhere;
+      }
+      .card-lists {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+        gap: var(--boxel-sp-sm);
+      }
+      .card-list {
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-xxs);
+        min-width: 0;
+      }
+      .card-list p {
+        font-weight: 600;
+      }
+      /* About six rows, so a long list scrolls instead of growing the dialog. */
+      .scrolls {
+        max-height: 9.5rem;
+        overflow-y: auto;
+        padding: var(--boxel-sp-xxs) var(--boxel-sp-xs);
+        border: 1px solid var(--border);
+        border-radius: var(--boxel-border-radius-sm);
+        background-color: var(--muted);
+        list-style: none;
+      }
+      .scrolls:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 2px;
       }
       .actions {
         display: flex;

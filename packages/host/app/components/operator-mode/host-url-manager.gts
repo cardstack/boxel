@@ -7,6 +7,10 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import Check from '@cardstack/boxel-icons/check';
+import ChevronDown from '@cardstack/boxel-icons/chevron-down';
+import ChevronRight from '@cardstack/boxel-icons/chevron-right';
+
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
@@ -15,6 +19,7 @@ import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { ToastStore, Toaster } from '@cardstack/pretui/components/toaster';
 import { Tooltip } from '@cardstack/pretui/components/tooltip';
 import { Link } from '@cardstack/pretui/components/typography';
+import { eq } from '@cardstack/pretui/helpers';
 import { restartableTask, task, timeout } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import { modifier } from 'ember-modifier';
@@ -93,6 +98,9 @@ const focusOnInsert = modifier((element: HTMLElement) => {
   element.focus();
 });
 
+// The dialog's sections, in the order they show.
+type Section = 'mounted' | 'visitors' | 'v1' | 'mount';
+
 interface MountTarget {
   kind: HostURLKind;
   label: string;
@@ -128,8 +136,13 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   @tracked private newCanonicalId: string | undefined;
   // The v1 site whose removal waits for the user to confirm it.
   @tracked private removingV1Site: string | undefined;
+  // The v1 site whose migration waits for the user to confirm it.
+  @tracked private confirmingMigration: string | undefined;
   // The v1 site being migrated.
   @tracked private migratingURL: string | undefined;
+  // Whether the user opened the mount targets that a v1 site's migration
+  // folds away.
+  @tracked private showsNewAddress = false;
   private toasts = new ToastStore();
 
   constructor(owner: Owner, args: ContentArgs) {
@@ -284,12 +297,58 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     );
   }
 
+  // Before the workspace has a host URL, the sections are numbered steps:
+  // choosing what visitors can see, then migrating a v1 site or mounting. A
+  // migration keeps its site's address, so it comes before mounting at a new
+  // one, which folds away. Once the workspace has a host URL, what visitors
+  // can see is chosen, and that section shows only while they can't view the
+  // home page, so the user finds out.
+  private get sections(): Section[] {
+    if (!this.hasHostURLs) {
+      return this.hasMigratableV1Site
+        ? ['visitors', 'v1', 'mount']
+        : ['visitors', 'mount', 'v1'];
+    }
+    return this.canMount
+      ? ['mounted', 'v1', 'mount']
+      : ['mounted', 'visitors', 'v1', 'mount'];
+  }
+
+  private get numbersSteps(): boolean {
+    return !this.hasHostURLs;
+  }
+
+  private get migratesAsStep2(): boolean {
+    return this.numbersSteps && this.hasMigratableV1Site;
+  }
+
+  private get foldsMountTargets(): boolean {
+    return this.migratesAsStep2 && !this.showsNewAddress;
+  }
+
+  @action
+  private toggleNewAddress() {
+    this.showsNewAddress = !this.showsNewAddress;
+  }
+
   private get hasMigratableV1Site(): boolean {
     return this.args.v1SiteURLs.some((url) => this.canKeepAddress(url));
   }
 
   private get hasSeveralV1Sites(): boolean {
     return this.args.v1SiteURLs.length > 1;
+  }
+
+  // The notice that explains migrating shows before the workspace has a host
+  // URL. After that, a shorter one stands above the v1 sites left.
+  private get showsV1Notice(): boolean {
+    return !this.hasHostURLs && this.args.v1SiteURLs.length > 0;
+  }
+
+  private get v1StillNoticeTitle(): string {
+    return this.hasSeveralV1Sites
+      ? 'This workspace still has sites published the old way'
+      : 'This workspace still has a site published the old way';
   }
 
   private get v1NoticeTitle(): string {
@@ -316,7 +375,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     this.pendingURL !== undefined && !this.isRemovingV1Site(url);
 
   private migrateV1SiteTask = task(async (url: string) => {
-    this.removingV1Site = undefined;
+    this.confirmingMigration = undefined;
     this.setError(url, undefined);
     let migrated = false;
     this.migratingURL = url;
@@ -343,9 +402,37 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     }
   });
 
+  // Read by a status region that stays in the page, so a screen reader
+  // announces the migration when it starts.
+  private get migrationAnnouncement() {
+    return this.migratingURL
+      ? `Migrating ${displayURL(this.migratingURL)}. This takes about half a minute.`
+      : '';
+  }
+
+  // Migrating deletes the old copy for good, so it waits for the user to
+  // confirm it, as removing the copy does.
+  private isConfirmingMigration = (url: string) =>
+    this.confirmingMigration === url;
+
   @action
-  private migrateV1Site(url: string) {
-    this.migrateV1SiteTask.perform(url);
+  private askToMigrateV1Site(url: string) {
+    this.cancelUnmount();
+    this.removingV1Site = undefined;
+    this.confirmingMigration = url;
+  }
+
+  @action
+  private cancelMigrateV1Site() {
+    this.confirmingMigration = undefined;
+  }
+
+  @action
+  private confirmMigrateV1Site() {
+    let url = this.confirmingMigration;
+    if (url) {
+      this.migrateV1SiteTask.perform(url);
+    }
   }
 
   private errorFor = (url: string) => this.errors.get(url);
@@ -480,6 +567,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   @action
   private askToUnmount(hostURL: HostURL) {
     this.removingV1Site = undefined;
+    this.confirmingMigration = undefined;
     this.unmounting = hostURL;
     this.newCanonicalId = undefined;
   }
@@ -576,6 +664,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   @action
   private askToRemoveV1Site(url: string) {
     this.cancelUnmount();
+    this.confirmingMigration = undefined;
     this.removingV1Site = url;
   }
 
@@ -681,7 +770,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         </:action>
       </Alert>
     {{else}}
-      {{#if @v1SiteURLs.length}}
+      {{#if this.showsV1Notice}}
         <Alert
           class='v1-notice'
           @tone='info'
@@ -709,11 +798,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
                     @dot={{false}}
                     data-test-v1-step-done
                   />
-                {{else}}
-                  <span class='step-status' data-test-v1-step-to-do>
-                    Not done yet: visitors who aren’t signed in can’t view the
-                    home page. Choose under “Who can see it”.
-                  </span>
                 {{/if}}
               </li>
               <li data-test-v1-step='2'>
@@ -732,8 +816,9 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           {{else}}
             <p class='notice-text' data-test-v1-notice-cannot-keep>
               {{if this.hasSeveralV1Sites 'Their addresses' 'Its address'}}
-              can’t carry over to the new way. To start using it, mount the
-              workspace at a new address below. Your old
+              can’t carry over to the new way. To start using it, choose what
+              visitors can see, then mount the workspace at a new address. Your
+              old
               {{if this.hasSeveralV1Sites 'sites keep' 'site keeps'}}
               working until you remove
               {{if this.hasSeveralV1Sites 'them' 'it'}}.
@@ -742,404 +827,558 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         </Alert>
       {{/if}}
       <DanglingRoutingWarning @rules={{this.danglingRules}} />
-      <section class='section' aria-labelledby='host-urls-mounted'>
-        <h3 id='host-urls-mounted' class='section-title'>Mounted at</h3>
-        {{#if this.hostURLs.length}}
-          <p class='muted' data-test-canonical-note>
-            The canonical host URL is the workspace’s main address. Search
-            engines, link previews and the sitemap use it, whichever address a
-            visitor opens.
-          </p>
-          <ul class='rows'>
-            {{#each this.hostURLs as |hostURL|}}
-              <li class='row' data-test-host-url={{hostURL.url}}>
-                <div class='row-main'>
-                  <Link
-                    class='url'
-                    @href={{hostURL.url}}
-                    @external={{true}}
-                    @variant='quiet'
-                  >{{displayURL hostURL.url}}</Link>
-                  {{#if hostURL.isCanonical}}
-                    <Tooltip class='explain' @content={{CANONICAL_EXPLANATION}}>
-                      <Chip
-                        @label='Canonical'
-                        @tone='success'
-                        @dot={{false}}
-                        data-test-host-url-canonical
-                      />
-                    </Tooltip>
-                  {{/if}}
-                </div>
-                <div class='row-actions'>
-                  {{#unless hostURL.isCanonical}}
-                    <Tooltip
-                      class='explain'
-                      @content={{MAKE_CANONICAL_EXPLANATION}}
-                    >
-                      <Button
-                        @tone='neutral'
-                        @appearance='plain'
-                        @size='sm'
-                        @busy={{this.isPending hostURL.url}}
-                        @disabled={{this.waitsForOther hostURL.url}}
-                        {{on 'click' (fn this.setCanonical hostURL)}}
-                        data-test-make-canonical={{hostURL.url}}
-                      >Make canonical</Button>
-                    </Tooltip>
-                  {{/unless}}
-                  <Button
-                    @tone='neutral'
-                    @appearance='outlined'
-                    @size='sm'
-                    @busy={{this.isPending hostURL.url}}
-                    @disabled={{this.waitsForOther hostURL.url}}
-                    {{on 'click' (fn this.askToUnmount hostURL)}}
-                    data-test-unmount-host-url={{hostURL.url}}
-                  >Unmount</Button>
-                </div>
-                {{#let (this.errorFor hostURL.url) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-host-url-error={{hostURL.url}}
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-                {{#if (this.isConfirmingUnmount hostURL)}}
-                  <Alert
-                    class='confirm'
-                    @tone='warning'
-                    @title='Unmount this host URL?'
-                    role='group'
-                    aria-label={{concat 'Unmount ' (displayURL hostURL.url)}}
-                    tabindex='-1'
-                    {{focusOnInsert}}
-                    data-test-confirm-unmount={{hostURL.url}}
-                  >
-                    <:default>
-                      <p class='confirm-text'>
-                        {{displayURL hostURL.url}}
-                        stops serving this workspace at once, and visitors who
-                        open it get a not-found page.
-                        {{#if (this.isSiteName hostURL)}}
-                          Its site name is freed, and anyone can claim it.
-                        {{/if}}
-                      </p>
-                      {{#if this.choosesNewCanonical}}
-                        <p id='host-urls-new-canonical' class='confirm-text'>
-                          It is canonical. Choose which host URL takes over.
-                        </p>
-                        <RadioGroup
-                          @options={{this.newCanonicalOptions}}
-                          @value={{this.newCanonicalId}}
-                          @onValueChange={{this.chooseNewCanonical}}
-                          aria-labelledby='host-urls-new-canonical'
-                          data-test-new-canonical
-                        />
-                      {{else if this.newCanonical}}
-                        <p class='confirm-text' data-test-new-canonical-note>
-                          It is canonical, so
-                          {{displayURL this.newCanonical.url}}
-                          becomes the canonical host URL.
-                        </p>
-                      {{/if}}
-                    </:default>
-                    <:action>
-                      <Button
-                        @tone='neutral'
-                        @appearance='plain'
-                        @size='sm'
-                        {{on 'click' this.cancelUnmount}}
-                        data-test-cancel-unmount
-                      >Cancel</Button>
-                      <Button
-                        @tone='danger'
-                        @appearance='accent'
-                        @size='sm'
-                        @disabled={{this.isConfirmUnmountDisabled}}
-                        @busy={{this.isPending hostURL.url}}
-                        {{on 'click' this.confirmUnmount}}
-                        data-test-confirm-unmount-button
-                      >Unmount</Button>
-                    </:action>
-                  </Alert>
-                {{/if}}
-              </li>
-            {{/each}}
-          </ul>
-        {{else}}
-          <p class='muted' data-test-no-host-urls>
-            This workspace is not mounted at a host URL yet.
-          </p>
-        {{/if}}
-      </section>
-
-      <section class='section' aria-labelledby='host-urls-home-page'>
-        <h3 id='host-urls-home-page' class='section-title'>Who can see it</h3>
-        {{#if this.homePage}}
-          {{#if this.homePage.anonymousCanView}}
-            <p data-test-home-page-viewable>
-              Visitors who are not signed in can view the home page.
+      {{#each this.sections as |part|}}
+        {{#if (eq part 'mounted')}}
+          <section
+            class='section'
+            aria-labelledby='host-urls-mounted'
+            data-test-mounted-at
+          >
+            <h3 id='host-urls-mounted' class='section-title'>Mounted at</h3>
+            <p class='muted' data-test-canonical-note>
+              The canonical host URL is the workspace’s main address. Search
+              engines, link previews and the sitemap use it, whichever address a
+              visitor opens.
             </p>
-          {{else}}
-            <Alert
-              @tone='warning'
-              @title='The workspace can’t be mounted yet'
-              data-test-home-page-not-viewable
-            >
-              {{#if this.homePage.redirectTo}}
-                Its home page redirects to
-                {{this.homePage.redirectTo}}, so there is no home page to show.
-              {{else}}
-                Visitors who are not signed in can’t view its home page.
-                {{#unless this.homePage.homeCardReadable}}
-                  They can’t read the home card,
-                  {{this.homePage.homeCardId}}.
-                {{/unless}}
-                {{#if this.homePage.unloadableModules.length}}
-                  They can’t load this code, which needs a
-                  <code>readSource</code>
-                  grant:
-                  <ul class='modules' data-test-unloadable-modules>
-                    {{#each this.homePage.unloadableModules as |module|}}
-                      <li><code>{{module.url}}</code></li>
-                    {{/each}}
-                  </ul>
-                {{/if}}
-              {{/if}}
-            </Alert>
-          {{/if}}
-        {{/if}}
-        {{#if this.canChooseVisitorAccess}}
-          <HostURLVisitorAccess
-            @realmURL={{@realmURL}}
-            @mounted={{this.hasHostURLs}}
-            @onChange={{this.recheckHomePage}}
-            @onLeave={{@onClose}}
-          />
-        {{/if}}
-        <p class='muted' data-test-visibility-note>
-          Visitors who are not signed in can read the cards and run the actions
-          that this workspace’s permissions and policy open to everyone. A page
-          they may read is served as the workspace’s owner rendered it, so it
-          can include content from other workspaces that the owner can read and
-          visitors can’t.
-        </p>
-      </section>
-
-      {{#if this.hasMountTargets}}
-        <section
-          class='section'
-          aria-labelledby='host-urls-add'
-          data-test-mount-targets
-        >
-          <h3 id='host-urls-add' class='section-title'>Mount at</h3>
-          <ul class='rows'>
-            {{#each this.mountTargets as |target|}}
-              <li class='row' data-test-mount-target={{target.kind}}>
-                <div class='row-main'>
-                  <span class='target-label'>{{target.label}}</span>
-                  <span class='url'>{{displayURL target.url}}</span>
-                </div>
-                <div class='row-actions'>
-                  <Button
-                    @tone='primary'
-                    @appearance='accent'
-                    @size='sm'
-                    @disabled={{this.isMountDisabled}}
-                    @busy={{this.isPending target.url}}
-                    {{on 'click' (fn this.mount target.url)}}
-                    data-test-mount={{target.kind}}
-                  >Mount</Button>
-                </div>
-                {{#let (this.errorFor target.url) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-mount-error={{target.kind}}
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-              </li>
-            {{/each}}
-            {{#if this.showsSiteNameClaim}}
-              <li class='row' data-test-mount-target='site-name-claim'>
-                <div class='row-main'>
-                  <label class='target-label' for='host-url-site-name'>Site name</label>
-                  <div class='site-name'>
-                    <PretInput
-                      @controlId='host-url-site-name'
-                      @value={{this.siteName}}
-                      placeholder='your-site'
-                      @onInput={{this.updateSiteName}}
-                      data-test-site-name-input
-                    />
-                    <span class='muted'>.{{this.siteDomain}}</span>
-                  </div>
-                </div>
-                <div class='row-actions'>
-                  <Button
-                    @tone='primary'
-                    @appearance='accent'
-                    @size='sm'
-                    @disabled={{this.isClaimDisabled}}
-                    @busy={{this.claimSiteNameTask.isRunning}}
-                    {{on 'click' (perform this.claimSiteNameTask)}}
-                    data-test-claim-site-name
-                  >Claim and mount</Button>
-                </div>
-                {{#let (this.errorFor this.siteNameURL) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-mount-error='site-name-claim'
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-              </li>
-            {{/if}}
-          </ul>
-        </section>
-      {{/if}}
-
-      {{#if @v1SiteURLs.length}}
-        <section class='section' aria-labelledby='host-urls-v1'>
-          <h3 id='host-urls-v1' class='section-title'>Published with the old
-            publishing</h3>
-          <p class='muted'>
-            These sites are frozen copies. They don’t show changes to the
-            workspace.
-          </p>
-          <ul class='rows'>
-            {{#each @v1SiteURLs as |url|}}
-              <li class='row' data-test-v1-site={{url}}>
-                <div class='row-main'>
-                  <Link
-                    class='url'
-                    @href={{url}}
-                    @external={{true}}
-                    @variant='quiet'
-                  >{{displayURL url}}</Link>
-                </div>
-                <div class='row-actions'>
-                  {{#if (this.canKeepAddress url)}}
-                    <Button
-                      @tone='primary'
-                      @appearance='accent'
-                      @size='sm'
-                      @busy={{this.isMigrating url}}
-                      @disabled={{this.isMigrateDisabled url}}
-                      {{on 'click' (fn this.migrateV1Site url)}}
-                      data-test-migrate-v1-site={{url}}
-                    >Migrate site</Button>
-                  {{/if}}
-                  <Button
-                    @tone='neutral'
-                    @appearance='outlined'
-                    @size='sm'
-                    @busy={{this.isRemovingV1Site url}}
-                    @disabled={{this.isRemoveV1SiteDisabled url}}
-                    {{on 'click' (fn this.askToRemoveV1Site url)}}
-                    data-test-remove-v1-site={{url}}
-                  >Remove</Button>
-                </div>
-                {{#if (this.canKeepAddress url)}}
-                  {{#if (this.isMigrating url)}}
-                    <p
-                      class='row-note muted'
-                      role='status'
-                      data-test-v1-site-migrating={{url}}
-                    >
-                      Migrating. The address keeps working while the workspace
-                      takes over, which takes about half a minute.
-                    </p>
-                  {{else if this.canMount}}
-                    {{#if this.canonicalHostURL}}
-                      <p
-                        class='row-note muted'
-                        data-test-v1-site-redirect-note={{url}}
+            <ul class='rows'>
+              {{#each this.hostURLs as |hostURL|}}
+                <li class='row' data-test-host-url={{hostURL.url}}>
+                  <div class='row-main'>
+                    <Link
+                      class='url'
+                      @href={{hostURL.url}}
+                      @external={{true}}
+                      @variant='quiet'
+                    >{{displayURL hostURL.url}}</Link>
+                    {{#if hostURL.isCanonical}}
+                      <Tooltip
+                        class='explain'
+                        @content={{CANONICAL_EXPLANATION}}
                       >
-                        The workspace’s canonical address is
-                        {{displayURL this.canonicalHostURL.url}}, so once
-                        migrated, pages opened here redirect there. You can make
-                        this address canonical instead.
-                      </p>
+                        <Chip
+                          @label='Canonical'
+                          @tone='success'
+                          @dot={{false}}
+                          data-test-host-url-canonical
+                        />
+                      </Tooltip>
                     {{/if}}
-                  {{else}}
-                    <p
-                      class='row-note muted'
-                      data-test-v1-site-needs-step-1={{url}}
+                  </div>
+                  <div class='row-actions'>
+                    {{#unless hostURL.isCanonical}}
+                      <Tooltip
+                        class='explain'
+                        @content={{MAKE_CANONICAL_EXPLANATION}}
+                      >
+                        <Button
+                          @tone='neutral'
+                          @appearance='plain'
+                          @size='sm'
+                          @busy={{this.isPending hostURL.url}}
+                          @disabled={{this.waitsForOther hostURL.url}}
+                          {{on 'click' (fn this.setCanonical hostURL)}}
+                          data-test-make-canonical={{hostURL.url}}
+                        >Make canonical</Button>
+                      </Tooltip>
+                    {{/unless}}
+                    <Button
+                      @tone='neutral'
+                      @appearance='outlined'
+                      @size='sm'
+                      @busy={{this.isPending hostURL.url}}
+                      @disabled={{this.waitsForOther hostURL.url}}
+                      {{on 'click' (fn this.askToUnmount hostURL)}}
+                      data-test-unmount-host-url={{hostURL.url}}
+                    >Unmount</Button>
+                  </div>
+                  {{#let (this.errorFor hostURL.url) as |error|}}
+                    {{#if error}}
+                      <p
+                        class='row-error'
+                        role='alert'
+                        data-test-host-url-error={{hostURL.url}}
+                      >{{error}}</p>
+                    {{/if}}
+                  {{/let}}
+                  {{#if (this.isConfirmingUnmount hostURL)}}
+                    <Alert
+                      class='confirm'
+                      @tone='warning'
+                      @title='Unmount this host URL?'
+                      role='group'
+                      aria-label={{concat 'Unmount ' (displayURL hostURL.url)}}
+                      tabindex='-1'
+                      {{focusOnInsert}}
+                      data-test-confirm-unmount={{hostURL.url}}
                     >
+                      <:default>
+                        <p class='confirm-text'>
+                          {{displayURL hostURL.url}}
+                          stops serving this workspace at once, and visitors who
+                          open it get a not-found page.
+                          {{#if (this.isSiteName hostURL)}}
+                            Its site name is freed, and anyone can claim it.
+                          {{/if}}
+                        </p>
+                        {{#if this.choosesNewCanonical}}
+                          <p id='host-urls-new-canonical' class='confirm-text'>
+                            It is canonical. Choose which host URL takes over.
+                          </p>
+                          <RadioGroup
+                            @options={{this.newCanonicalOptions}}
+                            @value={{this.newCanonicalId}}
+                            @onValueChange={{this.chooseNewCanonical}}
+                            aria-labelledby='host-urls-new-canonical'
+                            data-test-new-canonical
+                          />
+                        {{else if this.newCanonical}}
+                          <p class='confirm-text' data-test-new-canonical-note>
+                            It is canonical, so
+                            {{displayURL this.newCanonical.url}}
+                            becomes the canonical host URL.
+                          </p>
+                        {{/if}}
+                      </:default>
+                      <:action>
+                        <Button
+                          @tone='neutral'
+                          @appearance='plain'
+                          @size='sm'
+                          {{on 'click' this.cancelUnmount}}
+                          data-test-cancel-unmount
+                        >Cancel</Button>
+                        <Button
+                          @tone='danger'
+                          @appearance='accent'
+                          @size='sm'
+                          @disabled={{this.isConfirmUnmountDisabled}}
+                          @busy={{this.isPending hostURL.url}}
+                          {{on 'click' this.confirmUnmount}}
+                          data-test-confirm-unmount-button
+                        >Unmount</Button>
+                      </:action>
+                    </Alert>
+                  {{/if}}
+                </li>
+              {{/each}}
+            </ul>
+          </section>
+        {{else if (eq part 'visitors')}}
+          <section class='section' aria-labelledby='host-urls-home-page'>
+            <h3 id='host-urls-home-page' class='section-title'>
+              {{#if this.numbersSteps}}
+                <span
+                  class={{if this.canMount 'step-badge done' 'step-badge'}}
+                  aria-hidden='true'
+                >
+                  {{#if this.canMount}}
+                    <Check width='14' height='14' />
+                  {{else}}
+                    1
+                  {{/if}}
+                </span>
+                <span class='boxel-sr-only'>
+                  {{if this.canMount 'Step 1, done:' 'Step 1:'}}
+                </span>
+              {{/if}}
+              Who can see it
+            </h3>
+            {{#if this.numbersSteps}}
+              <p class='muted' data-test-visitor-access-opens-at-once>
+                What you save here opens to visitors at once, even before the
+                workspace is mounted at an address.
+              </p>
+            {{/if}}
+            {{#if this.homePage}}
+              {{#if this.homePage.anonymousCanView}}
+                <p data-test-home-page-viewable>
+                  Visitors who are not signed in can view the home page.
+                </p>
+              {{else}}
+                <Alert
+                  @tone='warning'
+                  @title='The workspace can’t be mounted yet'
+                  data-test-home-page-not-viewable
+                >
+                  {{#if this.homePage.redirectTo}}
+                    Its home page redirects to
+                    {{this.homePage.redirectTo}}, so there is no home page to
+                    show.
+                  {{else}}
+                    Visitors who are not signed in can’t view its home page.
+                    {{#unless this.homePage.homeCardReadable}}
+                      They can’t read the home card,
+                      {{this.homePage.homeCardId}}.
+                    {{/unless}}
+                    {{#if this.homePage.unloadableModules.length}}
+                      They can’t load this code, which needs a
+                      <code>readSource</code>
+                      grant:
+                      <ul class='modules' data-test-unloadable-modules>
+                        {{#each this.homePage.unloadableModules as |module|}}
+                          <li><code>{{module.url}}</code></li>
+                        {{/each}}
+                      </ul>
+                    {{/if}}
+                  {{/if}}
+                </Alert>
+              {{/if}}
+            {{/if}}
+            {{#if this.canChooseVisitorAccess}}
+              <HostURLVisitorAccess
+                @realmURL={{@realmURL}}
+                @mounted={{this.hasHostURLs}}
+                @onChange={{this.recheckHomePage}}
+                @onLeave={{@onClose}}
+              />
+            {{/if}}
+            <p class='muted' data-test-visibility-note>
+              Visitors who are not signed in can read the cards and run the
+              actions that this workspace’s permissions and policy open to
+              everyone. A page they may read is served as the workspace’s owner
+              rendered it, so it can include content from other workspaces that
+              the owner can read and visitors can’t.
+            </p>
+          </section>
+        {{else if (eq part 'mount')}}
+          {{#if this.hasMountTargets}}
+            {{#if this.migratesAsStep2}}
+              <Button
+                class='fold-toggle'
+                @tone='neutral'
+                @appearance='plain'
+                @size='sm'
+                aria-expanded={{if this.showsNewAddress 'true' 'false'}}
+                aria-controls='host-urls-mount-targets'
+                {{on 'click' this.toggleNewAddress}}
+                data-test-mount-at-new-address
+              >
+                {{#if this.showsNewAddress}}
+                  <ChevronDown width='16' height='16' aria-hidden='true' />
+                {{else}}
+                  <ChevronRight width='16' height='16' aria-hidden='true' />
+                {{/if}}
+                Or mount at a new address instead
+              </Button>
+            {{/if}}
+            <section
+              id='host-urls-mount-targets'
+              class='section'
+              aria-labelledby='host-urls-add'
+              hidden={{this.foldsMountTargets}}
+              data-test-mount-targets
+            >
+              <h3 id='host-urls-add' class='section-title'>
+                {{#if this.migratesAsStep2}}
+                  Mount at
+                {{else if this.numbersSteps}}
+                  <span class='step-badge' aria-hidden='true'>2</span><span
+                    class='boxel-sr-only'
+                  >Step 2:</span>
+                  Mount at
+                {{else}}
+                  Add another address
+                {{/if}}
+              </h3>
+              {{#if this.numbersSteps}}
+                {{#unless this.canMount}}
+                  {{#unless this.migratesAsStep2}}
+                    <p class='muted' data-test-mount-needs-step-1>
                       Do step 1 first: visitors who aren’t signed in must be
                       able to view the home page.
                     </p>
-                  {{/if}}
-                {{else}}
-                  <p
-                    class='row-note muted'
-                    data-test-v1-site-cannot-keep-address={{url}}
-                  >
-                    This address can’t carry over to the new way. Mount the
-                    workspace at a new address instead. This site keeps working
-                    until you remove it.
-                  </p>
-                {{/if}}
-                {{#let (this.errorFor url) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-v1-site-error={{url}}
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-                {{#if (this.isConfirmingRemoval url)}}
-                  <Alert
-                    class='confirm'
-                    @tone='warning'
-                    @title='Remove this site?'
-                    role='group'
-                    aria-label={{concat 'Remove ' (displayURL url)}}
-                    tabindex='-1'
-                    {{focusOnInsert}}
-                    data-test-confirm-remove-v1-site={{url}}
-                  >
-                    <:default>
-                      <p class='confirm-text'>
-                        The copy published at
-                        {{displayURL url}}
-                        is deleted, and the address stops serving it.
-                      </p>
-                    </:default>
-                    <:action>
+                  {{/unless}}
+                {{/unless}}
+              {{/if}}
+              <ul class='rows'>
+                {{#each this.mountTargets as |target|}}
+                  <li class='row' data-test-mount-target={{target.kind}}>
+                    <div class='row-main'>
+                      <span class='target-label'>{{target.label}}</span>
+                      <span class='url'>{{displayURL target.url}}</span>
+                    </div>
+                    <div class='row-actions'>
                       <Button
-                        @tone='neutral'
-                        @appearance='plain'
-                        @size='sm'
-                        {{on 'click' this.cancelRemoveV1Site}}
-                        data-test-cancel-remove-v1-site
-                      >Cancel</Button>
-                      <Button
-                        @tone='danger'
+                        @tone='primary'
                         @appearance='accent'
                         @size='sm'
-                        @busy={{this.isPending url}}
-                        {{on 'click' this.confirmRemoveV1Site}}
-                        data-test-confirm-remove-v1-site-button
-                      >Remove</Button>
-                    </:action>
-                  </Alert>
+                        @disabled={{this.isMountDisabled}}
+                        @busy={{this.isPending target.url}}
+                        {{on 'click' (fn this.mount target.url)}}
+                        data-test-mount={{target.kind}}
+                      >Mount</Button>
+                    </div>
+                    {{#let (this.errorFor target.url) as |error|}}
+                      {{#if error}}
+                        <p
+                          class='row-error'
+                          role='alert'
+                          data-test-mount-error={{target.kind}}
+                        >{{error}}</p>
+                      {{/if}}
+                    {{/let}}
+                  </li>
+                {{/each}}
+                {{#if this.showsSiteNameClaim}}
+                  <li class='row' data-test-mount-target='site-name-claim'>
+                    <div class='row-main'>
+                      <label class='target-label' for='host-url-site-name'>Site
+                        name</label>
+                      <div class='site-name'>
+                        <PretInput
+                          @controlId='host-url-site-name'
+                          @value={{this.siteName}}
+                          placeholder='your-site'
+                          @onInput={{this.updateSiteName}}
+                          data-test-site-name-input
+                        />
+                        <span class='muted'>.{{this.siteDomain}}</span>
+                      </div>
+                    </div>
+                    <div class='row-actions'>
+                      <Button
+                        @tone='primary'
+                        @appearance='accent'
+                        @size='sm'
+                        @disabled={{this.isClaimDisabled}}
+                        @busy={{this.claimSiteNameTask.isRunning}}
+                        {{on 'click' (perform this.claimSiteNameTask)}}
+                        data-test-claim-site-name
+                      >Claim and mount</Button>
+                    </div>
+                    {{#let (this.errorFor this.siteNameURL) as |error|}}
+                      {{#if error}}
+                        <p
+                          class='row-error'
+                          role='alert'
+                          data-test-mount-error='site-name-claim'
+                        >{{error}}</p>
+                      {{/if}}
+                    {{/let}}
+                  </li>
                 {{/if}}
-              </li>
-            {{/each}}
-          </ul>
-        </section>
-      {{/if}}
+              </ul>
+            </section>
+          {{/if}}
+        {{else if (eq part 'v1')}}
+          {{#if @v1SiteURLs.length}}
+            {{#if this.hasHostURLs}}
+              <Alert
+                class='v1-notice'
+                @tone='info'
+                @title={{this.v1StillNoticeTitle}}
+                data-test-v1-still-notice
+              >
+                {{#if this.hasMigratableV1Site}}
+                  <p class='notice-text'>
+                    Press
+                    <strong>Migrate site</strong>
+                    to move
+                    {{if this.hasSeveralV1Sites 'each one' 'it'}}
+                    to the new way too. Your workspace takes over the same
+                    address, and the old copy is deleted. This can’t be undone.
+                  </p>
+                  <p class='notice-text'>
+                    Not ready? Your old
+                    {{if this.hasSeveralV1Sites 'sites keep' 'site keeps'}}
+                    working as
+                    {{if this.hasSeveralV1Sites 'they are' 'it is'}}.
+                  </p>
+                {{else}}
+                  <p class='notice-text'>
+                    {{if
+                      this.hasSeveralV1Sites
+                      'Their addresses'
+                      'Its address'
+                    }}
+                    can’t carry over to the new way. Your old
+                    {{if this.hasSeveralV1Sites 'sites keep' 'site keeps'}}
+                    working until you remove
+                    {{if this.hasSeveralV1Sites 'them' 'it'}}.
+                  </p>
+                {{/if}}
+              </Alert>
+            {{/if}}
+            <section class='section' aria-labelledby='host-urls-v1'>
+              <h3 id='host-urls-v1' class='section-title'>
+                {{#if this.migratesAsStep2}}
+                  <span class='step-badge' aria-hidden='true'>2</span><span
+                    class='boxel-sr-only'
+                  >Step 2:</span>
+                {{/if}}
+                Published with the old publishing
+              </h3>
+              <p class='muted'>
+                These sites are frozen copies. They don’t show changes to the
+                workspace.
+              </p>
+              <ul class='rows'>
+                {{#each @v1SiteURLs as |url|}}
+                  <li class='row' data-test-v1-site={{url}}>
+                    <div class='row-main'>
+                      <Link
+                        class='url'
+                        @href={{url}}
+                        @external={{true}}
+                        @variant='quiet'
+                      >{{displayURL url}}</Link>
+                    </div>
+                    <div class='row-actions'>
+                      {{#if (this.canKeepAddress url)}}
+                        <Button
+                          @tone='primary'
+                          @appearance='accent'
+                          @size='sm'
+                          @busy={{this.isMigrating url}}
+                          @busyLabel='Migrating'
+                          @disabled={{this.isMigrateDisabled url}}
+                          {{on 'click' (fn this.askToMigrateV1Site url)}}
+                          data-test-migrate-v1-site={{url}}
+                        >Migrate site</Button>
+                      {{/if}}
+                      <Button
+                        @tone='neutral'
+                        @appearance='outlined'
+                        @size='sm'
+                        @busy={{this.isRemovingV1Site url}}
+                        @disabled={{this.isRemoveV1SiteDisabled url}}
+                        {{on 'click' (fn this.askToRemoveV1Site url)}}
+                        data-test-remove-v1-site={{url}}
+                      >Remove</Button>
+                    </div>
+                    {{#if (this.canKeepAddress url)}}
+                      {{#if (this.isMigrating url)}}
+                        <p
+                          class='row-note muted'
+                          data-test-v1-site-migrating={{url}}
+                        >
+                          Migrating. The address keeps working while the
+                          workspace takes over, which takes about half a minute.
+                        </p>
+                      {{else if this.canMount}}
+                        {{#if this.canonicalHostURL}}
+                          <p
+                            class='row-note muted'
+                            data-test-v1-site-redirect-note={{url}}
+                          >
+                            The workspace’s canonical address is
+                            {{displayURL this.canonicalHostURL.url}}, so once
+                            migrated, pages opened here redirect there. You can
+                            make this address canonical instead.
+                          </p>
+                        {{/if}}
+                      {{else}}
+                        <p
+                          class='row-note muted'
+                          data-test-v1-site-needs-step-1={{url}}
+                        >
+                          Do step 1 first: visitors who aren’t signed in must be
+                          able to view the home page.
+                        </p>
+                      {{/if}}
+                    {{else}}
+                      <p
+                        class='row-note muted'
+                        data-test-v1-site-cannot-keep-address={{url}}
+                      >
+                        This address can’t carry over to the new way. Mount the
+                        workspace at a new address instead. This site keeps
+                        working until you remove it.
+                      </p>
+                    {{/if}}
+                    {{#let (this.errorFor url) as |error|}}
+                      {{#if error}}
+                        <p
+                          class='row-error'
+                          role='alert'
+                          data-test-v1-site-error={{url}}
+                        >{{error}}</p>
+                      {{/if}}
+                    {{/let}}
+                    {{#if (this.isConfirmingMigration url)}}
+                      <Alert
+                        class='confirm'
+                        @tone='warning'
+                        @title='Migrate this site?'
+                        role='group'
+                        aria-label={{concat 'Migrate ' (displayURL url)}}
+                        tabindex='-1'
+                        {{focusOnInsert}}
+                        data-test-confirm-migrate-v1-site={{url}}
+                      >
+                        <:default>
+                          <p class='confirm-text'>
+                            Your workspace takes over
+                            {{displayURL url}}, and the old copy is deleted.
+                            This can’t be undone.
+                          </p>
+                        </:default>
+                        <:action>
+                          <Button
+                            @tone='neutral'
+                            @appearance='plain'
+                            @size='sm'
+                            {{on 'click' this.cancelMigrateV1Site}}
+                            data-test-cancel-migrate-v1-site
+                          >Cancel</Button>
+                          <Button
+                            @tone='primary'
+                            @appearance='accent'
+                            @size='sm'
+                            {{on 'click' this.confirmMigrateV1Site}}
+                            data-test-confirm-migrate-v1-site-button
+                          >Migrate site</Button>
+                        </:action>
+                      </Alert>
+                    {{/if}}
+                    {{#if (this.isConfirmingRemoval url)}}
+                      <Alert
+                        class='confirm'
+                        @tone='warning'
+                        @title='Remove this site?'
+                        role='group'
+                        aria-label={{concat 'Remove ' (displayURL url)}}
+                        tabindex='-1'
+                        {{focusOnInsert}}
+                        data-test-confirm-remove-v1-site={{url}}
+                      >
+                        <:default>
+                          <p class='confirm-text'>
+                            The copy published at
+                            {{displayURL url}}
+                            is deleted, and the address stops serving it.
+                          </p>
+                        </:default>
+                        <:action>
+                          <Button
+                            @tone='neutral'
+                            @appearance='plain'
+                            @size='sm'
+                            {{on 'click' this.cancelRemoveV1Site}}
+                            data-test-cancel-remove-v1-site
+                          >Cancel</Button>
+                          <Button
+                            @tone='danger'
+                            @appearance='accent'
+                            @size='sm'
+                            @busy={{this.isPending url}}
+                            {{on 'click' this.confirmRemoveV1Site}}
+                            data-test-confirm-remove-v1-site-button
+                          >Remove</Button>
+                        </:action>
+                      </Alert>
+                    {{/if}}
+                  </li>
+                {{/each}}
+              </ul>
+            </section>
+          {{/if}}
+        {{/if}}
+      {{/each}}
     {{/if}}
+    <p class='boxel-sr-only' role='status' data-test-v1-migration-status>
+      {{this.migrationAnnouncement}}
+    </p>
     <Toaster @store={{this.toasts}} data-test-host-url-toaster />
 
     <style scoped>
@@ -1154,10 +1393,37 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         gap: var(--boxel-sp-xs);
         margin-bottom: var(--boxel-sp-lg);
       }
+      .section[hidden] {
+        display: none;
+      }
       .section-title {
+        display: flex;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
         font-size: var(--boxel-font-size);
         font-weight: 600;
         line-height: var(--boxel-line-height);
+      }
+      .step-badge {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        width: 1.5rem;
+        height: 1.5rem;
+        border-radius: 50%;
+        background-color: var(--foreground);
+        color: var(--background);
+        font-size: var(--boxel-font-size-xs);
+        line-height: 1;
+      }
+      .step-badge.done {
+        background-color: var(--primary);
+        color: var(--primary-foreground);
+      }
+      .fold-toggle {
+        align-self: flex-start;
+        margin-bottom: var(--boxel-sp-xs);
       }
       .rows {
         display: flex;
@@ -1232,13 +1498,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       .steps {
         display: flex;
         flex-direction: column;
-        gap: var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-2xs);
         margin: 0 0 var(--boxel-sp-xs);
         padding: 0;
         list-style: none;
-      }
-      .step-status {
-        display: block;
       }
       .row-note {
         grid-column: 1 / -1;

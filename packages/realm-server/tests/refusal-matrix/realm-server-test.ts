@@ -516,6 +516,28 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
       }),
   },
   {
+    // The realm is read from the body, then Clear checks that the caller
+    // administers it. No OAuth scope admits it, since it deletes the v1
+    // copy. The site named isn't one the realm published, so a caller it
+    // admits is answered 404 and nothing changes.
+    label: 'POST /_host-urls/migrate-v1-site (realm-owner, no OAuth)',
+    lands: 'POST /_host-urls/migrate-v1-site',
+    method: 'POST',
+    path: '/_host-urls/migrate-v1-site',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: {
+          type: 'v1-site-migration',
+          attributes: {
+            realmURL,
+            publishedRealmURL: 'http://nowhere.example/not-a-copy/',
+          },
+        },
+      }),
+  },
+  {
     // A declared procedure: the server clears the caller to administer the
     // realm before the procedure runs.
     label: 'GET /_host-urls/visitor-access (realm-owner)',

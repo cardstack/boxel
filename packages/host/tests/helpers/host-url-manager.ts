@@ -92,5 +92,6 @@ export async function openManager() {
   });
   await click('[data-test-publish-realm-button]');
   await waitFor('[data-test-host-url-manager]');
-  await waitFor('[data-test-visibility-note]');
+  // Each loaded state shows its host URLs or what visitors can see.
+  await waitFor('[data-test-mounted-at], [data-test-visibility-note]');
 }

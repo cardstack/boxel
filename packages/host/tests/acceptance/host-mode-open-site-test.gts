@@ -236,7 +236,7 @@ module('Acceptance | host mode open site', function (hooks) {
 
     await click(`[data-test-unmount-host-url="${SPACE_URL}"]`);
     await click('[data-test-confirm-unmount-button]');
-    await waitFor('[data-test-no-host-urls]');
+    await waitFor('[data-test-mount="boxel-space"]');
     assert.dom(OPEN_SITE).doesNotExist();
   });
 

@@ -870,7 +870,7 @@ module(basename(import.meta.filename), function () {
       assert.true(await isPublished(unlistedURL), 'the copy stays');
     });
 
-    test('a migration that stopped after storing the host URL is finished by migrating again', async function (assert) {
+    test('a migration that stopped after storing the host URL is finished by migrating again, and can’t be unmounted while the copy is there', async function (assert) {
       await publishV1Copy(SPACE_URL);
       let [{ id }] = (await query(dbAdapter, [
         `INSERT INTO realm_host_urls (realm_id, kind, host, path_prefix, is_canonical, created_by) VALUES (`,
@@ -879,6 +879,19 @@ module(basename(import.meta.filename), function () {
         param(OWNER),
         `) RETURNING id`,
       ])) as { id: string }[];
+
+      // Unmounting would let the copy answer at the address again.
+      let unmounted = await unmount(id);
+      assert.strictEqual(unmounted.status, 422, 'HTTP 422 status');
+      assert.true(
+        unmounted.body.errors[0].startsWith('The old copy of the site at'),
+        unmounted.body.errors[0],
+      );
+      let [stillMounted] = (await query(dbAdapter, [
+        `SELECT id FROM realm_host_urls WHERE id =`,
+        param(id),
+      ])) as { id: string }[];
+      assert.ok(stillMounted, 'the host URL stays');
 
       let response = await migrate(SPACE_URL);
       assert.strictEqual(response.status, 201, 'HTTP 201 status');

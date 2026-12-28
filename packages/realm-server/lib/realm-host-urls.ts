@@ -239,6 +239,10 @@ export class HostURLResolver {
       }
     }
     let invalidationsBefore = this.#invalidations;
+    // The entry's lifetime starts when the read starts, so a read that began
+    // before a change committed is never trusted past the change by more than
+    // `ttlMs`, however long the read took.
+    let readStartedAt = this.#now();
     // A host's entries name its realms' canonical host URLs, which can be on
     // other hosts. So a change to which host URL is canonical changes the
     // entries of every host the realm has, and is announced for each of them.
@@ -265,7 +269,7 @@ export class HostURLResolver {
       this.#entries.delete(host);
       this.#entries.set(host, {
         entries,
-        expiresAt: this.#now() + this.#ttlMs,
+        expiresAt: readStartedAt + this.#ttlMs,
       });
       for (let oldest of this.#entries.keys()) {
         if (this.#entries.size <= this.#maxHosts) {

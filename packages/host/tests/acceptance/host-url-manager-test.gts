@@ -52,7 +52,13 @@ module('Acceptance | host URL manager', function (hooks) {
     assert.dom('[data-test-last-published-at]').doesNotExist();
     assert.dom('[data-test-publish-progress-status]').doesNotExist();
     assert.dom('[data-test-unlisted-link-checkbox]').doesNotExist();
-    assert.dom('[data-test-no-host-urls]').exists();
+    assert
+      .dom('[data-test-mounted-at]')
+      .doesNotExist('the empty Mounted at section is hidden');
+    assert
+      .dom('[data-test-mount-targets]')
+      .containsText('Mount at', 'mounting is step 2');
+    assert.dom('[data-test-visitor-access-opens-at-once]').exists();
     assert.dom('[data-test-home-page-viewable]').exists();
     assert
       .dom('[data-test-visibility-note]')
@@ -275,7 +281,7 @@ module('Acceptance | host URL manager', function (hooks) {
       .containsText('stops serving this workspace at once');
     assert.dom('[data-test-new-canonical-note]').doesNotExist();
     await click('[data-test-confirm-unmount-button]');
-    await waitFor('[data-test-no-host-urls]');
+    await waitFor('[data-test-mount="boxel-space"]');
     assert.deepEqual(fake.calls, ['unmount a']);
   });
 
@@ -391,14 +397,14 @@ module('Acceptance | host URL manager', function (hooks) {
         .dom('[data-test-host-urls-load-error]')
         .containsText('The realm server is unreachable');
       assert
-        .dom('[data-test-no-host-urls]')
+        .dom('[data-test-mount-targets]')
         .doesNotExist('nothing is shown as if the load had worked');
 
       realmServer.listHostURLs = fakeList;
       await click('[data-test-host-urls-retry]');
       await waitFor('[data-test-visibility-note]');
       assert.dom('[data-test-host-urls-load-error]').doesNotExist();
-      assert.dom('[data-test-no-host-urls]').exists();
+      assert.dom('[data-test-mount-targets]').exists();
     } finally {
       realmServer.listHostURLs = fakeList;
     }
@@ -545,10 +551,20 @@ module('Acceptance | host URL manager', function (hooks) {
         .containsText('This workspace has a site published the old way')
         .containsText('migrate your site:')
         .containsText('Your old site keeps working as it is.');
-      assert.dom('[data-test-v1-step-to-do]').exists();
       assert.dom('[data-test-v1-step-done]').doesNotExist();
       assert.dom(`[data-test-migrate-v1-site="${SPACE_URL}"]`).isDisabled();
       assert.dom(`[data-test-v1-site-needs-step-1="${SPACE_URL}"]`).exists();
+      assert
+        .dom('[data-test-mounted-at]')
+        .doesNotExist('the empty Mounted at section is hidden');
+      assert
+        .dom('[data-test-mount-targets]')
+        .isNotVisible('mounting at a new address is folded away');
+      await click('[data-test-mount-at-new-address]');
+      assert.dom('[data-test-mount-targets]').isVisible();
+      assert
+        .dom('[data-test-mount-at-new-address]')
+        .hasAttribute('aria-expanded', 'true');
       assert
         .dom('[data-test-mount-target="boxel-space"]')
         .doesNotExist('the copy’s address is offered as its migration');
@@ -563,6 +579,16 @@ module('Acceptance | host URL manager', function (hooks) {
       assert.dom(`[data-test-migrate-v1-site="${SPACE_URL}"]`).isEnabled();
 
       await click(`[data-test-migrate-v1-site="${SPACE_URL}"]`);
+      assert
+        .dom(`[data-test-confirm-migrate-v1-site="${SPACE_URL}"]`)
+        .containsText('the old copy is deleted. This can’t be undone.');
+      assert.deepEqual(fake.calls, [], 'nothing changes before the confirm');
+      await click('[data-test-cancel-migrate-v1-site]');
+      assert.dom('[data-test-confirm-migrate-v1-site]').doesNotExist();
+      assert.deepEqual(fake.calls, [], 'a canceled migration changes nothing');
+
+      await click(`[data-test-migrate-v1-site="${SPACE_URL}"]`);
+      await click('[data-test-confirm-migrate-v1-site-button]');
       await waitFor(`[data-test-host-url="${SPACE_URL}"]`);
       await waitFor(`[data-test-v1-site="${SPACE_URL}"]`, { count: 0 });
       assert.deepEqual(fake.calls, [`migrate ${SPACE_URL}`]);
@@ -572,6 +598,9 @@ module('Acceptance | host URL manager', function (hooks) {
         )
         .exists();
       assert.dom('[data-test-v1-notice]').doesNotExist();
+      assert
+        .dom('[data-test-visibility-note]')
+        .doesNotExist('what visitors can see was chosen in step 1');
     });
   });
 
@@ -586,7 +615,31 @@ module('Acceptance | host URL manager', function (hooks) {
       assert
         .dom(`[data-test-v1-site-redirect-note="${siteURL}"]`)
         .containsText(SPACE_URL.replace('https://', ''));
+      assert.dom('[data-test-v1-notice]').doesNotExist();
+      assert
+        .dom('[data-test-v1-still-notice]')
+        .containsText('This workspace still has a site published the old way')
+        .containsText('Press Migrate site to move it to the new way too.');
+      assert
+        .dom('[data-test-visibility-note]')
+        .doesNotExist('what visitors can see is chosen once mounted');
+      assert
+        .dom('[data-test-mount-targets]')
+        .containsText('Add another address');
     });
+  });
+
+  test('a mounted workspace whose home page visitors can’t view shows what visitors can see, to fix it', async function (assert) {
+    fake.homePage = NOT_VIEWABLE;
+    fake.hostURLs = [
+      { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
+    ];
+    await openManager();
+    assert.dom(`[data-test-host-url="${SPACE_URL}"]`).exists();
+    assert.dom('[data-test-home-page-not-viewable]').exists();
+    assert
+      .dom('[data-test-visitor-access-opens-at-once]')
+      .doesNotExist('the steps are numbered only before mounting');
   });
 
   test('shows why a migration was refused, and keeps the v1 site listed', async function (assert) {
@@ -596,6 +649,7 @@ module('Acceptance | host URL manager', function (hooks) {
     await withV1Sites([SPACE_URL], async () => {
       await openManager();
       await click(`[data-test-migrate-v1-site="${SPACE_URL}"]`);
+      await click('[data-test-confirm-migrate-v1-site-button]');
       await waitFor(`[data-test-v1-site-error="${SPACE_URL}"]`);
       assert.dom(`[data-test-v1-site-error="${SPACE_URL}"]`).hasText(refusal);
       assert.dom(`[data-test-v1-site="${SPACE_URL}"]`).exists();
@@ -748,7 +802,7 @@ module(
         '[data-test-host-url-manager] [data-test-dangling-routing-warning]',
       );
       assert
-        .dom('[data-test-host-url-manager] [data-test-no-host-urls]')
+        .dom('[data-test-host-url-manager] [data-test-mount-targets]')
         .exists();
       assert
         .dom(

@@ -70,7 +70,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       .isChecked('the recommended choice is selected');
     assert
       .dom('[data-test-visitor-access-opened-count]')
-      .containsText('Visitors will see 2 cards.');
+      .containsText('Visitors will see 2 cards');
     assert
       .dom(`[data-test-visitor-access-opened-card="${testRealmURL}Person/1"]`)
       .containsText('A (Person/1)');
@@ -276,32 +276,13 @@ module(
         .hasText('Open access/policy.json');
     });
 
-    test('"Make private again" asks first while the workspace is mounted', async function (assert) {
+    test('a mounted workspace whose home page visitors can view doesn’t show what they can see', async function (assert) {
       fake.hostURLs = [
         { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
       ];
       await openManager();
-      await waitFor('[data-test-visitor-access-current="linked"]');
-
-      await click('[data-test-visitor-access-make-private]');
-      assert
-        .dom('[data-test-visitor-access-confirm-private]')
-        .containsText('can’t open any page of this workspace’s sites');
-      await click('[data-test-visitor-access-cancel-private]');
-      assert.dom('[data-test-visitor-access-confirm-private]').doesNotExist();
-      assert.deepEqual(
-        (await readRealmJSON('access/policy.json')).data.attributes.rules,
-        [HAND_WRITTEN_RULE, PLAIN_RULE, ...LINKED_RULES],
-        'nothing changes until the user confirms',
-      );
-
-      await click('[data-test-visitor-access-make-private]');
-      await click('[data-test-visitor-access-confirm-private-button]');
-      await waitFor('[data-test-visitor-access-current="policy"]');
-      assert.deepEqual(
-        (await readRealmJSON('access/policy.json')).data.attributes.rules,
-        [HAND_WRITTEN_RULE, PLAIN_RULE],
-      );
+      assert.dom(`[data-test-host-url="${SPACE_URL}"]`).exists();
+      assert.dom('[data-test-visitor-access]').doesNotExist();
     });
 
     test('the custom choice opens the policy card in code mode', async function (assert) {
