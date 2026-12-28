@@ -385,7 +385,12 @@ async function writeReports(
   let data = await findings(host, indexedURLs);
   let readable = declined
     ? await readablePaths(
-        [...indexedURLs, ...data.map(findingURL), ...data.flatMap(depsOf)],
+        [
+          ...indexedURLs,
+          ...data.map(findingURL),
+          ...data.flatMap(depsOf),
+          ...data.flatMap(errorIdOf),
+        ],
         clearance,
         declined,
         host,
@@ -512,6 +517,18 @@ function depsOf(finding: IndexingFinding): string[] {
   return errorDocOf(finding)?.deps ?? [];
 }
 
+function errorIdOf(finding: IndexingFinding): string[] {
+  let id = errorDocOf(finding)?.id;
+  return id ? [id] : [];
+}
+
+// Whether an error is about another path than the finding's own, as when a
+// card takes over the error of a linked card or file that is in error.
+function isAboutAnotherPath(finding: IndexingFinding, id: string): boolean {
+  let url = findingURL(finding);
+  return id !== url && `${id}.json` !== url;
+}
+
 // A finding on a path the caller may read, for a caller the realm ACL refused,
 // keeping only what its error says about paths they may read. The card's own
 // path being readable says nothing of the modules and cards its links reach:
@@ -520,6 +537,9 @@ function depsOf(finding: IndexingFinding): string[] {
 // has no id), so every additional error is left out, `withheldErrors` counting
 // them, and so is every dep they may not read. A module dep is named without
 // its extension, so it names no stored file to check, and is left out too.
+// A card whose link is in error takes that error over as its own, naming the
+// linked path as its `id`; where they may not read that path, the error says
+// only that a dependency is in error, and counts among `withheldErrors`.
 function withReadableErrors(
   finding: IndexingFinding,
   readable: Set<string>,
@@ -529,17 +549,31 @@ function withReadableErrors(
     return finding;
   }
   let withheldErrors = errorDoc.additionalErrors?.length ?? 0;
+  let deps = errorDoc.deps
+    ? { deps: errorDoc.deps.filter((dep) => readable.has(dep)) }
+    : {};
+  let kept: SerializedError;
+  if (
+    errorDoc.id &&
+    isAboutAnotherPath(finding, errorDoc.id) &&
+    !readable.has(errorDoc.id)
+  ) {
+    withheldErrors++;
+    kept = {
+      message: `Indexing failed because a dependency of ${findingURL(finding)} is in error state`,
+      status: errorDoc.status,
+      id: null,
+      additionalErrors: null,
+      ...deps,
+    };
+  } else {
+    kept = { ...errorDoc, additionalErrors: null, ...deps };
+  }
   return {
     ...finding,
     attributes: {
       ...finding.attributes,
-      errorDoc: {
-        ...errorDoc,
-        additionalErrors: null,
-        ...(errorDoc.deps
-          ? { deps: errorDoc.deps.filter((dep) => readable.has(dep)) }
-          : {}),
-      },
+      errorDoc: kept,
       ...(withheldErrors > 0 ? { withheldErrors } : {}),
     },
   };

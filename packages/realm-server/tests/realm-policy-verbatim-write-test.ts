@@ -1445,15 +1445,29 @@ export class Flyer extends CardDef {}
       );
     });
 
-    test('a broken card’s error shows them nothing of a module its links reach that they may not read', async function (assert) {
-      const PINNED = { module: `${EDUCATION}pinned`, name: 'Pinned' };
+    const PINNED = { module: `${EDUCATION}pinned`, name: 'Pinned' };
+    const PLAN_LINK = { plan: { links: { self: `${EDUCATION}plans/p1` } } };
+    type Finding = {
+      url: string;
+      withheldErrors?: number;
+      errorDoc: {
+        message: string;
+        deps?: string[];
+        additionalErrors: unknown[] | null;
+      };
+    };
+
+    // A plan whose private module throws when it loads, and a pinned card,
+    // declared as the tally is, that links to it. The teacher may create,
+    // update and read pinned cards, and nothing else.
+    async function pinnedAndPlan() {
       await education.write(
         'private-plan.gts',
         `
-          import { CardDef } from "@cardstack/base/card-api";
-          throw new Error('the private plan is a secret');
-          export class Plan extends CardDef {}
-        `,
+        import { CardDef } from "@cardstack/base/card-api";
+        throw new Error('the private plan is a secret');
+        export class Plan extends CardDef {}
+      `,
       );
       await education.write(
         'plans/p1.json',
@@ -1464,8 +1478,8 @@ export class Flyer extends CardDef {}
         TALLY_MODULE.replace(
           'export class Tally extends CardDef {',
           `export class Pinned extends CardDef {
-        // Searchable, so indexing loads the plan, and records its error.
-        @field plan = linksTo(CardDef, { searchable: true });`,
+      // Searchable, so indexing loads the plan, and records its error.
+      @field plan = linksTo(CardDef, { searchable: true });`,
         )
           .replace(
             'contains, field, CardDef',
@@ -1489,19 +1503,19 @@ export class Flyer extends CardDef {}
       );
       await org.indexing();
       await pointAt('policies/pinned');
+      // The plan module's error rides along on another error only once the
+      // definition cache holds it.
+      await education.operationCore.definitionLookup
+        .lookupDefinition({
+          module: rri(`${EDUCATION}private-plan`),
+          name: 'Plan',
+        })
+        .catch(() => undefined);
+    }
 
-      let id = await brokenTally(assert, PINNED, {
-        plan: { links: { self: `${EDUCATION}plans/p1` } },
-      });
-      type Finding = {
-        url: string;
-        withheldErrors?: number;
-        errorDoc: {
-          message: string;
-          deps?: string[];
-          additionalErrors: unknown[] | null;
-        };
-      };
+    test('a broken card’s error shows them nothing of a module its links reach that they may not read', async function (assert) {
+      await pinnedAndPlan();
+      let id = await brokenTally(assert, PINNED, PLAN_LINK);
       let reader = await report(AUTH.reader(), 'teacher-tally');
       assert.strictEqual(reader.status, 200, status(reader));
       let shown = (reader.body as Report).data[0].attributes as Finding;
@@ -1532,10 +1546,14 @@ export class Flyer extends CardDef {}
         'no other error rides along',
       );
       let shownErrors = shown.errorDoc.additionalErrors?.length ?? 0;
+      assert.ok(
+        shownErrors > 0,
+        'a reader of the realm is shown the plan module’s error among the others',
+      );
       assert.strictEqual(
         finding.withheldErrors,
-        shownErrors > 0 ? shownErrors : undefined,
-        'and those a reader of the realm is shown are counted',
+        shownErrors,
+        'and the teacher is told how many are left out',
       );
       assert.strictEqual(
         finding.errorDoc.message,
