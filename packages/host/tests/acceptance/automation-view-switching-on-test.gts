@@ -562,6 +562,50 @@ module('Acceptance | automation view | switching on', function (hooks) {
         .doesNotExist('the screen closes');
     });
 
+    test('closing the screen while Approve waits for the code opens no popup', async function (assert) {
+      let { calls } = stubWindowOpen(windowMock);
+      estimateAnswer = estimate({
+        keyApprovals: keyApprovals([PAYER_MISSING]),
+      });
+      postAnswer = {
+        status: 201,
+        body: {
+          data: { type: 'automation' },
+          meta: { keyApprovals: keyApprovals([PAYER_MISSING]) },
+        },
+      };
+      await openScreen(OFF);
+      await click('[data-test-automation-switch-on-confirm]');
+      let approve = '[data-test-automation-switch-on-reopen-window]';
+      await waitFor(approve, { timeout: 10000 });
+      let answerReads!: () => void;
+      view.holdApprovalReads = new Promise(
+        (resolve) => (answerReads = resolve),
+      );
+      try {
+        let reads = view.askedApprovals.length;
+        window.dispatchEvent(new Event('focus'));
+        await waitUntil(() => view.askedApprovals.length > reads, {
+          timeout: 10000,
+        });
+        document.querySelector<HTMLElement>(approve)!.click();
+        await waitFor(`${approve}[aria-disabled="true"]`, { timeout: 10000 });
+        document
+          .querySelector<HTMLElement>('[data-test-automation-switch-on-close]')!
+          .click();
+        await waitUntil(() => !document.querySelector(approve), {
+          timeout: 10000,
+        });
+      } finally {
+        view.holdApprovalReads = undefined;
+        answerReads();
+      }
+      // The popup opens a moment after the read answers, so give it one.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await settled();
+      assert.deepEqual(calls, []);
+    });
+
     test('a secure window the browser blocks: the screen says so and offers to open the window', async function (assert) {
       let stub = stubWindowOpen(windowMock);
       stub.state.blocked = true;
