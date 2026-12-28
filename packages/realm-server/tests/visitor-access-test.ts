@@ -395,7 +395,12 @@ module(basename(import.meta.filename), function (hooks) {
                 type: 'card',
                 attributes: {
                   cardInfo: { name: 'Post Home' },
-                  hostRoutingRules: [{ path: '/', card: './posts/second' }],
+                  hostRoutingRules: [{ path: '/', name: 'home' }],
+                },
+                relationships: {
+                  'hostRoutingRules.0.instance': {
+                    links: { self: './posts/second' },
+                  },
                 },
                 meta: {
                   adoptsFrom: {
