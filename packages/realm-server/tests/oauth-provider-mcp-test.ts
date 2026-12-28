@@ -366,11 +366,21 @@ module(basename(import.meta.filename), function (hooks) {
       {},
       'which offers tools',
     );
+    assert.strictEqual(
+      client.getServerCapabilities()?.resources,
+      undefined,
+      'and no resources, since the probe is off',
+    );
     let { tools } = await client.listTools();
     assert.deepEqual(
       tools.map(({ name }) => name),
       [...SERVER_READ_TOOLS, 'test_requester'],
       'and lists only what the read-only connection may call',
+    );
+    assert.deepEqual(
+      tools.filter(({ _meta }) => _meta !== undefined).map(({ name }) => name),
+      [],
+      'none with _meta, since the probe is off',
     );
     assert.deepEqual(await client.ping(), {}, 'ping answers');
   });
