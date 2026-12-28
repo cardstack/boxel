@@ -280,9 +280,11 @@ formula gets one too, and can stop the module from loading.
   The message says what to change and ends with a reason code and a link to the
   code's entry, such as `js-compute` for a JavaScript `computeVia`, which
   becomes a BXL formula.
-- The line number is the file's own, formatted or not. When a note says the
-  file's definitions couldn't be checked as written, for example because it
-  doesn't import `field`, fix the reason it gives and lint again.
+- In `boxel lint` output the line number is the file's own, formatted or not.
+  In a `LintResult` card it is the line after formatting.
+- When `boxel lint` notes that a file's definitions couldn't be checked as
+  written, for example because it doesn't import `field`, fix the reason it
+  gives and lint again.
 - `[fixable]` marks a problem that `boxel file lint <path> --realm <url> --fix`
   repairs in the realm's copy. Read what it lists afterwards: a repaired formula
   can show a problem its string form hid.
