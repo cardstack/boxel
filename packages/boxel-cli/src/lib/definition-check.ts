@@ -37,8 +37,9 @@ export interface DefinitionCheck {
 
 /**
  * Checks card definitions as they are written, without fixing or formatting
- * them. The first module is checked alone, so that a realm server where the
- * rule is off, or that doesn't have the check, is asked only once.
+ * them. Modules are checked one at a time until the realm server answers, so
+ * that one where the rule is off, or that doesn't have the check, answers only
+ * once.
  */
 export async function checkDefinitions(
   authenticator: RealmAuthenticator,
@@ -46,24 +47,28 @@ export async function checkDefinitions(
   modules: ModuleSource[],
 ): Promise<DefinitionCheck> {
   let check: DefinitionCheck = { problems: new Map(), notChecked: new Map() };
-  let [first, ...rest] = modules;
-  if (!first) {
-    return check;
-  }
   let ask = ({ path, source }: ModuleSource) =>
     requestLint(authenticator, realmUrl, source, path, 'definitions');
 
-  let answers = [await ask(first)];
-  if (!answers[0].ok || reports(answers[0])) {
+  let answers: LintResult[] = [];
+  let answered: LintResult | undefined;
+  while (!answered && answers.length < modules.length) {
+    let answer = await ask(modules[answers.length]);
+    answers.push(answer);
+    if (answer.ok) {
+      answered = answer;
+    }
+  }
+  check.stage = answered?.stage;
+  if (answered) {
+    if (!reports(answered)) {
+      return check;
+    }
     let limit = pLimit(CHECKS_AT_ONCE);
+    let rest = modules.slice(answers.length);
     answers.push(
       ...(await Promise.all(rest.map((module) => limit(() => ask(module))))),
     );
-  }
-
-  check.stage = answers.find(({ stage }) => stage)?.stage;
-  if (!answers.some(reports) && answers.some(({ ok }) => ok)) {
-    return check;
   }
   answers.forEach((answer, i) => {
     let { path } = modules[i];
@@ -72,7 +77,8 @@ export async function checkDefinitions(
     } else if (reports(answer)) {
       let messages = answer.messages ?? [];
       // Anything but the rule's own messages says why it couldn't run: the
-      // source doesn't parse or is too large, or the lint failed.
+      // source doesn't parse, lacks a platform import or is too large, or the
+      // lint failed.
       let obstacle = messages.find(
         ({ ruleId }) => ruleId !== DEFINITION_SYNTAX_RULE,
       );

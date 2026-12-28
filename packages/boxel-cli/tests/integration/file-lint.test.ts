@@ -625,6 +625,27 @@ static isolated = class Isolated extends Component<typeof Person> {
     }
   });
 
+  it("keeps the ordinary lint's problems for a module that lacks a platform import, and says so", async () => {
+    // A lint adds the import, and so recognizes the definitions.
+    let source = UNFORMATTED.replace('CardDef, field, contains', 'CardDef');
+    let result = await lintSource(source, 'person.gts');
+    expect(result.stage).toBe('browser-fallback');
+    expect(result.definitionsNotChecked).toMatch(
+      /Not imported: `field`, `contains`\.$/,
+    );
+    let line =
+      result
+        .output!.split('\n')
+        .findIndex((text) => text.includes('function (')) + 1;
+    expect(
+      result.messages!.filter(
+        ({ ruleId }) => ruleId === '@cardstack/boxel/definition-syntax',
+      ),
+    ).toMatchObject([
+      { line, message: expect.stringContaining('(js-compute: ') },
+    ]);
+  });
+
   it('leaves out what --fix repaired, and gives the lines of the saved file', async () => {
     let res = await lintLocalFile('--fix');
     let saved = fs.readFileSync(file, 'utf-8');

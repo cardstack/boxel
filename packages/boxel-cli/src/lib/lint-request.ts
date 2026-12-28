@@ -34,8 +34,8 @@ export interface LintResult {
   messages?: LintMessage[];
   /**
    * The indexing rollout stage the definitions were checked at: `shadow` when
-   * the rule is off. Absent when they weren't checked as written, or the realm
-   * server doesn't have that check.
+   * the rule is off. Absent when the realm server doesn't have that check, the
+   * check failed (see `definitionsNotChecked`), or none was asked for.
    */
   stage?: string;
   /**

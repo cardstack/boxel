@@ -51,7 +51,9 @@ export interface LintRealmResult {
   errorMessage?: string;
   /**
    * The indexing rollout stage the definitions were checked at: `shadow` when
-   * the rule is off. Absent when the realm server doesn't have that check.
+   * the rule is off. Absent when no file was checked: the realm server doesn't
+   * have that check, every check failed (see `definitionsNotChecked`), or there
+   * was nothing to check.
    */
   stage?: string;
   /**

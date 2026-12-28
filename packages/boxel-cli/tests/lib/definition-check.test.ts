@@ -146,6 +146,31 @@ describe('checkDefinitions', () => {
     expect(server.checked).toEqual([FILES[0]]);
   });
 
+  it('asks no further than the first answer when the rule is off, though a check before it failed', async () => {
+    let server = new LintServer(FILES, {
+      lint: () => [],
+      check: (path) =>
+        path === FILES[0] ? { status: 400 } : { stage: 'shadow', messages: [] },
+    });
+    let { stage, problems, notChecked } = await check(server);
+    expect(stage).toBe('shadow');
+    expect(problems.size + notChecked.size).toBe(0);
+    expect(server.checked).toEqual(FILES.slice(0, 2));
+  });
+
+  it('says why each file was not checked when every check fails', async () => {
+    let server = new LintServer(FILES, {
+      lint: () => [],
+      check: () => ({ status: 503 }),
+    });
+    let { stage, problems, notChecked } = await check(server);
+    expect(stage).toBeUndefined();
+    expect(problems.size).toBe(0);
+    expect([...notChecked]).toEqual(
+      FILES.map((path) => [path, 'HTTP 503: unavailable']),
+    );
+  });
+
   it('checks the rest when the first check fails, and says which failed', async () => {
     let server = new LintServer(FILES, {
       lint: () => [],
