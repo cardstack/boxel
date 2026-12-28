@@ -397,7 +397,19 @@ module(basename(import.meta.filename), function () {
       files.set(`${OTHER_SERVER}Person/down.json`, { status: 500 });
 
       await snapshot(async ({ links }) => {
-        for (let [id, status] of [
+        let assertStatuses = async (
+          kind: 'card' | 'file',
+          expected: [id: string, status: string][],
+        ) => {
+          let statuses = await links.linkStatuses(
+            expected.map(([id]) => ({ id, kind })),
+          );
+          assert.deepEqual(
+            expected.map(([id], i) => [id, statuses[i]]),
+            expected,
+          );
+        };
+        await assertStatuses('card', [
           [`${REALM}Person/mango`, 'found'],
           [`${REALM}Person/mango.json`, 'found'],
           [`${REALM}Person/bad`, 'error'],
@@ -407,30 +419,38 @@ module(basename(import.meta.filename), function () {
           [`${PRIVATE_REALM}Person/bob`, 'error'],
           [`${ARCHIVED_REALM}Person/kept`, 'error'],
           ['@cardstack/unregistered/Person/x', 'error'],
-        ]) {
-          assert.strictEqual(await links.linkStatus(id, 'card'), status, id);
-        }
+        ]);
         // The card's row isn't the row of its file.
-        assert.strictEqual(
-          await links.linkStatus(`${REALM}Person/mango.json`, 'file'),
-          'not-found',
-        );
+        await assertStatuses('file', [
+          [`${REALM}Person/mango.json`, 'not-found'],
+        ]);
         assert.deepEqual(fetched, [], 'no file is read on this server');
-        for (let [name, status] of [
-          ['far', 'found'],
-          ['gone', 'not-found'],
-          ['down', 'error'],
-        ]) {
-          assert.strictEqual(
-            await links.linkStatus(`${OTHER_SERVER}Person/${name}`, 'card'),
-            status,
-            `${name} on another server`,
-          );
-        }
+        await assertStatuses('card', [
+          [`${OTHER_SERVER}Person/far`, 'found'],
+          [`${OTHER_SERVER}Person/gone`, 'not-found'],
+          [`${OTHER_SERVER}Person/down`, 'error'],
+        ]);
         assert.deepEqual(links.sameRealmReads, []);
         assert.deepEqual(links.crossRealmReads, []);
         assert.deepEqual(links.offSnapshotReads, []);
       });
+    });
+
+    test('stops checking links to a server that gave no answer', async function (assert) {
+      files.set(`${OTHER_SERVER}Person/a.json`, { status: 200, hang: true });
+      files.set(`${OTHER_SERVER}Person/b.json`, { status: 200, body: 'x' });
+      let check = (links: LinkedCardSnapshot['links'], name: string) =>
+        links.linkStatuses([
+          { id: `${OTHER_SERVER}Person/${name}`, kind: 'card' },
+        ]);
+      await snapshot(
+        async ({ links }) => {
+          assert.deepEqual(await check(links, 'a'), ['error']);
+          assert.deepEqual(await check(links, 'b'), ['error']);
+          assert.deepEqual(fetched, [`${OTHER_SERVER}Person/a.json`]);
+        },
+        { fetchTimeoutMs: 50 },
+      );
     });
 
     test('reads a target in another readable realm on this server from its committed row', async function (assert) {

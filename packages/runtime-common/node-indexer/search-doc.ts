@@ -41,6 +41,8 @@ export interface SearchDocSource<Card extends WalkedCard> {
     reference: string,
     field: ResolvedFieldDefinition,
   ): Promise<Card | undefined>;
+  // Called with the path of each link the doc holds only the reference of.
+  leaveUnexpanded(path: string): void;
 }
 
 // How many computed values can nest, one computed inside another. Only a type
@@ -116,6 +118,19 @@ async function writeValue<Card extends WalkedCard>(
           return [name, id];
         }
         let path = at.path + name;
+        // The browser reads a stored link only from the card's data, which
+        // never holds one that the subtype computes.
+        let own = stored.definition.fieldDefs[stored.definition.fields[name]];
+        if (
+          (field.type === 'linksTo' || field.type === 'linksToMany') &&
+          !field.isComputed &&
+          own?.isComputed
+        ) {
+          return [name, null];
+        }
+        // A subtype can give a declared stored field a value that depends on a
+        // query's results. It is left out like any other such value, where the
+        // browser, which looks for one only by the declared field, writes it.
         let value = await source.valueOf(at.card, stored, name, path);
         if (value === 'omitted') {
           return undefined;
@@ -165,14 +180,16 @@ async function writeField<Card extends WalkedCard>(
   let link = async (reference: string, path: string) => {
     let absolute = resolveRRIReference(reference, owner.base);
     let target = matched ? await source.follow(absolute, field) : undefined;
-    return target
-      ? await writeValue(
-          await source.lookupDefinition(field.fieldOrCard),
-          target.stored,
-          { ...at, card: target, path: `${path}.` },
-          source,
-        )
-      : { id: absolute };
+    if (!target) {
+      source.leaveUnexpanded(path);
+      return { id: absolute };
+    }
+    return await writeValue(
+      await source.lookupDefinition(field.fieldOrCard),
+      target.stored,
+      { ...at, card: target, path: `${path}.` },
+      source,
+    );
   };
   switch (field.type) {
     case 'contains':

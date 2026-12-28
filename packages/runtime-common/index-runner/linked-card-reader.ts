@@ -85,13 +85,13 @@ export interface LinkedCardReader {
   // card's is, and the document itself is fetched over HTTP, as the browser's
   // index visit reads it. `id` is the file's URL or prefix-form identifier.
   readFile(id: string): Promise<LinkedFileRead>;
-  // Whether a link to a card or a file is broken, for a link whose target the
-  // row takes no value from. It reads the target's committed row and not its
-  // file, except for a target on another server, which has no row here. The
-  // target isn't recorded in the lists below: nothing in the row is built from
-  // it, so a target that is newer than the row, or outside the snapshot,
-  // doesn't make the row stale.
-  linkStatus(id: string, kind: 'card' | 'file'): Promise<LinkStatus>;
+  // Whether links to cards and files are broken, in the order given, for links
+  // whose targets the row takes no value from. It reads the targets' committed
+  // rows, those of one realm together, and not their files, except for a target
+  // on another server, which has no row here. The targets aren't recorded in
+  // the lists below: nothing in the row is built from them, so one that is
+  // newer than the row, or outside the snapshot, doesn't make the row stale.
+  linkStatuses(targets: readonly LinkTarget[]): Promise<LinkStatus[]>;
   // The ids read over HTTP from another server, outside the snapshot, in
   // the order first read. A difference that traces to one is `superseded`.
   readonly offSnapshotReads: readonly string[];
@@ -132,6 +132,12 @@ export type LinkedFileRead =
   | { status: 'found'; fileURL: string; content: string }
   | { status: 'not-found' }
   | Extract<LinkedCardSnapshotRead, { status: 'error' }>;
+
+export interface LinkTarget {
+  // The target's URL or prefix-form identifier.
+  id: string;
+  kind: 'card' | 'file';
+}
 
 // `error` is a broken link of that kind, for any of the reasons a read gives.
 export type LinkStatus = 'found' | 'not-found' | 'error';
@@ -186,6 +192,9 @@ export interface LinkedCardSnapshotOptions {
 }
 
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
+
+// How many targets on other servers are checked at once.
+const STATUS_FETCHES = 10;
 
 // The snapshot holds one pooled connection in an open transaction until `fn`
 // returns, so `fn` should do only the visit's reads and evaluation.
@@ -255,7 +264,12 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
   // twice reads as the same bytes both times.
   #reads = new Map<string, Promise<LinkedCardSnapshotRead>>();
   #fileReads = new Map<string, Promise<LinkedFileRead>>();
-  #statuses = new Map<string, Promise<LinkStatus>>();
+  // By kind and URL.
+  #statuses = new Map<string, LinkStatus>();
+  // The origins that gave a status check no answer. Later checks there aren't
+  // tried, so that a card with many links to a server that is down holds the
+  // snapshot's connection for about one timeout.
+  #silentOrigins = new Set<string>();
   #realms = new Map<string, Promise<TargetRealm>>();
 
   constructor(
@@ -315,21 +329,111 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     return read;
   }
 
-  linkStatus(id: string, kind: 'card' | 'file'): Promise<LinkStatus> {
-    let url = this.#registeredURL(id);
-    if (url === undefined) {
-      return Promise.resolve('error');
+  async linkStatuses(targets: readonly LinkTarget[]): Promise<LinkStatus[]> {
+    let keys = targets.map(({ id, kind }) => {
+      let url = this.#registeredURL(id);
+      return url === undefined
+        ? undefined
+        : `${kind} ${kind === 'card' ? url.replace(/\.json$/, '') : url}`;
+    });
+    let unchecked = [...new Set(keys)].filter(
+      (key) => key !== undefined && !this.#statuses.has(key),
+    ) as string[];
+    // By realm and kind.
+    let rows = new Map<string, { realmURL: string; urls: string[] }>();
+    let elsewhere: string[] = [];
+    for (let key of unchecked) {
+      let [kind, url] = key.split(' ');
+      let realm = await this.#targetRealm(url);
+      if (realm.kind === 'other-server') {
+        elsewhere.push(key);
+      } else if (realm.kind === 'same-server') {
+        let group = `${kind} ${realm.url}`;
+        if (!rows.has(group)) {
+          rows.set(group, { realmURL: realm.url, urls: [] });
+        }
+        rows.get(group)!.urls.push(url);
+      } else {
+        this.#statuses.set(key, 'error');
+      }
     }
-    if (kind === 'card') {
-      url = url.replace(/\.json$/, '');
+    for (let [group, { realmURL, urls }] of rows) {
+      let kind = group.split(' ')[0] as LinkTarget['kind'];
+      let found = await this.#rowStatuses(kind, realmURL, urls);
+      for (let url of urls) {
+        this.#statuses.set(`${kind} ${url}`, found.get(url) ?? 'not-found');
+      }
     }
-    let key = `${kind} ${url}`;
-    let status = this.#statuses.get(key);
-    if (!status) {
-      status = this.#linkStatus(url, kind);
-      this.#statuses.set(key, status);
+    let next = async (): Promise<void> => {
+      let key = elsewhere.shift();
+      if (key !== undefined) {
+        let [kind, url] = key.split(' ');
+        this.#statuses.set(
+          key,
+          await this.#statusElsewhere(kind === 'card' ? `${url}.json` : url),
+        );
+        await next();
+      }
+    };
+    await Promise.all(Array.from({ length: STATUS_FETCHES }, next));
+    return keys.map((key) =>
+      key === undefined ? 'error' : this.#statuses.get(key)!,
+    );
+  }
+
+  // The statuses of those targets in one realm that have a row, by URL.
+  async #rowStatuses(
+    kind: LinkTarget['kind'],
+    realmURL: string,
+    urls: string[],
+  ): Promise<Map<string, LinkStatus>> {
+    let list = (values: string[]) =>
+      values.flatMap((value, i) =>
+        i === 0 ? [param(value)] : [',', param(value)],
+      );
+    let rows = (await this.#query([
+      'SELECT i.url, i.file_alias, i.has_error, i.is_deleted',
+      'FROM boxel_index i WHERE i.realm_url =',
+      param(realmURL),
+      ...(kind === 'file'
+        ? ["AND i.type = 'file' AND i.url IN (", ...list(urls), ')']
+        : [
+            "AND i.type = 'instance' AND (i.url IN (",
+            ...list(urls.map((url) => `${url}.json`)),
+            ') OR i.file_alias IN (',
+            ...list(urls),
+            '))',
+          ]),
+    ] as Expression)) as unknown as (Pick<
+      CommittedRow,
+      'url' | 'has_error' | 'is_deleted'
+    > & { file_alias: string | null })[];
+    let statuses = new Map<string, LinkStatus>();
+    for (let row of rows) {
+      let status: LinkStatus = this.#missingRead(row)?.status ?? 'found';
+      statuses.set(
+        kind === 'card' ? row.url.replace(/\.json$/, '') : row.url,
+        status,
+      );
+      if (kind === 'card' && row.file_alias) {
+        statuses.set(row.file_alias, status);
+      }
     }
-    return status;
+    return statuses;
+  }
+
+  async #statusElsewhere(fileURL: string): Promise<LinkStatus> {
+    let { origin } = new URL(fileURL);
+    if (this.#silentOrigins.has(origin)) {
+      return 'error';
+    }
+    let file = await this.#fetchSource(fileURL);
+    if (file.status === 'read-failed' && !file.answered) {
+      this.#silentOrigins.add(origin);
+    }
+    return file.status === 'found' || file.status === 'not-found'
+      ? file.status
+      : 'error';
   }
 
   // An id spelled the way the index stores a row's URL: the realm's registered
@@ -348,50 +452,12 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     return url.href;
   }
 
-  async #linkStatus(url: string, kind: 'card' | 'file'): Promise<LinkStatus> {
-    let target =
-      kind === 'card'
-        ? await this.#committedCard(url, false)
-        : await this.#committedFile(url, false);
-    switch (target.kind) {
-      case 'other-server': {
-        let { status } = await this.#fetchSource(
-          kind === 'card' ? `${url}.json` : url,
-        );
-        return status === 'found' || status === 'not-found' ? status : 'error';
-      }
-      case 'refused':
-        return target.read.status;
-      case 'row':
-        return this.#missingRead(target.row)?.status ?? 'found';
-    }
-  }
-
-  #committedCard(cardURL: string, record = true) {
-    return this.#committedRow(
-      cardURL,
-      [
-        'i.url =',
-        param(`${cardURL}.json`),
-        'OR i.file_alias =',
-        param(cardURL),
-      ],
-      'instance',
-      record,
-    );
-  }
-
-  #committedFile(fileURL: string, record = true) {
-    return this.#committedRow(
+  async #readFile(fileURL: string): Promise<LinkedFileRead> {
+    let committed = await this.#committedRow(
       fileURL,
       ['i.url =', param(fileURL)],
       'file',
-      record,
     );
-  }
-
-  async #readFile(fileURL: string): Promise<LinkedFileRead> {
-    let committed = await this.#committedFile(fileURL);
     if (committed.kind === 'other-server') {
       this.#offSnapshotReads.add(fileURL);
     } else if (committed.kind === 'row') {
@@ -416,7 +482,16 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
   }
 
   async #read(cardURL: string): Promise<LinkedCardSnapshotRead> {
-    let committed = await this.#committedCard(cardURL);
+    let committed = await this.#committedRow(
+      cardURL,
+      [
+        'i.url =',
+        param(`${cardURL}.json`),
+        'OR i.file_alias =',
+        param(cardURL),
+      ],
+      'instance',
+    );
     if (committed.kind === 'other-server') {
       return await this.#readOffSnapshot(cardURL);
     }
@@ -460,13 +535,11 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
   // The target's committed row in its realm on this server, live or deleted,
   // once its realm is one the indexing realm's identity can read. A deleted
   // row is read too, so a target removed since the linking card's visit
-  // still says when it was removed. `match` picks the row by its URL, and
-  // `record` says whether it joins the lists of targets read.
+  // still says when it was removed. `match` picks the row by its URL.
   async #committedRow(
     id: string,
     match: Expression,
     type: 'instance' | 'file',
-    record: boolean,
   ): Promise<
     | { kind: 'row'; row: CommittedRow | undefined }
     | { kind: 'refused'; read: Extract<LinkedFileRead, { status: 'error' }> }
@@ -504,9 +577,6 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
       param(realm.url),
       'LIMIT 1',
     ] as Expression)) as unknown as CommittedRow[];
-    if (!record) {
-      return { kind: 'row', row };
-    }
     // When the row became visible: its commit, or, once the ledger has
     // pruned that commit, the row's own write, which is at most one pass
     // earlier.
@@ -525,7 +595,11 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
 
   // What a read of a row with no live, indexed target gives.
   #missingRead(
-    row: CommittedRow | undefined,
+    row:
+      | (Pick<CommittedRow, 'has_error' | 'is_deleted'> & {
+          error_doc?: SerializedError | null;
+        })
+      | undefined,
   ): Exclude<LinkedFileRead, { status: 'found' }> | undefined {
     if (!row || row.is_deleted) {
       return { status: 'not-found' };
@@ -657,7 +731,8 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     | { status: 'found'; content: string; contentHash: string }
     | { status: 'not-found' }
     | { status: 'unreadable' }
-    | { status: 'read-failed' }
+    // `answered` says whether the server sent any response.
+    | { status: 'read-failed'; answered: boolean }
   > {
     // Rows name a file by its realm's registered spelling; fetch it where
     // it is served.
@@ -672,14 +747,14 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
         signal,
       });
     } catch {
-      return { status: 'read-failed' };
+      return { status: 'read-failed', answered: false };
     }
     if (response.ok) {
       let bytes: Uint8Array;
       try {
         bytes = new Uint8Array(await response.arrayBuffer());
       } catch {
-        return { status: 'read-failed' };
+        return { status: 'read-failed', answered: true };
       }
       // Hashed as bytes, the way the render hashes the source it reads:
       // decoding first would drop a byte-order mark and replace malformed
@@ -697,6 +772,6 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     if (response.status === 401 || response.status === 403) {
       return { status: 'unreadable' };
     }
-    return { status: 'read-failed' };
+    return { status: 'read-failed', answered: true };
   }
 }

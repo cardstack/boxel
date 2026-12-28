@@ -326,9 +326,10 @@ export function compareIndexRows(
 }
 
 // Compares one card's two rows. Both came from the browser indexer, which
-// doesn't report `undefinedReads`, so a second comparison names every field
-// that differs as one: `compareIndexResults` then codes `undefined-read` on
-// exactly the differences that have one of its shapes.
+// doesn't report `undefinedReads` or `unexpandedLinks`, so a second comparison
+// names every field that differs as both: `compareIndexResults` then codes
+// `undefined-read` and `loaded-link-spelling` on exactly the differences that
+// have one of their shapes.
 function compareRows(
   was: BrowserIndexResult,
   is: BrowserIndexResult,
@@ -353,16 +354,25 @@ function compareRows(
         ? [field.slice('data.attributes.'.length)]
         : [];
     });
+  let unexpandedLinks = differences
+    .filter((d) => !d.code && d.column === 'search_doc')
+    .flatMap(({ path }) =>
+      path.endsWith('.id') ? [path.slice(0, -'.id'.length)] : [],
+    );
   let { verdict, differences: coded } = compareIndexResults(
     was,
-    { ...is, undefinedReads },
+    { ...is, undefinedReads, unexpandedLinks },
     options,
   );
   // The browser spells a link by its target's id when the tab had loaded the
   // target, and as the card's file has it otherwise, so either row can hold
   // either spelling of one link.
   let respelled = new Set(
-    [...coded, ...compareIndexResults(is, was, options).differences]
+    [
+      ...coded,
+      ...compareIndexResults(is, { ...was, unexpandedLinks }, options)
+        .differences,
+    ]
       .filter((d) => d.code === 'loaded-link-spelling')
       .map((d) => `${d.column} ${d.path}`),
   );

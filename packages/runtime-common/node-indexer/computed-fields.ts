@@ -22,6 +22,7 @@ import type {
 } from '../definition-resolver/types.ts';
 import type {
   LinkedCardReader as SnapshotLinkedCardReader,
+  LinkedFileRead,
   LinkStatus,
 } from '../index-runner/linked-card-reader.ts';
 import { internalKeyOf } from '../internal-key.ts';
@@ -64,6 +65,8 @@ export interface ComputedFieldsInput
 export interface ComputedFieldFacts {
   // The card's fields as search values, with its searchable routes expanded.
   searchDoc: Record<string, unknown>;
+  // See `NodeIndexResultFacts.unexpandedLinks`.
+  unexpandedLinks: string[];
   // Every broken link in the card's stored values, whether or not anything
   // read it, then those the evaluation met in the linked cards it read.
   brokenLinks: BrokenLinkSummary[];
@@ -88,6 +91,8 @@ export interface ComputedFieldFacts {
   // names a policy, which the browser may have read. They read as broken, and
   // a comparison sets the card aside.
   unreadableUnderPolicyReads: string[];
+  // See `NodeIndexResultFacts.errorRowReads`.
+  errorRowReads: string[];
 }
 
 export interface ComputedFieldsPassOptions
@@ -124,6 +129,7 @@ export async function evaluateComputedFields(
 // What one card's evaluation found, while it runs.
 interface CardEvaluation {
   input: ComputedFieldsInput;
+  root: HeldCard;
   undefinedReads: Set<string>;
   nulledFields: ComputedFieldFacts['nulledFields'];
   failedFields: ComputedFieldFacts['failedFields'];
@@ -158,8 +164,9 @@ export class ComputedFieldsPass {
   // Each compound value as the pass holds it and as the row does.
   #compounds = new WeakMap<StoredFields, LinkedCompound>();
   #storedCompounds = new WeakMap<LinkedCompound, StoredFields>();
-  // The linked cards and files the pass read, and the cards computed through
-  // it, by id.
+  // The linked cards and files the pass read, by id. A card computed through
+  // the pass isn't one until a link to it is read, so that what a link leads to
+  // doesn't depend on which cards were computed first.
   #held = new Map<string, HeldCard>();
   #loads = new Map<string, Promise<LinkedCardRead>>();
   // The targets that couldn't be read, which are broken links.
@@ -169,6 +176,10 @@ export class ComputedFieldsPass {
   #files = new Set<string>();
   #superseded = new Set<string>();
   #underPolicy = new Set<string>();
+  #errorRows = new Set<string>();
+  // Set for a pass that computes one card and reads a link back to it as that
+  // card, whatever its row says.
+  #only: { id: string; read: LinkedCardRead } | undefined;
   // Whether a definition is a file's, by its key.
   #isFile = new Map<string, Promise<boolean>>();
 
@@ -185,36 +196,63 @@ export class ComputedFieldsPass {
     return this.#pass.stats();
   }
 
+  // A card whose own links lead back to it reads itself, as it does in the
+  // browser, even when it has no row or a broken one. Other cards read it as
+  // broken then, so it is computed in a pass of its own, and nothing it reads
+  // through itself is shared with them.
   async evaluateCard(
     stored: StoredFields,
     input: ComputedFieldsInput,
   ): Promise<ComputedFieldFacts> {
-    let evaluation: CardEvaluation = {
-      input,
-      undefinedReads: new Set(),
-      nulledFields: [],
-      failedFields: [],
-      reads: new Set(),
+    let facts = await this.#evaluateCard(stored, input);
+    if (!this.#broken.has(input.id)) {
+      return facts;
+    }
+    let alone = new ComputedFieldsPass(this.#options);
+    alone.#only = {
+      id: input.id,
+      read: {
+        status: 'found',
+        type: await alone.#typeOf(stored.definition, input),
+        fields: await alone.#fieldsOf(stored, input),
+        meta: input.meta,
+      },
     };
+    return await alone.#evaluateCard(stored, input);
+  }
+
+  async #evaluateCard(
+    stored: StoredFields,
+    input: ComputedFieldsInput,
+  ): Promise<ComputedFieldFacts> {
     let card: LinkedCard = {
       id: input.id,
       type: await this.#typeOf(stored.definition, input),
       fields: await this.#fieldsOf(stored, input),
       meta: input.meta,
     };
-    let held = { id: input.id, card, stored, resource: input.resource };
-    this.#held.set(input.id, held);
-    this.#broken.delete(input.id);
+    let root = { id: input.id, card, stored, resource: input.resource };
+    let evaluation: CardEvaluation = {
+      input,
+      root,
+      undefinedReads: new Set(),
+      nulledFields: [],
+      failedFields: [],
+      reads: new Set(),
+    };
     await this.#evaluate(evaluation, card, stored, undefined, '', 0);
-    let searchDoc = await buildSearchDoc<HeldCard>(held, {
+    let unexpandedLinks: string[] = [];
+    let searchDoc = await buildSearchDoc<HeldCard>(root, {
       lookupDefinition: input.lookupDefinition,
       valueOf: (...args) => this.#valueOf(evaluation, ...args),
       follow: (...args) => this.#follow(evaluation, ...args),
+      leaveUnexpanded: (path) => unexpandedLinks.push(path),
     });
-    let brokenLinks = await this.#brokenLinksOf(evaluation, held);
+    let brokenLinks = await this.#brokenLinksOf(evaluation);
     let reads = [...evaluation.reads];
     return {
       searchDoc,
+      unexpandedLinks: unexpandedLinks.sort(),
       brokenLinks,
       undefinedReads: [...evaluation.undefinedReads].sort(),
       nulledFields: evaluation.nulledFields,
@@ -229,15 +267,18 @@ export class ComputedFieldsPass {
           : {
               kind: 'card',
               id,
-              ...(this.#held.has(id)
-                ? { resource: this.#held.get(id)!.resource }
-                : {}),
+              ...(id === root.id
+                ? { resource: root.resource }
+                : this.#held.has(id)
+                  ? { resource: this.#held.get(id)!.resource }
+                  : {}),
             },
       ),
       supersededReads: reads.filter((id) => this.#superseded.has(id)),
       unreadableUnderPolicyReads: reads.filter((id) =>
         this.#underPolicy.has(id),
       ),
+      errorRowReads: reads.filter((id) => this.#errorRows.has(id)),
     };
   }
 
@@ -283,9 +324,10 @@ export class ComputedFieldsPass {
   ): Promise<HeldCard | undefined> {
     let id = await this.#idOfTarget(reference, field);
     evaluation.reads.add(id);
-    if (!this.#held.has(id)) {
-      await this.#load(id);
+    if (id === evaluation.root.id) {
+      return evaluation.root;
     }
+    await this.#load(id);
     return this.#held.get(id);
   }
 
@@ -293,11 +335,11 @@ export class ComputedFieldsPass {
   // in the browser's card, which has tried only the links something read, and
   // every other one in the card's own data. A linked card's links count only
   // when the evaluation read them.
-  async #brokenLinksOf(
-    { reads }: CardEvaluation,
-    root: HeldCard,
-  ): Promise<BrokenLinkSummary[]> {
-    let found: BrokenLinkSummary[] = [];
+  async #brokenLinksOf({
+    reads,
+    root,
+  }: CardEvaluation): Promise<BrokenLinkSummary[]> {
+    let links: { id: string; fieldName: string; reference: string }[] = [];
     let visited = new Set<StoredFields>();
     let visit = async (stored: StoredFields, isOwn: boolean) => {
       if (visited.has(stored)) {
@@ -332,34 +374,53 @@ export class ComputedFieldsPass {
           if (id === root.id || (!isOwn && !isRead)) {
             continue;
           }
-          let status = await this.#linkStatus(id);
-          if (status !== 'found') {
-            found.push({ fieldName: name, reference, kind: status });
-          } else if (isRead) {
+          links.push({ id, fieldName: name, reference });
+          if (isRead && this.#held.has(id)) {
             await visit(this.#held.get(id)!.stored, false);
           }
         }
       }
     };
     await visit(root.stored, true);
-    return found;
+    let statuses = await this.#statusesOf(
+      [...new Set(links.map(({ id }) => id))],
+      reads,
+    );
+    return links.flatMap(({ id, fieldName, reference }) => {
+      let kind = statuses.get(id)!;
+      return kind === 'found' ? [] : [{ fieldName, reference, kind }];
+    });
   }
 
-  async #linkStatus(id: string): Promise<LinkStatus> {
-    let { links } = this.#options;
-    return (
-      this.#broken.get(id) ??
-      (this.#held.has(id)
-        ? 'found'
-        : links
-          ? await links.linkStatus(id, this.#files.has(id) ? 'file' : 'card')
-          : 'not-found')
+  // A target the card read has the status that read gave. Any other has the
+  // status of its row, even when another card in the pass read it.
+  async #statusesOf(
+    ids: string[],
+    reads: Set<string>,
+  ): Promise<Map<string, LinkStatus>> {
+    let unread = ids.filter((id) => !reads.has(id));
+    let checked =
+      (await this.#options.links?.linkStatuses(
+        unread.map((id) => ({
+          id,
+          kind: this.#files.has(id) ? 'file' : 'card',
+        })),
+      )) ?? unread.map(() => 'not-found' as const);
+    let statuses = new Map(unread.map((id, i) => [id, checked[i]]));
+    return new Map(
+      ids.map((id) => [
+        id,
+        statuses.get(id) ?? this.#broken.get(id) ?? 'found',
+      ]),
     );
   }
 
   // Reads a link's target once for the pass, whether a formula or a route gets
   // to it first. A read that threw is tried again.
   #load(id: string): Promise<LinkedCardRead> {
+    if (id === this.#only?.id) {
+      return Promise.resolve(this.#only.read);
+    }
     let load = this.#loads.get(id);
     if (!load) {
       load = this.#read(id).then((read) => {
@@ -414,9 +475,7 @@ export class ComputedFieldsPass {
         this.#superseded.add(id);
         return { status: 'error' };
       case 'error':
-        if (read.reason === 'unreadable-under-policy') {
-          this.#underPolicy.add(id);
-        }
+        this.#noteError(id, read);
         return { status: 'error' };
       default:
         return { status: read.status };
@@ -435,9 +494,7 @@ export class ComputedFieldsPass {
       if (read.status === 'not-found') {
         return { status: 'not-found' };
       }
-      if (read.reason === 'unreadable-under-policy') {
-        this.#underPolicy.add(id);
-      }
+      this.#noteError(id, read);
       return { status: 'error' };
     }
     let resource = (JSON.parse(read.content) as { data: LooseCardResource })
@@ -448,6 +505,17 @@ export class ComputedFieldsPass {
     });
   }
 
+  #noteError(
+    id: string,
+    { reason }: Extract<LinkedFileRead, { status: 'error' }>,
+  ) {
+    if (reason === 'unreadable-under-policy') {
+      this.#underPolicy.add(id);
+    } else if (reason === 'error-row') {
+      this.#errorRows.add(id);
+    }
+  }
+
   async #hold(
     id: string,
     resource: LooseCardResource,
@@ -456,10 +524,7 @@ export class ComputedFieldsPass {
     let stored = await readStoredFields(resource, context);
     let type = await this.#typeOf(stored.definition, context);
     let fields = await this.#fieldsOf(stored, context);
-    // The card may have been computed through the pass while it was read.
-    if (!this.#held.has(id)) {
-      this.#held.set(id, { id, card: { id, type, fields }, stored, resource });
-    }
+    this.#held.set(id, { id, card: { id, type, fields }, stored, resource });
     return { status: 'found', type, fields };
   }
 
@@ -486,10 +551,16 @@ export class ComputedFieldsPass {
           compound,
           path + name,
         );
+        // A card computed again in a pass of its own has the first values.
         if (result === 'omitted') {
           stored.queryDependent.add(name);
-        } else if (result) {
+        } else {
+          stored.queryDependent.delete(name);
+        }
+        if (result && result !== 'omitted') {
           stored.values.set(name, result);
+        } else {
+          stored.values.delete(name);
         }
       }
     }

@@ -242,10 +242,17 @@ module(basename(import.meta.filename), function () {
     test('the id a search doc holds for a link it does not expand may be spelled by the loaded target', function (assert) {
       let catalog = 'https://catalog.test/catalog/';
       let dark = '@cardstack/catalog/themes/dark';
-      let compareThemes = (browser: unknown, node: unknown) =>
+      let compareThemes = (
+        browser: unknown,
+        node: unknown,
+        unexpandedLinks = ['cardInfo.theme'],
+      ) =>
         compareIndexResults(
           cardResult({ searchDoc: { cardInfo: { theme: browser } } }),
-          cardResult({ searchDoc: { cardInfo: { theme: node } } }),
+          {
+            ...cardResult({ searchDoc: { cardInfo: { theme: node } } }),
+            unexpandedLinks,
+          },
           {
             ...options,
             unresolveURL: (url) => url.replace(catalog, '@cardstack/catalog/'),
@@ -287,6 +294,12 @@ module(basename(import.meta.filename), function () {
         assert.strictEqual(verdict, 'mismatch', JSON.stringify(node));
         assert.strictEqual(differences[0].code, undefined);
       }
+      assert.strictEqual(
+        compareThemes({ id: `${realm}a` }, { id: `${realm}a.json` }, [])
+          .verdict,
+        'mismatch',
+        'data shaped like a link that is not one',
+      );
     });
 
     test('a key that is not an identifier is quoted in the path', function (assert) {
@@ -1263,6 +1276,33 @@ module(basename(import.meta.filename), function () {
             },
           ],
         },
+      );
+    });
+
+    test('differences in a result that read a target with an error row are set aside', function (assert) {
+      let reference = `${realm}Person/bad`;
+      let brokenAs = (kind: 'error' | 'not-found') =>
+        cardResult({ brokenLinks: [{ fieldName: 'friend', reference, kind }] });
+      let { verdict, differences } = compare(brokenAs('not-found'), {
+        ...brokenAs('error'),
+        errorRowReads: [reference],
+      });
+      assert.strictEqual(verdict, 'superseded');
+      assert.true(differences.some(({ code }) => code === 'error-row-read'));
+      assert.strictEqual(
+        compare(brokenAs('not-found'), {
+          ...cardResult(),
+          errorRowReads: [],
+        }).verdict,
+        'mismatch',
+      );
+      assert.strictEqual(
+        compare(brokenAs('error'), {
+          ...brokenAs('error'),
+          errorRowReads: [reference],
+        }).verdict,
+        'match',
+        'a result that agrees still matches',
       );
     });
 

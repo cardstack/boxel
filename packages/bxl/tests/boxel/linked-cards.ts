@@ -377,7 +377,7 @@ await check(
     };
     const d = 6;
     const cards: Record<string, LinkedCardRead> = {};
-    for (let i = 1; i < d; i++) {
+    for (let i = 0; i < d; i++) {
       cards[`n/${i}`] = found(Node, { next: `n/${(i + 1) % d}` });
     }
     const { reader } = memoryReader(cards);
@@ -397,6 +397,35 @@ await check(
     // to the root before re-entering it.
     strictEqual(last.reason, 'computed-cycle');
     deepStrictEqual(last.cardsRead, ['n/0']);
+  },
+);
+
+await check(
+  'the reader decides what a link leads to, even to a card the pass evaluated',
+  async () => {
+    const shared = createLinkedEvaluationPass(
+      memoryReader({ 'c/alice': alice, 'c/usa': usa }).reader,
+    );
+    const missing = createLinkedEvaluationPass(
+      memoryReader({ 'c/alice': alice }).reader,
+    );
+    const invoice = { type: Invoice, fields: { customer: 'c/alice' } };
+    for (const [p, value] of [
+      [shared, 'Country: USA'],
+      [missing, null],
+    ] as const) {
+      await p.evaluateField(
+        { id: 'c/usa', type: Country, fields: { name: 'USA' } },
+        'label',
+      );
+      const { evaluations } = p.stats();
+      const result = await p.evaluateField(
+        { id: 'i/1', ...invoice },
+        'countryLabel',
+      );
+      strictEqual(result.value, value);
+      strictEqual(p.stats().evaluations - evaluations, 1, 'no second run');
+    }
   },
 );
 
@@ -556,6 +585,7 @@ await check(
       },
     };
     const { reader } = memoryReader({
+      a: found(A, { b: 'b' }),
       b: found(B, { a: 'a', x: 'x' }),
       x: found(N, { y: 'y' }),
       y: found(N, { name: 'Y' }),
@@ -762,6 +792,7 @@ await check(
       'x/1': found(X, { y: 'y/1' }),
       'y/1': found(Y, { p: 'p/1' }),
       'p/1': found(Customer, { name: 'P' }),
+      'a/1': found(A, { x: 'x/1', b: 'b/1' }),
       'b/1': found(B, { a: 'a/1' }),
     });
     const p = createLinkedEvaluationPass(reader);

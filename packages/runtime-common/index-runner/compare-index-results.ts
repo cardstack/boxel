@@ -63,7 +63,8 @@ export type AllowedDifferenceCode =
   // spelled as the card's file has it in the Node result and by the loaded
   // target's own id in the browser's. The browser rewrites only the links the
   // tab had loaded, so neither spelling is the one it always gives. The same
-  // goes for the `{ id }` a search doc holds for a link it doesn't expand.
+  // goes for the `{ id }` a search doc holds for a link it doesn't expand, at
+  // the paths in `unexpandedLinks`.
   | 'loaded-link-spelling'
   // A difference in a result that read outside the snapshot.
   | 'off-snapshot-read'
@@ -80,7 +81,12 @@ export type AllowedDifferenceCode =
   | 'stale-same-realm-read'
   // A difference in a result that read a card it may not read in a realm
   // with a policy, where the browser's anonymous read may have been served.
-  | 'unreadable-under-policy';
+  | 'unreadable-under-policy'
+  // A difference in a result that read a card or file whose row is an error.
+  // The Node producer takes that row as a broken link of kind `error`, where
+  // the browser loads the target's file, which can still give it a card, or
+  // fail another way.
+  | 'error-row-read';
 
 export type IndexResultColumn =
   | 'pristine_doc'
@@ -220,6 +226,12 @@ export interface NodeIndexResultFacts {
   }[];
   // Cards the reader couldn't read in a realm that names a policy.
   unreadableUnderPolicyReads?: readonly string[];
+  // Cards and files read whose committed row is an error.
+  errorRowReads?: readonly string[];
+  // The links the search doc holds as `{ id }`, by field path with item indexes,
+  // as in `nulledFields`: `stops[1]` or `leg.guide`. Other data can have the
+  // same shape, so `loaded-link-spelling` is allowed there only at these.
+  unexpandedLinks?: readonly string[];
 }
 
 export type BrowserIndexResult = ComparedCardResult | ComparedCardError;
@@ -293,6 +305,11 @@ export function compareIndexResults(
     let allowances: FieldAllowances = {
       fallbacks: new Map(),
       undefinedReads: (node.undefinedReads ?? []).flatMap(documentPaths),
+      unexpandedLinks: new Set(
+        (node.unexpandedLinks ?? []).map((link) =>
+          fieldSegments(link).reduce(joinSegment, ''),
+        ),
+      ),
       // The search doc holds absolute ids, so the target's own differs from the
       // card's spelling only by a realm's prefix and the `.json`.
       isLoadedSpelling: (loaded, stored) => {
@@ -449,7 +466,7 @@ function readCodeFor(
   ) {
     return 'stale-same-realm-read';
   }
-  return undefined;
+  return node.errorRowReads?.length ? 'error-row-read' : undefined;
 }
 
 const supersedingCodes = new Set<AllowedDifferenceCode | undefined>([
@@ -457,6 +474,7 @@ const supersedingCodes = new Set<AllowedDifferenceCode | undefined>([
   'unreadable-under-policy',
   'stale-cross-realm-read',
   'stale-same-realm-read',
+  'error-row-read',
 ]);
 
 function verdictFor(differences: IndexResultDifference[]): IndexResultVerdict {
@@ -546,9 +564,11 @@ interface FieldAllowances {
   // Computed fields whose value a read JavaScript sees as `undefined` reached,
   // each as `column:fieldPath`, without item indexes.
   undefinedReads: string[];
+  // The links the search doc holds as `{ id }`, by path.
+  unexpandedLinks: Set<string>;
   // Whether the first is the own id of the card that the second, a link's
   // absolute reference, leads to.
-  isLoadedSpelling?(loaded: string, stored: string): boolean;
+  isLoadedSpelling(loaded: string, stored: string): boolean;
 }
 
 // A `nulledFields` path's keys and item indexes: `items[0].title` is
@@ -591,10 +611,11 @@ function diffJSON(
   if (isPlainObject(a) && isPlainObject(b)) {
     if (
       column === 'search_doc' &&
+      allowances.unexpandedLinks.has(path) &&
       isUnexpandedLink(a) &&
       isUnexpandedLink(b) &&
       a.id !== b.id &&
-      allowances.isLoadedSpelling?.(a.id, b.id)
+      allowances.isLoadedSpelling(a.id, b.id)
     ) {
       out.push({
         column,
@@ -905,7 +926,12 @@ export function compareFileResults(
     return [{ row: 'file', column: 'error_doc', path: '' }];
   }
   let differences: IndexResultDifference[] = [];
-  let none: FieldAllowances = { fallbacks: new Map(), undefinedReads: [] };
+  let none: FieldAllowances = {
+    fallbacks: new Map(),
+    undefinedReads: [],
+    unexpandedLinks: new Set(),
+    isLoadedSpelling: () => false,
+  };
   let diff = (column: IndexResultColumn, a: unknown, b: unknown) =>
     diffJSON(column, '', '', a, b, none, differences);
   diff('search_doc', browser.searchDoc, node.searchDoc);
