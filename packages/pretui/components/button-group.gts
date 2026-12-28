@@ -99,13 +99,13 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
            by class, so a non-button child (CopyButton's status region) does
            not count as a neighbor */
         .pretui-btngroup[data-orientation='horizontal'] :deep(.pretui-btn ~ .pretui-btn) {
-          margin-left: -1px;
-          border-top-left-radius: 0;
-          border-bottom-left-radius: 0;
+          margin-inline-start: -1px;
+          border-start-start-radius: 0;
+          border-end-start-radius: 0;
         }
         .pretui-btngroup[data-orientation='horizontal'] :deep(.pretui-btn:has(~ .pretui-btn)) {
-          border-top-right-radius: 0;
-          border-bottom-right-radius: 0;
+          border-start-end-radius: 0;
+          border-end-end-radius: 0;
         }
         .pretui-btngroup[data-orientation='vertical'] :deep(.pretui-btn ~ .pretui-btn) {
           margin-top: -1px;
@@ -224,9 +224,14 @@ export class ButtonGroup extends Component<ButtonGroupSignature> {
         .pretui-btngroup :deep(.pretui-btn[data-appearance='link']) {
           padding-inline: var(--pretui-button-px, 0.96em);
         }
-        /* ── size inheritance: font-size only, Button's own em scale rides ── */
+        /* ── size inheritance: Button's own em scale rides the font size, but
+           its xs 24px floor keys on the child's own size, so it is restated ── */
         .pretui-btngroup[data-size='xs'] :deep(.pretui-btn[data-size]) {
           font-size: var(--pretui-size-xs, 0.66rem);
+          min-height: max(var(--pretui-row-h, var(--pretui-button-h, 2.24em)), 1.5rem);
+        }
+        .pretui-btngroup[data-size='xs'] :deep(:is(.pretui-iconbtn, .pretui-btn[data-display='icon'])) {
+          width: max(var(--pretui-row-h, var(--pretui-button-h, 2.24em)), 1.5rem);
         }
         .pretui-btngroup[data-size='s'] :deep(.pretui-btn[data-size]) {
           font-size: var(--pretui-size-s, 0.72rem);
