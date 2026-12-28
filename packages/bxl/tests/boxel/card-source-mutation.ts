@@ -1490,6 +1490,9 @@ const parityCases: Array<[expression: string, expected: unknown]> = [
   ['realmConfig("minimumTags") as $n | (.tags | length) == $n', true],
   // Printed bare, an object value's `1,2` split the object.
   ['[{k: (1, 2)}]', [{ k: 1 }, { k: 2 }]],
+  // A literal past the double range is Infinity, which JSON writes as null.
+  // Stored as `Infinity`, it named a filter that does not exist.
+  ['[1e400, -1e400, 1e400 > 5]', [null, null, true]],
 ];
 for (const [expression, expected] of parityCases) {
   const readable = `.image = (${expression} | tojson);`;
