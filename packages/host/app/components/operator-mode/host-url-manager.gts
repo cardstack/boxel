@@ -1035,9 +1035,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
             <p class='muted' data-test-visibility-note>
               Visitors who are not signed in can read the cards and run the
               actions that this workspace’s permissions and policy open to
-              everyone. A page they may read is served as the workspace’s owner
-              rendered it, so it can include content from other workspaces that
-              the owner can read and visitors can’t.
+              everyone. Their pages show only what they may read: a linked card
+              they can’t read, in this workspace or another, is left out.
             </p>
           </section>
         {{else if (eq part 'mount')}}
