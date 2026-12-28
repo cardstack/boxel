@@ -61,7 +61,7 @@ export interface BuildEntryContext {
   // The internal key a `types` list and an entry's `definitions` use.
   keyFor(ref: CodeRef): string;
   // Whether a module is one of the platform's, the base realm's, which a
-  // definition's source hash leaves out.
+  // definition's source hash leaves out and its platform hash covers.
   isPlatformModule(dep: string): boolean;
   lowerOperations: LowerOperations;
   lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
@@ -145,14 +145,18 @@ export async function buildDefinitionEntry(
     return errorEntry(error.message, status);
   }
   // Every definition of the module is built from all it reached, so each
-  // records the same sources.
-  let sources = sourceHash(
-    new Map(
-      [...reached]
-        .filter(([dep]) => !isPlatformModule(dep))
-        .map(([dep, ir]) => [dep, ir === 'missing' ? ir : ir.contentHash]),
-    ),
-  );
+  // records the same sources: the realms' in one hash, and the base realm's,
+  // which change only with a deploy, in another.
+  let hashOf = (platform: boolean) =>
+    sourceHash(
+      new Map(
+        [...reached]
+          .filter(([dep]) => isPlatformModule(dep) === platform)
+          .map(([dep, ir]) => [dep, ir === 'missing' ? ir : ir.contentHash]),
+      ),
+    );
+  let sources = hashOf(false);
+  let platformSources = hashOf(true);
   let definitions: DefinitionBuildResult['definitions'] = {};
   if ('definitions' in resolved) {
     for (let [name, entry] of Object.entries(resolved.definitions)) {
@@ -166,6 +170,7 @@ export async function buildDefinitionEntry(
           moduleURL: trimExecutableExtension(moduleURL),
           types,
           sourceHash: sources,
+          platformHash: platformSources,
           definitionHash: definitionHash(entry.definition, types),
         };
       }

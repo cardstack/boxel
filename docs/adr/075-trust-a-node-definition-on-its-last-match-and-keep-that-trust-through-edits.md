@@ -36,8 +36,8 @@ be trusted.
 ### 1.3. Verdicts record what was checked
 
 A verdict MUST record two hashes: one of the sources the Node build read (the
-module and every module its definitions reach, by content hash, leaving out
-the base realm's, which change only with a deploy) and one of
+module and every module its definitions reach, by content hash, with the base
+realm's, which change only with a deploy, hashed apart) and one of
 everything parity compares in Node's definition, its `types` included. Each
 definition in a Node entry MUST carry the same two hashes. A verdict MUST NOT
 depend on a `modules` row still existing.
@@ -47,7 +47,9 @@ depend on a `modules` row still existing.
 When the sources changed since a `match`, the definition MUST stay trusted and
 be due a check, as long as the `indexer_version` that built it is one known to
 build the checked sources the same way. When a version is found to build them
-the same way, the verdict MUST record it. The shadow SHOULD check modules with definitions due a check
+the same way, the verdict MUST record it beside the version that was checked.
+When only the base realm's modules changed, the definition MUST stay trusted and
+be due a check, since the tab may now build it differently. The shadow SHOULD check modules with definitions due a check
 before others. A check that finds a difference MUST end the trust.
 
 ### 1.5. A builder change ends the trust until a check
@@ -79,6 +81,11 @@ until the check, which the shadow runs soon after the edit's index pass.
 A deploy is different. It can change the builder for every definition at once
 without any author having touched one, so a definition the same sources now
 build differently isn't trusted until it is checked.
+A deploy that changes the base realm's modules makes every definition reaching
+them due a check, since the tab may now build them differently, without taking
+the trust away. A deploy that changes only host code a tab builds with changes
+no hash, so the shadow compares such a definition again only after its sources
+change.
 
 The `modules` table is a cache: a realm server start, the post-deployment step
 and a full reindex clear it. Verdicts tied to its rows would stop applying each

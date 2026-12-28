@@ -106,6 +106,8 @@ export async function checkDefinitionParity(
         continue;
       }
       if (node.entry.error && tab.entry.error) {
+        // Nothing to compare, so its verdicts stay as they are.
+        checked.unchecked++;
         continue;
       }
       let checks = compareDefinitions(tab.entry, node.entry);
@@ -276,12 +278,14 @@ function identityOf(
 // sources, which every definition of the entry shares.
 function hashesOf(node: ModuleEntry): {
   sourceHash: string | null;
+  platformHash: string | null;
   definitionHashes: Map<string, string | null>;
 } {
   let definitions = nodeDefinitionsOf(node);
   let [first] = definitions.values();
   return {
     sourceHash: first?.sourceHash ?? null,
+    platformHash: first?.platformHash ?? null,
     definitionHashes: new Map(
       [...definitions].map(([name, { definitionHash }]) => [
         name,
@@ -314,12 +318,13 @@ async function recordVerdicts(
   dbAdapter: DBAdapter,
   { realmURL, moduleURL, indexerVersion, nodeBuiltAt }: EntryIdentity,
   checks: DefinitionCheck[],
-  { sourceHash, definitionHashes }: ReturnType<typeof hashesOf>,
+  { sourceHash, platformHash, definitionHashes }: ReturnType<typeof hashesOf>,
   jobId: number | null,
 ): Promise<void> {
   let rows = checks.map((check) => ({
     ...check,
     source_hash: sourceHash,
+    platform_hash: platformHash,
     definition_hash: definitionHashes.get(check.name) ?? null,
   }));
   await query(dbAdapter, [
@@ -327,7 +332,8 @@ async function recordVerdicts(
        SELECT * FROM jsonb_to_recordset(`,
     param(JSON.stringify(rows)),
     `::jsonb) AS c(name text, verdict text, reasons jsonb, differences jsonb,
-                    translation jsonb, source_hash text, definition_hash text)
+                    translation jsonb, source_hash text, definition_hash text,
+                    platform_hash text)
      ), gone AS (
        DELETE FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
@@ -342,7 +348,7 @@ async function recordVerdicts(
      INSERT INTO shadow_definitions
        (realm_url, module_url, name, verdict, reasons, differences,
         translation, indexer_version, node_built_at, job_id, checked_at,
-        source_hash, definition_hash)
+        source_hash, definition_hash, platform_hash)
      SELECT`,
     param(realmURL),
     ',',
@@ -355,7 +361,8 @@ async function recordVerdicts(
     param(jobId),
     '::integer,',
     param(Date.now()),
-    `::bigint, source_hash, definition_hash FROM checked ORDER BY name
+    `::bigint, source_hash, definition_hash, platform_hash
+     FROM checked ORDER BY name
      ON CONFLICT (realm_url, module_url, name) DO UPDATE SET
        verdict = EXCLUDED.verdict,
        reasons = EXCLUDED.reasons,
@@ -367,7 +374,9 @@ async function recordVerdicts(
        checked_at = EXCLUDED.checked_at,
        source_hash = EXCLUDED.source_hash,
        definition_hash = EXCLUDED.definition_hash,
-       builder_changed_version = NULL
+       platform_hash = EXCLUDED.platform_hash,
+       builder_changed_version = NULL,
+       confirmed_versions = '[]'::jsonb
      WHERE shadow_definitions.indexer_version <> EXCLUDED.indexer_version
         OR shadow_definitions.node_built_at <= EXCLUDED.node_built_at`,
   ]);

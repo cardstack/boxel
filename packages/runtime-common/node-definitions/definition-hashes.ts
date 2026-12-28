@@ -55,9 +55,10 @@ export function definitionHash(
 
 // A hash of the sources a Node build read: each module it reached, by URL,
 // with the content hash of its source, or 'missing' for one that doesn't
-// exist. The caller leaves out the platform's modules: they change only with a
-// deploy, and a definition a deploy changes from the same realm sources reads
-// as a builder change, which isn't trusted until it is checked.
+// exist. A Node entry hashes the realms' modules and the base realm's apart:
+// the base realm's change only with a deploy, so a definition a deploy changes
+// from the same realm sources reads as a builder change, which isn't trusted
+// until it is checked, and one it leaves the same is only due a check.
 export function sourceHash(sources: Map<string, string>): string {
   return computeContentHash(
     JSON.stringify([...sources].sort(([a], [b]) => (a < b ? -1 : 1))),

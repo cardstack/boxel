@@ -896,7 +896,7 @@ module(basename(import.meta.filename), function (hooks) {
     async function runShadowJob(
       withDefinitions: boolean,
       realmURL = clinic,
-      url = `${clinic}person.gts`,
+      url: string | string[] = `${clinic}person.gts`,
     ) {
       await withShadowWorker(withDefinitions, async () => {
         await publisher.publish<unknown>({
@@ -906,7 +906,7 @@ module(basename(import.meta.filename), function (hooks) {
           timeout: SHADOW_INDEX_JOB_TIMEOUT_SEC,
           args: {
             realmURL,
-            urls: [url],
+            urls: Array.isArray(url) ? url : [url],
             spawningIndexPasses: [],
             coalescedPublishes: null,
             droppedUrls: null,
@@ -1062,6 +1062,8 @@ module(basename(import.meta.filename), function (hooks) {
       source_hash: string | null;
       definition_hash: string | null;
       builder_changed_version: string | null;
+      platform_hash: string | null;
+      confirmed_versions: string[];
     }
 
     async function verdicts(realmURL: string): Promise<VerdictRow[]> {
@@ -1814,16 +1816,70 @@ module(basename(import.meta.filename), function (hooks) {
         await trust(`${clinic}address.gts`, 'Address', 'newer'),
         { trusted: true, due: false },
       );
-      assert.strictEqual(
-        (await verdicts(clinic))[0].indexer_version,
-        'newer',
-        'the verdict names the new version',
+      assert.deepEqual(
+        (await verdicts(clinic))[0].confirmed_versions,
+        ['newer'],
+        'the verdict records the new version',
+      );
+      assert.deepEqual(
+        await trust(`${clinic}address.gts`, 'Address'),
+        { trusted: true, due: false },
+        'and the version that was checked trusts it as checked',
       );
       await edit('address.gts', addressSource);
       assert.deepEqual(
         await trust(`${clinic}address.gts`, 'Address', 'newer'),
         { trusted: true, due: true },
         'so a later edit keeps the trust',
+      );
+    });
+
+    test('a change to the base realm leaves a definition trusted, and due a check that a tab takes part in', async function (assert) {
+      await runShadowJob(true, clinic, `${clinic}address.gts`);
+      // As a deploy that changes a base realm module the definition reaches
+      // leaves it, when Node's definition stays the same.
+      await dbAdapter.execute(
+        `UPDATE shadow_definitions SET platform_hash = 'before the deploy'`,
+      );
+      assert.deepEqual(await trust(`${clinic}address.gts`, 'Address'), {
+        trusted: true,
+        due: true,
+      });
+
+      await runShadowJob(true, clinic, `${clinic}address.gts`);
+      assert.notStrictEqual(
+        (await verdicts(clinic))[0].platform_hash,
+        'before the deploy',
+        'the module was checked again',
+      );
+      assert.deepEqual(await trust(`${clinic}address.gts`, 'Address'), {
+        trusted: true,
+        due: false,
+      });
+    });
+
+    test('a job checks the modules due a check first, and counts those it passes over', async function (assert) {
+      await runShadowJob(true, clinic, `${clinic}person.gts`);
+      await runShadowJob(true, clinic, `${clinic}visit.gts`);
+      await edit('visit.gts', visitSource('Appointment'));
+      let info = sinon.stub(logger(NODE_INDEX_CHANNEL), 'info');
+
+      // Address was never checked, Person is current and Visit is due.
+      await runShadowJob(true, clinic, [
+        `${clinic}address.gts`,
+        `${clinic}person.gts`,
+        `${clinic}visit.gts`,
+      ]);
+      let events = info.args.map(([line]) => JSON.parse(line));
+      assert.deepEqual(
+        events
+          .filter(({ event }) => event === 'definition-verdict')
+          .map(({ name }) => name),
+        ['Visit', 'Address'],
+      );
+      assert.strictEqual(
+        events.find(({ event }) => event === 'shadow-job').definitionsCurrent,
+        1,
       );
     });
   });

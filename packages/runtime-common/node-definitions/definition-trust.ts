@@ -1,6 +1,6 @@
 import type { DBAdapter } from '../db.ts';
 import type { ModuleDefinitionResult } from '../index.ts';
-import { param, query } from '../expression.ts';
+import { param, query, type Expression } from '../expression.ts';
 import type { ResolvedDefinition } from '../definition-resolver/types.ts';
 import type { DefinitionVerdict } from './compare-definitions.ts';
 import type { ModuleEntry } from './node-definitions.ts';
@@ -43,11 +43,14 @@ export interface StoredVerdict {
   name: string;
   verdict: DefinitionVerdict;
   reasons: string[];
-  // The newest `indexer_version` known to build what was checked the same way.
+  // The `indexer_version` that was checked, and others since found to build
+  // the checked sources the same way.
   indexerVersion: string;
+  confirmedVersions: string[];
   nodeBuiltAt: number;
   sourceHash: string | null;
   definitionHash: string | null;
+  platformHash: string | null;
   builderChangedVersion: string | null;
 }
 
@@ -57,8 +60,9 @@ export async function readVerdicts(
   { realmURL, moduleURL }: Pick<ModuleEntry, 'realmURL' | 'moduleURL'>,
 ): Promise<Map<string, StoredVerdict>> {
   let rows = (await query(dbAdapter, [
-    `SELECT name, verdict, reasons, indexer_version, node_built_at, source_hash,
-            definition_hash, builder_changed_version
+    `SELECT name, verdict, reasons, indexer_version, confirmed_versions,
+            node_built_at, source_hash, definition_hash, platform_hash,
+            builder_changed_version
      FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
     'AND module_url =',
@@ -68,9 +72,11 @@ export async function readVerdicts(
     verdict: DefinitionVerdict;
     reasons: string[];
     indexer_version: string;
+    confirmed_versions: string[] | null;
     node_built_at: string;
     source_hash: string | null;
     definition_hash: string | null;
+    platform_hash: string | null;
     builder_changed_version: string | null;
   }[];
   return new Map(
@@ -81,9 +87,11 @@ export async function readVerdicts(
         verdict: row.verdict,
         reasons: row.reasons,
         indexerVersion: row.indexer_version,
+        confirmedVersions: row.confirmed_versions ?? [],
         nodeBuiltAt: Number(row.node_built_at),
         sourceHash: row.source_hash,
         definitionHash: row.definition_hash,
+        platformHash: row.platform_hash,
         builderChangedVersion: row.builder_changed_version,
       },
     ]),
@@ -95,8 +103,9 @@ export async function readVerdicts(
 //
 // What it finds about a new version is recorded. A definition it builds
 // differently from the sources that were checked is marked, so that a later
-// edit doesn't bring the trust back before the shadow checks it. A verdict it
-// builds the same is stamped with it, so that a later edit keeps the trust.
+// edit doesn't bring the trust back before the shadow checks it. A version
+// that builds them the same way is added to the verdict's confirmed versions,
+// so that a later edit keeps the trust under it, as under the others.
 export async function definitionTrust(
   dbAdapter: DBAdapter,
   node: ModuleEntry,
@@ -113,18 +122,21 @@ export async function definitionTrust(
       answer.reason === 'builder-changed' &&
       verdict.builderChangedVersion !== indexerVersion
     ) {
-      await recordVersion(dbAdapter, node, verdict, {
-        builder_changed_version: indexerVersion,
-      });
+      await recordVersion(dbAdapter, node, verdict, [
+        'builder_changed_version =',
+        param(indexerVersion),
+      ]);
     } else if (
-      verdict &&
-      answer.trusted &&
-      !answer.due &&
-      verdict.indexerVersion !== indexerVersion
+      verdict?.verdict === 'match' &&
+      verdict.sourceHash === definition.sourceHash &&
+      verdict.definitionHash === definition.definitionHash &&
+      !isKnownVersion(verdict, indexerVersion)
     ) {
-      await recordVersion(dbAdapter, node, verdict, {
-        indexer_version: indexerVersion,
-      });
+      await recordVersion(dbAdapter, node, verdict, [
+        'confirmed_versions = confirmed_versions || jsonb_build_array(',
+        param(indexerVersion),
+        '::text)',
+      ]);
     }
     trust.set(name, answer);
   }
@@ -156,13 +168,28 @@ export function trustOf(
     return { trusted: false, reason: 'rejected' };
   }
   if (verdict.sourceHash === current.sourceHash) {
-    return verdict.definitionHash === current.definitionHash
-      ? { trusted: true, due: false }
-      : { trusted: false, reason: 'builder-changed' };
+    if (verdict.definitionHash !== current.definitionHash) {
+      return { trusted: false, reason: 'builder-changed' };
+    }
+    // The base realm's modules changed, as a deploy changes them. Node builds
+    // the same definition, but the tab may not, so a check is due.
+    return {
+      trusted: true,
+      due: verdict.platformHash !== current.platformHash,
+    };
   }
-  return verdict.indexerVersion === indexerVersion
+  return isKnownVersion(verdict, indexerVersion)
     ? { trusted: true, due: true }
     : { trusted: false, reason: 'new-builder' };
+}
+
+// Whether a version is the one that was checked, or one since found to build
+// the checked sources the same way.
+function isKnownVersion(verdict: StoredVerdict, indexerVersion: string) {
+  return (
+    verdict.indexerVersion === indexerVersion ||
+    verdict.confirmedVersions.includes(indexerVersion)
+  );
 }
 
 // Whether a module's verdicts all hold for its Node entry as it is, so that
@@ -182,7 +209,7 @@ export function verdictsAreCurrent(
       ({ nodeBuiltAt }) => nodeBuiltAt === node.entry.createdAt,
     );
   }
-  let [{ sourceHash }] = definitions.values();
+  let [{ sourceHash, platformHash }] = definitions.values();
   return (
     [...definitions].every(([name, definition]) => {
       let verdict = verdicts.get(name);
@@ -194,7 +221,11 @@ export function verdictsAreCurrent(
       );
     }) &&
     // Those of exports only the tab's entry has too.
-    [...verdicts.values()].every((verdict) => verdict.sourceHash === sourceHash)
+    [...verdicts.values()].every(
+      (verdict) =>
+        verdict.sourceHash === sourceHash &&
+        verdict.platformHash === platformHash,
+    )
   );
 }
 
@@ -243,12 +274,11 @@ async function recordVersion(
   dbAdapter: DBAdapter,
   { realmURL, moduleURL }: ModuleEntry,
   { name, sourceHash, definitionHash, indexerVersion }: StoredVerdict,
-  set: { builder_changed_version: string } | { indexer_version: string },
+  set: Expression,
 ): Promise<void> {
-  let [[column, value]] = Object.entries(set);
   await query(dbAdapter, [
-    `UPDATE shadow_definitions SET ${column} =`,
-    param(value),
+    'UPDATE shadow_definitions SET',
+    ...set,
     'WHERE realm_url =',
     param(realmURL),
     'AND module_url =',

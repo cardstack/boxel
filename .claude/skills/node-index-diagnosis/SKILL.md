@@ -190,16 +190,18 @@ What to know before reading them:
 | `reasons`                         | The codes behind the verdict, each once: what differs for a `mismatch`, why the translation is rejected for a `rejected`      |
 | `differences`                     | `{ path, code }` for each path that differs; never what either side holds there. A `rejected` definition can have them too    |
 | `translation`                     | `{ status }`: `authored`, `translated` with its `fields`, or `rejected` with its `reasons`. Null when Node has no definition  |
-| `indexer_version`                 | The build hash of the Node indexer that was checked, or a newer one later found to build what was checked the same way        |
+| `indexer_version`                 | The build hash of the Node indexer that was checked                                                                           |
+| `confirmed_versions`              | Other `indexer_version`s found to build the checked sources the same way; `[]` after each check                               |
 | `node_built_at`                   | `created_at` of the Node entry in `modules` that was checked                                                                  |
 | `source_hash`                     | Hash of the sources the Node build read: the module and every module its definitions reach, by content hash, base realm aside |
+| `platform_hash`                   | Hash of the base realm's modules the Node build read, which change only with a deploy                                         |
 | `definition_hash`                 | Hash of what parity covers in the Node builder's definition, `types` included. Null when Node has no definition               |
 | `builder_changed_version`         | The `indexer_version` that built a different definition from the same sources; null otherwise                                 |
 | `job_id`, `checked_at`            | The `shadow_index` job, and when, epoch ms                                                                                    |
 
 Each definition in a Node entry in `modules` carries the same two hashes, `sourceHash` and `definitionHash`, in `definitions`. A verdict on an export that only the tab's entry has records the module's `source_hash`. A verdict without hashes was recorded before verdicts had them.
 
-**Which verdicts are current.** A verdict holds while the module's Node entry has the hashes it was checked against and the same translation outcome: nothing parity covers, and none of the sources read, changed since. That survives what clears `modules` without changing a definition: a realm server start, the post-deployment step, a full reindex and a new `indexer_version` that builds the same definitions. A shadow job passes over a module whose verdicts are all current. For a Node entry that holds an error, or no definitions, the hashes say nothing, so its verdicts are current only for the entry they name in `node_built_at`. An edit to a module in another realm drops neither side's entry for a module that reaches it, so an entry and its verdict can both predate one until something builds the entry again.
+**Which verdicts are current.** A verdict holds while the module's Node entry has the hashes it was checked against and the same translation outcome: nothing parity covers, and none of the sources read, changed since. That survives what clears `modules` without changing a definition: a realm server start, the post-deployment step, a full reindex and a new `indexer_version` that builds the same definitions. A change to the base realm's modules (`platform_hash`) makes a verdict not current, since the tab may now build the definition differently, but leaves the definition trusted while it is due a check. A shadow job passes over a module whose verdicts are all current. For a Node entry that holds an error, or no definitions, the hashes say nothing, so its verdicts are current only for the entry they name in `node_built_at`. An edit to a module in another realm drops neither side's entry for a module that reaches it, so an entry and its verdict can both predate one until something builds the entry again.
 
 ### When is a definition trusted?
 
@@ -209,11 +211,12 @@ ADR 075 records this rule and why. A definition is trusted, so Node's definition
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | Nothing                                               | Trusted; the verdict is current                                                           |
 | The sources (an edit to the module or one it reaches) | Trusted, and **due a check**: an edit doesn't wait for the shadow                         |
+| Only the base realm's modules (a deploy)              | Trusted, and **due a check**: the tab may now build it differently                        |
 | The sources, and the version that built it            | Not trusted, `new-builder`, until checked: the edit could hide a builder change           |
 | The definition, from the same sources                 | Not trusted, `builder-changed`: a new `indexer_version` changed it, so it can change many |
 | Node now rejects the definition                       | Not trusted, `rejected`, at once                                                          |
 
-A definition with no verdict, or one without hashes, isn't trusted (`never-checked`), and neither is one whose verdict is `mismatch` or `rejected`. A `builder-changed` definition is recorded in `builder_changed_version` when it is found, so a later edit doesn't bring the trust back; the next verdict clears it. That mark binds only the version that made it, so after a rollback, or during a rolling deploy, the version that was checked still trusts the definition. A new version that builds a definition the same way from the sources that were checked stamps the verdict's `indexer_version` with itself, so later edits keep the trust under it. The base realm's modules are left out of `source_hash`: they change only with a deploy, so a definition a deploy changes reads as `builder-changed`, not as an edit. When the check of an edit finds a difference, the verdict becomes `mismatch` and the definition stops being trusted. Until that check, a bug in the Node builder can reach readers: that is the cost of not making authors wait for the browser after each edit.
+A definition with no verdict, or one without hashes, isn't trusted (`never-checked`), and neither is one whose verdict is `mismatch` or `rejected`. A `builder-changed` definition is recorded in `builder_changed_version` when it is found, so a later edit doesn't bring the trust back; the next verdict clears it. That mark binds only the version that made it, so after a rollback, or during a rolling deploy, the version that was checked still trusts the definition. A new version that builds a definition the same way from the sources that were checked adds itself to `confirmed_versions`, so later edits keep the trust under it, as under the version that was checked. The base realm's modules are left out of `source_hash`: they change only with a deploy, so a definition a deploy changes reads as `builder-changed`, not as an edit. When the check of an edit finds a difference, the verdict becomes `mismatch` and the definition stops being trusted. Until that check, a bug in the Node builder can reach readers: that is the cost of not making authors wait for the browser after each edit.
 
 Definitions a realm has verdicts on that aren't trusted, and why. A definition with no row was never checked. A `match` can also be untrusted because the Node entry now rejects it or a new version builds it differently, which the second query below finds:
 
@@ -268,7 +271,9 @@ SELECT d.verdict, d.translation->>'status' AS translation, count(*),
             AND m.resolved_realm_url = d.realm_url
             AND right(e.key, length(d.name) + 1) = '/' || d.name
             AND e.value->>'sourceHash' = d.source_hash
-            AND e.value->>'definitionHash' = d.definition_hash)) AS current
+            AND e.value->>'definitionHash' = d.definition_hash
+            AND (coalesce(e.value->'definition'->'translation'->>'status', '') = 'rejected')
+                = (d.verdict = 'rejected'))) AS current
   FROM shadow_definitions d
  WHERE d.realm_url = '<realmURL>'
  GROUP BY 1, 2 ORDER BY 3 DESC;
@@ -442,7 +447,7 @@ The `shadow-job` line:
 | `lagMs`                                                             | From the latest spawning pass's commit to the verdicts; absent when none committed                |
 | `definitionMatches`, `definitionMismatches`, `definitionRejections` | Definition verdicts the job recorded; absent, as the next two are, when definition builds are off |
 | `definitionsCurrent`                                                | Modules passed over without a tab build because their verdicts are current                        |
-| `definitionsUnchecked`                                              | Modules whose definitions couldn't be compared                                                    |
+| `definitionsUnchecked`                                              | Modules whose definitions couldn't be compared, those neither side can build included             |
 | `parityMs`                                                          | Time spent comparing definitions, waiting on tab builds included                                  |
 
 The `definition-verdict` line has `realmURL`, `module` and `name`, `verdict`, `reasons`, `translation` (its status), `differences` (the first 20, each as `<code> <path>`), `differenceCount`, `jobId` and `indexerVersion`. `realmURL` is the realm that holds the module, which can differ from the job's.
