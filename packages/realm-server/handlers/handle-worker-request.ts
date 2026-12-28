@@ -1,7 +1,24 @@
 import type Koa from 'koa';
-import { logger, SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  logger,
+  SupportedMimeType,
+  type RealmFileRewrite,
+} from '@cardstack/runtime-common';
+import {
+  ClearFailed,
+  noLimits,
+} from '@cardstack/runtime-common/realm-procedures/contract';
+import {
+  isRefusal,
+  type Refusal,
+} from '@cardstack/runtime-common/realm-procedures/refusal';
+import type { WorkerRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import type { CreateRoutesArgs } from '../routes.ts';
+import { registeredRealm } from '../realm-procedures/http.ts';
+import { rewriteRealmFiles } from '../realm-procedures/procedures/rewrite-realm-files.ts';
+import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
+import { invalidInput } from '../realm-procedures/work-refusals.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import {
   fetchRequestFromContext,
@@ -13,25 +30,25 @@ import {
 } from '../middleware/index.ts';
 import {
   BROADCAST_REALM_EVENT,
+  REWRITE_REALM_FILES,
   WORKER_REQUEST_SIGNATURE_HEADER,
   WORKER_REQUEST_TIMESTAMP_HEADER,
   verifyWorkerRequest,
+  type RewriteRealmFilesAnswer,
   type WorkerRequestBody,
 } from '@cardstack/runtime-common/worker-request';
 
 const log = logger('realm:worker-request');
 
-// Handles a worker-originated request bridged in through the worker manager.
-// A background job runs in a worker child that holds no matrix client; it hands
-// a typed request to its manager, which forwards it here over this shared-secret
-// (HMAC-over-body) authenticated endpoint. The request is dispatched on its
-// `type` — a generic seam so a worker-originated request adds a handler here
-// (and a manager-side forwarder) without changing the transport.
-// `broadcast-realm-event` is one such type.
-export default function handleWorkerRequest({
-  realmSecretSeed,
-  reconciler,
-}: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+// Handles a request from a worker container, authenticated by an HMAC over its
+// body under the secret the container shares with the realm server. It is
+// dispatched on its `type`, so another worker-originated request adds a
+// handler here without changing the transport. See `worker-request.ts` for the
+// types and who sends each.
+export default function handleWorkerRequest(
+  server: RealmServerDeps,
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  let { realmSecretSeed, reconciler } = server;
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let request = await fetchRequestFromContext(ctxt);
     let rawBody = await request.text();
@@ -60,6 +77,9 @@ export default function handleWorkerRequest({
     switch (body?.type) {
       case BROADCAST_REALM_EVENT:
         await broadcastRealmEvent(ctxt, body.payload, reconciler);
+        return;
+      case REWRITE_REALM_FILES:
+        await answerRewrite(ctxt, body.payload, server);
         return;
       default:
         await sendResponseForBadRequest(
@@ -140,6 +160,100 @@ async function broadcastRealmEvent(
   await setContextResponse(
     ctxt,
     new Response(JSON.stringify({ ok: true }), {
+      headers: { 'content-type': SupportedMimeType.JSON },
+    }),
+  );
+}
+
+const WORKER: WorkerRequester = { kind: 'worker' };
+
+// Runs a job's rewrite through the realm server's Clear and answers with what
+// it did, or with why it was refused, for the job to record.
+async function answerRewrite(
+  ctxt: Koa.Context,
+  payload: unknown,
+  server: RealmServerDeps,
+): Promise<void> {
+  let { realmURL, files } = (payload ?? {}) as Record<string, unknown>;
+  try {
+    let target = await registeredRealm(server.dbAdapter, realmURL);
+    if ('refused' in target) {
+      await sendRefusal(ctxt, target.refused.code, target.message);
+      return;
+    }
+    let executed = await execute(
+      server,
+      rewriteRealmFiles,
+      {
+        requester: WORKER,
+        target,
+        input: async () => rewritesIn(files),
+        transport: 'http',
+      },
+      noLimits,
+    );
+    if (isRefusal(executed)) {
+      await sendRefusal(ctxt, executed.reason.code, executed.message);
+      return;
+    }
+    await sendAnswer(ctxt, 200, { kind: 'rewritten', ...executed.result });
+  } catch (e: unknown) {
+    let cause = (e instanceof ClearFailed ? e.cause : e) as Error;
+    log.error(`failed to rewrite files of ${String(realmURL)}:`, cause);
+    await sendResponseForSystemError(ctxt, cause.message, cause);
+  }
+}
+
+function rewritesIn(files: unknown): RealmFileRewrite[] | Refusal {
+  let wellFormed =
+    Array.isArray(files) &&
+    files.every(
+      (file) =>
+        typeof file?.path === 'string' &&
+        file.path !== '' &&
+        typeof file.content === 'string' &&
+        typeof file.baseContentHash === 'string',
+    );
+  return wellFormed
+    ? (files as RealmFileRewrite[])
+    : invalidInput(
+        WORKER,
+        `${REWRITE_REALM_FILES} payload must list "files", each with a "path", its "content" and its "baseContentHash"`,
+      );
+}
+
+const REFUSAL_STATUS = {
+  archived: 403,
+  'not-found': 404,
+  'invalid-input': 400,
+  unprocessable: 422,
+} as const;
+
+async function sendRefusal(
+  ctxt: Koa.Context,
+  code: string,
+  message: string,
+): Promise<void> {
+  if (!(code in REFUSAL_STATUS)) {
+    throw new Error(`a rewrite has no answer for a refusal of reason ${code}`);
+  }
+  let known = code as keyof typeof REFUSAL_STATUS;
+  await sendAnswer(ctxt, REFUSAL_STATUS[known], {
+    kind: 'refused',
+    code: known,
+    message,
+  });
+}
+
+async function sendAnswer(
+  ctxt: Koa.Context,
+  status: number,
+  answer: RewriteRealmFilesAnswer,
+): Promise<void> {
+  await setContextResponse(
+    ctxt,
+    new Response(JSON.stringify(answer), {
+      status,
       headers: { 'content-type': SupportedMimeType.JSON },
     }),
   );

@@ -148,6 +148,81 @@ const binaryOperators: [string, (a: any, b: any) => unknown][] = [
   ['js_le', (a, b) => a <= b],
 ];
 
+// The string methods, with arguments that JavaScript reads from the end,
+// swaps, truncates, converts or takes as a pattern. A method an array has too
+// also runs on the arrays.
+const methodStrings: unknown[] = [
+  '',
+  ' a b\u00a0\n',
+  'abcabc',
+  'a\u{1F600}b',
+  'Stra\u00dfe \u0130',
+  'null,5,',
+];
+const methodArrays: unknown[] = [
+  [],
+  ['a', 'b', 'a'],
+  [5, '5', null, NaN, -0, true, 10n],
+  [[1], { a: 1 }],
+];
+const positions: unknown[] = [0, 1, -2, 1.9, 99, NaN, Infinity, null, '1', []];
+const texts: unknown[] = ['', 'a', 'b', ',', 'null', '$&', '$$', 5, null, [5]];
+const stringMethods: {
+  name: string;
+  method: string;
+  args?: unknown[][];
+  onArrays?: boolean;
+}[] = [
+  { name: 'js_trim', method: 'trim' },
+  { name: 'js_upper', method: 'toUpperCase' },
+  { name: 'js_lower', method: 'toLowerCase' },
+  {
+    name: 'js_slice',
+    method: 'slice',
+    args: [positions, positions],
+    onArrays: true,
+  },
+  { name: 'js_substring', method: 'substring', args: [positions, positions] },
+  { name: 'js_split', method: 'split', args: [texts, [0, 2, -1, null]] },
+  {
+    name: 'js_includes',
+    method: 'includes',
+    args: [
+      ['', 'a', 5, '5', NaN, 0, null, true, 10n],
+      [0, 1, -1, null],
+    ],
+    onArrays: true,
+  },
+  {
+    name: 'js_starts_with',
+    method: 'startsWith',
+    args: [texts, [0, 1, -1, null]],
+  },
+  {
+    name: 'js_ends_with',
+    method: 'endsWith',
+    args: [texts, [0, 1, 99, null]],
+  },
+  {
+    name: 'js_pad_start',
+    method: 'padStart',
+    args: [
+      [0, 8, 9.9, -1, NaN, null, '8'],
+      ['', '0', 'ab', 5, null],
+    ],
+  },
+  { name: 'js_replace', method: 'replace', args: [texts, texts] },
+];
+
+/** Every choice of one value from each list. */
+function choices(lists: unknown[][]): unknown[][] {
+  return lists.reduce<unknown[][]>(
+    (chosen, list) =>
+      chosen.flatMap((values) => list.map((value) => [...values, value])),
+    [[]],
+  );
+}
+
 /** What running `operation` in JavaScript gives: its value, or its error. */
 function javaScriptGives(operation: () => unknown): Expectation {
   try {
@@ -353,6 +428,101 @@ export const jsSemanticsCases: CoverageCase[] = [
     source: 'js_join(.value; ",")',
     input: { value: ['a', date] },
     throws: /host time zone/,
+  },
+  ...stringMethods.flatMap(({ name, method, args = [], onArrays }) =>
+    // Only `replace` needs its last argument.
+    (args.length === 0 || name === 'js_replace'
+      ? [args]
+      : [args.slice(0, 1), args]
+    ).flatMap((lists) => {
+      const covers = `${name}/${lists.length + 1}`;
+      const params = lists.map((_, i) => `; .args[${i}]`).join('');
+      const source = `${name}(.value${params})`;
+      return [
+        ...[...methodStrings, ...(onArrays ? methodArrays : [])].flatMap(
+          (value) =>
+            choices(lists).map(
+              (given): CoverageCase => ({
+                covers,
+                source,
+                input: { value, args: given },
+                // A `null` to look for may have been `undefined`, which
+                // JavaScript wouldn't find in a list that holds `null`.
+                ...(name === 'js_includes' &&
+                given[0] === null &&
+                Array.isArray(value) &&
+                value.includes(null)
+                  ? { throws: /`undefined` from `null`/ }
+                  : javaScriptGives(() => (value as any)[method](...given))),
+              }),
+            ),
+        ),
+        // Optional chaining skips the method.
+        {
+          covers,
+          source,
+          input: { value: null, args: lists.map(() => 1) },
+          expected: null,
+        },
+        // None of these has the method to call in JavaScript.
+        ...[5, true, { a: 1 }, date, ...(onArrays ? [] : [['a']])].map(
+          (value): CoverageCase => ({
+            covers,
+            source,
+            input: { value, args: lists.map(() => 1) },
+            throws: new RegExp(`${name} takes a string`),
+          }),
+        ),
+      ];
+    }),
+  ),
+  ...[
+    ...methodStrings,
+    ...methodArrays,
+    { length: 4 },
+    { length: null },
+    { length: { unit: 'cm' } },
+    { a: 1 },
+    5,
+    true,
+    10n,
+    date,
+    null,
+  ].map(
+    (value): CoverageCase => ({
+      covers: 'js_length/1',
+      source: 'js_length(.value)',
+      input: { value },
+      expected: (value as any)?.length ?? null,
+    }),
+  ),
+  {
+    covers: 'js_includes/2',
+    // JavaScript finds an object by identity, which is gone from the input.
+    source: 'js_includes(.value; .search)',
+    input: { value: [1, { a: 1 }], search: { a: 1 } },
+    throws: /by identity/,
+  },
+  {
+    covers: 'js_includes/2',
+    // An object equals no primitive, so no identity is needed.
+    source: 'js_includes(.value; .search)',
+    input: { value: ['5'], search: ['5'] },
+    expected: ['5'].includes(['5'] as any),
+  },
+  {
+    covers: 'js_split/2',
+    // A date's string form depends on the host zone, as an argument as well.
+    source: 'js_split(.value; .separator)',
+    input: { value: 'a', separator: date },
+    throws: /host time zone/,
+  },
+  {
+    covers: 'js_pad_start/2',
+    // Stops at the runtime limit, before the text is built.
+    source: 'js_pad_start("a"; 1e10)',
+    input: {},
+    throws: /allocation runtime limit/,
   },
   {
     covers: 'js_sub/2',

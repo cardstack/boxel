@@ -48,6 +48,7 @@ import {
   trimJsonExtension,
   uuidv4,
   realmURL,
+  resolveAdoptsFrom,
   searchEntryWireQueryFromQuery,
   type LooseSingleCardDocument,
   type Query,
@@ -229,8 +230,25 @@ export default class PlaygroundPanel extends Component<Signature> {
         toolContext: this.toolService.toolContext,
         format: this.format,
         workspacePin: this.workspacePins.pinStateFor(rri(cardId)),
+        canOpenInCodeMode:
+          this.operatorModeStateService.codeSubmodeOffered(cardId),
+        canOpenDefinitionInCodeMode: this.canOpenCardDefinition,
       }) || [],
       { subject: this.card?.cardTitle },
+    );
+  }
+
+  // The playground also shows instances of the open definition's subclasses,
+  // whose own definition is a different one.
+  private get canOpenCardDefinition(): boolean {
+    let definition = this.card && resolveAdoptsFrom(this.card);
+    if (!definition) {
+      return false;
+    }
+    return (
+      internalKeyFor(definition, undefined, this.network.virtualNetwork) !==
+        this.moduleId &&
+      this.operatorModeStateService.codeSubmodeOffered(definition.module)
     );
   }
 

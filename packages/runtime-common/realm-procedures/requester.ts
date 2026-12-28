@@ -50,7 +50,8 @@ export type Requester =
   | UnidentifiedRequester
   | AnonymousRequester
   | RealmInternalRequester
-  | CaptureRequester;
+  | CaptureRequester
+  | WorkerRequester;
 
 // How a user's credential came in. A realm session, including the realm's
 // own Matrix user's and a render's, is `session`; a read-only session minted
@@ -230,6 +231,13 @@ export interface RealmInternalRequester {
   // (a `HEAD`'s read question, a capability check's write lane) asks about
   // this caller.
   credential?: UserRequester | UnidentifiedRequester;
+}
+
+// A worker job's call to the realm server, whose signature the realm server
+// verified under the secret it shares with its workers. The platform makes it
+// on its own behalf, so it names no user. No realm is ever called by one.
+export interface WorkerRequester {
+  kind: 'worker';
 }
 
 // A capture-URL token (`?token=` on a `_capture/` GET), which authorizes

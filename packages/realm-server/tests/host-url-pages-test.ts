@@ -1030,6 +1030,98 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test("a visitor's card+html read is served the markup rendered for visitors, and none once the realm's epoch moves, while a signed-in reader keeps the realm's own", async function (assert) {
+    await query(db, [
+      `UPDATE prerendered_html
+          SET isolated_html = '<p>Realm markup</p>',
+              publicly_readable_prerender_isolated_html = '<p>Visitor markup</p>'
+        WHERE url =`,
+      param(`${OPEN}landing.json`),
+      `AND type = 'instance'`,
+    ]);
+    let read = (authorization?: string, ifNoneMatch?: string) => {
+      let req = request
+        .get(`${new URL(OPEN).pathname}landing?format=isolated&fields=html`)
+        .set('Accept', SupportedMimeType.CardHtml);
+      if (authorization) req = req.set('Authorization', authorization);
+      if (ifNoneMatch) req = req.set('If-None-Match', ifNoneMatch);
+      return req;
+    };
+    let markup = (text: string) =>
+      (
+        (JSON.parse(text).included ?? []) as {
+          type: string;
+          attributes?: { html?: string | null };
+        }[]
+      )
+        .filter((resource) => resource.type === 'html')
+        .map((resource) => resource.attributes?.html ?? '')
+        .join('');
+
+    let visitor = await read();
+    assert.strictEqual(visitor.status, 200, visitor.text);
+    assert.true(markup(visitor.text).includes('Visitor markup'));
+    assert.false(markup(visitor.text).includes('Realm markup'));
+
+    let owner = await read(
+      `Bearer ${createJWT(realms.find((realm) => realm.url === OPEN)!, OWNER, [
+        'read',
+        'write',
+        'realm-owner',
+      ])}`,
+    );
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.true(markup(owner.text).includes('Realm markup'));
+    assert.notStrictEqual(
+      owner.headers.etag,
+      visitor.headers.etag,
+      "the realm's own markup and the visitor's have different validators",
+    );
+
+    await bumpPubliclyReadablePrerenderEpoch(db, OPEN);
+    let after = await read();
+    assert.strictEqual(after.status, 200, after.text);
+    assert.strictEqual(
+      markup(after.text),
+      '',
+      'the markup rendered before the move is not served',
+    );
+
+    // The copy rendered again under the new epoch, at the same generation.
+    await query(db, [
+      `UPDATE prerendered_html
+          SET publicly_readable_prerender_isolated_html = '<p>Revised visitor markup</p>',
+              publicly_readable_prerender_epoch =
+                (SELECT epoch FROM realm_publicly_readable_prerender_epoch WHERE realm_url =`,
+      param(OPEN),
+      `)
+        WHERE url =`,
+      param(`${OPEN}landing.json`),
+      `AND type = 'instance'`,
+    ]);
+    let rendered = await read(undefined, visitor.headers.etag);
+    assert.strictEqual(
+      rendered.status,
+      200,
+      'the validator issued before the move does not match',
+    );
+    assert.true(markup(rendered.text).includes('Revised visitor markup'));
+    assert.true(
+      /\bAuthorization\b/.test(rendered.headers.vary ?? ''),
+      'a shared cache keys the body on the credential',
+    );
+
+    // A realm with no host URL holds no copy rendered as a visitor, so such
+    // a caller reads the realm's own markup.
+    await query(db, [
+      `DELETE FROM realm_host_urls WHERE realm_id =`,
+      param(await realmIdFor(OPEN)),
+    ]);
+    let unhosted = await read();
+    assert.strictEqual(unhosted.status, 200, unhosted.text);
+    assert.true(markup(unhosted.text).includes('Realm markup'));
+  });
+
   test("a file's page on a host URL is served no stored markup, since only the realm's own rendering of it exists", async function (assert) {
     let [row] = (await query(db, [
       `SELECT isolated_html FROM prerendered_html WHERE url =`,
@@ -1046,6 +1138,15 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false(
       response.text.includes('The owner drew this file'),
       'the page renders in the browser as the visitor',
+    );
+
+    let read = await request
+      .get(`${new URL(OPEN).pathname}notes.md?format=isolated&fields=html`)
+      .set('Accept', SupportedMimeType.FileMetaHtml);
+    assert.strictEqual(read.status, 200, read.text);
+    assert.false(
+      read.text.includes('The owner drew this file'),
+      "a signed-out file-meta+html read is served none of the realm's markup",
     );
   });
 

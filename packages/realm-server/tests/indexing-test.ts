@@ -4317,6 +4317,76 @@ module(basename(import.meta.filename), function () {
         }
       });
 
+      test('editing a card re-indexes every card whose search doc embeds it', async function (assert) {
+        let writer = (name: string) =>
+          JSON.stringify({
+            data: {
+              attributes: { name },
+              meta: { adoptsFrom: { module: rri('./story'), name: 'Writer' } },
+            },
+          } as LooseSingleCardDocument);
+        let story = JSON.stringify({
+          data: {
+            relationships: { writer: { links: { self: './writer-1' } } },
+            meta: { adoptsFrom: { module: rri('./story'), name: 'Story' } },
+          },
+        } as LooseSingleCardDocument);
+        // No template shows the writer, so only the search doc reads it.
+        await realm.write(
+          'story.gts',
+          `
+          import { CardDef, Component, contains, field, linksTo } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+
+          export class Writer extends CardDef {
+            @field name = contains(StringField);
+          }
+          export class Story extends CardDef {
+            @field writer = linksTo(Writer, { searchable: true });
+            static isolated = class Isolated extends Component<typeof this> {
+              <template>story</template>
+            }
+            static embedded = this.isolated;
+            static fitted = this.isolated;
+            static atom = this.isolated;
+          }
+          `,
+        );
+        await realm.write('writer-1.json', writer('Jane'));
+        // One index pass covers both stories. Its tab holds the writer once it
+        // has indexed one of them, so the other's search doc embeds the writer
+        // without loading it.
+        await realm.writeMany(
+          new Map([
+            ['story-1.json', story],
+            ['story-2.json', story],
+          ]),
+        );
+
+        let embeddedNames = async () => {
+          let rows = (await testDbAdapter.execute(
+            `SELECT search_doc->'writer'->>'name' AS name FROM boxel_index
+             WHERE type = 'instance' AND url IN ($1, $2) ORDER BY url`,
+            {
+              bind: [`${testRealm}story-1.json`, `${testRealm}story-2.json`],
+            },
+          )) as { name: string }[];
+          return rows.map(({ name }) => name);
+        };
+        for (let name of ['story-1', 'story-2']) {
+          let deps = await depsFor(`${testRealm}${name}.json`);
+          assert.deepEqual(
+            deps.filter((dep) => dep.includes('writer-1')),
+            [`${testRealm}writer-1.json`],
+            `${name} depends on the writer by its row URL`,
+          );
+        }
+        assert.deepEqual(await embeddedNames(), ['Jane', 'Jane']);
+
+        await realm.write('writer-1.json', writer('Janet'));
+        assert.deepEqual(await embeddedNames(), ['Janet', 'Janet']);
+      });
+
       test('collects deep relationship deps from rendered links including field-def linksToMany', async function (assert) {
         await realm.write(
           'person-rel.gts',

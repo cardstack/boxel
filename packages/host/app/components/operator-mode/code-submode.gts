@@ -414,7 +414,7 @@ export default class CodeSubmode extends Component<Signature> {
     if (this.codePath) {
       let codePath = this.codePath;
       this.recentFilesService.updateCursorPositionByURL(
-        codePath.endsWith('gts') ? codePath : `${codePath}.gts`,
+        hasExecutableExtension(codePath) ? codePath : `${codePath}.gts`,
         undefined,
       );
     }

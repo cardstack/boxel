@@ -8,6 +8,7 @@ import type {
   AnonymousRequester,
   RunRequester,
   UserRequester,
+  WorkerRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { SecureSessionClient } from '../lib/secure-session.ts';
 import type { ServerClearance, Target, TargetKind } from './clearance.ts';
@@ -43,12 +44,14 @@ export type ServerProcedure<
 
 // Who a realm-server route admits at all: a user; a user or a caller who
 // presented no credential, judged by the target's `*` row; an automation
-// run, as the person it acts as; or a user or a run.
+// run, as the person it acts as; a user or a run; or a worker job, which acts
+// for the platform and no user.
 export type ServerCallers =
   | 'user'
   | 'user-or-anonymous'
   | 'run'
-  | 'user-or-run';
+  | 'user-or-run'
+  | 'worker';
 
 // The requester a route that admits `C` runs its work for, which Clear
 // guarantees.
@@ -57,6 +60,7 @@ export type AdmittedRequester<C extends ServerCallers> = {
   'user-or-anonymous': UserRequester | AnonymousRequester;
   run: RunRequester;
   'user-or-run': UserRequester | RunRequester;
+  worker: WorkerRequester;
 }[C];
 
 // A call to a realm-server procedure: the shared `ProcedureCall` whose target

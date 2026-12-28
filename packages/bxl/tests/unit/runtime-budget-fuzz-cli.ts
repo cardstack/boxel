@@ -193,6 +193,25 @@ function attackCases(): Case[] {
       'join with a long delimiter',
       'TEXTJOIN("y" * 20000; false; [range(0; 100000)])',
     ],
+    // Slow to map, and longer once mapped.
+    ['lower case of long text', 'js_lower("\u0130" * 30000000)'],
+    ['upper case of long text', 'js_upper("\u00df" * 20000000)'],
+    ['Excel lower case of long text', 'LOWER("\u0130" * 30000000)'],
+    ['Excel upper case of long text', 'UPPER("\u00df" * 20000000)'],
+    ['Excel proper case of long text', 'PROPER("\u0130" * 30000000)'],
+    ['padding to a long length', 'js_pad_start("x"; 500000000)'],
+    [
+      'replacement that repeats the text',
+      'js_replace(.big + "y"; "y"; "$`" * 100000)',
+    ],
+    [
+      'JavaScript split into characters',
+      'js_split("x" * 10000000; "") | length',
+    ],
+    [
+      'an array searched once a step',
+      '[range(0;100000)] as $a | [range(0;100000) | js_includes($a; -1)] | length',
+    ],
     ['format that grows text', '.big * 30 | @base64'],
     ['array subtraction', '[range(0;100000)] as $a | $a - $a | length'],
     [

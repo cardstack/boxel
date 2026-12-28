@@ -1102,7 +1102,9 @@ export default class OperatorModeStateService extends Service {
     this._state.hostModePrimaryCard = primary;
     current.splice(0, current.length, ...stack);
     this.recordViewedCards();
-    this.router.replaceWith('index-root', {
+    // Only the query param changes: the app may be served at a path of its
+    // own, and a move to another route would draw the frame again.
+    this.router.replaceWith({
       queryParams: { operatorModeState: this.serialize() },
     });
   }

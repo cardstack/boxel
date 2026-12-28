@@ -118,8 +118,7 @@ export function getDefaultFileMenuItems(
       icon: Eye,
     });
   }
-  // No "Open in Code Mode" for the code-mode-playground context: that panel
-  // already lives inside code submode, so the entry would be a no-op switch to
-  // the mode we're in.
+  // No "Open in Code Mode" for the code-mode-playground context: the
+  // playground shows no header menu for a file.
   return menuItems;
 }

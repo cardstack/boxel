@@ -60,6 +60,7 @@ import {
 } from '@cardstack/runtime-common';
 import {
   installDelayedRuntimeRealmSearchPatch,
+  installBlockedRequestPatch,
   installFlakyRealmFetchPatch,
   installRealmServerAssertOwnRealmServerBypassPatch,
   installHeldRealmResponsePatch,
@@ -1547,6 +1548,26 @@ module(basename(import.meta.filename), function () {
                 },
               },
             },
+            // Evaluating this module leaves a rejected promise nobody handles,
+            // so the error reaches the window while the card's model is still
+            // building, before the render template is on the page.
+            'stray-rejection.gts': `
+              import { CardDef } from '@cardstack/base/card-api';
+              Promise.reject(new Error('stray rejection from the module'));
+              export class StrayRejection extends CardDef {
+                static displayName = "StrayRejection";
+              }
+            `,
+            'stray-rejection-card.json': {
+              data: {
+                meta: {
+                  adoptsFrom: {
+                    module: rri('./stray-rejection'),
+                    name: 'StrayRejection',
+                  },
+                },
+              },
+            },
             // Named `tall`, not `long`: an instance sharing its extensionless
             // alias with `long.gts` would make the render route's
             // extensionless card id ambiguous — the module source wins the
@@ -2354,6 +2375,60 @@ module(basename(import.meta.filename), function () {
       } finally {
         RenderRunner.prototype.runCaptureAttempt = originalAttempt;
         flakyPatch.restore();
+      }
+    });
+
+    test('a capture succeeds when the catalog realm list fails to load', async function (assert) {
+      // The host asks the realm server for its catalog realms when a render
+      // first uses the realm-server service. No card render reads the answer.
+      let blocked = installBlockedRequestPatch('/_catalog-realms');
+      try {
+        let { response } = await capture(`${realmURL}disco-card`, {
+          target: '[data-card-field="title"]',
+        });
+        assert.true(
+          blocked.failedRequests().length > 0,
+          'the catalog realm request failed in the tab that rendered the card',
+        );
+        assert.strictEqual(
+          response.status,
+          'ready',
+          `the capture succeeded (got ${response.status}: ${response.error ?? ''})`,
+        );
+        assert.strictEqual(response.width, 200, 'and cropped to the target');
+      } finally {
+        await blocked.restore();
+      }
+    });
+
+    test('an unhandled error raised before the render template mounts is reported by its message', async function (assert) {
+      // The prerenderer checks the page for a result once per animation
+      // frame. Slow frames, as on a loaded machine, let the template mount
+      // after the error and before the next check.
+      let throttle = installThrottledRAFPatch(500);
+      try {
+        let { response } = await capture(`${realmURL}stray-rejection-card`);
+        assert.strictEqual(response.status, 'unusable', 'the capture failed');
+        assert.strictEqual(
+          response.error,
+          'stray rejection from the module',
+          'the error is the one the page raised',
+        );
+
+        let visit = await prerenderCard(prerenderer, {
+          affinityType: 'realm',
+          affinityValue: realmURL,
+          realm: realmURL,
+          url: `${realmURL}stray-rejection-card.json`,
+          auth: auth(),
+        });
+        assert.strictEqual(
+          visit.response.error?.error.message,
+          'stray rejection from the module',
+          'an index visit reports the same error',
+        );
+      } finally {
+        throttle.restore();
       }
     });
 
@@ -5712,6 +5787,176 @@ module(basename(import.meta.filename), function () {
             },
           },
         },
+        'photo.svg': `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#ff00fe"/></svg>`,
+        'photo.gts': `
+          import { CardDef, Component } from "@cardstack/base/card-api";
+
+          export class Photo extends CardDef {
+            static isolated = class extends Component<typeof this> {
+              src = new URL("./photo.svg", import.meta.url).href;
+              <template>
+                <img src={{this.src}} width="200" height="200" alt="" />
+              </template>
+            };
+            static captures = {
+              tile: { format: "isolated", width: 200, height: 200 },
+            };
+          }
+        `,
+        'photo-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: { module: rri('./photo'), name: 'Photo' },
+            },
+          },
+        },
+        'fallback-photo.gts': `
+          import { CardDef, Component } from "@cardstack/base/card-api";
+          import { on } from "@ember/modifier";
+          import { tracked } from "@glimmer/tracking";
+
+          // Shows a fallback in place of an image that fails to load.
+          export class FallbackPhoto extends CardDef {
+            static isolated = class extends Component<typeof this> {
+              @tracked failed = false;
+              src = new URL("./photo.svg", import.meta.url).href;
+              onError = () => {
+                this.failed = true;
+              };
+              <template>
+                {{#if this.failed}}
+                  <span>No photo</span>
+                {{else}}
+                  <img
+                    src={{this.src}}
+                    width="200"
+                    height="200"
+                    alt=""
+                    {{on "error" this.onError}}
+                  />
+                {{/if}}
+              </template>
+            };
+            static captures = {
+              tile: { format: "isolated", width: 200, height: 200 },
+            };
+          }
+        `,
+        'fallback-photo-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: rri('./fallback-photo'),
+                name: 'FallbackPhoto',
+              },
+            },
+          },
+        },
+        'photo-print.gts': `
+          import { CardDef, Component } from "@cardstack/base/card-api";
+          import { on } from "@ember/modifier";
+
+          // Signals that it can't be captured when its image fails to load.
+          class Print extends Component {
+            src = new URL("./photo.svg", import.meta.url).href;
+            onError = (event) => {
+              event.target.setAttribute("data-capture-failed", "no photo");
+            };
+            <template>
+              <img
+                src={{this.src}}
+                width="200"
+                height="200"
+                alt=""
+                {{on "error" this.onError}}
+              />
+            </template>
+          }
+
+          // Only their captures show the image.
+          export class PhotoPoster extends CardDef {
+            static captures = {
+              tile: { render: Print, width: 200, height: 200 },
+            };
+          }
+          export class PhotoDocument extends CardDef {
+            static captures = {
+              tile: { render: Print, type: "pdf" },
+            };
+          }
+        `,
+        'photo-poster-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: { module: rri('./photo-print'), name: 'PhotoPoster' },
+            },
+          },
+        },
+        'photo-document-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: rri('./photo-print'),
+                name: 'PhotoDocument',
+              },
+            },
+          },
+        },
+        'backdrop.gts': `
+          import { CardDef, Component } from "@cardstack/base/card-api";
+          import { htmlSafe } from "@ember/template";
+
+          export class Backdrop extends CardDef {
+            static isolated = class extends Component<typeof this> {
+              style = htmlSafe(
+                "width: 200px; height: 200px; background-image: url(" +
+                  new URL("./photo.svg", import.meta.url).href +
+                  ")",
+              );
+              <template>
+                <div style={{this.style}}></div>
+              </template>
+            };
+          }
+        `,
+        'backdrop-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: { module: rri('./backdrop'), name: 'Backdrop' },
+            },
+          },
+        },
+        'missing-photo.gts': `
+          import { CardDef, Component } from "@cardstack/base/card-api";
+
+          export class MissingPhoto extends CardDef {
+            static isolated = class extends Component<typeof this> {
+              src = new URL("./no-such-photo.svg", import.meta.url).href;
+              <template>
+                <img src={{this.src}} width="200" height="200" alt="" />
+              </template>
+            };
+            static captures = {
+              tile: { format: "isolated", width: 200, height: 200 },
+            };
+          }
+        `,
+        'missing-photo-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: rri('./missing-photo'),
+                name: 'MissingPhoto',
+              },
+            },
+          },
+        },
       });
 
       setupPermissionedRealmsCached(hooks, {
@@ -5794,33 +6039,53 @@ module(basename(import.meta.filename), function () {
 
       type VisitType = 'index' | 'prerender-html';
 
+      let sessionsLasting = (lifetimeSeconds: number) =>
+        buildCreatePrerenderAuth(realmSecretSeed, undefined, undefined, {
+          renderSessionLifetimeSeconds: () => lifetimeSeconds,
+        })(testUserId, permissions, { realmAuthority: true });
+
       // The visits of a test name one job, so they share a render scope, in
       // which a tab keeps the cards it has loaded for the visits that follow.
       let visitInJob = (
         visitType: VisitType,
         path: string,
         lifetimeSeconds: number,
+        { captures = false }: { captures?: boolean } = {},
       ) =>
         prerenderer.prerenderVisit({
           affinityType: 'realm',
           affinityValue: privateRealmURL,
           realm: privateRealmURL,
           url: `${privateRealmURL}${path}`,
-          auth: buildCreatePrerenderAuth(
-            realmSecretSeed,
-            undefined,
-            undefined,
-            { renderSessionLifetimeSeconds: () => lifetimeSeconds },
-          )(testUserId, permissions, { realmAuthority: true }),
+          auth: sessionsLasting(lifetimeSeconds),
           visitType,
-          jobId: `session-expires-before-search-${visitType}.1`,
+          jobId: `session-expires-during-visit-${visitType}.1`,
           renderOptions: { cardRender: true },
+          ...(captures ? { captures: {} } : {}),
         });
 
+      // Run a render whose session expires just after it loads the card's
+      // module. The realm accepts the session for the module, then holds the
+      // module's body until the session has expired, so whatever the card asks
+      // the realm for next is refused.
+      async function asSessionExpires<T>(
+        cardModule: RegExp,
+        render: (lifetimeSeconds: number) => Promise<T>,
+      ): Promise<T> {
+        let lifetimeSeconds = 15;
+        let holdPatch = installHeldRealmResponsePatch(realmHttpServer, {
+          matcher: (url) => cardModule.test(url),
+          until: Date.now() + (lifetimeSeconds + 1) * 1000,
+        });
+        try {
+          return await render(lifetimeSeconds);
+        } finally {
+          holdPatch.restore();
+        }
+      }
+
       // Visit a card whose session expires just before its query field
-      // searches. The realm accepts the session for the card's module, then
-      // holds the module's body until the session has expired, and the search
-      // is what comes next.
+      // searches.
       async function visitAsSessionExpires(
         assert: Assert,
         visitType: VisitType,
@@ -5833,17 +6098,12 @@ module(basename(import.meta.filename), function () {
         let warm = await visitInJob(visitType, 'person-1.json', 600);
         assert.notOk(warm.response.card?.error, 'the tab is warm');
 
-        let lifetimeSeconds = 15;
         let searchRequestObserverPatch = installSearchRequestObserverPatch();
-        let holdPatch = installHeldRealmResponsePatch(realmHttpServer, {
-          matcher: (url) => card.module.test(url),
-          until: Date.now() + (lifetimeSeconds + 1) * 1000,
-        });
         try {
-          let { response, pool } = await visitInJob(
-            visitType,
-            card.path,
-            lifetimeSeconds,
+          let { response, pool } = await asSessionExpires(
+            card.module,
+            (lifetimeSeconds) =>
+              visitInJob(visitType, card.path, lifetimeSeconds),
           );
           assert.true(pool.reused, 'the visit got the warm tab');
           assert.deepEqual(
@@ -5856,7 +6116,6 @@ module(basename(import.meta.filename), function () {
           );
           return response;
         } finally {
-          holdPatch.restore();
           searchRequestObserverPatch.restore();
         }
       }
@@ -5913,6 +6172,142 @@ module(basename(import.meta.filename), function () {
         } finally {
           await realmServerPatch.restore();
         }
+      });
+
+      for (let { shows, path, cardModule, raster = true } of [
+        {
+          shows: 'an image in a format it captures',
+          path: 'photo-1.json',
+          cardModule: /\/photo(\.gts)?$/,
+        },
+        {
+          shows: 'an image it replaces when the image fails',
+          path: 'fallback-photo-1.json',
+          cardModule: /\/fallback-photo(\.gts)?$/,
+        },
+        {
+          shows: 'an image in a capture-only component',
+          path: 'photo-poster-1.json',
+          cardModule: /\/photo-print(\.gts)?$/,
+        },
+        {
+          shows: 'an image in a pdf',
+          path: 'photo-document-1.json',
+          cardModule: /\/photo-print(\.gts)?$/,
+          raster: false,
+        },
+      ]) {
+        test(`an HTML visit whose session expires before its card loads ${shows} fails as an expired session, and captures nothing`, async function (assert) {
+          // Leaves the tab holding what a job reads once for each tab, so the
+          // image is the only thing the visit is refused.
+          let warm = await visitInJob('prerender-html', 'person-1.json', 600);
+          assert.notOk(warm.response.card?.error, 'the tab is warm');
+
+          let { response } = await asSessionExpires(
+            cardModule,
+            (lifetimeSeconds) =>
+              visitInJob('prerender-html', path, lifetimeSeconds, {
+                captures: true,
+              }),
+          );
+          let error = response.card?.error?.error;
+          assert.strictEqual(error?.status, 401);
+          assert.true(error?.sessionExpired);
+          assert.true(
+            error?.message.includes('photo.svg'),
+            `the error names the image: ${error?.message}`,
+          );
+          assert.deepEqual(
+            response.card?.captures?.entries,
+            [],
+            'the visit has no capture to store',
+          );
+
+          let later = await visitInJob('prerender-html', path, 600, {
+            captures: true,
+          });
+          assert.true(later.pool.reused, 'the retry gets the same tab');
+          assert.notOk(later.response.card?.error, 'the retry succeeds');
+          let captured = later.response.card?.captures?.entries[0]?.base64;
+          assert.ok(captured, 'the retry captures the card');
+          if (raster) {
+            assert.true(
+              colorCoverage(captured!, [255, 0, 254]) > 0.9,
+              'the retry captures the image',
+            );
+          }
+        });
+      }
+
+      test('a capture whose session expires before its card loads a background image fails', async function (assert) {
+        let capture = (path: string, lifetimeSeconds: number) =>
+          prerenderer.prerenderCapture({
+            realm: privateRealmURL,
+            url: `${privateRealmURL}${path}`,
+            auth: sessionsLasting(lifetimeSeconds),
+            format: 'isolated',
+            captureSpec: { viewport: { width: 200, height: 200 } },
+          });
+        let warm = await capture('person-1', 600);
+        assert.strictEqual(warm.response.status, 'ready', 'the tab is warm');
+
+        let { response } = await asSessionExpires(
+          /\/backdrop(\.gts)?$/,
+          (lifetimeSeconds) => capture('backdrop-1', lifetimeSeconds),
+        );
+        assert.strictEqual(response.status, 'error');
+        assert.true(
+          response.error?.includes('photo.svg: Token expired'),
+          `the error names the image and the expiry: ${response.error}`,
+        );
+        assert.notOk(response.base64, 'the capture has no image to store');
+
+        let later = await capture('backdrop-1', 600);
+        assert.strictEqual(later.response.status, 'ready');
+        assert.true(
+          colorCoverage(later.response.base64!, [255, 0, 254]) > 0.9,
+          'a later capture shows the image',
+        );
+      });
+
+      test('a card whose image does not finish loading is captured without it', async function (assert) {
+        let holdMs = 40_000;
+        let holdPatch = installHeldRealmResponsePatch(realmHttpServer, {
+          matcher: (url) => /\/photo\.svg$/.test(url),
+          until: Date.now() + holdMs,
+        });
+        try {
+          let startedAt = Date.now();
+          let { response } = await prerenderer.prerenderCapture({
+            realm: privateRealmURL,
+            url: `${privateRealmURL}photo-1`,
+            auth: sessionsLasting(600),
+            format: 'isolated',
+            captureSpec: { viewport: { width: 200, height: 200 } },
+          });
+          assert.strictEqual(response.status, 'ready');
+          assert.true(
+            Date.now() - startedAt < holdMs,
+            'the capture stops waiting before the image arrives',
+          );
+        } finally {
+          holdPatch.restore();
+        }
+      });
+
+      test('a card whose image is missing is captured without it', async function (assert) {
+        let { response } = await visitInJob(
+          'prerender-html',
+          'missing-photo-1.json',
+          600,
+          { captures: true },
+        );
+        assert.notOk(response.card?.error, 'the visit succeeds');
+        assert.strictEqual(response.card?.captures?.errors, undefined);
+        assert.ok(
+          response.card?.captures?.entries[0]?.base64,
+          'the card is captured',
+        );
       });
     },
   );

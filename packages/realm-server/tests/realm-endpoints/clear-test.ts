@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { basename, dirname, join } from 'path';
 import { md5 } from 'super-fast-md5';
 import {
   LINT_FILENAME_HEADER,
@@ -3163,16 +3164,25 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               ? 'invalid-input'
               : `status ${status}`;
       type Removal = 'deleteCard' | 'deleteFile';
-      let removals: [string, Removal, string][] = [
-        ['a card the realm holds', 'deleteCard', 'card'],
-        ['a file the realm holds', 'deleteFile', 'note.md'],
-        ['a card that is not there', 'deleteCard', 'missing'],
-        ['a file that is not there', 'deleteFile', 'missing.md'],
-        ['a card removal of a file', 'deleteCard', 'note.md'],
+      // Each removal, with the one file its directory holds: the file it
+      // names, or the file a fallback would resolve it to. A path holding
+      // nothing needs nothing written, and every card written is one more
+      // the realm indexes before the cases run.
+      let removals: [
+        string,
+        Removal,
+        string,
+        'card.json' | 'note.md' | null,
+      ][] = [
+        ['a card the realm holds', 'deleteCard', 'card', 'card.json'],
+        ['a file the realm holds', 'deleteFile', 'note.md', 'note.md'],
+        ['a card that is not there', 'deleteCard', 'missing', null],
+        ['a file that is not there', 'deleteFile', 'missing.md', null],
+        ['a card removal of a file', 'deleteCard', 'note.md', 'note.md'],
         // A folder's URL, which the fallbacks would resolve to the
         // `card.json` beside it: refused by both transports, never removed.
-        ['a card removal of a folder', 'deleteCard', 'card/'],
-        ['a file removal of a folder', 'deleteFile', 'card/'],
+        ['a card removal of a folder', 'deleteCard', 'card/', 'card.json'],
+        ['a file removal of a folder', 'deleteFile', 'card/', 'card.json'],
       ];
       // A file the realm is part-way through writing, which each removal
       // answers as a path holding nothing, removing nothing. The route
@@ -3191,7 +3201,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         );
         // What each removal finds, in its transport's directory: every
         // directory this realm's cases use, written in one batch, since a
-        // write per directory is too slow for the module's timeout.
+        // write per directory is too slow for the module's timeout. The
+        // directories are numbered in the order the cases below take them.
         let card = JSON.stringify({
           data: {
             type: 'card',
@@ -3202,20 +3213,33 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           },
         });
         let fixtures = new Map<string, string>();
-        let first = removed;
-        for (
-          let i = 0;
-          i < callers.length * (removals.length * 2 + partials.length);
-          i++
-        ) {
-          fixtures.set(`removal-${first + i}/note.md`, '# Note\n');
-          fixtures.set(`removal-${first + i}/card.json`, card);
-          fixtures.set(
-            `removal-${first + i}/note.md.boxel-partial`,
-            '# Half\n',
-          );
+        let partialFiles: string[] = [];
+        let next = removed;
+        for (let _caller of callers) {
+          for (let [, , , holds] of removals) {
+            for (let _transport of ['http', 'mcp']) {
+              let dir = `removal-${next++}`;
+              if (holds) {
+                fixtures.set(
+                  `${dir}/${holds}`,
+                  holds === 'card.json' ? card : '# Note\n',
+                );
+              }
+            }
+          }
+          for (let _partial of partials) {
+            partialFiles.push(`removal-${next++}/note.md.boxel-partial`);
+          }
         }
         await target.writeMany(fixtures);
+        // A partly written file goes straight to disk, as a write that died
+        // leaves one. The realm refuses to write that name, and a pass told
+        // the realm just created it re-reads its 404 for a minute.
+        for (let path of partialFiles) {
+          let file = join(target.dir!, path);
+          mkdirSync(dirname(file), { recursive: true });
+          writeFileSync(file, '# Half\n');
+        }
         for (let [label, token] of callers) {
           let lookup = await resolveOAuthAccessToken(
             started.dbAdapter,
@@ -3230,10 +3254,21 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
           };
-          for (let [removal, call, name] of removals) {
+          for (let [removal, call, name, holds] of removals) {
             let at = `${kind} | ${label} | ${removal}`;
             let httpDir = `removal-${removed++}`;
             let mcpDir = `removal-${removed++}`;
+            // The directories are written above in this same order; a case
+            // whose file is missing would answer as a path holding nothing
+            // through both transports and pass without testing anything.
+            if (holds) {
+              for (let dir of [httpDir, mcpDir]) {
+                assert.true(
+                  existsSync(join(target.dir!, dir, holds)),
+                  `${at}: ${dir} holds ${holds}`,
+                );
+              }
+            }
             let response = await target.handle(
               new Request(`${target.url}${httpDir}/${name}`, {
                 method: 'DELETE',

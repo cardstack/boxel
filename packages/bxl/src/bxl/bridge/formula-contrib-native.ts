@@ -27,6 +27,7 @@ import {
 import { compare } from '../../jqtools/evaluate/compare.ts';
 import {
   chargeAllocation,
+  chargeCaseMapping,
   chargeSort,
   chargeWork,
   sizeOfString,
@@ -802,7 +803,9 @@ function romanValue(numberLike: unknown) {
 function properValue(textLike: unknown) {
   // Excel capitalizes every letter that follows a non-letter, so a word is a
   // run of letters and nothing else: "2-way" becomes "2-Way".
-  return parseExcelString(textLike)
+  const text = parseExcelString(textLike);
+  chargeCaseMapping(text);
+  return text
     .toLowerCase()
     .replace(
       /\p{L}+/gu,
@@ -1626,7 +1629,9 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield logValue(number, 10);
   },
   *'LOWER/1'(_input, value) {
-    yield parseExcelString(value).toLowerCase();
+    const text = parseExcelString(value);
+    chargeCaseMapping(text);
+    yield text.toLowerCase();
   },
   *'LOOKUP/2'(_input, lookupValueLike, lookupArray) {
     yield lookupValue(lookupValueLike, lookupArray);
@@ -1889,7 +1894,9 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield 16;
   },
   *'UPPER/1'(_input, value) {
-    yield parseExcelString(value).toUpperCase();
+    const text = parseExcelString(value);
+    chargeCaseMapping(text);
+    yield text.toUpperCase();
   },
   *'VALUE/1'(_input, value) {
     yield excelValue(value);
