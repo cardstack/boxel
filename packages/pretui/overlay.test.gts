@@ -19,7 +19,6 @@ import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { htmlSafe } from '@ember/template';
 import { modifier } from 'ember-modifier';
-import { Button } from './components/button';
 import { Dialog } from './components/dialog';
 import { Drawer } from './components/drawer';
 import { Popover } from './components/popover';
@@ -41,11 +40,9 @@ function q(sel: string): HTMLElement | null {
 }
 
 const TALL = htmlSafe('height: 400px');
-const HIDDEN = htmlSafe('visibility: hidden');
 
 class BodyState {
-  @tracked control = false;
-  @tracked disabled = false;
+  @tracked open = true;
   @tracked long = true;
 }
 
@@ -217,6 +214,13 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
     return bodies;
   }
 
+  // The body is measured a frame after a change.
+  async function frames() {
+    for (let i = 0; i < 3; i++) {
+      await new Promise(requestAnimationFrame);
+    }
+  }
+
   test('a Drawer body that scrolls only text is a named region with a tab stop', async function (assert) {
     await render(
       <template>
@@ -252,15 +256,13 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
     );
   });
 
-  test('a Drawer body has no tab stop of its own while Tab reaches a control in it, or while it does not scroll', async function (assert) {
+  test('a Drawer body has a tab stop while it scrolls, also with a control in it, and loses it once it fits', async function (assert) {
     let state = new BodyState();
     await render(
       <template>
         <Drawer @open={{true}} @onClose={{noop}} @label='Notes'>
           <:default>
-            <button type='button' tabindex='-1'>Skipped by Tab</button>
-            <button type='button' style={{HIDDEN}}>Hidden</button>
-            {{#if state.control}}<button type='button' disabled={{state.disabled}} data-test-edit>Edit</button>{{/if}}
+            <button type='button' data-test-edit>Edit</button>
             {{#if state.long}}<p style={{TALL}}>Text</p>{{/if}}
           </:default>
         </Drawer>
@@ -269,88 +271,56 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
     let body = scrollBodies()[0]!;
     let hasStop = () => body.hasAttribute('tabindex');
     await waitUntil(hasStop);
-    assert.true(hasStop(), 'controls Tab skips do not count');
-
-    state.control = true;
-    await waitUntil(() => !hasStop());
-    assert.false(body.hasAttribute('role'), 'no region while a control is there');
-    assert.false(body.hasAttribute('aria-label'), 'and no name without a role');
-
-    state.disabled = true;
-    await waitUntil(hasStop);
-    assert.true(hasStop(), 'a disabled control does not count');
+    assert.strictEqual(body.getAttribute('role'), 'region');
 
     let writes = 0;
     let observer = new MutationObserver((records) => (writes += records.length));
     observer.observe(body, { attributes: true });
-    body.focus();
-    state.disabled = false;
-    await settled();
-    // the body is measured a frame after the change
-    for (let i = 0; i < 3; i++) {
-      await new Promise(requestAnimationFrame);
-    }
+    await frames();
     observer.disconnect();
     assert.strictEqual(writes, 0, 'measuring settles');
+
+    body.focus();
+    state.long = false;
+    await settled();
+    await frames();
     assert.true(hasStop(), 'a focused body keeps its stop');
     assert.strictEqual(document.activeElement, body, 'and its focus');
     q('[data-test-edit]')!.focus();
     await waitUntil(() => !hasStop());
-    assert.false(hasStop(), 'the stop goes once focus leaves');
-
-    state.control = false;
-    await waitUntil(hasStop);
-    state.long = false;
-    await waitUntil(() => !hasStop());
     assert.false(body.hasAttribute('role'), 'no region once the content fits');
+    assert.false(body.hasAttribute('aria-label'), 'and no name without a role');
   });
 
-  test('a Drawer body takes a tab stop when its only control is a link that loses its href', async function (assert) {
+  test('a Drawer body has no tab stop when the drawer opens again', async function (assert) {
     let state = new BodyState();
     await render(
       <template>
-        <Drawer @open={{true}} @onClose={{noop}} @label='Notes'>
-          <:default>
-            <Button @href='#notes' @disabled={{state.disabled}}>Open</Button>
-            <p style={{TALL}}>Text</p>
-          </:default>
+        <Drawer @open={{state.open}} @onClose={{noop}} @label='Notes'>
+          <:default><p style={{TALL}}>Text</p></:default>
         </Drawer>
       </template>,
     );
     let body = scrollBodies()[0]!;
-    // let the first measurements pass, so only the link can cause the next one
-    for (let i = 0; i < 5; i++) {
-      await new Promise(requestAnimationFrame);
-    }
-    assert.false(body.hasAttribute('tabindex'), 'Tab reaches the link');
-
-    state.disabled = true;
     await waitUntil(() => body.hasAttribute('tabindex'));
-    assert.strictEqual(body.tabIndex, 0, 'a disabled link does not count');
-  });
 
-  test('a Drawer body takes a tab stop when its only control turns invisible in place', async function (assert) {
-    let state = new BodyState();
-    await render(
-      <template>
-        <Drawer @open={{true}} @onClose={{noop}} @label='Notes'>
-          <:default>
-            <button type='button' style={{if state.disabled HIDDEN}}>Edit</button>
-            <p style={{TALL}}>Text</p>
-          </:default>
-        </Drawer>
-      </template>,
-    );
-    let body = scrollBodies()[0]!;
-    // let the first measurements pass, so only the button can cause the next one
-    for (let i = 0; i < 5; i++) {
-      await new Promise(requestAnimationFrame);
+    // what showModal() finds, which picks the initial focus from it
+    let dialog = q('[data-test-pretui-drawer]') as HTMLDialogElement;
+    let stopAtOpen: boolean | undefined;
+    dialog.showModal = () => {
+      stopAtOpen = body.hasAttribute('tabindex');
+      HTMLDialogElement.prototype.showModal.call(dialog);
+    };
+    state.open = false;
+    // not a frame, so no measurement runs in between
+    while (dialog.open) {
+      await Promise.resolve();
     }
-    assert.false(body.hasAttribute('tabindex'), 'Tab reaches the button');
-
-    state.disabled = true;
+    state.open = true;
+    await waitUntil(() => stopAtOpen !== undefined);
+    assert.false(stopAtOpen);
     await waitUntil(() => body.hasAttribute('tabindex'));
-    assert.strictEqual(body.tabIndex, 0, 'an invisible button does not count');
+    assert.strictEqual(body.tabIndex, 0, 'and has it once open');
   });
 
   test('Popover is now a hybrid: defaultOpen + onOpenChange, uncontrolled still works', async function (assert) {

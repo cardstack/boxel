@@ -71,10 +71,8 @@ export function scrollParent(el: HTMLElement): HTMLElement | null {
 
 const SCROLLS = /(auto|scroll|overlay)/;
 
-/** Calls `update` a frame after the element's scrollable overflow, or whether
- * Tab reaches a control in it, may have changed, and once after it starts
- * watching. An `update` that changes the element's own tabindex runs again, so
- * it must write only when its result changes. Returns the teardown. */
+/** Calls `update` a frame after the element's scrollable overflow may have
+ * changed, and once after it starts watching. Returns the teardown. */
 export function watchContentSize(
   element: HTMLElement,
   update: () => void,
@@ -113,14 +111,6 @@ export function watchContentSize(
     childList: true,
     subtree: true,
     characterData: true,
-    attributeFilter: [
-      'class',
-      'disabled',
-      'hidden',
-      'href',
-      'style',
-      'tabindex',
-    ],
   });
   return () => {
     observer.disconnect();

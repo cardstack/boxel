@@ -6,7 +6,6 @@ import { modifier } from 'ember-modifier';
 import { provide } from 'ember-provide-consume-context';
 import { POPUPS_IN_PLACE, ModalDismiss, resolveDrawerPlacement, modalBehavior } from '../internal/overlay';
 import { watchContentSize } from '../internal/structure-scroll';
-import { FOCUSABLE } from '../focus';
 import type { PlacementArgs, DrawerPlacement, OpenArgs } from '../internal/overlay';
 
 // An agent asking for a "Sheet" means THIS component (shadcn's Sheet is a
@@ -40,24 +39,22 @@ export class Drawer extends Component<DrawerSignature> {
   get placement(): DrawerPlacement {
     return resolveDrawerPlacement(this.args);
   }
-  /** The body scrolls and holds nothing Tab can reach, so it takes a tab stop
-   * of its own. With a control in it, focusing that control scrolls it, and a
-   * stop on the body would only add a Tab press. A focused body keeps its
-   * stop until focus leaves, since losing the tabindex can drop the focus. */
+  /** The body takes a tab stop while it scrolls, whatever it holds: a control
+   * in it may be one Tab skips, or one that keeps the scroll keys to itself. */
   @tracked bodyTakesFocus = false;
-  watchBody = modifier((body: HTMLElement) => {
-    let update = () => {
-      let takesFocus =
-        (this.bodyTakesFocus && document.activeElement === body) ||
-        (body.scrollHeight - body.clientHeight > 1 &&
-          !Array.from(body.querySelectorAll<HTMLElement>(FOCUSABLE)).some(
-            (el) =>
-              el.tabIndex >= 0 && el.checkVisibility({ visibilityProperty: true }),
-          ));
-      // an equal write still redraws the tabindex, which would measure again
-      if (takesFocus !== this.bodyTakesFocus) {
-        this.bodyTakesFocus = takesFocus;
+  watchBody = modifier((body: HTMLElement, [open]: [boolean | undefined]) => {
+    if (!open) {
+      // off before the next showModal(), which would focus the body
+      if (body.hasAttribute('tabindex')) {
+        this.bodyTakesFocus = false;
       }
+      return;
+    }
+    let update = () => {
+      // a focused body keeps its stop, since losing the tabindex can drop focus
+      this.bodyTakesFocus =
+        body.scrollHeight - body.clientHeight > 1 ||
+        (this.bodyTakesFocus && document.activeElement === body);
     };
     // a frame later, because closing the drawer can blur the body mid-render
     let frame = 0;
@@ -108,7 +105,7 @@ export class Drawer extends Component<DrawerSignature> {
             (unless @label (if (has-block 'title') this.titleId))
           }}
           data-test-pretui-drawer-body
-          {{this.watchBody}}
+          {{this.watchBody this.modal.open}}
         >{{yield}}</div>
         {{#if (has-block 'footer')}}
           <footer class='pretui-drawer-footer'>{{yield to='footer'}}</footer>
