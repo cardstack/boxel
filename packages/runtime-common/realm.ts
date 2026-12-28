@@ -6143,6 +6143,9 @@ export class Realm {
     this.#realmSecretSeed = secretSeed;
     this.#dbAdapter = dbAdapter;
     this.#adapter = adapter;
+    // The procedure host's Matrix members are built from the client, so the
+    // client is assigned first.
+    this.#matrixClient = matrixClient;
     this.#procedureHost = this.#hostForProcedures();
     this.#stylesheetServe = this.serve(readScopedCSS, this.#stylesheetCodec());
     this.#queue = queue;
@@ -6157,7 +6160,6 @@ export class Realm {
     this.#skipBootIndex = opts?.skipBootIndex ?? false;
     this.#fromScratchIndexPriority =
       opts?.fromScratchIndexPriority ?? systemInitiatedPriority;
-    this.#matrixClient = matrixClient;
     this.#matrixClientUserId = userIdFromUsername(
       this.#matrixClient.username,
       this.#matrixClient.serverName,
