@@ -1,12 +1,15 @@
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
+import type { LintArgs, LintResult } from '@cardstack/runtime-common';
+
 import {
   automationIOFor,
   loadAutomationConfirmation,
   namedAutomationCalls,
   type AutomationConfirmation,
 } from '@cardstack/host/lib/realm-runner/automations';
+
 import RunRealmCodeTool from '@cardstack/host/tools/run-realm-code';
 
 import {
@@ -231,19 +234,20 @@ module('Integration | tools | run-realm-code | automations', function (hooks) {
   setupRealmCacheTeardown(hooks);
 
   let opened: string[] = [];
+  let adapter: any;
 
   hooks.beforeEach(async function () {
     posted = [];
     opened = [];
     keyApprovals = { approved: true, operations: [] };
-    await setupIntegrationTestRealm({
+    ({ adapter } = await setupIntegrationTestRealm({
       mockMatrixUtils,
       contents: {
         'automation-shape.gts': AUTOMATION_SHAPE,
         'automations/sale-end.json': saleEndJSON(),
         'scripts/end-sale.js': END_SALE_SCRIPT,
       },
-    });
+    }));
     Object.defineProperty(getService('realm-server'), 'authedFetch', {
       value: async (url: string, init?: RequestInit) => {
         let request = new Request(url, init);
@@ -615,5 +619,60 @@ module('Integration | tools | run-realm-code | automations', function (hooks) {
       `Started a Preview of ${SALE_END}, run run-1`,
       `Started a run now of ${SALE_END}, run run-1`,
     ]);
+  });
+
+  test('a module lint ends the run on, or Stop during that lint, starts no automation', async function (assert) {
+    let code = `
+      await realm.fs.writeText('w.gts', '// missing\\n');
+      return await realm.automations.runNow('automations/sale-end.json');
+    `;
+    let passThrough = adapter.lintStub;
+    let stopDuringLint: RunRealmCodeTool | undefined;
+    // reports each \`missing\` as an undefined name
+    adapter.lintStub = async ({ source }: LintArgs): Promise<LintResult> => {
+      stopDuringLint?.stop();
+      return {
+        output: source,
+        fixed: false,
+        messages: [...source.matchAll(/missing/g)].map(() => ({
+          ruleId: 'no-undef',
+          message: 'the name is not defined',
+          severity: 2 as const,
+          line: 1,
+          column: 1,
+        })),
+      };
+    };
+    try {
+      let tool = runTool();
+      tool.confirmedAutomations = await confirmationsFor(code);
+      await assert.rejects(
+        tool.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code,
+        }),
+        /Lint errors in .*w\.gts/,
+        'the lint error fails the call',
+      );
+      assert.deepEqual(posted, [], 'no run is started on a lint error');
+
+      // a module with no lint error, so only the Stop can refuse the call
+      let stopCode = code.replace("'w.gts', '// missing", "'v.gts', '// fine");
+      tool = runTool();
+      stopDuringLint = tool;
+      tool.confirmedAutomations = await confirmationsFor(stopCode);
+      await assert.rejects(
+        tool.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code: stopCode,
+        }),
+        /stopped/i,
+      );
+      assert.deepEqual(posted, [], 'no run is started after Stop');
+    } finally {
+      adapter.lintStub = passThrough;
+    }
   });
 });

@@ -476,6 +476,13 @@ type ReadSource = (url: string) => Promise<{
 }>;
 // The files lint runs on: modules.
 const LINTED_FILE = /\.(gts|ts)$/;
+// The calls that start an automation run or switch one on, refused while a
+// module this run saved has lint errors.
+const AUTOMATION_STARTS = new Set<RealmRunnerCallMethod>([
+  'automations.preview',
+  'automations.runNow',
+  'automations.switchOn',
+]);
 // The calls that read the index or render, before which lint runs on the
 // modules the run has saved since their last lint: lint adds imports a
 // definition needs, so the index reads an unlinted module as broken.
@@ -1812,6 +1819,20 @@ class RealmFsSession {
     // What the call reads or renders sees the modules as lint leaves them.
     if (this.unlinted.size > 0 && READS_INDEX.has(method)) {
       await this.lintPending(this.inFlight.signal);
+      // The run can end during the lint: the call is refused, as the queue
+      // refuses one made after the run ended.
+      if (this.closed) {
+        this.refused += 1;
+        throw new Error('The run has ended; this realm call was not made');
+      }
+    }
+    // An automation started on a module lint couldn't save would run code
+    // the run is about to fail on, and spend credits doing it.
+    if (AUTOMATION_STARTS.has(method)) {
+      let [failed] = this.lintFailures.values();
+      if (failed !== undefined) {
+        throw failed;
+      }
     }
     switch (method) {
       case 'fs.readText': {
@@ -4717,8 +4738,6 @@ function fileDiff(session: RealmFsSession, url: string): string | undefined {
   return edit ? compactDiff({ url, ...edit }) : undefined;
 }
 
-// What a failed run reports: the error, and everything the run already did,
-// so the model knows what state it left and a retry does not repeat it.
 // A thrown message is often a full sentence already; end it with one period,
 // not two.
 function sentenceOf(message: string): string {
@@ -4726,6 +4745,8 @@ function sentenceOf(message: string): string {
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 }
 
+// What a failed run reports: the error, and everything the run already did,
+// so the model knows what state it left and a retry does not repeat it.
 function failureReport(
   session: RealmFsSession,
   error: unknown,
