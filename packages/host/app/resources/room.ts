@@ -190,6 +190,7 @@ export class RoomResource extends Resource<Args> {
   // A model write may still change the room, so `activeLLM` can be out of date.
   private hasUnconfirmedLLMWrite = false;
   @tracked private failedLLM: string | undefined;
+  @tracked private failedLLMMode: LLMMode | undefined;
   @service declare private matrixService: MatrixService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private toolService: ToolService;
@@ -625,17 +626,27 @@ export class RoomResource extends Resource<Args> {
 
   // A save that failed here can still land later, and then there is no error.
   get llmSwitchError(): string | undefined {
-    return this.failedLLM && this.failedLLM !== this.activeLLM
-      ? "Couldn't switch models. Try again."
-      : undefined;
+    let errors: string[] = [];
+    if (this.failedLLM && this.failedLLM !== this.activeLLM) {
+      errors.push("Couldn't switch models. Try again.");
+    }
+    if (this.failedLLMMode && this.failedLLMMode !== this.activeLLMMode) {
+      errors.push(
+        this.failedLLMMode === 'ask'
+          ? "Couldn't switch to Ask. This chat is still in Act."
+          : "Couldn't switch to Act. This chat is still in Ask.",
+      );
+    }
+    return errors.join(' ') || undefined;
   }
 
   clearLLMSwitchError() {
     this.failedLLM = undefined;
+    this.failedLLMMode = undefined;
   }
 
   activateLLMTask = restartableTask(async (key: string) => {
-    this.clearLLMSwitchError();
+    this.failedLLM = undefined;
     // The key is one of the picker's options, which come from the card that is
     // active now. The key and the model's configuration both resolve against
     // this card: a card that loads while this runs may not have the key, or
@@ -749,10 +760,14 @@ export class RoomResource extends Resource<Args> {
     return this.activateLLMModeTask.isRunning;
   }
 
+  // Resolves to whether the room is in `mode`. No message may be submitted
+  // while this runs: the toggle already shows `mode`, and if the save fails, a
+  // message meant for Ask would run in Act, where tools don't wait for approval.
   activateLLMModeTask = restartableTask(async (mode: LLMMode) => {
+    this.failedLLMMode = undefined;
     await this.processing;
     if (this.activeLLMMode === mode) {
-      return;
+      return true;
     }
     this.llmModeBeingActivated = mode;
     try {
@@ -768,6 +783,11 @@ export class RoomResource extends Resource<Args> {
       if (remainingRetries === 0) {
         throw new Error('Failed to activate LLM mode');
       }
+      return true;
+    } catch (e) {
+      console.error(`Failed to switch to ${mode}: ${stringifyErrorForLog(e)}`);
+      this.failedLLMMode = mode;
+      return false;
     } finally {
       this.llmModeBeingActivated = undefined;
     }

@@ -139,6 +139,7 @@ import {
 import { getSkillSourceTools, loadSkillSource } from '../lib/skill-tools';
 import { getUniqueValidToolDefinitions } from '../lib/tool-definitions';
 import { skillsIndexId } from '../lib/utils';
+import { withTimeout } from '../lib/with-timeout';
 import { importResource } from '../resources/import';
 
 import { getRoom } from '../resources/room';
@@ -3241,19 +3242,12 @@ export default class MatrixService extends Service {
     eventType: string,
     stateKey: string = '',
   ) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // The SDK's `getStateEvent` takes no request options, so the limit is a
-      // race. An answer or a rejection that comes after it is ignored.
-      return await Promise.race([
+      return await withTimeout(
         this.client.getStateEvent(roomId, eventType, stateKey),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error(`Timed out reading ${eventType}`)),
-            STATE_EVENT_TIMEOUT_MS,
-          );
-        }),
-      ]);
+        STATE_EVENT_TIMEOUT_MS,
+        `Reading ${eventType}`,
+      );
     } catch (e: unknown) {
       if (e instanceof Error && 'errcode' in e && e.errcode === 'M_NOT_FOUND') {
         // this is fine, it just means the state event doesn't exist yet
@@ -3261,9 +3255,25 @@ export default class MatrixService extends Service {
       } else {
         throw e;
       }
-    } finally {
-      clearTimeout(timer);
     }
+  }
+
+  // The caller holds the room's lock. `localTimeoutMs` aborts a request that
+  // has no headers yet; the SDK stops watching it once they arrive, so the
+  // outer limit covers a body that never does.
+  private async putStateEvent(
+    roomId: string,
+    eventType: string,
+    content: Record<string, any>,
+    stateKey: string,
+  ) {
+    return await withTimeout(
+      this.client.sendStateEvent(roomId, eventType, content, stateKey, {
+        localTimeoutMs: STATE_EVENT_TIMEOUT_MS,
+      }),
+      STATE_EVENT_TIMEOUT_MS,
+      `Saving ${eventType}`,
+    );
   }
 
   async sendStateEvent(
@@ -3274,9 +3284,7 @@ export default class MatrixService extends Service {
   ) {
     let roomData = this.ensureRoomData(roomId);
     await roomData.mutex.dispatch(async () => {
-      return this.client.sendStateEvent(roomId, eventType, content, stateKey, {
-        localTimeoutMs: STATE_EVENT_TIMEOUT_MS,
-      });
+      return this.putStateEvent(roomId, eventType, content, stateKey);
     });
   }
 
@@ -3305,13 +3313,7 @@ export default class MatrixService extends Service {
         return;
       }
 
-      return this.client.sendStateEvent(
-        roomId,
-        eventType,
-        newContent,
-        stateKey,
-        { localTimeoutMs: STATE_EVENT_TIMEOUT_MS },
-      );
+      return this.putStateEvent(roomId, eventType, newContent, stateKey);
     });
   }
 

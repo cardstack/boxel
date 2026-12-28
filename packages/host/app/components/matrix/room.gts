@@ -292,6 +292,7 @@ export default class Room extends Component<Signature> {
               <PretuiAlert
                 @tone='danger'
                 role='none'
+                {{motion id='llm-switch-error' role='message-live'}}
                 data-test-llm-switch-error
               >{{@roomResource.llmSwitchError}}</PretuiAlert>
             {{/if}}
@@ -1740,6 +1741,9 @@ export default class Room extends Component<Signature> {
   }
 
   @action private resendLastMessage() {
+    if (this.args.roomResource.isActivatingLLMMode) {
+      return;
+    }
     if (!this.room) {
       throw new Error(
         'Bug: should not be able to resend a message without a room.',
@@ -1775,6 +1779,9 @@ export default class Room extends Component<Signature> {
 
   @action
   private sendMessage(prompt?: string) {
+    if (this.args.roomResource.isActivatingLLMMode) {
+      return;
+    }
     let cards = [];
     if (this.cardIdsToAttach) {
       cards.push(...this.cardIdsToAttach);
@@ -2348,6 +2355,7 @@ export default class Room extends Component<Signature> {
   private get canSend() {
     return (
       !this.doSendMessage.isRunning &&
+      !this.args.roomResource.isActivatingLLMMode &&
       Boolean(
         this.messageToSend?.trim() ||
         this.cardIdsToAttach?.length ||

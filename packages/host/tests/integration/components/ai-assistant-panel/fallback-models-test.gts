@@ -1,5 +1,6 @@
 import {
   click,
+  fillIn,
   find,
   settled,
   triggerEvent,
@@ -25,6 +26,7 @@ import OperatorMode from '@cardstack/host/components/operator-mode/container';
 
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
+import SendAiAssistantMessageTool from '@cardstack/host/tools/send-ai-assistant-message';
 import SetActiveLLMTool from '@cardstack/host/tools/set-active-llm';
 
 import {
@@ -375,22 +377,18 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
       MockClient.prototype.getStateEvent = getStateEvent;
     });
 
-    // Holds the first model write until `releaseFirstWrite()`. With
-    // `neverAnswers`, the write only ends by the request timeout it was sent
-    // with, which passes at once.
-    function holdFirstModelWrite({ neverAnswers = false } = {}) {
+    // Holds the first model write until `releaseFirstWrite()`, whatever request
+    // timeout it was sent with, as a response whose body stalls does.
+    function holdFirstModelWrite() {
       let held = new Promise<void>((resolve) => (releaseFirstWrite = resolve));
       MockClient.prototype.sendStateEvent = async function (
         this: MockClient,
         ...args: any[]
       ) {
-        let [, eventType, content, , opts] = args;
+        let [, eventType, content] = args;
         if (eventType === APP_BOXEL_ACTIVE_LLM) {
           requestedModels.push(content.model);
           if (requestedModels.length === 1) {
-            if (neverAnswers && opts?.localTimeoutMs) {
-              throw new Error('request timed out');
-            }
             await held;
           }
         }
@@ -447,15 +445,20 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
 
     test('the second model is written when the first write never answers', async function (assert) {
       let roomId = await renderPanelOnOriginalModel();
-      holdFirstModelWrite({ neverAnswers: true });
+      holdFirstModelWrite();
 
-      getMatrixService()
+      let first = getMatrixService()
         .sendActiveLLMEvent(roomId, FIRST)
-        .catch(() => {});
+        .then(
+          () => 'answered',
+          () => 'gave up',
+        );
       await waitUntil(() => requestedModels.length === 1);
       await pickModel(SECOND);
 
-      await waitUntil(() => modelOf(roomId) === SECOND);
+      // The first write gives up after 10 seconds.
+      await waitUntil(() => modelOf(roomId) === SECOND, { timeout: 15_000 });
+      assert.strictEqual(await first, 'gave up');
       assert.deepEqual(requestedModels, [FIRST, SECOND]);
     });
 
@@ -539,6 +542,115 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
       await settled();
       assert.strictEqual(modelOf(roomId), FIRST);
       assert.dom('[data-test-llm-switch-error]').doesNotExist();
+    });
+
+    test('nothing is sent while a switch to Ask is pending, and a failed one says the chat is still in Act', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      let matrixService = getMatrixService();
+      await matrixService.sendLLMModeEvent(roomId, 'act');
+      await matrixService.sendMessage(roomId, 'Earlier message');
+      simulateRemoteMessage(roomId, '@aibot:localhost', {
+        body: 'There was an error',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+        errorMessage: 'AI bot error',
+      });
+      let retry = '[data-test-alert-action-button="Retry"]';
+      await waitFor(retry);
+      let file = matrixService.fileAPI.createFileDef({
+        sourceUrl: `${testRealmURL}.realm.json`,
+        name: '.realm.json',
+      });
+      matrixService.setFilesToSend(roomId, [file]);
+      await fillIn('[data-test-message-field]', 'Do it');
+      let sendButton = '[data-test-send-message-btn]';
+      assert.dom(sendButton).isEnabled();
+
+      let failWrite: ((e: Error) => void) | undefined;
+      MockClient.prototype.sendStateEvent = () =>
+        new Promise((_, reject) => (failWrite = reject));
+      let sentMessages = () =>
+        getRoomEvents(roomId).filter(
+          (e) =>
+            e.type === 'm.room.message' && e.sender === '@testuser:localhost',
+        ).length;
+      let mode = (value: string) =>
+        `[data-test-llm-mode-toggle] [data-test-pretui-segmented-option="${value}"]`;
+
+      // Not `click()` or `triggerKeyEvent()`: they wait for the app to settle,
+      // which it can't do while the write is held.
+      (find(mode('ask')) as HTMLElement).click();
+      await waitUntil(() => failWrite);
+      assert.dom(mode('ask')).isChecked();
+      assert.dom(sendButton).isDisabled();
+      (find(sendButton) as HTMLElement).click();
+      find('[data-test-message-field]')!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      (find(retry) as HTMLElement).click();
+      let toolSend = new SendAiAssistantMessageTool(
+        getService('tool-service').toolContext,
+      )
+        .execute({ roomId, prompt: 'Fix this' })
+        .then(
+          () => 'sent',
+          (e: Error) => e.message,
+        );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      failWrite!(new Error('write failed'));
+      MockClient.prototype.sendStateEvent = sendStateEvent;
+      assert.strictEqual(
+        await toolSend,
+        'The message was not sent, because the chat could not switch between Ask and Act.',
+      );
+      await settled();
+      assert.strictEqual(sentMessages(), 1, 'only the earlier message is sent');
+      assert.dom('[data-test-message-field]').hasValue('Do it');
+      assert.deepEqual(matrixService.getFilesToSend(roomId), [file]);
+      assert.dom(mode('act')).isChecked('the toggle is back on Act');
+      assert
+        .dom('[data-test-llm-switch-error]')
+        .includesText("Couldn't switch to Ask. This chat is still in Act.");
+
+      await click(sendButton);
+      await waitUntil(() => sentMessages() === 2);
+      await settled();
+      assert.dom('[data-test-message-field]').hasNoValue();
+      assert.dom('[data-test-llm-switch-error]').doesNotExist();
+    });
+
+    test('a failed switch to Act says the chat is still in Ask, beside a failed model switch', async function (assert) {
+      await renderPanelOnOriginalModel();
+      // Late enough for the picker to show the pick first.
+      MockClient.prototype.sendStateEvent = () =>
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('write failed')), 200),
+        );
+      let act =
+        '[data-test-llm-mode-toggle] [data-test-pretui-segmented-option="act"]';
+
+      await click(act);
+      await pickModel(FIRST);
+      await settled();
+      assert
+        .dom('[data-test-llm-switch-error]')
+        .includesText(
+          "Couldn't switch models. Try again. Couldn't switch to Act. This chat is still in Ask.",
+        );
+
+      MockClient.prototype.sendStateEvent = sendStateEvent;
+      await click(act);
+      assert
+        .dom('[data-test-llm-switch-error]')
+        .includesText("Couldn't switch models. Try again.")
+        .doesNotIncludeText('Ask');
     });
 
     test('an Ask/Act save waits for the model save before it', async function (assert) {
