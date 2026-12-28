@@ -3045,70 +3045,80 @@ export class ExportedCard extends ExportedCardParent {
   // explicit loader reset on the FileResource invalidation path, the
   // re-read would re-hit the cached broken entry and leave the
   // module-inspector stuck on SyntaxErrorDisplay.
-  test('code mode recovers when a previously-broken module is fixed by an external write', async function (assert) {
-    await visitOperatorMode({
-      stacks: [[]],
-      submode: 'code',
-      codePath: `${testRealmURL}broken-then-fixed.gts`,
+  // An external write names no client request id (the realm's own writes),
+  // or one this tab never sent (boxel-cli, the connector): both reload.
+  for (let [writer, clientRequestId] of [
+    ['an external write', undefined],
+    [
+      'an external write whose request id this tab did not send',
+      'boxel-cli-write',
+    ],
+  ] as const) {
+    test(`code mode recovers when a previously-broken module is fixed by ${writer}`, async function (assert) {
+      await visitOperatorMode({
+        stacks: [[]],
+        submode: 'code',
+        codePath: `${testRealmURL}broken-then-fixed.gts`,
+      });
+
+      await waitFor('[data-test-syntax-error]');
+      assert
+        .dom('[data-test-syntax-error]')
+        .exists('initial broken source surfaces a syntax error');
+
+      // Drop any pre-existing store subscriptions so the test exercises the
+      // path the fix protects — store.handleInvalidations only fires when the
+      // store has a subscription, and the regression originally surfaced in
+      // code mode where no card instance from the realm had been loaded.
+      let store = getService('store') as unknown as {
+        subscriptions: Map<string, { unsubscribe: () => void }>;
+      };
+      for (let [key, sub] of [...store.subscriptions]) {
+        sub.unsubscribe();
+        store.subscriptions.delete(key);
+      }
+      assert.strictEqual(
+        store.subscriptions.size,
+        0,
+        'store has no realm subscriptions before the external write',
+      );
+
+      let incrementalEvent = new Deferred<void>();
+      let unsubscribe = getService('message-service').subscribe(
+        testRealmURL,
+        (ev: RealmEventContent) => {
+          if (ev.eventName === 'index' && ev.indexType === 'incremental') {
+            unsubscribe();
+            incrementalEvent.fulfill();
+          }
+        },
+      );
+
+      // realm.write mirrors a card+source POST: the realm transpiles, indexes,
+      // and broadcasts the `incremental` invalidation event over matrix,
+      // carrying the write's client request id, if any.
+      await realm.write('broken-then-fixed.gts', brokenThenFixedValidSource, {
+        clientRequestId,
+      });
+      await incrementalEvent.promise;
+      await settled();
+
+      assert
+        .dom('[data-test-syntax-error]')
+        .doesNotExist(
+          'syntax error is cleared after the external write replaces the broken source with a valid one',
+        );
+      assert
+        .dom('[data-test-card-module-definition]')
+        .exists('the module inspector renders the fixed card definition');
+      assert
+        .dom('[data-test-card-module-definition]')
+        .includesText(
+          'Broken Then Fixed',
+          'the fixed displayName is reflected in the inspector',
+        );
     });
-
-    await waitFor('[data-test-syntax-error]');
-    assert
-      .dom('[data-test-syntax-error]')
-      .exists('initial broken source surfaces a syntax error');
-
-    // Drop any pre-existing store subscriptions so the test exercises the
-    // path the fix protects — store.handleInvalidations only fires when the
-    // store has a subscription, and the regression originally surfaced in
-    // code mode where no card instance from the realm had been loaded.
-    let store = getService('store') as unknown as {
-      subscriptions: Map<string, { unsubscribe: () => void }>;
-    };
-    for (let [key, sub] of [...store.subscriptions]) {
-      sub.unsubscribe();
-      store.subscriptions.delete(key);
-    }
-    assert.strictEqual(
-      store.subscriptions.size,
-      0,
-      'store has no realm subscriptions before the external write',
-    );
-
-    let incrementalEvent = new Deferred<void>();
-    let unsubscribe = getService('message-service').subscribe(
-      testRealmURL,
-      (ev: RealmEventContent) => {
-        if (ev.eventName === 'index' && ev.indexType === 'incremental') {
-          unsubscribe();
-          incrementalEvent.fulfill();
-        }
-      },
-    );
-
-    // realm.write mirrors a card+source POST: the realm transpiles, indexes,
-    // and broadcasts the `incremental` invalidation event over matrix. No
-    // X-Boxel-Client-Request-Id is passed, so the FileResource subscription
-    // treats this as an external (anonymous) write — the same path the agent
-    // takes when patching a card def.
-    await realm.write('broken-then-fixed.gts', brokenThenFixedValidSource);
-    await incrementalEvent.promise;
-    await settled();
-
-    assert
-      .dom('[data-test-syntax-error]')
-      .doesNotExist(
-        'syntax error is cleared after the external write replaces the broken source with a valid one',
-      );
-    assert
-      .dom('[data-test-card-module-definition]')
-      .exists('the module inspector renders the fixed card definition');
-    assert
-      .dom('[data-test-card-module-definition]')
-      .includesText(
-        'Broken Then Fixed',
-        'the fixed displayName is reflected in the inspector',
-      );
-  });
+  }
 
   test('can delete an erroring module file', async function (assert) {
     await visitOperatorMode({

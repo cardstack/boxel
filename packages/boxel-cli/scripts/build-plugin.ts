@@ -66,6 +66,10 @@ const SKILL_SPECS: SkillSpec[] = [
     ],
   },
   {
+    skill: 'indexing-errors',
+    commands: ['realm indexing-errors'],
+  },
+  {
     skill: 'search',
     commands: ['search'],
   },
