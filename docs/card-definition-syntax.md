@@ -25,7 +25,7 @@ A lint message says what to change, then gives the reason code and a link to the
 
 > `computeVia` must be a BXL formula written here with `bxl`, not a function, a constant or a bare `fx` or `jq` literal. (js-compute: https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md#js-compute)
 
-Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reports on one module at a time. The `_lint` endpoint also looks up what that module's definitions import, to judge their parents, field types and helpers. An editor doesn't. Lint says nothing of an import it can't follow, so a module with no messages can still use a rejected form. [What lint can't tell](#what-lint-cant-tell) says when.
+Messages come from the ESLint rule `@cardstack/boxel/definition-syntax`. It reports on one module at a time, and of its classes only what its exported definitions use. The `_lint` endpoint also looks up what that module's definitions import, to judge their parents, field types and helpers. An editor doesn't. Lint says nothing of an import it can't follow, so a module with no messages can still use a rejected form. [What lint can't tell](#what-lint-cant-tell) says when.
 
 A message about what a formula says points at the word at fault, or at the whole formula or helper when lint can't tell which word that is.
 
@@ -44,9 +44,10 @@ The `_lint` endpoint reads the modules a definition's imports lead to as they ar
 - the module isn't saved yet, so save the modules a file imports from before you lint it
 - you may not read the module, or one it re-exports from or extends a class from
 - a module on the way doesn't parse or doesn't export the name, or a class in one leads back to itself through what it extends
-- the lookup takes longer than five seconds, in which case nothing that needs another realm module is reported
+- the lookup takes longer than five seconds, or a realm answers one of its reads with an error, in which case nothing that needs another realm module is reported
+- it is a class of the base realm, since nearly all of those can be a parent or a field type. `contains(Component)` can't, and lint doesn't say so.
 
-An editor looks up no realm module. It reports a class or helper that comes from a package or another module outside every realm, since the import alone shows that.
+An editor looks up no realm module. It reports a class or helper that comes from a package or a module the app provides, since the import alone shows that. It says nothing of one imported from a URL, such as a CDN's, because a realm's module has a URL too.
 
 Of a formula that passes a helper lint couldn't look up, it reports only what is wrong whatever the helper is, such as a call to `NOW()` in the formula. It doesn't report a fault inside the helper, a call to it with the wrong number of arguments, or a second helper it needs. No message says that something wasn't checked.
 
@@ -239,7 +240,7 @@ export class Ticket extends withTimestamps(CardDef) {
 
 ### `class-factory`
 
-A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name.
+A definition is a class declaration or an `enumField(…)` call. A class that any other function returns can't be read, and neither can a class expression assigned to a name. A parent or a field's type follows the same rule, so it can't be a function, a constant that holds a class, or a class that extends no card or field class.
 
 **Allowed**
 
@@ -257,7 +258,19 @@ import { statusField } from './status-field';
 export const Status = markDefinition(statusField(['open', 'closed']));
 ```
 
-**Fix:** if the function calls `enumField`, call `enumField` directly instead. Otherwise write the class out as `export class Status extends FieldDef { … }`.
+**Rejected**
+
+```ts
+class Dimensions {
+  width = 0;
+}
+
+export class Parcel extends CardDef {
+  @field size = contains(Dimensions);
+}
+```
+
+**Fix:** if the function calls `enumField`, call `enumField` directly instead. Otherwise write the class out as `export class Status extends FieldDef { … }`. If a parent or field type is a class that extends no card or field class, make it extend `FieldDef` or `CardDef` and declare its properties with `@field`. If it is a constant or a function, name the class itself.
 
 ### `non-realm-definition`
 

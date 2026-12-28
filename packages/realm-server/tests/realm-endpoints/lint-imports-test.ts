@@ -417,6 +417,109 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     }
   });
 
+  // Lints a source with a database that lists one realm and a server that
+  // answers each of its files after `delay`.
+  async function lintWithRealm({
+    source,
+    realmURL,
+    fileOf,
+    delay = 0,
+    virtualNetwork = new VirtualNetwork(),
+  }: {
+    source: string;
+    realmURL: string;
+    fileOf: (path: string) => string | undefined;
+    delay?: number;
+    virtualNetwork?: VirtualNetwork;
+  }) {
+    let realmLists = 0;
+    let reads = 0;
+    let result = await lintSource({
+      reportStatus() {},
+      log: { debug() {}, info() {}, warn() {} },
+      virtualNetwork,
+      matrixServerName: 'localhost',
+      dbAdapter: {
+        async execute(sql: string) {
+          if (!/realm_owner = true/.test(sql)) {
+            return [];
+          }
+          realmLists++;
+          await new Promise((r) => setTimeout(r, 10));
+          return [{ realm_url: realmURL, username: owner, realm_owner: true }];
+        },
+      },
+      getAuthedFetch: async () => async (input: string | URL | Request) => {
+        reads++;
+        await new Promise((r) => setTimeout(r, delay));
+        let url = new URL(input instanceof Request ? input.url : input);
+        let file = fileOf(url.href.slice(realmURL.length));
+        return new Response(file ?? '', {
+          status: file === undefined ? 404 : 200,
+          headers: { 'last-modified': new Date(0).toUTCString() },
+        });
+      },
+    } as unknown as TaskArgs)({
+      source,
+      filename: 'order.gts',
+      imports: { realmURL, readAs: owner },
+    });
+    return {
+      codes: result.messages.map(
+        ({ message }) => /\((\S+): http/.exec(message)?.[1],
+      ),
+      realmLists,
+      reads: () => reads,
+    };
+  }
+
+  test('a lookup past its time limit starts no more reads', async function (assert) {
+    assert.timeout(60_000);
+    let names = Array.from({ length: 50 }, (_, i) => `F${i}`);
+    let { codes, realmLists, reads } = await lintWithRealm({
+      source: `import { CardDef, contains, field } from '@cardstack/base/card-api';
+${names.map((name) => `import { ${name} } from './${name}';`).join('\n')}
+export class Order extends CardDef {
+${names.map((name) => `  @field ${name.toLowerCase()} = contains(${name});`).join('\n')}
+}
+`,
+      realmURL: shop,
+      // A module has the second extension tried, so it takes two reads.
+      fileOf: (path) =>
+        path.endsWith('.ts')
+          ? `export class ${path.slice(0, -3)} {}`
+          : undefined,
+      delay: 1_000,
+    });
+    assert.deepEqual(codes, []);
+    assert.strictEqual(realmLists, 1, 'the imports share the list of realms');
+    let started = reads();
+    assert.true(started > 0 && started < names.length, `${started} reads`);
+    await new Promise((r) => setTimeout(r, 2_500));
+    assert.strictEqual(reads(), started);
+  });
+
+  test("an import autofix rewrites from a realm's URL to its prefix is still checked", async function (assert) {
+    let realmURL = 'https://localhost:4201/catalog/';
+    let virtualNetwork = new VirtualNetwork();
+    virtualNetwork.addRealmMapping('@cardstack/catalog/', realmURL);
+    let { codes } = await lintWithRealm({
+      source: `import { CardDef, contains, field } from '@cardstack/base/card-api';
+import { Fancy } from '${realmURL}parts';
+export class Order extends CardDef {
+  @field fancy = contains(Fancy);
+}
+`,
+      realmURL,
+      virtualNetwork,
+      fileOf: (path) =>
+        path === 'parts.gts'
+          ? `import { Button } from '@cardstack/boxel-ui/components'; export class Fancy extends Button {}`
+          : undefined,
+    });
+    assert.deepEqual(codes, ['non-realm-definition']);
+  });
+
   test('the shadow stage looks nothing up', async function (assert) {
     process.env.INDEXING_STAGE = 'shadow';
     try {

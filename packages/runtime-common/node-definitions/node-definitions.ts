@@ -90,7 +90,8 @@ interface NodeDefinitionsArgs extends RealmModulesArgs {
 // the `modules` table.
 export class RealmModules {
   #args: RealmModulesArgs;
-  #realms: Promise<Realms> | undefined;
+  // The latest read of the realms, which may still be under way.
+  #realms: { readAt: number; read: Promise<Realms> } | undefined;
   #runStartedAt = 0;
   #irs = new Map<string, Promise<ModuleIR>>();
   #maxCachedIRs: number;
@@ -140,7 +141,10 @@ export class RealmModules {
     if (realm || realms.readAt > this.#runStartedAt) {
       return realm;
     }
-    return await this.#owningRealmIn(await this.#readRealms(), identifier);
+    return await this.#owningRealmIn(
+      await this.#realmsReadAfter(this.#runStartedAt),
+      identifier,
+    );
   }
 
   async #owningRealmIn(
@@ -174,8 +178,9 @@ export class RealmModules {
   async read(
     identifier: RealmResourceIdentifier,
     userId: string,
+    signal?: AbortSignal,
   ): Promise<ModuleSource | 'missing' | 'non-realm'> {
-    let found = await this.readSource(identifier, userId);
+    let found = await this.readSource(identifier, userId, signal);
     return typeof found === 'string'
       ? found
       : {
@@ -186,13 +191,16 @@ export class RealmModules {
 
   // A module's authored source, with its URL and its realm's. It is read as the
   // owner of the realm that holds it, but only when `userId` may read that
-  // realm; otherwise it answers as if the module weren't there.
+  // realm; otherwise it answers as if the module weren't there. Once `signal` is
+  // aborted, it rejects before the next file it would read.
   async readSource(
     identifier: RealmResourceIdentifier,
     userId: string,
+    signal?: AbortSignal,
   ): Promise<
     { url: string; realmURL: string; source: string } | 'missing' | 'non-realm'
   > {
+    signal?.throwIfAborted();
     let url = this.depFor(identifier);
     let realm = url && (await this.owningRealm(url));
     if (!url || !realm) {
@@ -201,9 +209,10 @@ export class RealmModules {
     if (!(await this.#mayRead(userId, realm))) {
       return 'missing';
     }
-    let found = await findModuleSource(identifier, url, (file) =>
-      this.#readFile(file, realm),
-    );
+    let found = await findModuleSource(identifier, url, async (file) => {
+      signal?.throwIfAborted();
+      return await this.#readFile(file, realm);
+    });
     return found ? { ...found, realmURL: realm.realmURL } : 'missing';
   }
 
@@ -266,38 +275,48 @@ export class RealmModules {
   }
 
   async #currentRealms(): Promise<Realms> {
-    let realms = await this.#realms?.catch(() => undefined);
-    if (realms && Date.now() - realms.readAt < REALMS_TTL_MS) {
-      return realms;
-    }
-    return await this.#readRealms();
+    return await this.#realmsReadAfter(Date.now() - REALMS_TTL_MS);
   }
 
-  async #readRealms(): Promise<Realms> {
-    let { dbAdapter, matrixServerName, virtualNetwork } = this.#args;
-    this.#realms = (async () => {
+  // Modules are read several at a time, so those that need a newer list than
+  // the one here share the read of it.
+  async #realmsReadAfter(time: number): Promise<Realms> {
+    if (!this.#realms || this.#realms.readAt <= time) {
       let readAt = Date.now();
-      let rows = await fetchAllRealmsWithOwners(dbAdapter, matrixServerName);
-      // Longest first, so that a module in a realm nested in another is found
-      // in the inner one.
-      rows.sort((a, b) => b.realm_url.length - a.realm_url.length);
-      return {
-        readAt,
-        owned: rows.map(({ realm_url: realmURL, owner_user_id }) => ({
-          // In canonical form, as the modules asked about are. `RealmPaths`
-          // doesn't match a realm's alias URL against its prefix form.
-          paths: new RealmPaths(
-            virtualNetwork.unresolveURL(realmURL) as string as RealmIdentifier,
-          ),
-          realmURL,
-          ownerUserId: owner_user_id,
-        })),
-        contexts: new Map(),
-        readers: new Map(),
-        access: new Map(),
-      };
-    })();
-    return await this.#realms;
+      this.#realms = { readAt, read: this.#readRealms(readAt) };
+    }
+    let current = this.#realms;
+    try {
+      return await current.read;
+    } catch (error) {
+      if (this.#realms === current) {
+        this.#realms = undefined;
+      }
+      throw error;
+    }
+  }
+
+  async #readRealms(readAt: number): Promise<Realms> {
+    let { dbAdapter, matrixServerName, virtualNetwork } = this.#args;
+    let rows = await fetchAllRealmsWithOwners(dbAdapter, matrixServerName);
+    // Longest first, so that a module in a realm nested in another is found
+    // in the inner one.
+    rows.sort((a, b) => b.realm_url.length - a.realm_url.length);
+    return {
+      readAt,
+      owned: rows.map(({ realm_url: realmURL, owner_user_id }) => ({
+        // In canonical form, as the modules asked about are. `RealmPaths`
+        // doesn't match a realm's alias URL against its prefix form.
+        paths: new RealmPaths(
+          virtualNetwork.unresolveURL(realmURL) as string as RealmIdentifier,
+        ),
+        realmURL,
+        ownerUserId: owner_user_id,
+      })),
+      contexts: new Map(),
+      readers: new Map(),
+      access: new Map(),
+    };
   }
 }
 

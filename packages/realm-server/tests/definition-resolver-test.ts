@@ -960,6 +960,102 @@ ${cases.map(([body], i) => `export class C${i} ${body}`).join('\n')}
       );
     });
 
+    test('rejects what lint reports in a class the module keeps to itself, and nothing lint leaves out', async function (assert) {
+      let files: Record<string, string> = {
+        'parts.gts': `import { Packaged } from 'some-package'; export class Fancy extends Packaged {}`,
+        'helpers.ts': `import { jq } from '@cardstack/bxl'; export const since = jq\`def since(d): now - d;\`;`,
+      };
+      // Each module with the codes of its exported definitions.
+      let cases: [string, string[]][] = [
+        // Everything wrong in the parent is declared again.
+        [
+          `class B extends CardDef {
+  static icon = makeIcon();
+  @field type = contains(Fancy);
+  @field js = contains(StringField, { computeVia() { return document.title; } });
+  @field formula = contains(StringField, { computeVia: bxl.with({ since })\`since(Type)\` });
+  @field as = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Fancy }) });
+  @field held = contains(OnlyHeldByParent);
+}
+class OnlyHeldByParent extends FieldDef { @field type = contains(Fancy); }
+class Icon {}
+export class C extends B {
+  static icon = Icon;
+  @field type = contains(StringField);
+  @field js = contains(StringField);
+  @field formula = contains(StringField);
+  @field as = contains(StringField);
+  @field held = contains(StringField);
+}`,
+          [],
+        ],
+        // One of two definitions still has the parent's field.
+        [
+          `class B extends CardDef { @field type = contains(Fancy); }
+export class C extends B { @field type = contains(StringField); }
+export class D extends B {}`,
+          ['non-realm-definition'],
+        ],
+        ['class Unused extends CardDef { @field type = contains(Fancy); }', []],
+        [
+          `class Held extends FieldDef { @field type = contains(Fancy); }
+export class C extends CardDef { @field held = contains(Held); }`,
+          ['non-realm-definition'],
+        ],
+        // The field that holds the shape is declared again with another type.
+        [
+          `class Shape extends FieldDef {}
+class B extends CardDef { @field shape = contains(Shape); }
+export class C extends B {
+  @field shape = contains(StringField);
+  @field made = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Shape }) });
+}`,
+          ['bxl-options'],
+        ],
+        [
+          `class B extends FieldDef { static [fieldSerializer] = 'no-such-serializer'; }
+export class C extends B { static [fieldSerializer] = 'date'; }`,
+          [],
+        ],
+      ];
+      for (let [body, codes] of cases) {
+        files['a.gts'] = `
+${CARD_API}
+import { fieldSerializer } from '@cardstack/runtime-common';
+import { bxl, jq } from '@cardstack/bxl';
+import { Fancy } from './parts';
+import { since } from './helpers';
+${body}
+`;
+        let module = await readModule(`${REALM}a.gts`, files['a.gts']);
+        let targets = await importedTargets(
+          module,
+          contextFor(REALM, files).lookupModule,
+        );
+        let resolved = Object.values(await resolveAll(files, 'a.gts'));
+        let resolverCodes = resolved.flatMap((entry) =>
+          'error' in entry
+            ? [entry.error.message]
+            : reasonsOf(entry.definition).map(({ code }) => code),
+        );
+        assert.deepEqual(
+          [...new Set(resolverCodes)],
+          codes as any,
+          `the resolver: ${body}`,
+        );
+        assert.deepEqual(
+          [
+            ...definitionMarkers(module.ir, targets).map(
+              ({ reason }) => reason,
+            ),
+            ...definitionProblems(module.ir, targets).map(({ code }) => code),
+          ],
+          codes as any,
+          `lint: ${body}`,
+        );
+      }
+    });
+
     test('gives a JavaScript computed field the formula its body translates to', async function (assert) {
       let total =
         'function (this: Order) { return withTax(this.price * this.count); }';

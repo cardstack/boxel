@@ -1,4 +1,5 @@
 import {
+  importedKey,
   importedTargets,
   mayNeedLookup,
   refsToLookUp,
@@ -27,7 +28,7 @@ export class ImportLookup {
     this.#virtualNetwork = taskArgs.virtualNetwork;
   }
 
-  // Rejects before the next module it would read once `signal` is aborted.
+  // Rejects before the next file it would read once `signal` is aborted.
   async of(
     { source, filename, imports }: LintArgs,
     signal: AbortSignal,
@@ -41,13 +42,23 @@ export class ImportLookup {
       this.#virtualNetwork.unresolveURL(url.href),
       source,
     );
-    if (refsToLookUp(ir).length === 0) {
+    let refs = refsToLookUp(ir);
+    if (refs.length === 0) {
       return undefined;
     }
     this.#modules.startRun();
-    return await importedTargets({ ir, source }, async (identifier) => {
-      signal.throwIfAborted();
-      return await this.#modules.read(identifier, readAs);
-    });
+    let targets = await importedTargets({ ir, source }, (identifier) =>
+      this.#modules.read(identifier, readAs, signal),
+    );
+    // Autofix writes a realm's URL as the prefix the realm is registered
+    // under, and the rule sees the source after that.
+    for (let ref of refs) {
+      let target = targets[importedKey(ref)];
+      if (target && /^https?:/.test(ref.specifier)) {
+        let specifier = this.#virtualNetwork.unresolveURL(ref.specifier);
+        targets[importedKey({ ...ref, specifier })] = target;
+      }
+    }
+    return targets;
   }
 }

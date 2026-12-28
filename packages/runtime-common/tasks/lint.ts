@@ -473,6 +473,8 @@ export const lintSource: Task<LintArgs, LintResult> = (taskArgs) => {
         }),
       ]);
     } catch (error) {
+      // One read that failed ends the lookup, the others under way included.
+      timeout.abort(error);
       log.warn(
         `could not look up what ${args.filename} imports, so its lint doesn't check the classes and BXL helpers of other modules`,
         error,

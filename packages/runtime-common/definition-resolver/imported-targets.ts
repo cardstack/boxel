@@ -4,7 +4,6 @@ import type { ModuleSource } from '../translator/helpers.ts';
 import {
   canonical,
   ClassGraph,
-  moduleOf,
   namesRealmModule,
   ResolutionFailure,
   type Lineage,
@@ -51,6 +50,10 @@ export function importedTarget(
     : { kind: 'non-realm' };
 }
 
+// How many imports are followed at once. A lookup that is given up on has no
+// more reads than these under way.
+const MAX_FOLLOWED_AT_ONCE = 8;
+
 // Follows each import a module's definitions depend on, as the resolver does.
 // One that can't be followed is left out: a module on the way is missing,
 // can't be read or doesn't parse, or doesn't export the name.
@@ -63,20 +66,25 @@ export async function importedTargets(
     { lookupModule, lookupIconModuleIR: async () => 'missing' },
     module,
   );
-  let found = await Promise.all(
-    refsToLookUp(ir).map(async (ref) => {
+  let targets: ImportedTargets = {};
+  // Each follower takes the next import from the one iterator.
+  let refs = refsToLookUp(ir).values();
+  let follow = async () => {
+    for (let ref of refs) {
       try {
         let target = await describe(await graph.resolve(ref, ir), graph);
-        return target ? [[importedKey(ref), target] as const] : [];
-      } catch (error) {
-        if (error instanceof ResolutionFailure) {
-          return [];
+        if (target) {
+          targets[importedKey(ref)] = target;
         }
-        throw error;
+      } catch (error) {
+        if (!(error instanceof ResolutionFailure)) {
+          throw error;
+        }
       }
-    }),
-  );
-  return Object.fromEntries(found.flat());
+    }
+  };
+  await Promise.all(Array.from({ length: MAX_FOLLOWED_AT_ONCE }, follow));
+  return targets;
 }
 
 async function describe(
@@ -96,7 +104,7 @@ async function describe(
   }
   let { ir, helper } = target;
   if (ir && helper) {
-    return { kind: 'helper', moduleURL: moduleOf(ir), helper };
+    return { kind: 'helper', moduleURL: ir.moduleURL, helper };
   }
   // It may be a helper with a `${…}` in it, which its own module's lint reports.
   return interpolatedHelper(ir) ? undefined : { kind: 'other' };

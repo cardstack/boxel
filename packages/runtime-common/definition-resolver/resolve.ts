@@ -485,13 +485,7 @@ class DefinitionResolver {
     visited = new Set<unknown>(),
   ) {
     visited.add(lineage.classes[0].cls);
-    lineageReasons(
-      lineage,
-      refs,
-      (name) => fields.get(name)?.owner,
-      through,
-      reasons,
-    );
+    lineageReasons(lineage, refs, through, reasons);
     for (let [name, { field, owner, type }] of fields) {
       let { ir } = lineage.classes[owner];
       for (let reason of await this.#formulas.reasons(lineage, name)) {

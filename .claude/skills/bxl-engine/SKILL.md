@@ -1198,8 +1198,11 @@ a platform job can all call it.
   formula, given what the module's imports lead to. It doesn't run the
   definition resolver, so a reason a definition gets from a class in another
   module, such as a parent's `non-literal-display-name`, is in the report only
-  for that class. `converted` says the codemod has nothing left to do in a
-  definition, not that the definition routes to Node.
+  for that class. A fault inside an imported helper is the exception: each field
+  that passes the helper has the reason, which names the helper's module, and
+  the comment goes in that module when it is one to convert. `converted` says
+  the codemod has nothing left to do in a definition, not that the definition
+  routes to Node.
 
 The report is plain data. `realmReportMarkdown` in `codemod/realm-report.ts`
 renders it for the realm's owner. It holds names, module URLs, codes, counts and

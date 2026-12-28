@@ -503,6 +503,42 @@ export const helper_a = jq\`def helper_a($s): $s;\`;
     assert.true(files[0]?.source.includes('with-key-mismatch: '));
   });
 
+  test("puts a fault inside a helper in the helper's own module", async function (assert) {
+    let card = (
+      from: string,
+    ) => `${IMPORTS}import { bxl } from '@cardstack/bxl';
+import { since } from '${from}';
+
+export class Card extends CardDef {
+  @field age = contains(StringField, { computeVia: bxl.with({ since })\`since(Born)\` });
+}
+`;
+    let helpers = `import { jq } from '@cardstack/bxl';
+export const since = jq\`def since(d): now - d;\`;
+`;
+    let { files, report } = await convert({
+      [`${REALM}card.gts`]: card('./helpers'),
+      [`${REALM}helpers.ts`]: helpers,
+    });
+    assert.deepEqual(
+      files.map(({ moduleURL }) => moduleURL),
+      [`${REALM}helpers.ts`],
+    );
+    assert.true(files[0].source.includes('derive-call-banned: '));
+    assert.deepEqual(report.definitions[0].fields[0].reasons, [
+      { code: 'derive-call-banned', module: `${REALM}helpers.ts` },
+    ]);
+
+    let shared = await convert({
+      [`${REALM}card.gts`]: card(`${SHARED}helpers`),
+      [`${SHARED}helpers.ts`]: helpers,
+    });
+    assert.deepEqual(shared.files, []);
+    assert.deepEqual(shared.report.definitions[0].fields[0].reasons, [
+      { code: 'derive-call-banned', module: `${SHARED}helpers.ts` },
+    ]);
+  });
+
   test('leaves a field that reads a table another module of the realm changes', async function (assert) {
     let card = `${IMPORTS}import { RATES } from './rates';
 import { price } from './money';

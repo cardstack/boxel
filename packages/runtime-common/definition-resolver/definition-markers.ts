@@ -28,26 +28,38 @@ import {
   type ImportedTarget,
   type ImportedTargets,
 } from './imported-targets.ts';
-import { codeOf, contains, hasDefinitionMembers } from './reasons.ts';
+import {
+  codeOf,
+  contains,
+  declaresField,
+  hasDefinitionMembers,
+  isRedeclared,
+} from './reasons.ts';
 import type { RejectCode } from './types.ts';
 
 // The markers of a module that may belong to a card or field definition, for a
 // caller that has only that module, such as lint. The parser marks every class
-// it can't read, but a component, a command or an error is no definition, and
-// the supported syntax doesn't govern it (ADR 066 §1.1). A marker in one is
-// left out. A class whose parent is imported from another realm module may be a
-// definition, so its markers are kept unless `imported` says it isn't one.
+// it can't read, but only what the module's exported definitions reach is held
+// to the supported syntax (ADR 066 §1.1). A marker in a component, a command or
+// an error is left out, and so is one in a class no definition uses, or in a
+// member that every definition declares again. A class whose parent is imported
+// from another realm module may be a definition, so its markers are kept unless
+// `imported` says it isn't one.
 export function definitionMarkers(
   ir: ModuleIR,
   imported: ImportedTargets = {},
 ): Unread[] {
-  let reached = definitionClasses(ir, imported);
+  let reached = reachedClasses(ir, imported);
   return ir.unread.filter((marker) => {
     let holders = ir.classes.filter((cls) => contains(cls.span, marker.span));
     return (
       marker.reason === 'platform-name-not-static' ||
       holders.length === 0 ||
-      holders.some((cls) => reached.has(cls))
+      holders.some((cls) =>
+        reached
+          .get(cls)
+          ?.some(({ nearer }) => !isRedeclared(marker, cls, nearer)),
+      )
     );
   });
 }
@@ -92,14 +104,15 @@ export interface FormulaProblem {
   // The `bxl.with` key at fault: that of a value that isn't a helper, or of a
   // helper another module declares.
   key?: string;
-  // Set when the fault is inside a helper another module declares.
-  isImported?: true;
+  // Where the fault is, when it is inside a helper another module declares.
+  from?: { module: string; span: Span };
 }
 
-// The names and formulas in a module that the resolver would reject, for the
-// same caller. `imported` has what the caller could look up. What depends on
-// any other import isn't reported: of a formula that passes a helper it can't
-// see, only what no helper could change is.
+// The names and formulas that the resolver would reject in what a module's
+// exported definitions reach, for the same caller. `imported` has what the
+// caller could look up. What depends on any other import isn't reported: of a
+// formula that passes a helper it can't see, only what no helper could change
+// is.
 //
 // What is wrong with a class or a helper's name in another module is that
 // module's to report. What is wrong inside a helper is reported here too, since
@@ -117,7 +130,7 @@ export function definitionProblems(
     }
   }
   let byName = classesByName(ir);
-  for (let cls of definitionClasses(ir, imported)) {
+  for (let [cls, ways] of reachedClasses(ir, imported)) {
     let { serializerName, fields, span } = cls;
     let checkClassRef = (ref: Ref | Unread, span: Span) => {
       let code = notDefinitionCode(ref, ir, imported);
@@ -128,7 +141,11 @@ export function definitionProblems(
     checkClassRef(cls.extends, span);
     if (
       typeof serializerName === 'string' &&
-      !isSerializerName(serializerName)
+      !isSerializerName(serializerName) &&
+      // The nearest class that names one decides.
+      ways.some(({ nearer }) =>
+        nearer.every((c) => c.serializerName === undefined),
+      )
     ) {
       problems.push({
         code: 'unknown-serializer',
@@ -136,7 +153,13 @@ export function definitionProblems(
         name: serializerName,
       });
     }
-    for (let { type, options, span } of fields) {
+    for (let { name, type, options, span } of fields) {
+      let lineages = ways
+        .filter(({ nearer }) => !declaresField(nearer, name))
+        .map(({ lineage }) => lineage);
+      if (lineages.length === 0) {
+        continue;
+      }
       checkClassRef(type, span);
       let { computeVia } = options;
       if (!computeVia || !('with' in computeVia)) {
@@ -144,7 +167,7 @@ export function definitionProblems(
       }
       if (
         computeVia.as &&
-        !canUseAs(computeVia.as, cls, ir, byName, imported)
+        !canUseAs(computeVia.as, lineages, ir, byName, imported)
       ) {
         problems.push({ code: 'bxl-options', span: computeVia.span });
       }
@@ -193,7 +216,7 @@ function formulaProblems(
     ),
   );
   return readAuthoredFormula(formula, ir, passed).reasons.flatMap(
-    ({ code, span, violation, key }): FormulaProblem[] => {
+    ({ code, ir: { moduleURL }, span, violation, key }): FormulaProblem[] => {
       if (!isFormulaCode(code)) {
         return [];
       }
@@ -209,7 +232,9 @@ function formulaProblems(
             name,
             helper: at,
             key: at,
-            isImported: true,
+            ...(moduleURL === ir.moduleURL
+              ? {}
+              : { from: { module: moduleURL, span } }),
           },
         ];
       }
@@ -319,12 +344,13 @@ function notDefinitionCode(
   }
 }
 
-// Whether a formula in `cls` can use the class its `as` names, or may be able
-// to when only another module can tell. It has to be a definition, and one the
-// index can name: by an export, or by a field that holds it.
+// Whether a formula can use the class its `as` names, or may be able to when
+// only another module can tell. It has to be a definition, and one the index can
+// name: by an export, or by a field of the definition that has the formula.
+// `lineages` are those definitions'.
 function canUseAs(
   as: Ref,
-  cls: ClassIR,
+  lineages: ClassIR[][],
   ir: ModuleIR,
   byName: Map<string, ClassIR>,
   imported: ImportedTargets,
@@ -350,15 +376,14 @@ function canUseAs(
   if (isExported(shape, ir)) {
     return true;
   }
-  // A class that isn't exported is only judged through those that extend it, so
-  // one of them may hold the field.
-  let chains = ir.classes.map((c) => localChain(c, byName).classes);
-  let users = isExported(cls, ir)
-    ? [localChain(cls, byName).classes]
-    : chains.filter((chain) => chain.includes(cls));
-  return users.some((chain) =>
-    chain.some(({ fields }) =>
-      fields.some(({ type }) => type.kind === 'local' && type.name === as.name),
+  return lineages.every((lineage) =>
+    lineage.some(({ fields }, i) =>
+      fields.some(
+        ({ name, type }) =>
+          type.kind === 'local' &&
+          type.name === as.name &&
+          !declaresField(lineage.slice(0, i), name),
+      ),
     ),
   );
 }
@@ -375,38 +400,57 @@ function classesByName(ir: ModuleIR): Map<string, ClassIR> {
   return new Map(ir.classes.map((cls) => [cls.local, cls]));
 }
 
-// The module's classes that may be definitions, and those they lead to.
-function definitionClasses(
+// How a definition reaches a class: `lineage` has the definition's own class
+// and those of the module it extends, nearest first, and `nearer` those before
+// the class.
+interface Way {
+  lineage: ClassIR[];
+  nearer: ClassIR[];
+}
+
+// The classes the module's exported definitions lead to, as the resolver
+// follows them: what each extends, and the types of the fields it has.
+function reachedClasses(
   ir: ModuleIR,
   imported: ImportedTargets,
-): Set<ClassIR> {
+): Map<ClassIR, Way[]> {
   let byName = classesByName(ir);
-  let reached = new Set<ClassIR>();
-  let reach = (cls: ClassIR | undefined) => {
-    if (!cls || reached.has(cls)) {
+  let reached = new Map<ClassIR, Way[]>();
+  let followed = new Set<ClassIR>();
+  let follow = (cls: ClassIR | undefined) => {
+    if (!cls || followed.has(cls)) {
       return;
     }
-    reached.add(cls);
-    // What a definition extends or uses as a type is held to the syntax too.
-    for (let ref of [cls.extends, ...cls.fields.map(({ type }) => type)]) {
-      if (ref.kind === 'local') {
-        reach(byName.get(ref.name));
-      }
-    }
-    // So is what an `as` names when only a marker keeps it from being read. Any
-    // other class there that isn't a definition is the formula's problem.
-    for (let { options } of cls.fields) {
-      let { computeVia } = options;
-      let as = computeVia && 'as' in computeVia ? computeVia.as : undefined;
-      let shape = as?.kind === 'local' ? byName.get(as.name) : undefined;
-      if (shape && endsUnread(shape, byName)) {
-        reach(shape);
+    followed.add(cls);
+    let lineage = localChain(cls, byName).classes;
+    for (let [i, ancestor] of lineage.entries()) {
+      let nearer = lineage.slice(0, i);
+      reached.set(ancestor, [
+        ...(reached.get(ancestor) ?? []),
+        { lineage, nearer },
+      ]);
+      for (let { name, type, options } of ancestor.fields) {
+        if (declaresField(nearer, name)) {
+          continue;
+        }
+        if (type.kind === 'local') {
+          follow(byName.get(type.name));
+        }
+        // What an `as` names is held to the syntax too when only a marker keeps
+        // it from being read. Any other class there that isn't a definition is
+        // the formula's problem.
+        let { computeVia } = options;
+        let as = computeVia && 'as' in computeVia ? computeVia.as : undefined;
+        let shape = as?.kind === 'local' ? byName.get(as.name) : undefined;
+        if (shape && endsUnread(shape, byName)) {
+          follow(shape);
+        }
       }
     }
   };
   for (let cls of ir.classes) {
-    if (mayBeDefinition(cls, ir, byName, imported)) {
-      reach(cls);
+    if (isExported(cls, ir) && mayBeDefinition(cls, ir, byName, imported)) {
+      follow(cls);
     }
   }
   return reached;

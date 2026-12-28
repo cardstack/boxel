@@ -189,10 +189,10 @@ function firstArgument(value) {
 }
 
 // What a message about a formula says beyond its code.
-function formulaData({ code, message, name, helper, isImported }) {
+function formulaData({ code, message, name, helper, from }) {
   return {
     name,
-    where: isImported ? `In the helper \`${helper}\`: ` : '',
+    where: from ? `In the helper \`${helper}\`: ` : '',
     // Only the first line of a syntax error is about the formula's own text.
     // The rest, and the position, are of the program compiled from it.
     detail: message
