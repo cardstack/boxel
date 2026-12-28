@@ -1,9 +1,6 @@
-import { settled } from '@ember/test-helpers';
-
 import { CardDef } from '@cardstack/base/card-api';
 import { FileDef } from '@cardstack/base/file-api';
 import StringField from '@cardstack/base/string';
-
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -13,7 +10,6 @@ import type {
   OperationsMethod,
   OperationsTransport,
   OperationWriteResult,
-  RealmAction,
   SearchEntryWireQuery,
 } from '@cardstack/runtime-common';
 import { isCardErrorJSONAPI } from '@cardstack/runtime-common/error';
@@ -196,7 +192,6 @@ interface SentRequest {
 // has to happen before one is sent at all.
 function recordingTransport(opts?: {
   answer?: OperationsAnswer | ((sent: SentRequest) => OperationsAnswer);
-  defaultRealm?: string;
 }): { sent: SentRequest[]; transport: OperationsTransport } {
   let sent: SentRequest[] = [];
   let transport: OperationsTransport = {
@@ -208,9 +203,6 @@ function recordingTransport(opts?: {
         return answer(request);
       }
       return answer ?? { 'atomic:results': [] };
-    },
-    defaultWritableRealm() {
-      return opts?.defaultRealm;
     },
   };
   (globalThis as any)._CARDSTACK_OPERATIONS_TRANSPORT = transport;
@@ -546,136 +538,22 @@ module('Integration | operations invocation', function (hooks) {
       );
     });
 
-    // Mounts a second workspace and opens a card of it on the stack, where a
-    // button on that card would be clicked. Mounting a realm resets the
-    // loader, so the module is read again after it.
-    async function openSecondWorkspace(
-      sessionPermissions: RealmAction[] = ['read', 'write'],
-    ): Promise<TestRealmAdapter> {
-      mockMatrixUtils.setRealmSessionPermissions(
-        testRealm2URL,
-        sessionPermissions,
-      );
-      let { adapter: secondAdapter } = await setupIntegrationTestRealm({
-        mockMatrixUtils,
-        realmURL: testRealm2URL,
-        contents: {
-          'elsewhere.json': {
-            data: {
-              type: 'card',
-              attributes: { headline: 'Elsewhere', status: 'open' },
-              meta: { adoptsFrom: reportRef() },
-            },
-          },
-        },
-      });
-      await getService('realm').login(testRealm2URL);
-      loader = getService('loader-service').loader;
-      ({ operations } = await loader.import<typeof OperationsModule>(
-        '@cardstack/base/operations',
-      ));
-      getService('operator-mode-state-service').restore({
-        stacks: [[{ id: `${testRealm2URL}elsewhere`, format: 'isolated' }]],
-      });
-      return secondAdapter;
-    }
-
-    test('a class-scoped create with no realm lands in the default realm when no workspace is open', async function (assert) {
+    test('a class-scoped create that names no realm is refused before any request', async function (assert) {
       let { Activity } = await loader.import<any>(`${testRealmURL}report`);
-      let result = (await (operations(Activity) as any).create({
-        headline: 'Lab safety',
-      })) as OperationWriteResult;
+      let { sent } = recordingTransport();
 
-      assert.ok(
-        result.id.startsWith(testRealmURL),
-        `the new card was minted in the realm this session writes to: ${result.id}`,
+      await assert.rejects(
+        (operations(Activity) as any).create({ headline: 'Lab safety' }),
+        /needs to be told which realm to run in/,
+        'a card can only rely on where a create lands when it says where',
       );
-    });
-
-    test('a class-scoped create with no realm lands in the open workspace, as a card the store creates does', async function (assert) {
-      let secondAdapter = await openSecondWorkspace();
+      assert.strictEqual(sent.length, 0, 'and nothing was sent');
       assert.strictEqual(
-        getService('realm').defaultWritableRealm?.path,
-        testRealmURL,
-        'the realm the session writes to by default is the first one',
-      );
-      // The type's module is in the first realm: the card lands in the
-      // workspace that is open, not the one its code comes from.
-      let { Activity } = await loader.import<any>(`${testRealmURL}report`);
-
-      let result = (await (operations(Activity) as any).create({
-        headline: 'Lab safety',
-      })) as OperationWriteResult;
-      assert.ok(
-        result.id.startsWith(testRealm2URL),
-        `the new card was minted in the open workspace: ${result.id}`,
-      );
-      let file = await secondAdapter.openFile(
-        `${result.id.slice(testRealm2URL.length)}.json`,
-      );
-      assert.ok(file, 'and that workspace holds it');
-
-      let added = await getService('store').add(
-        new Activity({ headline: 'Fire drill' }),
-      );
-      let addedId = isCardErrorJSONAPI(added) ? undefined : added.id;
-      assert.ok(
-        addedId?.startsWith(testRealm2URL),
-        `a card the store creates with no realm lands there too: ${addedId}`,
-      );
-
-      // Whether the button may create is asked of the same realm the create
-      // lands in.
-      let network = getService('network');
-      let asked: string[] = [];
-      let real = network.authedFetch;
-      Object.defineProperty(network, 'authedFetch', {
-        configurable: true,
-        value: async (url: string, init?: RequestInit) => {
-          if (url.endsWith('_capabilities')) {
-            asked.push(url);
-          }
-          return await real(url, init);
-        },
-      });
-      try {
         (
           getService('capabilities') as unknown as CapabilitiesService
-        ).canInvoke('create', Activity);
-        await settled();
-      } finally {
-        delete (network as unknown as { authedFetch?: unknown }).authedFetch;
-      }
-      assert.deepEqual(
-        asked,
-        [`${testRealm2URL}_capabilities`],
-        'the capability check for that create asks the open workspace',
-      );
-
-      let named = (await (operations(Activity) as any).create(
-        { headline: 'Named' },
-        { realm: testRealmURL },
-      )) as OperationWriteResult;
-      assert.ok(
-        named.id.startsWith(testRealmURL),
-        `a realm the caller names still wins over the open workspace: ${named.id}`,
-      );
-    });
-
-    test('a class-scoped create with no realm lands in the default realm when the open workspace is read-only', async function (assert) {
-      await openSecondWorkspace(['read']);
-      assert.false(
-        getService('realm').canWrite(testRealm2URL),
-        'the open workspace is one this session can only read',
-      );
-      let { Activity } = await loader.import<any>(`${testRealmURL}report`);
-
-      let result = (await (operations(Activity) as any).create({
-        headline: 'Lab safety',
-      })) as OperationWriteResult;
-      assert.ok(
-        result.id.startsWith(testRealmURL),
-        `the new card was minted in the realm this session writes to: ${result.id}`,
+        ).canInvoke('create', Activity),
+        undefined,
+        'and whether it may run is not asked of any realm',
       );
     });
 
@@ -826,7 +704,10 @@ module('Integration | operations invocation', function (hooks) {
         'a card named through on() carries its operations by name too',
       );
 
-      let created = await operations(Report).create({ headline: 'From class' });
+      let created = await operations(Report).create(
+        { headline: 'From class' },
+        { realm: testRealmURL },
+      );
       assert.ok(
         created.id.startsWith(testRealmURL),
         `a class-scoped create answers with the minted id: ${created.id}`,

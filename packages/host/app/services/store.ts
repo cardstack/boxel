@@ -5187,8 +5187,7 @@ export default class StoreService extends Service implements StoreInterface {
             // a new card instance that does not have a realm URL yet.
             if (!realmURL) {
               let defaultRealmHref =
-                opts?.realm ??
-                this.operatorModeStateService.defaultCreateRealmURL;
+                opts?.realm ?? this.realm.defaultWritableRealm?.path;
               if (!defaultRealmHref) {
                 throw new Error('Could not find a writable realm');
               }

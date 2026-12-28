@@ -1778,23 +1778,6 @@ export default class OperatorModeStateService extends Service {
     return this.realm.canRead(url && !isLocalId(url) ? url : this.realmURL);
   };
 
-  // The realm a card lands in when it is created without naming one: the open
-  // workspace when this session can write to it, and otherwise the realm the
-  // session writes to by default. The store's create, a class-scoped
-  // operation and the capability check for that operation all read this, so
-  // the three agree on where such a card lands. Unlike `getWritableRealmURL`,
-  // an open workspace this session can't write to does not fall back to the
-  // workspace opened before it. Where nothing on screen names a realm, the
-  // open workspace is the one last opened, as `openRealmURL` reads it; where
-  // none has been opened, as on a published site, this is the default.
-  get defaultCreateRealmURL(): string | undefined {
-    let open = this.openRealmURL;
-    if (open && this.realm.canWrite(open)) {
-      return open;
-    }
-    return this.realm.defaultWritableRealm?.path;
-  }
-
   getWritableRealmURL = (preferredURLs: string[] = []) => {
     // Optional `preferredURLs` argument with highest priority with fallback options below
     // Precedence rules for determining "current realm" for WRITE purposes:

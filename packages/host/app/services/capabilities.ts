@@ -24,7 +24,6 @@ import {
 
 import type MessageService from './message-service';
 import type NetworkService from './network';
-import type OperatorModeStateService from './operator-mode-state-service';
 import type RealmService from './realm';
 import type SecureWindowService from './secure-window';
 import type SessionService from './session';
@@ -119,7 +118,6 @@ export default class CapabilitiesService
 {
   @service declare private messageService: MessageService;
   @service declare private network: NetworkService;
-  @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
   @service declare private secureWindow: SecureWindowService;
   @service declare private session: SessionService;
@@ -174,8 +172,8 @@ export default class CapabilitiesService
   // is not something the realm can be asked about — there is no stored state
   // for a predicate to read — so it answers `undefined` and enrols nothing. A
   // class asks whether a card of that type may be created, or a query that
-  // type declares run, in `opts.realm`, or where the call names no realm, in
-  // the realm a class-scoped create lands in when it names none.
+  // type declares run, in `opts.realm`. A class with no realm answers
+  // `undefined`, as its create would be refused without one.
   canInvoke = (
     operation: string,
     target: Target,
@@ -274,8 +272,7 @@ export default class CapabilitiesService
   ): Asked | undefined {
     if (typeof target === 'function') {
       let ref = identifyCard(target);
-      let realmURL =
-        opts?.realm ?? this.operatorModeStateService.defaultCreateRealmURL;
+      let realmURL = opts?.realm;
       return ref && isResolvedCodeRef(ref) && realmURL
         ? { realmURL, check: { target: ref, operation } }
         : undefined;

@@ -114,11 +114,6 @@ export interface OperationsAnswer {
 // The one thing this module cannot do for itself. The host implements it over
 // its authenticated fetch; a test implements it to see what a call emits.
 //
-// `defaultWritableRealm` sits here rather than arriving separately because a
-// class-scoped create has no instance to take a realm from, and the realm one
-// defaults to is the host's to pick: the session the transport speaks for, and
-// in the app, the workspace that is open.
-//
 // `search` is the other way an operation is carried out, and it is optional
 // because it is the one an environment can genuinely lack: a saved search runs
 // on the search engine and answers with a live resource, which is a host's to
@@ -145,7 +140,6 @@ export interface OperationsTransport {
       skipIndexWait?: boolean;
     },
   ): Promise<OperationsAnswer>;
-  defaultWritableRealm(): string | undefined;
   search?: OperationsSearch;
 }
 
@@ -696,8 +690,8 @@ export function buildOperations(
 }
 
 export interface InvokeOptions {
-  // Where a class-scoped call lands. An instance-scoped call runs in the realm
-  // that holds its target, so it takes no realm.
+  // Where a class-scoped call lands, which it must name. An instance-scoped
+  // call runs in the realm that holds its target, so it takes no realm.
   realm?: string | URL;
   // Links to cards that already exist, for a create, as JSON:API
   // relationships. A link to a card the same batch mints is made by passing
@@ -717,7 +711,7 @@ async function invokeOne(
   let realmURL =
     subject.scope === 'instance'
       ? instanceRealm(subject, name)
-      : writableRealm(env, options.realm, name);
+      : classRealm(options.realm, name);
   let entry: WireInvocation = {
     op: 'invoke',
     'boxel:name': name,
@@ -1175,25 +1169,18 @@ function instanceRealm(subject: InstanceSubject, name: string): string {
   return realmHref(subject.realmURL);
 }
 
-// Where a class-scoped call lands: the realm the caller named, or the realm
-// the transport defaults to (in the host, the open workspace when the session
-// can write to it) — the same realm a card created through the store lands in
-// when nothing says otherwise.
-function writableRealm(
-  env: OperationsEnvironment,
-  realm: string | URL | undefined,
-  name: string,
-): string {
-  if (realm) {
-    return realmHref(realm);
-  }
-  let fallback = env.transport.defaultWritableRealm();
-  if (!fallback) {
+// Where a class-scoped call lands: the realm the caller named. There is no
+// default. Card code can't know what else is on screen or which realm a session
+// writes to, so a default would land the card somewhere its author couldn't
+// predict. A card that creates beside itself calls the operation on itself,
+// `operations(this.args.model)`, which runs in that card's own realm.
+function classRealm(realm: string | URL | undefined, name: string): string {
+  if (!realm) {
     throw new Error(
-      `operation "${name}" targets a type rather than an instance, so it needs a realm to run in, and could not find a writable realm`,
+      `operation "${name}" targets a type rather than a card, so it needs to be told which realm to run in: pass { realm }, or call it on a card, as operations(card), to run in that card's realm`,
     );
   }
-  return realmHref(fallback);
+  return realmHref(realm);
 }
 
 // A realm's URL names a directory and a batch is sent to a path under it, so a
