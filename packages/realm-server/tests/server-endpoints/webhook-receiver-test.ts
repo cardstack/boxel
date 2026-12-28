@@ -460,6 +460,78 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    test('an application/octet-stream delivery reaches its command with its payload', async function (assert) {
+      let matrixUserId = '@user:localhost';
+      await insertUser(
+        context.dbAdapter,
+        matrixUserId,
+        'cus_123',
+        'user@example.com',
+      );
+      let auth = `Bearer ${createRealmServerJWT(
+        { user: matrixUserId, sessionRoom: 'session-room-test' },
+        realmSecretSeed,
+      )}`;
+      let created = await context.request
+        .post('/_incoming-webhooks')
+        .set('Accept', 'application/vnd.api+json')
+        .set('Content-Type', 'application/vnd.api+json')
+        .set('Authorization', auth)
+        .send({
+          data: {
+            type: 'incoming-webhook',
+            attributes: {
+              verificationType: 'HMAC_SHA256_HEADER',
+              verificationConfig: {
+                header: 'X-Hub-Signature-256',
+                encoding: 'hex',
+              },
+            },
+          },
+        });
+      let { webhookPath, signingSecret } = created.body.data.attributes;
+      let command = 'http://test-realm/commands/on-octet-stream';
+      await context.request
+        .post('/_webhook-commands')
+        .set('Accept', 'application/vnd.api+json')
+        .set('Content-Type', 'application/vnd.api+json')
+        .set('Authorization', auth)
+        .send({
+          data: {
+            type: 'webhook-command',
+            attributes: {
+              incomingWebhookId: created.body.data.id,
+              command,
+              filter: null,
+            },
+          },
+        });
+
+      let payload = JSON.stringify({ ref: 'refs/heads/main', size: 3 });
+      let signature =
+        'sha256=' +
+        createHmac('sha256', signingSecret)
+          .update(payload, 'utf8')
+          .digest('hex');
+      let response = await context.request
+        .post(`/_webhooks/${webhookPath}`)
+        .set('Content-Type', 'application/octet-stream')
+        .set('X-Hub-Signature-256', signature)
+        .send(payload);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.commandsExecuted, 1);
+
+      let [job] = (await query(context.dbAdapter, [
+        `SELECT args FROM jobs WHERE job_type = 'run-command' AND args->>'command' = `,
+        param(command),
+      ])) as { args: RunCommandArgs }[];
+      assert.deepEqual(
+        job?.args.commandInput,
+        { payload: { ref: 'refs/heads/main', size: 3 } },
+        'the command gets the payload the signature covered',
+      );
+    });
+
     test('runs a webhook command with the realms its registration names, holding a session for a named private realm', async function (assert) {
       let matrixUserId = '@user:localhost';
       await insertUser(

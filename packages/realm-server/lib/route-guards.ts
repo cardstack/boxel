@@ -61,8 +61,6 @@ export type HandlerCheck =
   | 'ai-bot delegation signature'
   // A worker's HMAC over the request body.
   | 'worker request signature'
-  // An incoming webhook's signature, by the secret of the webhook it names.
-  | 'incoming webhook signature'
   // Stripe's signature over a webhook delivery.
   | 'Stripe signature'
   // OpenRouter's signature over a batch webhook delivery.

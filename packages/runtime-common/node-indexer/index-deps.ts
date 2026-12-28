@@ -36,7 +36,8 @@ export interface CardSource extends CardContext {
   resource: LooseCardResource;
 }
 
-// A link target that a formula or a searchable route read.
+// A link target that a formula or a searchable route read, or a broken one that
+// nothing read.
 export type LinkedRead =
   | {
       kind: 'card';
@@ -63,7 +64,8 @@ export interface CardDeps {
 const SEARCHABLE_MODULE = '@cardstack/base/searchable';
 
 // Computes what a card's row depends on, given every link target the row's
-// values were read from. A target of a query field is never among them.
+// values were read from and those of its other broken links, which the row
+// lists. A target of a query field is never among them.
 //
 // A card whose definition can't be built, or whose stored values don't fit it,
 // has dependencies too: its error row is indexed again when one changes. The

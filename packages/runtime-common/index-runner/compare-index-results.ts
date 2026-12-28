@@ -1,5 +1,6 @@
 import type { SerializedError } from '../error.ts';
 import type { BrokenLinkSummary } from '../index.ts';
+import type { LinkCheck } from './linked-card-reader.ts';
 import {
   isPrefixForm,
   resolveRRIReference,
@@ -41,7 +42,8 @@ export type AllowedDifferenceCode =
   // A module in the browser's `deps` that the Node `deps` leaves out and its
   // `relationship_deps` covers.
   | 'narrower-index-edge'
-  // A broken link the Node producer found in a link the render never loaded.
+  // A broken link the Node producer found in a link the render never loaded, or
+  // the Node dep on its target, which re-indexes the card once that is mended.
   | 'extra-broken-links'
   // A module in the browser's `deps` that no definition the card reaches,
   // its linked cards' included, imports statically: a bug in today's
@@ -62,7 +64,9 @@ export type AllowedDifferenceCode =
   // A link in the serialized document that both results point at the same card,
   // spelled as the card's file has it in the Node result and by the loaded
   // target's own id in the browser's. The browser rewrites only the links the
-  // tab had loaded, so neither spelling is the one it always gives.
+  // tab had loaded, so neither spelling is the one it always gives. The same
+  // goes for the `{ id }` a search doc holds for a link it doesn't expand, at
+  // the paths in `unexpandedLinks`.
   | 'loaded-link-spelling'
   // A difference in a result that read outside the snapshot.
   | 'off-snapshot-read'
@@ -79,7 +83,13 @@ export type AllowedDifferenceCode =
   | 'stale-same-realm-read'
   // A difference in a result that read a card it may not read in a realm
   // with a policy, where the browser's anonymous read may have been served.
-  | 'unreadable-under-policy';
+  | 'unreadable-under-policy'
+  // A difference that traces to a card or file whose row is an error. The Node
+  // producer takes that row as a broken link of kind `error`, where the browser
+  // loads the target's file, which can still give it a card, or fail another
+  // way. The target stays that way until someone mends it, so a difference
+  // anywhere else in the result is still a mismatch.
+  | 'error-row-read';
 
 export type IndexResultColumn =
   | 'pristine_doc'
@@ -219,6 +229,29 @@ export interface NodeIndexResultFacts {
   }[];
   // Cards the reader couldn't read in a realm that names a policy.
   unreadableUnderPolicyReads?: readonly string[];
+  // Cards and files read whose committed row is an error.
+  errorRowReads?: readonly ErrorRowRead[];
+  // The targets of the card's links that nothing read, found or not. The row
+  // takes only the status of the link from them, so what one was read from can
+  // explain a difference in the broken links and the deps, and nowhere else.
+  linkChecks?: readonly UnreadLinkCheck[];
+  // The links the search doc holds as `{ id }`, by field path with item indexes,
+  // as in `nulledFields`: `stops[1]` or `leg.guide`. Other data can have the
+  // same shape, so `loaded-link-spelling` is allowed there only at these.
+  unexpandedLinks?: readonly string[];
+}
+
+export interface ErrorRowRead {
+  // The target's canonical id.
+  id: string;
+  // The computed fields and the links whose values were read from it, by path as
+  // in `nulledFields`.
+  fields: readonly string[];
+}
+
+export interface UnreadLinkCheck extends LinkCheck {
+  // The target's canonical id.
+  id: string;
 }
 
 export type BrowserIndexResult = ComparedCardResult | ComparedCardError;
@@ -292,6 +325,17 @@ export function compareIndexResults(
     let allowances: FieldAllowances = {
       fallbacks: new Map(),
       undefinedReads: (node.undefinedReads ?? []).flatMap(documentPaths),
+      unexpandedLinks: new Set(
+        (node.unexpandedLinks ?? []).map((link) =>
+          fieldSegments(link).reduce(joinSegment, ''),
+        ),
+      ),
+      // The search doc holds absolute ids, so the target's own differs from the
+      // card's spelling only by a realm's prefix and the `.json`.
+      isLoadedSpelling: (loaded, stored) => {
+        let target = options.unresolveURL?.(stored) ?? stored;
+        return loaded === target || `${loaded}.json` === target;
+      },
     };
     // Each fallback-null field, by column and path, with its fallback text
     // when the Node producer knows it.
@@ -315,10 +359,18 @@ export function compareIndexResults(
     diff('search_doc', browser.searchDoc, node.searchDoc);
     diff('types', browser.types, node.types);
     diff('display_names', browser.displayNames, node.displayNames);
+    let brokenLinks = compareBrokenLinks(browser, node.brokenLinks, options);
+    let deps = compareDeps(browser, node, options, 'both-ways');
+    allowExtraBrokenTargets(browser, brokenLinks, options, deps);
+    codeTracedDifferences(browser, node, options, [
+      ...differences,
+      ...deps,
+      ...brokenLinks,
+    ]);
     differences.push(
-      ...compareDeps(browser, node, options, 'both-ways'),
+      ...deps,
       ...compareRelationshipLinks(browser, node),
-      ...compareBrokenLinks(browser, node.brokenLinks, options),
+      ...brokenLinks,
     );
   } else {
     let errorDifferences = compareErrors(browser, node);
@@ -336,6 +388,12 @@ export function compareIndexResults(
       let partialTypes = browser.types ?? [];
       if (partialTypes.some((type, i) => (node.types ?? [])[i] !== type)) {
         differences.push({ column: 'types', path: '' });
+      }
+    }
+    // A target the browser loaded can fail the whole card.
+    if (node.errorRowReads?.length) {
+      for (let difference of differences) {
+        difference.code ??= 'error-row-read';
       }
     }
   }
@@ -413,7 +471,7 @@ function documentPaths(field: string): string[] {
 // Which reads, if any, every difference in the result traces to. Each
 // supersedes the comparison: the two producers didn't read the same inputs.
 function readCodeFor(
-  { visitStartedAt, generation, indexedAt }: BrowserIndexResult,
+  browser: BrowserIndexResult,
   node: NodeIndexResultFacts,
 ): AllowedDifferenceCode | undefined {
   if (node.offSnapshotReads?.length) {
@@ -422,27 +480,139 @@ function readCodeFor(
   if (node.unreadableUnderPolicyReads?.length) {
     return 'unreadable-under-policy';
   }
-  let newer = (target: number | null, since: number | undefined) =>
-    target !== null && (since === undefined || target > since);
-  if (node.crossRealmReads?.some((r) => newer(r.writtenAt, visitStartedAt))) {
+  if (node.crossRealmReads?.some((read) => isNewerCrossRealm(read, browser))) {
     return 'stale-cross-realm-read';
   }
-  // A same-realm target is newer at a higher generation. A pass that gives up
-  // on its commit can still commit a card it visited before a peer committed
-  // the target, at the pass's own higher generation, so a target at any other
-  // generation is newer too when it was written after the browser's row.
-  if (
-    node.sameRealmReads?.some(
-      (r) =>
-        newer(r.generation, generation) ||
-        (r.generation !== null &&
-          r.generation !== generation &&
-          newer(r.writtenAt, indexedAt)),
-    )
-  ) {
+  return node.sameRealmReads?.some((read) => isNewerSameRealm(read, browser))
+    ? 'stale-same-realm-read'
+    : undefined;
+}
+
+function isNewer(target: number | null, since: number | undefined): boolean {
+  return target !== null && (since === undefined || target > since);
+}
+
+function isNewerCrossRealm(
+  { writtenAt }: { writtenAt: number | null },
+  { visitStartedAt }: BrowserIndexResult,
+): boolean {
+  return isNewer(writtenAt, visitStartedAt);
+}
+
+// A same-realm target is newer at a higher generation. A pass that gives up
+// on its commit can still commit a card it visited before a peer committed
+// the target, at the pass's own higher generation, so a target at any other
+// generation is newer too when it was written after the browser's row.
+function isNewerSameRealm(
+  target: { generation: number | null; writtenAt: number | null },
+  { generation, indexedAt }: BrowserIndexResult,
+): boolean {
+  return (
+    isNewer(target.generation, generation) ||
+    (target.generation !== null &&
+      target.generation !== generation &&
+      isNewer(target.writtenAt, indexedAt))
+  );
+}
+
+// Why the browser may have found another status for a link nothing read.
+function linkCheckCode(
+  { reason, row, offSnapshot }: UnreadLinkCheck,
+  browser: BrowserIndexResult,
+): AllowedDifferenceCode | undefined {
+  if (offSnapshot) {
+    return 'off-snapshot-read';
+  }
+  if (reason === 'unreadable-under-policy') {
+    return reason;
+  }
+  if (row?.inIndexingRealm && isNewerSameRealm(row, browser)) {
     return 'stale-same-realm-read';
   }
-  return undefined;
+  if (row && !row.inIndexingRealm && isNewerCrossRealm(row, browser)) {
+    return 'stale-cross-realm-read';
+  }
+  return reason === 'error-row' ? 'error-row-read' : undefined;
+}
+
+// Codes each difference that traces to one target the two producers may have
+// read differently: one with an error row, or one only checked. Such a
+// difference is about the target itself, in a value read from it, or, for a
+// target the Node producer found broken, about something only the browser has: a
+// module or another card that loading the target led it to.
+function codeTracedDifferences(
+  browser: ComparedCardResult,
+  node: ComparedCardResult & NodeIndexResultFacts,
+  { unresolveURL = (url) => url }: CompareIndexResultsOptions,
+  differences: IndexResultDifference[],
+) {
+  let targets = [
+    ...(node.errorRowReads ?? []).map(({ id, fields }) => ({
+      id,
+      fields,
+      isBroken: true,
+      code: 'error-row-read' as const,
+    })),
+    ...(node.linkChecks ?? []).flatMap((check) => {
+      let code = linkCheckCode(check, browser);
+      return code
+        ? [
+            {
+              id: check.id,
+              fields: [],
+              isBroken: check.status !== 'found',
+              code,
+            },
+          ]
+        : [];
+    }),
+  ];
+  if (targets.length === 0) {
+    return;
+  }
+  let idOf = (url: string) => unresolveURL(url).replace(/\.json$/, '');
+  let inNode = new Set([
+    ...node.deps,
+    ...node.brokenLinks.map(({ reference }) => reference),
+  ]);
+  for (let difference of differences) {
+    let { url } = difference;
+    let target =
+      url === undefined
+        ? targets.find(({ fields }) =>
+            fields.some((field) => isWithinField(difference, field)),
+          )
+        : (targets.find(({ id }) => idOf(id) === idOf(url)) ??
+          (inNode.has(url)
+            ? undefined
+            : targets.find(({ isBroken }) => isBroken)));
+    if (target) {
+      difference.code ??= target.code;
+    }
+  }
+}
+
+// Whether a difference in either document is at a field, given by its path with
+// item indexes, or inside its value.
+function isWithinField(
+  { column, path }: IndexResultDifference,
+  field: string,
+): boolean {
+  // Relationships and `meta.fields` are keyed by paths such as `items.0.guide`.
+  let dotted = (text: string) =>
+    text.replace(/\[(?:"([^"]*)"|(\d+))\]/g, '.$1$2');
+  let at = dotted(path);
+  if (column === 'pristine_doc') {
+    let [, inData] =
+      /^data\.(?:attributes|relationships|meta\.fields)\.(.*)$/.exec(at) ?? [];
+    if (inData === undefined) {
+      return false;
+    }
+    at = inData;
+  } else if (column !== 'search_doc') {
+    return false;
+  }
+  return at === dotted(field) || at.startsWith(`${dotted(field)}.`);
 }
 
 const supersedingCodes = new Set<AllowedDifferenceCode | undefined>([
@@ -450,13 +620,16 @@ const supersedingCodes = new Set<AllowedDifferenceCode | undefined>([
   'unreadable-under-policy',
   'stale-cross-realm-read',
   'stale-same-realm-read',
+  'error-row-read',
 ]);
 
 function verdictFor(differences: IndexResultDifference[]): IndexResultVerdict {
-  if (differences.some((d) => supersedingCodes.has(d.code))) {
-    return 'superseded';
+  if (differences.some((d) => !d.code)) {
+    return 'mismatch';
   }
-  return differences.some((d) => !d.code) ? 'mismatch' : 'match';
+  return differences.some((d) => supersedingCodes.has(d.code))
+    ? 'superseded'
+    : 'match';
 }
 
 // An error's kind is its type, its status and the typed marker, if any, that
@@ -539,6 +712,11 @@ interface FieldAllowances {
   // Computed fields whose value a read JavaScript sees as `undefined` reached,
   // each as `column:fieldPath`, without item indexes.
   undefinedReads: string[];
+  // The links the search doc holds as `{ id }`, by path.
+  unexpandedLinks: Set<string>;
+  // Whether the first is the own id of the card that the second, a link's
+  // absolute reference, leads to.
+  isLoadedSpelling(loaded: string, stored: string): boolean;
 }
 
 // A `nulledFields` path's keys and item indexes: `items[0].title` is
@@ -579,6 +757,21 @@ function diffJSON(
     return;
   }
   if (isPlainObject(a) && isPlainObject(b)) {
+    if (
+      column === 'search_doc' &&
+      allowances.unexpandedLinks.has(path) &&
+      isUnexpandedLink(a) &&
+      isUnexpandedLink(b) &&
+      a.id !== b.id &&
+      allowances.isLoadedSpelling(a.id, b.id)
+    ) {
+      out.push({
+        column,
+        path: joinKey(path, 'id'),
+        code: 'loaded-link-spelling',
+      });
+      return;
+    }
     let keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (let key of [...keys].sort()) {
       let keyPath = joinKey(path, key);
@@ -639,6 +832,13 @@ function diffJSON(
     code = 'undefined-read';
   }
   out.push(code ? { column, path, code } : { column, path });
+}
+
+// What a search doc holds for a link it doesn't expand.
+function isUnexpandedLink(
+  value: Record<string, unknown>,
+): value is Record<string, unknown> & { id: string } {
+  return typeof value.id === 'string' && Object.keys(value).length === 1;
 }
 
 // Whether a field is, or sits inside the value of, a computed field whose
@@ -801,9 +1001,7 @@ function compareRelationshipLinks(
 function compareBrokenLinks(
   browserResult: ComparedCardResult,
   node: BrokenLinkSummary[],
-  {
-    depFormsForReference = (reference) => [reference, `${reference}.json`],
-  }: CompareIndexResultsOptions,
+  { depFormsForReference = defaultDepForms }: CompareIndexResultsOptions,
 ): IndexResultDifference[] {
   let browser = browserResult.brokenLinks;
   let browserDeps = new Set(browserResult.deps);
@@ -840,6 +1038,35 @@ function compareBrokenLinks(
   return differences;
 }
 
+function defaultDepForms(reference: string): string[] {
+  return [reference, `${reference}.json`];
+}
+
+// Gives `extra-broken-links` to each dep only the Node result has that is the
+// target of a broken link with that code.
+function allowExtraBrokenTargets(
+  browser: ComparedCardResult,
+  brokenLinks: IndexResultDifference[],
+  { depFormsForReference = defaultDepForms }: CompareIndexResultsOptions,
+  deps: IndexResultDifference[],
+) {
+  let targets = new Set(
+    brokenLinks.flatMap(({ code, url }) =>
+      code === 'extra-broken-links' ? depFormsForReference(url!) : [],
+    ),
+  );
+  for (let difference of deps) {
+    let { column, url } = difference;
+    if (
+      column === 'deps' &&
+      targets.has(url!) &&
+      !browser.deps.includes(url!)
+    ) {
+      difference.code = 'extra-broken-links';
+    }
+  }
+}
+
 // What a file row is compared on: the base extractors' result, which every
 // producer runs the same way.
 export interface ComparedFileResult {
@@ -874,7 +1101,12 @@ export function compareFileResults(
     return [{ row: 'file', column: 'error_doc', path: '' }];
   }
   let differences: IndexResultDifference[] = [];
-  let none: FieldAllowances = { fallbacks: new Map(), undefinedReads: [] };
+  let none: FieldAllowances = {
+    fallbacks: new Map(),
+    undefinedReads: [],
+    unexpandedLinks: new Set(),
+    isLoadedSpelling: () => false,
+  };
   let diff = (column: IndexResultColumn, a: unknown, b: unknown) =>
     diffJSON(column, '', '', a, b, none, differences);
   diff('search_doc', browser.searchDoc, node.searchDoc);

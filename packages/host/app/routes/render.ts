@@ -1158,8 +1158,13 @@ export default class RenderRoute extends Route<Model> {
   // failure is never a gateway failure, so it is rethrown untouched and never
   // spends the one retry — the caller's auth handling deals with it.
   async #fetchCardSourceWithGatewayRetry(id: string): Promise<Response> {
+    // A card+source read resolves a name with no extension as a file, trying
+    // module extensions before `.json`, so a card's bare id answers with a
+    // module that shares its path (`Folder/app.gts` beside `Folder/app.json`).
+    // The instance is always its `.json` file, so read that.
+    let sourceURL = id.endsWith('.json') ? id : `${id}.json`;
     let attempt = () =>
-      this.network.authedFetch(id, {
+      this.network.authedFetch(sourceURL, {
         method: 'GET',
         headers: {
           Accept: SupportedMimeType.CardSource,
