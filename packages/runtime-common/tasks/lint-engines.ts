@@ -24,13 +24,25 @@ const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..');
 export const LINT_ANCHOR = resolve(HOST_PKG, '__realm__');
 
 const DEFINITION_SYNTAX_RULE_ID = '@cardstack/boxel/definition-syntax';
+const MISSING_IMPORT_RULE_ID = '@cardstack/boxel/missing-card-api-import';
+const CHECK_RULE_IDS = new Set([
+  DEFINITION_SYNTAX_RULE_ID,
+  MISSING_IMPORT_RULE_ID,
+]);
+
+// What a lint imports for a module and no definition is read from: a template's
+// component extends the first, and the second shapes editing and display.
+const NAMES_NOT_READ = new Set(['Component', 'enumConfig']);
 
 // Whether the lint running is a check of a module's definitions, which runs
-// that one rule and fixes nothing. A check and a lint share one ESLint
+// only the rules above and fixes nothing. A check and a lint share one ESLint
 // instance, because an instance keeps the last module it parsed, and the lint
 // thread's heap has no room for two large ones. The instance runs several
 // lints at once, so the mode belongs to the call.
 const checkingDefinitions = new AsyncLocalStorage<boolean>();
+
+// The line breaks ESLint counts lines by.
+const LINE_BREAK = /\r\n|[\r\n\u2028\u2029]/;
 
 // pnpm doesn't hoist transitive deps, so plugins host's template-lint config
 // names by string won't resolve from here. Mirror pnpm's own bin shim: add
@@ -142,7 +154,7 @@ async function initESLint(): Promise<LoadedESLint> {
     overrideConfigFile: HOST_ESLINT_CONFIG,
     fix: () => !checkingDefinitions.getStore(),
     ruleFilter: ({ ruleId }: { ruleId: string }) =>
-      !checkingDefinitions.getStore() || ruleId === DEFINITION_SYNTAX_RULE_ID,
+      !checkingDefinitions.getStore() || CHECK_RULE_IDS.has(ruleId),
     // Submission/realm files are in-memory; don't apply host's ignores to
     // them.
     ignore: false,
@@ -367,10 +379,11 @@ export async function lintOne(
   };
 }
 
-// Checks a module's definitions in the source exactly as given: only the
-// `definition-syntax` rule runs, nothing is fixed or formatted, and lines and
-// columns are the source's own. A source that can't be parsed gets its parse
-// error, so that it isn't mistaken for one with nothing to report.
+// Checks a module's definitions in the source exactly as given: nothing is
+// fixed or formatted, and lines and columns are the source's own. A source
+// whose definitions can't be read gets the reason instead, so that it isn't
+// mistaken for one with nothing to report: its parse error, or the platform
+// names it uses and doesn't import.
 export async function checkDefinitions(
   source: string,
   filename: string,
@@ -382,6 +395,17 @@ export async function checkDefinitions(
     const found = await checkingDefinitions.run(true, () =>
       runESLint(source, filename, importedTargets),
     );
+    // Definitions are recognized by what the module imports, so without an
+    // import that a lint would add, problems are missed or misreported.
+    const missing = missingImports(source, found.messages);
+    if (missing) {
+      return {
+        passed: false,
+        output: source,
+        fixed: false,
+        messages: [missing],
+      };
+    }
     for (const m of found.messages) {
       // `ruleFilter` leaves in ESLint's complaints about the source's own
       // directive comments, such as one that names a rule the config lacks.
@@ -411,6 +435,34 @@ export async function checkDefinitions(
   };
 }
 
+// One message, at the first use, for every platform name that definitions are
+// read from and the source doesn't import, if there is one. Each message of the
+// rule spans just the name.
+function missingImports(
+  source: string,
+  messages: Linter.LintMessage[],
+): LintMessage | undefined {
+  const lines = source.replace(/^\uFEFF/, '').split(LINE_BREAK);
+  const names = new Set<string>();
+  let first: Linter.LintMessage | undefined;
+  for (const m of messages) {
+    if (m.ruleId !== MISSING_IMPORT_RULE_ID) {
+      continue;
+    }
+    const name = lines[m.line - 1].slice(m.column - 1, m.endColumn! - 1);
+    if (!NAMES_NOT_READ.has(name)) {
+      names.add(`\`${name}\``);
+      first ??= m;
+    }
+  }
+  return (
+    first && {
+      ...toLintMessage(first),
+      message: `Definitions can't be checked until the module imports the platform names it uses. Not imported: ${[...names].join(', ')}.`,
+    }
+  );
+}
+
 // Why the parser that reads definitions can't read this source, if it can't.
 // That parser rejects some sources ESLint's accepts, such as one that imports
 // a name twice, and the rule reports nothing for them: a lint's other rules, or
@@ -435,7 +487,7 @@ async function definitionParseErrors(
     }
     message = 'the module is nested too deeply to read its definitions';
   }
-  const before = source.slice(0, start).split(/\r\n|[\r\n\u2028\u2029]/);
+  const before = source.slice(0, start).split(LINE_BREAK);
   return [
     {
       ruleId: null,

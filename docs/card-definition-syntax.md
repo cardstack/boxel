@@ -35,7 +35,19 @@ Where a message appears depends on where the problem is and on what lint can fix
 
 - A fault inside a helper is reported in the helper's own module when a computed field there uses it, and once however many do. When the helper comes from another module, the fault is reported at the helper's key in `bxl.with` too, and most of those messages start with `In the helper`. Fix it in the helper's module.
 - What is wrong with a class in another module, such as an `extends` or a `displayName` that can't be read, is reported only in that module, though it affects each definition that uses the class. So is a helper exported under another name than its `def`.
-- `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`, so a clean `boxel lint` doesn't mean the saved file is fixed. When the message stays, rewrite the formula by hand.
+- `bxl-string-form` is fixed in the source lint returns when the text can move into a template literal unchanged, and isn't reported then. An assistant's `run-realm-code` script saves that source, and code mode puts it in the editor when you run **Format with Boxel**. The Boxel CLI saves it only with `boxel file lint --fix`, without `--json`. Otherwise it reports the problem and marks it `[fixable]`. When the message stays after a fix, rewrite the formula by hand.
+
+### In the Boxel CLI
+
+`boxel lint` checks a realm, or one file in it, and `boxel file lint` checks one file, which can be a local one. Both give each problem on this page at its line in the file as it is, whether or not the file is formatted:
+
+> warning 10:56 A BXL formula must be a tagged literal: … (bxl-string-form: https://…#bxl-string-form) (@cardstack/boxel/definition-syntax) [fixable]
+
+- `boxel file lint --fix` repairs the problems marked `[fixable]`, and fixes and formats the rest of the file. It then lists what is left, at the lines of the file it saved. That can include a problem not listed before: what is wrong inside a formula written as a string is reported only once the formula is a tagged literal. When a problem is marked, the output ends with this command.
+- Messages from other lint rules keep the lines of the text after fixing and formatting.
+- A warning leaves the exit code at 0.
+- With `--json`, each of these problems also has its `code`, its `url` and `fixable`, and the result has the `stage`. At `shadow` the rule is off, so no problem listed doesn't mean there is none. With neither `stage` nor `definitionsNotChecked`, the realm server doesn't have the check: the lines are those after fixing and formatting, and what a fix would repair isn't listed. (`boxel lint` also gives neither for a realm with no modules.)
+- When a file can't be checked as it is, for example because it imports a name twice or doesn't import `field`, `definitionsNotChecked` in the JSON says why, and so does a note on stderr unless a listed message already does. Any of these problems listed for that file are at their lines after fixing and formatting.
 
 ### What lint can't tell
 
@@ -55,16 +67,18 @@ Of a formula that passes a helper lint couldn't look up, it reports only what is
 
 `_lint` normally fixes and formats the source, then lints the result. The lines it reports are those of the text it returns, and it leaves out what it fixed. That suits a tool that saves the returned text. A tool that doesn't asks for a check instead, with `_lint?check=definitions`:
 
-|                      | `_lint`                      | `_lint?check=definitions`                                |
-| -------------------- | ---------------------------- | -------------------------------------------------------- |
-| Changes the source   | Fixes and formats it         | Never                                                    |
-| Lines and columns    | Those of the text it returns | Those of the source it was sent                          |
-| Reports              | Every lint rule              | Only the codes on this page, and a source it can't parse |
-| A problem it can fix | Fixed, and not reported      | Reported, with `fixable: true`                           |
-| Reason code and link | In the message               | In the message, and as its `code` and `url`              |
-| Stage                | Not given                    | `stage`, one of the values of `INDEXING_STAGE`           |
+|                      | `_lint`                      | `_lint?check=definitions`                               |
+| -------------------- | ---------------------------- | ------------------------------------------------------- |
+| Changes the source   | Fixes and formats it         | Never                                                   |
+| Lines and columns    | Those of the text it returns | Those of the source it was sent                         |
+| Reports              | Every lint rule              | The codes on this page, or why it can't read the source |
+| A problem it can fix | Fixed, and not reported      | Reported, with `fixable: true`                          |
+| Reason code and link | In the message               | In the message, and as its `code` and `url`             |
+| Stage                | Not given                    | `stage`, one of the values of `INDEXING_STAGE`          |
 
-A check in stage 1 reports nothing. An answer with no `stage` came from a realm server that doesn't have the check, and holds an ordinary lint. A source too large to lint gets the same warning either way.
+A source can't be read when it doesn't parse, or when it uses a platform name that it doesn't import and that `_lint` would import for it, such as `field` or `StringField`. `Component` and `enumConfig` are exceptions, because no definition is read from them. The check then gives only that reason, as an error with no `code`.
+
+A check in stage 1 reports none of the codes. An answer with no `stage` came from a realm server that doesn't have the check, and holds an ordinary lint. A source too large to lint gets the same warning either way.
 
 ## How to read an entry
 

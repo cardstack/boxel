@@ -47,7 +47,8 @@ export interface LintMessage {
   /** Which engine produced this finding. Optional for backwards compat. */
   source?: LintMessageSource;
   // The next three come only from a check (`LintArgs.check`), and are absent
-  // when the source couldn't be checked, such as when it doesn't parse.
+  // when the source couldn't be checked, such as when it doesn't parse or
+  // doesn't import `field`.
   /** The reason code, which `message` also ends with. */
   code?: string;
   /** The reason code's entry in the authoring reference. */
@@ -66,8 +67,8 @@ export interface LintArgs {
   // signed in. Without it those imports aren't checked.
   imports?: { realmURL: string; readAs: string };
   // 'definitions' reports only what `@cardstack/boxel/definition-syntax` finds
-  // in the source as written. Nothing is fixed or formatted, so each line and
-  // column is the source's own.
+  // in the source as written, or why its definitions can't be read. Nothing is
+  // fixed or formatted, so each line and column is the source's own.
   check?: LintCheck;
 }
 
