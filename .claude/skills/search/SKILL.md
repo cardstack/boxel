@@ -25,7 +25,7 @@ card — it renders the entry transparently.**
 
 ## Realm server / API
 
-- `/_search` (single realm — `Realm.searchEntriesResponse`) and
+- `/_search` (single realm — the `searchRealm` procedure, `realm-procedures/procedures/search.ts`) and
   `/_federated-search` (realm-server — `handleSearch`) emit the
   `entry` document natively (heterogeneous `html` / `item` results).
 

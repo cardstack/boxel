@@ -6,12 +6,16 @@ import EditIcon from '@cardstack/boxel-icons/edit';
 import FileTextIcon from '@cardstack/boxel-icons/file-text';
 
 import { gt } from '@cardstack/boxel-ui/helpers';
-import { rri } from '@cardstack/runtime-common';
+import {
+  computeSkillSetContentToc,
+  computeSkillSetInstructions,
+  computeTableOfContents,
+  rri,
+} from '@cardstack/runtime-common';
 
 import {
   SkillPlus,
   TocItemField,
-  slugifyHeading,
   DocLayout,
   TocSection,
   EmptyStateContainer,
@@ -22,196 +26,6 @@ import { SkillReference } from './skill-reference';
 import { Component, field, contains, containsMany } from './card-api';
 import StringField from './string';
 import MarkdownField from './markdown';
-
-function isFence(line: string): boolean {
-  if (!line) return false;
-  const c = line[0];
-  return (c === '`' || c === '~') && line.startsWith(c.repeat(3));
-}
-
-function getModeLabel(mode: string): string {
-  return mode === 'full'
-    ? 'Full'
-    : mode === 'essential'
-      ? 'Essential'
-      : 'Link Only';
-}
-
-// Normalize markdown header levels so the top-level header in any skill becomes H2.
-// Skips fenced code blocks. Used both for building instructions and for counting
-// how many headings a skill contributes to the combined document.
-function normalizeHeaders(markdown: string): string {
-  if (!markdown) return markdown;
-
-  const lines = markdown.split('\n');
-  let insideFence = false;
-
-  // Pass 1: find minimum header level outside fenced code
-  let minLevel: number | undefined;
-  for (const raw of lines) {
-    const trimmed = raw.trim();
-    if (isFence(trimmed)) {
-      insideFence = !insideFence;
-      continue;
-    }
-    if (insideFence) continue;
-    const m = trimmed.match(/^(#{1,6})\s+/);
-    if (m) {
-      const lvl = m[1].length;
-      minLevel = minLevel === undefined ? lvl : Math.min(minLevel, lvl);
-    }
-  }
-
-  if (minLevel === undefined) return markdown;
-
-  const levelShift = 2 - minLevel; // make top level ## (H2)
-  if (levelShift === 0) return markdown;
-
-  // Pass 2: shift headers outside fences
-  insideFence = false;
-  const out: string[] = [];
-  for (const raw of lines) {
-    const trimmed = raw.trim();
-    if (isFence(trimmed)) {
-      insideFence = !insideFence;
-      out.push(raw);
-      continue;
-    }
-    if (insideFence) {
-      out.push(raw);
-      continue;
-    }
-    const m = raw.match(/^(\s*)(#{1,6})\s+(.*)$/);
-    if (m) {
-      const leading = m[1] ?? '';
-      const rest = m[3] ?? '';
-      const newLevel = Math.max(2, Math.min(6, m[2].length + levelShift));
-      out.push(`${leading}${'#'.repeat(newLevel)} ${rest}`);
-    } else {
-      out.push(raw);
-    }
-  }
-  return out.join('\n');
-}
-
-// Compute table of contents markdown for a Skill Set's related skills
-// Updated to handle frontMatter, backMatter, and different indentation styles
-function computeTableOfContents(
-  relatedSkills: SkillReference[] = [],
-  frontMatter?: string,
-  backMatter?: string,
-): string | undefined {
-  const tocLines: string[] = [];
-  let sectionNumber = 0;
-
-  // ²⁵⁵ Parse markdown heading (## or ###) into structured data
-  // Handles headers with or without leading whitespace
-  const parseHeading = (
-    line: string,
-  ): { level: number; text: string; id: string } | null => {
-    // ²⁵⁶ Match headers with optional leading whitespace (for indented content)
-    const match = line.match(/^\s*(#{2,3})\s+(.+)$/);
-    if (!match) return null;
-
-    const level = match[1].length;
-    let raw = match[2].trim();
-
-    const idMatch = raw.match(/\{#([a-z0-9-]+)\}/);
-    const explicitId = idMatch ? idMatch[1] : null;
-
-    // Strip explicit ID, HTML tags, and link markdown
-    raw = raw
-      .replace(/\s*\{#[a-z0-9-]+\}\s*/g, '')
-      .replace(/^[\d.]+\s+/, '')
-      .replace(/<[^>]*>/g, '')
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-      .trim();
-
-    const id = explicitId || slugifyHeading(raw);
-    return { level, text: raw, id };
-  };
-
-  // Helper to extract headers from markdown content
-  const extractHeadersFromMarkdown = (
-    content: string,
-    baseIndent: number = 1,
-  ): void => {
-    if (!content) return;
-
-    let inFence = false;
-
-    for (const rawLine of content.split('\n')) {
-      if (isFence(rawLine.trim())) {
-        inFence = !inFence;
-        continue;
-      }
-      if (inFence) continue;
-
-      const heading = parseHeading(rawLine);
-      if (!heading) continue;
-
-      // Calculate indent based on header level relative to base
-      const indent = '  '.repeat(heading.level - 2 + baseIndent);
-      tocLines.push(`${indent}- [${heading.text}](#${heading.id})`);
-    }
-  };
-
-  // Process frontMatter headers (if any)
-  if (frontMatter) {
-    extractHeadersFromMarkdown(frontMatter, 0);
-  }
-
-  // Process related skills
-  for (let i = 0; i < relatedSkills.length; i++) {
-    const skillRef = relatedSkills[i];
-    if (!skillRef) continue;
-
-    sectionNumber += 1;
-
-    const topicName =
-      skillRef.topicName || skillRef.skill?.cardTitle || 'Untitled';
-    const dividerAnchorId = `skill-divider-${i}`;
-    tocLines.push(`- [**${sectionNumber}** ${topicName}](#${dividerAnchorId})`);
-
-    const mode = skillRef.inclusionMode || 'link-only';
-
-    // ²⁶² Get skill content based on inclusion mode
-    const skillContent =
-      skillRef.skill?.instructions && mode === 'full'
-        ? skillRef.skill.instructions
-        : mode === 'essential' && skillRef.essentials
-          ? skillRef.essentials
-          : '';
-
-    if (!skillContent) continue;
-
-    // Extract headers with indent level 1 (nested under skill divider)
-    let inFence = false;
-
-    for (const rawLine of skillContent.split('\n')) {
-      if (isFence(rawLine.trim())) {
-        inFence = !inFence;
-        continue;
-      }
-      if (inFence) continue;
-
-      const heading = parseHeading(rawLine);
-      if (!heading) continue;
-
-      // ²⁶⁴ Indent nested headers: 2 spaces for H2, 4 spaces for H3
-      const indent = '  '.repeat(heading.level - 1);
-      tocLines.push(`${indent}- [${heading.text}](#${heading.id})`);
-    }
-  }
-
-  // Process backMatter headers (if any)
-  if (backMatter) {
-    extractHeadersFromMarkdown(backMatter, 0);
-  }
-
-  const toc = tocLines.join('\n');
-  return toc.length > 0 ? toc : undefined;
-}
 
 // Delegate click/keyboard activation for skill dividers to the container
 const dividerActivation = modifier(
@@ -304,140 +118,18 @@ export class SkillSet extends SkillPlus {
 
   @field contentToc = containsMany(TocItemField, {
     // Heading IDs come from this.toc (same dedup context as instructionsWithIds).
-    // normalizeHeaders gives accurate per-skill heading counts in the combined doc.
     computeVia: function (this: SkillSet) {
-      const allToc = this.toc as TocItemField[];
-      const frontCount = parseMarkdownHeaders(this.frontMatter).length;
-      const backCount = parseMarkdownHeaders(this.backMatter).length;
-      const contentHeadings = allToc.slice(
-        frontCount,
-        backCount > 0 ? allToc.length - backCount : undefined,
+      return computeSkillSetContentToc(this.toc as TocItemField[], this).map(
+        (item) => Object.assign(new TocItemField(), item),
       );
-
-      const items: TocItemField[] = [];
-      let headingIdx = 0;
-
-      for (let i = 0; i < (this.relatedSkills?.length ?? 0); i++) {
-        const skillRef = this.relatedSkills[i];
-        if (!skillRef) continue;
-        const topicName =
-          skillRef.topicName || skillRef.skill?.cardTitle || 'Untitled';
-        const sectionNumber = i + 1;
-        items.push(
-          Object.assign(new TocItemField(), {
-            level: 2,
-            text: topicName,
-            badge: String(sectionNumber),
-            id: `skill-divider-${i}`,
-          }),
-        );
-        const mode = skillRef.inclusionMode || 'link-only';
-        const rawContent =
-          mode === 'full' && skillRef.skill?.instructions
-            ? skillRef.skill.instructions
-            : mode === 'essential' && skillRef.essentials
-              ? skillRef.essentials
-              : '';
-        // Normalize before counting so the count matches the combined instructions
-        const skillHeadingCount = parseMarkdownHeaders(
-          normalizeHeaders(rawContent),
-        ).length;
-        for (let j = 0; j < skillHeadingCount; j++) {
-          const heading = contentHeadings[headingIdx++];
-          if (heading)
-            items.push(
-              Object.assign(new TocItemField(), {
-                level: heading.level + 1,
-                text: heading.text,
-                id: heading.id,
-              }),
-            );
-        }
-      }
-
-      return items;
     },
   });
 
   @field instructions = contains(MarkdownField, {
-    // Computed instructions with table-based skill dividers (NO TOC embedded)
+    // Computed instructions with skill dividers. The TOC is extracted from
+    // them, so it isn't part of them.
     computeVia: function (this: SkillSet) {
-      let result = '';
-
-      // Add front matter
-      if (this.frontMatter) {
-        result += this.frontMatter + '\n\n';
-      }
-
-      // REMOVED: Do NOT add tableOfContents here - breaks circular dependency
-      // TOC is extracted FROM instructions and displayed separately in template
-
-      // Add related skills with numbered dividers
-      if (this.relatedSkills && this.relatedSkills.length > 0) {
-        for (let i = 0; i < this.relatedSkills.length; i++) {
-          const skillRef = this.relatedSkills[i];
-          if (!skillRef) continue;
-
-          const sectionNumber = i + 1; // Number the dividers 1, 2, 3...
-          const mode = skillRef.inclusionMode || 'link-only';
-          const topicName = skillRef.topicName || 'Untitled';
-          const dividerAnchorId = `skill-divider-${i}`;
-
-          const skillURL = skillRef.skill?.id || ''; // ²³² Get skill URL
-
-          // Premium numbered divider - NO <a href>, clickable via CSS cursor
-          const dividerLines: string[] = [];
-
-          // Add data attribute for click handler, no href wrapper
-          if (skillURL) {
-            dividerLines.push(
-              `<div class="skill-divider skill-divider-clickable" id="${dividerAnchorId}" data-card-url="${skillURL}" role="button" tabindex="0" aria-label="Open ${topicName}">`,
-              `  <div class="divider-number">${sectionNumber}</div>`,
-              '  <div class="divider-content">',
-              `    <div class="divider-topic">${topicName}</div>`,
-            );
-          } else {
-            dividerLines.push(
-              `<div class="skill-divider" id="${dividerAnchorId}">`,
-              `  <div class="divider-number">${sectionNumber}</div>`,
-              '  <div class="divider-content">',
-              `    <div class="divider-topic">${topicName}</div>`,
-            );
-          }
-
-          if (skillRef.contentSummary) {
-            const indent = '    ';
-            dividerLines.push(
-              `${indent}<div class="divider-context">📖 Contains: ${skillRef.contentSummary}</div>`,
-            );
-          }
-          // Add inclusion mode badge to divider (pill-style)
-          const indent = '    ';
-          dividerLines.push(
-            `${indent}<div class="divider-mode divider-mode-${mode}">${getModeLabel(mode)}</div>`,
-          );
-
-          // Close divider tags (no closing </a>)
-          dividerLines.push('  </div>', '</div>');
-
-          result += '\n' + dividerLines.join('\n') + '\n\n'; // ²¹³ Blank line before HTML, two newlines after to ensure markdown parsing resumes
-
-          // Add skill content with header normalization
-          if (mode === 'full' && skillRef.skill?.instructions) {
-            result += normalizeHeaders(skillRef.skill.instructions) + '\n\n';
-          } else if (mode === 'essential' && skillRef.essentials) {
-            result += normalizeHeaders(skillRef.essentials) + '\n\n';
-          }
-        }
-      }
-
-      // Add back matter
-      if (this.backMatter) {
-        result += this.backMatter;
-      }
-
-      // Return pure markdown - MarkdownField will render it
-      return result || undefined;
+      return computeSkillSetInstructions(this);
     },
   });
 
