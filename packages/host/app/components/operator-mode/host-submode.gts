@@ -3,6 +3,7 @@ import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
 import { getOwner } from '@ember/owner';
+import { cancel, next } from '@ember/runloop';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -13,7 +14,10 @@ import DeviceMobile from '@cardstack/boxel-icons/device-mobile';
 import DeviceTablet from '@cardstack/boxel-icons/device-tablet';
 import Globe from '@cardstack/boxel-icons/globe';
 import Refresh from '@cardstack/boxel-icons/refresh';
+import User from '@cardstack/boxel-icons/user';
+import World from '@cardstack/boxel-icons/world';
 import { SegmentedControl } from '@cardstack/pretui/components/segmented-control';
+import { gt } from '@cardstack/pretui/helpers';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 
 import { restartableTask } from 'ember-concurrency';
@@ -78,8 +82,8 @@ const PREVIEW_SIZES = [
 type Viewer = 'author' | 'visitor';
 
 const VIEWERS = [
-  { value: 'author', label: 'You' },
-  { value: 'visitor', label: 'Visitor' },
+  { value: 'author', label: 'You', icon: User },
+  { value: 'visitor', label: 'Visitor', icon: World },
 ];
 
 export default class HostSubmode extends Component<HostSubmodeSignature> {
@@ -103,6 +107,87 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   private setPreviewSize = (size: string) => {
     this.previewSize = size as PreviewSize;
   };
+
+  // How far the top bar has folded its preview pickers to fit the window:
+  // 0 shows both, 1 shows the viewer picker as icons (its labels kept as
+  // the radios' names), 2 also hides the size picker, and 3 also hides the
+  // viewer picker. 3 is only taken while previewing as the author, so a
+  // visitor's view can always be left.
+  @tracked private barFold = 0;
+
+  private get viewerDisplay() {
+    return this.barFold >= 1 ? 'icon' : 'text';
+  }
+
+  // Folds the pickers one step at a time while the bar's last control is
+  // cut off, and unfolds a step once there is room for what it hid. The
+  // room a step saved is measured as it is taken, since the bar's other
+  // controls, such as Open Site, come and go.
+  private fitBar = modifier((element: HTMLElement, [viewer]: [Viewer]) => {
+    let bar = element.parentElement;
+    if (!bar) {
+      return;
+    }
+    let maxFold = viewer === 'author' ? 3 : 2;
+    let saved: number[] = [];
+    let pending: { fold: number; slack: number } | undefined;
+    let timer: ReturnType<typeof next> | undefined;
+    // The room left on the bar. Counted from the controls' widths, since
+    // the last one is pushed to the end by an auto margin.
+    let slackOf = (bar: HTMLElement) => {
+      let style = getComputedStyle(bar);
+      let room =
+        bar.clientWidth -
+        parseFloat(style.paddingLeft) -
+        parseFloat(style.paddingRight);
+      let gap = parseFloat(style.columnGap) || 0;
+      let shown = Array.from(bar.children).filter(
+        (child) => child.getBoundingClientRect().width > 0,
+      );
+      for (let child of shown) {
+        room -= child.getBoundingClientRect().width;
+      }
+      return room - gap * Math.max(0, shown.length - 1);
+    };
+    let check = () => {
+      timer = undefined;
+      let slack = slackOf(bar!);
+      if (pending) {
+        saved[pending.fold] = slack - pending.slack;
+        pending = undefined;
+      }
+      let fold = this.barFold;
+      if (fold > maxFold) {
+        this.barFold = maxFold;
+      } else if (slack < 0 && fold < maxFold) {
+        pending = { fold: fold + 1, slack };
+        this.barFold = fold + 1;
+      } else if (
+        fold > 0 &&
+        saved[fold] !== undefined &&
+        slack >= saved[fold]
+      ) {
+        this.barFold = fold - 1;
+      } else {
+        return;
+      }
+      queue();
+    };
+    // Checks in the next run loop, once the bar has drawn the fold it just
+    // took.
+    let queue = () => {
+      timer ??= next(check);
+    };
+    // The observer checks once as it starts, after this render.
+    let observer = new ResizeObserver(queue);
+    observer.observe(bar);
+    return () => {
+      observer.disconnect();
+      if (timer) {
+        cancel(timer);
+      }
+    };
+  });
 
   private setViewer = (viewer: string) => {
     this.viewer = viewer as Viewer;
@@ -483,7 +568,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @value={{this.previewSize}}
           @onValueChange={{this.setPreviewSize}}
           @display='icon'
-          class='preview-size icons'
+          class='preview-control icon {{if (gt this.barFold 1) "folded"}}'
           data-test-preview-size
         />
         <SegmentedControl
@@ -491,7 +576,11 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           @options={{VIEWERS}}
           @value={{this.viewer}}
           @onValueChange={{this.setViewer}}
-          class='preview-size'
+          @display={{this.viewerDisplay}}
+          class='preview-control
+            {{this.viewerDisplay}}
+            {{if (gt this.barFold 2) "folded"}}'
+          {{this.fitBar this.viewer}}
           data-test-preview-viewer
         />
         {{#if this.showsOpenSiteButton}}
@@ -648,7 +737,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
 
       /* Pret UI's control on the dark bar: a dark well, the chosen
          segment a light face. */
-      .preview-size {
+      .preview-control {
         --inset: var(--boxel-dark);
         --card: var(--boxel-light);
         --card-foreground: var(--boxel-dark);
@@ -665,7 +754,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
       }
       /* The icons are 1em of the label size: near the 22px icons of the
          bar's buttons. */
-      .preview-size.icons {
+      .preview-control.icon {
         --boxel-ui-label-font-size: 1.125rem;
       }
 
@@ -711,12 +800,8 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
         }
       }
 
-      /* Too narrow for the size picker beside the bar's other controls. A
-         window this narrow shows about what Phone does anyway. */
-      @container (width < 32rem) {
-        .preview-size {
-          display: none;
-        }
+      .preview-control.folded {
+        display: none;
       }
 
       .publish-realm-button.publishing {
