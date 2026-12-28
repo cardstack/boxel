@@ -329,6 +329,30 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
     assert.strictEqual(body.tabIndex, 0, 'a disabled link does not count');
   });
 
+  test('a Drawer body takes a tab stop when its only control turns invisible in place', async function (assert) {
+    let state = new BodyState();
+    await render(
+      <template>
+        <Drawer @open={{true}} @onClose={{noop}} @label='Notes'>
+          <:default>
+            <button type='button' style={{if state.disabled HIDDEN}}>Edit</button>
+            <p style={{TALL}}>Text</p>
+          </:default>
+        </Drawer>
+      </template>,
+    );
+    let body = scrollBodies()[0]!;
+    // let the first measurements pass, so only the button can cause the next one
+    for (let i = 0; i < 5; i++) {
+      await new Promise(requestAnimationFrame);
+    }
+    assert.false(body.hasAttribute('tabindex'), 'Tab reaches the button');
+
+    state.disabled = true;
+    await waitUntil(() => body.hasAttribute('tabindex'));
+    assert.strictEqual(body.tabIndex, 0, 'an invisible button does not count');
+  });
+
   test('Popover is now a hybrid: defaultOpen + onOpenChange, uncontrolled still works', async function (assert) {
     let sink = new Sink();
     await render(<template>
