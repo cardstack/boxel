@@ -99,11 +99,16 @@ class RealmPuller extends RealmSyncBase {
 
     const localEdits = await this.findLocalEdits(
       remoteFiles.keys(),
+      localFiles,
       previousManifest,
     );
     const policy = this.pullOptions.localEditPolicy ?? 'refuse';
     if (localEdits.length > 0) {
       if (policy === 'refuse') {
+        if (this.options.dryRun) {
+          console.log(`[DRY RUN] ${describeLocalEdits(localEdits)}`);
+          return;
+        }
         throw new Error(describeLocalEdits(localEdits));
       }
       if (policy === 'prefer-local') {
@@ -116,14 +121,17 @@ class RealmPuller extends RealmSyncBase {
         );
       }
       for (const file of localEdits) console.log(`  ${file}`);
-      // Commit the local bytes to .boxel-history before any download writes
-      // over them, so --prefer-remote can be undone.
+      // Commit the local files to .boxel-history before any download writes,
+      // under either policy, so the state before the pull can be restored.
+      // When the history already matches them, nothing new is committed and
+      // its latest checkpoint holds them.
       if (!this.options.dryRun) {
-        const preCheckpoint = await checkpointManager.createCheckpoint(
-          'local',
-          localEdits.map((file) => ({ file, status: 'modified' as const })),
-          `Pre-pull checkpoint: ${localEdits.length} local file(s) not pushed`,
-        );
+        const preCheckpoint =
+          (await checkpointManager.createCheckpoint(
+            'local',
+            localEdits.map((file) => ({ file, status: 'modified' as const })),
+            `Pre-pull checkpoint: ${localEdits.length} local file(s) not pushed`,
+          )) ?? (await checkpointManager.getCheckpoints(1))[0];
         if (preCheckpoint) {
           console.log(
             `Checkpoint created before pull: ${preCheckpoint.shortHash} ` +
@@ -246,11 +254,15 @@ class RealmPuller extends RealmSyncBase {
   }
 
   // The realm files a download would write over a local file that differs
-  // from what the last sync recorded: its bytes changed since, or the last
-  // sync never saw it. A directory with no manifest for this realm has no
-  // record to compare against, so nothing in it counts as an edit.
+  // from what the last sync recorded: its bytes changed since, it can't be
+  // read, or the last sync never saw it. Only a file the local listing
+  // includes can be unseen: push and sync record no file the listing
+  // ignores, so a missing entry for one says nothing about edits. A
+  // directory with no manifest for this realm has no record to compare
+  // against, so nothing in it counts as an edit.
   private async findLocalEdits(
     remotePaths: Iterable<string>,
+    localFiles: Map<string, string>,
     manifest: SyncManifest | null,
   ): Promise<string[]> {
     if (manifest?.realmUrl !== this.normalizedRealmUrl) return [];
@@ -259,13 +271,16 @@ class RealmPuller extends RealmSyncBase {
         const localPath = path.join(this.options.localDir, relativePath);
         if (!(await pathExists(localPath))) return null;
         const recorded = manifest.files[relativePath];
-        if (
-          recorded === undefined ||
-          (await computeFileHash(localPath)) !== recorded
-        ) {
+        if (recorded === undefined) {
+          return localFiles.has(relativePath) ? relativePath : null;
+        }
+        let hash: string;
+        try {
+          hash = await computeFileHash(localPath);
+        } catch {
           return relativePath;
         }
-        return null;
+        return hash !== recorded ? relativePath : null;
       }),
     );
     return edits.filter((f): f is string => f !== null);
@@ -332,7 +347,8 @@ function describeLocalEdits(edits: string[]): string {
   return [
     `${edits.length} local file(s) changed since the last sync and would be overwritten:`,
     ...lines,
-    'Push them first, or rerun with --prefer-local to keep them and pull the rest,',
+    'Reconcile them with `boxel realm sync` (or push them, if the realm has not changed them),',
+    'or rerun with --prefer-local to keep them and pull the rest,',
     'or --prefer-remote to overwrite them (a .boxel-history checkpoint keeps their current content).',
   ].join('\n');
 }
