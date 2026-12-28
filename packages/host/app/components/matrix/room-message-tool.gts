@@ -172,6 +172,8 @@ interface FileDiff {
 interface ResultCardLoad {
   messageTool: MessageTool;
   url: string;
+  // the live card id it took a store reference to, if any
+  referencedId?: string;
   // its store reference, if it took one, has been dropped
   released: boolean;
   promise: Promise<{ card: CardDef; isRealmCard: boolean } | undefined>;
@@ -658,8 +660,22 @@ export default class RoomMessageTool extends Component<Signature> {
       messageTool,
       messageTool.toolResultFileDef?.url,
     );
+    // A code change resets the store and loads every referenced card again
+    // as a new instance, so a live card is read from the store each time,
+    // falling back to the instance the load returned.
+    let { store } = this;
+    let shown = {
+      get card(): CardDef | undefined {
+        let id = load?.referencedId;
+        let current = id ? store.peek(id) : undefined;
+        return isCardInstance(current) ? (current as CardDef) : state.card;
+      },
+      get isRealmCard() {
+        return state.isRealmCard;
+      },
+    };
     if (!load) {
-      return state;
+      return shown;
     }
     let isTornDown = false;
     on.cleanup(() => {
@@ -683,7 +699,7 @@ export default class RoomMessageTool extends Component<Signature> {
         }
       });
     }
-    return state;
+    return shown;
   });
 
   // The result card's load, kept across re-runs of `toolResultCard`. The
@@ -713,33 +729,42 @@ export default class RoomMessageTool extends Component<Signature> {
       messageTool,
       url,
       released: false,
-      promise: messageTool.getCommandResultCard().then(
-        (result) => {
-          if (!result && isTesting()) {
-            console.log(
-              `[tool-result-card] result card load for tool call ${messageTool.toolRequest.id} produced no card`,
-            );
-          }
-          // A newer load, or this component's teardown, replaced this one.
-          if (!result || load.released || this.resultCardLoad !== load) {
-            return undefined;
-          }
-          if (result.card.id) {
-            this.store.addReference(result.card.id);
-          }
-          load.result = result;
-          return result;
-        },
-        (error) => {
-          // A load that throws leaves the result card hidden, so say so rather
-          // than leave a timed-out test with no trace of the failure.
+      promise: messageTool
+        .getCommandResultCard()
+        .catch((error) => {
+          // A load that throws leaves the result card hidden, so say so
+          // rather than leave a timed-out test with no trace of the failure.
           console.warn(
             `[tool-result-card] result card load for tool call ${messageTool.toolRequest.id} failed after ${Math.round(performance.now() - loadStartedAt)}ms:`,
             error,
           );
           return undefined;
-        },
-      ),
+        })
+        .then((result) => {
+          if (!result) {
+            if (isTesting()) {
+              console.log(
+                `[tool-result-card] result card load for tool call ${messageTool.toolRequest.id} produced no card`,
+              );
+            }
+            // Forgotten, so the next run of the resource tries again: a
+            // download can fail on a poor connection.
+            if (this.resultCardLoad === load) {
+              this.resultCardLoad = undefined;
+            }
+            return undefined;
+          }
+          // A newer load, or this component's teardown, replaced this one.
+          if (load.released || this.resultCardLoad !== load) {
+            return undefined;
+          }
+          if (result.card.id) {
+            load.referencedId = result.card.id;
+            this.store.addReference(result.card.id);
+          }
+          load.result = result;
+          return result;
+        }),
     };
     this.resultCardLoad = load;
     return load;
@@ -750,9 +775,8 @@ export default class RoomMessageTool extends Component<Signature> {
       return;
     }
     load.released = true;
-    let id = load.result?.card.id;
-    if (id) {
-      this.store.dropReference(id);
+    if (load.referencedId) {
+      this.store.dropReference(load.referencedId);
     }
   }
 

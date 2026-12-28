@@ -4300,6 +4300,9 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
         return originalDownload(serializedFile);
       }
       downloads.push(firstName);
+      if (downloads.length === 1) {
+        throw new Error('the first download fails');
+      }
       return {
         data: {
           id: deletedCardId,
@@ -4365,12 +4368,23 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
         { type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE },
       );
     postResult('First');
+    await waitUntil(() => downloads.length === 1, {
+      timeout: TOOL_RESULT_TIMEOUT_MS,
+    });
+    await settled();
+
+    // the failed download is tried again on the next room event
+    simulateRemoteMessage(roomId, '@testuser:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'Another message in the same room',
+      format: 'org.matrix.custom.html',
+    });
     await waitForToolResult('[data-test-boxel-tool-call-result]');
     await settled();
 
     simulateRemoteMessage(roomId, '@testuser:localhost', {
       msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
-      body: 'Another message in the same room',
+      body: 'A third message in the same room',
       format: 'org.matrix.custom.html',
     });
     await settled();
@@ -4385,7 +4399,11 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
     });
     await settled();
 
-    assert.deepEqual(downloads, ['First'], 'the result is downloaded once');
+    assert.deepEqual(
+      downloads,
+      ['First', 'First'],
+      'a failed download is tried once more, and a loaded result is not downloaded again',
+    );
     assert.deepEqual(
       deserializations,
       ['First'],
@@ -4508,6 +4526,32 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
       baseline + 1,
       'the new result file replaces the reference rather than adding one',
     );
+
+    // A code change replaces every instance in the store; the result follows
+    // the new one.
+    store.refreshReferencesForCodeChange();
+    await waitUntil(
+      () => {
+        let current = store.peek(cardId) as { firstName?: string } | undefined;
+        return current?.firstName === 'Fadhlan';
+      },
+      { timeout: TOOL_RESULT_TIMEOUT_MS },
+    );
+    simulateRemoteMessage(roomId, '@testuser:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'A message after the code change',
+      format: 'org.matrix.custom.html',
+    });
+    await settled();
+    (store.peek(cardId) as unknown as { firstName: string }).firstName =
+      'Fadhlan Edited';
+    await settled();
+    assert
+      .dom('[data-test-boxel-tool-call-result]')
+      .containsText(
+        'Fadhlan Edited',
+        "after a code change the result shows the store's current instance",
+      );
   });
 
   test<TestContextWithSave>('rendering a tool result that snapshots a card already in the store leaves the live instance untouched', async function (assert) {
