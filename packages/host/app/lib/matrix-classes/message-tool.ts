@@ -414,9 +414,6 @@ export default class MessageTool {
       return undefined;
     }
     try {
-      if (!this.toolResultFileDef) {
-        return undefined;
-      }
       let cardDoc = await this.matrixService.downloadCardFileDef(
         this.toolResultFileDef,
       );

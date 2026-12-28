@@ -172,6 +172,8 @@ interface FileDiff {
 interface ResultCardLoad {
   messageTool: MessageTool;
   url: string;
+  // its store reference, if it took one, has been dropped
+  released: boolean;
   promise: Promise<{ card: CardDef; isRealmCard: boolean } | undefined>;
   result?: { card: CardDef; isRealmCard: boolean };
 }
@@ -656,14 +658,24 @@ export default class RoomMessageTool extends Component<Signature> {
       messageTool,
       messageTool.toolResultFileDef?.url,
     );
-    if (load?.result) {
+    if (!load) {
+      return state;
+    }
+    let isTornDown = false;
+    on.cleanup(() => {
+      isTornDown = true;
+      // Released here, after render, rather than when a newer load replaces
+      // it during the resource's run: dropping a store reference writes the
+      // store's tracked save state, which the same render may already have
+      // read.
+      if (this.resultCardLoad !== load) {
+        this.releaseResultCard(load);
+      }
+    });
+    if (load.result) {
       state.isRealmCard = load.result.isRealmCard;
       state.card = load.result.card;
-    } else if (load) {
-      let isTornDown = false;
-      on.cleanup(() => {
-        isTornDown = true;
-      });
+    } else {
       load.promise.then((result) => {
         if (!isTornDown && result) {
           state.isRealmCard = result.isRealmCard;
@@ -691,7 +703,8 @@ export default class RoomMessageTool extends Component<Signature> {
     if (current?.messageTool === messageTool && current.url === url) {
       return current;
     }
-    this.releaseResultCard();
+    // The replaced load is released by the cleanup of the runs that used it.
+    this.resultCardLoad = undefined;
     if (!url) {
       return undefined;
     }
@@ -699,6 +712,7 @@ export default class RoomMessageTool extends Component<Signature> {
     let load: ResultCardLoad = {
       messageTool,
       url,
+      released: false,
       promise: messageTool.getCommandResultCard().then(
         (result) => {
           if (!result && isTesting()) {
@@ -706,8 +720,8 @@ export default class RoomMessageTool extends Component<Signature> {
               `[tool-result-card] result card load for tool call ${messageTool.toolRequest.id} produced no card`,
             );
           }
-          // A newer load, or this component's teardown, released this one.
-          if (!result || this.resultCardLoad !== load) {
+          // A newer load, or this component's teardown, replaced this one.
+          if (!result || load.released || this.resultCardLoad !== load) {
             return undefined;
           }
           if (result.card.id) {
@@ -731,9 +745,12 @@ export default class RoomMessageTool extends Component<Signature> {
     return load;
   }
 
-  private releaseResultCard() {
-    let id = this.resultCardLoad?.result?.card.id;
-    this.resultCardLoad = undefined;
+  private releaseResultCard(load: ResultCardLoad | undefined) {
+    if (!load || load.released) {
+      return;
+    }
+    load.released = true;
+    let id = load.result?.card.id;
     if (id) {
       this.store.dropReference(id);
     }
@@ -2883,7 +2900,8 @@ export default class RoomMessageTool extends Component<Signature> {
 
   willDestroy() {
     super.willDestroy();
-    this.releaseResultCard();
+    this.releaseResultCard(this.resultCardLoad);
+    this.resultCardLoad = undefined;
     clearTimeout(this.pauseTimer);
     let id = this.toolCallId;
     if (id && this.toolService.liveRunToolIds.has(id)) {

@@ -4396,15 +4396,117 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
       .containsText('First', 'the tool result still shows its card');
 
     postResult('Second');
-    await waitUntil(() =>
-      document
-        .querySelector('[data-test-boxel-tool-call-result]')
-        ?.textContent?.includes('Second'),
+    await waitUntil(
+      () =>
+        document
+          .querySelector('[data-test-boxel-tool-call-result]')
+          ?.textContent?.includes('Second'),
+      { timeout: TOOL_RESULT_TIMEOUT_MS },
     );
     assert.deepEqual(
       deserializations,
       ['First', 'Second'],
       'a new result file loads its own card',
+    );
+  });
+
+  // A result naming a saved card holds one store reference to the live card
+  // for as long as it shows it, also across a new result file for the call.
+  test('a tool result naming a saved card holds one reference to the live card', async function (assert) {
+    let roomId = await renderAiAssistantPanel();
+    let cardId = `${testRealmURL}Person/fadhlan`;
+    let matrixService = getService('matrix-service');
+    let originalDownload =
+      matrixService.downloadCardFileDef.bind(matrixService);
+    matrixService.downloadCardFileDef = async (serializedFile) => {
+      let firstName = serializedFile.url.match(/snapshot-(\w+)$/)?.[1];
+      if (!firstName) {
+        return originalDownload(serializedFile);
+      }
+      return {
+        data: {
+          id: cardId,
+          type: 'card',
+          attributes: { firstName },
+          meta: {
+            adoptsFrom: { module: `${testRealmURL}person`, name: 'Person' },
+          },
+        },
+      } as unknown as LooseSingleCardDocument;
+    };
+    let store = getService('store');
+    let baseline = store.getReferenceCount(cardId);
+    let originalAddReference = store.addReference.bind(store);
+    let referencesAdded = 0;
+    store.addReference = (...args: Parameters<typeof originalAddReference>) => {
+      if (args[0] === cardId) {
+        referencesAdded++;
+      }
+      return originalAddReference(...args);
+    };
+
+    let commandRequestId = 'saved-card-request-id';
+    simulateRemoteMessage(roomId, '@aibot:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'Showing the card',
+      format: 'org.matrix.custom.html',
+      isStreamingFinished: true,
+      [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+        {
+          id: commandRequestId,
+          name: 'showCard',
+          arguments: JSON.stringify({ attributes: { cardId } }),
+        },
+      ],
+    });
+    let postResult = (firstName: string) =>
+      simulateRemoteMessage(
+        roomId,
+        '@aibot:localhost',
+        {
+          msgtype: APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
+          commandRequestId,
+          'm.relates_to': {
+            rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+            key: 'applied',
+            event_id: 'bot-message-event-id',
+          },
+          data: {
+            card: {
+              url: `mxc://mock-server/snapshot-${firstName}`,
+              sourceUrl: cardId,
+              name: firstName,
+              contentType: 'application/vnd.card+json',
+            },
+          },
+        },
+        { type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE },
+      );
+
+    postResult('StaleOne');
+    await waitForToolResult('[data-test-boxel-tool-call-result]');
+    await settled();
+    assert
+      .dom('[data-test-boxel-tool-call-result]')
+      .containsText('Fadhlan', 'the result shows the live card');
+    assert.strictEqual(
+      store.getReferenceCount(cardId),
+      baseline + 1,
+      'the result holds one reference to the live card',
+    );
+
+    postResult('StaleTwo');
+    await waitUntil(() => referencesAdded === 2, {
+      timeout: TOOL_RESULT_TIMEOUT_MS,
+    });
+    await settled();
+    assert
+      .dom('[data-test-boxel-tool-call-result]')
+      .containsText('Fadhlan', 'the new result still shows the live card');
+    assert.strictEqual(
+      store.getReferenceCount(cardId),
+      baseline + 1,
+      'the new result file replaces the reference rather than adding one',
     );
   });
 
