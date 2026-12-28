@@ -2103,6 +2103,9 @@ importers:
       '@cardstack/bxl':
         specifier: workspace:*
         version: link:../bxl
+      '@cardstack/choreo':
+        specifier: workspace:*
+        version: link:../choreo
       '@cardstack/local-types':
         specifier: workspace:*
         version: link:../local-types
@@ -2175,6 +2178,9 @@ importers:
       eslint-plugin-prettier:
         specifier: 'catalog:'
         version: 5.5.7(@types/eslint@8.56.12)(eslint-config-prettier@10.1.8(eslint@10.15.0(supports-color@8.1.1)))(eslint@10.15.0(supports-color@8.1.1))(prettier@3.8.4)
+      glimmer-motion:
+        specifier: workspace:*
+        version: link:../glimmer-motion
       lodash-es:
         specifier: 'catalog:'
         version: 4.18.1
