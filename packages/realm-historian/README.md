@@ -262,6 +262,9 @@ DELETE FROM realm_history_state WHERE realm_id = '<realm id>';
 A `delete-realm` event whose realm still has its registry row removes
 nothing, and logs an error.
 
+Restoring a lost or corrupted repo from the backups, and catching a realm up
+after a long outage, are in [RESTORING.md](RESTORING.md).
+
 A realm created again at the same URL gets a new registry id, and so a new
 repo that starts with its own `Initial snapshot`.
 

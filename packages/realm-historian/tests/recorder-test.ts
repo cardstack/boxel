@@ -1,7 +1,9 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { spawn } from 'node:child_process';
 import {
   appendFile,
+  cp,
   mkdir,
   mkdtemp,
   readdir,
@@ -61,6 +63,7 @@ import {
 } from '../src/telemetry.ts';
 
 const HOLDER = 'recorder-test-task';
+const RESTORE = join(import.meta.dirname, '..', 'scripts', 'restore.ts');
 const ALICE = '@alice:localhost';
 const BOB = '@bob:localhost';
 const AGENT = 'anthropic/claude-sonnet';
@@ -327,6 +330,25 @@ module('recorder', (hooks) => {
       { bind: [realm.id] },
     );
     return row.status as string;
+  }
+
+  // Runs `scripts/restore.ts` for the realm as an operator does.
+  async function restore(): Promise<{ code: number | null; log: string }> {
+    let child = spawn(
+      process.execPath,
+      [RESTORE, realm.url, `--historyRoot=${historyRoot}`],
+      {
+        env: { ...process.env, NODE_NO_WARNINGS: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    let log = '';
+    child.stdout.on('data', (chunk) => (log += chunk));
+    child.stderr.on('data', (chunk) => (log += chunk));
+    let code = await new Promise<number | null>((resolve) =>
+      child.once('exit', resolve),
+    );
+    return { code, log };
   }
 
   async function pathState(): Promise<
@@ -1251,6 +1273,166 @@ module('recorder', (hooks) => {
     assert.true(fatals[0] instanceof LeaseLostError);
     assert.strictEqual(target.state, 'stopped');
     assert.strictEqual(await statusOf(), 'ok');
+  });
+
+  test('a lost repo stalls only its realm, and the other realms record on', async (assert) => {
+    let io = new Semaphore(4);
+    let target = recorder({ io });
+    await recordInitial(target);
+
+    let otherDir = join(root, 'other-realm');
+    await mkdir(otherDir, { recursive: true });
+    let other = await insertRealm(database.db, {
+      url: 'http://localhost:4201/test-user/other-realm/',
+    });
+    let otherRecorder = new Recorder({
+      db: database.db,
+      realm: { id: other.id, url: other.url, directory: otherDir, shard: 0 },
+      historyRoot,
+      holder: HOLDER,
+      io,
+      onFatal: (error) => fatals.push(error),
+    });
+    recorders.push(otherRecorder);
+
+    await rm(gitDir, { recursive: true, force: true });
+
+    let lost = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"after the loss"}')],
+      occurredAt: at(0),
+    });
+    await writeFile(join(otherDir, 'note.json'), '{"n":1}');
+    let otherWrite = await appendEvent(database.db, other, {
+      author: BOB,
+      changes: [
+        {
+          path: 'note.json',
+          status: 'A',
+          contentHash: computeContentHash('{"n":1}'),
+          size: 7,
+        },
+      ],
+      occurredAt: at(0),
+    });
+    await target.record(lost);
+    await otherRecorder.record(otherWrite);
+    target.tick(T0 + quietPeriodMs);
+    otherRecorder.tick(T0 + quietPeriodMs);
+    await target.settled();
+    await otherRecorder.settled();
+
+    assert.strictEqual(target.state, 'stalled');
+    assert.deepEqual(fatals, [], 'the task carries on');
+    let [row] = await database.db.execute(
+      `SELECT status, stalled_reason FROM realm_history_state WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    assert.strictEqual(row.status, 'stalled');
+    assert.true(
+      String(row.stalled_reason).length > 0,
+      `the reason is kept (${row.stalled_reason})`,
+    );
+    assert.strictEqual(otherRecorder.state, 'running');
+    let otherGitDir = repoPath(historyRoot, other.id);
+    let [otherRevision] = await readRevisions(otherGitDir, [MAIN_REF]);
+    assert.strictEqual(
+      (
+        await runGit(otherGitDir, ['show', `${otherRevision.id}:note.json`])
+      ).toString(),
+      '{"n":1}',
+      'the other realm recorded its write',
+    );
+    // The stalled recorder had written the write's objects to a directory
+    // that is no longer a repo.
+    await rm(gitDir, { recursive: true, force: true });
+  });
+
+  test('a repo restored from a backup records the events after its HEAD again, once scripts/restore.ts points the state at it', async (assert) => {
+    let target = recorder();
+    await recordInitial(target);
+    let second = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"backed up"}')],
+      occurredAt: at(0),
+    });
+    await feed(target, [second], T0 + quietPeriodMs);
+    let backupHead = await readMain(gitDir);
+    let backup = join(root, 'backup.git');
+    await cp(gitDir, backup, { recursive: true });
+
+    let third = await event({
+      author: BOB,
+      changes: [await put('b.json', '{"b":1}', 'A')],
+      occurredAt: at(60_000),
+    });
+    let fourth = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"lost"}')],
+      occurredAt: at(120_000),
+    });
+    await feed(target, [third], T0 + 60_000 + quietPeriodMs);
+    await feed(target, [fourth], T0 + 120_000 + quietPeriodMs);
+
+    let refused = await restore();
+    assert.strictEqual(refused.code, 1, 'a realm that records is refused');
+    assert.true(refused.log.includes("isn't stalled"), refused.log);
+
+    await rm(gitDir, { recursive: true, force: true });
+    let fifth = await event({
+      author: BOB,
+      changes: [await put(PATH, '{"v":"after the loss"}')],
+      occurredAt: at(180_000),
+    });
+    await feed(target, [fifth], T0 + 180_000 + quietPeriodMs);
+    assert.strictEqual(target.state, 'stalled');
+
+    await rm(gitDir, { recursive: true, force: true });
+    await cp(backup, gitDir, { recursive: true });
+    let run = await restore();
+    assert.strictEqual(run.code, 0, `the script succeeds (log: ${run.log})`);
+    assert.true(run.log.includes('events to record again: 3'), run.log);
+    let [row] = await database.db.execute(
+      `SELECT status, stalled_reason, gap_pending FROM realm_history_state
+       WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    assert.deepEqual(
+      { ...row },
+      { status: 'ok', stalled_reason: null, gap_pending: true },
+    );
+    assert.deepEqual(await state(), {
+      cursorSeq: second.seq,
+      head: backupHead!,
+    });
+    assert.deepEqual(await pathState(), {
+      [PATH]: {
+        hash: computeContentHash('{"v":"backed up"}'),
+        size: '{"v":"backed up"}'.length,
+        object: (
+          await git(gitDir, 'rev-parse', `${backupHead}:${PATH}`)
+        ).trim(),
+      },
+    });
+
+    // A task that takes the realm over reads its events from the cursor.
+    let again = recorder();
+    await feed(again, [third], T0 + 60_000 + quietPeriodMs);
+    await feed(again, [fourth], T0 + 120_000 + quietPeriodMs);
+    await feed(again, [fifth], T0 + 180_000 + quietPeriodMs);
+    assert.strictEqual(again.state, 'running');
+    let head = (await readMain(gitDir))!;
+    assert.strictEqual(await show(head, PATH), '{"v":"after the loss"}');
+    assert.strictEqual(await show(head, 'b.json'), '{"b":1}');
+    let revisions = await history();
+    assert.strictEqual(revisions[1].id, backupHead, 'built on the backup');
+    assert.deepEqual(await coveredSeqs(revisions.slice(2)), [
+      [third.seq],
+      [fourth.seq],
+      [fifth.seq],
+    ]);
+    assert.deepEqual(await state(), { cursorSeq: fifth.seq, head });
+    assert.deepEqual(fatals, []);
   });
 
   test('an event queued while its recorder loads survives the cursor moving under the load', async (assert) => {
