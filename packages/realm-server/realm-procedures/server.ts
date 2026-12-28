@@ -7,6 +7,7 @@
 // both.
 
 import type { OAuthScope } from '@cardstack/runtime-common/oauth-route-admission';
+import type { CreateOAuthTabAuth } from '@cardstack/runtime-common/oauth-tab-token';
 import {
   executeProcedure,
   type Executed,
@@ -17,9 +18,11 @@ import type {
   RealmPermissions,
   ReportRunChange,
 } from '@cardstack/runtime-common';
+import type { RateLimitStore } from '@cardstack/runtime-common';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { clear, type ClearHost } from './clear.ts';
 import type { FederatedRealms } from './federated-realms.ts';
+import type { SkillValidations } from './procedures/validate-skills.ts';
 import type { ServerClearance } from './clearance.ts';
 import type {
   AdmittedRequester,
@@ -57,6 +60,15 @@ export type RealmServerDeps = CreateRoutesArgs & {
     userId: string,
     permissions: RealmPermissions,
   ) => string;
+  // The counters the client telemetry route rate-limits beacons from nobody
+  // with (`procedures/client-telemetry.ts`).
+  telemetryRateLimitStore: RateLimitStore;
+  // What the skill validation route keeps between calls
+  // (`procedures/validate-skills.ts`).
+  skillValidations: SkillValidations;
+  // Mints the tab tokens a prerender tab reads realms with for an OAuth
+  // caller (`lib/oauth-tab-token.ts`), bound to the caller's grant.
+  createOAuthTabAuth: CreateOAuthTabAuth;
 };
 
 // Runs a realm-server procedure for a call: cleared by the realm server's

@@ -138,6 +138,17 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
     },
   },
   'run-staged': { code: 'run-staged', id: `${REALM}_indexing-errors` },
+  'not-a-run': { code: 'not-a-run', title: 'Forbidden' },
+  'invalid-automation-query': { code: 'invalid-automation-query' },
+  'run-refused': {
+    code: 'run-refused',
+    error: {
+      status: 409,
+      code: 'overlay-changed',
+      title: 'Conflict',
+      detail: 'The run staged another write while its commit was starting',
+    },
+  },
   'index-unavailable': { code: 'index-unavailable' },
   'rate-limited': { code: 'rate-limited', retryAfterSeconds: 7 },
   'count-unavailable': { code: 'count-unavailable' },
@@ -199,9 +210,10 @@ void noRefusalCarriesAResponse;
 // write's own refusal, worded as the card routes word theirs, a file write's
 // own refusal, worded as the file write routes word theirs, an empty lint
 // source, worded as the lint route's own 400, a run
-// refused a report for what it staged, worded as the route's own 406, and the
-// index being unavailable, worded as any failure's 500, which the inverse
-// cannot tell from a route's answer.
+// refused a report for what it staged, worded as the route's own 406, the
+// run routes' and automation views' refusals, worded as those routes word
+// theirs, and the index being unavailable, worded as any failure's 500, which
+// the inverse cannot tell from a route's answer.
 const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'invalid-input',
   'not-found',
@@ -220,6 +232,9 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'invalid-query',
   'invalid-capability-check',
   'empty-lint-source',
+  'not-a-run',
+  'invalid-automation-query',
+  'run-refused',
 ]);
 
 // The reasons whose response carries the refusal's message: as its text
@@ -408,6 +423,58 @@ const tests = Object.freeze({
     });
   },
 
+  "a run route's refusal is worded as the run routes word theirs": async (
+    assert,
+  ) => {
+    let bodyOf = async (reason: RefusalReason, message: string) => {
+      let response = httpResponseFor(refusal(reason, message), {
+        requestContext: context(),
+      });
+      return {
+        status: response.status,
+        type: response.headers.get('content-type'),
+        body: await response.text(),
+      };
+    };
+    // A route that titles its call refusal says so; one that doesn't
+    // carries no title.
+    assert.deepEqual(
+      await bodyOf({ code: 'not-a-run', title: 'Forbidden' }, 'Only a run'),
+      {
+        status: 403,
+        type: SupportedMimeType.JSONAPI,
+        body: '{"errors":[{"status":"403","code":"not-a-run","title":"Forbidden","detail":"Only a run"}]}',
+      },
+    );
+    assert.deepEqual(await bodyOf({ code: 'not-a-run' }, 'Only a run'), {
+      status: 403,
+      type: SupportedMimeType.JSONAPI,
+      body: '{"errors":[{"status":"403","code":"not-a-run","detail":"Only a run"}]}',
+    });
+    assert.deepEqual(
+      await bodyOf(
+        {
+          code: 'run-refused',
+          error: { status: 413, code: 'too-large', detail: 'Too big' },
+        },
+        'Too big',
+      ),
+      {
+        status: 413,
+        type: SupportedMimeType.JSONAPI,
+        body: '{"errors":[{"status":"413","code":"too-large","detail":"Too big"}]}',
+      },
+    );
+    assert.deepEqual(
+      await bodyOf({ code: 'invalid-automation-query' }, 'Name an automation'),
+      {
+        status: 400,
+        type: SupportedMimeType.JSON,
+        body: '{"errors":[{"status":"400","detail":"Name an automation"}]}',
+      },
+    );
+  },
+
   'an OAuth refusal is a JSON error with its challenge, by reason': async (
     assert,
   ) => {
@@ -429,6 +496,9 @@ const tests = Object.freeze({
         | 'card-write-refused'
         | 'file-write-refused'
         | 'run-staged'
+        | 'not-a-run'
+        | 'invalid-automation-query'
+        | 'run-refused'
         | 'index-unavailable'
         | 'rate-limited'
         | 'count-unavailable'

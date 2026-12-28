@@ -1193,6 +1193,17 @@ export function writeResult(
         ...(result.meta.baseMatched === undefined
           ? {}
           : { baseMatched: result.meta.baseMatched }),
+        // So a caller learns of a misspelled field from the write itself
+        // rather than from a card that is missing a value.
+        ...(result.meta.droppedAttributes
+          ? { droppedAttributes: result.meta.droppedAttributes }
+          : {}),
+        ...(result.meta.droppedRelationships
+          ? { droppedRelationships: result.meta.droppedRelationships }
+          : {}),
+        ...(result.meta.droppedFieldsTruncated
+          ? { droppedFieldsTruncated: result.meta.droppedFieldsTruncated }
+          : {}),
       },
     },
   };

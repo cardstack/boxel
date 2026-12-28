@@ -11,12 +11,15 @@ import { NO_DOCS } from '../src/docs.ts';
 import {
   realmAccessWith,
   type AtomicWriteInput,
+  type JsonApiResource,
   type LintInput,
   type LintReport,
   type Outcome,
   type RealmAccess,
 } from '../src/realm-access.ts';
+import { MAX_SYNTAX_FINDINGS } from '../src/lint-step.ts';
 import type { Limits, McpCallReport, McpCaller } from '../src/types.ts';
+import { CHECK_NEXT } from '../src/write-check.ts';
 import { ANSWER_MARGIN_MS } from '../src/write-core.ts';
 import {
   EXISTING_PATH_NEXT,
@@ -40,12 +43,18 @@ async function create(
     lint = async (input: LintInput): Promise<Outcome<LintReport>> =>
       clean(input),
     atomicWrite,
+    readFile,
+    findings = [],
     limits = DEFAULT_LIMITS,
     workspace = NOTES,
     deadline = Infinity,
   }: {
     lint?: (input: LintInput) => Promise<Outcome<LintReport>>;
     atomicWrite?: RealmAccess['atomicWrite'];
+    // What a read answers; by default, the file as it was sent.
+    readFile?: RealmAccess['readFile'];
+    // What indexing the write found.
+    findings?: JsonApiResource[];
     limits?: Limits;
     workspace?: unknown;
     deadline?: number;
@@ -53,6 +62,7 @@ async function create(
 ) {
   let linted: LintInput[] = [];
   let sent: AtomicWriteInput[] = [];
+  let read: string[] = [];
   let report: McpCallReport = {};
   let result = await createFilesTool.call(
     { workspace, files },
@@ -74,10 +84,32 @@ async function create(
                 })),
               };
         },
+        async readFile(input, caller) {
+          read.push(input.url);
+          if (readFile) {
+            return readFile(input, caller);
+          }
+          let content = sent
+            .flatMap(({ operations }) => operations)
+            .find(({ href }) => href === input.url)?.data?.attributes?.content;
+          return typeof content === 'string'
+            ? {
+                url: input.url,
+                content,
+                contentType: 'text/plain',
+                version: 'v1',
+              }
+            : { refused: 'not-found', message: `${input.url} not found` };
+        },
         async indexingErrors(input) {
           return {
-            data: [],
-            meta: { write: { touchedBy: input.touchedBy, outcome: 'clean' } },
+            data: findings,
+            meta: {
+              writes: [input.touchedBy ?? []].flat().map((touchedBy) => ({
+                touchedBy,
+                outcome: findings.length ? 'errors' : 'clean',
+              })),
+            },
           };
         },
       }),
@@ -91,6 +123,7 @@ async function create(
     answer: result.structuredContent as Record<string, any>,
     linted,
     sent,
+    read,
     report,
   };
 }
@@ -168,8 +201,102 @@ test('saves what autofix left, and answers the files it changed as saved', async
     sent[0]!.operations.map(({ data }) => data?.attributes?.content),
     [fixedText, 'export const a = 1;\n'],
   );
-  assert.deepEqual(answer.fixed, [{ path: 'person.gts', content: fixedText }]);
+  assert.deepEqual(answer.fixed, [
+    { path: 'person.gts', content: fixedText, etag: 'v1' },
+  ]);
   assert.equal(answer.checks, 'ok');
+});
+
+test('reads each .json and each file autofix changed back, and answers those stored with other text in fixed, with their versions', async () => {
+  let fixedText = `${PERSON_GTS.replace(/'/g, '"')}`;
+  let card = '{"data":{"attributes":{"name":"Ada"}}}';
+  let stored = `{\n  "data": {\n    "type": "card",\n    "attributes": {\n      "name": "Ada"\n    }\n  }\n}`;
+  let { answer, read } = await create(
+    [
+      { path: 'Person/ada.json', content: card },
+      { path: 'person.gts', content: PERSON_GTS },
+      { path: 'data.json', content: '{"a":1}' },
+      { path: 'notes.md', content: '# Notes' },
+    ],
+    {
+      lint: async (input) =>
+        input.filename === 'person.gts'
+          ? { output: fixedText, fixed: true, messages: [] }
+          : clean(input),
+      readFile: async ({ url }) => ({
+        url,
+        content: url.endsWith('ada.json')
+          ? stored
+          : url.endsWith('.gts')
+            ? fixedText
+            : '{"a":1}',
+        contentType: 'application/json',
+        version: `version-of-${url.slice(NOTES.length)}`,
+      }),
+    },
+  );
+  assert.deepEqual(read, [
+    `${NOTES}Person/ada.json`,
+    `${NOTES}person.gts`,
+    `${NOTES}data.json`,
+  ]);
+  assert.deepEqual(answer.fixed, [
+    {
+      path: 'Person/ada.json',
+      content: stored,
+      etag: 'version-of-Person/ada.json',
+    },
+    { path: 'person.gts', content: fixedText, etag: 'version-of-person.gts' },
+  ]);
+  assert.equal(answer.checks, 'ok');
+});
+
+test('a .json whose read back fails is answered in fixed by its path, and the write as saved', async () => {
+  let { answer } = await create(
+    [
+      { path: 'a.json', content: '{}' },
+      { path: 'b.json', content: '{}' },
+      { path: 'c.json', content: '{}' },
+    ],
+    {
+      readFile: async ({ url }) => {
+        if (url.endsWith('a.json')) {
+          return { refused: 'unavailable', message: 'down' };
+        }
+        if (url.endsWith('b.json')) {
+          throw new Error('boom');
+        }
+        return {
+          url,
+          content: '{}',
+          contentType: 'application/json',
+          truncated: true,
+        };
+      },
+    },
+  );
+  assert.deepEqual(answer.saved, [
+    { path: 'a.json' },
+    { path: 'b.json' },
+    { path: 'c.json' },
+  ]);
+  assert.deepEqual(answer.fixed, [
+    { path: 'a.json' },
+    { path: 'b.json' },
+    { path: 'c.json' },
+  ]);
+  assert.equal(answer.checks, 'ok');
+});
+
+test('a read back that never answers stops within the time the call has left', async () => {
+  let started = Date.now();
+  let { answer } = await create([{ path: 'a.json', content: '{}' }], {
+    readFile: () => new Promise(() => {}),
+    deadline: started + ANSWER_MARGIN_MS + 200,
+  });
+  assert.ok(Date.now() - started < ANSWER_MARGIN_MS, 'answered in time');
+  assert.deepEqual(answer.saved, [{ path: 'a.json' }]);
+  assert.deepEqual(answer.fixed, [{ path: 'a.json' }]);
 });
 
 test("an error autofix can't repair in one file refuses the whole call, and nothing is sent", async () => {
@@ -241,7 +368,175 @@ test('warnings alone refuse nothing', async () => {
   );
   assert.equal(sent.length, 1);
   assert.equal(answer.checks, 'ok');
+  assert.equal(answer.next, CHECK_NEXT.ok);
+  assert.equal(answer.definitionSyntax, undefined);
 });
+
+// A lint that finds `count` uses of unsupported definition syntax, one a line.
+function syntaxFindings(
+  { source }: LintInput,
+  count: number,
+  message = 'not supported',
+): LintReport {
+  return {
+    output: source,
+    fixed: false,
+    messages: Array.from({ length: count }, (_, i) => ({
+      ruleId: '@cardstack/boxel/definition-syntax',
+      severity: 1 as const,
+      message: `${message} ${i}`,
+      line: i + 1,
+      column: 1,
+    })),
+  };
+}
+
+test('files with card definition syntax outside the supported subset are saved with the rest, and each finding names its file', async () => {
+  let { answer, result, sent } = await create(
+    [
+      { path: 'person.gts', content: 'person one\nperson two\n' },
+      { path: 'plain.gts', content: PERSON_GTS },
+      { path: 'pet.gts', content: 'pet one\n' },
+      { path: 'Person/ada.json', content: '{}' },
+    ],
+    {
+      lint: async (input) =>
+        syntaxFindings(
+          input,
+          { 'person.gts': 2, 'pet.gts': 1 }[input.filename] ?? 0,
+        ),
+    },
+  );
+  assert.equal(result.isError, undefined);
+  assert.equal(sent[0]!.operations.length, 4);
+  assert.equal(answer.saved.length, 4);
+  assert.deepEqual(
+    answer.definitionSyntax.map(({ path, line, source, message }: any) => ({
+      path,
+      line,
+      source,
+      message,
+    })),
+    [
+      {
+        path: 'person.gts',
+        line: 1,
+        source: 'person one',
+        message: 'not supported 0',
+      },
+      {
+        path: 'person.gts',
+        line: 2,
+        source: 'person two',
+        message: 'not supported 1',
+      },
+      {
+        path: 'pet.gts',
+        line: 1,
+        source: 'pet one',
+        message: 'not supported 0',
+      },
+    ],
+  );
+  assert.equal(answer.definitionSyntaxCount, undefined);
+  assert.match(answer.next, /^Saved, but lint found/);
+});
+
+for (let [what, message] of [
+  ['many', 'not supported'],
+  ['long', 'x'.repeat(2_000)],
+]) {
+  test(`${what} definition syntax findings are cut within the result limit, with every file named and the total given`, async () => {
+    let paths = ['a.gts', 'b.gts', 'c.gts'];
+    let { answer, report } = await create(
+      paths.map((path) => ({ path, content: PERSON_GTS })),
+      {
+        lint: async (input) =>
+          syntaxFindings(input, input.filename === 'a.gts' ? 100 : 2, message),
+      },
+    );
+    assert.deepEqual(
+      answer.saved,
+      paths.map((path) => ({ path })),
+    );
+    let listed = answer.definitionSyntax as { path: string }[];
+    assert.ok(listed.length <= MAX_SYNTAX_FINDINGS);
+    assert.deepEqual([...new Set(listed.map(({ path }) => path))], paths);
+    assert.equal(answer.definitionSyntaxCount, 104);
+    assert.equal(answer.definitionSyntaxUnlisted, undefined);
+    assert.match(answer.next, new RegExp(`${listed.length} of 104 listed`));
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(listed), 'utf8') <=
+        DEFAULT_LIMITS.resultBytes / 4,
+    );
+    assert.equal(report.truncated, true);
+  });
+}
+
+test('a file whose only syntax finding was cut for size is still named', async () => {
+  let paths = Array.from({ length: 20 }, (_, i) => `card-${i}.gts`);
+  let { answer } = await create(
+    paths.map((path) => ({ path, content: '漢'.repeat(300) })),
+    { lint: async (input) => syntaxFindings(input, 1, 'x'.repeat(1_000)) },
+  );
+  let listed = answer.definitionSyntax.map(({ path }: any) => path);
+  assert.ok(listed.length > 0 && listed.length < paths.length);
+  assert.deepEqual([...listed, ...answer.definitionSyntaxUnlisted], paths);
+  assert.equal(answer.definitionSyntaxCount, 20);
+  assert.match(answer.next, /`definitionSyntaxUnlisted`/);
+});
+
+test('a cut list of syntax findings is still reported as cut beside index errors that all fit, and `next` covers both', async () => {
+  let { answer, report } = await create(
+    [{ path: 'person.gts', content: PERSON_GTS }],
+    {
+      lint: async (input) => syntaxFindings(input, 100),
+      findings: [
+        {
+          type: 'indexing-error',
+          id: `${NOTES}ada.json`,
+          attributes: { url: `${NOTES}ada.json`, message: 'broken' },
+        },
+      ],
+    },
+  );
+  assert.equal(answer.checks, 'errors');
+  assert.equal(answer.errors.length, 1);
+  assert.equal(answer.truncated, false);
+  assert.equal(answer.definitionSyntaxCount, 100);
+  assert.equal(report.truncated, true);
+  assert.match(answer.next, /^Saved, but lint found .* at most three rounds/);
+  assert.ok(answer.next.endsWith(CHECK_NEXT.errors));
+});
+
+for (let ruleId of ['lint-source/too-large', 'lint-source/out-of-memory']) {
+  test(`a file lint skipped (${ruleId}) is saved and named in notLinted, beside another file's findings`, async () => {
+    let lint = async (input: LintInput): Promise<LintReport> =>
+      input.filename === 'big.gts'
+        ? {
+            ...clean(input),
+            messages: [
+              { ruleId, severity: 1, message: 'skipped', line: 1, column: 1 },
+            ],
+          }
+        : syntaxFindings(input, 1);
+    let big = { path: 'big.gts', content: PERSON_GTS };
+    let alone = await create([big], { lint });
+    assert.deepEqual(alone.answer.saved, [{ path: 'big.gts' }]);
+    assert.deepEqual(alone.answer.notLinted, [
+      { path: 'big.gts', message: 'skipped' },
+    ]);
+    assert.equal(alone.answer.definitionSyntax, undefined);
+    assert.match(alone.answer.next, /^Saved, but lint skipped/);
+
+    let both = await create([big, { path: 'pet.gts', content: PERSON_GTS }], {
+      lint,
+    });
+    assert.equal(both.answer.notLinted.length, 1);
+    assert.equal(both.answer.definitionSyntax.length, 1);
+    assert.match(both.answer.next, /lint found .* lint skipped/);
+  });
+}
 
 test('a lint the realm refuses refuses the call, naming the file, and nothing is sent', async () => {
   let { answer, sent } = await create(
@@ -376,6 +671,34 @@ test("answers only the changed files' paths when their contents don't fit the si
   });
   assert.deepEqual(answer.saved, [{ path: 'big.ts' }]);
   assert.deepEqual(answer.fixed, [{ path: 'big.ts' }]);
+  assert.ok((answer.next as string).endsWith(FIXED_UNSHOWN_NEXT));
+});
+
+test('keeps the texts that fit the size limit, and lists the rest by path', async () => {
+  let files = Array.from({ length: 4 }, (_, i) => ({
+    path: `Card/${i}.json`,
+    content: '{}',
+  }));
+  let { answer } = await create(files, {
+    readFile: async ({ url }) => ({
+      url,
+      content: 'x'.repeat(700),
+      contentType: 'application/json',
+      version: 'v1',
+    }),
+    limits: { ...DEFAULT_LIMITS, resultBytes: 2_000 },
+  });
+  let shown = answer.fixed.filter((file: any) => 'content' in file);
+  assert.ok(shown.length > 0 && shown.length < 4, JSON.stringify(answer));
+  assert.deepEqual(
+    answer.fixed,
+    files.map(({ path }, i) =>
+      i < shown.length
+        ? { path, content: 'x'.repeat(700), etag: 'v1' }
+        : { path },
+    ),
+  );
+  assert.equal(answer.fixedCount, undefined);
   assert.ok((answer.next as string).endsWith(FIXED_UNSHOWN_NEXT));
 });
 

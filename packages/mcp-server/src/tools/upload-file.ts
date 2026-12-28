@@ -54,6 +54,10 @@ interface UploadInput {
 
 export const uploadFileTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['fs.writeBytes', 'fs.download'],
+  differs:
+    `Stores one binary file from base64 (up to ${INLINE_MAX_BYTES / MiB} MB), a public https URL (up to ${URL_MAX_BYTES / MiB} MB) or a file the user attached. ` +
+    'Unlike both runner calls, it replaces a file already at the path, so check first if you mean to create one.',
   definition: {
     name: UPLOAD_FILE_TOOL_NAME,
     title: 'Upload a file',

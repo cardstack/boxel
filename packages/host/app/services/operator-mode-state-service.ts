@@ -74,7 +74,6 @@ import type RealmServer from '@cardstack/host/services/realm-server';
 import type RecentCardsService from '@cardstack/host/services/recent-cards-service';
 import type RecentFilesService from '@cardstack/host/services/recent-files-service';
 
-import { removeTopmost, unwindOrPush } from '../utils/host-mode-stack';
 import {
   AiAssistantOpen,
   ModuleInspectorSelections,
@@ -1071,25 +1070,6 @@ export default class OperatorModeStateService extends Service {
     );
   }
 
-  // Opening a card that is already behind you in the trail is a navigation
-  // *back* to it — an in-page "up" link, or a second visit to the same page —
-  // so unwind to it rather than stacking another copy of a page the user is
-  // already inside. Pushing is only right for a card not yet on the trail.
-  addToHostModeStack(cardId: string) {
-    unwindOrPush(
-      this._state.hostModeStack,
-      cardId,
-      this._state.hostModePrimaryCard,
-    );
-    this.schedulePersist();
-  }
-
-  removeFromHostModeStack(cardId: string) {
-    if (removeTopmost(this._state.hostModeStack, cardId)) {
-      this.schedulePersist();
-    }
-  }
-
   get hostModeStack(): string[] {
     return this._state.hostModeStack;
   }
@@ -1103,6 +1083,30 @@ export default class OperatorModeStateService extends Service {
     // reset stack when primary card is changed
     this._state.hostModeStack.splice(0, this._state.hostModeStack.length);
     this.schedulePersist();
+  }
+
+  // The whole trail at once, as the preview in host submode reports it. The
+  // frame's own navigation already made the history entry, and Back moves
+  // the frame and reports again, so the trail replaces the current entry: a
+  // pushed one would send Back to the page the frame just left.
+  setHostModeTrail(primaryCardId: string | null, stack: string[]) {
+    let primary = primaryCardId?.replace(/\.json$/, '') ?? null;
+    let current = this._state.hostModeStack;
+    if (
+      primary === this._state.hostModePrimaryCard &&
+      stack.length === current.length &&
+      stack.every((id, index) => id === current[index])
+    ) {
+      return;
+    }
+    this._state.hostModePrimaryCard = primary;
+    current.splice(0, current.length, ...stack);
+    this.recordViewedCards();
+    // Only the query param changes: the app may be served at a path of its
+    // own, and a move to another route would draw the frame again.
+    this.router.replaceWith({
+      queryParams: { operatorModeState: this.serialize() },
+    });
   }
 
   get hostModePrimaryCard(): string | null {

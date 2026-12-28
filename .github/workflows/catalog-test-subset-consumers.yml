@@ -301,7 +301,7 @@ jobs:
       - name: Start test services (icons + host dist + realm servers)
         run: |
           date +%s > /tmp/test-services.started
-          mise run test-services:host | tee -a /tmp/server.log &
+          mise run test-services:host 2>&1 | tee -a /tmp/server.log &
           echo $! > /tmp/test-services.pid
 
       - name: Create realm users
@@ -382,7 +382,7 @@ jobs:
         uses: ./.github/actions/warm-test-images
 
       - name: Start test services (icons + host dist + realm servers)
-        run: mise run test-services:realm-server | tee -a /tmp/server.log &
+        run: mise run test-services:realm-server 2>&1 | tee -a /tmp/server.log &
 
       - name: Create realm users
         run: pnpm register-realm-users

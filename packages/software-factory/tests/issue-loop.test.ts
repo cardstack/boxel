@@ -14,6 +14,7 @@ import type {
 } from '../src/factory-tool-builder.ts';
 import type { AgentRunResult, LoopAgent } from '../src/factory-agent/index.ts';
 import type { IssueStore } from '../src/issue-scheduler.ts';
+import { createTestWorkspace } from './helpers/workspace-fixture.ts';
 
 import {
   runIssueLoop,
@@ -154,6 +155,8 @@ class StubIssueContextBuilder implements IssueContextBuilderLike {
     issue: IssueData;
     targetRealm: string;
     validationResults?: ValidationResults;
+    validationContext?: string;
+    validationWarnings?: string;
     briefUrl?: string;
   }[] = [];
 
@@ -197,7 +200,11 @@ class MockValidator implements Validator {
 
   formatForContext(results: ValidationResults): string {
     if (results.passed) {
-      return 'All validation steps passed.';
+      let warnings = results.steps.flatMap((s) => s.warnings ?? []);
+      return [
+        'All validation steps passed.',
+        ...warnings.map((w) => w.message),
+      ].join('\n');
     }
     let lines = results.steps
       .filter((s) => !s.passed)
@@ -1026,6 +1033,164 @@ module('issue-loop > context threading', function () {
       failValidation,
       'second iteration receives failing validation from first',
     );
+  });
+});
+
+module('issue-loop > validation warnings', function () {
+  function makeWarnedValidation(): ValidationResults {
+    let results = makePassingValidation();
+    results.steps[1].warnings = [{ message: 'card.gts:4 use a BXL formula' }];
+    return results;
+  }
+
+  async function runTurns(
+    turns: { signalDone: boolean }[],
+    validations: ValidationResults[],
+    overrides: Pick<Partial<IssueLoopConfig>, 'syncWorkspace'> = {},
+  ) {
+    let store = new MockIssueStore([makeIssue({ id: 'iss-1' })]);
+    let agent = new MockLoopAgent(
+      turns.map(({ signalDone }) => ({
+        toolCalls: [
+          { tool: 'write_file', args: { path: 'card.gts', content: 'v' } },
+          ...(signalDone ? [{ tool: 'signal_done', args: {} }] : []),
+        ],
+      })),
+      store,
+    );
+    let contextBuilder = new StubIssueContextBuilder();
+    let result = await runIssueLoop(
+      makeLoopConfig({
+        agent,
+        issueStore: store,
+        contextBuilder,
+        createValidator: () => new MockValidator(validations),
+        ...overrides,
+      }),
+    );
+    return { result, agent, contexts: contextBuilder.buildCalls };
+  }
+
+  test('do not start another turn once the agent has signaled done', async function (assert) {
+    let { result, agent } = await runTurns(
+      [{ signalDone: true }],
+      [makeWarnedValidation()],
+    );
+
+    assert.strictEqual(agent.callCount, 1);
+    assert.strictEqual(result.issueResults[0].exitReason, 'done');
+  });
+
+  test('go along with the next turn when the agent has not', async function (assert) {
+    let { contexts } = await runTurns(
+      [{ signalDone: false }, { signalDone: true }],
+      [makeWarnedValidation(), makePassingValidation()],
+    );
+
+    assert.strictEqual(contexts.length, 2);
+    assert.strictEqual(contexts[0].validationWarnings, undefined);
+    assert.true(
+      contexts[1].validationWarnings?.includes('card.gts:4 use a BXL formula'),
+    );
+    assert.strictEqual(
+      contexts[1].validationContext,
+      undefined,
+      'so the turn is not taken for one that fixes failures',
+    );
+  });
+
+  test('go along with the notice of a failed sync', async function (assert) {
+    let syncs = 0;
+    let { contexts } = await runTurns(
+      [{ signalDone: true }, { signalDone: true }],
+      [makeWarnedValidation(), makePassingValidation()],
+      {
+        // The first turn's syncs, before and after validation, both fail.
+        syncWorkspace: async () =>
+          ++syncs <= 2 ? { ok: false, error: 'realm said 500' } : { ok: true },
+      },
+    );
+
+    assert.strictEqual(contexts.length, 2);
+    assert.true(contexts[1].validationContext?.includes('realm said 500'));
+    assert.true(
+      contexts[1].validationWarnings?.includes('card.gts:4 use a BXL formula'),
+    );
+  });
+
+  test('go along when the reviewer sends the issue back', async function (assert) {
+    let workspace = createTestWorkspace();
+    let store = new MockIssueStore([makeIssue({ id: 'iss-1' })]);
+    let done = { toolCalls: [{ tool: 'signal_done', args: {} }] };
+    let agent = new MockLoopAgent(
+      [
+        done,
+        { toolCalls: [{ tool: 'request_rework', args: {} }] },
+        done,
+        { toolCalls: [] },
+      ],
+      store,
+    );
+    let contextBuilder = new StubIssueContextBuilder();
+
+    await runIssueLoop(
+      makeLoopConfig({
+        agent,
+        issueStore: store,
+        contextBuilder,
+        workspaceDir: workspace.dir,
+        tools: [
+          ...DEFAULT_TOOLS,
+          {
+            name: 'request_rework',
+            description: "Writes the reviewer's verdict file",
+            parameters: { type: 'object', properties: {} },
+            execute: async () =>
+              workspace.write(
+                '.factory-scratch/review-verdict.json',
+                JSON.stringify({
+                  verdict: 'rework',
+                  feedback: 'Make the title bigger',
+                }),
+              ),
+          },
+        ],
+        renderGate: {
+          captureCards: async () => [],
+        } as unknown as IssueLoopConfig['renderGate'],
+        createValidator: () =>
+          new MockValidator([makeWarnedValidation(), makePassingValidation()]),
+      }),
+    );
+
+    let reworkTurn = contextBuilder.buildCalls.find((call) =>
+      call.validationContext?.includes('Make the title bigger'),
+    );
+    assert.true(
+      reworkTurn?.validationWarnings?.includes('card.gts:4 use a BXL formula'),
+    );
+  });
+
+  test('a pass without warnings sends nothing', async function (assert) {
+    let { contexts } = await runTurns(
+      [{ signalDone: false }, { signalDone: true }],
+      [makePassingValidation(), makePassingValidation()],
+    );
+
+    assert.strictEqual(contexts[1].validationWarnings, undefined);
+    assert.strictEqual(contexts[1].validationContext, undefined);
+  });
+
+  test('a failure carries its own, so they are not sent twice', async function (assert) {
+    let failing = makeFailingValidation();
+    failing.steps[1].warnings = [{ message: 'card.gts:4 use a BXL formula' }];
+    let { contexts } = await runTurns(
+      [{ signalDone: true }, { signalDone: true }],
+      [failing, makePassingValidation()],
+    );
+
+    assert.true(contexts[1].validationContext?.includes('lint error'));
+    assert.strictEqual(contexts[1].validationWarnings, undefined);
   });
 });
 

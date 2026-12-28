@@ -30,7 +30,12 @@ export class Person extends CardDef {
 }
 `;
 
-function fileMeta(url: string, name: string, contentType: string): CardRead {
+function fileMeta(
+  url: string,
+  name: string,
+  contentType: string,
+  contentSize = 2048,
+): CardRead {
   return {
     document: {
       data: {
@@ -39,7 +44,7 @@ function fileMeta(url: string, name: string, contentType: string): CardRead {
         attributes: {
           name,
           contentType,
-          contentSize: 2048,
+          contentSize,
           contentHash: `hash-of-${name}`,
         },
         meta: { realmURL: REALM },
@@ -50,7 +55,7 @@ function fileMeta(url: string, name: string, contentType: string): CardRead {
 }
 
 interface Seen {
-  fileReads: { url: string; maxBytes?: number }[];
+  fileReads: { url: string; maxBytes?: number; offset?: number }[];
   cardReads: string[];
 }
 
@@ -72,8 +77,8 @@ function answering(
         cards[url] ?? { refused: 'not-found', message: `no card at ${url}` }
       );
     },
-    async readFile({ url, maxBytes }) {
-      seen.fileReads.push({ url, maxBytes });
+    async readFile({ url, maxBytes, offset }) {
+      seen.fileReads.push({ url, maxBytes, offset });
       return (
         files[url] ?? { refused: 'not-found', message: `no file at ${url}` }
       );
@@ -224,7 +229,7 @@ test('an image cut at the size limit takes its etag from its metadata', async ()
           size: 90_000,
         },
       },
-      { [IMAGE]: fileMeta(IMAGE, 'photo.png', 'image/png') },
+      { [IMAGE]: fileMeta(IMAGE, 'photo.png', 'image/png', 90_000) },
     ),
   );
   let { metadata } = result.structuredContent as {
@@ -353,7 +358,7 @@ test('text over the size limit is cut to fit, between characters, and marked tru
   );
   let value = result.structuredContent as {
     text: string;
-    metadata: { truncated?: boolean; etag?: string };
+    metadata: { truncated?: boolean; etag?: string; nextOffset?: number };
   };
   assert.ok(
     Buffer.byteLength(JSON.stringify(value), 'utf8') <= limit,
@@ -363,18 +368,51 @@ test('text over the size limit is cut to fit, between characters, and marked tru
   assert.ok(!/[\uD800-\uDBFF]$/.test(value.text), 'no half of a character');
   assert.equal(value.metadata.truncated, true);
   assert.equal(report.truncated, true);
+  assert.equal(value.metadata.etag, 'v', "the whole file's version");
   assert.equal(
-    value.metadata.etag,
-    undefined,
-    "a cut text carries no version: it isn't the whole file's",
+    value.metadata.nextOffset,
+    Buffer.byteLength(value.text, 'utf8'),
+    'the next page starts at the byte after the text, not its length',
   );
 });
 
-test('a read the realm already cut is marked truncated, though it fits', async () => {
+test('a read the realm already cut is marked truncated, though it fits, and reads on from its offset', async () => {
   let report: McpCallReport = {};
+  let seen = seeing();
   let result = await call(
-    { id: MODULE },
-    answering({
+    { id: MODULE, offset: 40_000 },
+    answering(
+      {
+        [MODULE]: {
+          url: MODULE,
+          content: 'export é',
+          contentType: 'text/x-glimmer',
+          version: 'whole',
+          truncated: true,
+          size: 90_000,
+        },
+      },
+      {},
+      seen,
+    ),
+    report,
+  );
+  let { metadata } = result.structuredContent as {
+    metadata: Record<string, unknown>;
+  };
+  assert.equal(seen.fileReads[0].offset, 40_000, 'the read starts there');
+  assert.equal(metadata.truncated, true);
+  assert.equal(metadata.size, 90_000);
+  assert.equal(metadata.etag, 'whole', "every page carries the file's version");
+  assert.equal(metadata.nextOffset, 40_009, 'é is two bytes');
+  assert.equal(report.truncated, true);
+});
+
+test("a page of a file the realm recorded no version for takes the hash its metadata records, and a whole read doesn't ask", async () => {
+  let seen = seeing();
+  let meta = fileMeta(MODULE, 'person.gts', 'text/x-glimmer', 90_000);
+  let realmAccess = answering(
+    {
       [MODULE]: {
         url: MODULE,
         content: 'export',
@@ -382,16 +420,134 @@ test('a read the realm already cut is marked truncated, though it fits', async (
         truncated: true,
         size: 90_000,
       },
-    }),
-    report,
+    },
+    { [MODULE]: meta },
+    seen,
   );
+  let result = await call({ id: MODULE, offset: 40_000 }, realmAccess);
   let { metadata } = result.structuredContent as {
     metadata: Record<string, unknown>;
   };
-  assert.equal(metadata.truncated, true);
-  assert.equal(metadata.size, 90_000);
-  assert.equal('etag' in metadata, false, 'part of a file has no version');
-  assert.equal(report.truncated, true);
+  assert.equal(metadata.etag, 'hash-of-person.gts');
+  assert.deepEqual(seen.cardReads, [MODULE]);
+
+  // The last page is not cut, but holds only part of the file all the same.
+  let last = await call(
+    { id: MODULE, offset: 80_000 },
+    answering(
+      {
+        [MODULE]: {
+          url: MODULE,
+          content: 'the end',
+          contentType: 'text/x-glimmer',
+          size: 90_000,
+        },
+      },
+      { [MODULE]: meta },
+    ),
+  );
+  assert.equal(
+    (last.structuredContent as { metadata: Record<string, unknown> }).metadata
+      .etag,
+    'hash-of-person.gts',
+  );
+
+  // Metadata indexed from a file of another length hashed what the file was.
+  let stale = await call(
+    { id: MODULE, offset: 40_000 },
+    answering(
+      {
+        [MODULE]: {
+          url: MODULE,
+          content: 'export',
+          contentType: 'text/x-glimmer',
+          truncated: true,
+          size: 90_000,
+        },
+      },
+      { [MODULE]: fileMeta(MODULE, 'person.gts', 'text/x-glimmer') },
+    ),
+  );
+  assert.equal(
+    'etag' in
+      (stale.structuredContent as { metadata: Record<string, unknown> })
+        .metadata,
+    false,
+    'no etag from a stale hash',
+  );
+
+  // A recorded size of 0 is unknown, not a file of another length.
+  let unmeasured = await call(
+    { id: MODULE, offset: 40_000 },
+    answering(
+      {
+        [MODULE]: {
+          url: MODULE,
+          content: 'export',
+          contentType: 'text/x-glimmer',
+          truncated: true,
+          size: 90_000,
+        },
+      },
+      { [MODULE]: fileMeta(MODULE, 'person.gts', 'text/x-glimmer', 0) },
+    ),
+  );
+  assert.equal(
+    (unmeasured.structuredContent as { metadata: Record<string, unknown> })
+      .metadata.etag,
+    'hash-of-person.gts',
+  );
+
+  let whole = seeing();
+  await call(
+    { id: MODULE },
+    answering(
+      {
+        [MODULE]: {
+          url: MODULE,
+          content: MODULE_SOURCE,
+          contentType: 'text/x-glimmer',
+          version: 'v',
+        },
+      },
+      {},
+      whole,
+    ),
+  );
+  assert.deepEqual(whole.cardReads, []);
+});
+
+test('the last page of a file has no nextOffset', async () => {
+  let result = await call(
+    { id: MODULE, offset: 40_000 },
+    answering({
+      [MODULE]: {
+        url: MODULE,
+        content: 'the end',
+        contentType: 'text/x-glimmer',
+        version: 'whole',
+      },
+    }),
+  );
+  let { text, metadata } = result.structuredContent as {
+    text: string;
+    metadata: Record<string, unknown>;
+  };
+  assert.equal(text, 'the end');
+  assert.equal(metadata.etag, 'whole');
+  assert.equal('nextOffset' in metadata, false);
+  assert.equal('truncated' in metadata, false);
+});
+
+test('an offset that is not a whole number of bytes is invalid input', async () => {
+  for (let offset of [-1, 1.5, '10']) {
+    let result = await call({ id: MODULE, offset }, answering({}));
+    assert.equal(result.isError, true);
+    assert.equal(
+      (result.structuredContent as { refused: string }).refused,
+      'invalid-input',
+    );
+  }
 });
 
 test("the realm's refusal is passed on with its code and message", async () => {

@@ -147,20 +147,17 @@ the only change a new release needs. A skill whose front matter says
 `boxel.surface: app` MUST be neither listed, read nor searched. The
 `boxel-mcp` skill's Tools table MUST name exactly the tools the server serves.
 
-### 1.8. A write is checked by its workspace and writeId
+### 1.8. Writes are checked by their workspace and writeIds
 
-A tool that checks a write MUST take the workspace the write went to with
-the write's writeId, which the connector mints (ADR 070 §1.1), and MUST ask
-that workspace's report on the one write (`indexingErrors` with the writeId
-as `touchedBy`, `src/write-check.ts`). The connector MUST NOT keep a
-writeId, or what it names, between calls: the realm's index jobs hold the
-write, so any replica answers, after a restart too. A tool MUST pass the
+A tool that checks writes MUST take the workspace the writes went to with
+the writes' writeIds, which the connector mints (ADR 070 §1.1), and MUST ask
+that workspace's report on those writes in one call (`indexingErrors` with
+the writeIds as `touchedBy`, `src/write-check.ts`), for at most 20 writeIds
+(`MAX_CHECKED_WRITES`), the most one report is on. The connector MUST NOT
+keep a writeId, or what it names, between calls: the realm's index jobs hold
+the write, so any replica answers, after a restart too. A tool MUST pass the
 report's refusal on as §1.2 says, `forbidden` included; whom the report
-admits is the realm's to decide. A check MAY ask one report per writeId, all
-at once, under the one call token its call takes, for at most 20 writeIds
-(`MAX_CHECKED_WRITES`): the realm reports on one write at a time, and the
-check's budget caps every report's wait. That departs from §1.3 until the
-realm can report on several writes in one call.
+admits is the realm's to decide.
 
 ## 2. Rationale
 

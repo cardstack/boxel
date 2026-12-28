@@ -99,18 +99,19 @@ const AnonymousUseFields: TemplateOnlyComponent<Signature> = <template>
   >
     {{! The checkbox's own label holds what ticking it says, so the box is
         named by the row's label and that, and a click on either ticks it. }}
-    <Checkbox
-      class='agree'
-      @controlId={{controlId}}
-      @checked={{@anonymous}}
-      @onCheckedChange={{@onToggle}}
-      data-test-anonymous-use-input
-    >
-      <span class='agree-text'>
-        <span data-test-anonymous-use-agreement>{{@agreement}}</span>
-        <span class='note' data-test-anonymous-use-note>{{@note}}</span>
-      </span>
-    </Checkbox>
+    <div class='agree'>
+      <Checkbox
+        @controlId={{controlId}}
+        @checked={{@anonymous}}
+        @onCheckedChange={{@onToggle}}
+        data-test-anonymous-use-input
+      >
+        <span class='agree-text'>
+          <span data-test-anonymous-use-agreement>{{@agreement}}</span>
+          <span class='note' data-test-anonymous-use-note>{{@note}}</span>
+        </span>
+      </Checkbox>
+    </div>
   </Field>
   {{#if @anonymous}}
     <Field
@@ -173,8 +174,8 @@ const AnonymousUseFields: TemplateOnlyComponent<Signature> = <template>
 
   <style scoped>
     .agree {
-      align-items: flex-start;
-      gap: var(--boxel-sp-xs);
+      --pretui-checkbox-align: flex-start;
+      --pretui-checkbox-gap: var(--boxel-sp-xs);
     }
     .agree-text {
       display: grid;

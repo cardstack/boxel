@@ -42,6 +42,8 @@ import {
   type IndexingErrorEntry,
   type BrokenLinkEntry,
   type BrokenLinkLike,
+  type WriteReportLike,
+  type WriteOutcomeLike,
 } from '../commands/realm/indexing-errors.ts';
 import { waitForReady as coreWaitForReady } from '../commands/realm/wait-for-ready.ts';
 import { getProfileManager, type ProfileManager } from './profile-manager.ts';
@@ -186,6 +188,8 @@ export type {
   IndexingErrorEntry,
   BrokenLinkEntry,
   BrokenLinkLike,
+  WriteReportLike,
+  WriteOutcomeLike,
 };
 
 export class BoxelCLIClient {
@@ -584,9 +588,20 @@ export class BoxelCLIClient {
    * List every card or module in a realm whose latest indexing attempt
    * errored. Returns the raw JSON-API document along with an `ok` flag for
    * transport-level failures.
+   *
+   * With `touchedBy`, the client request id `write()` returned, the report
+   * covers only that write's indexing, its dependents included, and
+   * `document.meta.write` says how it went. `waitMs` (0 to 50 000) is how
+   * long the realm waits for that indexing to finish.
    */
-  async realmIndexingErrors(realmUrl: string): Promise<IndexingErrorsResult> {
-    return coreIndexingErrors(realmUrl, { profileManager: this.pm });
+  async realmIndexingErrors(
+    realmUrl: string,
+    options: { touchedBy?: string; waitMs?: number } = {},
+  ): Promise<IndexingErrorsResult> {
+    return coreIndexingErrors(realmUrl, {
+      ...options,
+      profileManager: this.pm,
+    });
   }
 
   /**

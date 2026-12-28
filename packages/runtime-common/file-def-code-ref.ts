@@ -164,8 +164,12 @@ export function referenceNamesFile(reference: string): boolean {
 
 // An absolute module (URL or prefix form) is returned as written; a relative
 // one is joined against the file it describes.
-export function resolveFileDefCodeRef(fileURL: URL): ResolvedCodeRef {
-  let extension = extensionOf(fileURL);
+export function resolveFileDefCodeRef(
+  file: URL | RealmResourceIdentifier,
+): ResolvedCodeRef {
+  let extension = extensionOfIdentifier(
+    typeof file === 'string' ? file : file.href,
+  );
   let mapping = extension
     ? FILEDEF_CODE_REF_BY_EXTENSION[extension]
     : undefined;
@@ -176,7 +180,7 @@ export function resolveFileDefCodeRef(fileURL: URL): ResolvedCodeRef {
     ...mapping,
     module: resolveRRIReference(
       mapping.module,
-      fileURL,
+      file,
     ) as RealmResourceIdentifier,
   };
 }

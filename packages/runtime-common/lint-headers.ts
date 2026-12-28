@@ -1,6 +1,7 @@
-// The file name a `_lint` caller is linting on behalf of. The realm reads it to
-// pick a parser (`extname`) and to reject a name that escapes the lint anchor,
-// so the value is advisory — but it still has to survive the wire, and a header
+// The file a `_lint` caller is linting on behalf of, as its path in the realm.
+// The realm reads it to pick a parser (`extname`), to resolve the relative
+// imports of BXL helpers, and to reject a name that escapes the lint anchor, so
+// the value is advisory — but it still has to survive the wire, and a header
 // value is a ByteString. A name carrying anything outside Latin-1 — an emoji, a
 // CJK character — cannot be written into one at all: `new Headers` rejects it
 // with `Cannot convert argument to a ByteString`, so a file named
@@ -61,6 +62,22 @@ export function cleanLintFilename(
 ): string | undefined {
   let stripped = name?.replace(CONTROL_CHARS, '');
   return stripped ? stripped : undefined;
+}
+
+// `_lint?check=definitions` checks a module's definitions as written instead of
+// fixing, formatting and linting it (`LintArgs.check`). It is a query parameter
+// rather than a header because a browser may send one to a realm server that
+// doesn't know it: that server lints as it always did, and its answer names no
+// `stage`.
+export const LINT_CHECK_PARAM = 'check';
+
+export type LintCheck = 'definitions';
+
+// Undefined for any other value, which lints as if nothing was asked for.
+export function parseLintCheck(url: string): LintCheck | undefined {
+  return new URL(url).searchParams.get(LINT_CHECK_PARAM) === 'definitions'
+    ? 'definitions'
+    : undefined;
 }
 
 // The largest source, in UTF-8 bytes, that `_lint` runs the lint engines on.

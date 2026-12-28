@@ -26,7 +26,12 @@ import type {
 import { isRealmRefusal } from '../realm-access.ts';
 import type { McpCaller, McpTool } from '../types.ts';
 import { refusedResult } from '../tool-results.ts';
-import { saveThenCheck, writeTimedOut, type SavedFile } from '../write-core.ts';
+import {
+  droppedFieldsOf,
+  saveThenCheck,
+  writeTimedOut,
+  type SavedFile,
+} from '../write-core.ts';
 
 export const CREATE_CARDS_TOOL_NAME = 'boxel_create_cards';
 
@@ -51,6 +56,11 @@ interface CardInput {
 
 export const createCardsTool: McpTool = {
   scope: 'boxel:write',
+  replaces: ['fs.writeText'],
+  differs:
+    `Creates up to ${MAX_CREATED_CARDS} cards of types that exist in one call, all or nothing, each from its \`path\`, \`type\`, \`attributes\` and \`relationships\` rather than the whole \`.json\` text. ` +
+    'Cards in the call link to each other by path, with `{ "lid": "<path>" }`. ' +
+    'Some workspaces choose the paths of new cards: each saved card then gives the path you asked for as `requested`.',
   definition: {
     name: CREATE_CARDS_TOOL_NAME,
     title: TITLE,
@@ -59,7 +69,7 @@ export const createCardsTool: McpTool = {
       'Use it for cards of types that exist. Use `boxel_create_files` for `.gts` and other files, or when a new card type and its cards must be saved together.',
       'Each card names its `path` in the workspace (such as `Person/ada.json`), its `type` (`module` and `name`, as `boxel_card_schema` and `boxel_read_card` give them), and its `attributes` and `relationships`.',
       'Rules:',
-      "- Read `boxel_card_schema` for each type first and send only the fields it lists: an attribute the type doesn't declare is dropped without an error.",
+      "- Read `boxel_card_schema` for each type first and send only the fields it lists: an attribute or relationship the type doesn't declare isn't saved, and the answer names it under the card's `droppedAttributes` or `droppedRelationships`.",
       '- To link to a card created in the same call, set the relationship\'s `data` to `{ "lid": "<its path>" }`, or for a field of many links, to a list of them. To link to a card that exists, set `links.self` to its URL.',
       '- The answer lists what was `saved`, each card with its `path` and `contentVersion`, apart from how indexing went (`checks`, `errors`, `next`). Never send a saved card again.',
       "- A card at a path that holds one already is refused `already-exists`: if you were retrying, your earlier call saved it. Read it; don't create it again. To change a card that exists, use `boxel_edit_file`.",
@@ -337,6 +347,7 @@ function savedOf(
       path,
       ...(typeof version === 'string' ? { contentVersion: version } : {}),
       ...(namesPaths ? {} : { requested }),
+      ...droppedFieldsOf(meta),
     };
   });
 }

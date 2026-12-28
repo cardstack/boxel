@@ -135,6 +135,11 @@ const POLICY = JSON.stringify({
   },
 });
 
+const MANY_NOTES = Array.from(
+  { length: 120 },
+  (_, i) => `note-${String(i).padStart(3, '0')}.md`,
+);
+
 const FILES = {
   'realm.json': realmConfigCardJSON({
     name: 'MCP files',
@@ -150,6 +155,9 @@ const FILES = {
   // A folder the realm serves and the connector never lists or enters.
   '.history/secret-draft.md': '# Draft\n',
   'policies/realm.json': POLICY,
+  // A folder of more than a page, with a `.history` folder in it.
+  ...Object.fromEntries(MANY_NOTES.map((name) => [`many/${name}`, '# Note\n'])),
+  'many/.history/old.md': '# Old\n',
 };
 
 function callerOf(user: string): RealmServerMcpCaller {
@@ -359,6 +367,29 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(deeper.structuredContent?.entries, [
       { name: 'plan.md', path: 'notes/2026/drafts/plan.md', kind: 'file' },
     ]);
+  });
+
+  test('boxel_list_files: pages a folder of 120 files as 100 and 20, counting neither page nor total with .history', async function (assert) {
+    let pages = [];
+    for (let page of [0, 1]) {
+      let answer = await call<FilesAnswer>(listFilesTool, {
+        workspace: REALM,
+        folder: 'many',
+        page,
+      });
+      assert.notOk(answer.isError, JSON.stringify(answer.structuredContent));
+      assert.strictEqual(answer.structuredContent?.total, 120);
+      pages.push(answer.structuredContent!.entries.map((entry) => entry.path));
+    }
+    assert.deepEqual(
+      pages.map((page) => page.length),
+      [100, 20],
+    );
+    assert.deepEqual(
+      pages.flat(),
+      MANY_NOTES.map((name) => `many/${name}`),
+      'every file once, in order, and no .history',
+    );
   });
 
   test('boxel_list_files: a folder that is not there is refused not-found, as the realm answers it', async function (assert) {

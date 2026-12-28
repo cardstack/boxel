@@ -588,6 +588,8 @@ module('Acceptance | host mode tests', function (hooks) {
             >Non-ASCII</a>
             <a data-test-link='by-hand' href='{{this.realm}}by-name/Mango'>By
               hand</a>
+            {{! The app path of the by-hand link's address. }}
+            <a data-test-link='relative' href='/test/by-name/Mango'>Relative</a>
             <a data-test-link='own-url' href='{{this.realm}}Pet/mango'>Own URL</a>
             <a data-test-link='fixed' href='{{this.realm}}terms'>Fixed</a>
             <a
@@ -1005,7 +1007,12 @@ module('Acceptance | host mode tests', function (hooks) {
       .dom(`[data-test-host-mode-card="${testHostModeRealmURL}index"]`)
       .exists();
     assert.strictEqual(getPageTitle(), 'Test Workspace B');
-    assert.dom('[data-test-host-mode-content]').hasClass('is-wide');
+    assert
+      .dom('[data-test-host-mode-primary-card]')
+      .hasStyle(
+        { 'border-radius': '0px' },
+        'the card is drawn full width, with no rounded corners',
+      );
 
     await percySnapshot(assert);
   });
@@ -2656,6 +2663,25 @@ module('Acceptance | host mode tests', function (hooks) {
         assert.strictEqual(currentURL(), '/test/by-name/Mango');
         assert.strictEqual(searches(), 1, 'the route searched once');
         assert.deepEqual(leftToBrowser, []);
+      });
+
+      test('a page that simulates host mode takes a link on its own origin as a link to the site', async function (assert) {
+        // Host submode's preview serves the site on the app's origin with
+        // `?hostModeOrigin=`, so a link the page resolves against itself
+        // lands on the app's origin.
+        Object.defineProperty(
+          getService('host-mode-service'),
+          'simulatingHostMode',
+          {
+            get: () => true,
+          },
+        );
+
+        await click(link('relative'));
+
+        assert.dom(mango).exists();
+        assert.deepEqual(leftToBrowser, [], 'the app took the click');
+        assert.strictEqual(window.location.href, pageURL, 'no page load');
       });
 
       test("a link written by hand to a routed link's address opens the same card", async function (assert) {

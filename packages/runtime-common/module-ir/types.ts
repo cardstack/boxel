@@ -14,6 +14,11 @@ export interface ModuleIR {
   contentHash: string;
   imports: ImportBinding[];
   exports: ExportEntry[];
+  // The specifier, as written, of every module that loading this one can load:
+  // each import and re-export that isn't only of types, a side-effect import
+  // and a literal `import('…')` included, and what the compiler adds an import
+  // of. An import that only types use is here although the compiler drops it.
+  loads: string[];
   // Exported and module-private, in source order.
   classes: ClassIR[];
   // Exported BXL `def` literals.

@@ -27,6 +27,7 @@ import { JqEvaluateError } from '../errors.ts';
 import { setPath } from './utils/setPath.ts';
 import { combineIterators, nestedIterators } from './utils/nestedIterators.ts';
 import { getPath } from './utils/getPath.ts';
+import type { UndefinedReads } from './undefinedReads.ts';
 import {
   BinaryOperatorType,
   isBinaryOperatorType,
@@ -291,12 +292,17 @@ export function* evaluateNormalBinaryOperator(
   op: NormalBinaryOperator,
   left: ItemIterator,
   right: ItemIterator,
+  undefinedReads?: UndefinedReads,
 ): ItemIterator {
   for (const [rightItem, leftItem] of combineIterators(right, left)) {
     checkRuntimeBudget();
-    yield createItem(
-      applyNormalBinaryOperator(op, leftItem.value, rightItem.value),
+    const value = applyNormalBinaryOperator(
+      op,
+      leftItem.value,
+      rightItem.value,
     );
+    undefinedReads?.joined(leftItem.value, rightItem.value, value);
+    yield createItem(value);
   }
 }
 

@@ -983,10 +983,44 @@ module(basename(import.meta.filename), function () {
         'mismatch',
         'a list where JavaScript gave null',
       );
+      for (let [browserText, nodeText] of [
+        ['Tax: NaN', 'Tax: 5'],
+        ['$NaN', '$0.00'],
+        ['NaN', '-1,234,567.5'],
+        ['NaN', '1e+21'],
+        ['NaN,NaN', '1,200'],
+        ['NaN,NaN', '1,234,567'],
+        ['undefined: NaN', 'null: 0'],
+        ['NaN of NaN', 'NaN of 3'],
+      ]) {
+        assert.strictEqual(
+          verdict(browserText, nodeText),
+          'match',
+          `"${browserText}" where BXL printed "${nodeText}"`,
+        );
+      }
+      for (let [browserText, nodeText] of [
+        ['Tax: NaN', 'Cost: 5'],
+        ['Tax: NaN', 'Tax: null'],
+        ['Tax: NaN', 'Tax: '],
+        ['Tax: NaN', 'Tax: 5 due'],
+        ['Tax: 5', 'Tax: NaN'],
+        ['NaN', '1,23'],
+        ['NaN', '1.2.3'],
+      ]) {
+        assert.strictEqual(
+          verdict(browserText, nodeText),
+          'mismatch',
+          `"${browserText}" where BXL printed "${nodeText}"`,
+        );
+      }
       assert.strictEqual(
-        verdict('Tax: NaN', 'Tax: 5'),
+        verdict(
+          Array(5000).fill('NaN').join(),
+          `${Array(5000).fill('100').join()}!`,
+        ),
         'mismatch',
-        'NaN printed into text, which a wrong number would also give',
+        'a long list of numbers with one difference at its end',
       );
     });
 

@@ -126,7 +126,7 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 
 #### Signing a browser into a host
 
-- A local host (`https://localhost:<port>/`, `http://localhost:<port>/` or the same on `127.0.0.1`) against staging or production can use the email/password sign-in form: the secure origin lets loopback origins frame it. The `local-host-against-remote` skill covers pointing the host at the environment and a blank password frame. Any other origin that isn't the environment's own, such as a Railway deployment against staging, can't, until it is added to staging's `--secureOriginAppOrigin` by name; production lists only loopback origins. When the user wants a browser signed in without typing a password, run `boxel browse --profile <id> --host-url <host origin>` for them: it opens their default browser already signed in as the profile's account, as a one-time login whose token never reaches the terminal or the chat, so switching `--profile` switches the browser's account without a password. A profile signed in with OAuth needs its connection to allow `boxel:sign-in-as-you`, which `boxel profile add` asks for; one signed in before that is told to sign in again. To sign in a specific browser such as Chrome, or a browser you drive, follow the skill: `--print-url` prints the token, so its output only ever goes straight into a browser launcher or the clipboard. The `boxel-cli:browser-sign-in` skill (`packages/boxel-cli/plugin/skills/browser-sign-in/SKILL.md`) has the details.
+- A local host (`https://localhost:<port>/`, `http://localhost:<port>/` or the same on `127.0.0.1`) against staging or production can use the email/password sign-in form: the secure origin lets loopback origins frame it. The `local-host-against-remote` skill covers pointing the host at the environment and a blank password frame. Any other origin that isn't the environment's own, such as a Railway deployment against staging, can't, until it is added to staging's `--secureOriginAppOrigin` by name; production lists only loopback origins. When the user wants a browser signed in without typing a password, run `boxel browse --profile <id> --host-url <host origin>` for them: it opens their default browser on a page that names the profile's account and signs in as it once the user clicks Continue (no page when the browser is already that account), as a one-time login whose token never reaches the terminal or the chat, so switching `--profile` switches the browser's account without a password. A profile signed in with OAuth needs its connection to allow `boxel:sign-in-as-you`, which `boxel profile add` asks for; one signed in before that is told to sign in again. To sign in a specific browser such as Chrome, or a browser you drive, follow the skill: `--print-url` prints the token, so its output only ever goes straight into a browser launcher or the clipboard. The `boxel-cli:browser-sign-in` skill (`packages/boxel-cli/plugin/skills/browser-sign-in/SKILL.md`) has the details.
 
 #### CSS Guidance
 
@@ -202,6 +202,13 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - run `pnpm lint` directly in this directory to lint changes made to this package
 - The package's conventions, including the CI change filters to update when it gains an import or a consumer, are in ADR 053.
 
+### packages/openrouter-realm
+
+- run `pnpm lint` directly in this directory to lint changes made to this package. It checks the realm's `.ts` and `.gts` files with ESLint, and its templates with ember-template-lint.
+- run `pnpm lint:js:fix` and `pnpm lint:hbs:fix` directly in this directory to apply the fixes that can be made automatically.
+- To see which card definitions Node indexing can't read (ADR 066), set the rollout stage: `INDEXING_STAGE=browser-fallback pnpm lint:js`. In the default stage lint doesn't report them.
+- `model-cost.test.gts` runs in CI's live test job (`live-test` in `ci-host.yaml`).
+
 ### packages/realm-historian
 
 - The package's tests need no stack, only a Postgres the `PG*` variables reach, with the right to create databases: each test module migrates a database of its own and drops it afterwards. Locally the development `boxel-pg` serves:
@@ -222,6 +229,13 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - Functionality is tested via host and/or realm-server tests
 - run `pnpm lint` directly in this directory to lint changes made to this package
 - run `pnpm lint:js:fix` directly in this directory to apply fixes for js lint failures made to this package that can be automatically fixed.
+
+### packages/software-factory
+
+- run `pnpm lint` directly in this directory to lint changes made to this package. It covers the package's own code, its realm (`realm/`) and its fixture realms (`test-fixtures/`). ESLint checks the realms' `.gts` files with the `eslint.config.mjs` in each of those two directories. The type check needs boxel-icons and boxel-ui built (`pnpm build-common-deps` from the repo root).
+- run `pnpm lint:fix` directly in this directory to apply the fixes that can be made automatically.
+- To see which card definitions in those realms Node indexing can't read (ADR 066), set the rollout stage: `INDEXING_STAGE=browser-fallback pnpm lint:js`. In the default stage lint doesn't report them.
+- `packages/software-factory/AGENTS.md` lists the package's test commands. CI doesn't run the realm's own `realm/*.test.gts` files.
 
 ## PR Instructions
 

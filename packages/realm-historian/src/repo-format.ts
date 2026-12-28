@@ -6,7 +6,7 @@
 // not kept.
 
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { link, mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { SYSTEM_AUTHOR, TRAILERS } from '@cardstack/runtime-common';
@@ -139,24 +139,43 @@ export async function runGit(
 }
 
 // Creates an empty bare repo at `gitDir`, or leaves an existing one alone.
+// `config` is written last, once `HEAD` and the directories git needs are in
+// place, so a repo with `config` is one git can read (`isMaintained`, the
+// reader).
 export async function initRepo(gitDir: string): Promise<void> {
   await mkdir(join(gitDir, 'objects', 'info'), { recursive: true });
   await mkdir(join(gitDir, 'objects', 'pack'), { recursive: true });
   await mkdir(join(gitDir, 'refs', 'heads'), { recursive: true });
   await mkdir(join(gitDir, 'refs', 'tags'), { recursive: true });
-  await writeFile(join(gitDir, 'HEAD'), `ref: ${MAIN_REF}\n`, {
-    flag: 'wx',
-  }).catch(ignoreExisting);
-  await writeFile(
+  await createWhole(join(gitDir, 'HEAD'), `ref: ${MAIN_REF}\n`);
+  await createWhole(
     join(gitDir, 'config'),
     '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n',
-    { flag: 'wx' },
-  ).catch(ignoreExisting);
+  );
 }
 
-function ignoreExisting(error: any): void {
-  if (error?.code !== 'EEXIST') {
-    throw error;
+// Creates `path` with `content` unless it exists, so that it appears whole or
+// not at all: written under a temporary name, then linked into place, which
+// fails on an existing file as an exclusive create does. An empty file, which
+// a process killed between creating a file and writing it leaves, and which
+// git reads as no repo at all, is replaced.
+async function createWhole(path: string, content: string): Promise<void> {
+  if (((await stat(path).catch(() => undefined))?.size ?? 0) > 0) {
+    return;
+  }
+  let temp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  await writeFile(temp, content, { flag: 'wx' });
+  try {
+    await link(temp, path);
+  } catch (error: any) {
+    if (error?.code !== 'EEXIST') {
+      throw error;
+    }
+    if ((await stat(path)).size === 0) {
+      await rename(temp, path);
+    }
+  } finally {
+    await unlink(temp).catch(() => {});
   }
 }
 

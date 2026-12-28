@@ -668,6 +668,8 @@ export default class OperatorModeOverlays extends Overlays {
           !isField &&
           !isFile &&
           this.operatorModeStateService.canReadCardHistory(rri(cardId)),
+        canOpenInCodeMode:
+          this.operatorModeStateService.codeSubmodeOffered(cardId),
         cardCrudFunctions: this.cardCrudFunctions,
         menuContext: 'interact',
         toolContext: this.toolContext,

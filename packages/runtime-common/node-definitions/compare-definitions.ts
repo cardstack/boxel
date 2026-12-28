@@ -1,0 +1,211 @@
+import type { DefinitionCacheEntry } from '../definition-lookup.ts';
+import type {
+  RejectCode,
+  ResolvedDefinition,
+  Translation,
+} from '../definition-resolver/types.ts';
+import type { Definition, FieldDefinition } from '../definitions.ts';
+import { joinKey } from '../index-runner/compare-index-results.ts';
+import { isPlainObject } from '../is-plain-object.ts';
+
+// How the definition the Node builder resolves for an export compares with the
+// one a prerender tab builds.
+//
+//   match     they agree on everything a `Definition` says
+//   mismatch  they don't, or only one of the two exists
+//   rejected  the Node builder can't express part of the definition, so its
+//             cards stay with the browser whether or not the rest agrees
+export type DefinitionVerdict = 'match' | 'mismatch' | 'rejected';
+
+// What about a definition, or about one of its fields, differs.
+const DEFINITION_CODES = {
+  type: 'kind',
+  codeRef: 'code-ref',
+  displayName: 'display-name',
+  operations: 'operations',
+} as const satisfies Record<
+  Exclude<keyof Definition, 'fields' | 'fieldDefs'>,
+  string
+>;
+
+const FIELD_CODES = {
+  type: 'field-kind',
+  isPrimitive: 'is-primitive',
+  isComputed: 'is-computed',
+  fieldOrCard: 'field-type',
+  serializerName: 'serializer-name',
+  query: 'query',
+  searchable: 'searchable',
+} as const satisfies Record<keyof FieldDefinition, string>;
+
+export type DefinitionDifferenceCode =
+  | (typeof DEFINITION_CODES)[keyof typeof DEFINITION_CODES]
+  | (typeof FIELD_CODES)[keyof typeof FIELD_CODES]
+  // A field only the tab's definition has, or only the Node builder's.
+  | 'missing-field'
+  | 'extra-field'
+  // The module has the definition on one side only.
+  | 'missing-in-node'
+  | 'missing-in-browser'
+  // One side answered with an error where the other built the definition.
+  | 'node-error'
+  | 'browser-error';
+
+// Where the two differ, never what either holds there, so differences are
+// safe to log and store.
+export interface DefinitionDifference {
+  // A JSON path in the definition, with each field's definition under its
+  // name, such as `fields.author.searchable`; '' for the definition itself.
+  path: string;
+  code: DefinitionDifferenceCode;
+}
+
+export interface DefinitionCheck {
+  // The export.
+  name: string;
+  verdict: DefinitionVerdict;
+  // Each code among the differences, or for a rejected definition among the
+  // reasons it is rejected, once.
+  reasons: (DefinitionDifferenceCode | RejectCode)[];
+  // A rejected definition's too, which is compared as far as it goes.
+  differences: DefinitionDifference[];
+  // Null when the Node builder has no such definition.
+  translation: Translation | null;
+}
+
+type Side = Pick<DefinitionCacheEntry, 'definitions' | 'error'>;
+
+// Compares a module's two cache entries, one definition at a time. A
+// definition neither side could build isn't among those answered.
+export function compareDefinitions(
+  browser: Side,
+  node: Side,
+): DefinitionCheck[] {
+  let browserDefinitions = definitionsByName(browser);
+  let nodeDefinitions = definitionsByName(node);
+  let names = new Set([
+    ...browserDefinitions.keys(),
+    ...nodeDefinitions.keys(),
+  ]);
+  return [...names].sort().flatMap((name) => {
+    let ofBrowser = browserDefinitions.get(name);
+    let ofNode = nodeDefinitions.get(name) as ResolvedDefinition | undefined;
+    let differences: DefinitionDifference[];
+    if (ofBrowser && ofNode) {
+      differences = differencesBetween(ofBrowser, ofNode);
+    } else if (ofBrowser) {
+      let code = node.error
+        ? ('node-error' as const)
+        : ('missing-in-node' as const);
+      differences = [{ path: '', code }];
+    } else if (ofNode) {
+      // A name that is there but holds no definition holds its error.
+      let code =
+        browser.error || browserDefinitions.has(name)
+          ? ('browser-error' as const)
+          : ('missing-in-browser' as const);
+      differences = [{ path: '', code }];
+    } else {
+      return [];
+    }
+    let translation = ofNode?.translation ?? null;
+    let rejected = translation?.status === 'rejected' ? translation : undefined;
+    return [
+      {
+        name,
+        verdict: rejected
+          ? 'rejected'
+          : differences.length > 0
+            ? 'mismatch'
+            : 'match',
+        reasons: [
+          ...new Set(
+            (rejected?.reasons ?? differences).map(({ code }) => code),
+          ),
+        ],
+        differences,
+        translation,
+      },
+    ];
+  });
+}
+
+// Each definition by its export's name, undefined for one that is an error.
+function definitionsByName({
+  definitions,
+}: Side): Map<string, Definition | undefined> {
+  return new Map(
+    Object.entries(definitions).map(([key, entry]) => [
+      key.slice(key.lastIndexOf('/') + 1),
+      entry.type === 'definition' ? entry.definition : undefined,
+    ]),
+  );
+}
+
+// Compares what a `Definition` says, leaving out what only a resolved one
+// does. Fields are compared by name, since the ids they share definitions
+// under differ when their formulas do.
+function differencesBetween(
+  browser: Definition,
+  node: ResolvedDefinition,
+): DefinitionDifference[] {
+  let differences: DefinitionDifference[] = [];
+  for (let [key, code] of Object.entries(DEFINITION_CODES) as [
+    keyof typeof DEFINITION_CODES,
+    DefinitionDifferenceCode,
+  ][]) {
+    for (let path of differingPaths(browser[key], node[key], key)) {
+      differences.push({ path, code });
+    }
+  }
+  let names = new Set([
+    ...Object.keys(browser.fields),
+    ...Object.keys(node.fields),
+  ]);
+  for (let name of [...names].sort()) {
+    let path = joinKey('fields', name);
+    let ofBrowser = browser.fieldDefs[browser.fields[name]];
+    let ofNode = node.fieldDefs[node.fields[name]];
+    if (!ofBrowser || !ofNode) {
+      differences.push({
+        path,
+        code: ofBrowser ? 'missing-field' : 'extra-field',
+      });
+      continue;
+    }
+    for (let [key, code] of Object.entries(FIELD_CODES) as [
+      keyof FieldDefinition,
+      DefinitionDifferenceCode,
+    ][]) {
+      for (let differing of differingPaths(
+        ofBrowser[key],
+        ofNode[key],
+        joinKey(path, key),
+      )) {
+        differences.push({ path: differing, code });
+      }
+    }
+  }
+  return differences;
+}
+
+// Where two JSON values differ. The order of an object's keys doesn't count,
+// and a key that is `undefined` is absent, as it is once stored.
+function differingPaths(a: unknown, b: unknown, path: string): string[] {
+  if (a === b) {
+    return [];
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    let keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    return [...keys]
+      .sort()
+      .flatMap((key) => differingPaths(a[key], b[key], joinKey(path, key)));
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    let length = Math.max(a.length, b.length);
+    return Array.from({ length }, (_, i) =>
+      differingPaths(a[i], b[i], `${path}[${i}]`),
+    ).flat();
+  }
+  return [path];
+}

@@ -4,7 +4,11 @@
 //
 // It answers `initialize`, with the instructions for the caller's tools
 // (`instructions.ts`), `ping`, `tools/list` and `tools/call`, one message per
-// request: a JSON-RPC batch is refused. Each tool names the scope it needs
+// request: a JSON-RPC batch is refused. Built with `resources`, it also
+// declares the `resources` capability and answers `resources/list` and
+// `resources/read`, for the resources whose scope the caller holds; each
+// `resources/read` is recorded through `telemetry.resourceRead`, with its URI
+// and outcome and never its content. Each tool names the scope it needs
 // (ADR 021 §1.3): `tools/list` lists only the tools whose scope the caller
 // holds, itself or through a scope that includes it (`scopeIncludes`), and a
 // call to any other tool is refused before it runs, as an `McpScopeRefusal`
@@ -42,8 +46,10 @@ import {
   CallToolRequestSchema,
   CallToolResultSchema,
   ErrorCode,
+  ListResourcesRequestSchema,
   ListToolsRequestSchema,
   McpError,
+  ReadResourceRequestSchema,
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 
@@ -57,6 +63,8 @@ import type {
   McpHandler,
   McpHandlerOptions,
   McpReplay,
+  McpResource,
+  McpResourceReadRecord,
   McpScopeRefusal,
   McpTool,
   McpToolCallRecord,
@@ -73,6 +81,9 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
   options: McpHandlerOptions<C>,
 ): McpHandler<C> {
   let tools = servedTools<C>(options.tools ?? MCP_TOOLS);
+  let resources = options.resources
+    ? servedResources<C>(options.resources)
+    : undefined;
   let { telemetry, limits } = options;
   let context: Omit<ToolContext<C>, 'deadline'> = {
     realmAccess: options.realmAccess,
@@ -103,6 +114,15 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
       return batchRefused();
     }
     let call = readToolCall(message);
+    let read = resources ? readResourceRead(message) : undefined;
+    // What the server's `resources/read` handler learns of the read, for its
+    // record. A read the transport refuses before that handler runs keeps
+    // the outcome it starts with, as a tool call does.
+    let observedRead: ObservedRead | undefined = read
+      ? resources?.has(read.uri ?? '')
+        ? { uri: read.uri, outcome: 'invalid-request' }
+        : { outcome: 'unknown-resource' }
+      : undefined;
     let keyed =
       call?.requestKey !== undefined
         ? { requestKeyHash: requestKeyHash(call.requestKey) }
@@ -146,6 +166,9 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
       telemetry,
       options.takeCall,
     );
+    if (resources) {
+      serveResources(server, resources, caller, holds, telemetry, observedRead);
+    }
     let transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -192,8 +215,133 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
           }),
         );
       }
+      if (observedRead) {
+        let { uri, outcome } = observedRead;
+        setImmediate(() =>
+          recordRead(telemetry, caller, {
+            ...(uri !== undefined ? { uri } : {}),
+            outcome,
+            scopes: caller.scopes,
+            latencyMs: Math.round((answered ?? performance.now()) - started),
+          }),
+        );
+      }
     }
   };
+}
+
+// What the server's `resources/read` handler saw of one read.
+interface ObservedRead {
+  uri?: string;
+  outcome: McpResourceReadRecord['outcome'];
+}
+
+// Tells the telemetry of one read. Like `record`, it never changes the
+// answer.
+function recordRead<C extends McpCaller>(
+  telemetry: Telemetry<C>,
+  caller: C,
+  fields: McpResourceReadRecord,
+): void {
+  try {
+    telemetry.resourceRead?.(fields, caller);
+  } catch {
+    // Nothing to do: the read has been answered.
+  }
+}
+
+// The URI a `resources/read` message names. Undefined for any other message.
+function readResourceRead(message: unknown): { uri?: string } | undefined {
+  if (typeof message !== 'object' || message === null) {
+    return undefined;
+  }
+  let { method, params } = message as { method?: unknown; params?: unknown };
+  if (method !== 'resources/read') {
+    return undefined;
+  }
+  let uri =
+    typeof params === 'object' && params
+      ? (params as { uri?: unknown }).uri
+      : undefined;
+  return typeof uri === 'string' ? { uri } : {};
+}
+
+// The resources that may be served, by URI: each that names a scope, as for
+// tools.
+function servedResources<C extends McpCaller>(
+  resources: readonly McpResource<C>[],
+): Map<string, McpResource<C>> {
+  let served = new Map<string, McpResource<C>>();
+  for (let resource of resources) {
+    if (typeof resource.scope === 'string' && resource.scope.length > 0) {
+      served.set(resource.definition.uri, resource);
+    }
+  }
+  return served;
+}
+
+// MCP's code for a `resources/read` of a resource the server doesn't have.
+const RESOURCE_NOT_FOUND = -32002;
+
+// Declares the `resources` capability on a server not yet connected, and
+// answers `resources/list` and `resources/read` for the resources whose
+// scope the caller holds. A resource outside the caller's scopes is answered
+// as one that doesn't exist, as it isn't listed. A read that throws is
+// answered as an internal error, never with what it threw, which goes to
+// `telemetry.toolThrew` under the resource's URI.
+function serveResources<C extends McpCaller>(
+  server: Server,
+  resources: Map<string, McpResource<C>>,
+  caller: C,
+  holds: Holds<C>,
+  telemetry: Telemetry<C>,
+  observed: ObservedRead | undefined,
+): void {
+  server.registerCapabilities({ resources: {} });
+  let listed = [...resources.values()].filter((resource) =>
+    holds(caller, resource),
+  );
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+    resources: listed.map((resource) => resource.definition),
+  }));
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    let { uri } = request.params;
+    let resource = resources.get(uri);
+    if (!resource || !holds(caller, resource)) {
+      if (observed) {
+        observed.outcome = 'unknown-resource';
+      }
+      throw new McpError(RESOURCE_NOT_FOUND, 'Resource not found');
+    }
+    if (observed) {
+      observed.outcome = 'error';
+    }
+    let contents;
+    try {
+      contents = await resource.read(caller);
+    } catch (error) {
+      threw(telemetry, uri, error, caller);
+      throw new McpError(
+        ErrorCode.InternalError,
+        'The resource is unavailable',
+      );
+    }
+    if (observed) {
+      observed.outcome = 'ok';
+    }
+    return {
+      contents: [
+        {
+          uri,
+          ...(resource.definition.mimeType
+            ? { mimeType: resource.definition.mimeType }
+            : {}),
+          text: contents.text,
+          ...(contents._meta ? { _meta: contents._meta } : {}),
+        },
+      ],
+    };
+  });
 }
 
 // What the server's `tools/call` handler saw of one call.
@@ -387,9 +535,12 @@ function servedTools<C extends McpCaller>(
   return served;
 }
 
-// Whether a caller holds a tool's scope: one of its own scopes is the tool's,
-// or includes it.
-type Holds<C extends McpCaller> = (caller: C, tool: McpTool<C>) => boolean;
+// Whether a caller holds a tool's or a resource's scope: one of its own
+// scopes is that scope, or includes it.
+type Holds<C extends McpCaller> = (
+  caller: C,
+  served: { scope: string },
+) => boolean;
 
 function holdsWith<C extends McpCaller>(
   scopeIncludes: Readonly<Record<string, readonly string[]>>,
@@ -556,16 +707,27 @@ function buildServer<C extends McpCaller>(
       return refused;
     }
     // The time limit starts here, as `withinTimeLimit` starts its timer.
-    let deadline = Date.now() + limits.callTimeoutMs;
+    let toolContext: ToolContext<C> = {
+      ...context,
+      deadline: Date.now() + limits.callTimeoutMs,
+    };
     let result = await withinTimeLimit(
       tool,
       async (working) =>
-        await tool.call(request.params.arguments ?? {}, caller, working, {
-          ...context,
-          deadline,
-        }),
+        await tool.call(
+          request.params.arguments ?? {},
+          caller,
+          working,
+          toolContext,
+        ),
       report,
       limits.callTimeoutMs,
+      // The timer can fire a millisecond before the clock reaches the
+      // deadline. The deadline moves up to that moment, so a tool that checks
+      // it doesn't start a write the answer says was never made.
+      () => {
+        toolContext.deadline = Math.min(toolContext.deadline, Date.now());
+      },
       (error) => threw(telemetry, tool.definition.name, error, caller),
     );
     // A tool keeps its result within the size limit (`boundedResult`); one
@@ -603,18 +765,23 @@ function buildServer<C extends McpCaller>(
 // The tool's answer to a call, or the handler's once the call has run for
 // `timeoutMs`: the tool's own (`timedOut`), from what it has reported, or
 // `timed-out`. The call is not stopped: a write that is stopped may still
-// be saved, and the model would be told it failed. What it throws, in time or
-// after, goes to `threw`; in time, the call is answered `unavailable`.
+// be saved, and the model would be told it failed. `onTimeout` runs as the
+// time limit passes, before the call is answered. What the call throws, in
+// time or after, goes to `threw`; in time, it is answered `unavailable`.
 async function withinTimeLimit<C extends McpCaller>(
   tool: McpTool<C>,
   call: (report: McpCallReport) => Promise<CallToolResult>,
   report: McpCallReport,
   timeoutMs: number,
+  onTimeout: () => void,
   threw: (error: unknown) => void,
 ): Promise<CallToolResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), timeoutMs);
+    timer = setTimeout(() => {
+      onTimeout();
+      resolve(undefined);
+    }, timeoutMs);
   });
   // The tool reports into a report of its own, copied into the call's when
   // the call is answered, so a tool still running after its answer at the

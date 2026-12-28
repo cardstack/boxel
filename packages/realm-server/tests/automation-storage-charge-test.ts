@@ -251,6 +251,35 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('an automation with thousands of files is measured in steps that each report progress', async function (assert) {
+    await switchOn('2026-11-10');
+    let paths = Array.from({ length: 2500 }, (_, i) => `logs/${i}.json`);
+    await dbAdapter.execute(
+      `INSERT INTO realm_file_meta (realm_url, file_path, created_at, content_size)
+       SELECT $1, path, 0, 3 FROM unnest($2::text[]) AS path`,
+      { bind: [REALM_URL, paths] },
+    );
+    await recordAutomationFiles(
+      dbAdapterQuerier(dbAdapter),
+      REALM_URL,
+      { runId: RUN_ID, automationId: AUTOMATION },
+      paths,
+    );
+    let steps = 0;
+    await chargeAutomationStorage(
+      dbAdapter,
+      meteredChargesFor(dbAdapter, () => pricing),
+      '2026-11-10',
+      { onProgress: () => steps++ },
+    );
+    assert.true(steps > 1, `${steps} steps`);
+    let [{ file_bytes }] = await dbAdapter.execute(
+      `SELECT file_bytes::int AS file_bytes FROM automation_storage_days WHERE automation_id = $1`,
+      { bind: [AUTOMATION] },
+    );
+    assert.strictEqual(file_bytes, 7500, 'each file counts once');
+  });
+
   test('a file is charged only for the days it existed', async function (assert) {
     await switchOn('2026-11-01');
     for (let day of [

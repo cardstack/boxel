@@ -852,6 +852,7 @@ module(basename(import.meta.filename), function () {
       let cases: [string, Params, boolean][] = [
         ['response_type twice', { response_type: ['code', 'code'] }, true],
         ['scope twice', { scope: ['boxel:read', 'boxel:write'] }, true],
+        ['ui_locales twice', { ui_locales: ['en-US', 'fr'] }, true],
         [
           'redirect_uri twice',
           { redirect_uri: [REDIRECT_URI, 'https://evil.example/callback'] },

@@ -4,8 +4,8 @@ import type { BxlTaggedSource } from '../../src/index.ts';
 export interface HospitalExpression {
   name: string;
   /**
-   * Source as the realm's .gts file would write it. Plain string for
-   * readable BXL, or one of the tagged-template forms.
+   * A plain string of readable BXL, or an `fx` or `jq` literal. A card
+   * definition writes the source as a tagged literal, never a plain string.
    */
   source: string | BxlTaggedSource;
   /**

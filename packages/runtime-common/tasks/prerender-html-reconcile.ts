@@ -140,9 +140,6 @@ const prerenderHtmlReconcile: Task<
       log,
       matrixServerName,
       jobLabel: jobIdentity(jobInfo),
-      // The legacy rows' one re-index reads the errored rows, which is the
-      // hourly sweep's to do.
-      includeLegacy: !transientOnly,
     });
 
     // An index pass moves a hosted realm's epoch when its `realm.json` or
@@ -351,10 +348,8 @@ async function retryTransientIndexFailures({
   log,
   matrixServerName,
   jobLabel,
-  includeLegacy,
 }: {
   dbAdapter: Parameters<typeof findTransientIndexRetryRows>[0];
-  includeLegacy: boolean;
   queuePublisher: QueuePublisher;
   log: {
     info(message: string): void;
@@ -363,7 +358,7 @@ async function retryTransientIndexFailures({
   matrixServerName: string;
   jobLabel: string;
 }): Promise<number> {
-  let due = await findTransientIndexRetryRows(dbAdapter, { includeLegacy });
+  let due = await findTransientIndexRetryRows(dbAdapter);
   if (due.size === 0) {
     return 0;
   }
