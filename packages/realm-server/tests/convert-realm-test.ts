@@ -116,6 +116,19 @@ export const stored = field;
 `,
 };
 
+// The Markdown's sections, by title.
+function sectionsOf(markdown: string): Map<string, string> {
+  return new Map(
+    markdown
+      .split(/^## /m)
+      .slice(1)
+      .map((section) => {
+        let [title, ...body] = section.split('\n');
+        return [title, body.join('\n')];
+      }),
+  );
+}
+
 module(basename(import.meta.filename), function () {
   test('converts what it can and reports on every definition', async function (assert) {
     let { files, report } = await convert(GARDEN);
@@ -144,18 +157,26 @@ module(basename(import.meta.filename), function () {
           definition: 'Bed',
           outcome: 'partly-converted',
           fields: [
-            { field: 'place', outcome: 'converted', reasons: [], inlined: [] },
+            {
+              field: 'place',
+              outcome: 'converted',
+              reasons: [],
+              inlined: [],
+              differsWhenEmpty: [],
+            },
             {
               field: 'sign',
               outcome: 'left',
               reasons: [{ code: 'method-call', module: `${REALM}text.ts` }],
               inlined: [],
+              differsWhenEmpty: [],
             },
             {
               field: 'age',
               outcome: 'left',
               reasons: [{ code: 'reads-clock' }],
               inlined: [],
+              differsWhenEmpty: [],
             },
           ],
           reasons: [{ code: 'non-literal-display-name' }],
@@ -170,6 +191,7 @@ module(basename(import.meta.filename), function () {
               outcome: 'left',
               reasons: [{ code: 'reads-clock' }],
               inlined: [],
+              differsWhenEmpty: [],
             },
           ],
           reasons: [],
@@ -179,8 +201,20 @@ module(basename(import.meta.filename), function () {
           definition: 'Plant',
           outcome: 'converted',
           fields: [
-            { field: 'title', outcome: 'converted', reasons: [], inlined: [] },
-            { field: 'copy', outcome: 'converted', reasons: [], inlined: [] },
+            {
+              field: 'title',
+              outcome: 'converted',
+              reasons: [],
+              inlined: [],
+              differsWhenEmpty: [],
+            },
+            {
+              field: 'copy',
+              outcome: 'converted',
+              reasons: [],
+              inlined: [],
+              differsWhenEmpty: [],
+            },
           ],
           reasons: [],
         },
@@ -196,6 +230,7 @@ module(basename(import.meta.filename), function () {
                 { code: 'module-not-writable', module: `${SHARED}money.ts` },
               ],
               inlined: [],
+              differsWhenEmpty: [],
             },
           ],
           reasons: [],
@@ -210,6 +245,7 @@ module(basename(import.meta.filename), function () {
               outcome: 'left',
               reasons: [{ code: 'helper-call' }],
               inlined: [],
+              differsWhenEmpty: [],
             },
           ],
           reasons: [],
@@ -613,8 +649,16 @@ export const all = [Icons, pkg];
     let rates = [{ module: `${REALM}rates.ts`, name: 'RATES' }];
     assert.deepEqual(
       report.definitions.flatMap(({ fields }) => fields),
-      ['rate', 'price'].map((field) => ({
-        field,
+      [
+        { field: 'rate', differsWhenEmpty: [{ kind: 'number' as const }] },
+        {
+          field: 'price',
+          differsWhenEmpty: [
+            { kind: 'number' as const, module: `${REALM}money.ts` },
+          ],
+        },
+      ].map((field) => ({
+        ...field,
         outcome: 'converted' as const,
         reasons: [],
         inlined: rates,
@@ -682,6 +726,57 @@ export class Card extends CardDef {
     );
   });
 
+  test('lists the converted fields whose value differs when an input is empty', async function (assert) {
+    let { report } = await convert({
+      [`${REALM}card.gts`]: `${IMPORTS}import { yearOf } from './dates';
+
+export class Card extends CardDef {
+  @field year = contains(StringField, { computeVia() { return yearOf(this.due); } });
+  @field total = contains(StringField, { computeVia() { return this.price + this.tax; } });
+  @field note = contains(StringField, { computeVia() { return 'Note: ' + this.text; } });
+  @field guarded = contains(StringField, { computeVia() { return (this.price ?? 0) + (this.tax ?? 0); } });
+  @field left = contains(StringField, { computeVia() { return this.price + Date.now(); } });
+}
+`,
+      [`${REALM}dates.ts`]: `export const yearOf = (day: string) => new Date(day).getUTCFullYear();
+`,
+    });
+    assert.deepEqual(
+      report.definitions[0].fields.map(({ field, differsWhenEmpty }) => [
+        field,
+        differsWhenEmpty,
+      ]),
+      [
+        ['year', [{ kind: 'date', module: `${REALM}dates.ts` }]],
+        ['total', [{ kind: 'number' }]],
+        ['note', [{ kind: 'text' }]],
+        ['guarded', []],
+        ['left', []],
+      ],
+    );
+    let sections = sectionsOf(realmReportMarkdown(report));
+    let wrong = sections.get(
+      'Fields that give a wrong value when an input is empty',
+    )!;
+    assert.true(
+      /### Dates\n[^#]*- `Card\.year` in `card\.gts`, because of `dates\.ts`\n/.test(
+        wrong,
+      ),
+      wrong,
+    );
+    assert.true(
+      /### Numbers\n[^#]*- `Card\.total` in `card\.gts`\n/.test(wrong),
+      wrong,
+    );
+    assert.false(
+      /note|guarded|left/.test(wrong.replaceAll('this.', '')),
+      wrong,
+    );
+    let nulls = sections.get('Fields that say "null" when an input is empty')!;
+    assert.true(nulls.includes('- `Card.note` in `card.gts`'), nulls);
+    assert.false(/total|year|guarded/.test(nulls), nulls);
+  });
+
   test('comments a field whose class the class expression around it hides', async function (assert) {
     let { files, report } = await convert({
       [`${REALM}card.gts`]: `${IMPORTS}class Money extends FieldDef {}
@@ -701,6 +796,7 @@ export const Local = class Money extends CardDef {
               outcome: 'left',
               reasons: [{ code: 'class-name-hidden' }],
               inlined: [],
+              differsWhenEmpty: [],
             },
           ],
         ],
@@ -741,15 +837,7 @@ export const Local = class Money extends CardDef {
   test('the Markdown says what to change, and what is left for another reason', async function (assert) {
     let { report } = await convert(GARDEN);
     let markdown = realmReportMarkdown(report);
-    let sections = new Map(
-      markdown
-        .split(/^## /m)
-        .slice(1)
-        .map((section) => {
-          let [title, ...body] = section.split('\n');
-          return [title, body.join('\n')];
-        }),
-    );
+    let sections = sectionsOf(markdown);
     let toChange = sections.get('What you need to change')!;
     assert.true(toChange.includes('### reads-clock\n'), markdown);
     assert.true(toChange.includes('- `Bed.age` in `bed.gts`\n- `Pot.made`'));
