@@ -96,8 +96,9 @@ import { clearedDepsFor, inProcessHostFor } from './helpers/workspace-list.ts';
 // what its user may read on each, never more than its scopes or its user's
 // permission allow, and loses it on the next call once either is taken away.
 // A read-only connection writes nothing, a connection changes no realm's
-// policy, and none reaches key management or a realm's permissions through
-// the procedures that serve them. Sharing, publishing, archiving, realm
+// policy, and none reaches the platform's system keys and data keys or a
+// realm's permissions through the procedures that serve them. A user's own
+// keys, their grants and bindings, sharing, publishing, archiving, realm
 // deletion and commands are kept from a connection by the connector alone:
 // it has no call for them, and an `/mcp` token is refused on every route
 // outside `/mcp`. Clear admits a `boxel:write` OAuth caller who administers a
@@ -594,6 +595,9 @@ module(basename(import.meta.filename), function (hooks) {
           // through the policy gate for a caller the ACL declines, before it
           // looks at what an entry does, so on the policy realm the write's
           // grant is evaluated, once, even though the write is then refused.
+          // §8.3 test 3 asks that the policy not be consulted for this write,
+          // so that one extra grant is a known gap. Closing it makes the
+          // policy realm's count match the others.
           let beforeRead = consulted(kind);
           let readAlone = await send('read', [read]);
           assert.false(
@@ -615,7 +619,7 @@ module(basename(import.meta.filename), function (hooks) {
               beforeBoth.predicateEvaluations,
             readCost + (kind === 'policy' ? 1 : 0),
             kind === 'policy'
-              ? 'policy: the write the batch refused had its grant evaluated once'
+              ? 'policy: the write the batch refused had its grant evaluated once (a known gap)'
               : `${kind}: a realm whose ACL admits the caller never asks the policy`,
           );
           assert.strictEqual(
