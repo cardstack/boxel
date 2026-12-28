@@ -1,0 +1,145 @@
+---
+name: bxl-codemod
+description: >-
+  Convert the JavaScript `computeVia` fields of a realm whose files are on this
+  machine to BXL formulas with `mise run codemod:bxl`: a realm checked into a
+  repo, such as `packages/experiments-realm` or a boxel-catalog checkout, or a
+  workspace synced with the Boxel CLI. Covers finding the realms to convert, the
+  dry run and its report, mapping the other realms the modules import
+  (`--map`), writing the result (`--write`, `--allow-dirty`), what to do about
+  each `@boxel-codemod` comment and each reason code, showing that the realm's
+  cards still index the same, and linting the result. Also covers a synced
+  workspace whose realm the platform converted already: pull first, then convert
+  local edits. Use when asked to run the codemod, convert a realm, card or
+  `computeVia` to BXL, resolve `@boxel-codemod` comments, or explain a
+  conversion report. For the codemod's own code, use `bxl-engine`.
+---
+
+# Convert a local realm to BXL
+
+**Rollout stage:** this skill applies to stages 1 (shadow) and 2 (Node with browser fallback) of the Indexing Speed Up rollout. The browser runs both JavaScript and BXL computed fields in both, so a partly converted realm works. [`docs/card-definition-syntax.md`](../../../docs/card-definition-syntax.md#which-rollout-stage-this-describes) says which stage is current and what a field left in JavaScript means in each. In stage 3, cards that use one become error rows.
+
+`mise run codemod:bxl` rewrites each JavaScript `computeVia` it can translate as a formula in place, adds BXL versions of the shared functions those fields call, and comments what it can't convert. It reads files on this machine and needs no running stack. It never calls a realm server: a deployed realm is converted by the platform, not from here.
+
+## 1. Find the realm
+
+A realm's root is a directory with a `realm.json`, or the `.boxel-sync.json` the Boxel CLI leaves in a synced workspace.
+
+```sh
+git ls-files '*realm.json'                     # realms checked into this repo
+grep -rl --include='*.gts' computeVia <directory>
+```
+
+- **Leave `packages/base` as it is.** It is platform code, not a realm to convert.
+- **Leave a card that exists to show or test a JavaScript `computeVia`.** The task has no option to skip a file, so restore it after writing, and say so in the pull request.
+- **The task reads files, not cards written as strings inside test files.**
+- **boxel-catalog is its own repo.** Convert a checkout of it in a pull request there, after loading `catalog-pairing`. `packages/catalog/contents` is a clone that boxel's git ignores.
+
+### A synced workspace
+
+Pull before you convert, because the platform may have converted the realm already. If it has, converting your old copy as well leaves two versions of the same change to reconcile.
+
+`boxel realm pull` replaces every local file with the realm's copy, without a warning. So when some edits aren't pushed yet:
+
+1. Commit the directory to git, or copy it somewhere else.
+2. Run `boxel realm pull <realm URL> <directory>`.
+3. Put your edits back on top of the pulled files.
+4. Run the codemod. It converts only what is still JavaScript, so it leaves the platform's formulas as they are.
+5. Push as usual.
+
+## 2. Dry run
+
+```sh
+mise run codemod:bxl -- packages/experiments-realm > /tmp/report.md
+```
+
+Nothing is written without `--write`. The report goes to stdout, as Markdown or with `--json` as JSON, and the list of files that would change goes to stderr. The whole catalog takes a minute or two.
+
+- **A directory inside a realm** converts only the modules in it, as part of that realm. The rest of the realm is read and never changed.
+- **Left alone:** files that `.gitignore` or `.boxelignore` ignore, `node_modules`, symbolic links, and a realm nested in the directory, which stderr names. Convert that one by itself.
+
+### Map the other realms
+
+A field that calls a function from another realm can be judged only when the codemod can read that realm. The base, openrouter and Pret UI realms are read from this repo. Give a directory for each other one, by the realm's prefix or URL as the imports spell it:
+
+```sh
+mise run codemod:bxl -- packages/experiments-realm \
+  --map @cardstack/catalog/="$HOME/codez/boxel-catalog"
+```
+
+Give the realm's own address the same way when its modules import each other by it. The catalog's do:
+
+```sh
+mise run codemod:bxl -- ../boxel-catalog --map @cardstack/catalog/=../boxel-catalog
+```
+
+A synced workspace's own address comes from its `.boxel-sync.json`. With neither, the report calls the realm `https://realm.invalid/<directory>/`, which affects nothing else.
+
+Mapped realms are only read. Use a checkout at the revision the realm runs against: the codemod trusts what it finds there.
+
+## 3. Read the report
+
+Read these sections first, because they say whether the rest can be trusted:
+
+- **Imports that could not be read.** For "wasn't given a directory", map the realm and run again. An import from a CDN says the same but has no realm to map, and a field that calls it stays JavaScript. "File not found" is a wrong path or a stale checkout.
+- **Files left alone.** A module with a syntax error is skipped, and its fields aren't counted.
+
+Then:
+
+- **What you need to change** groups the fields left by reason code. Each has a comment in the code after `--write`.
+- **Functions that need a BXL version first** are in a realm or a file this run may not change. For one in the same realm, convert the realm's root instead of a directory in it. For one in another realm, add the helper there first, in that realm's own pull request, then run again.
+- **Constants copied into formulas:** each formula holds the constant's value. A later edit to the constant doesn't reach it.
+
+A converted definition has nothing left for the codemod to do. That doesn't promise the Node indexer handles its cards, which depends on everything they reach. `bxl-engine` ("Converting a whole realm, and its report") documents every field of the JSON.
+
+## 4. Write
+
+```sh
+mise run codemod:bxl -- packages/experiments-realm --write
+```
+
+`--write` refuses, and writes nothing, when a file it would change has changes git has no commit of, untracked files included. Commit them. `--allow-dirty` overrides that, and then git can't separate your edits from the codemod's. Outside a git checkout nothing is checked, so copy the directory first.
+
+The codemod doesn't format what it writes. Run the package's `pnpm lint:fix`, or Prettier on the changed files, and then the codemod again: it should say "Nothing to change".
+
+## 5. Handle each comment
+
+```sh
+grep -rn '@boxel-codemod' <directory>
+```
+
+Each comment names its reason codes and what to change. [`translator-reasons.md`](../bxl-engine/references/translator-reasons.md) says more about every code from the translator: what triggers it, and the path to translating it. [`docs/card-definition-syntax.md`](../../../docs/card-definition-syntax.md) has an entry with an example for each code lint reports.
+
+Choose the first of these that fits:
+
+1. **Reword the JavaScript so it translates,** when the fix is small: a `??` fallback, `===` in place of `==`, a function moved to the top level of a module. Run the codemod again and it converts the field.
+2. **Write the formula by hand,** when BXL has a function for what the JavaScript did.
+3. **Move the value to a getter or the template,** when it is only shown. This is the only fix for `reads-clock`. Check first that no query, `searchable` route or other computed field reads it, since the field leaves the index.
+4. **Leave the field and its comment,** when none of these is small. List it in the pull request.
+
+Don't delete a comment by hand. Every run removes them all and writes back the ones still needed, so run the codemod with `--write` after your edits.
+
+A hand-written formula has no check that it gives what the JavaScript did. Compare the rows, as below.
+
+## 6. Show that the cards index the same
+
+Record the realm's index rows before writing, then reindex and compare after, with `mise run index-rows`. Mode U of `indexing-diagnostics` has the steps. This part needs a local stack that serves the files you changed, so coordinate through `agent-peer-collaboration` when others use it.
+
+Two differences are expected, and the pull request lists each one:
+
+- the `undefined` shapes [ADR 069](../../../docs/adr/069-read-javascripts-undefined-as-null-in-translated-computed-fields.md) §1.4 names, which the comparison lists "To confirm";
+- `null` where a `catch` returned fallback text.
+
+Any other difference is a wrong translation or a wrong formula. "Where a translation can still differ" in `translator-reasons.md` names the known causes. Report a wrong translation as a translator bug instead of patching its output.
+
+## 7. Lint
+
+Lint takes its severity from `INDEXING_STAGE`, and in stage 1 it reports none of these codes, so a clean lint there says nothing about the conversion. Set the next stage to see what is left:
+
+```sh
+cd packages/experiments-realm
+pnpm lint:js                                    # at the current stage: must pass
+INDEXING_STAGE=browser-fallback pnpm lint:js    # warns on each form still rejected
+```
+
+Every warning should match a comment you decided to leave. For a synced workspace, `boxel file lint <path> --realm <realm URL> --file <local file>` lints at the severity of that realm's server.
