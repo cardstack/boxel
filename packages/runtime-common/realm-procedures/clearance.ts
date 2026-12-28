@@ -444,6 +444,18 @@ export function clearanceFrom(
   });
 }
 
+// The automation run a route only a run may call was admitted as
+// (`RouteOptions.admitsOnlyRuns`). Clear admits no one else to such a route,
+// so a clearance without one is a programming error.
+export function admittedRun(clearance: Clearance): AutomationRunCall {
+  if (!clearance.run) {
+    throw new Error(
+      'a route only an automation run may call ran without a run',
+    );
+  }
+  return clearance.run;
+}
+
 // The requester a clearance names: the one Clear was given, holding what
 // Clear resolved about it and none of what Identify read from its credential
 // for Clear to judge (`withoutCredential`).

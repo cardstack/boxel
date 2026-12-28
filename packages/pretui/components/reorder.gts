@@ -219,12 +219,12 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
   // computation is a backtracking re-render (menu.gts pays for this lesson).
   private listEl: HTMLElement | undefined;
   private originIndex = 0;
+  /** what `@items` held when the move started; `undefined` once they change */
+  private moveKeys: unknown[] | undefined;
 
-  /** The in-flight order while a move is happening; `undefined` means "the
-   * order is exactly `@items`". Holding it separately is what lets Escape
-   * restore the original without the caller ever having been told. */
-  @tracked private working: T[] | undefined;
-  @tracked private grabbed: number | undefined;
+  /** Where the carried row is now. Kept when a change to `@items` ends the
+   * move, which is how the status knows to say so. */
+  @tracked private grabbedRow: number | undefined;
   @tracked private focusIndex = 0;
   /** true only while the keyboard is driving, so `focusWhen` never steals
    * focus on a plain re-render or during a pointer drag */
@@ -237,11 +237,46 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
   get listLabel(): string {
     return this.args.label ?? 'Reorderable list';
   }
+  /** `@items` with the carried row where it is now. Worked out from the
+   * current `@items`, so an item replaced under its key shows right away, and
+   * Escape restores the original without the caller having been told. */
   get order(): readonly T[] {
-    return this.working ?? this.args.items ?? [];
+    let items = this.args.items ?? [];
+    let to = this.grabbed;
+    return to === undefined ? items : moveItem(items, this.originIndex, to);
+  }
+  /** A move ends, for good, once the caller's items stop being the ones it
+   * started with: its indices would point at other rows. */
+  private get moving(): boolean {
+    if (this.grabbedRow === undefined || this.moveKeys === undefined) {
+      return false;
+    }
+    let started = this.moveKeys;
+    let now = this.itemKeys();
+    if (
+      now.length !== started.length ||
+      now.some((key, index) => key !== started[index])
+    ) {
+      this.moveKeys = undefined;
+    }
+    return this.moveKeys !== undefined;
+  }
+  private get grabbed(): number | undefined {
+    return this.moving ? this.grabbedRow : undefined;
+  }
+  /** Derived, because a move is found to have ended while rendering, when
+   * `announcement` can't be written. */
+  get status(): string {
+    return this.grabbedRow !== undefined && !this.moving
+      ? 'Move cancelled because the list changed.'
+      : this.announcement;
   }
   get count(): number {
-    return this.order.length;
+    return (this.args.items ?? []).length;
+  }
+  /** `focusIndex` clamped: the caller may have shortened the list since */
+  private get focusedRow(): number {
+    return clampIndex(this.focusIndex, this.count);
   }
 
   private labelAt(item: T, index: number): string {
@@ -256,13 +291,23 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
     }
     return String(index);
   }
+  /** Without `@keyFor` the items stand for themselves: the default key is the
+   * index, which can't tell one item from another. */
+  private itemKeys(): unknown[] {
+    let { items, keyFor } = this.args;
+    return (items ?? []).map((item, index) =>
+      keyFor ? keyFor(item, index) : item,
+    );
+  }
 
   get rows(): ReorderRow<T>[] {
     let verb = this.args.handleVerb ?? 'Reorder';
     let total = this.count;
+    let focused = this.focusedRow;
+    let grabbedRow = this.grabbed;
     return this.order.map((item, index) => {
       let label = this.labelAt(item, index);
-      let grabbed = this.grabbed === index;
+      let grabbed = grabbedRow === index;
       return {
         key: this.keyAt(item, index),
         item,
@@ -272,8 +317,8 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
           verb + ' ' + label + ', position ' + (index + 1) + ' of ' + total,
         grabbed,
         grabbedAttr: grabbed ? ('true' as const) : ('false' as const),
-        isFocus: index === this.focusIndex,
-        takesFocus: index === this.focusIndex && this.navigating,
+        isFocus: index === focused,
+        takesFocus: index === focused && this.navigating,
       };
     });
   }
@@ -302,8 +347,8 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
 
   private startMove(index: number) {
     this.originIndex = index;
-    this.working = (this.args.items ?? []).slice();
-    this.grabbed = index;
+    this.moveKeys = this.itemKeys();
+    this.grabbedRow = index;
     this.focusIndex = index;
     this.say('grab', index);
   }
@@ -313,19 +358,17 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
     if (from === undefined || from === to) {
       return;
     }
-    this.working = moveItem(this.order, from, to);
-    this.grabbed = to;
+    this.grabbedRow = to;
     this.focusIndex = to;
   }
 
   private commit() {
     let to = this.grabbed;
-    let next = this.working;
-    this.grabbed = undefined;
-    this.working = undefined;
-    if (to === undefined || next === undefined) {
+    if (to === undefined) {
       return;
     }
+    let next = moveItem(this.args.items ?? [], this.originIndex, to);
+    this.grabbedRow = undefined;
     if (to !== this.originIndex) {
       this.args.onReorder?.(next, this.originIndex, to);
     }
@@ -344,8 +387,7 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
 
   private cancel() {
     let home = this.originIndex;
-    this.grabbed = undefined;
-    this.working = undefined;
+    this.grabbedRow = undefined;
     this.focusIndex = home;
     this.say('cancel', home);
   }
@@ -356,7 +398,7 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
       return;
     }
     let key = event.key;
-    let index = this.focusIndex;
+    let index = this.focusedRow;
 
     if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
       event.preventDefault();
@@ -407,6 +449,15 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
     let index = Number(raw);
     if (Number.isFinite(index) && this.grabbed === undefined) {
       this.focusIndex = index;
+    }
+  };
+
+  /** Focus that went to another control stays there when the rows re-render.
+   * A handle blurred by its own row moving in the DOM has no relatedTarget. */
+  onHandleBlur = (event: Event) => {
+    let next = (event as FocusEvent).relatedTarget as HTMLElement | null;
+    if (next && !next.closest('[data-reorder-handle]')) {
+      this.navigating = false;
     }
   };
 
@@ -492,6 +543,7 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
               {{focusWhen row.takesFocus}}
               {{on 'keydown' this.onHandleKeydown}}
               {{on 'focus' this.onHandleFocus}}
+              {{on 'blur' this.onHandleBlur}}
             ><span class='pretui-reorder-grip' aria-hidden='true'></span></button>
             <div class='pretui-reorder-content'>{{yield row.item row.index}}</div>
           </li>
@@ -505,7 +557,7 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
         role='status'
         aria-live='polite'
         data-test-pretui-reorder-status
-      >{{this.announcement}}</p>
+      >{{this.status}}</p>
     </div>
     <style scoped>
       @layer PretComponent {
@@ -569,7 +621,7 @@ export class Reorder<T = unknown> extends Component<ReorderSignature<T>> {
           outline-offset: 1px;
         }
         .pretui-reorder-handle[aria-pressed='true'] {
-          color: var(--pretui-primary-ink, var(--boxel-highlight-hover));
+          color: var(--primary-ink);
           cursor: grabbing;
         }
         .pretui-reorder-handle[aria-disabled='true'] {

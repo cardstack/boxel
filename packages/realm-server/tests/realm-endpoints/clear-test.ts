@@ -2468,7 +2468,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     // what it left out: a text file is cut back to a whole character, other
     // bytes are cut where the limit falls, and `size` is the file's full
     // length from the realm's own stat.
-    test('stops at maxBytes, at a whole character for text, with the size of the whole file', async function (assert) {
+    test("stops at maxBytes, at a whole character for text, with the whole file's size and version", async function (assert) {
       let target = started.realms.private;
       let origin = new URL(target.url).origin;
       let mcp = buildRegistry(origin).find(
@@ -2511,14 +2511,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           let { url: _url, contentType: _contentType, ...answer } = outcome;
           return answer;
         };
+        // Both files were written through the realm, which recorded their
+        // versions, so a cut read carries the whole file's.
+        let whole = await read('truncate-test.txt');
+        let wholeBinary = await read('truncate-test.bin');
+        assert.strictEqual(typeof whole.version, 'string');
+        assert.strictEqual(typeof wholeBinary.version, 'string');
         assert.deepEqual(
           await read('truncate-test.txt', 2),
-          { content: 'h', truncated: true, size: 13 },
+          { content: 'h', truncated: true, size: 13, version: whole.version },
           'text cut inside a character keeps only the whole characters',
         );
         assert.deepEqual(
           await read('truncate-test.txt', 3),
-          { content: 'hé', truncated: true, size: 13 },
+          { content: 'hé', truncated: true, size: 13, version: whole.version },
           'a limit that ends on a character boundary keeps every byte',
         );
         assert.deepEqual(
@@ -2528,16 +2534,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             encoding: 'base64',
             truncated: true,
             size: 5,
+            version: wholeBinary.version,
           },
           'other bytes are cut where the limit falls',
         );
-        let whole = await read('truncate-test.txt');
         assert.deepEqual(
           await read('truncate-test.txt', 13),
           whole,
           'a file no longer than the limit is read whole, with its version',
         );
-        assert.strictEqual(typeof whole.version, 'string');
       } finally {
         await target.delete('truncate-test.txt');
         await target.delete('truncate-test.bin');

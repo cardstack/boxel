@@ -28,6 +28,7 @@ import { federatedRealms } from '../../lib/federated-realms.ts';
 import type { ClearHost } from '../../realm-procedures/clear.ts';
 import type { RealmServerDeps } from '../../realm-procedures/server.ts';
 import { buildCreatePrerenderAuth } from '../../prerender/auth.ts';
+import { buildCreateOAuthTabAuth } from '../../lib/oauth-tab-token.ts';
 import {
   matrixRegistrationSecret,
   matrixURL,
@@ -253,6 +254,9 @@ export function inProcessHostFor(
       challenge: (options) => bearerChallenge(issuer, mcp, options),
     },
     createPrerenderAuth: buildCreatePrerenderAuth(realmSecretSeed, issuer),
+    createOAuthTabAuth: buildCreateOAuthTabAuth(realmSecretSeed, {
+      realmServerURL: issuer,
+    }),
     realmFor,
     mcpLimits,
   };

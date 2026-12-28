@@ -27,6 +27,10 @@ import {
 import { awaitSpawningPasses } from '../index-runner/prerender-html-visit.ts';
 import { isObjectLike } from './indexer.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
+import {
+  checkDefinitionParity,
+  deleteVerdictsOfMissingModules,
+} from '../node-definitions/definition-parity.ts';
 import { hasExecutableExtension } from '../executable-extensions.ts';
 
 export { shadowIndex };
@@ -155,6 +159,7 @@ registerQueueJobDefinition({
 const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
   log,
   dbAdapter,
+  definitionLookup,
   nodeDefinitions,
 }) =>
   async function (args) {
@@ -199,18 +204,30 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
     let recordedAt = Date.now();
     let lastCommittedAt =
       'lastCommittedAt' in gate ? gate.lastCommittedAt : undefined;
+    let beforeEach = () => {
+      heartbeatJob(jobInfo?.reservationId);
+      return !jobReleased(jobInfo?.reservationId);
+    };
     let definitions = await nodeDefinitions?.build(
       urls.filter((url) => hasExecutableExtension(url)),
-      {
-        notBefore: lastCommittedAt,
-        beforeEach() {
-          heartbeatJob(jobInfo?.reservationId);
-          return !jobReleased(jobInfo?.reservationId);
-        },
-      },
+      { notBefore: lastCommittedAt, beforeEach },
     );
-    let definitionsMs = Date.now() - recordedAt;
-    await nodeDefinitions?.deleteOtherVersions(realmURL);
+    let builtAt = Date.now();
+    let parity =
+      nodeDefinitions && definitions
+        ? await checkDefinitionParity(definitions.modules, {
+            dbAdapter,
+            nodeDefinitions,
+            tabLookup: definitionLookup,
+            jobId: jobInfo?.jobId ?? null,
+            beforeEach,
+          })
+        : undefined;
+    let parityMs = Date.now() - builtAt;
+    if (nodeDefinitions) {
+      await nodeDefinitions.deleteOtherVersions(realmURL);
+      await deleteVerdictsOfMissingModules(dbAdapter, realmURL);
+    }
 
     await query(dbAdapter, [
       'DELETE FROM shadow_index WHERE realm_url =',
@@ -237,10 +254,19 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
         : {}),
       ...(definitions
         ? {
-            definitions: definitions.entries,
+            definitions: definitions.modules.length,
             definitionErrors: definitions.errors,
             definitionsFailed: definitions.failed,
-            definitionsMs,
+            definitionsMs: builtAt - recordedAt,
+          }
+        : {}),
+      ...(parity
+        ? {
+            definitionMatches: parity.verdicts.match,
+            definitionMismatches: parity.verdicts.mismatch,
+            definitionRejections: parity.verdicts.rejected,
+            definitionsUnchecked: parity.unchecked,
+            parityMs,
           }
         : {}),
     });

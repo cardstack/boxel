@@ -20,13 +20,17 @@ import { dirSync } from 'tmp';
 import ts from 'typescript';
 import { Preprocessor } from 'content-tag';
 import {
+  CODEMOD_VERSION_INPUTS,
   INDEXER_VERSION_ICON_MODULES,
   INDEXER_VERSION_INPUTS,
   INDEXER_VERSION_OPERATION_LOWERING,
   INDEXER_VERSION_PACKAGES,
   INDEXER_VERSION_UNHASHED_IMPORTS,
 } from '@cardstack/runtime-common/indexer-version';
-import { computeIndexerVersion } from '../lib/indexer-version.ts';
+import {
+  computeCodemodVersion,
+  computeIndexerVersion,
+} from '../lib/indexer-version.ts';
 
 function write(root: string, path: string, contents: string) {
   ensureDirSync(dirname(join(root, path)));
@@ -160,6 +164,23 @@ module(basename(import.meta.filename), function () {
     assert.notStrictEqual(version(), before);
   });
 
+  test("the codemod's version changes with its own files and with the indexer version, which its files leave alone", function (assert) {
+    let root = makeCheckout();
+    let [input] = CODEMOD_VERSION_INPUTS;
+    write(root, join(input, 'code.ts'), `export const a = 1;`);
+    let indexer = versionOf(root);
+    let before = computeCodemodVersion(indexer, root);
+
+    write(root, join(input, 'code.ts'), `export const a = 2;`);
+
+    assert.notStrictEqual(computeCodemodVersion(indexer, root), before);
+    assert.strictEqual(versionOf(root), indexer);
+    assert.notStrictEqual(
+      computeCodemodVersion('another', root),
+      computeCodemodVersion(indexer, root),
+    );
+  });
+
   test('refuses a symlink under an input path', function (assert) {
     let root = makeCheckout();
     write(root, 'elsewhere/code.ts', ``);
@@ -170,11 +191,12 @@ module(basename(import.meta.filename), function () {
     assert.throws(() => versionOf(root), /can't hash the symlink/);
   });
 
-  test('covers bxl, the Module IR parser, the definition resolver, the Node indexer and the icons', function (assert) {
+  test('covers bxl, the Module IR parser, the definition resolver, the translator, the Node indexer and the icons', function (assert) {
     for (let path of [
       'packages/bxl/src',
       'packages/runtime-common/module-ir',
       'packages/runtime-common/definition-resolver',
+      'packages/runtime-common/translator',
       'packages/runtime-common/node-indexer',
       'packages/boxel-icons/src/icons',
       'packages/boxel-ui/src/icons',
@@ -189,13 +211,12 @@ module(basename(import.meta.filename), function () {
   // that code change without changing the version.
   test('the inputs import only code the hash covers', function (assert) {
     let packages = new Set(INDEXER_VERSION_PACKAGES.flatMap((p) => p.names));
+    let inputs = [...INDEXER_VERSION_INPUTS, ...CODEMOD_VERSION_INPUTS];
     let inInputs = (path: string) =>
-      INDEXER_VERSION_INPUTS.some(
-        (input) => path === input || path.startsWith(`${input}/`),
-      );
+      inputs.some((input) => path === input || path.startsWith(`${input}/`));
     let uncovered: string[] = [];
     let uncoveredByLowering = new Set<string>();
-    for (let input of INDEXER_VERSION_INPUTS) {
+    for (let input of inputs) {
       let path = join(repoRoot, input);
       if (
         !existsSync(path) ||

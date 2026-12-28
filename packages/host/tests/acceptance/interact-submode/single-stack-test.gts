@@ -738,6 +738,28 @@ module('Acceptance | interact submode | single stack tests', function (hooks) {
         .exists('Escape returned the card to view mode');
     });
 
+    test('Escape in an open Select closes only its list, then exits edit mode', async function (assert) {
+      await visitOperatorMode({
+        stacks: [[{ id: `${testRealmURL}FocusTest/1`, format: 'edit' }]],
+      });
+      let card = `[data-test-stack-card="${testRealmURL}FocusTest/1"]`;
+      let trigger = `${card} [data-test-month-select] [data-test-pretui-select-trigger]`;
+      await click(trigger);
+      assert.dom(trigger).hasAttribute('aria-expanded', 'true');
+
+      await triggerKeyEvent(trigger, 'keydown', 'Escape');
+      assert.dom(trigger).hasAttribute('aria-expanded', 'false');
+      assert.dom(trigger).isFocused('focus stays on the trigger');
+      assert
+        .dom(`${card} [data-test-card-format="edit"]`)
+        .exists('the card is still in edit mode');
+
+      await triggerKeyEvent(trigger, 'keydown', 'Escape');
+      assert
+        .dom(`${card} [data-test-card-format="isolated"]`)
+        .exists('with the list closed, Escape returns the card to view mode');
+    });
+
     test('Ctrl+E toggles edit mode even while focus is in a field', async function (assert) {
       await visitOperatorMode({
         stacks: [[{ id: `${testRealmURL}Person/fadhlan`, format: 'edit' }]],

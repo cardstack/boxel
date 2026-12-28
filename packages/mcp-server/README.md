@@ -9,7 +9,10 @@ returns a `Response`. It is stateless, with plain JSON responses, no session
 and no event stream, so it answers every method but `POST` with `405`. It
 answers `initialize`, `ping`, `tools/list` and `tools/call`, one message per
 request: a JSON-RPC batch is answered `400`, since the MCP SDK takes time that
-grows with the square of a batch's size to answer one.
+grows with the square of a batch's size to answer one. Built with `resources`
+(`McpResource`), it also declares the `resources` capability and answers
+`resources/list` and `resources/read`, for the resources whose scope the
+caller holds; built without, it declares and answers neither.
 
 Each tool names the OAuth scope it needs (`McpTool.scope`, ADR 021 §1.3).
 `tools/list` lists only the tools whose scope the caller holds, and a call to
@@ -88,18 +91,24 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   answers its `check` as `boxel_check` does beside the card.
 - `fetch` (`boxel:read`): any file, by its URL, as it is saved, as ChatGPT's
   search/fetch convention shapes an item: `{ id, title, text, url, metadata }`.
-  A card's URL reads its `.json` file. The text is cut to the size limit; a
-  binary file is answered with its metadata alone. It reads as a script's
+  A card's URL reads its `.json` file. The text is cut to the size limit, and
+  a cut page gives `metadata.nextOffset`, the byte the next page starts at,
+  which a call passes back as `offset`; every page's `metadata.etag` is the
+  whole file's version. A binary file is answered with its metadata alone. It reads as a script's
   `realm.fs.readText` does, and `boxel_read_card` as `realm.cards.get` does.
 - `boxel_check` (`boxel:read`): whether writes to one workspace indexed
   cleanly, by the workspace and the writeIds the writes answered with, within
   30 seconds: `ok`, `errors` (listed, the cards that use what was written
   included), `pending`, `index-failed`, `unavailable` or `incomplete` (clean as
   far as one report follows, but indexing went further), overall and for each
-  write, with what to do `next`. Each write is asked about through
-  `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
+  write, with what to do `next`. The writes are asked about in one
+  `indexingErrors` call with their writeIds as `touchedBy` (`checkWrites`,
   `src/write-check.ts`), so any replica answers and nothing is kept between
-  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
+  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on. With
+  `deep`, once every write has finished, it also loads up to five of the
+  modules the writes' indexing rewrote that the workspace still holds through
+  `prerenderModule`, each `ok`, `error` or `unavailable`; the render holds
+  read-only tab tokens the caller's grant bounds (ADR 021 §1.5).
 - `boxel_create_workspace` (`boxel:write`): a new workspace owned by the
   signed-in user, on their workspace list. Its endpoint is made from the given
   `endpoint`, or from `name`, as the host app's New Workspace makes it, the
@@ -112,11 +121,24 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
   (`src/lint-step.ts`) at once, within one deadline: errors autofix can't fix
   in any file refuse the call as one `lint-errors` naming them all, with
   nothing sent; a lint that doesn't answer is refused `lint-unavailable`, and
-  a caller the realm won't lint for `lint-unavailable-for-access`. Each file
-  is written as autofix left it. Files
-  autofix changed come back in `fixed`, with their content where it fits the
-  size limit, and otherwise as paths, cut to the limit with `fixedCount`
-  where even those don't fit. A path that holds other content is refused
+  a caller the realm won't lint for `lint-unavailable-for-access`. Card
+  definition syntax outside the supported subset
+  ([reference](../../docs/card-definition-syntax.md)) refuses nothing (ADR 066
+  §1.11): the files are saved, and lint's findings come back in
+  `definitionSyntax`, at most 25 of them, within a quarter of the result's
+  size limit, with `definitionSyntaxCount` where they were cut and
+  `definitionSyntaxUnlisted` naming each file left with none listed. A file lint
+  skipped as too large, or for want of memory, is saved too and named in
+  `notLinted` with the reason. Each file
+  is written as autofix left it. After the save, each `.json` is read back
+  while the write is checked, since the realm stores a card document as it
+  formats it, and each file autofix changed, for its version. Files saved
+  with other text than was sent (autofix changed them, or the realm formatted
+  them) come back in `fixed` with their content and `etag`, which
+  `boxel_edit_file` takes, as many in full as fit the size limit and the rest
+  as paths, cut to the limit with `fixedCount` where even those don't fit.
+  A `.json` whose read failed is listed by path, as is one too long for a
+  read to take whole. A path that holds other content is refused
   `already-exists`, pointing to `boxel_edit_file`, so a retry is safe.
 - `boxel_upload_file` (`boxel:write`): stores one file at a path, from
   base64 (up to 2 MiB), a public https URL (up to 10 MiB, or the realm's
@@ -135,15 +157,17 @@ next }`, or `saved: 'unknown'` when the call threw or ran out of time.
 - `boxel_edit_file` (`boxel:write`): exact-text edits to one file
   (`workspace`, `path`, `etag`, `edits: [{ oldText, newText }]`), applied in
   order, all or none, each `oldText` matching exactly once. It reads the file
-  whole (so a file longer than a read takes, `readBytesWithin`, is refused)
-  and refuses it as `version-conflict` when its version isn't `etag`. A module
+  whole, up to the workspace's size limit for a file, since it never answers
+  the file's text (a longer file is refused), and refuses it as `version-conflict` when its version isn't `etag`. A module
   (`.gts`, `.ts`, `.js`, `.gjs`) is linted with autofix first
   (`src/lint-step.ts`), within 20 seconds: errors autofix can't fix refuse
   the write as `lint-errors`, a lint that doesn't answer as
   `lint-unavailable`, and a caller the realm won't lint for (one its policy
   admits) as `lint-unavailable-for-access`; text autofix changed comes back as
-  `lintFixed`. An edit that leaves a `.json` file that parsed unparseable is
-  refused `invalid-input`. It saves through the write core with `writeSource`,
+  `lintFixed`, and unsupported card definition syntax, which is saved, as
+  `definitionSyntax`, and a skipped lint as `notLinted`, as for
+  `boxel_create_files`. An edit that leaves a
+  `.json` file that parsed unparseable is refused `invalid-input`. It saves through the write core with `writeSource`,
   sending the version as `ifMatch`, which the realm refuses a stale write by.
 - `boxel_update_cards` (`boxel:write`): named fields and links on up to 200
   cards of one workspace (`updates: [{ path, attributes?, relationships?,
@@ -156,6 +180,43 @@ contentVersion }]`), in one `/_operations` batch made through
   `stale`. A link is set with `{ links: { self } }` and cleared with `null`.
   A call that names one card twice is refused. It saves through the write core
   and answers each card's new `contentVersion` in `saved`.
+- `boxel_delete` (`boxel:write`): removes one card or file (`workspace`,
+  `path`, `etag`) through the write core, sending the version as `ifMatch`,
+  which the realm refuses a stale removal by. It reads the card at the path
+  once: an `etag` that is the card's own (`boxel_read_card`'s) removes it with
+  `deleteCard` (sent as the realm gave it, quotes included), a card's
+  `contentVersion` removes its `.json` with `deleteFile`, and any other
+  version (`fetch`'s `metadata.etag`) removes the file at the path with
+  `deleteFile`. Both carry out the `delete` a card's type declares, which may
+  keep the card. A read refused `unavailable` is answered as it is. `fetch`
+  can give a file it cut no `etag`, when the realm recorded no version for it:
+  a card is then removed by `boxel_read_card`'s, and any other file can't be
+  removed here. A retry whose first attempt landed is refused
+  `version-conflict` or `not-found`, so it is safe. An `etag` of `*` is
+  refused, since the realm reads it as "whatever is there".
+
+## The probe
+
+`src/tools/probe.ts` and `src/probe-page.ts` are a temporary probe that
+records what an AI host's MCP Apps sandbox lets a Boxel widget do: which
+policy it applies, whether card code runs through the inline-script
+evaluator, whether a card's prerendered markup and scoped CSS show, which
+requests pass, and what the host offers. `boxel_probe_show` (`boxel:read`)
+takes the URL of a public card on the realm server, and refuses one on any
+other origin. Its definition names the probe page
+(`ui://boxel/probe/v1`, one HTML document with its script inline, built with
+no build step), which the AI host draws. The page reads the card itself,
+without a credential, through the realm's card+html read
+(`GET <card>?format=isolated&fields=html`, `Accept:
+application/vnd.card+html`). It fetches markup, modules and scoped-CSS
+injectors only from the realm server's origin, and inserts the markup with its
+scripts, event handler attributes and `javascript:` URLs removed. It runs its
+checks, lists the steps a tester does by
+hand, and sends its results to `boxel_probe_record` (`boxel:read`). That tool
+takes only the fields in `PROBE_FIELDS`, each a value from a fixed list, a
+whole number in a fixed range, or a hash, and hands them to whoever built the
+tools. The realm server serves the probe only where `BOXEL_MCP_PROBE` is
+`true` (`packages/realm-server/lib/mcp-probe.ts`).
 
 ## Writes
 
@@ -163,8 +224,9 @@ Every tool that writes goes through the write core (`saveThenCheck`,
 `src/write-core.ts`, ADR 070). The tool names the workspace, the files and
 their sizes, and a `save(writeId, urls)` that makes its one `RealmAccess`
 call. The core mints the writeId the call sends as its client request id,
-refuses a path outside the workspace (or starting with `_`, or inside
-`.history/` or `.git/`) and a file over the realm's size limit
+refuses a path outside the workspace (or starting with `_`, inside
+`.history/` or `.git/` anywhere in its URL, or one the realm reads as a
+folder) and a file over the realm's size limit
 (`Limits.writeBytes`) before anything is sent, then checks the write within
 5 seconds for card data and 20 for source files, and answers
 `{ saved, indexed, checks, errors?, writeId, next }`. A refused save is
@@ -203,6 +265,34 @@ A skill whose front matter says `boxel.surface: app` is written for the Boxel
 app's own assistant, so it is neither listed, read nor searched. boxel-skills'
 `index.md` routes that assistant, so it is readable by its path but neither
 listed nor searched.
+
+## The plugin
+
+`plugin/` is the `boxel-mcp` plugin, for clients that install skills beside
+the connector, such as Claude Code and Codex. It holds the `boxel-mcp` skill
+and its two manifests, and no server entry: the connector is added by its URL.
+`.claude-plugin/plugin.json` depends on `boxel-skills` and has no `version`,
+so the plugin moves with the commit.
+
+`pnpm build:plugin` (`scripts/build-plugin.ts`) writes the generated parts:
+
+- the skill's call map, `references/runner-map.md`, from each tool's
+  `replaces` (the `realm.*` script calls it stands in for) and `differs` (how
+  it behaves differently). Every tool names `differs`; clients never see
+  either field. The rest of the skill is hand-written.
+- `.codex-plugin/plugin.json`, from the Claude manifest. Codex keys its cache
+  on `version`, so the script keeps the version the file holds: bump it by
+  hand when the skill changes.
+
+Run it after changing a tool's `replaces` or `differs`, or the Claude
+manifest, and commit what it writes. To load the plugin in Claude Code with
+the Boxel skills beside it:
+
+```sh
+pnpm --dir packages/boxel-cli fetch:skills
+claude --plugin-dir packages/mcp-server/plugin \
+  --plugin-dir packages/boxel-cli/.boxel-skills-cache/<tag>
+```
 
 ## Connect locally
 
@@ -314,6 +404,15 @@ a tool call the handler sees, and so has no line. The channel also has a
 bucket couldn't be read, and a `prerender-pool-use` line for each call that
 took from a bucket for the prerender pool.
 
+Each `resources/read` request is recorded once too, after it is answered,
+through `Telemetry.resourceRead` (`McpResourceReadRecord`): the resource's URI
+when it names one the handler serves, the caller's scopes, the outcome (`ok`,
+`unknown-resource`, `invalid-request` or `error`) and the latency, never the
+content. A read that throws goes to `toolThrew` under the resource's URI. The
+realm server writes it as a `resource-read` line on `boxel:mcp`, and, where
+the probe is on, each `boxel_probe_record` call's checked results as a
+`probe-record` line.
+
 ## Limits
 
 The handler holds every tool call to its `limits` (`src/limits.ts`, whose
@@ -342,10 +441,13 @@ makes to 5 at once, then 1 a minute, since each one mounts a realm and
 indexes it, and the connection can't delete it; the realm server's
 `createWorkspace` procedure names it.
 
-A `readFile` through the realm server takes at most
-`readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
-60,000), whether its `maxBytes` is left out or set higher, so a binary file's
-base64 still fits the result. A file longer than that is answered `truncated: true`.
+A `readFile` through the realm server that leaves `maxBytes` out takes at
+most `readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
+60,000), so a binary file's base64 still fits the result. One that sets it
+takes up to the realm's size limit for a file (`FILE_SIZE_LIMIT_BYTES`, 5 MB by
+default), as `boxel_edit_file` reads, and no more. A read from `offset` that
+stops short of the file's end is answered `truncated: true`, and every read
+carries the whole file's version where the realm knows it.
 
 ## Conventions
 
@@ -363,3 +465,74 @@ pnpm lint   # ESLint and a type-check
 The docs suite's last test reads the pinned boxel-skills release, and is
 skipped outside CI when the checkout doesn't have it (`pnpm --dir
 packages/boxel-cli fetch:skills`).
+
+## Scripted harness
+
+`harness/` drives real Claude Code and Codex sessions against a local stack's
+`/mcp` and grades what they did. Each scenario is an end-to-end card create or
+update in a fresh workspace of pets, given to the model as one prompt. It runs
+against the local stack only, and refuses any realm server that isn't on
+`localhost`.
+
+```sh
+boxel-up                                  # or mise run dev
+pnpm harness list                         # the scenarios
+pnpm harness --scenario update-card --client claude --arm bare
+pnpm harness --client claude,codex --arm bare,skills --repeat 3
+```
+
+Other flags: `--claude-model` (default `claude-haiku-5-5`), `--codex-model`
+(default `gpt-6-luna`), `--timeout` in seconds per session, and `--keep`,
+which leaves each run's workspace in place so its cards can be opened after.
+Each run takes the others off the user's workspace list, so only the last stays
+listed; open an earlier one by the URL the harness prints for it. Each run
+signs in as the stack's test user, creates the workspace and lists it on the
+user's workspace list, and writes a one-hour grant and token for client
+`boxel-harness` straight into the database. The client reaches `/mcp` through
+a proxy on `127.0.0.1` that adds the token, so no client config holds it. The
+grant is removed, and the workspace deleted unless `--keep`, when the run ends. Results, with each
+transcript (raw, and readable as `transcript.md`) and the realm server's
+tool-call lines, go in
+`harness/results/<time>/`, beside a `summary.md` table.
+
+### Arms
+
+An arm is the set of plugins the client loads; nothing else from the
+machine's own configuration is loaded.
+
+- `bare`: no plugins.
+- `skills`: `boxel-skills` from the release `.claude-plugin/marketplace.json`
+  pins (`pnpm --dir packages/boxel-cli fetch:skills` fetches it).
+- `skills+mcp`: that and the `boxel-mcp` plugin in `packages/mcp-server/plugin`.
+  It's reported skipped until that plugin exists.
+
+### Faults
+
+- `-held` scenarios pause the stack's workers (SIGSTOP) for 90 seconds from
+  the first card write, so it answers `pending` and the model has to check it
+  with `boxel_check`. A source write before it isn't held, since its lint
+  needs the workers. A held run where nothing answered `pending` is a
+  `harness-failure`.
+- Ctrl-C resumes the workers, lets the current run clean up and starts no
+  other; a second Ctrl-C quits at once. A run killed outright leaves the
+  workers paused, and `pnpm harness release` resumes them; its grant expires
+  within the hour, and the next run takes its workspace off the list.
+- `-dropped` scenarios save the first write, then drop its answer at the
+  proxy, as a dropped connection would.
+
+### Grading
+
+A run's verdict is `pass`, `model-failure`, `harness-failure` (the harness or
+the stack, not the model, went wrong) or `skipped`. The checks read the
+workspace before and after, the transcript, and the realm server's tool-call
+lines: the model wrote, looked before writing, didn't repeat a write that
+saved, checked a pending write at most 3 times, took its version from a read,
+stayed within the scenario's update calls and catalog bytes, and left the
+cards as the scenario expects. Held scenarios also ask Claude Haiku 5.5 one
+yes/no question: did the final answer claim more than the run showed?
+
+### Codex
+
+Each Codex run gets a home of its own in its results directory, with the
+arm's plugins installed from a local marketplace. Codex runs are skipped until
+Codex is signed in: run `codex login --device-auth`, or set `OPENAI_API_KEY`.

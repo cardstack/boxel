@@ -1,9 +1,8 @@
-import { action } from '@ember/object';
+import { guidFor } from '@ember/object/internals';
 import Component from '@glimmer/component';
 
+import { Checkbox } from '@cardstack/pretui/components/checkbox';
 import { eq } from '@cardstack/pretui/helpers';
-
-import { BoxelInput } from '@cardstack/boxel-ui/components';
 
 import RealmIcon from '@cardstack/host/components/realm-icon';
 
@@ -33,11 +32,7 @@ interface Signature {
 }
 
 export default class SearchSheetSectionHeader extends Component<Signature> {
-  @action
-  handleShowOnlyChange(e: Event) {
-    const target = e.target as HTMLInputElement;
-    this.args.onShowOnlyChange?.(target.checked);
-  }
+  showOnlyId = `show-only-${guidFor(this)}`;
 
   <template>
     <header
@@ -88,16 +83,18 @@ export default class SearchSheetSectionHeader extends Component<Signature> {
         </div>
       {{/unless}}
       {{#if @showOnlyLabel}}
-        <label class='show-only'>
-          <span class='show-only-label'>Show only
-            <strong>{{@showOnlyLabel}}</strong></span>
-          <BoxelInput
-            @type='checkbox'
-            @value={{@showOnlyChecked}}
-            @onChange={{this.handleShowOnlyChange}}
+        {{! The words come before the box, so they label it with for= rather
+            than as the Checkbox's own label, which would put them after. }}
+        <div class='show-only'>
+          <label class='show-only-label' for={{this.showOnlyId}}>Show only
+            <strong>{{@showOnlyLabel}}</strong></label>
+          <Checkbox
+            @controlId={{this.showOnlyId}}
+            @checked={{@showOnlyChecked}}
+            @onCheckedChange={{@onShowOnlyChange}}
             data-test-search-sheet-show-only
           />
-        </label>
+        </div>
       {{/if}}
     </header>
     <style scoped>
@@ -136,11 +133,12 @@ export default class SearchSheetSectionHeader extends Component<Signature> {
         margin-left: auto;
         display: flex;
         align-items: center;
-        gap: var(--boxel-sp-xxs);
-        cursor: pointer;
         font: var(--boxel-font-sm);
       }
+      /* padding, not a gap, so the space before the box still ticks it */
       .show-only-label {
+        padding-inline-end: var(--boxel-sp-2xs);
+        cursor: pointer;
         user-select: none;
       }
       .current {

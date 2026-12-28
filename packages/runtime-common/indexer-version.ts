@@ -49,13 +49,11 @@ export const INDEXER_VERSION_OPERATION_LOWERING: readonly string[] = [
 // change to a hashed file with it. The realm-server test that guards the
 // inputs fails when a lowering file imports anything else.
 export const INDEXER_VERSION_UNHASHED_IMPORTS: readonly string[] = [
-  'lodash-es',
   'packages/runtime-common/automation-key-approval.ts',
   'packages/runtime-common/card-operations/anonymous-actor.ts',
   'packages/runtime-common/card-operations/capability-wire.ts',
   'packages/runtime-common/card-operations/destination-covers.ts',
   'packages/runtime-common/card-operations/telemetry.ts',
-  'packages/runtime-common/constants.ts',
   'packages/runtime-common/definition-not-ready.ts',
   'packages/runtime-common/error.ts',
   'packages/runtime-common/export-identity-plugin.ts',
@@ -104,16 +102,36 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   // The definition resolver, and what it imports beyond the parser's.
   'packages/runtime-common/definition-resolver',
   'packages/runtime-common/intern-field-definitions.ts',
+  // The translator that gives a JavaScript computed field its formula.
+  'packages/runtime-common/translator',
   // What the Node definition builder stores for a module.
   'packages/runtime-common/node-definitions/build-entry.ts',
   // The Node indexer's row computation, the serializers it runs, and what they
   // import beyond the above.
   'packages/runtime-common/node-indexer',
   'packages/runtime-common/serializers',
+  'packages/runtime-common/constants.ts',
+  'packages/runtime-common/file-def-code-ref.ts',
+  'packages/runtime-common/host-package-names.ts',
   'packages/runtime-common/internal-key.ts',
   'packages/runtime-common/paths.ts',
   'packages/runtime-common/relationship-utils.ts',
+  'packages/runtime-common/searchable-routes.ts',
   'packages/runtime-common/url.ts',
+  // What its implementations of the base realm's computed fields run.
+  'packages/runtime-common/bfm-card-references.ts',
+  'packages/runtime-common/formats.ts',
+  'packages/runtime-common/helpers/html.ts',
+  'packages/runtime-common/markdown-headings.ts',
+  'packages/runtime-common/metadata-vocabularies.ts',
+  'packages/runtime-common/tool-function-name.ts',
+  'packages/runtime-common/utils.ts',
+  'packages/boxel-ui/src/helpers/color-tools.ts',
+  'packages/boxel-ui/src/helpers/contrast-color.ts',
+  'packages/boxel-ui/src/helpers/generate-css-variables.ts',
+  'packages/boxel-ui/src/helpers/string.ts',
+  'packages/boxel-ui/src/helpers/theme-css.ts',
+  'packages/boxel-ui/src/helpers/theme-fonts.ts',
   ...INDEXER_VERSION_ICON_MODULES,
   // Operation lowering, which the resolver is handed, and its rules.
   ...INDEXER_VERSION_OPERATION_LOWERING,
@@ -137,12 +155,21 @@ export const INDEXER_VERSION_PACKAGES: readonly {
       'date-fns',
       'ember-source',
       'ethers',
+      'lodash-es',
       'super-fast-md5',
     ],
   },
 ];
 
+// The BXL codemod's own code. Everything else it runs is under
+// `INDEXER_VERSION_INPUTS`. It is left out of those because no definition or
+// row the Node indexer writes depends on it.
+export const CODEMOD_VERSION_INPUTS: readonly string[] = [
+  'packages/runtime-common/codemod',
+];
+
 let current: string | undefined;
+let currentCodemod: string | undefined;
 
 export function setIndexerVersion(version: string): void {
   current = version;
@@ -157,4 +184,19 @@ export function indexerVersion(): string {
     );
   }
   return current;
+}
+
+export function setCodemodVersion(version: string): void {
+  currentCodemod = version;
+}
+
+// The version of the BXL codemod in the running build, the translator it runs
+// included: reports with the same one came from the same code.
+export function codemodVersion(): string {
+  if (currentCodemod === undefined) {
+    throw new Error(
+      'the codemod version was not set: the process must call setCodemodVersion() at startup',
+    );
+  }
+  return currentCodemod;
 }

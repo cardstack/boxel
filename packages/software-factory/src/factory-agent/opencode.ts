@@ -81,6 +81,7 @@ import {
   assembleIteratePrompt,
   FilePromptLoader,
   requireDarkfactoryModuleUrl,
+  withValidationWarnings,
   type PromptLoader,
 } from '../factory-prompt-loader.ts';
 import type {
@@ -465,7 +466,7 @@ export class OpencodeFactoryAgent implements LoopAgent {
         },
       ).catch(() => undefined);
 
-      let prompt = this.buildPrompt(context);
+      let prompt = withValidationWarnings(this.buildPrompt(context), context);
       let systemPrompt = this.buildSystemPrompt(context);
 
       // The SDK's `session.prompt` HTTP call is *supposed* to block

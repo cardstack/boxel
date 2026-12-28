@@ -41,6 +41,9 @@ export function assertRowParity(
     undefinedReads,
     offSnapshotReads,
     unreadableUnderPolicyReads,
+    errorRowReads,
+    linkChecks,
+    unexpandedLinks,
   } = node;
   let browserCard = comparedResult(browser);
   let nodeCard = comparedResult(node);
@@ -62,6 +65,10 @@ export function assertRowParity(
             undefinedReads,
             offSnapshotReads,
             unreadableUnderPolicyReads,
+            errorRowReads,
+            unexpandedLinks,
+            // Without the rows' versions, by which one could be stale.
+            linkChecks: linkChecks?.map(({ row: _row, ...check }) => check),
           },
           options,
         )

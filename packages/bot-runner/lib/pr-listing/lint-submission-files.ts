@@ -15,10 +15,24 @@ export interface SubmissionFile {
   contents: string;
 }
 
+// The attributes of the workflow card's `LintWarningField`.
+export interface DefinitionWarning {
+  file: string;
+  // Counted in the fixed file, which is the one the pull request gets.
+  line: number;
+  // Without the reference link that lint ends it with.
+  message: string;
+  referenceUrl: string | null;
+}
+
 export interface LintOutcome {
   passed: boolean;
   fixedFiles: SubmissionFile[];
   lintErrors: string[];
+  // At most the first MAX_LINT_WARNINGS of the definition warnings found, which
+  // never fail a submission. `lintWarningCount` counts all of them.
+  lintWarnings: DefinitionWarning[];
+  lintWarningCount: number;
   fixedFileCount: number;
   // True when the lint thread ran out of memory on a file. That is a fault
   // in the lint worker, not in the submitted code.
@@ -28,6 +42,15 @@ export interface LintOutcome {
 const log = logger('bot-runner');
 
 const LINT_JOB_TIMEOUT_SEC = 30;
+
+const DEFINITION_SYNTAX_RULE = '@cardstack/boxel/definition-syntax';
+
+// Keeps the workflow card small when a large listing has many warnings.
+export const MAX_LINT_WARNINGS = 50;
+
+// How `definition-syntax` ends a message: its reason code, and the link to that
+// code's entry in the authoring reference.
+const REFERENCE_SUFFIX = /\s*\([a-z-]+: (https?:\/\/[^\s)]+)\)$/;
 
 export function makeLintSubmissionFiles(queuePublisher: QueuePublisher) {
   return async function lintSubmissionFiles(
@@ -54,6 +77,7 @@ export function makeLintSubmissionFiles(queuePublisher: QueuePublisher) {
 
     let fixedFiles: SubmissionFile[] = [];
     let lintErrors: string[] = [];
+    let lintWarnings: DefinitionWarning[] = [];
     let fixedFileCount = 0;
     let lintRanOutOfMemory = false;
     for (let [i, file] of files.entries()) {
@@ -78,6 +102,8 @@ export function makeLintSubmissionFiles(queuePublisher: QueuePublisher) {
         // works. A submission must actually pass lint, so here it fails.
         if (message.severity === 2 || isLintNotRunRuleId(message.ruleId)) {
           lintErrors.push(formatLintError(file.filename, message));
+        } else if (message.ruleId === DEFINITION_SYNTAX_RULE) {
+          lintWarnings.push(toDefinitionWarning(file.filename, message));
         }
         if (message.ruleId === LINT_NOT_RUN_RULE_IDS.outOfMemory) {
           lintRanOutOfMemory = true;
@@ -89,6 +115,8 @@ export function makeLintSubmissionFiles(queuePublisher: QueuePublisher) {
       passed: lintErrors.length === 0,
       fixedFiles,
       lintErrors,
+      lintWarnings: lintWarnings.slice(0, MAX_LINT_WARNINGS),
+      lintWarningCount: lintWarnings.length,
       fixedFileCount,
       lintRanOutOfMemory,
     };
@@ -97,6 +125,7 @@ export function makeLintSubmissionFiles(queuePublisher: QueuePublisher) {
       listingId: opts.listingId,
       passed: outcome.passed,
       errorCount: lintErrors.length,
+      definitionWarningCount: lintWarnings.length,
       fixedFileCount,
       lintRanOutOfMemory,
     });
@@ -137,4 +166,16 @@ async function lintFileViaJob(
 function formatLintError(filename: string, message: LintMessage): string {
   let rule = message.ruleId ?? 'lint';
   return `${filename}:${message.line}:${message.column} [${rule}] ${message.message}`;
+}
+
+function toDefinitionWarning(
+  filename: string,
+  message: LintMessage,
+): DefinitionWarning {
+  return {
+    file: filename,
+    line: message.line,
+    message: message.message.replace(REFERENCE_SUFFIX, ''),
+    referenceUrl: message.message.match(REFERENCE_SUFFIX)?.[1] ?? null,
+  };
 }

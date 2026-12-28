@@ -46,7 +46,7 @@ import {
 // What `/mcp`'s calls are limited by, from the handler's `Limits`: each
 // bucket's size, and the store the buckets are counted in, shared by every
 // replica through the database; and the size of a result, which bounds how
-// much of a file a read takes.
+// much of a file a read takes when it names no `maxBytes`.
 export interface McpLimits {
   rate: Limits['rate'];
   resultBytes: Limits['resultBytes'];

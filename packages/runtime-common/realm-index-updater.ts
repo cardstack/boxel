@@ -158,7 +158,9 @@ type IncrementalPass = PendingPass & {
   // index row names the modules it was built from.
   changedModuleHrefs?: string[];
   // Whether the pass is queued below the user-initiated tier, where it can
-  // wait behind a backlog for hours, so no write waits for it to settle.
+  // wait behind a backlog for hours, so no write waits for it to settle. That
+  // includes the automation tier: the queue's lane rules count an index pass
+  // there as system work (see `automationInitiatedPriority`).
   background?: boolean;
   // This process's count of incremental passes when the pass registered, so
   // a gate can tell the passes registered after some read from the ones it

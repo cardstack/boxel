@@ -57,6 +57,7 @@ import { MAX_AUTOMATION_SCRIPT_CHARS } from '@cardstack/runtime-common/automatio
 import type { RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
 import { isWrite } from '@cardstack/runtime-common/card-operations';
 import { LOCAL_SOURCE_URL_PREFIX } from '@cardstack/runtime-common/matrix-constants';
+import type { HostURL } from '@cardstack/runtime-common/realm-operations';
 
 import {
   BATCH_MEMBER,
@@ -195,9 +196,11 @@ import {
   type ViewOptions,
 } from '../lib/visual-capture';
 import { createWorkspace, deleteWorkspace } from '../lib/workspaces';
+import { mountHostURLOfKind, unmountHostURLAt } from '../utils/host-urls';
 import {
   groupLintIssues,
   isDefinitionSyntaxIssue,
+  lintFilenameOf,
 } from '../utils/lint-formatting';
 import { pruneEmptyQueryParts } from '../utils/search/prune-empty-query';
 
@@ -699,6 +702,24 @@ const NO_AUTOMATIONS: AutomationActions = {
     ),
 };
 
+// Mounts the run's workspace at a host URL, or unmounts it from one, through
+// the realm server's `/_host-urls` routes, as the person who started the run.
+interface HostURLActions {
+  mount(kind: string, name: string | undefined): Promise<HostURL>;
+  unmount(url: string): Promise<HostURL>;
+}
+
+const NO_HOST_URLS: HostURLActions = {
+  mount: () =>
+    Promise.reject(
+      new Error('realm.hostURLs is not available to an automation run'),
+    ),
+  unmount: () =>
+    Promise.reject(
+      new Error('realm.hostURLs is not available to an automation run'),
+    ),
+};
+
 // The file each write method changes, by the argument that names it.
 const WRITE_TARGET_ARG: Partial<Record<RealmRunnerCallMethod, number>> = {
   'fs.replace': 0,
@@ -732,6 +753,10 @@ type LimitedIndexCall = keyof typeof MAX_INDEX_CALLS;
 // so the panel and the click rule read the same list.
 const CLICK_REQUIRED_CALLS = {
   'realm.workspaces.delete': 'Deletes a workspace. This cannot be undone.',
+  'realm.hostURLs.mount':
+    'Mounts the workspace at a host URL. Anyone, also people who are not signed in, can then open its home page at that address.',
+  'realm.hostURLs.unmount':
+    'Unmounts the workspace from a host URL. Visitors can no longer open it at that address. If it is a site name, the name is freed, and anyone can claim it.',
   'realm.fs.delete':
     "Deletes a file. If the workspace's history is recorded, it can be restored from there.",
   'realm.images.generate': 'Generates images, which uses your credit.',
@@ -796,6 +821,10 @@ const REQUIRES_WRITE: Record<RealmRunnerCallMethod, boolean> = {
   'images.generate': true,
   'workspaces.create': false,
   'workspaces.delete': false,
+  // The realm server's host URL routes answer only an administrator of the
+  // workspace, and say so themselves.
+  'hostURLs.mount': false,
+  'hostURLs.unmount': false,
   // The realm server's automation routes answer only a direct writer of the
   // automation's workspace, and say so themselves.
   'automations.estimate': false,
@@ -859,6 +888,10 @@ const REQUIRES_READ: Record<RealmRunnerCallMethod, boolean> = {
   'images.generate': false,
   'workspaces.create': false,
   'workspaces.delete': false,
+  // The realm server's host URL routes answer only an administrator of the
+  // workspace, and say so themselves.
+  'hostURLs.mount': false,
+  'hostURLs.unmount': false,
   // The realm server's automation routes answer only a direct writer of the
   // automation's workspace, and say so themselves.
   'automations.estimate': false,
@@ -1022,6 +1055,8 @@ class RealmFsSession {
   readonly createdWorkspaces: string[] = [];
   // Workspaces deleted by this run, in order.
   readonly deletedWorkspaces: string[] = [];
+  // Host URLs this run mounted or unmounted, in order, one line each.
+  readonly hostURLActions: string[] = [];
   // Automation runs this run started and automations it switched on, in
   // order, one line each.
   readonly automationActions: string[] = [];
@@ -1157,6 +1192,7 @@ class RealmFsSession {
     private checkCapabilities: CheckCapabilities,
     readonly surface: SessionSurface = INTERACTIVE_SURFACE,
     private automations: AutomationActions = NO_AUTOMATIONS,
+    private hostURLs: HostURLActions = NO_HOST_URLS,
   ) {
     this.captures = new RealmCaptures(captureURL);
     this.transformer = new RealmTransformer(surface.limits.transforms);
@@ -2225,6 +2261,50 @@ class RealmFsSession {
         this.deletedWorkspaces.push(deleted.url);
         this.goneWorkspaces.add(deleted.url);
         return { url: deleted.url, deleted: true };
+      }
+      case 'hostURLs.mount': {
+        if (!this.namedCalls.has('realm.hostURLs.mount')) {
+          throw notNamedError('realm.hostURLs.mount');
+        }
+        let options = args[0];
+        if (!options || typeof options !== 'object' || Array.isArray(options)) {
+          throw new TypeError(
+            "realm.hostURLs.mount expects an options object: { kind, name }, where kind is 'boxel-space', 'site-name' or 'custom-domain'",
+          );
+        }
+        let { kind, name } = options as Record<string, unknown>;
+        if (typeof kind !== 'string') {
+          throw new TypeError(
+            'realm.hostURLs.mount expects kind to be a string',
+          );
+        }
+        if (name !== undefined && name !== null && typeof name !== 'string') {
+          throw new TypeError(
+            'realm.hostURLs.mount expects name to be a string',
+          );
+        }
+        let hostURL = await this.hostURLs.mount(
+          kind,
+          (name as string | null) ?? undefined,
+        );
+        this.hostURLActions.push(`Mounted ${hostURL.url}`);
+        return {
+          url: hostURL.url,
+          kind: hostURL.kind,
+          isCanonical: hostURL.isCanonical,
+        };
+      }
+      case 'hostURLs.unmount': {
+        if (!this.namedCalls.has('realm.hostURLs.unmount')) {
+          throw notNamedError('realm.hostURLs.unmount');
+        }
+        let url = args[0];
+        if (typeof url !== 'string' || !url.trim()) {
+          throw new TypeError('realm.hostURLs.unmount expects a host URL');
+        }
+        let hostURL = await this.hostURLs.unmount(url);
+        this.hostURLActions.push(`Unmounted ${hostURL.url}`);
+        return { url: hostURL.url, unmounted: true };
       }
       case 'automations.estimate':
         return await this.automations.estimate(
@@ -4551,6 +4631,11 @@ function failureReport(
   if (session.automationActions.length > 0) {
     report += ` Automation actions this run already took: ${session.automationActions.join('; ')}`;
   }
+  // A mount or an unmount changes what visitors can open, so name each, so
+  // a retry does not do it again.
+  if (session.hostURLActions.length > 0) {
+    report += ` Host URL changes this run already made: ${session.hostURLActions.join('; ')}`;
+  }
   // A delete cannot be undone, so the model must know it happened.
   if (session.deletedWorkspaces.length > 0) {
     report += ` Workspaces already deleted by this run: ${session.deletedWorkspaces.join(', ')}`;
@@ -4772,6 +4857,15 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'realm.activity({ message, current, total }) (current is 1-based into the ' +
     'plan; add count and of for progress inside a step, e.g. page 3 of 5), ' +
     'can create workspaces with realm.workspaces.create, ' +
+    'once the person asks for it in the chat, can mount the workspace at a ' +
+    'host URL, so anyone can open its home page there, with ' +
+    "realm.hostURLs.mount({ kind, name }) (kind 'site-name' with a name " +
+    "such as 'my-site', which it claims first when no one has; " +
+    "'custom-domain' with a hostname; or 'boxel-space' with no name; it " +
+    'returns { url, kind, isCanonical }), and can unmount it from a host ' +
+    'URL with realm.hostURLs.unmount(url) (it returns { url, unmounted: ' +
+    'true }); the run waits for their click, and a call the realm server ' +
+    'refuses throws with its reason, ' +
     "can read an Automation card's estimate, monthly cap and key approvals " +
     'with realm.automations.estimate(path), and, once the person asks for ' +
     'it in the chat, can Preview the automation with ' +
@@ -5309,6 +5403,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
         (checks) => this.capabilities.check(rootURL, checks),
         INTERACTIVE_SURFACE,
         automations,
+        {
+          mount: (kind, name) =>
+            mountHostURLOfKind(this.realmServer, rootURL, kind, name),
+          unmount: (url) => unmountHostURLAt(this.realmServer, rootURL, url),
+        },
       );
     let session = newSession();
     session.onActivity = this.publishActivity;
@@ -5510,6 +5609,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       createdWorkspaces: [...session.createdWorkspaces],
       deletedWorkspaces: [...session.deletedWorkspaces],
       automationActions: [...session.automationActions],
+      hostURLActions: [...session.hostURLActions],
       indexActions: [...session.indexActions],
       activity: [...fixActivity, ...session.activity, ...summaryLines],
       scriptFixes,
@@ -5786,10 +5886,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
   ): Promise<string | undefined> {
     let issues: string[] = [];
     if (options?.lint !== false && /\.(gts|ts)$/.test(url)) {
+      let realm = this.realm.realmOf(rri(url))!;
       let lint = await new LintAndFixTool(this.toolContext).execute({
-        realm: this.realm.realmOf(rri(url))!,
+        realm,
         fileContent: content,
-        filename: new URL(url).pathname.split('/').pop() || 'input.gts',
+        filename: lintFilenameOf(url, realm),
       });
       let errors = (lint.lintErrors ?? []).filter(
         (issue) => !isDefinitionSyntaxIssue(issue),

@@ -48,6 +48,8 @@ export function federatedRealms(locate: {
         },
         countAnonymousSearch: (request, caller) =>
           realm.countAnonymousSearch(request, caller),
+        anonymousVisitorGrants: (caller) =>
+          realm.anonymousVisitorGrants(caller),
       };
       faces.set(realm, face);
     }

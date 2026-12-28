@@ -77,9 +77,7 @@ class PhoneField extends FieldDef {
 
   // providing a `title` is necessary to render the default atom template
   @field title = contains(StringField, {
-    computeVia: function (this: PhoneField) {
-      return `(+${this.country}) ${this.area}-${this.number}`;
-    },
+    computeVia: bxl`"(+" & Country & ") " & Area & "-" & Number`,
   });
 }
 
@@ -93,6 +91,8 @@ class EmergencyContactField extends FieldDef {
 ```
 
 When an `EmergencyContactField` instance is rendered in `edit` format, the compound `containsMany` field (`alternativePhoneNumbers`) is read-only, and it renders in `atom` format. `alternativePhoneNumbers` contains many `PhoneField`, so we must either provide a `title` field or a custom `atom` layout in the `PhoneField` field definition. This is because the `atom` format, by default, renders the `title` field, unless there is a custom `atom` template provided.
+
+Here `title` is a [computed field](computed-fields.md). A phone number with `country` 1, `area` 212 and `number` 5551234 has the title `(+1) 212-5551234`. [Card definition syntax](card-definition-syntax.md#computed-fields) says how to write its formula.
 
 <img width="500" alt="field-def-contains-containsMany-compound-field-def" src="./card-field-relationships-assets/example-4-compound-containsMany.png">
 
@@ -199,9 +199,7 @@ Here is what the `TxAmountField` looks like when rendered in edit format:
 
     // `atom` format uses the `title` field by default to render if no custom atom layout is provided
     @field title = contains(StringField, {
-      computeVia(this: Country) {
-        return this.name;
-      },
+      computeVia: bxl`Name`,
     });
 
     static embedded = class Embedded extends Component<typeof this> {

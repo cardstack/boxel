@@ -222,6 +222,15 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           body('everyone'),
           'The request body does not specify realm permissions correctly: permissions must be an object',
         ],
+        // An array's indices aren't user names.
+        [
+          body([['read']]),
+          'The request body does not specify realm permissions correctly: permissions must be an object',
+        ],
+        [
+          body([]),
+          'The request body does not specify realm permissions correctly: permissions must be an object',
+        ],
         [
           body({ [READER]: 'read' }),
           'The request body does not specify realm permissions correctly: permissions must be an array or null',
@@ -249,15 +258,15 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let cases: [RealmPermissions, string][] = [
         [
           { [OWNER]: ['write'] },
-          `cannot remove read permission from the realm owner ${OWNER}`,
+          `cannot remove read permission from ${OWNER}, the user this realm is indexed as`,
         ],
         [
           { [OWNER]: [] },
-          `cannot remove read permission from the realm owner ${OWNER}`,
+          `cannot remove read permission from ${OWNER}, the user this realm is indexed as`,
         ],
         [
           { [READER]: ['read', 'realm-owner'] },
-          `cannot create new realm owner ${READER}`,
+          `cannot make ${READER} the user this realm is indexed as`,
         ],
         [
           { [READER]: ['write'] },

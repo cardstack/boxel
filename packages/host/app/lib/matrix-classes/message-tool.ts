@@ -340,11 +340,12 @@ export default class MessageTool {
     return this.executedBy === AI_BOT_EXECUTOR;
   }
 
-  // Set by validation when it had to convert a stringified argument to make
-  // the call valid; the run uses these.
-  #coercedArguments: ToolRequest['arguments'] | undefined;
+  // Set by validation when it had to repair the arguments to make the call
+  // valid. Tracked, since the run and the approval panel both use these, and
+  // the panel may have rendered from the arguments before the repair.
+  @tracked private coercedArguments: ToolRequest['arguments'] | undefined;
   setCoercedArguments(args: unknown) {
-    this.#coercedArguments = args as ToolRequest['arguments'];
+    this.coercedArguments = args as ToolRequest['arguments'];
   }
 
   // Every host tool takes its input under `attributes`. A model can lose that
@@ -353,8 +354,8 @@ export default class MessageTool {
   // meant. Memoized on the request's arguments so each read returns the same
   // object.
   get arguments() {
-    if (this.#coercedArguments) {
-      return this.#coercedArguments;
+    if (this.coercedArguments) {
+      return this.coercedArguments;
     }
     let raw = this.toolRequest.arguments;
     if (raw !== this.#rawArguments) {

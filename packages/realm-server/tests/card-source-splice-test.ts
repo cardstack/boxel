@@ -291,6 +291,67 @@ module(basename(import.meta.filename), function () {
     );
   });
 
+  test('an array is written over a stored null', async function (assert) {
+    for (let indent of [2, 0]) {
+      let file = (events: unknown, extra: Record<string, unknown> = {}) =>
+        JSON.stringify(
+          {
+            data: {
+              type: 'card',
+              attributes: { title: null, events, notes: null },
+              meta: { adoptsFrom: LOG },
+              ...extra,
+            },
+          },
+          null,
+          indent,
+        );
+      assert.strictEqual(
+        await appended(file(null), {
+          field: 'events',
+          items: [{ label: 'first', author: `${REALM}Person/mango` }],
+        }),
+        file([{ label: 'first' }], {
+          relationships: {
+            'events.0.author': { links: { self: './Person/mango' } },
+          },
+        }),
+        `only the field's own null is replaced, with an indent of ${indent}`,
+      );
+    }
+  });
+
+  test('a value that is neither an array nor null is refused', async function (assert) {
+    for (let value of ['none', 0, true, {}]) {
+      let stored = JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { events: value },
+          meta: { adoptsFrom: LOG },
+        },
+      });
+      await assert.rejects(
+        appended(stored, { field: 'events', items: [{ label: 'first' }] }),
+        (err: unknown) =>
+          isOperationFailure(err) && err.error.code === 'internal-error',
+        `${JSON.stringify(value)} is not appended to`,
+      );
+    }
+  });
+
+  test('a replacement can span the segments of a described content', async function (assert) {
+    let source = chunkedBytes('abcdef');
+    let first = splice(wholeFile('log-1.json', source.size), [
+      { at: 3, text: 'XY' },
+    ]);
+    let second = splice(first, [
+      { at: 2, remove: 4, text: '-' },
+      { at: 7, text: '!' },
+    ]);
+    assert.strictEqual(await materialize(second, source), 'ab-e!f');
+    assert.strictEqual(second.size, 6, 'the size counts the removed bytes');
+  });
+
   test('attributes the file does not carry are created', async function (assert) {
     let stored = JSON.stringify(
       { data: { type: 'card', meta: { adoptsFrom: LOG } } },

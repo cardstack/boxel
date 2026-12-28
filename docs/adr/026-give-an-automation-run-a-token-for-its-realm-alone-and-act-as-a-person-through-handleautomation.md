@@ -33,7 +33,9 @@ scope:
   - packages/runtime-common/automation-read-realms.ts
   - packages/runtime-common/automation-reader-list.ts
   - packages/realm-server/handlers/handle-archive-realm.ts
+  - packages/realm-server/realm-procedures/procedures/archive-realm.ts
   - packages/realm-server/handlers/handle-delete-realm.ts
+  - packages/realm-server/realm-procedures/procedures/delete-realm.ts
   - packages/realm-server/handlers/realm-destruction-utils.ts
 ---
 

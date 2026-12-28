@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import {
+  INVALID_EMAIL,
   REGISTRATION_CLOSED,
   NO_NETWORK_ERROR,
   nextStage,
   Registration,
   registrationErrorText,
+  USERNAME_REFUSED,
   usernameError,
 } from '../src/security/registration.ts';
 import {
@@ -97,7 +99,7 @@ test("the server's errors are put in the app's words", () => {
       status: 400,
       data: { error: 'Unable to parse email address' },
     }),
-    'Email address is invalid',
+    INVALID_EMAIL,
   );
   assert.equal(
     registrationErrorText({ status: 500, data: { error: 'Something odd' } }),
@@ -115,7 +117,29 @@ test('usernames that could collide with the API or with realm users are refused'
     usernameError('realm/ada'),
     'Username cannot start with "realm/"',
   );
+  assert.equal(
+    usernameError('Realm/ada'),
+    'Username cannot start with "realm/"',
+    'the server registers it as realm/ada',
+  );
   assert.equal(usernameError('ada'), undefined);
+});
+
+test('usernames the Matrix server allows nobody are refused', () => {
+  for (let username of ['new user', 'ada ', 'ada@home', 'new!user', '小明']) {
+    assert.equal(
+      usernameError(username),
+      'Username can only contain letters a–z, numbers and . _ - = / +, with no spaces',
+      username,
+    );
+  }
+  assert.equal(
+    usernameError('12345'),
+    'Username cannot be only numbers. Add a letter.',
+  );
+  for (let username of ['NewUser', 'ada.b_c-d=e/f+1', '1ada']) {
+    assert.equal(usernameError(username), undefined, username);
+  }
 });
 
 test('polls until the email is validated, then signs the new account in', async () => {
@@ -283,6 +307,28 @@ test('a username taken by the time the account is made is refused on its field',
     step: 'form',
     field: 'username',
     error: 'Username is already taken',
+  });
+});
+
+test('a username or an email address the server refuses is refused on its field', async () => {
+  matrix.on('register/email/requestToken', () => ({ sid: 'sid-1' }));
+  matrix.on('register', () => ({
+    status: 400,
+    body: { errcode: 'M_INVALID_USERNAME', error: 'User ID is too long' },
+  }));
+  assert.deepEqual(await new Registration(DETAILS).start(), {
+    step: 'form',
+    field: 'username',
+    error: USERNAME_REFUSED,
+  });
+  matrix.on('register/email/requestToken', () => ({
+    status: 400,
+    body: { errcode: 'M_UNKNOWN', error: 'Unable to parse email address' },
+  }));
+  assert.deepEqual(await new Registration(DETAILS).start(), {
+    step: 'form',
+    field: 'email',
+    error: INVALID_EMAIL,
   });
 });
 

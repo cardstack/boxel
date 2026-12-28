@@ -251,7 +251,7 @@ export function installFlakyRealmFetchPatch(
   // The test realm's plain HTTP server.
   server: RealmHttpServer,
   opts: {
-    matcher: (url: string) => boolean;
+    matcher: (url: string, method: string) => boolean;
     failuresBeforeSuccess: number;
     status?: number;
     dropConnection?: boolean;
@@ -280,7 +280,7 @@ export function installFlakyRealmFetchPatch(
     if (
       req.method !== 'OPTIONS' &&
       remainingFailures > 0 &&
-      opts.matcher(url)
+      opts.matcher(url, req.method ?? 'GET')
     ) {
       remainingFailures--;
       failuresInjected++;

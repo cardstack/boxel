@@ -112,7 +112,8 @@ non-obvious translation decision, and when recovering from a failed check.
 ## 3. VERIFY
 
 - `run_lint({ path })` each file; then `run_parse()`, `run_evaluate()`,
-  `run_instantiate()` for the whole realm. Fix what they report.
+  `run_instantiate()` for the whole realm. Fix what they report, including
+  the `definition-syntax` warnings of a lint that passed.
 - **Fix with `Edit`, not `Write`.** Once a file exists, every fix is a
   surgical search/replace `Edit` on the failing lines — re-emitting the
   whole file costs 1–2 minutes of generation per attempt and is the main

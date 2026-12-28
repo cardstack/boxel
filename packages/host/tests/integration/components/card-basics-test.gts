@@ -7,6 +7,7 @@ import {
   fillIn,
   click,
   render,
+  settled,
   triggerEvent,
   triggerKeyEvent,
 } from '@ember/test-helpers';
@@ -1666,6 +1667,12 @@ module('Integration | card-basics', function (hooks) {
           '[data-test-ref] [data-test-boxel-input-validation-state="invalid"]',
         )
         .exists('code ref is invalid');
+      assert
+        .dom('[data-test-ref] [data-test-boxel-input-error-message]')
+        .hasText(
+          '@cardstack/boxel-host/commands/save-card has no export named doesNotExist.',
+          'says the module has no such export',
+        );
 
       assert.deepEqual(
         driver.ref,
@@ -1675,6 +1682,27 @@ module('Integration | card-basics', function (hooks) {
         },
         'code ref field value is correct',
       );
+    });
+
+    test('a CodeRef entry without a module says how to write one', async function (assert) {
+      class DriverCard extends CardDef {
+        @field ref = contains(CodeRefField);
+        static edit = class Edit extends Component<typeof this> {
+          <template>
+            <div data-test-ref><@fields.ref /></div>
+          </template>
+        };
+      }
+      let driver = new DriverCard();
+      await renderCard(loader, driver, 'edit');
+      await fillIn('[data-test-ref] input', 'Person');
+      await waitFor('[data-test-hasValidated]');
+      assert
+        .dom('[data-test-ref] [data-test-boxel-input-error-message]')
+        .hasText(
+          'Enter the module, a slash, then the export name, like ./post/Post.',
+        );
+      assert.strictEqual(driver.ref, undefined, 'nothing is stored');
     });
 
     test('can edit a CodeRef field with an invalid URL-like code ref', async function (assert) {
@@ -1707,6 +1735,12 @@ module('Integration | card-basics', function (hooks) {
           '[data-test-ref] [data-test-boxel-input-validation-state="invalid"]',
         )
         .exists('code ref is invalid');
+      assert
+        .dom('[data-test-ref] [data-test-boxel-input-error-message]')
+        .hasText(
+          `Can't load the module ${testModuleRealm}doesNotExist. Check the path, or open the module to see its error.`,
+          'says the module would not load',
+        );
       assert.deepEqual(
         driver.ref,
         {
@@ -4767,6 +4801,167 @@ module('Integration | card-basics', function (hooks) {
         .dom('[data-test-field="price"]')
         .doesNotContainText('Enter a number between');
       assert.strictEqual(product.price.amount, 25);
+    });
+
+    test('typing an amount keeps its currency', async function (assert) {
+      class Product extends CardDef {
+        @field price = contains(AmountWithCurrency);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Product });
+      let product = new Product({
+        price: new AmountWithCurrency({
+          amount: 1234.5,
+          currency: new CurrencyField({ code: 'EUR' }),
+        }),
+      });
+      let changes: string[] = [];
+      let subscriber = (_instance: BaseDef, fieldName: string) => {
+        changes.push(fieldName);
+      };
+      subscribeToChanges(product, subscriber);
+
+      await renderCard(loader, product, 'edit');
+      let input = '[data-test-field="price"] input';
+      let picker =
+        '[data-test-field="price"] [data-test-pretui-select-trigger]';
+      assert.dom(picker).hasText('EUR');
+
+      await fillIn(input, '25');
+      assert.strictEqual(product.price.amount, 25);
+      assert.strictEqual(product.price.currency.code, 'EUR');
+      assert.dom(picker).hasText('EUR');
+      assert.dom('[data-test-field="price"]').containsText('€');
+      assert.true(
+        changes.includes('price.amount'),
+        'the card is told its amount changed',
+      );
+
+      await fillIn(input, '');
+      assert.strictEqual(product.price.amount, null, 'the amount is cleared');
+      assert.strictEqual(product.price.currency.code, 'EUR');
+      assert.dom(picker).hasText('EUR');
+
+      unsubscribeFromChanges(product, subscriber);
+    });
+
+    test('typing an amount with no currency chosen uses USD', async function (assert) {
+      class Product extends CardDef {
+        @field price = contains(AmountWithCurrency);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Product });
+      let product = new Product();
+
+      await renderCard(loader, product, 'edit');
+      let picker =
+        '[data-test-field="price"] [data-test-pretui-select-trigger]';
+      assert.dom(picker).hasText('USD');
+
+      await fillIn('[data-test-field="price"] input', '25');
+      assert.strictEqual(product.price.amount, 25);
+      assert.strictEqual(product.price.currency.code, 'USD');
+      assert.dom(picker).hasText('USD');
+    });
+
+    test('typing an amount in a subclass of the amount field keeps the subclass', async function (assert) {
+      class TaxedAmount extends AmountWithCurrency {
+        @field taxCode = contains(StringField);
+      }
+      class Product extends CardDef {
+        @field price = contains(TaxedAmount);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Product,
+        TaxedAmount,
+      });
+      let product = new Product({
+        price: new TaxedAmount({
+          amount: 12,
+          currency: new CurrencyField({ code: 'EUR' }),
+          taxCode: 'VAT',
+        }),
+      });
+
+      await renderCard(loader, product, 'edit');
+      await fillIn('[data-test-field="price"] input', '25');
+      assert.true(product.price instanceof TaxedAmount);
+      assert.strictEqual(product.price.amount, 25);
+      assert.strictEqual(product.price.currency.code, 'EUR');
+      assert.strictEqual(product.price.taxCode, 'VAT');
+    });
+
+    test('typing an amount in a price assigned after the card was opened notifies the card', async function (assert) {
+      class Product extends CardDef {
+        @field price = contains(AmountWithCurrency);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Product });
+      let product = new Product();
+      let changes: string[] = [];
+      let subscriber = (_instance: BaseDef, fieldName: string) => {
+        changes.push(fieldName);
+      };
+      subscribeToChanges(product, subscriber);
+      await renderCard(loader, product, 'edit');
+
+      let price = new AmountWithCurrency({
+        amount: 12,
+        currency: new CurrencyField({ code: 'EUR' }),
+      });
+      product.price = price;
+      await settled();
+      let input = '[data-test-field="price"] input';
+      assert.dom(input).hasValue('12');
+      let inputElement = document.querySelector(input);
+      changes.length = 0;
+
+      await fillIn(input, '25');
+      assert.true(changes.length > 0, 'the card is told of the change');
+      assert.strictEqual(product.price, price, 'the value is the same one');
+      assert.strictEqual(product.price.amount, 25);
+      assert.strictEqual(product.price.currency.code, 'EUR');
+      assert.strictEqual(
+        document.querySelector(input),
+        inputElement,
+        'the input is not rendered again',
+      );
+
+      unsubscribeFromChanges(product, subscriber);
+    });
+
+    test('typing an amount in a null price creates one', async function (assert) {
+      class Product extends CardDef {
+        @field price = contains(AmountWithCurrency);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Product });
+      let product = new Product();
+      (product as any).price = null;
+
+      await renderCard(loader, product, 'edit');
+      await fillIn('[data-test-field="price"] input', '25');
+      assert.strictEqual(product.price?.amount, 25);
+      assert.strictEqual(product.price?.currency.code, 'USD');
+      assert.dom('[data-test-field="price"] input').hasValue('25');
+    });
+
+    test('typing an amount in a null price of a subclass creates the subclass', async function (assert) {
+      class TaxedAmount extends AmountWithCurrency {
+        @field taxCode = contains(StringField);
+      }
+      class Product extends CardDef {
+        @field price = contains(TaxedAmount);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Product,
+        TaxedAmount,
+      });
+      let product = new Product();
+      (product as any).price = null;
+
+      await renderCard(loader, product, 'edit');
+      await fillIn('[data-test-field="price"] input', '25');
+      assert.true(product.price instanceof TaxedAmount);
+      assert.strictEqual(product.price?.amount, 25);
+      assert.strictEqual(product.price?.currency.code, 'USD');
+      assert.dom('[data-test-field="price"] input').hasValue('25');
     });
 
     test('renders boolean edit view', async function (assert) {

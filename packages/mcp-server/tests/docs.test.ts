@@ -462,6 +462,58 @@ test('the boxel-mcp skill names exactly the tools the server serves', () => {
   );
 });
 
+// The skill is read before the tools it names are tried, so no section of it
+// names a `boxel_*` tool the server doesn't serve.
+test('the boxel-mcp skill names only tools the server serves', () => {
+  let served = new Set(MCP_TOOLS.map((tool) => tool.definition.name));
+  let text = readFileSync(join(OWN_SKILLS_DIR, 'boxel-mcp/SKILL.md'), 'utf8');
+  for (let name of text.match(/\bboxel_[a-z_]+/g) ?? []) {
+    assert.ok(served.has(name), `${name} is served`);
+  }
+});
+
+// `pnpm build:plugin` writes the map; this fails when a tool lacks what the
+// map needs, or the map wasn't regenerated after a tool or runner call was added.
+test('the runner map covers every tool and every runner call it replaces', () => {
+  let map = readFileSync(
+    join(OWN_SKILLS_DIR, 'boxel-mcp/references/runner-map.md'),
+    'utf8',
+  );
+  for (let tool of MCP_TOOLS) {
+    let name = tool.definition.name;
+    assert.ok(tool.differs, `${name} has a \`differs\``);
+    assert.ok(map.includes(`| \`${name}\``), `the map names ${name}`);
+    for (let call of tool.replaces ?? []) {
+      assert.match(
+        map,
+        new RegExp(
+          `\\| \`realm\\.${call.replace('.', '\\.')}\`\\s*\\| \`${name}\``,
+        ),
+        `the map has realm.${call} → ${name}`,
+      );
+    }
+  }
+});
+
+test('the boxel-mcp skill lists no runner call as having no tool when a tool replaces it', () => {
+  let text = readFileSync(join(OWN_SKILLS_DIR, 'boxel-mcp/SKILL.md'), 'utf8');
+  let section =
+    /^### Runner calls with no tool\n([\s\S]*?)(?=^#|(?![\s\S]))/m.exec(
+      text,
+    )?.[1];
+  assert.ok(section, 'the skill has a "Runner calls with no tool" section');
+  for (let tool of MCP_TOOLS) {
+    for (let call of tool.replaces ?? []) {
+      let group = call.split('.')[0];
+      assert.ok(
+        !section.includes(`\`realm.${call}\``) &&
+          !section.includes(`\`realm.${group}.*\``),
+        `${tool.definition.name} does realm.${call}`,
+      );
+    }
+  }
+});
+
 test('every tool that writes points to topic boxel-mcp', () => {
   for (let tool of MCP_TOOLS) {
     if (tool.definition.annotations?.readOnlyHint !== true) {

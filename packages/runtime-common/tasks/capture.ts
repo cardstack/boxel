@@ -9,8 +9,7 @@ import {
   captureSpecHash,
   fetchEffectiveRealmPermissions,
   fetchRealmPermissions,
-  fetchRealmsNamingPolicy,
-  fetchUserPermissions,
+  fetchRenderPermissions,
   isCanonicalCaptureFormat,
   jobIdentity,
   putMedia,
@@ -266,38 +265,22 @@ const capture: Task<CaptureArgs, CapturePrerenderResponse> = ({
         };
       }
 
-      // Include JWTs for all realms the user has access to so cross-realm
-      // card references render correctly during the capture. Only the realm
-      // being captured carries the effective set: the per-user enumeration
-      // behind the sibling entries reads each realm's own row and its `*` row
-      // without unioning them, and never consults `users` rows. An anonymous
-      // render carries no session at all, and its requests go unauthenticated.
-      //
-      // A realm that names a policy can answer the user without their having
-      // any permission there, and a render tab never signs in to a realm on
-      // its own, so each such realm gets a session carrying the user's
-      // effective permissions there, possibly none: the session the realm's
-      // own sign-in would hand them. The render's requests there are then
-      // judged by the realm's ACL and policy as the user's own would be,
-      // which is how it is served what a grant admits the user to, such as
-      // the rows a search answers with and their stylesheets.
+      // Include sessions for every realm the render may reach, so cross-realm
+      // card references render correctly during the capture, and so a policy
+      // realm serves the render what a grant admits the user to, such as the
+      // rows a search answers with and their stylesheets
+      // (`fetchRenderPermissions`). An anonymous render carries no session at
+      // all, and its requests go unauthenticated.
       let auth: string;
       if (anonymous) {
         auth = JSON.stringify({});
       } else {
-        let allUserPermissions = await fetchUserPermissions(dbAdapter, {
-          userId: renderUser,
-          includePublicRealms: true,
-        });
-        for (let realm of await fetchRealmsNamingPolicy(dbAdapter)) {
-          allUserPermissions[realm] = await fetchEffectiveRealmPermissions(
-            dbAdapter,
-            new URL(realm),
-            renderUser,
-            matrixServerName,
-          );
-        }
-        allUserPermissions[normalizedRealmURL] = userPermissions;
+        let allUserPermissions = await fetchRenderPermissions(
+          dbAdapter,
+          renderUser,
+          matrixServerName,
+          { realm: normalizedRealmURL, permissions: userPermissions },
+        );
         auth = oauth
           ? createOAuthTabAuth!({
               userId: renderUser,

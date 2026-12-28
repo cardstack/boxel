@@ -10,6 +10,7 @@ export const REALM_SERVER_URL = 'https://realm-server.test/';
 
 export interface MatrixRequest {
   path: string;
+  search: string;
   method: string;
   authorization: string | undefined;
   body: Record<string, unknown>;
@@ -78,6 +79,7 @@ export function fakeMatrix(): FakeMatrix {
     let body = init.body ? JSON.parse(String(init.body)) : {};
     seen.push({
       path,
+      search: url.search,
       method: init.method ?? 'GET',
       authorization: headers.Authorization,
       body,

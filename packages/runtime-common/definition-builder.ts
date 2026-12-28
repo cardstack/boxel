@@ -20,6 +20,11 @@ export interface DefinitionBuildRequest {
   userId: string;
   // Worker-job priority of the lookup that asked for the build.
   priority?: number;
+  // Has the tab drop every module it holds first, so the build evaluates each
+  // one from its current source. It runs in a separate tab, so an index pass
+  // or HTML render of the realm keeps the modules its own tabs hold. A Node
+  // build reads the source each time either way.
+  reloadModules?: boolean;
 }
 
 // What a build answers: the module's definitions and the deps it read, or the
@@ -55,9 +60,9 @@ export type DefinitionBuildResult = Pick<
 // not exist answers a `module-error` with status 404 whose deps name nothing
 // but the module itself; the lookup then tries the next extension instead of
 // caching the error. A failure worth retrying soon carries `renderTimeout`,
-// `rendererCrashed` or a 502/503/504 status; the lookup gives its error row a
-// shorter lifetime than other error rows, so a later lookup builds again
-// sooner.
+// `rendererCrashed`, `gatewayFailure` or a 502/503/504 status; the lookup gives
+// its error row a shorter lifetime than other error rows, so a later lookup
+// builds again sooner.
 export interface DefinitionBuilder {
   // What the cache stores with each entry this builder writes, and matches
   // when it reads one: which builder it was, and the version of the code that
@@ -90,6 +95,7 @@ export class TabDefinitionBuilder implements DefinitionBuilder {
     realmURL,
     userId,
     priority,
+    reloadModules,
   }: DefinitionBuildRequest): Promise<DefinitionBuildResult> {
     let permissions = await fetchUserPermissions(this.#dbAdapter, {
       userId,
@@ -127,7 +133,11 @@ export class TabDefinitionBuilder implements DefinitionBuilder {
       url: moduleURL,
       auth,
       priority,
-      renderOptions: { loaderEpoch },
+      ...(reloadModules ? { separateTab: true } : {}),
+      renderOptions: {
+        loaderEpoch,
+        ...(reloadModules ? { clearCache: true } : {}),
+      },
     });
   }
 }

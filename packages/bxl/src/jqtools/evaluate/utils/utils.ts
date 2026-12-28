@@ -39,6 +39,9 @@ export function isSliceAccessor(val: any): val is SliceAccessor {
 export interface Item<T = any> {
   value: T;
   path: Path;
+  // Set only while a run follows them (`UndefinedReads`): the value is `null`
+  // where the JavaScript a formula was translated from saw `undefined`.
+  fromUndefined?: boolean;
 }
 
 export type ItemIterator<T = any> = IterableIterator<Item<T>>;

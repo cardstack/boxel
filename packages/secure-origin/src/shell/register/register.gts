@@ -15,11 +15,16 @@ import {
 } from '../../screens/register.gts';
 import { navigation } from '../navigation.js';
 import { submittedForm } from '../submitted-form.ts';
-import { isUsernameAvailable } from '../../security/matrix.js';
+import {
+  isUsernameAvailable,
+  type MatrixError,
+} from '../../security/matrix.js';
 import {
   type Account,
+  INVALID_EMAIL,
   type Outcome,
   Registration,
+  USERNAME_REFUSED,
   usernameError,
 } from '../../security/registration.ts';
 import {
@@ -78,7 +83,15 @@ function nameError(name: string): string | undefined {
 }
 
 function emailError(email: string): string | undefined {
-  return email.trim() ? undefined : 'Email address is missing';
+  if (!email.trim()) {
+    return 'Email address is missing';
+  }
+  // The browser's own check. The form's field is a text input, whose value the
+  // browser leaves as typed.
+  let input = document.createElement('input');
+  input.type = 'email';
+  input.value = email.trim();
+  return input.validity.valid ? undefined : INVALID_EMAIL;
 }
 
 export default class Register extends Component<Signature> {
@@ -227,7 +240,13 @@ export default class Register extends Component<Signature> {
     let available: boolean;
     try {
       available = await isUsernameAvailable(username);
-    } catch {
+    } catch (e) {
+      if (
+        check === this.availabilityCheck &&
+        (e as MatrixError).errcode === 'M_INVALID_USERNAME'
+      ) {
+        this.state.usernameError = USERNAME_REFUSED;
+      }
       return;
     } finally {
       if (check === this.availabilityCheck) {
@@ -278,7 +297,7 @@ export default class Register extends Component<Signature> {
     this.state.registering = true;
     // A username an autofill filled never left its field, so it was never
     // checked: check it now, before a validation email goes out for it. If the
-    // check itself fails, the server still refuses a taken username.
+    // check itself fails, the server still refuses a username it can't take.
     if (!this.state.usernameAvailable) {
       let check = this.availabilityCheck + 1;
       await this.checkUsername();

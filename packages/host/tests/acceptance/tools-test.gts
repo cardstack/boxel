@@ -2258,6 +2258,89 @@ module('Acceptance | Tools tests', function (hooks) {
     assert.strictEqual(message.content.commandRequestId, toolCallId);
   });
 
+  async function requestShowCardWith(
+    toolCallId: string,
+    args: Record<string, unknown>,
+  ) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}index`, format: 'isolated' }]],
+      aiAssistantOpen: true,
+    });
+    await waitFor('[data-test-message-field]');
+    await fillIn(
+      '[data-test-message-field]',
+      'Test message to enable new session button',
+    );
+    await click('[data-test-send-message-btn]');
+    await click('[data-test-create-room-btn]');
+
+    let roomId = getRoomIds().pop()!;
+    await addSkillToAiAssistant(`${testRealmURL}Skill/card-editing`);
+    await waitForNewRoomSkillsLoaded(roomId);
+    simulateRemoteMessage(roomId, '@aibot:localhost', {
+      body: 'Show the card',
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      format: 'org.matrix.custom.html',
+      isStreamingFinished: true,
+      [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+        {
+          id: toolCallId,
+          name: showCardToolName,
+          arguments: JSON.stringify(args),
+        },
+      ],
+      data: {
+        context: {
+          agentId: getService('matrix-service').agentId,
+        },
+      },
+    });
+    await settled();
+    return roomId;
+  }
+
+  test('a tool request with an input field beside attributes runs as if it were inside', async function (assert) {
+    let toolCallId = 'stray-attribute-request';
+    let roomId = await requestShowCardWith(toolCallId, {
+      description: 'Showing Hassan',
+      attributes: { format: 'isolated' },
+      cardId: `${testRealmURL}Person/hassan`,
+    });
+    assert
+      .dom('[data-test-message-idx="0"] [data-test-tool-call-apply="applied"]')
+      .exists(describeToolResult(roomId, toolCallId));
+    assert.dom('[data-test-boxel-alert="warning"]').doesNotExist();
+    assert
+      .dom(`[data-test-stack-card="${testRealmURL}Person/hassan"]`)
+      .exists('the card named beside attributes is shown');
+
+    let message = toolResultFor(roomId, toolCallId)!;
+    assert.strictEqual(message.content['m.relates_to']?.key, 'applied');
+  });
+
+  test('a tool request refused for extra top-level keys names each key', async function (assert) {
+    let toolCallId = 'extra-keys-request';
+    // `cardId` is given in both places, so it is not moved: which value the
+    // model meant is unknown. `format` belongs inside attributes, and
+    // `realmUrl` is no input of the tool.
+    let roomId = await requestShowCardWith(toolCallId, {
+      description: 'Showing Hassan',
+      attributes: { cardId: `${testRealmURL}Person/hassan` },
+      cardId: `${testRealmURL}Person/fadhlan`,
+      format: 'isolated',
+      realmUrl: testRealmURL,
+    });
+    let expected = `Command "${showCardToolName}" validation failed: data must NOT have additional properties ('cardId': also given inside attributes, send it only there, 'format': move it into attributes, 'realmUrl')`;
+    assert
+      .dom('[data-test-message-idx="0"] [data-test-tool-call-apply="invalid"]')
+      .exists('the tool call is invalid');
+    assert.dom('[data-test-boxel-alert="warning"]').containsText(expected);
+
+    let message = toolResultFor(roomId, toolCallId)!;
+    assert.strictEqual(message.content['m.relates_to']?.key, 'invalid');
+    assert.strictEqual(message.content.failureReason, expected);
+  });
+
   test('command request with arguments that do not match the json schema gets an "invalid" result', async function (assert) {
     await visitOperatorMode({
       aiAssistantOpen: true,
