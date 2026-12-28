@@ -30,8 +30,13 @@ export function initialize(appInstance: ApplicationInstance): void {
   }
   registerAuthServiceWorker({ matrixService, realmService });
   // The worker holds the author's sessions, which a visitor preview frame's
-  // requests must go without. The frame comes under the worker either now or
-  // when the worker first takes control.
+  // requests should go without. The frame comes under the worker either now
+  // or when the worker first takes control. The worker keeps the hold only in
+  // memory, so it doesn't cover requests the frame makes before this runs
+  // (such as images in the stored HTML), and it's lost when the browser
+  // restarts the worker, which fires no 'controllerchange'. Those requests
+  // can carry the author's realm tokens, so the preview can show images a
+  // visitor couldn't load.
   if (isVisitorPreview()) {
     stopWorkerAuthorizingThisTab();
     navigator.serviceWorker.addEventListener(
