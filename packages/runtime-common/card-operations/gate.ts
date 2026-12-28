@@ -297,7 +297,7 @@ export type GateScope = Pick<
   | 'advisory'
   | 'route'
   | 'anonymousRequest'
-  | 'erroredCardsByKnownType'
+  | 'erroredCardsByStoredType'
 >;
 
 // The gate's refusal. It carries nothing, since what a refusal says is the
@@ -751,7 +751,7 @@ async function decide(
       !indexed &&
       base === 'read' &&
       subject.kind === 'card' &&
-      scope.erroredCardsByKnownType
+      scope.erroredCardsByStoredType
     ) {
       indexed = await erroredCardSubject(core, scope, subject.url);
     }
@@ -2318,7 +2318,7 @@ async function cardAdoptionChain(
 }
 
 // What a card that failed to index is known by, for a `read` judged under
-// `erroredCardsByKnownType`, where its error row alone matches nothing: the
+// `erroredCardsByStoredType`, where its error row alone matches nothing: the
 // type its stored document names, resolved as a read of its stored bytes
 // resolves it, with that type's definition, so a predicate is judged against
 // the document as it is for a clean card. A card whose type resolves but whose

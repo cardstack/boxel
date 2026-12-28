@@ -481,12 +481,12 @@ export interface OperationScope {
   // (see `OperationRequest.seal`). `resolveOperation` answers with it what the
   // gate grants.
   readonly seal: Error | undefined;
-  // Set where the gate judges a `read` of a card that failed to index by a
-  // type the card can still be known by, rather than refusing it for its error
-  // row (see `erroredCardSubject` in `gate.ts`). Only the indexing errors
+  // Set where the gate judges a `read` of a card that failed to index by the
+  // type its stored document names, where that type still resolves, rather
+  // than refusing it for its error row (see `erroredCardSubject` in `gate.ts`). Only the indexing errors
   // report sets it, for a writer the policy judges reading the cards their own
   // write left in error.
-  readonly erroredCardsByKnownType: boolean;
+  readonly erroredCardsByStoredType: boolean;
   // A scope for another invocation in the same request, sharing this one's row
   // memo so the invocations of one request still cost one read of each row
   // between them. The caller, the ACL's verdict, the seal, whether the
@@ -520,7 +520,7 @@ export interface ScopeInvocation {
   seal?: Error;
   advisory?: boolean;
   route?: PolicyRoute;
-  erroredCardsByKnownType?: boolean;
+  erroredCardsByStoredType?: boolean;
   // The request's anonymous admission, where its caller supplies the one its
   // records read from. Otherwise any grant that opens anything to callers who
   // aren't signed in may admit one, and acting users resolve through the
@@ -605,7 +605,7 @@ export function newOperationScope(
     seal: Error | undefined,
     advisory: boolean,
     route: PolicyRoute,
-    erroredCardsByKnownType: boolean,
+    erroredCardsByStoredType: boolean,
   ): OperationScope => ({
     peekInstance,
     caller,
@@ -614,7 +614,7 @@ export function newOperationScope(
     seal,
     advisory,
     route,
-    erroredCardsByKnownType,
+    erroredCardsByStoredType,
     anonymousRequest,
     derive: (next) =>
       scopeFor(
@@ -624,7 +624,7 @@ export function newOperationScope(
         next.seal ?? seal,
         next.advisory ?? advisory,
         next.route ?? route,
-        next.erroredCardsByKnownType ?? erroredCardsByKnownType,
+        next.erroredCardsByStoredType ?? erroredCardsByStoredType,
       ),
   });
   return scopeFor(
@@ -634,7 +634,7 @@ export function newOperationScope(
     invocation.seal,
     invocation.advisory ?? false,
     invocation.route ?? INTERNAL_ROUTE,
-    invocation.erroredCardsByKnownType ?? false,
+    invocation.erroredCardsByStoredType ?? false,
   );
 }
 
