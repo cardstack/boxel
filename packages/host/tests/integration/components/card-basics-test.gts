@@ -4942,6 +4942,28 @@ module('Integration | card-basics', function (hooks) {
       assert.dom('[data-test-field="price"] input').hasValue('25');
     });
 
+    test('typing an amount in a null price of a subclass creates the subclass', async function (assert) {
+      class TaxedAmount extends AmountWithCurrency {
+        @field taxCode = contains(StringField);
+      }
+      class Product extends CardDef {
+        @field price = contains(TaxedAmount);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Product,
+        TaxedAmount,
+      });
+      let product = new Product();
+      (product as any).price = null;
+
+      await renderCard(loader, product, 'edit');
+      await fillIn('[data-test-field="price"] input', '25');
+      assert.true(product.price instanceof TaxedAmount);
+      assert.strictEqual(product.price?.amount, 25);
+      assert.strictEqual(product.price?.currency.code, 'USD');
+      assert.dom('[data-test-field="price"] input').hasValue('25');
+    });
+
     test('renders boolean edit view', async function (assert) {
       class Person extends CardDef {
         @field firstName = contains(StringField);

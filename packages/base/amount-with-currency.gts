@@ -35,6 +35,10 @@ class View extends Component<typeof AmountWithCurrency> {
 }
 
 class Edit extends Component<typeof AmountWithCurrency> {
+  declare args: Component<typeof AmountWithCurrency>['args'] & {
+    cardOrField: typeof AmountWithCurrency;
+  };
+
   @tracked private error: string | undefined;
   // A number input reports text it can't parse, such as `1e` or `-`, as an
   // empty value, the same as a cleared one. Only its validity tells them
@@ -73,7 +77,8 @@ class Edit extends Component<typeof AmountWithCurrency> {
     // Edited in place so the value keeps its currency, its class and any
     // fields a subclass adds. It is still set, because the card doesn't hear
     // changes inside a value assigned after it was opened, and may hold none.
-    let model = this.args.model ?? new AmountWithCurrency();
+    // The new one is of the class the field declares, which may be a subclass.
+    let model = this.args.model ?? new this.args.cardOrField();
     model.amount = val as number; // null clears it, as in NumberField
     if (model.currency && !model.currency.code) {
       model.currency.code = 'USD';
