@@ -228,7 +228,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
           overflow-y: auto;
           overscroll-behavior: contain;
           background: var(--popover);
-          color: var(--foreground);
+          color: var(--popover-foreground);
           border-radius: var(--radius-surface, 10px);
           box-shadow: var(
             --pretui-shadow-overlay,
@@ -264,7 +264,6 @@ export class MenuPanel extends Component<MenuPanelSignature> {
           padding-inline: var(--boxel-sp-2xs);
           border-block-start: 1px solid var(--border);
           font-size: var(--boxel-font-size-2xs);
-          color: var(--popover-foreground);
         }
         .pretui-menufooter[hidden] {
           display: none;
