@@ -53,10 +53,12 @@ export interface DefinitionReport {
   reasons: ReportedReason[];
 }
 
-// Why a module couldn't be read: its realm has no such file, it doesn't parse,
-// or it is nested too deeply for the parser's stack, though it may be valid.
+// Why a module couldn't be read: its realm has no such file, the codemod wasn't
+// told where to find its realm, it doesn't parse, or it is nested too deeply for
+// the parser's stack, though it may be valid.
 export type Unread =
   | { why: 'missing' }
+  | { why: 'unmapped' }
   | { why: 'parse-error'; line: number }
   | { why: 'too-deep' };
 
@@ -277,6 +279,8 @@ function unreadText(unread: Unread): string {
   switch (unread.why) {
     case 'missing':
       return 'file not found';
+    case 'unmapped':
+      return "the codemod wasn't given a directory for it";
     case 'parse-error':
       return `syntax error on line ${unread.line}`;
     case 'too-deep':

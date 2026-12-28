@@ -33,6 +33,18 @@ Touch is cheap. Reach for it when you suspect indexing didn't pick up a recent c
 
 `boxel file lint` runs the realm's lint endpoint against a file. It catches Boxel-specific issues that generic TypeScript linters miss (bad `adoptsFrom` paths, wrong `linksTo` vs `contains`, missing fitted format). Use it before pushing new card definitions.
 
+`boxel lint --realm <realm-url>` runs the same lint over every module in the realm, or over one with a path: `boxel lint <path> --realm <realm-url>`.
+
+### Card definition problems
+
+Messages from `@cardstack/boxel/definition-syntax` name a form in a card or field definition that the platform can't read without running the module, such as a JavaScript `computeVia`. Each ends with a reason code and a link to its entry in the [authoring reference](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md), which has the fix.
+
+- **Their lines are the file's own,** in both commands, even when the file isn't formatted. Messages from every other rule give the line after autofix and formatting, which can differ.
+- **`[fixable]` marks one that `boxel file lint --fix` repairs.** The last line of the output gives the command. For a local file, include `--file <local-path>`, or the fix goes to the copy in the realm. `--fix` also applies every other autofix and formats the file, then lists what is left at the lines of the file it saved. Read that list: a repaired formula can show a further problem that its string form hid. `--json` never writes, even with `--fix`.
+- **They are warnings or errors depending on the realm server's rollout stage.** Warnings leave the exit code at 0. Errors make it 1, except with `boxel file lint --json`, which exits 0 whenever the lint ran: read `messages` there.
+- **`--json`** gives each one's `code`, `url` and `fixable`, and the result's `stage`: `shadow` means the rule is off, `browser-fallback` that it warns, and `node-only` that it errors. So a clean result at `shadow` says nothing about the definitions. With neither `stage` nor `definitionsNotChecked`, the realm server is too old to check a file as written: the lines are those after autofix, and problems autofix repairs aren't listed.
+- **"couldn't be checked as written"** on stderr (`definitionsNotChecked` in the JSON) gives the reason, usually a missing platform import, such as `field`, or a name imported twice. The file isn't clean then, even beside `No lint issues found`. Any definition problem still listed for the file is at its line after autofix. Fix the reason first (`--fix` repairs both), then lint again.
+
 <!-- generated:commands:start -->
 
 ## Commands

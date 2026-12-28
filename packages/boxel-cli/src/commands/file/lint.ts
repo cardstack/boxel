@@ -7,44 +7,35 @@ import {
 } from '../../lib/profile-manager.ts';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
-import {
-  encodeLintFilename,
-  LINT_FILENAME_HEADER,
-} from '@cardstack/runtime-common/lint-headers';
 import { FG_GREEN, FG_RED, FG_YELLOW, DIM, RESET } from '../../lib/colors.ts';
 import { cliLog } from '../../lib/cli-log.ts';
+import {
+  checkDefinitions,
+  withCheckedDefinitions,
+} from '../../lib/definition-check.ts';
+import {
+  definitionsNotCheckedNote,
+  fixableMark,
+  fixableNote,
+} from '../../lib/definition-problem-text.ts';
+import {
+  requestLint,
+  type LintMessage,
+  type LintResult,
+} from '../../lib/lint-request.ts';
 import { resolveRealmIdentifier } from '../../lib/resolve-realm-identifier.ts';
 import { write } from './write.ts';
 
-export interface LintMessage {
-  ruleId: string | null;
-  severity: 1 | 2;
-  message: string;
-  line: number;
-  column: number;
-  endLine?: number;
-  endColumn?: number;
-}
-
-export interface LintResult {
-  ok: boolean;
-  error?: string;
-  fixed?: boolean;
-  output?: string;
-  messages?: LintMessage[];
-}
+export type { LintMessage, LintResult };
 
 export interface LintCommandOptions {
   profileManager?: ProfileManager;
 }
 
 /**
- * Lint a single file's source code via the realm's `_lint` endpoint.
- *
- * Sends the source to `POST <realmUrl>/_lint` with `X-Filename`
- * (percent-encoded, so a name outside Latin-1 survives the header) and
- * `X-HTTP-Method-Override: QUERY` headers. Returns the lint result
- * containing messages and optionally auto-fixed output.
+ * Lint a single file's source code via the realm's `_lint` endpoint, which
+ * fixes and formats it first: `output` is the text that leaves, and each
+ * message is at its line there.
  *
  * Uses the per-realm JWT via `ProfileManager.authedRealmFetch`.
  */
@@ -54,63 +45,63 @@ export async function lint(
   filename: string,
   options?: LintCommandOptions,
 ): Promise<LintResult> {
-  let pm = options?.profileManager ?? getProfileManager();
-  let active = pm.getActiveProfile();
-  if (!active) {
-    return {
-      ok: false,
-      error: NO_ACTIVE_PROFILE_ERROR,
-    };
-  }
+  let target = await lintTarget(realmUrl, options);
+  return target.ok
+    ? await requestLint(target.pm, target.realmUrl, source, filename)
+    : target;
+}
 
+/**
+ * Like {@link lint}, for a caller that leaves the source as it is: definition
+ * problems are at the source's own lines, and include those a fix would repair.
+ */
+export async function lintAsWritten(
+  realmUrl: string,
+  source: string,
+  filename: string,
+  options?: LintCommandOptions,
+): Promise<LintResult> {
+  let target = await lintTarget(realmUrl, options);
+  if (!target.ok) {
+    return target;
+  }
+  let result = await requestLint(target.pm, target.realmUrl, source, filename);
+  if (!result.ok) {
+    return result;
+  }
+  let check = await checkDefinitions(target.pm, target.realmUrl, [
+    { path: filename, source },
+  ]);
+  let { messages, notChecked } = withCheckedDefinitions(
+    result.messages ?? [],
+    filename,
+    check,
+  );
+  return {
+    ...result,
+    messages,
+    ...(check.stage ? { stage: check.stage } : {}),
+    ...(notChecked ? { definitionsNotChecked: notChecked } : {}),
+  };
+}
+
+async function lintTarget(
+  realmUrl: string,
+  options?: LintCommandOptions,
+): Promise<
+  | { ok: true; pm: ProfileManager; realmUrl: string }
+  | { ok: false; error: string }
+> {
+  let pm = options?.profileManager ?? getProfileManager();
+  if (!pm.getActiveProfile()) {
+    return { ok: false, error: NO_ACTIVE_PROFILE_ERROR };
+  }
   let resolvedRealm = await resolveRealmIdentifier(realmUrl, {
     profileManager: pm,
   });
-  if (!resolvedRealm.ok) {
-    return { ok: false, error: resolvedRealm.error };
-  }
-  realmUrl = resolvedRealm.url;
-
-  let lintUrl = `${ensureTrailingSlash(realmUrl)}_lint`;
-
-  try {
-    let response = await pm.authedRealmFetch(lintUrl, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': SupportedMimeType.CardSource,
-        [LINT_FILENAME_HEADER]: encodeLintFilename(filename),
-        'X-HTTP-Method-Override': 'QUERY',
-      },
-      body: source,
-    });
-
-    if (!response.ok) {
-      let body = await response.text().catch(() => '(no body)');
-      return {
-        ok: false,
-        error: `HTTP ${response.status}: ${body.slice(0, 300)}`,
-      };
-    }
-
-    let json = (await response.json()) as {
-      fixed: boolean;
-      output: string;
-      messages: LintMessage[];
-    };
-
-    return {
-      ok: true,
-      fixed: json.fixed,
-      output: json.output,
-      messages: json.messages,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
+  return resolvedRealm.ok
+    ? { ok: true, pm, realmUrl: resolvedRealm.url }
+    : resolvedRealm;
 }
 
 interface LintCliOptions {
@@ -176,7 +167,10 @@ export function registerLintCommand(parent: Command): void {
 
       let result: LintResult;
       try {
-        result = await lint(opts.realm, source, filePath, {
+        // `--fix` saves the text the lint returns, so its lines are right. With
+        // `--json` nothing is saved.
+        let run = opts.fix && !opts.json ? lint : lintAsWritten;
+        result = await run(opts.realm, source, filePath, {
           profileManager: pm,
         });
       } catch (err) {
@@ -224,6 +218,17 @@ export function registerLintCommand(parent: Command): void {
       let errors = messages.filter((m) => m.severity === 2);
       let warnings = messages.filter((m) => m.severity === 1);
 
+      if (result.definitionsNotChecked) {
+        let notChecked = definitionsNotCheckedNote(
+          filePath,
+          result.definitionsNotChecked,
+          messages,
+        );
+        if (notChecked) {
+          console.error(notChecked);
+        }
+      }
+
       if (messages.length === 0) {
         console.log(`${DIM}No lint issues found.${RESET}`);
         return;
@@ -234,13 +239,21 @@ export function registerLintCommand(parent: Command): void {
         let level = msg.severity === 2 ? 'error' : 'warning';
         let rule = msg.ruleId ? ` (${msg.ruleId})` : '';
         console.log(
-          `${color}${level}${RESET} ${msg.line}:${msg.column} ${msg.message}${DIM}${rule}${RESET}`,
+          `${color}${level}${RESET} ${msg.line}:${msg.column} ${msg.message}${DIM}${rule}${fixableMark(msg)}${RESET}`,
         );
       }
 
       console.log(
         `\n${DIM}${errors.length} error(s), ${warnings.length} warning(s)${RESET}`,
       );
+      let note = fixableNote(messages, {
+        realm: opts.realm,
+        path: filePath,
+        localFile: opts.file,
+      });
+      if (note) {
+        console.log(note);
+      }
 
       if (errors.length > 0) {
         process.exit(1);
