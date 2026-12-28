@@ -2355,7 +2355,10 @@ async function cardAdoptionChain(
 // records, provided that chain starts at the type the document still names.
 // The index keeps the last clean visit's chain on the row through a failure,
 // so that is the type the card was last indexed as. A row whose chain starts
-// anywhere else describes a card the document no longer is.
+// anywhere else describes a card the document no longer is. A rule on the
+// type that no longer resolves matches nothing, as a rule on any type the
+// realm can't load does, so only a rule on a type the card descends from
+// admits it.
 //
 // A path whose stored document is not a card, or a row that records no chain,
 // is known by nothing, and matches nothing.

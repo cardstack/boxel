@@ -1217,6 +1217,27 @@ export class Flyer extends CardDef {}
       );
     }
 
+    // A tally the teacher creates, and then saves labelled "boom", so the
+    // save (`teacher-tally`) leaves it failing to index. The realm refuses a
+    // create whose card does not index, so the card is created clean first.
+    async function brokenTally(assert: Assert): Promise<string> {
+      let created = await request
+        .post(new URL(EDUCATION).pathname)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Authorization', AUTH.teacher())
+        .send(card(TALLY, { label: 'fine' }));
+      assert.strictEqual(created.status, 201, status(created));
+      let id = (created.body as { data: { id: string } }).data.id;
+      let saved = await write(
+        `${new URL(id).pathname.slice(new URL(EDUCATION).pathname.length)}.json`,
+        AUTH.teacher(),
+        card(TALLY, { label: 'boom' }),
+        'teacher-tally',
+      );
+      assert.strictEqual(saved.status, 204, status(saved));
+      return id;
+    }
+
     // The report on one write, on a list of writes (`touchedBy` repeated),
     // or on the whole realm.
     function report(auth: string | undefined, touchedBy?: string | string[]) {
@@ -1288,7 +1309,7 @@ export class Flyer extends CardDef {}
       );
     });
 
-    test('a policy-only writer checks its own module write, and sees the cards it broke that it read before', async function (assert) {
+    test('a policy-only writer checks its own module write, and the cards it broke are withheld and counted', async function (assert) {
       let written = await write(
         'memo.gts',
         AUTH.teacher(),
@@ -1317,36 +1338,16 @@ export class Flyer extends CardDef {}
         'errors',
         'the write still reads as having errors',
       );
-      // The memo's document names a type that no longer exists, so it is
-      // judged by the type it was last indexed as, which they may read. The
-      // board was never theirs to read.
-      let readable = (url: string) =>
-        url === `${EDUCATION}memo.gts` || url === `${EDUCATION}memos/m0.json`;
-      let memoFindings = whole.data.filter(({ attributes }) =>
-        readable(attributes.url),
-      );
-      assert.deepEqual(
-        body.data,
-        memoFindings,
-        'the memo it broke is reported, as a reader of the realm sees it',
-      );
-      assert.ok(
-        body.data.some(
-          ({ type, attributes }) =>
-            type === 'indexing-error' &&
-            attributes.url === `${EDUCATION}memos/m0.json`,
-        ),
-        'the memo’s indexing error is among them',
-      );
-      assert.strictEqual(
-        body.meta.write.withheld,
-        whole.data.length - memoFindings.length,
-        'only the board is withheld',
-      );
+      // The memo's class is gone, and the policy's rule on it went with it, so
+      // no grant reaches the memo, though it was theirs to read before.
+      assert.deepEqual(body.data, [], 'no finding is on a path they may read');
+      assert.strictEqual(body.meta.write.withheld, whole.data.length);
       assert.deepEqual(
         body.meta.write.indexedURLs,
-        whole.meta.write.indexedURLs!.filter(readable),
-        'only the module and the memo they may read are named',
+        whole.meta.write.indexedURLs!.filter(
+          (url) => url === `${EDUCATION}memo.gts`,
+        ),
+        'only the module they may read is named',
       );
       let listed = await report(AUTH.teacher(), [
         'teacher-module',
@@ -1355,8 +1356,8 @@ export class Flyer extends CardDef {}
       assert.strictEqual(listed.status, 200, status(listed));
       assert.deepEqual(
         listed.body.data,
-        memoFindings,
-        'the list form shows the same findings',
+        [],
+        'the list form shows no finding off their paths either',
       );
       assert.deepEqual(
         listed.body.meta.writes,
@@ -1365,15 +1366,8 @@ export class Flyer extends CardDef {}
       );
     });
 
-    test('a policy-only writer sees the error on a card it saved that never indexed, though it may not read the card’s source', async function (assert) {
-      let created = await request
-        .post(new URL(EDUCATION).pathname)
-        .set('Accept', SupportedMimeType.CardJson)
-        .set('Authorization', AUTH.teacher())
-        .set('X-Boxel-Client-Request-Id', 'teacher-tally')
-        .send(card(TALLY, { label: 'boom' }));
-      assert.strictEqual(created.status, 201, status(created));
-      let id = (created.body as { data: { id: string } }).data.id;
+    test('a policy-only writer sees the error on a card it saved that failed to index, though it may not read the card’s source', async function (assert) {
+      let id = await brokenTally(assert);
 
       let response = await report(AUTH.teacher(), 'teacher-tally');
       assert.strictEqual(response.status, 200, status(response));
@@ -1406,14 +1400,7 @@ export class Flyer extends CardDef {}
       await org.indexing();
       await pointAt('policies/conditional');
 
-      let created = await request
-        .post(new URL(EDUCATION).pathname)
-        .set('Accept', SupportedMimeType.CardJson)
-        .set('Authorization', AUTH.teacher())
-        .set('X-Boxel-Client-Request-Id', 'teacher-tally')
-        .send(card(TALLY, { label: 'boom' }));
-      assert.strictEqual(created.status, 201, status(created));
-      let id = (created.body as { data: { id: string } }).data.id;
+      let id = await brokenTally(assert);
       let tally = (await report(AUTH.teacher(), 'teacher-tally'))
         .body as Report;
       assert.deepEqual(
@@ -1441,6 +1428,70 @@ export class Flyer extends CardDef {}
         (memo.meta.write.withheld ?? 0) > 0,
         'and it is counted as withheld',
       );
+    });
+
+    test('a card whose class its writer’s module write removed is read through a grant on the type it descends from', async function (assert) {
+      const NOTE = { module: `${EDUCATION}note`, name: 'Note' };
+      await education.write(
+        'note.gts',
+        `
+          import { contains, field, CardDef } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          export class Note extends CardDef {
+            @field body = contains(StringField);
+          }
+        `,
+      );
+      await education.write(
+        'jotting.gts',
+        `
+          import { Note } from "./note";
+          export class Jotting extends Note {}
+        `,
+      );
+      await education.write(
+        'jottings/j0.json',
+        card({ module: '../jotting', name: 'Jotting' }, { body: 'Hello' }),
+      );
+      await education.indexing();
+      // Notes are read, and the jotting module's source is written. A grant
+      // on the jotting itself would go with its class.
+      await org.write(
+        'policies/notes.json',
+        policyCard([
+          { targetType: NOTE, grants: [{ operation: 'read' }] },
+          {
+            targetType: GTS_FILE_DEF,
+            grants: [{ operation: 'update', paths: ['jotting.gts'] }],
+          },
+        ]),
+      );
+      await org.indexing();
+      await pointAt('policies/notes');
+
+      let written = await write(
+        'jotting.gts',
+        AUTH.teacher(),
+        BROKEN_MEMO_MODULE,
+        'teacher-jotting',
+      );
+      assert.strictEqual(written.status, 204, status(written));
+      let response = await report(AUTH.teacher(), 'teacher-jotting');
+      assert.strictEqual(response.status, 200, status(response));
+      let body = response.body as Report;
+      assert.strictEqual(body.meta.write.outcome, 'errors');
+      assert.deepEqual(
+        [
+          ...new Set(
+            body.data.map(
+              ({ type, attributes }) => `${type} ${attributes.url}`,
+            ),
+          ),
+        ],
+        [`indexing-error ${EDUCATION}jottings/j0.json`],
+        'the jotting it broke is reported, known by the chain it was last indexed with',
+      );
+      assert.strictEqual(body.meta.write.withheld, undefined);
     });
 
     test('the report on another user’s write, or on the whole realm, is refused as the realm ACL refuses', async function (assert) {

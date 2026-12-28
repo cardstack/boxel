@@ -507,7 +507,9 @@ function findingURL(finding: IndexingFinding): string {
 // error row matches no grant, so its `read` is judged by a type the card can
 // still be known by: the type its stored document names, or where that no
 // longer resolves, the chain its error row records
-// (`erroredCardsByKnownType`).
+// (`erroredCardsByKnownType`). A grant on a type that no longer resolves
+// matches nothing, so a card whose class was removed is read only through a
+// grant on a type it descends from.
 async function readablePaths(
   urls: string[],
   clearance: Clearance,
