@@ -1393,13 +1393,19 @@ module('recorder', (hooks) => {
     assert.strictEqual(run.code, 0, `the script succeeds (log: ${run.log})`);
     assert.true(run.log.includes('events to record again: 3'), run.log);
     let [row] = await database.db.execute(
-      `SELECT status, stalled_reason, gap_pending FROM realm_history_state
-       WHERE realm_id = $1`,
+      `SELECT status, stalled_reason, gap_pending,
+              sweep_requested_at IS NOT NULL AS sweep_requested
+       FROM realm_history_state WHERE realm_id = $1`,
       { bind: [realm.id] },
     );
     assert.deepEqual(
       { ...row },
-      { status: 'ok', stalled_reason: null, gap_pending: true },
+      {
+        status: 'ok',
+        stalled_reason: null,
+        gap_pending: true,
+        sweep_requested: true,
+      },
     );
     assert.deepEqual(await state(), {
       cursorSeq: second.seq,
@@ -1433,6 +1439,43 @@ module('recorder', (hooks) => {
     ]);
     assert.deepEqual(await state(), { cursorSeq: fifth.seq, head });
     assert.deepEqual(fatals, []);
+  });
+
+  test('scripts/restore.ts keeps an event with a lower seq that comes after the last one the repo covers', async (assert) => {
+    // Overlapping writes commit out of seq order: `later` takes the lower seq
+    // but commits after `covered`.
+    let later = await event({
+      author: BOB,
+      changes: [await put('b.json', '{"b":1}', 'A')],
+      occurredAt: at(0),
+    });
+    let covered = await event({
+      author: ALICE,
+      changes: [await put('a.json', '{"a":1}', 'A')],
+      occurredAt: at(0),
+    });
+    for (let [appended, xid] of [
+      [covered, '200'],
+      [later, '300'],
+    ] as const) {
+      await database.db.execute(
+        `UPDATE realm_change_events SET xid = $2::xid8 WHERE seq = $1`,
+        { bind: [appended.seq, xid] },
+      );
+      appended.xid = xid;
+    }
+    let target = recorder();
+    await feed(target, [covered], T0 + quietPeriodMs);
+    await target.stop();
+    await database.db.execute(
+      `UPDATE realm_history_state SET status = 'stalled' WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+
+    let run = await restore();
+    assert.strictEqual(run.code, 0, `the script succeeds (log: ${run.log})`);
+    assert.deepEqual(await cursorOf(), { xid: '200', seq: covered.seq });
+    assert.true(run.log.includes('events to record again: 1'), run.log);
   });
 
   test('an event queued while its recorder loads survives the cursor moving under the load', async (assert) => {

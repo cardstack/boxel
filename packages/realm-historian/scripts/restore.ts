@@ -17,6 +17,8 @@
 // - sets `gap_pending`, so the realm's next reconcile pass records, as a gap,
 //   whatever the journal no longer holds: the events retention deleted after
 //   the cursor had passed them, before the repo was lost;
+// - asks for a sweep, which records the edits that bypassed the realm server
+//   and that the lost repo's sweeps had recorded;
 // - sets `status` back to `ok`.
 //
 // Only a stalled realm is restored: its recorder writes nothing to the repo
@@ -40,7 +42,9 @@ import {
   repoPath,
 } from '../src/repo-format.ts';
 
-const TIMEOUT_MS = 5 * 60_000;
+// Path state reads every file of HEAD, one git process each, so a realm of
+// tens of thousands of files takes minutes on EFS.
+const TIMEOUT_MS = 60 * 60_000;
 
 function usage(message: string): never {
   console.error(message);
@@ -129,28 +133,41 @@ try {
     pathStates.push(await pathStateAt(gitDir, tree, path, entry));
   }
 
-  let maxSeq = -1;
+  let lastSeqs = new Set<number>();
   for (let revision of await readRevisions(gitDir, [head])) {
     for (let value of revision.trailers.journalSeq ?? []) {
       let range = parseJournalSeq(value);
       if (range) {
-        maxSeq = Math.max(maxSeq, range.last);
+        lastSeqs.add(range.last);
       }
     }
   }
-  // As in the recorder's HEAD check: the furthest event the revisions cover,
-  // or, once retention has deleted it, the furthest the journal still holds
-  // before it. With neither, the cursor goes to the start, and every event
-  // the journal holds is recorded again.
+  let maxSeq = lastSeqs.size > 0 ? Math.max(...lastSeqs) : -1;
+  // As in the recorder's HEAD check: the furthest, in journal order, of the
+  // events that end the revisions' ranges. Overlapping writes commit out of
+  // `seq` order, so an event with a lower `seq` than one the repo covers can
+  // still come after it and be unrecorded; only an exact match is safe. Once
+  // retention has deleted all of those, the furthest event the journal still
+  // holds at or before the highest of them. With neither, the cursor goes to
+  // the start, and every event the journal holds is recorded again.
   let cursor = { xid: '0', seq: 0 };
   if (maxSeq >= 0) {
     let [furthest] = await db.execute(
       `SELECT xid::text AS xid, seq::text AS seq FROM realm_change_events
-       WHERE realm_id = $1 AND seq <= $2
+       WHERE realm_id = $1 AND seq = ANY($2::bigint[])
        ORDER BY realm_change_events.xid DESC, realm_change_events.seq DESC
        LIMIT 1`,
-      { bind: [realmId, String(maxSeq)] },
+      { bind: [realmId, [...lastSeqs].map(String)] },
     );
+    if (!furthest) {
+      [furthest] = await db.execute(
+        `SELECT xid::text AS xid, seq::text AS seq FROM realm_change_events
+         WHERE realm_id = $1 AND seq <= $2
+         ORDER BY realm_change_events.xid DESC, realm_change_events.seq DESC
+         LIMIT 1`,
+        { bind: [realmId, String(maxSeq)] },
+      );
+    }
     if (furthest) {
       cursor = { xid: furthest.xid as string, seq: Number(furthest.seq) };
     }
@@ -197,7 +214,8 @@ try {
       param(cursor.xid),
       '::xid8, cursor_seq =',
       param(cursor.seq),
-      ", gap_pending = true, status = 'ok', stalled_reason = NULL",
+      ', gap_pending = true, sweep_requested_at = now(),',
+      "status = 'ok', stalled_reason = NULL",
       'WHERE realm_id =',
       param(realmId),
     ]);
@@ -221,7 +239,7 @@ try {
         (maxSeq >= 0 ? ` (the revisions cover up to seq ${maxSeq})` : ''),
       `  path state: ${pathStates.length} file(s)`,
       `  events to record again: ${replay}`,
-      `  status: stalled -> ok, gap_pending set`,
+      `  status: stalled -> ok, gap_pending set, sweep requested`,
       `Restart realm-historian, or let a task take over the realm's shard, ` +
         `for recording to resume.`,
     ].join('\n'),

@@ -28,10 +28,20 @@ only in the account, cluster and file system, noted where they appear.
   restore job, seconds to copy, check and run the script, and 2.5 minutes for
   the realm-historian rollout. A large repo's restore job takes longer. Other
   realms keep recording throughout: only the restored realm is stalled.
-- **Postgres** has its own RPO of minutes (point-in-time restore). Restoring
-  the database to an earlier time moves cursors back, and realm-historian's
-  HEAD check then moves each one forward past the revisions its repo already
-  holds, so the repos need nothing.
+- **Postgres** has its own RPO of minutes (point-in-time restore). A
+  database restored to an earlier time loses the events written after that
+  time, and its journal then hands their `seq` values out again, while the
+  repos' later revisions still name them in `Boxel-Journal-Seq`. realm-historian's
+  HEAD check would take a new event with a reused `seq` for one the repo
+  already holds and move the cursor past it. So before the realm server
+  writes to a restored database, move the journal's sequence past every `seq`
+  a repo names (the highest `Boxel-Journal-Seq` at any repo's HEAD), then set
+  `gap_pending` and ask for a sweep on every recorded realm, as in
+  [the last section](#catch-up-after-an-outage-that-outlasted-the-journals-retention):
+
+  ```sql
+  SELECT setval('realm_change_events_seq_seq', <highest seq a repo names>);
+  ```
 
 ## How a lost repo shows up
 
@@ -149,10 +159,9 @@ aws --profile cardstack-mfa backup describe-restore-job --restore-job-id <id> \
   --query '[Status,PercentDone]'
 ```
 
-Production's account (`120317779495`) has no `AWSBackupDefaultServiceRole`
-yet. Run its first restore from the AWS Backup console, which creates that
-role when it is missing, or pass another role AWS Backup can assume for EFS
-restores.
+When the account has no `AWSBackupDefaultServiceRole`, run the restore from
+the AWS Backup console, which creates that role, or pass another role AWS
+Backup can assume for EFS restores.
 
 AWS Backup writes it to
 `/persistent/aws-backup-restore_<time>/realm-history/<realm id>.git`. Once the
@@ -176,6 +185,10 @@ hx 'R=/persistent/realm-history/<realm id>.git; \
   git --git-dir=$R fsck --strict && git --git-dir=$R rev-parse refs/heads/main'
 ```
 
+If fsck fails on the restored copy, as it can for a backup taken during a
+commit or a maintenance pass, go back to step 2 with the recovery point before
+it.
+
 ### 4. Point the realm's state at the restored repo
 
 ```sh
@@ -186,8 +199,10 @@ hx 'cd /realm-server/packages/realm-historian && \
 The script refuses a realm that isn't stalled. In one transaction it sets
 `head` to the restored `main`, moves the cursor back to the newest journal
 event the restored revisions cover, rebuilds `realm_history_path_state` from
-HEAD's tree, sets `gap_pending`, and sets `status` back to `ok`. It prints
-the old and new HEAD and cursor and how many events will be recorded again.
+HEAD's tree, sets `gap_pending`, asks for a sweep, and sets `status` back to
+`ok`. It prints the old and new HEAD and cursor and how many events will be
+recorded again. It reads every file of HEAD, one git process each, so a realm
+of tens of thousands of files takes minutes.
 
 ### 5. Restart realm-historian
 
@@ -203,8 +218,11 @@ aws --profile cardstack-mfa ecs update-service --cluster staging \
 The new task loads the realm from the new cursor and records the journal's
 later events, one revision per group as before. The realm's next reconcile
 pass, which runs before its next revision and at once when nothing is
-waiting, records a gap revision when the realm's files differ from what the
-journal explains, and otherwise just clears `gap_pending`.
+waiting, records as a gap revision the writes the journal no longer holds
+whose file meta agrees with the disk, and otherwise just clears
+`gap_pending`. The sweep the script asked for then records whatever is left,
+such as edits that bypassed the realm server, as unattributed external
+changes.
 
 ### 6. Check the catch-up
 
@@ -218,11 +236,14 @@ journal explains, and otherwise just clears `gap_pending`.
 
 ```sh
 hx 'R=/persistent/realm-history/<realm id>.git; D=<realm directory>; \
-  git --git-dir=$R ls-tree -r refs/heads/main | while read m t id p; do \
+  git --git-dir=$R -c core.quotePath=false ls-tree -r refs/heads/main | \
+  while read m t id p; do \
     [ "$(git --git-dir=$R hash-object "$D/$p")" = "$id" ] || echo "differs: $p"; done'
 ```
 
-(a size-only entry is a tree and always reports `differs`).
+A size-only entry reports `differs: <path>/.realm-history-size-only`, which
+is expected; so does a path with a tab or leading spaces, which this loop
+can't read.
 
 - A new write to the realm is recorded.
 
