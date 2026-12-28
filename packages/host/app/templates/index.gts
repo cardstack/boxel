@@ -39,6 +39,8 @@ import config from '@cardstack/host/config/environment';
 
 import type IndexController from '@cardstack/host/controllers/index';
 
+import { isVisitorPreview } from '@cardstack/host/lib/visitor-preview';
+
 import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
 
@@ -298,6 +300,13 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
   // value on the stored HTML, which can't keep it, so they go on in the app.
   replaceStoredPage = modifier((element: HTMLElement) => {
     if (!storedPageRange()) {
+      return;
+    }
+    // Host submode's visitor preview loads on the app's origin, where the
+    // stored HTML was rendered with the realm's own access rather than a
+    // visitor's, so the frame shows only what the app draws as a visitor.
+    if (isVisitorPreview()) {
+      removeStoredPage();
       return;
     }
     element.setAttribute('data-boxel-drawing-behind-stored-page', '');

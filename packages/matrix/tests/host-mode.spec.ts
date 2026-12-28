@@ -774,18 +774,22 @@ test.describe('Host submode preview', () => {
         },
       }),
     );
-    await expect(frame.locator('[data-test-preview-page]')).toBeVisible({
+    // The card the app draws, rather than any stored HTML the page came with.
+    let drawnCard = frame.locator('[data-test-host-mode-card-loaded]');
+    await expect(drawnCard.locator('[data-test-preview-page]')).toBeVisible({
       timeout: 60_000,
     });
     await expect(frameElement).toHaveAttribute('name', 'boxel-visitor-preview');
+    // The frame shows only what the app draws for a visitor.
+    await expect(frame.locator('[data-test-preview-link]')).toHaveCount(1);
 
     // A link on the page opens the site's next page in the frame, still in
     // host mode, and the author's trail follows it.
-    await frame.locator('[data-test-preview-link]').click();
+    await drawnCard.locator('[data-test-preview-link]').click();
     await expect
       .poll(() => page.frame({ name: 'boxel-visitor-preview' })?.url())
       .toContain('/another-page?hostModeOrigin=');
-    await expect(frame.locator('[data-test-preview-page]')).toBeVisible();
+    await expect(drawnCard.locator('[data-test-preview-page]')).toBeVisible();
     await expect(page).toHaveURL(/another-page/);
   });
 
