@@ -62,6 +62,7 @@ import { isHostURLCall } from '../utils/host-urls';
 
 import type MessageTool from '../lib/matrix-classes/message-tool';
 import type { RealmFileEdit } from '../lib/realm-runner/edits';
+import type ToolCallTelemetry from '../lib/tool-call-telemetry';
 import type { RoomResource } from '../resources/room';
 import type { ScriptAsk } from '../tools/run-realm-code';
 import type { EntrySummary } from '../tools/search-entries';
@@ -123,6 +124,12 @@ const LINKED_INPUT_SETTLE_MS = isTesting() ? 3_000 : 30_000;
 // not exist, a required link left out). The call ends as `invalid` rather than
 // `failed`, since running it again unchanged cannot succeed.
 class ToolInputError extends Error {}
+
+// Why the host passes over a call ai-bot runs itself: one ai-bot holds for
+// the user's approval waits on the user, the rest are ai-bot's to run.
+function botToolSkipReason(messageTool: MessageTool): ToolCallSkipReason {
+  return messageTool.awaitsApproval ? 'needs-approval' : 'run-by-ai-bot';
+}
 
 // Promise.race with a cleared timer: the losing execute keeps running (we
 // cannot cancel it), but the run task settles and reports. That means a
@@ -1022,7 +1029,7 @@ export default class ToolService extends Service {
         'No room id found for event with commands, this should not happen',
       );
     }
-    this.clientTelemetry.toolCalls.received(
+    this.toolCallTelemetry?.received(
       roomId,
       eventId,
       getToolRequests(event.content),
@@ -1036,6 +1043,17 @@ export default class ToolService extends Service {
     this.toolProcessingEventQueue.push(compoundKey);
 
     debounce(this, this.drainToolProcessingQueue, 100);
+  }
+
+  // The tool-call step recorder, or undefined when the telemetry service
+  // can't be reached (an app being torn down): recording a step must never
+  // throw into the path that handles the call.
+  private get toolCallTelemetry(): ToolCallTelemetry | undefined {
+    try {
+      return this.clientTelemetry.toolCalls;
+    } catch {
+      return undefined;
+    }
   }
 
   private async drainToolProcessingQueue() {
@@ -1064,11 +1082,7 @@ export default class ToolService extends Service {
         let currentRoomProcessingTimestamp =
           roomResource.processingLastStartedAt;
         if (roomResource.isProcessing) {
-          this.clientTelemetry.toolCalls.waiting(
-            roomId!,
-            eventId!,
-            'room-processing',
-          );
+          this.toolCallTelemetry?.waiting(roomId!, eventId!, 'room-processing');
         }
         while (
           roomResource.isProcessing &&
@@ -1102,8 +1116,25 @@ export default class ToolService extends Service {
             roomId!,
             eventId!,
           );
-          // The calls it invalidated are answered; the rest were left.
-          this.clientTelemetry.toolCalls.skippedEvent(
+          // The calls it invalidated are answered. Of the rest, a call for
+          // another tab or one ai-bot runs was never this tab's to run; the
+          // others were left for the user.
+          let stuckMessage = roomResource.messageForEventId(eventId!);
+          for (let messageTool of stuckMessage?.tools ?? []) {
+            if (stuckMessage!.agentId !== this.matrixService.agentId) {
+              this.toolCallTelemetry?.skipped(
+                messageTool,
+                'another-tab',
+                stuckMessage!.agentId,
+              );
+            } else if (messageTool.executedBy === AI_BOT_EXECUTOR) {
+              this.toolCallTelemetry?.skipped(
+                messageTool,
+                botToolSkipReason(messageTool),
+              );
+            }
+          }
+          this.toolCallTelemetry?.skippedEvent(
             roomId!,
             eventId!,
             'room-processing-stuck',
@@ -1138,11 +1169,7 @@ export default class ToolService extends Service {
           let compoundKey = `${roomId}|${eventId}`;
           let retries = this.toolFinalizationRetries.get(compoundKey) ?? 0;
           if (retries < MAX_TOOL_FINALIZATION_RETRIES) {
-            this.clientTelemetry.toolCalls.waiting(
-              roomId!,
-              eventId!,
-              'message',
-            );
+            this.toolCallTelemetry?.waiting(roomId!, eventId!, 'message');
             this.toolFinalizationRetries.set(compoundKey, retries + 1);
             if (!this.toolProcessingEventQueue.includes(compoundKey)) {
               this.toolProcessingEventQueue.push(compoundKey);
@@ -1156,7 +1183,7 @@ export default class ToolService extends Service {
             console.error(
               `Tool processing gave up waiting for message ${eventId} in room ${roomId} to appear in the room resource`,
             );
-            this.clientTelemetry.toolCalls.skippedEvent(
+            this.toolCallTelemetry?.skippedEvent(
               roomId!,
               eventId!,
               'message-missing',
@@ -1169,7 +1196,7 @@ export default class ToolService extends Service {
         if (message.agentId !== this.matrixService.agentId) {
           // This command was sent by another agent, so we will not auto-execute it
           for (let messageTool of message.tools) {
-            this.clientTelemetry.toolCalls.skipped(
+            this.toolCallTelemetry?.skipped(
               messageTool,
               'another-tab',
               message.agentId,
@@ -1182,13 +1209,13 @@ export default class ToolService extends Service {
         let readyTools: any[] = [];
         for (let messageTool of message.tools) {
           let skip = (reason: ToolCallSkipReason) =>
-            this.clientTelemetry.toolCalls.skipped(messageTool, reason);
+            this.toolCallTelemetry?.skipped(messageTool, reason);
           // ai-bot ran this one itself (e.g. readRealmFile). The host neither
           // validates nor runs it — it has no command class to resolve, and the
           // bot posts its own result. Must come before validate(), which would
           // otherwise mark it "No command found".
           if (messageTool.executedBy === AI_BOT_EXECUTOR) {
-            skip('run-by-ai-bot');
+            skip(botToolSkipReason(messageTool));
             continue;
           }
           if (this.currentlyExecutingToolRequestIds.has(messageTool.id!)) {
@@ -1227,7 +1254,7 @@ export default class ToolService extends Service {
             }
             this.claimedToolRequestIds.add(messageTool.id);
           }
-          this.clientTelemetry.toolCalls.validating(
+          this.toolCallTelemetry?.validating(
             roomId!,
             messageTool,
             message.agentId,
@@ -1770,7 +1797,7 @@ export default class ToolService extends Service {
         return; // already executing this command
       }
       let waiterToken = toolRunWaiter.beginAsync();
-      this.clientTelemetry.toolCalls.started(command.message.roomId, command);
+      this.toolCallTelemetry?.started(command.message.roomId, command);
       try {
         this.matrixService.failedToolState.delete(commandRequestId!);
         this.currentlyExecutingToolRequestIds.add(commandRequestId!);

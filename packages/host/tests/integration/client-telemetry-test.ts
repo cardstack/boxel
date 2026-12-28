@@ -672,7 +672,8 @@ module('Integration | Service | client-telemetry', function (hooks) {
         recorded.every((e) => e.room_id === ROOM && e.event_id === '$event1'),
       );
       assert.true(
-        recorded[5].since_received_ms! >= 500,
+        // Date.now() and the timer keep separate clocks, so allow a margin.
+        recorded[5].since_received_ms! >= 450,
         'the still-waiting step says how long the call has waited',
       );
       assert.false(
@@ -711,19 +712,24 @@ module('Integration | Service | client-telemetry', function (hooks) {
         anHourOld,
       );
       svc.toolCalls.skipped({ id: 'never-answered' }, 'already-run');
+      // The user retries it.
+      svc.toolCalls.started(ROOM, { id: 'never-answered', name: 'patch' });
 
       assert.deepEqual(
         steps(svc).map((e) => [
           e.tool_call_id,
           e.step,
           e.status,
+          e.event_id,
           e.call_agent_id,
           e.replayed,
         ]),
         [
-          ['never-answered', 'validating', null, 'agent-1', true],
-          ['never-answered', 'answered', 'applied', 'agent-1', true],
+          ['never-answered', 'validating', null, '$old', 'agent-1', true],
+          ['never-answered', 'answered', 'applied', '$old', 'agent-1', true],
+          ['never-answered', 'started', null, '$old', 'agent-1', true],
         ],
+        'a retry after the answer still names the call and its message',
       );
     });
   });

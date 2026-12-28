@@ -33,7 +33,9 @@ const REPLAY_AGE_MS = 2 * 60_000;
 const MAX_TRACKED_CALLS = 500;
 // ai-bot edits a message after it is final (to add its token counts, say), and
 // each edit queues the message again. The calls this tab already answered or
-// skipped are remembered so the edit records nothing for them.
+// skipped are remembered so the edit records nothing for them, and so a later
+// step (a manual Run, a Retry, an approval's answer) still names the call's
+// message and its time since received.
 const MAX_FINISHED_CALLS = 1_000;
 
 interface Trace {
@@ -42,7 +44,7 @@ interface Trace {
   toolName: string | null;
   callAgentId: string | null;
   // Date.now() when this tab first saw the call, or null when it first heard
-  // of it later than that (a call run by hand, or one evicted and seen again).
+  // of it as it ran or was answered (one evicted, or from before a reload).
   receivedAt: number | null;
   replayed: boolean;
   // A replay that has not yet proved it needs this tab: its steps are held
@@ -65,7 +67,13 @@ interface Call {
 
 export default class ToolCallTelemetry {
   #traces = new Map<string, Trace>();
-  #finished = new Set<string>();
+  #finished = new Map<
+    string,
+    Pick<
+      Trace,
+      'eventId' | 'toolName' | 'callAgentId' | 'receivedAt' | 'replayed'
+    >
+  >();
 
   constructor(
     private record: (event: TelemetryEventInput) => void,
@@ -234,22 +242,23 @@ export default class ToolCallTelemetry {
     }
   }
 
-  // A call first heard of after it arrived (run by hand from history, or
-  // evicted) is traced from here, with no time since received. A call run
-  // again after it finished (Retry) is traced again.
+  // A call this tab finished and now runs or answers again (a manual Run, a
+  // Retry, an approval's answer) is traced again from what it recorded. One
+  // first heard of here is traced with no message or time since received.
   #traceFor(roomId: string, call: Call): [string, Trace] | undefined {
     if (typeof call.id !== 'string') {
       return undefined;
     }
     let trace = this.#traces.get(call.id);
     if (!trace) {
+      let finished = this.#finished.get(call.id);
       trace = {
         roomId,
-        eventId: null,
-        toolName: null,
-        callAgentId: null,
-        receivedAt: null,
-        replayed: false,
+        eventId: finished?.eventId ?? null,
+        toolName: finished?.toolName ?? null,
+        callAgentId: finished?.callAgentId ?? null,
+        receivedAt: finished?.receivedAt ?? null,
+        replayed: finished?.replayed ?? false,
         quiet: false,
         active: false,
         waitingOn: null,
@@ -302,9 +311,16 @@ export default class ToolCallTelemetry {
   ): void {
     clearTimeout(trace.timer);
     this.#traces.delete(id);
-    this.#finished.add(id);
+    this.#finished.delete(id);
+    this.#finished.set(id, {
+      eventId: trace.eventId,
+      toolName: trace.toolName,
+      callAgentId: trace.callAgentId,
+      receivedAt: trace.receivedAt,
+      replayed: trace.replayed,
+    });
     if (this.#finished.size > MAX_FINISHED_CALLS) {
-      this.#finished.delete(this.#finished.values().next().value!);
+      this.#finished.delete(this.#finished.keys().next().value!);
     }
     this.#step(id, trace, step, detail);
   }
