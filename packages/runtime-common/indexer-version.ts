@@ -118,6 +118,12 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/relationship-utils.ts',
   'packages/runtime-common/searchable-routes.ts',
   'packages/runtime-common/url.ts',
+  // The platform's file extractors, and what they import beyond the above.
+  'packages/runtime-common/file-extract',
+  'packages/runtime-common/file-meta-timestamps.ts',
+  'packages/runtime-common/file-name-extension.ts',
+  'packages/runtime-common/frontmatter-parse.ts',
+  'packages/runtime-common/infer-content-type.ts',
   // What its implementations of the base realm's computed fields run.
   'packages/runtime-common/bfm-card-references.ts',
   'packages/runtime-common/formats.ts',
@@ -155,8 +161,11 @@ export const INDEXER_VERSION_PACKAGES: readonly {
       'date-fns',
       'ember-source',
       'ethers',
+      'fflate',
       'lodash-es',
+      'mime-types',
       'super-fast-md5',
+      'yaml',
     ],
   },
 ];

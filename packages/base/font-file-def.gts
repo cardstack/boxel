@@ -1,10 +1,10 @@
-import { byteStreamToUint8Array } from '@cardstack/runtime-common';
 import TypeIcon from '@cardstack/boxel-icons/type';
 import { FileDef, contains, field } from './card-api';
 import type { ByteStream, SerializedFile } from './file-api';
 import { FontMetadataField } from './file-formats/metadata-fields';
 import { FontSpecimen } from './file-formats/font-specimen';
-import { extractFontMetadata, type FontMetadata } from './font-meta-extractor';
+import { extractFontAttributes } from '@cardstack/runtime-common/file-extract/font';
+import type { FontMetadata } from './font-meta-extractor';
 import type { FilePreviewComponent } from './file-formats/file-preview-stage';
 
 // The font family. Web fonts (WOFF2/WOFF) and desktop fonts (TTF/OTF) share one
@@ -15,13 +15,6 @@ import type { FilePreviewComponent } from './file-formats/file-preview-stage';
 // The metadata field and the specimen icon live here rather than in `card-api`
 // so only realms that actually hold fonts pay for the font modules, matching how
 // `ImageDef`/`AudioDef` keep their own fields off every card's dependency graph.
-
-// A font over this size is not read for metadata: the tables that carry
-// identity are tiny, but locating them can require buffering the whole file,
-// and a large CJK face's outline data can run to tens of megabytes. The live
-// specimen still renders — the browser streams the face itself — so the only
-// thing skipped is the inspector's name/glyph facts.
-const FONT_METADATA_MAX_BYTES = 24 * 1024 * 1024;
 
 export class FontDef extends FileDef {
   static displayName = 'Font';
@@ -48,40 +41,7 @@ export class FontDef extends FileDef {
     getStream: () => Promise<ByteStream>,
     options: { contentHash?: string; contentSize?: number } = {},
   ): Promise<SerializedFile<{ fontMetadata?: FontMetadata }>> {
-    let base = await super.extractAttributes(url, getStream, options);
-
-    // A known oversize file skips the read entirely rather than buffering it to
-    // then reject it.
-    if (
-      options.contentSize !== undefined &&
-      options.contentSize > FONT_METADATA_MAX_BYTES
-    ) {
-      return base;
-    }
-
-    let bytes: Uint8Array;
-    try {
-      bytes = await byteStreamToUint8Array(await getStream());
-    } catch {
-      // A stream that won't read is not a reason to fail the whole extract; the
-      // base file identity is already gathered.
-      return base;
-    }
-
-    if (bytes.byteLength > FONT_METADATA_MAX_BYTES) {
-      return base;
-    }
-
-    // A non-font throws `FileContentMismatchError` here, which propagates so the
-    // extract framework falls back to a plain FileDef rather than indexing a
-    // broken font. A real font with unreadable tables (a WOFF2) returns an empty
-    // result instead, which adds no attribute rather than an empty object.
-    let parsed = await extractFontMetadata(bytes);
-
-    return {
-      ...base,
-      ...(Object.keys(parsed).length > 0 ? { fontMetadata: parsed } : {}),
-    };
+    return extractFontAttributes(url, getStream, options);
   }
 }
 
