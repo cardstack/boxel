@@ -189,20 +189,20 @@ export default class HostURLVisitorAccess extends Component<Signature> {
     this.proposalTask.perform(this.chosenFound);
   }
 
-  // "Author in people/: Ada, Bob and 3 more. Any Author added to people/
-  // later is shown too."
+  // "Author in people/: Ada (people/ada), people/bob and 3 more. If checked,
+  // any Author added to people/ later is shown too."
   private foundSummary = (type: VisitorAccessFoundType) => {
     let { name } = type.targetType;
     let names = type.cards
       .slice(0, FOUND_LISTED)
-      .map((card) => card.title ?? this.path(card.id));
+      .map((card) => this.label(card));
     let more = type.count - names.length;
     let sample =
       more > 0 ? `${names.join(', ')} and ${more} more` : names.join(', ');
     let folders = type.paths.filter((path) => path.endsWith('/'));
     let later =
       folders.length > 0
-        ? ` Any ${name} added to ${folders.join(', ')} later is shown too.`
+        ? ` If checked, any ${name} added to ${folders.join(', ')} later is shown too.`
         : '';
     return `${name} in ${type.paths.join(', ')}: ${sample}.${later}`;
   };
@@ -484,15 +484,18 @@ export default class HostURLVisitorAccess extends Component<Signature> {
           <div class='preview' data-test-visitor-access-preview>
             {{#if this.foundTypes.length}}
               <fieldset class='found' data-test-visitor-access-found>
-                <legend class='subtitle'>Cards a search on a page shows</legend>
+                <legend class='subtitle'>Cards only a page’s search shows</legend>
                 <p class='muted'>
                   No card links to these cards, but a search in a card’s
                   template shows them. Check each type visitors can see.
                 </p>
-                {{#each this.foundTypes as |type|}}
+                {{! Each proposal lists the same types in the same order, so
+                    keying by index keeps the checkbox someone just toggled,
+                    and its focus. }}
+                {{#each this.foundTypes key='@index' as |type|}}
                   <Checkbox
                     @checked={{this.isFoundChosen type}}
-                    @disabled={{this.isBusy}}
+                    @disabled={{this.saveTask.isRunning}}
                     @onCheckedChange={{fn this.toggleFound type}}
                     data-test-visitor-access-found-type={{type.targetType.name}}
                   >{{this.foundSummary type}}</Checkbox>
@@ -729,6 +732,8 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         gap: var(--boxel-sp-xxs);
         margin: 0;
         padding: 0 0 var(--boxel-sp-xs);
+        min-inline-size: 0;
+        overflow-wrap: anywhere;
         border: none;
         border-bottom: 1px solid var(--border);
       }

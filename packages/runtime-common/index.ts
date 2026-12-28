@@ -1282,7 +1282,7 @@ export interface Diagnostics
   // shows it. `templateSearchResultsTruncated` is true when results past
   // `MAX_TEMPLATE_SEARCH_RESULTS` were left out. Both are absent when no
   // search returned anything.
-  templateSearchResults?: string[];
+  templateSearchResults?: RealmResourceIdentifier[];
   templateSearchResultsTruncated?: boolean;
   invalidationId?: string;
   passId?: string;

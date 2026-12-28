@@ -763,7 +763,7 @@ export class SearchEntriesResource extends Resource<Args> {
         let fresh = this.buildEntries(doc);
         // A render shows a result from its prerendered HTML without loading
         // the card, so nothing else records that the card found it.
-        recordTemplateSearchResults(fresh.map((entry) => entry.id));
+        recordTemplateSearchResults(fresh.map((entry) => rri(entry.id)));
 
         if (isPartialRefresh) {
           // Merge in place: rows from unfetched realms keep their position

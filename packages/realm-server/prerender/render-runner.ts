@@ -26,6 +26,7 @@ import {
   MAX_TEMPLATE_SEARCH_RESULTS,
   TEMPLATE_SEARCH_RESULTS_GLOBAL,
   type TemplateSearchResults,
+  type RealmResourceIdentifier,
   VISIT_PASS_ORDER,
   serializeRenderRouteOptions,
   logger,
@@ -3369,7 +3370,9 @@ export class RenderRunner {
       if (!record || !Array.isArray(record.ids)) {
         return null;
       }
-      let ids = record.ids.filter((id): id is string => typeof id === 'string');
+      let ids = record.ids.filter(
+        (id): id is RealmResourceIdentifier => typeof id === 'string',
+      );
       return {
         ids: ids.slice(0, MAX_TEMPLATE_SEARCH_RESULTS),
         truncated:

@@ -10,6 +10,7 @@ import type {
   PublishabilityWarningType,
 } from './publishability.ts';
 import type { RealmClient, RealmOperation } from './realm-client.ts';
+import type { RealmResourceIdentifier } from './realm-identifiers.ts';
 
 const JSONAPI_MIME = 'application/vnd.api+json';
 const JSON_MIME = 'application/json';
@@ -445,7 +446,7 @@ export interface VisitorAccessPreview {
 // A type whose cards only a search in a card's template shows. The rules open
 // it only when it is chosen.
 export interface VisitorAccessFoundType {
-  targetType: { module: string; name: string };
+  targetType: { module: RealmResourceIdentifier; name: string };
   included: boolean;
   cards: VisitorAccessCard[];
   count: number;

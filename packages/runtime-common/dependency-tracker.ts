@@ -1,5 +1,8 @@
 import { executableExtensions } from './index.ts';
-import { isAbsoluteIdentifier } from './realm-identifiers.ts';
+import {
+  isAbsoluteIdentifier,
+  type RealmResourceIdentifier,
+} from './realm-identifiers.ts';
 
 export type RuntimeDependencyNodeKind = 'module' | 'instance' | 'file';
 export type RuntimeDependencyContextMode = 'query' | 'non-query';
@@ -678,7 +681,7 @@ export function runtimeDependencyContextWithSource(
 // `diagnostics` of the card's `prerendered_html` row. Ids are as the search
 // returned them.
 export interface TemplateSearchResults {
-  ids: string[];
+  ids: RealmResourceIdentifier[];
   // Whether results past `MAX_TEMPLATE_SEARCH_RESULTS` were left out.
   truncated: boolean;
 }
@@ -701,7 +704,9 @@ export function startTemplateSearchResults(): void {
 
 // Adds the ids a search returned to the record of the card being rendered.
 // Does nothing outside a render.
-export function recordTemplateSearchResults(ids: string[]): void {
+export function recordTemplateSearchResults(
+  ids: RealmResourceIdentifier[],
+): void {
   let record = (globalThis as Record<string, unknown>)[
     TEMPLATE_SEARCH_RESULTS_GLOBAL
   ] as TemplateSearchResults | undefined;

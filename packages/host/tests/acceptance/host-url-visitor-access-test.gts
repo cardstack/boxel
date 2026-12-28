@@ -3,7 +3,7 @@ import { click, waitFor } from '@ember/test-helpers';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
-import { realmPolicyRef } from '@cardstack/runtime-common';
+import { realmPolicyRef, rri } from '@cardstack/runtime-common';
 import type { VisitorAccessRule } from '@cardstack/runtime-common/realm-operations';
 
 import { realmConfigCardJSON, testRealmURL } from '../helpers';
@@ -156,7 +156,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
   test('a type only a search on a page shows is opened when it is checked', async function (assert) {
     let linked = fake.visitorAccessOptions.linked!;
     let pet = {
-      targetType: { module: `${testRealmURL}pet`, name: 'Pet' },
+      targetType: { module: rri(`${testRealmURL}pet`), name: 'Pet' },
       included: false,
       cards: [{ id: `${testRealmURL}Pet/mango`, title: 'Mango' }],
       count: 1,
@@ -193,7 +193,9 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
 
     assert
       .dom('[data-test-visitor-access-found-type="Pet"]')
-      .hasText('Pet in Pet/: Mango. Any Pet added to Pet/ later is shown too.');
+      .hasText(
+        'Pet in Pet/: Mango (Pet/mango). If checked, any Pet added to Pet/ later is shown too.',
+      );
     assert
       .dom('[data-test-visitor-access-found-type="Pet"] input')
       .isNotChecked('a found type is not opened unless it is checked');

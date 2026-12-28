@@ -1,6 +1,10 @@
 import { existsSync } from 'fs';
 import { join } from 'path';
-import type { DBAdapter, Realm } from '@cardstack/runtime-common';
+import type {
+  DBAdapter,
+  Realm,
+  RealmResourceIdentifier,
+} from '@cardstack/runtime-common';
 import {
   executableExtensions,
   HostRoutesReadError,
@@ -34,13 +38,16 @@ import { realmHoldsExtensionlessSourceModule } from './realm-routing.ts';
 // A card's template can also run its own search. The realm renders its cards
 // as itself, so the search finds cards a visitor can't. The render stores the
 // cards each search returned with the card's prerendered HTML, and records a
-// dep on each one it loaded rather than showed from its HTML. A page drawn for a visitor runs the same search, and
-// shows only what the rules open (ADR 062). Nothing links to these cards, so
-// their types are not opened unless the person opening the site chooses
-// them: the report lists each such type with the cards a search found, and
-// opens only the ones chosen, to reads and to searches. When nothing is
-// chosen, the realm's own rules decide: a type the dialog opened to searches
-// before stays chosen.
+// dep on each one it loaded rather than showed from its HTML. A page drawn
+// for a visitor runs the same search, and shows only what the rules open
+// (ADR 062), so a type whose search results the rules open is opened to
+// searches as well as reads. A search result that no link leads to from the
+// home card or a route is a found card. Its type is not opened unless the
+// person opening the site chooses it: the report lists each such type with
+// its found cards, and the walk leaves out the found cards of the types not
+// chosen, with the cards only they link to. When nothing is chosen, the
+// realm's own rules decide: a type stays chosen when the dialog's saved rules
+// open it to searches in every folder its found cards are stored in.
 //
 // Nothing narrower is offered. A visitor's read leaves out the linked cards
 // they may not read (ADR 062 §1.5), so opening only the home card would show
@@ -113,7 +120,7 @@ export interface VisitorAccessLink {
 // A type whose cards only a search in a card's template shows, which the
 // rules open only when it is chosen.
 export interface VisitorAccessFoundType {
-  targetType: { module: string; name: string };
+  targetType: { module: RealmResourceIdentifier; name: string };
   // Whether this report's rules and preview open it.
   included: boolean;
   // The cards of this type a search found, and how many there are.
@@ -213,7 +220,7 @@ export async function visitorAccess(
   let routes = await routeSeeds(realm);
   let kept = policyCardInRealm
     ? await keptRules(realm, policyCard!)
-    : { matchers: [], unjudgedGrants: 0, searchedByDialog: new Set<string>() };
+    : { matchers: [], unjudgedGrants: 0, searchedByDialog: new Map() };
 
   let linksByCard = new Map<string, Promise<CardLinks>>();
   let linksOf = (id: string) => {
@@ -232,28 +239,55 @@ export async function visitorAccess(
     ...routeServedCards(realm, rows, routes),
   ];
   let fullReach = await reach(realm, rows, seeds, queryTargets);
-  let found = await foundByTemplates(rows, seeds, fullReach, linksOf);
+  // The found cards: what a template's search returned that no link and no
+  // query-backed field leads to from the seeds. A card a found card links to
+  // is not found itself: it is walked when the found card is.
+  let linked = await linkedFromSeeds(rows, seeds, fullReach, linksOf);
+  let found = [...searchResults(realm, rows, fullReach)]
+    .filter((id) => !linked.has(id))
+    .sort();
   let foundByType = new Map<string, string[]>();
-  for (let id of [...found].sort()) {
-    let typeKey = rows.get(id)?.typeKey;
+  for (let id of found) {
+    let typeKey = rows.get(id)!.typeKey;
     if (typeKey) {
       foundByType.set(typeKey, [...(foundByType.get(typeKey) ?? []), id]);
     }
   }
+  let foundPaths = (ids: string[]) =>
+    new Set(ids.map((id) => pathFor(cardLocalPath(realm, id))));
   let chosen = new Set(
-    [...foundByType.keys()].filter((key) =>
-      chosenTypes ? chosenTypes.includes(key) : kept.searchedByDialog.has(key),
-    ),
+    [...foundByType]
+      .filter(([key, ids]) => {
+        if (chosenTypes) {
+          return chosenTypes.includes(key);
+        }
+        let searchedPaths = kept.searchedByDialog.get(key);
+        return (
+          searchedPaths !== undefined &&
+          [...foundPaths(ids)].every((path) => searchedPaths.has(path))
+        );
+      })
+      .map(([key]) => key),
   );
   // The walk again, without the found cards of the types not chosen.
   let skipped = new Set(
-    [...found].filter((id) => !chosen.has(rows.get(id)?.typeKey ?? '')),
+    found.filter((id) => !chosen.has(rows.get(id)!.typeKey ?? '')),
   );
   let linkedReach =
     skipped.size > 0
       ? await reach(realm, rows, seeds, queryTargets, skipped)
       : fullReach;
-  let linkedRules = rulesFor(realm, rows, linkedReach, routes, chosen);
+  // A template's search shows a visitor only what a `query` grant opens, so
+  // every type whose search results the rules open is opened to searches:
+  // the chosen found types, and a type whose results are all linked.
+  let searchedTypes = new Set<string>();
+  for (let id of searchResults(realm, rows, linkedReach)) {
+    let typeKey = rows.get(id)!.typeKey;
+    if (typeKey) {
+      searchedTypes.add(typeKey);
+    }
+  }
+  let linkedRules = rulesFor(realm, rows, linkedReach, routes, searchedTypes);
   let foundTypes: VisitorAccessFoundType[] = [];
   for (let [typeKey, ids] of foundByType) {
     let ref = codeRefFromInternalKey(typeKey);
@@ -268,9 +302,7 @@ export async function visitorAccess(
         ...(rows.get(id)?.title ? { title: rows.get(id)!.title } : {}),
       })),
       count: ids.length,
-      paths: sortedPaths(
-        new Set(ids.map((id) => pathFor(cardLocalPath(realm, id)))),
-      ),
+      paths: sortedPaths(foundPaths(ids)),
     });
   }
 
@@ -451,8 +483,9 @@ interface CardMatcher {
 interface KeptRules {
   matchers: CardMatcher[];
   unjudgedGrants: number;
-  // The types the dialog's own rules open to searches, by type key.
-  searchedByDialog: Set<string>;
+  // The types the dialog's own rules open to searches, by type key, with the
+  // paths those rules name.
+  searchedByDialog: Map<string, Set<string>>;
 }
 
 // The grants in the policy's other rules that may admit a visitor who isn't
@@ -466,7 +499,7 @@ async function keptRules(realm: Realm, policyCard: string): Promise<KeptRules> {
   let result: KeptRules = {
     matchers: [],
     unjudgedGrants: 0,
-    searchedByDialog: new Set(),
+    searchedByDialog: new Map(),
   };
   let source = await realm.realmIndexQueryEngine.instanceSource(
     new URL(policyCard),
@@ -493,7 +526,13 @@ async function keptRules(realm: Realm, policyCard: string): Promise<KeptRules> {
             (grant as { operation?: unknown } | null)?.operation === 'query',
         )
       ) {
-        result.searchedByDialog.add(key);
+        let searchedPaths = result.searchedByDialog.get(key) ?? new Set();
+        for (let path of Array.isArray(paths) ? paths : []) {
+          if (typeof path === 'string') {
+            searchedPaths.add(path);
+          }
+        }
+        result.searchedByDialog.set(key, searchedPaths);
       }
       continue;
     }
@@ -702,11 +741,29 @@ async function cardLinks(
   return targets;
 }
 
-// The cards the walk reached that no link and no query-backed field leads to
-// from the seeds: the cards a search in a template returned, and any other
-// card template code loaded. The render runs as the realm, which reads every
-// card, so the search finds cards a visitor can't read.
-async function foundByTemplates(
+// The cards in this realm that a search in the template of a card the walk
+// reached returned when the card's HTML was rendered.
+function searchResults(
+  realm: Realm,
+  rows: Map<string, IndexRow>,
+  reached: Reach,
+): Set<string> {
+  let result = new Set<string>();
+  for (let id of reached.cards) {
+    for (let searched of rows.get(id)!.searched) {
+      let url = depURL(realm, searched);
+      let row = url ? rowFor(rows, url) : undefined;
+      if (row?.kind === 'instance' && reached.cards.has(row.url.href)) {
+        result.add(row.url.href);
+      }
+    }
+  }
+  return result;
+}
+
+// The cards the walk reached that links and query-backed fields lead to from
+// the seeds.
+async function linkedFromSeeds(
   rows: Map<string, IndexRow>,
   seeds: string[],
   reached: Reach,
@@ -727,7 +784,7 @@ async function foundByTemplates(
       }
     }
   }
-  return new Set([...reached.cards].filter((id) => !linked.has(id)));
+  return linked;
 }
 
 // The row a dep names. A card's `.json` file has a file row as well as the
@@ -778,8 +835,8 @@ function rulesFor(
   rows: Map<string, IndexRow>,
   reached: Reach,
   { typeKeys: routeTypes, folders: routeFolders }: RouteSeeds,
-  // The found types chosen: a search runs only under a `query` grant, so
-  // without one the template's search finds nothing when the page is drawn
+  // The types a template's search shows: a search runs only under a `query`
+  // grant, so without one the search finds nothing when the page is drawn
   // for a visitor.
   searchedTypes: Set<string>,
 ): VisitorAccessRule[] {
