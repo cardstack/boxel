@@ -1352,7 +1352,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (reading the file to having the row ready), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (reading the file to having the row ready), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range. The lowest median ratio comes first; `cards` says how much it rests on.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -1495,12 +1495,7 @@
             "countRows": false
           },
           "showHeader": true,
-          "sortBy": [
-            {
-              "displayName": "cards",
-              "desc": true
-            }
-          ]
+          "sortBy": []
         },
         "pluginVersion": "12.4.3",
         "targets": [
@@ -1512,7 +1507,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, browser_cost_ms, node_cost_ms\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT REGEXP_REPLACE(c.realm_url, '^https?://', '') AS realm,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p95,\n       percentile_cont(0.05) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p5,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p95\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n WHERE c.verdict IN ('match', 'mismatch')\n   AND c.node_cost_ms > 0\n   AND c.browser_cost_ms IS NOT NULL\n GROUP BY 1\n ORDER BY cards DESC\n LIMIT 200;",
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, browser_cost_ms, node_cost_ms\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT REGEXP_REPLACE(c.realm_url, '^https?://', '') AS realm,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p95,\n       percentile_cont(0.05) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p5,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p95\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n WHERE c.verdict IN ('match', 'mismatch')\n   AND c.node_cost_ms > 0\n   AND c.browser_cost_ms IS NOT NULL\n GROUP BY 1\n ORDER BY ratio_p50, cards DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -1524,7 +1519,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (reading the file to having the row ready), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range. The definition is the card's own type, the first entry of `boxel_index.types`.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "How many times faster the Node indexer computed a card than the browser did: `shadow_index.browser_cost_ms` (the index visit's round trip, tab wait included) over `node_cost_ms` (reading the file to having the row ready), for each card, then the percentiles of those ratios. The target is a median of 300x. `p95` is the ratio only 5% of cards beat, and `p5` the ratio 95% of cards beat, so `p5` is the slow end. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range. The definition is the card's own type, the first entry of `boxel_index.types`. The lowest median ratio comes first; `cards` says how much it rests on.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -1667,12 +1662,7 @@
             "countRows": false
           },
           "showHeader": true,
-          "sortBy": [
-            {
-              "displayName": "cards",
-              "desc": true
-            }
-          ]
+          "sortBy": []
         },
         "pluginVersion": "12.4.3",
         "targets": [
@@ -1684,7 +1674,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, browser_cost_ms, node_cost_ms\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p95,\n       percentile_cont(0.05) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p5,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p95\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n WHERE c.verdict IN ('match', 'mismatch')\n   AND c.node_cost_ms > 0\n   AND c.browser_cost_ms IS NOT NULL\n GROUP BY 1\n ORDER BY cards DESC\n LIMIT 200;",
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, browser_cost_ms, node_cost_ms\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p95,\n       percentile_cont(0.05) WITHIN GROUP (ORDER BY c.browser_cost_ms / c.node_cost_ms) AS ratio_p5,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.browser_cost_ms) AS browser_p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY c.node_cost_ms) AS node_p95\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n WHERE c.verdict IN ('match', 'mismatch')\n   AND c.node_cost_ms > 0\n   AND c.browser_cost_ms IS NOT NULL\n GROUP BY 1\n ORDER BY ratio_p50, cards DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -1954,7 +1944,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How the Node indexer's row compared with the browser's: `match`, `mismatch`, `superseded` (the two weren't built from the same inputs), `timeout` (the Node indexer ran out of time) or `rejected` (it refused the definition). Each card or file counts once, at its latest check in the range. `match_rate` is matches over matches and mismatches.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "How the Node indexer's row compared with the browser's: `match`, `mismatch`, `superseded` (the two weren't built from the same inputs), `timeout` (the Node indexer ran out of time) or `rejected` (it refused the definition). Each card or file counts once, at its latest check in the range. `match_rate` is matches over matches, mismatches and timeouts, since a timeout counts as a mismatch. The most mismatches and timeouts come first.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2017,12 +2007,7 @@
             "countRows": false
           },
           "showHeader": true,
-          "sortBy": [
-            {
-              "displayName": "mismatch",
-              "desc": true
-            }
-          ]
+          "sortBy": []
         },
         "pluginVersion": "12.4.3",
         "targets": [
@@ -2034,7 +2019,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT REGEXP_REPLACE(c.realm_url, '^https?://', '') AS realm,\n       count(*) AS rows,\n       count(*) FILTER (WHERE c.verdict = 'match') AS match,\n       count(*) FILTER (WHERE c.verdict = 'mismatch') AS mismatch,\n       count(*) FILTER (WHERE c.verdict = 'superseded') AS superseded,\n       count(*) FILTER (WHERE c.verdict = 'timeout') AS timeout,\n       count(*) FILTER (WHERE c.verdict = 'rejected') AS rejected,\n       count(*) FILTER (WHERE c.verdict = 'match')::numeric\n         / NULLIF(count(*) FILTER (WHERE c.verdict IN ('match', 'mismatch')), 0) AS match_rate\n  FROM checks c\n GROUP BY 1\n ORDER BY mismatch DESC, rows DESC\n LIMIT 200;",
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT REGEXP_REPLACE(c.realm_url, '^https?://', '') AS realm,\n       count(*) AS rows,\n       count(*) FILTER (WHERE c.verdict = 'match') AS match,\n       count(*) FILTER (WHERE c.verdict = 'mismatch') AS mismatch,\n       count(*) FILTER (WHERE c.verdict = 'superseded') AS superseded,\n       count(*) FILTER (WHERE c.verdict = 'timeout') AS timeout,\n       count(*) FILTER (WHERE c.verdict = 'rejected') AS rejected,\n       count(*) FILTER (WHERE c.verdict = 'match')::numeric\n         / NULLIF(count(*) FILTER (WHERE c.verdict IN ('match', 'mismatch', 'timeout')), 0) AS match_rate\n  FROM checks c\n GROUP BY 1\n ORDER BY count(*) FILTER (WHERE c.verdict IN ('mismatch', 'timeout')) DESC, rows DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -2046,7 +2031,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "How the Node indexer's row compared with the browser's: `match`, `mismatch`, `superseded` (the two weren't built from the same inputs), `timeout` (the Node indexer ran out of time) or `rejected` (it refused the definition). Each card or file counts once, at its latest check in the range. `match_rate` is matches over matches and mismatches. Cards only; the definition is the card's own type.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "How the Node indexer's row compared with the browser's: `match`, `mismatch`, `superseded` (the two weren't built from the same inputs), `timeout` (the Node indexer ran out of time) or `rejected` (it refused the definition). Each card or file counts once, at its latest check in the range. `match_rate` is matches over matches, mismatches and timeouts, since a timeout counts as a mismatch. The most mismatches and timeouts come first. Cards only; the definition is the card's own type.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2109,12 +2094,7 @@
             "countRows": false
           },
           "showHeader": true,
-          "sortBy": [
-            {
-              "displayName": "mismatch",
-              "desc": true
-            }
-          ]
+          "sortBy": []
         },
         "pluginVersion": "12.4.3",
         "targets": [
@@ -2126,7 +2106,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       count(*) FILTER (WHERE c.verdict = 'match') AS match,\n       count(*) FILTER (WHERE c.verdict = 'mismatch') AS mismatch,\n       count(*) FILTER (WHERE c.verdict = 'superseded') AS superseded,\n       count(*) FILTER (WHERE c.verdict = 'timeout') AS timeout,\n       count(*) FILTER (WHERE c.verdict = 'rejected') AS rejected,\n       count(*) FILTER (WHERE c.verdict = 'match')::numeric\n         / NULLIF(count(*) FILTER (WHERE c.verdict IN ('match', 'mismatch')), 0) AS match_rate\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n GROUP BY 1\n ORDER BY mismatch DESC, cards DESC\n LIMIT 200;",
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       count(*) FILTER (WHERE c.verdict = 'match') AS match,\n       count(*) FILTER (WHERE c.verdict = 'mismatch') AS mismatch,\n       count(*) FILTER (WHERE c.verdict = 'superseded') AS superseded,\n       count(*) FILTER (WHERE c.verdict = 'timeout') AS timeout,\n       count(*) FILTER (WHERE c.verdict = 'rejected') AS rejected,\n       count(*) FILTER (WHERE c.verdict = 'match')::numeric\n         / NULLIF(count(*) FILTER (WHERE c.verdict IN ('match', 'mismatch', 'timeout')), 0) AS match_rate\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n GROUP BY 1\n ORDER BY count(*) FILTER (WHERE c.verdict IN ('mismatch', 'timeout')) DESC, cards DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -2138,7 +2118,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Where mismatched rows differ, from `shadow_index.differences`: the index column and the JSON path in it, with list positions as `*`. Only differences with no allowed-difference code, which are the ones that make a mismatch. Each card or file counts once, at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "Where mismatched rows differ, from `shadow_index.differences`: the index column and the JSON path in it, with list positions as `*`, or the module, card or file one side depends on and the other doesn't. `row` is `instance` for the card's row and `file` for its file's row. Only differences with no allowed-difference code, which are the ones that make a mismatch. Each card or file counts once, at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2156,12 +2136,24 @@
             {
               "matcher": {
                 "id": "byName",
+                "options": "row"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 90
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
                 "options": "column"
               },
               "properties": [
                 {
                   "id": "custom.width",
-                  "value": 200
+                  "value": 190
                 }
               ]
             },
@@ -2173,7 +2165,7 @@
               "properties": [
                 {
                   "id": "custom.width",
-                  "value": 260
+                  "value": 300
                 }
               ]
             }
@@ -2181,7 +2173,7 @@
         },
         "gridPos": {
           "h": 8,
-          "w": 12,
+          "w": 15,
           "x": 0,
           "y": 125
         },
@@ -2214,7 +2206,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, differences\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT d->>'column' AS \"column\",\n       regexp_replace(regexp_replace(d->>'path', '\\[\\d+\\]', '[*]', 'g'), '\\.\\d+(?=[.\"]|$)', '.*', 'g') AS path,\n       count(DISTINCT (c.realm_url, c.url)) AS rows,\n       count(DISTINCT c.realm_url) AS realms\n  FROM checks c, jsonb_array_elements(c.differences) AS d\n WHERE c.verdict = 'mismatch'\n   AND d->>'code' IS NULL\n GROUP BY 1, 2\n ORDER BY rows DESC\n LIMIT 50;",
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, differences\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT coalesce(d->>'row', 'instance') AS \"row\",\n       d->>'column' AS \"column\",\n       CASE WHEN d->>'column' IN ('deps', 'relationship_deps') THEN d->>'url'\n            ELSE regexp_replace(regexp_replace(d->>'path', '\\[\\d+\\]', '[*]', 'g'), '\\.\\d+(?=[.\"]|$)', '.*', 'g') END AS path,\n       count(DISTINCT (c.realm_url, c.url)) AS rows,\n       count(DISTINCT c.realm_url) AS realms\n  FROM checks c, jsonb_array_elements(c.differences) AS d\n WHERE c.verdict = 'mismatch'\n   AND d->>'code' IS NULL\n GROUP BY 1, 2, 3\n ORDER BY rows DESC\n LIMIT 50;",
             "refId": "A"
           }
         ],
@@ -2226,7 +2218,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Differences the comparison allows, by code, counted apart so they never hide in a match. `rows` have at least one; `matching` of them matched otherwise. `off-snapshot-read` and the other read codes make a row `superseded` instead. Each card or file counts once, at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "Differences the comparison allows, by code, counted apart so they never hide in a match. `rows` have at least one; `matching` of them matched otherwise. Five codes mean the two rows weren't built from the same inputs, and make a row `superseded` unless something else mismatches: `off-snapshot-read`, `stale-cross-realm-read`, `stale-same-realm-read`, `unreadable-under-policy` and `error-row-read`. Each card or file counts once, at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2240,12 +2232,61 @@
             "mappings": [],
             "noValue": "No data"
           },
-          "overrides": []
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "code"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 170
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "rows"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 78
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "matching"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 98
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "realms"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 78
+                }
+              ]
+            }
+          ]
         },
         "gridPos": {
           "h": 8,
-          "w": 12,
-          "x": 12,
+          "w": 9,
+          "x": 15,
           "y": 125
         },
         "id": 28,
@@ -2302,7 +2343,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Each definition's latest verdict, from `shadow_definitions`, whenever it was checked: the time range doesn't apply. A definition with several reasons counts under each. `rejected` means Node can't build it, so its cards stay on the browser.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "Each definition's latest verdict, from `shadow_definitions`, whenever it was checked: the time range doesn't apply. A definition with several reasons counts under each. `rejected` means Node can't build it, so its cards stay on the browser. `current` is how many verdicts are about the Node entry now in `modules`. The others were checked against an entry that is gone, after an edit, a restart or a deploy, so they may be out of date until a shadow job reaches the module again.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2366,7 +2407,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "SELECT d.verdict,\n       coalesce(r.reason, '(none)') AS reason,\n       count(*) AS definitions,\n       count(DISTINCT d.realm_url) AS realms\n  FROM shadow_definitions d\n  LEFT JOIN LATERAL jsonb_array_elements_text(d.reasons) AS r(reason) ON true\n WHERE ('__all' IN ($realm) OR d.realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY definitions DESC\n LIMIT 200;",
+            "rawSql": "SELECT d.verdict,\n       coalesce(r.reason, '(none)') AS reason,\n       count(*) AS definitions,\n       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM modules m\n                WHERE m.builder = 'node' AND m.file_alias = d.module_url AND m.resolved_realm_url = d.realm_url\n                  AND m.indexer_version = d.indexer_version AND m.created_at = d.node_built_at)) AS current,\n       count(DISTINCT d.realm_url) AS realms\n  FROM shadow_definitions d\n  LEFT JOIN LATERAL jsonb_array_elements_text(d.reasons) AS r(reason) ON true\n WHERE ('__all' IN ($realm) OR d.realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY definitions DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -2454,7 +2495,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Definitions the Node indexer can't build yet, by why. `cards` are cards whose own type is such a definition, in any realm, and `card_realms` the realms holding them, so the Realm picker limits the definitions and not the cards. A field definition has no cards of its own; the cards using it count under the card definitions it holds back. A definition with several reasons counts under each. `from_catalog` is how many of them have the cause in a catalog module, their own or one they reach. A copy of a catalog card in another realm isn't counted there: nothing records that it was copied.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "Definitions the Node indexer can't build yet, by why. `cards` are cards whose own type is such a definition, in any realm, and `card_realms` the realms holding them, so the Realm picker limits the definitions and not the cards. A field definition has no cards of its own; the cards using it count under the card definitions it holds back. A definition with several reasons counts under each. `from_catalog` is how many of them have the cause in a catalog module, their own or one they reach. A copy of a catalog card in another realm isn't counted there: nothing records that it was copied. `current` is how many of the verdicts are about the Node entry now in `modules`. The others were checked against an entry that is gone, after an edit, a restart or a deploy, so they may be out of date until a shadow job reaches the module again.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2518,7 +2559,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH rejected AS MATERIALIZED (\n  SELECT d.realm_url, d.module_url, d.name, d.translation->'reasons' AS reasons,\n         ARRAY[d.module_url || '/' || d.name,\n               regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name] AS keys,\n         rr.kind = 'bootstrap' AS platform\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n   WHERE d.verdict = 'rejected'\n     AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n), cards AS MATERIALIZED (\n  SELECT types->>0 AS key, realm_url, count(*) AS cards\n    FROM boxel_index\n   WHERE type = 'instance' AND is_deleted IS NOT TRUE\n   GROUP BY 1, 2\n), held AS (\n  SELECT r.realm_url, r.module_url, r.name, r.reasons, c.realm_url AS card_realm, coalesce(c.cards, 0) AS cards\n    FROM rejected r\n    CROSS JOIN LATERAL unnest(CASE WHEN r.platform THEN r.keys ELSE r.keys[1:1] END) WITH ORDINALITY AS k(key, n)\n    LEFT JOIN cards c ON c.key = k.key\n   WHERE k.n = 1 OR c.key IS NOT NULL\n), reasons AS (\n  SELECT realm_url, module_url, name, reason->>'code' AS code, bool_or(reason->>'module' LIKE '@cardstack/catalog/%') AS from_catalog\n    FROM rejected, jsonb_array_elements(reasons) AS reason\n   GROUP BY 1, 2, 3, 4\n)\nSELECT x.code AS reason,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) AS definitions,\n       count(DISTINCT x.realm_url) AS definition_realms,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) FILTER (WHERE x.from_catalog) AS from_catalog,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.card_realm) AS card_realms\n  FROM reasons x\n  JOIN held h USING (realm_url, module_url, name)\n GROUP BY 1\n ORDER BY cards DESC, definitions DESC\n LIMIT 200;",
+            "rawSql": "WITH rejected AS MATERIALIZED (\n  SELECT d.realm_url, d.module_url, d.name, d.translation->'reasons' AS reasons,\n         ARRAY[d.module_url || '/' || d.name,\n               regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name] AS keys,\n         rr.kind = 'bootstrap' AS platform,\n         EXISTS (SELECT 1 FROM modules m\n                WHERE m.builder = 'node' AND m.file_alias = d.module_url AND m.resolved_realm_url = d.realm_url\n                  AND m.indexer_version = d.indexer_version AND m.created_at = d.node_built_at) AS current\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n   WHERE d.verdict = 'rejected'\n     AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n), cards AS MATERIALIZED (\n  SELECT types->>0 AS key, realm_url, count(*) AS cards\n    FROM boxel_index\n   WHERE type = 'instance' AND is_deleted IS NOT TRUE\n   GROUP BY 1, 2\n), held AS (\n  SELECT r.realm_url, r.module_url, r.name, r.reasons, r.current, c.realm_url AS card_realm, coalesce(c.cards, 0) AS cards\n    FROM rejected r\n    CROSS JOIN LATERAL unnest(CASE WHEN r.platform THEN r.keys ELSE r.keys[1:1] END) WITH ORDINALITY AS k(key, n)\n    LEFT JOIN cards c ON c.key = k.key\n   WHERE k.n = 1 OR c.key IS NOT NULL\n), reasons AS (\n  SELECT realm_url, module_url, name, reason->>'code' AS code, bool_or(reason->>'module' LIKE '@cardstack/catalog/%') AS from_catalog, bool_or(current) AS current\n    FROM rejected, jsonb_array_elements(reasons) AS reason\n   GROUP BY 1, 2, 3, 4\n)\nSELECT x.code AS reason,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) AS definitions,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) FILTER (WHERE x.current) AS current,\n       count(DISTINCT x.realm_url) AS definition_realms,\n       count(DISTINCT (x.realm_url, x.module_url, x.name)) FILTER (WHERE x.from_catalog) AS from_catalog,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.card_realm) AS card_realms\n  FROM reasons x\n  JOIN held h USING (realm_url, module_url, name)\n GROUP BY 1\n ORDER BY cards DESC, definitions DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -2530,7 +2571,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Definitions the Node indexer can't build yet, by why. `cards` are cards whose own type is such a definition, in any realm, and `card_realms` the realms holding them, so the Realm picker limits the definitions and not the cards. A field definition has no cards of its own; the cards using it count under the card definitions it holds back. `from_catalog` says whether any of its reasons is in a catalog module.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "Definitions the Node indexer can't build yet, by why. `cards` are cards whose own type is such a definition, in any realm, and `card_realms` the realms holding them, so the Realm picker limits the definitions and not the cards. A field definition has no cards of its own; the cards using it count under the card definitions it holds back. `from_catalog` says whether any of its reasons is in a catalog module. `current` is true when the verdict is about the Node entry now in `modules`. The others were checked against an entry that is gone, after an edit, a restart or a deploy, so they may be out of date until a shadow job reaches the module again.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -2594,7 +2635,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH rejected AS MATERIALIZED (\n  SELECT d.realm_url, d.module_url, d.name, d.translation->'reasons' AS reasons,\n         ARRAY[d.module_url || '/' || d.name,\n               regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name] AS keys,\n         rr.kind = 'bootstrap' AS platform\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n   WHERE d.verdict = 'rejected'\n     AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n), cards AS MATERIALIZED (\n  SELECT types->>0 AS key, realm_url, count(*) AS cards\n    FROM boxel_index\n   WHERE type = 'instance' AND is_deleted IS NOT TRUE\n   GROUP BY 1, 2\n), held AS (\n  SELECT r.realm_url, r.module_url, r.name, r.reasons, c.realm_url AS card_realm, coalesce(c.cards, 0) AS cards\n    FROM rejected r\n    CROSS JOIN LATERAL unnest(CASE WHEN r.platform THEN r.keys ELSE r.keys[1:1] END) WITH ORDINALITY AS k(key, n)\n    LEFT JOIN cards c ON c.key = k.key\n   WHERE k.n = 1 OR c.key IS NOT NULL\n)\nSELECT REGEXP_REPLACE(h.module_url, '^https?://', '') || '/' || h.name AS definition,\n       (SELECT string_agg(DISTINCT reason->>'code', ', ') FROM jsonb_array_elements(h.reasons) AS reason) AS reasons,\n       EXISTS (SELECT 1 FROM jsonb_array_elements(h.reasons) AS reason WHERE reason->>'module' LIKE '@cardstack/catalog/%') AS from_catalog,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.card_realm) AS card_realms\n  FROM held h\n GROUP BY h.realm_url, h.module_url, h.name, h.reasons\n ORDER BY cards DESC\n LIMIT 200;",
+            "rawSql": "WITH rejected AS MATERIALIZED (\n  SELECT d.realm_url, d.module_url, d.name, d.translation->'reasons' AS reasons,\n         ARRAY[d.module_url || '/' || d.name,\n               regexp_replace(d.module_url, '^https?://[^/]+/', '@cardstack/') || '/' || d.name] AS keys,\n         rr.kind = 'bootstrap' AS platform,\n         EXISTS (SELECT 1 FROM modules m\n                WHERE m.builder = 'node' AND m.file_alias = d.module_url AND m.resolved_realm_url = d.realm_url\n                  AND m.indexer_version = d.indexer_version AND m.created_at = d.node_built_at) AS current\n    FROM shadow_definitions d\n    LEFT JOIN realm_registry rr ON rr.url = d.realm_url\n   WHERE d.verdict = 'rejected'\n     AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n), cards AS MATERIALIZED (\n  SELECT types->>0 AS key, realm_url, count(*) AS cards\n    FROM boxel_index\n   WHERE type = 'instance' AND is_deleted IS NOT TRUE\n   GROUP BY 1, 2\n), held AS (\n  SELECT r.realm_url, r.module_url, r.name, r.reasons, r.current, c.realm_url AS card_realm, coalesce(c.cards, 0) AS cards\n    FROM rejected r\n    CROSS JOIN LATERAL unnest(CASE WHEN r.platform THEN r.keys ELSE r.keys[1:1] END) WITH ORDINALITY AS k(key, n)\n    LEFT JOIN cards c ON c.key = k.key\n   WHERE k.n = 1 OR c.key IS NOT NULL\n)\nSELECT REGEXP_REPLACE(h.module_url, '^https?://', '') || '/' || h.name AS definition,\n       (SELECT string_agg(DISTINCT reason->>'code', ', ') FROM jsonb_array_elements(h.reasons) AS reason) AS reasons,\n       EXISTS (SELECT 1 FROM jsonb_array_elements(h.reasons) AS reason WHERE reason->>'module' LIKE '@cardstack/catalog/%') AS from_catalog,\n       h.current,\n       sum(h.cards) AS cards,\n       count(DISTINCT h.card_realm) AS card_realms\n  FROM held h\n GROUP BY h.realm_url, h.module_url, h.name, h.reasons, h.current\n ORDER BY cards DESC\n LIMIT 200;",
             "refId": "A"
           }
         ],
@@ -2886,7 +2927,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "What the shadow costs the browser indexer: write-to-queryable latency (as in Write to queryable) of the passes that finished with the shadow on beside those with it off. It counts as on while any `shadow_index` job in the environment is waiting or running, and for the minute before one is enqueued, since every pass enqueues one as it commits. Pick a range that spans a switch, with like traffic on both sides: a busier day moves these numbers too.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "What the shadow costs the browser indexer: write-to-queryable latency (as in Write to queryable) of the passes that ran with the shadow on beside those with it off. A pass counts as on when any part of it, from its enqueue to its end, overlaps a `shadow_index` job in the environment, from a minute before that job was enqueued until its worker finished. A job no worker ever claimed counts only when it was enqueued, since it does no work. Pick a range that spans a switch, with like traffic on both sides: a busier day moves these numbers too.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2944,7 +2985,7 @@
             "editorMode": "code",
             "format": "time_series",
             "rawQuery": true,
-            "rawSql": "WITH shadow AS MATERIALIZED (\n  SELECT created_at - interval '1 minute' AS since, coalesce(finished_at, 'infinity') AS until\n    FROM jobs\n   WHERE job_type = 'shadow_index'\n     AND created_at <= $__timeTo()::timestamp + interval '1 minute'\n     AND coalesce(finished_at, 'infinity') >= $__timeFrom()::timestamp\n), passes AS (\n  SELECT j.finished_at,\n         (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric AS latency,\n         (j.result->'phaseTimings'->>'visitLoopMs')::numeric\n           / NULLIF((j.result->'stats'->>'filesIndexed')::numeric, 0) AS per_file,\n         CASE WHEN EXISTS (SELECT 1 FROM shadow s WHERE j.finished_at BETWEEN s.since AND s.until)\n              THEN 'on' ELSE 'off' END AS shadow\n    FROM jobs j\n   WHERE j.job_type = 'incremental-index'\n     AND j.status = 'resolved'\n     AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n     AND jsonb_array_length(coalesce(j.result->'coalescedCallers', '[]'::jsonb)) > 0\n     AND $__timeFilter(j.finished_at)\n     AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n)\nSELECT $__timeGroupAlias(finished_at, $__interval),\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency) FILTER (WHERE shadow = 'on') AS shadow_on,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency) FILTER (WHERE shadow = 'off') AS shadow_off\n  FROM passes\n GROUP BY 1\n ORDER BY 1;",
+            "rawSql": "WITH passes AS MATERIALIZED (\n  SELECT j.created_at,\n         j.finished_at,\n         (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric AS latency,\n         (j.result->'phaseTimings'->>'visitLoopMs')::numeric\n           / NULLIF((j.result->'stats'->>'filesIndexed')::numeric, 0) AS per_file\n    FROM jobs j\n   WHERE j.job_type = 'incremental-index'\n     AND j.status = 'resolved'\n     AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n     AND jsonb_array_length(coalesce(j.result->'coalescedCallers', '[]'::jsonb)) > 0\n     AND $__timeFilter(j.finished_at)\n     AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n), jobs_on AS (\n  SELECT s.created_at,\n         greatest(s.created_at, (SELECT max(coalesce(r.completed_at, r.locked_until))\n                                   FROM job_reservations r WHERE r.job_id = s.id)) AS until\n    FROM jobs s\n   WHERE s.job_type = 'shadow_index'\n     AND s.created_at <= $__timeTo()::timestamp + interval '1 minute'\n), shadow AS MATERIALIZED (\n  SELECT range_agg(tsrange(created_at - interval '1 minute', until, '[]')) AS spans\n    FROM jobs_on\n   WHERE until >= (SELECT min(created_at) FROM passes)\n), labelled AS (\n  SELECT p.*,\n         CASE WHEN tsrange(p.created_at, p.finished_at, '[]') && s.spans THEN 'on' ELSE 'off' END AS shadow\n    FROM passes p, shadow s\n)\nSELECT $__timeGroupAlias(finished_at, $__interval),\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency) FILTER (WHERE shadow = 'on') AS shadow_on,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency) FILTER (WHERE shadow = 'off') AS shadow_off\n  FROM labelled\n GROUP BY 1\n ORDER BY 1;",
             "refId": "A"
           }
         ],
@@ -2956,7 +2997,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "What the shadow costs the browser indexer: write-to-queryable latency (as in Write to queryable) of the passes that finished with the shadow on beside those with it off. It counts as on while any `shadow_index` job in the environment is waiting or running, and for the minute before one is enqueued, since every pass enqueues one as it commits. Pick a range that spans a switch, with like traffic on both sides: a busier day moves these numbers too. `per_file` is the pass's visit loop over the files it indexed, which leaves out the queue.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "description": "What the shadow costs the browser indexer: write-to-queryable latency (as in Write to queryable) of the passes that ran with the shadow on beside those with it off. A pass counts as on when any part of it, from its enqueue to its end, overlaps a `shadow_index` job in the environment, from a minute before that job was enqueued until its worker finished. A job no worker ever claimed counts only when it was enqueued, since it does no work. Pick a range that spans a switch, with like traffic on both sides: a busier day moves these numbers too. `per_file` is the pass's visit loop over the files it indexed, which leaves out the queue.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -3056,7 +3097,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "WITH shadow AS MATERIALIZED (\n  SELECT created_at - interval '1 minute' AS since, coalesce(finished_at, 'infinity') AS until\n    FROM jobs\n   WHERE job_type = 'shadow_index'\n     AND created_at <= $__timeTo()::timestamp + interval '1 minute'\n     AND coalesce(finished_at, 'infinity') >= $__timeFrom()::timestamp\n), passes AS (\n  SELECT j.finished_at,\n         (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric AS latency,\n         (j.result->'phaseTimings'->>'visitLoopMs')::numeric\n           / NULLIF((j.result->'stats'->>'filesIndexed')::numeric, 0) AS per_file,\n         CASE WHEN EXISTS (SELECT 1 FROM shadow s WHERE j.finished_at BETWEEN s.since AND s.until)\n              THEN 'on' ELSE 'off' END AS shadow\n    FROM jobs j\n   WHERE j.job_type = 'incremental-index'\n     AND j.status = 'resolved'\n     AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n     AND jsonb_array_length(coalesce(j.result->'coalescedCallers', '[]'::jsonb)) > 0\n     AND $__timeFilter(j.finished_at)\n     AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n)\nSELECT shadow,\n       count(*) AS passes,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY latency) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency) AS p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY per_file) AS per_file_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY per_file) AS per_file_p95\n  FROM passes\n GROUP BY 1\n ORDER BY 1;",
+            "rawSql": "WITH passes AS MATERIALIZED (\n  SELECT j.created_at,\n         j.finished_at,\n         (j.result->'phaseTimings'->>'enqueueToCommitMs')::numeric AS latency,\n         (j.result->'phaseTimings'->>'visitLoopMs')::numeric\n           / NULLIF((j.result->'stats'->>'filesIndexed')::numeric, 0) AS per_file\n    FROM jobs j\n   WHERE j.job_type = 'incremental-index'\n     AND j.status = 'resolved'\n     AND j.result->'phaseTimings' ? 'enqueueToCommitMs'\n     AND jsonb_array_length(coalesce(j.result->'coalescedCallers', '[]'::jsonb)) > 0\n     AND $__timeFilter(j.finished_at)\n     AND ('__all' IN ($realm) OR j.args->>'realmURL' IN ($realm))\n), jobs_on AS (\n  SELECT s.created_at,\n         greatest(s.created_at, (SELECT max(coalesce(r.completed_at, r.locked_until))\n                                   FROM job_reservations r WHERE r.job_id = s.id)) AS until\n    FROM jobs s\n   WHERE s.job_type = 'shadow_index'\n     AND s.created_at <= $__timeTo()::timestamp + interval '1 minute'\n), shadow AS MATERIALIZED (\n  SELECT range_agg(tsrange(created_at - interval '1 minute', until, '[]')) AS spans\n    FROM jobs_on\n   WHERE until >= (SELECT min(created_at) FROM passes)\n), labelled AS (\n  SELECT p.*,\n         CASE WHEN tsrange(p.created_at, p.finished_at, '[]') && s.spans THEN 'on' ELSE 'off' END AS shadow\n    FROM passes p, shadow s\n)\nSELECT shadow,\n       count(*) AS passes,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY latency) AS p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY latency) AS p95,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY per_file) AS per_file_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY per_file) AS per_file_p95\n  FROM labelled\n GROUP BY 1\n ORDER BY 1;",
             "refId": "A"
           }
         ],
