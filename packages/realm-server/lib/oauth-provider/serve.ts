@@ -96,6 +96,7 @@ export function registerOAuthProviderRoutes(
     registry,
     resourceController,
     mcpTools,
+    mcpResources,
   }: OAuthProviderService,
   { server, realmFor, ...consentDeps }: OAuthRouteDeps,
 ) {
@@ -171,6 +172,7 @@ export function registerOAuthProviderRoutes(
       issuer,
       resource,
       tools: mcpTools,
+      resources: mcpResources,
       limits,
       takeCall: mcpCallTaker(mcpLimits),
       realmAccess: inProcessRealmAccess({

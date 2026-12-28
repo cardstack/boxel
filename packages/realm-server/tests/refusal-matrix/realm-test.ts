@@ -47,6 +47,27 @@ const REALM_PROBES: RealmProbe[] = [
     accept: SupportedMimeType.RealmInfo,
   },
   {
+    label: 'QUERY /_info',
+    lands: `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+    method: 'QUERY',
+    path: '/_info',
+    accept: SupportedMimeType.RealmInfo,
+  },
+  {
+    label: 'GET /_host-routes',
+    lands: `GET ${SupportedMimeType.JSON} /_host-routes`,
+    method: 'GET',
+    path: '/_host-routes',
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'GET /_publishability',
+    lands: `GET ${SupportedMimeType.JSONAPI} /_publishability`,
+    method: 'GET',
+    path: '/_publishability',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     label: 'GET card+json',
     lands: `GET ${SupportedMimeType.CardJson} /.*`,
     method: 'GET',
@@ -67,6 +88,16 @@ const REALM_PROBES: RealmProbe[] = [
     path: '/_search',
     accept: SupportedMimeType.CardJson,
     body: 'not json',
+  },
+  {
+    // A search must be sent as `QUERY`, so a caller the realm admits is
+    // answered with the route's own refusal of the method and nothing is
+    // searched.
+    label: 'GET /_search',
+    lands: `GET ${SupportedMimeType.CardJson} /_search`,
+    method: 'GET',
+    path: '/_search',
+    accept: SupportedMimeType.CardJson,
   },
   {
     // Whitespace only, so a caller the realm admits is answered with the
