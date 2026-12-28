@@ -33,13 +33,13 @@ No pattern of its own; it renders a **Switch** plus a table row, and inherits Sw
 
 Gaps:
 
-- **The property rail must name each Switch.** Switch takes `@label`, `aria-label`, or `@controlId` for a wrapper's `<label for>`; the rail passes `aria-label` with the argument's name.
+- **The property rail must name each Switch.** Switch takes `@label`, `aria-label`, or `@controlId` for a wrapper's `<label for>`; the rail's label points at the switch through `@controlId`, so a click on the argument's name toggles it.
 - **Toggling re-renders the example silently** — no live region, no confirmation.
 - **`@required` must reach the accessible name** in the docs lens, not only render an asterisk.
 - **The label must not change with state** (an APG Switch requirement): the rail should read `@disabled`, not "Disabled: on".
 
 ## Theming
 
-**Switch**'s tokens for the control (`--pretui-control-border` / `--input` for the off track, `--primary` for on, `--background` for the thumb, `--shadow-ink-mid`, and the snap duration/easing), **Table**'s for the doc row, plus the property rail's label voice.
+**Switch**'s tokens for the control (`--pretui-control-border` / `--input` for the off track, `--primary` for on, `--background` for the thumb, `--foreground` for its edge, `--shadow-inset` for the pressed track, `--ring` for focus, `--pretui-size-m` for its size, and the snap duration/easing), **Table**'s for the doc row, plus the property rail's label voice.
 
 Nothing of its own. The one thing to check per theme is Switch's on/off distinction at this size: a property list shows many switches at once, most of them off, and if `--primary` and `--input` are close in luminance the on ones do not stand out — which is exactly the reading task this surface exists for.
