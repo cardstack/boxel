@@ -1,6 +1,6 @@
 ---
 name: inspect-ai-room
-description: Inspect an AI assistant room's Matrix events on local, staging, or production — token usage/cost per turn, decoded timeline (edits, tool requests/results, streaming flags), room state (LLM model, mode, skills). Use when the user hands over a room id (local, staging, or production) and wants the session analyzed, when analyzing benchmark sessions, diagnosing a stalled/stuck assistant response, or checking whether prompt caching is working.
+description: Inspect an AI assistant room's Matrix events on local, staging, or production — token usage/cost per turn, decoded timeline (edits, tool requests/results, streaming flags), room state (LLM model, mode, skills). Use when the user hands over a room id (local, staging, or production) and wants the session analyzed, when analyzing benchmark sessions, diagnosing a stalled/stuck assistant response, or checking whether prompt caching is working — including whether a cache miss came from a change in ai-bot's request (and at which message) or from the provider, read from the per-request fingerprints ai-bot logs on its `boxel:ai-prompt` channel.
 ---
 
 # Inspect an AI assistant room
@@ -92,6 +92,66 @@ browser's `auth` localStorage entry).
   the host answers with an `app.boxel.toolResult` event (legacy:
   `app.boxel.commandResult`).
 
+## Did a cache miss come from our request or from the provider?
+
+A turn's `usage` shows that the cache missed, not why. ai-bot logs one
+fingerprint line per model request it sends, on its `boxel:ai-prompt`
+channel, once the provider reports usage
+([`packages/ai-bot/lib/prompt-fingerprint.ts`](../../../packages/ai-bot/lib/prompt-fingerprint.ts)).
+Each line holds `purpose` (`turn`, or `compaction` for the summary request),
+`roomId`, `eventId` (the event the turn answers), `model`, `providerOrder`,
+`roles` (one letter per message), `messages` (one hash per message, in order),
+`tools` and `settings` (one hash each), `cacheMarkers` (where the cache
+markers sit: `m3.1` is message 3's part 1, `t5` is tool 5), and what the
+provider reported: `provider`, `generationId`, `promptTokens`,
+`completionTokens`, `cachedTokens` (read from the cache) and
+`cacheWriteTokens` (written to it).
+
+The hashes are keyed from a secret ai-bot holds (`AI_BOT_DELEGATION_SECRET`,
+under a label of its own) and computed over the room as well as the value,
+so a hash says only whether a message changed between two requests of the
+same room. A message's hash leaves out its cache markers, so a marker that
+moved changes `cacheMarkers` and no hash. Without the secret configured, the
+three hash fields are null. No line ever holds message text.
+
+ai-bot's logs go to CloudWatch only (its ECS task doesn't ship to Loki), in
+`ecs-boxel-ai-bot-<env>`, which the `aws-access` skill's read-only role can
+read. Pull a room's fingerprints in order and compare each with the one
+before:
+
+```sh
+START=$(( ($(date +%s) - 86400) * 1000 ))   # the last 24 hours
+aws --profile claude-production logs filter-log-events \
+  --log-group-name ecs-boxel-ai-bot-production \
+  --start-time $START \
+  --filter-pattern '{ $.channel = "boxel:ai-prompt" && $.roomId = "!abc:boxel.ai" }' \
+  --query 'events[].[timestamp, message]' --output json |
+jq -r 'sort_by(.[0]) | map(.[1] | fromjson) | . as $f | range(1; length) as $i
+  | $f[$i-1] as $a | $f[$i] as $b
+  | ([range(0; [($a.messages | length), ($b.messages | length)] | min)]
+     | map(select($a.messages[.] != $b.messages[.])) | first // "none") as $changed
+  | "\($b.generationId) \($b.purpose) provider=\($b.provider) cached=\($b.cachedTokens) written=\($b.cacheWriteTokens) firstChangedMessage=\($changed) tools=\(if $a.tools == $b.tools then "same" else "changed" end) settings=\(if $a.settings == $b.settings then "same" else "changed" end) markers=\($b.cacheMarkers | join(","))"'
+```
+
+Read each request against the one before it:
+
+- `firstChangedMessage=<n>`: our request changed at message `n`, so the
+  cache could only match up to the last marker before it. Look at what the
+  prompt builder puts at that position (the `roles` letter says which kind
+  of message it is).
+- `tools=changed` or `settings=changed`: the tool list or a setting (model,
+  reasoning effort, tool choice, provider routing) changed, which invalidates
+  the whole prefix after it.
+- `firstChangedMessage=none` with the tools and settings the same, and
+  `cached` low: the request kept the earlier one's prefix, so the provider
+  missed. A `provider` that differs from the request before is a routing
+  miss; the same provider is a miss in its cache (evicted, expired after its
+  five-minute lifetime, or the markers moved so no marked prefix matched).
+
+The responder's `Request in room <roomId> used …` line carries the same
+counts in plain text, and the room's `data.usage` carries `cacheWriteTokens`
+beside `cachedTokens`.
+
 ## Why didn't a tool auto-run?
 
 Silence after a bot message carrying a tool request means the **host** (Ember
@@ -106,9 +166,11 @@ gates decide auto-run:
    is by design never auto-run in this one.
 
 If both gates pass and there is no `toolResult` at all (not even an
-`invalid` one), the failure is host-side and only that tab's browser console
-has it — Matrix records nothing. The green Apply pill still runs the tool
-manually.
+`invalid` one), the failure is host-side and Matrix records nothing. The
+tab's client telemetry does: every step the call took in every tab is a
+`tool-call` event, so querying by the tool call id shows the last step it
+reached and in which tab (Mode J of the `client-perf-diagnosis` skill). The
+green Apply pill still runs the tool manually.
 
 ## Synapse DB (last resort)
 
