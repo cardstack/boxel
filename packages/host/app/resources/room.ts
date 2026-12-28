@@ -145,11 +145,12 @@ export type RoomSkill = {
   isActive: boolean;
 };
 
-// A room setting the server has stored. `replaces` is the id of the state event
-// sync had delivered by then.
+// A room setting the server has stored. `olderEventIds` are the state events
+// known to come before it: while sync shows one of them, the setting is still on
+// its way. Any other event is this one or, normally, a newer one.
 interface SavedSetting<T> {
   value: T;
-  replaces: string | undefined;
+  olderEventIds: ReadonlySet<string | undefined>;
 }
 
 // How long an Ask/Act switch the server accepted holds back messages while it
@@ -601,12 +602,31 @@ export class RoomResource extends Resource<Args> {
     );
   }
 
+  // `before` is the state event sync had delivered when the save started, and
+  // `eventId` the saved event, unknown when its response never came.
+  private savedSetting<T>(
+    value: T,
+    before: string | undefined,
+    eventId?: string,
+  ): SavedSetting<T> {
+    let ids = this.matrixRoom?.savedStateEventIds ?? [];
+    let olderEventIds = new Set([
+      before,
+      ...(eventId ? ids.slice(0, ids.lastIndexOf(eventId)) : ids),
+    ]);
+    // The server answers a save that changes nothing with the event it has.
+    if (eventId) {
+      olderEventIds.delete(eventId);
+    }
+    return { value, olderEventIds };
+  }
+
   // The saved value, until sync delivers its event or a newer one.
   private undelivered<T>(
     eventType: string,
     saved: SavedSetting<T> | undefined,
   ) {
-    return saved && saved.replaces === this.matrixRoom?.stateEventId(eventType)
+    return saved?.olderEventIds.has(this.matrixRoom?.stateEventId(eventType))
       ? saved.value
       : undefined;
   }
@@ -721,19 +741,14 @@ export class RoomResource extends Resource<Args> {
       }
 
       this.hasUnconfirmedLLMWrite = true;
-      await this.matrixService.sendActiveLLMEvent(
+      let before = this.matrixRoom.stateEventId(APP_BOXEL_ACTIVE_LLM);
+      let eventId = await this.matrixService.sendActiveLLMEvent(
         this.matrixRoom.roomId,
         modelId,
         config,
         { systemCard },
       );
-      this.savedLLM =
-        this.matrixRoom.activeLLM === modelId
-          ? undefined
-          : {
-              value: key,
-              replaces: this.matrixRoom.stateEventId(APP_BOXEL_ACTIVE_LLM),
-            };
+      this.savedLLM = this.savedSetting(key, before, eventId);
       this.hasUnconfirmedLLMWrite = false;
     } catch (e) {
       // A message waiting behind this save still goes out, on the model the
@@ -826,8 +841,10 @@ export class RoomResource extends Resource<Args> {
         return true;
       }
       let roomId = this.roomId!;
+      let before = this.matrixRoom?.stateEventId(APP_BOXEL_LLM_MODE);
+      let eventId: string | undefined;
       try {
-        await this.matrixService.sendLLMModeEvent(roomId, mode);
+        eventId = await this.matrixService.sendLLMModeEvent(roomId, mode);
       } catch (e) {
         console.error(
           `Failed to switch to ${mode}: ${stringifyErrorForLog(e)}`,
@@ -839,16 +856,15 @@ export class RoomResource extends Resource<Args> {
           return false;
         }
       }
-      this.savedLLMMode = {
-        value: mode,
-        replaces: this.matrixRoom?.stateEventId(APP_BOXEL_LLM_MODE),
-      };
+      let saved = this.savedSetting(mode, before, eventId);
+      this.savedLLMMode = saved;
       // The server already has the mode, so a message sent after this limit
-      // still runs in it, and `savedLLMMode` keeps the toggle on it.
+      // still runs in it, and `savedLLMMode` keeps the toggle on it. An event
+      // from another device doesn't end the wait, since it may be the older one.
+      // When ours still hasn't come by the limit, sync skipped it for a newer one.
       let deadline = Date.now() + LLM_MODE_SYNC_TIMEOUT_MS;
       while (
-        this.matrixRoom?.activeLLMMode !== mode &&
-        this.undelivered(APP_BOXEL_LLM_MODE, this.savedLLMMode) &&
+        !this.isLLMModeDelivered(saved, eventId) &&
         Date.now() < deadline
       ) {
         await timeout(50);
@@ -858,6 +874,21 @@ export class RoomResource extends Resource<Args> {
       this.llmModeBeingActivated = undefined;
     }
   });
+
+  private isLLMModeDelivered(
+    saved: SavedSetting<LLMMode>,
+    eventId: string | undefined,
+  ) {
+    let current = this.matrixRoom?.stateEventId(APP_BOXEL_LLM_MODE);
+    if (saved.olderEventIds.has(current)) {
+      return false;
+    }
+    return eventId
+      ? current === eventId ||
+          // A newer event can replace ours within one sync.
+          Boolean(this.matrixRoom?.events.some((e) => e.event_id === eventId))
+      : this.matrixRoom?.activeLLMMode === saved.value;
+  }
 
   // The mode the server has for the room, or undefined when it can't be read.
   private async readLLMMode(roomId: string): Promise<LLMMode | undefined> {

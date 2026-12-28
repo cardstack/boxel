@@ -3314,10 +3314,17 @@ export default class MatrixService extends Service {
     eventType: string,
     content: Record<string, any>,
     stateKey: string = '',
-  ) {
+  ): Promise<string> {
     let roomData = this.ensureRoomData(roomId);
-    await roomData.mutex.dispatch(async () => {
-      return this.putStateEvent(roomId, eventType, content, stateKey);
+    return await roomData.mutex.dispatch(async () => {
+      let { event_id: eventId } = await this.putStateEvent(
+        roomId,
+        eventType,
+        content,
+        stateKey,
+      );
+      roomData.savedStateEventIds.push(eventId);
+      return eventId;
     });
   }
 
@@ -3574,12 +3581,12 @@ export default class MatrixService extends Service {
     // none active. Without `from`, the model's configuration comes from the
     // active card, once it has loaded.
     from?: { systemCard: SystemCard | undefined },
-  ) {
+  ): Promise<string> {
     let systemCard = from ? from.systemCard : await this.systemCardReady();
     let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides, {
       systemCard,
     });
-    await this.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
+    return await this.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
       model,
       toolsSupported: caps.toolsSupported,
       reasoningEffort: caps.reasoningEffort,
@@ -3587,8 +3594,8 @@ export default class MatrixService extends Service {
     });
   }
 
-  async sendLLMModeEvent(roomId: string, mode: LLMMode) {
-    await this.sendStateEvent(roomId, APP_BOXEL_LLM_MODE, { mode });
+  async sendLLMModeEvent(roomId: string, mode: LLMMode): Promise<string> {
+    return await this.sendStateEvent(roomId, APP_BOXEL_LLM_MODE, { mode });
   }
 
   private async addRoomEvent(event: TempEvent, oldEventId?: string) {

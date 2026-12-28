@@ -205,6 +205,15 @@ interface CapState {
   plan: { steps: TaskStep[]; activity?: string } | undefined;
 }
 
+type MessageToSend = [
+  message: string | undefined,
+  cardsOrIds?: CardDef[] | string[],
+  files?: FileDef[],
+  clientGeneratedId?: string,
+  keepInputAndAttachments?: boolean,
+  typedByUser?: boolean,
+];
+
 export default class Room extends Component<Signature> {
   <template>
     {{#if (not this.doMatrixEventFlush.isRunning)}}
@@ -795,6 +804,10 @@ export default class Room extends Component<Signature> {
   private roomScrollState: WeakMap<RoomData, RoomScrollState> = new WeakMap();
 
   @tracked private unknownMessageSendError: string | undefined = undefined;
+  private unknownMessageSendErrorRoomId: string | undefined;
+  // Chats with a message from this component on its way, a waiting Retry
+  // included.
+  private sendingRoomIds = new TrackedSet<string>();
   private _fileUploadStates = new TrackedMap<string, FileUploadState>();
 
   get fileUploadStates(): ReadonlyMap<string, FileUploadState> {
@@ -805,7 +818,10 @@ export default class Room extends Component<Signature> {
     // we need to check if there already exists an error message in the last message, which is
     // more specific and would take precedence (we don't want to show the generic unknown error
     // message if there is a more specific error message in the last message)
-    if (!this.unknownMessageSendError) {
+    if (
+      !this.unknownMessageSendError ||
+      this.unknownMessageSendErrorRoomId !== this.args.roomId
+    ) {
       return false;
     }
     let lastMessage = this.messages[this.messages.length - 1];
@@ -1745,7 +1761,7 @@ export default class Room extends Component<Signature> {
 
   @action private resendLastMessage() {
     // A second click must not send twice.
-    if (this.doSendMessage.isRunning) {
+    if (this.sendingRoomIds.has(this.args.roomId)) {
       return;
     }
     if (!this.room) {
@@ -1764,7 +1780,7 @@ export default class Room extends Component<Signature> {
     }
     let myLastMessage = myMessages[myMessages.length - 1];
 
-    this.doSendMessage.perform(
+    this.sendToOpenRoom.perform(
       myLastMessage.body,
       myLastMessage!.attachedCardIds || [],
       myLastMessage.attachedFiles,
@@ -1802,7 +1818,7 @@ export default class Room extends Component<Signature> {
     }
     files.push(...this.filesToAttach);
 
-    this.doSendMessage.perform(
+    this.sendToOpenRoom.perform(
       prompt ?? this.messageToSend,
       cards.length ? cards : undefined,
       files.length ? files : undefined,
@@ -2169,8 +2185,38 @@ export default class Room extends Component<Signature> {
     )) as FileDef;
   }
 
+  // Sends to the chat that is open now. The panel keeps this component when the
+  // user opens another chat, so nothing after a wait may read the chat from
+  // `args`.
+  private sendToOpenRoom = task(async (...message: MessageToSend) => {
+    let { roomId, roomResource } = this.args;
+    let autoAttachedCardIds = [...this.autoAttachedCardIds];
+    this.sendingRoomIds.add(roomId);
+    try {
+      // Only a retry gets here during a switch; the panel says why one failed.
+      // It waits here because `doSendMessage` would hold up the other chats.
+      if (
+        roomResource.isActivatingLLMMode &&
+        !(await roomResource.llmModeSwitchSettled())
+      ) {
+        return;
+      }
+      await this.doSendMessage.perform(
+        roomId,
+        roomResource,
+        autoAttachedCardIds,
+        ...message,
+      );
+    } finally {
+      this.sendingRoomIds.delete(roomId);
+    }
+  });
+
   private doSendMessage = enqueueTask(
     async (
+      roomId: string,
+      roomResource: RoomResource,
+      autoAttachedCardIds: string[],
       message: string | undefined,
       cardsOrIds?: CardDef[] | string[],
       files?: FileDef[],
@@ -2178,14 +2224,9 @@ export default class Room extends Component<Signature> {
       keepInputAndAttachments = false,
       typedByUser = true,
     ) => {
-      // Only a retry gets here during a switch; the panel says why one failed.
-      if (!(await this.args.roomResource.llmModeSwitchSettled())) {
-        return;
-      }
       this.unknownMessageSendError = undefined;
-      this.args.roomResource.clearLLMSwitchError();
+      roomResource.clearLLMSwitchError();
       const isRetry = keepInputAndAttachments;
-      const roomId = this.args.roomId;
 
       // Snapshot the click-time inputs and render an optimistic bubble before
       // any awaited work. The pre-send pipeline (skill / command / card / file
@@ -2242,7 +2283,7 @@ export default class Room extends Component<Signature> {
       try {
         let openCardIds = new Set([
           ...(this.operatorModeStateService.getOpenCardIds() || []),
-          ...this.autoAttachedCardIds,
+          ...autoAttachedCardIds,
         ]) as Set<RealmResourceIdentifier>;
         let context = {
           ...(await this.operatorModeStateService.getSummaryForAIBot(
@@ -2318,6 +2359,7 @@ export default class Room extends Component<Signature> {
           return;
         }
 
+        this.unknownMessageSendErrorRoomId = roomId;
         this.unknownMessageSendError =
           'There was an error sending your message. This could be due to network issues, or serialization issues with the cards or files you are trying to send. It might be helpful to refresh the page and try again.';
 
@@ -2357,14 +2399,16 @@ export default class Room extends Component<Signature> {
   );
 
   private get isSending() {
-    return this.doSendMessage.isRunning;
+    return (
+      this.sendingRoomIds.has(this.args.roomId) || this.doSendMessage.isRunning
+    );
   }
 
   // A message runs in the mode the room is in when the server gets it, so the
   // mode can't change while one is on its way.
   private get isLLMModeLocked() {
     return (
-      this.isSending ||
+      this.sendingRoomIds.has(this.args.roomId) ||
       this.args.roomResource.isSendingMessage ||
       this.args.roomResource.isActivatingLLMMode
     );

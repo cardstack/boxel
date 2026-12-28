@@ -61,6 +61,8 @@ export default class Room {
   readonly mutex = new Mutex();
   // Messages on their way to the server, their uploads included.
   @tracked messageSendsInFlight = 0;
+  // The state events this client saved, in the order the server stored them.
+  readonly savedStateEventIds: string[] = [];
   private readonly emitter = new EventEmitter();
 
   waitForNextEvent(): Promise<void> {

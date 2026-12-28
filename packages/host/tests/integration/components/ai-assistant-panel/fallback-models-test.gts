@@ -683,21 +683,53 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
     };
 
     // Answers a write of `eventType` without storing it, as a server does whose
-    // sync is slow. `deliver` lets the event arrive.
-    function acceptWithoutDelivering(eventType: string) {
+    // sync is slow. `deliver` lets the events arrive, or only the one at `index`.
+    // With `holdResponses`, the answer waits for `respond`.
+    function acceptWithoutDelivering(eventType: string, holdResponses = false) {
       let writes: (() => void)[] = [];
+      let respond = () => {};
+      let responses = holdResponses
+        ? new Promise<void>((resolve) => (respond = resolve))
+        : undefined;
       MockClient.prototype.sendStateEvent = async function (
         this: MockClient,
         ...args: any[]
       ) {
-        if (args[1] !== eventType) {
+        let [roomId, type, content] = args;
+        if (type !== eventType) {
           return (sendStateEvent as any).apply(this, args);
         }
-        writes.push(() => (sendStateEvent as any).apply(this, args));
-        return { event_id: '$accepted' };
+        let event_id = `$accepted-${writes.length}`;
+        writes.push(() =>
+          (this as any).serverState.addRoomEvent(
+            '@testuser:localhost',
+            { room_id: roomId, type, content },
+            { event_id, state_key: '' },
+          ),
+        );
+        await responses;
+        return { event_id };
       } as typeof sendStateEvent;
-      return { writes, deliver: () => writes.forEach((write) => write()) };
+      return {
+        writes,
+        respond,
+        deliver: (index?: number) =>
+          writes.forEach((write, i) => {
+            if (index === undefined || index === i) {
+              write();
+            }
+          }),
+      };
     }
+
+    // A mode change made on another device.
+    let changeModeElsewhere = (roomId: string, mode: string) =>
+      simulateRemoteMessage(
+        roomId,
+        '@testuser:localhost',
+        { mode },
+        { type: APP_BOXEL_LLM_MODE, state_key: '' },
+      );
 
     test('a switch to Act that sync delivers 3 seconds later shows no error, and messages wait for it', async function (assert) {
       let roomId = await renderPanelOnOriginalModel();
@@ -868,6 +900,139 @@ module('Integration | ai-assistant-panel | fallback-models', function (hooks) {
         await modeOfMessage(roomId, messagesFromUser(roomId)[1].event_id!),
         'act',
       );
+    });
+
+    test('a Retry that waits for a switch goes to its own chat when another one is opened', async function (assert) {
+      let firstRoom = await renderPanelOnOriginalModel();
+      let secondRoom = freshRoom();
+      // As many messages as the first chat has: the first chat's read receipts
+      // are still looked up by index while the second one opens.
+      for (let body of ['Second 1', 'Second 2']) {
+        await getMatrixService().sendMessage(secondRoom, body);
+      }
+      await getMatrixService().sendMessage(firstRoom, 'Earlier message');
+      simulateRemoteMessage(firstRoom, '@aibot:localhost', {
+        body: 'There was an error',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+        errorMessage: 'AI bot error',
+      });
+      let retry = '[data-test-alert-action-button="Retry"]';
+      await waitFor(retry);
+      let { writes, deliver } = acceptWithoutDelivering(APP_BOXEL_LLM_MODE);
+
+      clickNow(modeOption('act'));
+      await waitUntil(() => writes.length === 1);
+      clickNow(retry);
+      clickNow('[data-test-past-sessions-button]');
+      let enter = `[data-test-enter-room="${secondRoom}"]`;
+      await waitFor(enter);
+      clickNow(enter);
+      await waitFor(`[data-test-message-field="${secondRoom}"]`);
+      getMatrixService().setMessageToSend(secondRoom, 'For the second chat');
+      await waitUntil(() => !(find(sendButton) as HTMLButtonElement).disabled);
+      assert.dom(modeOption('ask')).isChecked();
+      assert.dom(modeOption('act')).isEnabled();
+      clickNow(sendButton);
+      await waitUntil(() => messagesFromUser(secondRoom).length === 3);
+      assert.strictEqual(messagesFromUser(firstRoom).length, 1);
+
+      deliver();
+      await waitUntil(() => messagesFromUser(firstRoom).length === 2);
+      await settled();
+      assert.deepEqual(
+        messagesFromUser(firstRoom).map((e) => e.content.body),
+        ['Earlier message', 'Earlier message'],
+      );
+      assert.deepEqual(
+        messagesFromUser(secondRoom).map((e) => e.content.body),
+        ['Second 1', 'Second 2', 'For the second chat'],
+      );
+    });
+
+    test('the picker stays on the second model when sync delivers the two saves apart', async function (assert) {
+      await renderPanelOnOriginalModel();
+      let { writes, deliver } = acceptWithoutDelivering(APP_BOXEL_ACTIVE_LLM);
+      await pickModel(FIRST);
+      await waitUntil(() => writes.length === 1);
+      await pickModel(SECOND);
+      await waitUntil(() => writes.length === 2);
+
+      let shown = new Set<string | null>();
+      let watch = setInterval(
+        () =>
+          shown.add(
+            find('[data-test-llm-select-selected]')!.getAttribute(
+              'data-test-llm-select-selected',
+            ),
+          ),
+        10,
+      );
+      try {
+        deliver(0);
+        await pause(500);
+        deliver(1);
+        await settled();
+        await pause(50);
+      } finally {
+        clearInterval(watch);
+      }
+      assert.deepEqual([...shown], [SECOND]);
+    });
+
+    test('a newer mode that arrives in the same sync as the saved one is shown at once', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      let { writes, deliver } = acceptWithoutDelivering(APP_BOXEL_LLM_MODE);
+      changeModeElsewhere(roomId, 'act');
+      await waitUntil(() => find(modeOption('act'))!.matches(':checked'));
+      clickNow(modeOption('ask'));
+      await waitUntil(() => writes.length === 1);
+
+      deliver();
+      changeModeElsewhere(roomId, 'act');
+      await waitUntil(() => find(modeOption('act'))!.matches(':checked'));
+      await waitUntil(() => find(modeOption('ask'))!.matches(':enabled'));
+      assert.dom(switchError).doesNotExist();
+    });
+
+    test('a newer mode is shown when it arrives before the response to the save', async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      changeModeElsewhere(roomId, 'act');
+      await waitUntil(() => find(modeOption('act'))!.matches(':checked'));
+      let { writes, deliver, respond } = acceptWithoutDelivering(
+        APP_BOXEL_LLM_MODE,
+        true,
+      );
+      clickNow(modeOption('ask'));
+      await waitUntil(() => writes.length === 1);
+
+      deliver();
+      changeModeElsewhere(roomId, 'act');
+      await pause(300);
+      respond();
+      await waitUntil(() => find(modeOption('ask'))!.matches(':enabled'));
+      assert.dom(modeOption('act')).isChecked();
+    });
+
+    test("another device's mode doesn't end the wait for the saved one, and is shown when that never comes", async function (assert) {
+      let roomId = await renderPanelOnOriginalModel();
+      await fillIn('[data-test-message-field]', 'Do it');
+      changeModeElsewhere(roomId, 'act');
+      await waitUntil(() => find(modeOption('act'))!.matches(':checked'));
+      let { writes } = acceptWithoutDelivering(APP_BOXEL_LLM_MODE);
+      clickNow(modeOption('ask'));
+      await waitUntil(() => writes.length === 1);
+
+      changeModeElsewhere(roomId, 'act');
+      await pause(500);
+      assert.dom(modeOption('ask')).isChecked();
+      assert.dom(sendButton).isDisabled('it may be older than the saved mode');
+
+      await waitUntil(() => !(find(sendButton) as HTMLButtonElement).disabled, {
+        timeout: 15_000,
+      });
+      assert.dom(modeOption('act')).isChecked();
     });
 
     for (let sender of ['composer', 'tool']) {
