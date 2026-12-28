@@ -268,7 +268,7 @@ module('historian', (hooks) => {
     });
     await database.db.execute(
       `UPDATE realm_history_state SET head = $2 WHERE realm_id = $1`,
-      { bind: [realm.id, 'a'.repeat(40)] },
+      { bind: [realm.id, 'a'.repeat(64)] },
     );
     let reconciled: string[] = [];
     let task = historian('task', {
@@ -306,7 +306,7 @@ module('historian', (hooks) => {
     });
     await database.db.execute(
       `UPDATE realm_history_state SET head = $2 WHERE realm_id = $1`,
-      { bind: [other.id, 'b'.repeat(40)] },
+      { bind: [other.id, 'b'.repeat(64)] },
     );
     await database.db.execute(
       `UPDATE realm_history_state SET enabled = true WHERE realm_id = $1`,

@@ -409,7 +409,7 @@ module('reader', (hooks) => {
       committer: committerIdentity(new Date(T0)),
       message: 'Update card.json\n',
     });
-    for (let before of ['f'.repeat(40), 'main', 'HEAD~1', orphan]) {
+    for (let before of ['f'.repeat(64), 'main', 'HEAD~1', orphan]) {
       assert.deepEqual(
         await reader().readHistory(realm.id, { before }),
         { kind: 'revision-not-found' },
@@ -1037,7 +1037,7 @@ module('reader', (hooks) => {
       kind: 'directory',
       entries: [{ name: 'jane.json', kind: 'file' }],
     });
-    assert.deepEqual(await read('f'.repeat(40), 'notes.md'), {
+    assert.deepEqual(await read('f'.repeat(64), 'notes.md'), {
       kind: 'revision-not-found',
     });
     assert.deepEqual(await read('not-a-revision', 'notes.md'), {
