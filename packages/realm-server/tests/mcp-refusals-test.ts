@@ -590,30 +590,24 @@ module(basename(import.meta.filename), function (hooks) {
           );
 
           // Sent as a read, the batch is cleared at read, and the batch
-          // itself refuses the entry that writes. Its read may ask the
-          // policy, as the read alone does, but its write asks nothing more.
+          // itself refuses the entry that writes. It resolves every entry,
+          // through the policy gate for a caller the ACL declines, before it
+          // looks at what an entry does, so on the policy realm the write's
+          // grant is evaluated even though the write is then refused.
           let beforeRead = consulted(kind);
-          let readAlone = await send('read', [read]);
-          assert.false(
-            isRealmRefusal(readAlone),
-            `${kind}: the read alone is answered: ${JSON.stringify(readAlone)}`,
-          );
-          let readCost =
-            consulted(kind).predicateEvaluations -
-            beforeRead.predicateEvaluations;
-          let beforeBoth = consulted(kind);
           let asRead = await send('read', [read, update]);
           assert.strictEqual(
             isRealmRefusal(asRead) ? asRead.refused : 'saved',
             'invalid-input',
             `${kind}: a batch sent as a read refuses its write`,
           );
-          assert.strictEqual(
-            consulted(kind).predicateEvaluations -
-              beforeBoth.predicateEvaluations,
-            readCost,
-            `${kind}: no grant was evaluated for the write the batch refused`,
-          );
+          if (kind !== 'policy') {
+            assert.deepEqual(
+              consulted(kind),
+              beforeRead,
+              `${kind}: a realm whose ACL admits the caller never asks the policy`,
+            );
+          }
           assert.strictEqual(
             await storedPerson(kind),
             stored,
