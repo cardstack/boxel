@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { spawnSync } from 'child_process';
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -96,6 +97,10 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   function git(...args: string[]) {
+    gitIn('.', ...args);
+  }
+
+  function gitIn(path: string, ...args: string[]) {
     let { status, stderr } = spawnSync(
       'git',
       [
@@ -106,7 +111,7 @@ module(basename(import.meta.filename), function (hooks) {
         ].flatMap((setting) => ['-c', setting]),
         ...args,
       ],
-      { cwd: dir, encoding: 'utf8' },
+      { cwd: join(dir, path), encoding: 'utf8' },
     );
     if (status !== 0) {
       throw new Error(stderr);
@@ -171,6 +176,9 @@ module(basename(import.meta.filename), function (hooks) {
       'garden/a.skip.gts': card('A'),
       'garden/drafts/draft.gts': card('Draft'),
       'garden/node_modules/pkg/pkg.gts': card('Pkg'),
+      'garden/.boxel-history/realm.json': '{}',
+      'garden/.boxel-history/plant.gts': card('Plant'),
+      'garden/.cache/plant.gts': card('Plant'),
       'garden/generated/made.gts': card('Made'),
       'garden/beds/.gitignore': '*\n!kept.skip.gts\n',
       'garden/beds/bed.gts': card('Bed'),
@@ -191,6 +199,7 @@ module(basename(import.meta.filename), function (hooks) {
       stderr.includes(`Left alone: ${join(dir, 'garden/shed')}`),
       stderr,
     );
+    assert.false(stderr.includes('.boxel-history'), stderr);
   });
 
   test('reports an import from a realm it has no directory for', function (assert) {
@@ -312,6 +321,100 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
+  test("won't write over text that git status doesn't list", function (assert) {
+    write({
+      '.gitignore': 'synced/\ngarden/drafts/\ngarden/nested/\n',
+      'synced/realm.json': '{}',
+      'synced/plant.gts': card('Plant'),
+      'garden/realm.json': '{}',
+      'garden/drafts/draft.gts': card('Draft'),
+      'garden/nested/tool.gts': card('Tool'),
+      'garden/marked/assumed.gts': card('Assumed'),
+      'garden/marked/kept.gts': card('Kept'),
+      'garden/marked/skipped.gts': card('Skipped'),
+    });
+    git('init');
+    git('add', '.');
+    git('commit', '-m', 'Add a garden');
+    gitIn('garden/nested', 'init');
+    gitIn('garden/nested', 'add', '.');
+    gitIn('garden/nested', 'commit', '-m', 'Add a tool');
+    git('update-index', '--assume-unchanged', 'garden/marked/assumed.gts');
+    git('update-index', '--skip-worktree', 'garden/marked/skipped.gts');
+    write({
+      'garden/nested/tool.gts': card('Rake'),
+      'garden/marked/assumed.gts': card('Edited'),
+      'garden/marked/skipped.gts': card('Edited'),
+    });
+    let before = read();
+    for (let [directory, files] of [
+      ['synced', ['plant.gts']],
+      ['garden/drafts', ['drafts/draft.gts']],
+      ['garden/nested', ['nested/tool.gts']],
+      ['garden/marked', ['marked/assumed.gts', 'marked/skipped.gts']],
+    ] as [string, string[]][]) {
+      let { status, stderr } = codemod(directory, '--write');
+      assert.strictEqual(status, 1, directory);
+      assert.deepEqual(
+        stderr.match(/^ {2}.+$/gm)?.map((line) => line.trim()),
+        files,
+      );
+    }
+    assert.deepEqual(changedSince(before), []);
+
+    gitIn('garden/nested', 'commit', '-a', '-m', 'Make it a rake');
+    let { status, stderr } = codemod('garden/nested', '--write');
+    assert.strictEqual(status, 0, stderr);
+    assert.deepEqual(changedSince(before), ['garden/nested/tool.gts']);
+  });
+
+  test('puts every file back when one cannot be written', function (assert) {
+    write({
+      'garden/realm.json': '{}',
+      'garden/a.gts': card(
+        'A',
+        'return label(this.name);',
+        `import { label } from './text';\n`,
+      ),
+      'garden/text.ts': `export const label = (s: string) => s ?? 'none';\n`,
+    });
+    let before = read();
+    chmodSync(join(dir, 'garden/text.ts'), 0o444);
+    let { status, stderr } = codemod('garden', '--write');
+    assert.strictEqual(status, 1);
+    assert.true(stderr.includes('text.ts could not be written'), stderr);
+    assert.true(stderr.includes('Every file is as it was'), stderr);
+    assert.deepEqual(changedSince(before), []);
+
+    chmodSync(join(dir, 'garden/text.ts'), 0o644);
+    let again = codemod('garden', '--write');
+    assert.strictEqual(again.status, 0, again.stderr);
+    assert.deepEqual(changedSince(before), ['garden/a.gts', 'garden/text.ts']);
+  });
+
+  test("won't convert a module that isn't UTF-8, and keeps a byte order mark", function (assert) {
+    let latin1 = Buffer.from(`// caf\u00e9\n${card('Plant')}`, 'latin1');
+    write({ 'garden/realm.json': '{}' });
+    writeFileSync(join(dir, 'garden/plant.gts'), latin1);
+    let { status, stderr } = codemod('garden', '--write');
+    assert.strictEqual(status, 1);
+    assert.true(stderr.includes('plant.gts is not valid UTF-8'), stderr);
+    assert.true(
+      readFileSync(join(dir, 'garden/plant.gts')).equals(latin1),
+      'its bytes are unchanged',
+    );
+
+    write({ 'garden/plant.gts': `\ufeff// café\n${card('Plant')}` });
+    let before = read();
+    let marked = codemod('garden', '--write');
+    assert.strictEqual(marked.status, 0, marked.stderr);
+    assert.deepEqual(changedSince(before), ['garden/plant.gts']);
+    assert.true(
+      read()['garden/plant.gts'].startsWith('\ufeff// café\n'),
+      read()['garden/plant.gts'],
+    );
+  });
+
   test("won't write over an edit made while it ran", async function (assert) {
     write({
       'garden/realm.json': '{}',
@@ -329,12 +432,17 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('refuses arguments it has no use for', function (assert) {
-    write({ 'garden/readme.md': 'No modules.\n' });
+    write({
+      'garden/realm.json': '{}',
+      'garden/readme.md': 'No modules.\n',
+      'app/card.gts': card('Card'),
+    });
     for (let [args, message] of [
       [[], 'Give one directory.'],
       [['garden', 'shed'], 'Give one directory.'],
       [['shed'], 'shed is not a directory.'],
       [['garden'], 'has no modules to convert.'],
+      [['app', '--write'], 'app is not in a realm'],
       [['garden', '--map', 'shop'], '--map takes <realm>=<directory>'],
       [['garden', '--map', 'shop=garden'], "shop is not a realm's URL"],
     ] as [string[], string][]) {

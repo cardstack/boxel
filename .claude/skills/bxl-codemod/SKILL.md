@@ -55,8 +55,8 @@ mise run codemod:bxl -- packages/experiments-realm > /tmp/report.md
 
 Nothing is written without `--write`. The report goes to stdout, as Markdown or with `--json` as JSON, and the list of files that would change goes to stderr. The whole catalog takes a minute or two.
 
-- **A directory inside a realm** converts only the modules in it, as part of that realm. The rest of the realm is read and never changed.
-- **Left alone:** files that `.gitignore` or `.boxelignore` ignore, `node_modules`, symbolic links, and a realm nested in the directory, which stderr names. Convert that one by itself.
+- **A directory inside a realm** converts only the modules in it, as part of that realm. The rest of the realm is read and never changed. A directory in no realm is refused.
+- **Left alone:** files that `.gitignore` or `.boxelignore` ignore, `node_modules`, directories whose name starts with a dot, symbolic links, and a realm nested in the directory, which stderr names. Convert that one by itself.
 
 ### Map the other realms
 
@@ -98,9 +98,11 @@ A converted definition has nothing left for the codemod to do. That doesn't prom
 mise run codemod:bxl -- packages/experiments-realm --write
 ```
 
-`--write` refuses, and writes nothing, when a file it would change has changes git has no commit of, untracked files included. Commit them. `--allow-dirty` overrides that, and then git can't separate your edits from the codemod's. Outside a git checkout nothing is checked, so copy the directory first.
+`--write` refuses, and writes nothing, when git has no commit of a file it would change as that file is now: one with edits, an untracked one, or one git ignores. Commit it. `--allow-dirty` overrides that, and then git can't separate your edits from the codemod's.
 
-The codemod doesn't format what it writes. Run the package's `pnpm lint:fix`, or Prettier on the changed files, and then the codemod again: it should say "Nothing to change".
+A synced workspace often has no commit to go back to. Copy the directory before you write. Outside a git checkout nothing is checked, and in a directory a checkout ignores you need `--allow-dirty`.
+
+The codemod doesn't format what it writes. Run Prettier on the changed files, and then the codemod again: it should say "Nothing to change".
 
 ## 5. Handle each comment
 

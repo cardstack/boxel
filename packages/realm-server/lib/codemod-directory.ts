@@ -37,8 +37,8 @@ export interface ChangedFile {
 }
 
 export interface DirectoryConversion {
-  // The realm's root: the directory, or the nearest one above it that holds a
-  // realm.
+  // The realm's root: the nearest directory that holds a realm, at or above the
+  // one converted.
   root: string;
   report: RealmReport;
   changed: ChangedFile[];
@@ -139,20 +139,19 @@ export async function convertDirectory(
   };
 }
 
-// Writes what `convertDirectory` changed: every file, or none when one can't
-// be written safely, since a file can import a helper added to another.
+// Writes what `convertDirectory` changed: every file or none, since a file can
+// import a helper added to another.
 export async function writeConversion(
   { root, changed }: DirectoryConversion,
   { allowDirty }: { allowDirty: boolean },
 ): Promise<void> {
   if (!allowDirty) {
-    let git = await gitStatus(root);
-    let dirty = changed.filter(({ path }) => git?.isUncommitted(path));
-    if (dirty.length > 0) {
+    let uncommitted = await uncommittedOf(changed.map(({ path }) => path));
+    if (uncommitted.length > 0) {
       throw new CodemodRefusal(
         [
-          'Nothing was written, because these files have changes git has no commit of:',
-          ...dirty.map(({ path }) => `  ${relative(root, path)}`),
+          'Nothing was written, because git has no commit of these files as they are:',
+          ...uncommitted.map((path) => `  ${relative(root, path)}`),
           'Commit or stash them, or pass --allow-dirty to convert them as they are.',
         ].join('\n'),
       );
@@ -173,9 +172,40 @@ export async function writeConversion(
       ].join('\n'),
     );
   }
-  for (let { path, source } of changed) {
-    await writeFile(path, source);
+  for (let [i, { path, source }] of changed.entries()) {
+    try {
+      await writeFile(path, source);
+    } catch (error) {
+      let lost = await restore(changed.slice(0, i + 1));
+      throw new CodemodRefusal(
+        [
+          `${relative(root, path)} could not be written: ${(error as Error).message}`,
+          ...(lost.length === 0
+            ? ['Every file is as it was. Fix that, and run it again.']
+            : [
+                'These files could not be put back as they were:',
+                ...lost.map(({ path }) => `  ${relative(root, path)}`),
+              ]),
+        ].join('\n'),
+      );
+    }
   }
+}
+
+// Puts back the text the codemod read, and returns the files it couldn't.
+async function restore(files: ChangedFile[]): Promise<ChangedFile[]> {
+  let lost: ChangedFile[] = [];
+  for (let file of files) {
+    try {
+      // A file that was never opened for writing still has its text.
+      if ((await textOf(file.path)) !== file.authored) {
+        await writeFile(file.path, file.authored);
+      }
+    } catch {
+      lost.push(file);
+    }
+  }
+  return lost;
 }
 
 function realmAddress(address: string): string {
@@ -207,7 +237,9 @@ async function realmRootOf(directory: string): Promise<string> {
       return dir;
     }
     if (dir === dirname(dir)) {
-      return directory;
+      throw new CodemodRefusal(
+        `${directory} is not in a realm: neither it nor a directory above it has a ${REALM_MARKERS.join(' or ')}.`,
+      );
     }
   }
 }
@@ -234,7 +266,7 @@ async function modulesIn(
   directory: string,
   root: string,
 ): Promise<{ paths: string[]; otherRealms: string[] }> {
-  let git = await gitStatus(directory);
+  let gitIgnored = await gitIgnoredIn(directory);
   let paths: string[] = [];
   let otherRealms: string[] = [];
   let walk = async (dir: string, above: IgnoreRules[]): Promise<void> => {
@@ -252,9 +284,11 @@ async function modulesIn(
       if (entry.isDirectory()) {
         if (
           entry.name !== 'node_modules' &&
-          entry.name !== '.git' &&
+          // Tools keep their own files in these: `.git`, and the copies of a
+          // synced workspace the Boxel CLI keeps in `.boxel-history`.
+          !entry.name.startsWith('.') &&
           !isIgnored(`${path}/`, here) &&
-          !git?.isIgnored(path)
+          !gitIgnored(path)
         ) {
           await walk(path, here);
         }
@@ -263,7 +297,7 @@ async function modulesIn(
         entry.isFile() &&
         hasExecutableExtension(entry.name) &&
         !isIgnored(path, here) &&
-        !git?.isIgnored(path)
+        !gitIgnored(path)
       ) {
         paths.push(path);
       }
@@ -305,18 +339,14 @@ function isIgnored(path: string, inDirs: IgnoreRules[]): boolean {
   return result;
 }
 
-interface GitStatus {
-  isIgnored(path: string): boolean;
-  // Whether writing the path would lose text git has no commit of.
-  isUncommitted(path: string): boolean;
-}
-
-// What git says about the paths in a directory, or undefined when it isn't in a
-// checkout, or is in one that ignores the whole directory.
-async function gitStatus(directory: string): Promise<GitStatus | undefined> {
+// Which paths in a directory git ignores. None are when the directory isn't in
+// a checkout, or is in one that ignores all of it.
+async function gitIgnoredIn(
+  directory: string,
+): Promise<(path: string) => boolean> {
   let top = await git(directory, ['rev-parse', '--show-toplevel']);
   if (top === undefined) {
-    return undefined;
+    return () => false;
   }
   let status = await git(directory, [
     'status',
@@ -328,29 +358,55 @@ async function gitStatus(directory: string): Promise<GitStatus | undefined> {
     '--',
     '.',
   ]);
-  let entries = (status ?? '')
+  // An entry is two letters of status, a space, and the path of a file or a
+  // whole directory from the top of the checkout.
+  let ignored = (status ?? '')
     .split('\0')
-    .filter(Boolean)
-    // Two letters of status, a space, and a path from the top of the checkout.
-    .map((entry) => ({
-      ignored: entry.startsWith('!!'),
-      path: join(top.trimEnd(), entry.slice(3)),
-    }));
-  let ignored = entries.filter((e) => e.ignored).map(({ path }) => path);
-  let uncommitted = entries.filter((e) => !e.ignored).map(({ path }) => path);
+    .filter((entry) => entry.startsWith('!!'))
+    .map((entry) => join(top.trimEnd(), entry.slice(3)));
   if (ignored.some((path) => isInside(directory, path))) {
-    return undefined;
+    return () => false;
   }
-  // An entry can be a directory: an ignored one, or a checkout of its own.
-  let covers = (paths: string[], path: string) =>
-    paths.some((entry) => isInside(path, entry));
-  return {
-    isIgnored: (path) => covers(ignored, path),
-    isUncommitted: (path) => covers(uncommitted, path),
-  };
+  return (path) => ignored.some((entry) => isInside(path, entry));
 }
 
-// What a git command prints, or undefined outside a checkout.
+// The files whose text git couldn't give back, because the last commit of the
+// checkout each is in doesn't hold it. Outside a checkout there is no commit to
+// compare with, and none are listed. It compares the files themselves because
+// `git status` says nothing of an edit to an ignored file, one in a checkout
+// inside this one, or one marked `skip-worktree` or `assume-unchanged`.
+async function uncommittedOf(paths: string[]): Promise<string[]> {
+  let uncommitted: string[] = [];
+  for (let dir of new Set(paths.map((path) => dirname(path)))) {
+    if ((await git(dir, ['rev-parse', '--show-toplevel'])) === undefined) {
+      continue;
+    }
+    let names = paths
+      .filter((path) => dirname(path) === dir)
+      .map((path) => basename(path));
+    let tree = await git(dir, ['ls-tree', '-z', 'HEAD', '--', ...names]);
+    // An entry is `<mode> blob <hash>`, a tab, and the name.
+    let committed = new Map(
+      (tree ?? '')
+        .split('\0')
+        .filter(Boolean)
+        .map((entry) => {
+          let [about, name] = entry.split('\t', 2);
+          return [name, about.split(' ')[2]];
+        }),
+    );
+    let hashes = (await git(dir, ['hash-object', '--', ...names]))!.split('\n');
+    uncommitted.push(
+      ...names
+        .filter((name, i) => committed.get(name) !== hashes[i])
+        .map((name) => join(dir, name)),
+    );
+  }
+  return uncommitted;
+}
+
+// What a git command prints, or undefined outside a checkout or, for a command
+// that reads the last commit, in one that has none.
 function git(cwd: string, args: string[]): Promise<string | undefined> {
   return new Promise((resolve, reject) => {
     execFile(
@@ -364,7 +420,10 @@ function git(cwd: string, args: string[]): Promise<string | undefined> {
       (error, stdout, stderr) => {
         if (!error) {
           resolve(stdout);
-        } else if (stderr.includes('not a git repository')) {
+        } else if (
+          stderr.includes('not a git repository') ||
+          stderr.includes('Not a valid object name HEAD')
+        ) {
           resolve(undefined);
         } else {
           reject(
@@ -389,17 +448,37 @@ async function readModule(
   extensions = hasExecutableExtension(path) ? [''] : executableExtensions,
 ): Promise<{ path: string; source: string } | undefined> {
   for (let extension of extensions) {
-    let source = await textOf(path + extension);
-    if (source !== undefined) {
-      return { path: path + extension, source };
+    let bytes = await bytesOf(path + extension);
+    if (bytes !== undefined) {
+      return {
+        path: path + extension,
+        source: decode(bytes, path + extension),
+      };
     }
   }
   return undefined;
 }
 
-async function textOf(path: string): Promise<string | undefined> {
+// A module's text, which gives the same bytes when it is written back.
+function decode(bytes: Buffer, path: string): string {
   try {
-    return await readFile(path, 'utf8');
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      bytes,
+    );
+  } catch {
+    throw new CodemodRefusal(
+      `${path} is not valid UTF-8. Save it as UTF-8, and run it again.`,
+    );
+  }
+}
+
+async function textOf(path: string): Promise<string | undefined> {
+  return (await bytesOf(path))?.toString('utf8');
+}
+
+async function bytesOf(path: string): Promise<Buffer | undefined> {
+  try {
+    return await readFile(path);
   } catch (error) {
     let { code } = error as NodeJS.ErrnoException;
     if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') {
