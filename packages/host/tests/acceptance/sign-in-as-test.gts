@@ -175,22 +175,18 @@ module('Acceptance | sign in as', function (hooks) {
   });
 
   module('switching accounts', function (hooks) {
-    // What the app reported as an error, and whether an account was up then.
+    // What the app reported to client telemetry as an error it caught, and
+    // whether an account was up then.
     let reported: { message: string; whileSignedIn: boolean }[];
-    let originalReportError: typeof globalThis.reportError;
 
     hooks.beforeEach(function () {
       reported = [];
-      originalReportError = globalThis.reportError;
-      globalThis.reportError = (e: unknown) =>
+      getService('client-telemetry').reportCaughtError = (e: unknown) => {
         reported.push({
           message: String(e),
           whileSignedIn: getService('matrix-service').isLoggedIn,
         });
-    });
-
-    hooks.afterEach(function () {
-      globalThis.reportError = originalReportError;
+      };
     });
 
     // Back from a sign-in this tab started on the secure origin. The switch

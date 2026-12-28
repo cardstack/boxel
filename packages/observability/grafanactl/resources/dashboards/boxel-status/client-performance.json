@@ -272,7 +272,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "Uncaught exceptions, unhandled promise rejections and failed card menu actions reported by browser tabs within the last 5 minutes of the selected time range \u2014 the number is the latest 5-minute count, the sparkline is how errors were distributed across the range. This counts events, not occurrences: a tab throwing the same error in a loop reports one event carrying a dedup_count, so read the client-error row for the true volume.",
+        "description": "Uncaught exceptions, unhandled promise rejections and handled failures such as failed card menu actions reported by browser tabs within the last 5 minutes of the selected time range \u2014 the number is the latest 5-minute count, the sparkline is how errors were distributed across the range. This counts events, not occurrences: a tab throwing the same error in a loop reports one event carrying a dedup_count, so read the client-error row for the true volume.",
         "fieldConfig": {
           "defaults": {
             "color": {
