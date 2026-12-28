@@ -2909,4 +2909,147 @@ module('recording through the historian', (hooks) => {
     );
     assert.deepEqual(failures, []);
   });
+
+  test('a realm restored while the task runs records the events after its restored HEAD before a new write', async (assert) => {
+    let realmsRoot = join(root, 'realms');
+    let historyRoot = join(root, 'history');
+    let target = await insertRealm(database.db, {
+      url: 'http://localhost:4201/test-user/restored/',
+      diskId: 'test-user/restored',
+    });
+    let directory = join(realmsRoot, 'test-user', 'restored');
+    await mkdir(directory, { recursive: true });
+    let gitDir = repoPath(historyRoot, target.id);
+    let failures: unknown[] = [];
+    let polled = new Set<string>();
+    setRealmHistorySink((record) => {
+      if (record.kind === 'sample') {
+        polled.add(record.holder);
+      }
+    });
+    let start = (holder: string) => {
+      let task = new Historian({
+        db: database.another(),
+        historyRoot,
+        realmsRoot,
+        heartbeat: new Heartbeat(),
+        pollMs: 50,
+        lease: {
+          shardCount: 1,
+          taskCount: 1,
+          renewMs: 50,
+          expiryMs: 1000,
+          holder,
+        },
+        recording: {
+          limits: { ...DEFAULT_GROUPING_LIMITS, quietPeriodMs: 100 },
+          clockGraceMs: 0,
+        },
+        retention: false,
+      });
+      task.run().catch((error) => failures.push(error));
+      return task;
+    };
+    let write = async (author: string, path: string, content: string) => {
+      await writeFile(join(directory, path), content);
+      return appendEvent(database.db, target, {
+        author,
+        changes: [
+          {
+            path,
+            status: 'A',
+            contentHash: computeContentHash(content),
+            size: content.length,
+          },
+        ],
+      });
+    };
+    let recordedThrough = async (seq: number) =>
+      await waitUntil(
+        async () => {
+          let [row] = await database.db.execute(
+            `SELECT cursor_seq::text AS cursor_seq FROM realm_history_state
+             WHERE realm_id = $1`,
+            { bind: [target.id] },
+          );
+          return Number(row.cursor_seq) === seq;
+        },
+        { timeoutMs: 10_000, what: `event ${seq} to be recorded` },
+      );
+
+    try {
+      historian = start('before-the-loss');
+      let first = await write(ALICE, 'a.json', '{"a":1}');
+      await recordedThrough(first.seq);
+      let backup = join(root, 'backup.git');
+      await cp(gitDir, backup, { recursive: true });
+      let second = await write(BOB, 'b.json', '{"b":1}');
+      await recordedThrough(second.seq);
+      let third = await write(ALICE, 'c.json', '{"c":1}');
+      await recordedThrough(third.seq);
+
+      // The repo is lost. As the runbook says, the realm is stalled by hand
+      // and the task restarted; the quiet realm gets no recorder.
+      await historian.stop();
+      await rm(gitDir, { recursive: true, force: true });
+      await database.db.execute(
+        `UPDATE realm_history_state
+         SET status = 'stalled', stalled_reason = 'repo lost'
+         WHERE realm_id = $1`,
+        { bind: [target.id] },
+      );
+      historian = start('after-the-loss');
+      await waitUntil(() => polled.has('after-the-loss'), {
+        what: 'the restarted task to poll',
+      });
+
+      await cp(backup, gitDir, { recursive: true });
+      let child = spawn(
+        process.execPath,
+        [RESTORE, target.url, `--historyRoot=${historyRoot}`],
+        {
+          env: { ...process.env, NODE_NO_WARNINGS: '1' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      let log = '';
+      child.stdout.on('data', (chunk) => (log += chunk));
+      child.stderr.on('data', (chunk) => (log += chunk));
+      let code = await new Promise<number | null>((resolve) =>
+        child.once('exit', resolve),
+      );
+      assert.strictEqual(code, 0, `the script succeeds (log: ${log})`);
+      assert.true(log.includes('events to record again: 2'), log);
+
+      // A write right after the restore, before anything else happens.
+      let fourth = await write(BOB, 'd.json', '{"d":1}');
+      await recordedThrough(fourth.seq);
+
+      let head = (await readMain(gitDir))!;
+      let revisions = (await readRevisions(gitDir, [head])).reverse();
+      let authors = (
+        await git(gitDir, 'log', '--reverse', '--format=%an', head)
+      )
+        .trim()
+        .split('\n');
+      assert.deepEqual(
+        revisions.map((revision, index) => ({
+          author: authors[index],
+          seqs: (revision.trailers.journalSeq ?? []).map(
+            (value) => parseJournalSeq(value)?.last,
+          ),
+        })),
+        [
+          { author: ALICE, seqs: [first.seq] },
+          { author: BOB, seqs: [second.seq] },
+          { author: ALICE, seqs: [third.seq] },
+          { author: BOB, seqs: [fourth.seq] },
+        ],
+        'each event is recorded under its own author',
+      );
+      assert.deepEqual(failures, []);
+    } finally {
+      setRealmHistorySink(undefined);
+    }
+  });
 });

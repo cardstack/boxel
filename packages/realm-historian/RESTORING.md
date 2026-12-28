@@ -26,7 +26,9 @@ only in the account, cluster and file system, noted where they appear.
   realm recording again. The staging drill on a small repo took 5 minutes
   from the restore request to the first caught-up revision: 95 s for the
   restore job, seconds to copy, check and run the script, and 2.5 minutes for
-  the realm-historian rollout. A large repo's restore job takes longer. Other
+  a realm-historian rollout, which the restore no longer needs: the running
+  task resumes the realm as soon as the script commits. A large repo's
+  restore job takes longer. Other
   realms keep recording throughout: only the restored realm is stalled.
 - **Postgres** has its own RPO of minutes (point-in-time restore). A
   database restored to an earlier time loses the events written after that
@@ -35,12 +37,14 @@ only in the account, cluster and file system, noted where they appear.
   HEAD check would take a new event with a reused `seq` for one the repo
   already holds and move the cursor past it. So before the realm server
   writes to a restored database, move the journal's sequence past every `seq`
-  a repo names (the highest `Boxel-Journal-Seq` at any repo's HEAD), then set
+  a repo names (the highest `Boxel-Journal-Seq` in any repo's history), then set
   `gap_pending` and ask for a sweep on every recorded realm, as in
   [the last section](#catch-up-after-an-outage-that-outlasted-the-journals-retention):
 
   ```sql
-  SELECT setval('realm_change_events_seq_seq', <highest seq a repo names>);
+  SELECT setval('realm_change_events_seq_seq',
+    GREATEST(<highest seq a repo names>,
+             (SELECT last_value FROM realm_change_events_seq_seq)));
   ```
 
 ## How a lost repo shows up
@@ -60,8 +64,9 @@ JOIN realm_registry registry ON registry.id = state.realm_id
 WHERE state.status = 'stalled';
 ```
 
-A realm that is stalled stays stalled until its row is set back to `ok` and a
-task starts or takes over its shard. Its events stay in the journal meanwhile:
+A realm that is stalled stays stalled until `scripts/restore.ts` restores it
+(step 4 below), or until its row is set back to `ok` by hand and a task
+starts or takes over its shard. Its events stay in the journal meanwhile:
 retention never deletes an enabled realm's unrecorded events.
 
 A repo can also be corrupted without the realm stalling, since a running
@@ -89,9 +94,10 @@ Every command runs either from a machine with the `cardstack-mfa` AWS profile
 realm-historian container through ECS Exec:
 
 ```sh
-TASK=$(aws --profile cardstack-mfa ecs list-tasks --cluster staging \
-  --service-name boxel-realm-historian-staging --query 'taskArns[0]' --output text)
 hx() {
+  # Looked up each time, since a restart replaces the task.
+  TASK=$(aws --profile cardstack-mfa ecs list-tasks --cluster staging \
+    --service-name boxel-realm-historian-staging --query 'taskArns[0]' --output text)
   aws --profile cardstack-mfa ecs execute-command --cluster staging \
     --task "$TASK" --container boxel-realm-historian --interactive \
     --command "sh -c '$1'"
@@ -135,19 +141,23 @@ Use the newest `COMPLETED` one taken while the repo was healthy.
 
 The vault's access policy, which AWS creates, denies `backup:StartRestoreJob`
 to everyone, so restores stay deliberate. Take that action out of the deny for
-the restore, and put the policy back as soon as the restore job completes:
+the restore, and put the policy back as soon as the restore job has started.
+The original policy is saved only if no earlier attempt saved it, so a second
+attempt never saves the unlocked one in its place:
 
 ```sh
 V=aws/efs/automatic-backup-vault
-aws --profile cardstack-mfa backup get-backup-vault-access-policy \
-  --backup-vault-name $V --query Policy --output text > vault-policy.json
+[ -e vault-policy.json ] || aws --profile cardstack-mfa backup \
+  get-backup-vault-access-policy --backup-vault-name $V \
+  --query Policy --output text > vault-policy.json
 jq '.Statement[0].Action -= ["backup:StartRestoreJob"]' vault-policy.json \
   > vault-policy-unlocked.json
 aws --profile cardstack-mfa backup put-backup-vault-access-policy \
   --backup-vault-name $V --policy file://vault-policy-unlocked.json
 ```
 
-Restore just the repo's directory into the same file system:
+Restore just the repo's directory into the same file system, then put the
+vault's policy back at once; the running job doesn't need the unlock:
 
 ```sh
 aws --profile cardstack-mfa backup start-restore-job \
@@ -155,22 +165,24 @@ aws --profile cardstack-mfa backup start-restore-job \
   --iam-role-arn arn:aws:iam::680542703984:role/service-role/AWSBackupDefaultServiceRole \
   --resource-type EFS \
   --metadata '{"file-system-id":"'$FS'","newFileSystem":"false","Encrypted":"false","PerformanceMode":"generalPurpose","CreationToken":"'$(uuidgen)'","ItemsToRestore":"[\"/realm-history/<realm id>.git\"]"}'
+aws --profile cardstack-mfa backup put-backup-vault-access-policy \
+  --backup-vault-name $V --policy file://vault-policy.json
+aws --profile cardstack-mfa backup get-backup-vault-access-policy \
+  --backup-vault-name $V --query Policy --output text | grep -c 'backup:StartRestoreJob'
 aws --profile cardstack-mfa backup describe-restore-job --restore-job-id <id> \
   --query '[Status,PercentDone]'
 ```
+
+The `grep -c` prints `1` once the deny lists `backup:StartRestoreJob` again.
+Put the policy back even when `start-restore-job` fails.
 
 When the account has no `AWSBackupDefaultServiceRole`, run the restore from
 the AWS Backup console, which creates that role, or pass another role AWS
 Backup can assume for EFS restores.
 
 AWS Backup writes it to
-`/persistent/aws-backup-restore_<time>/realm-history/<realm id>.git`. Once the
-job is `COMPLETED`, put the vault's policy back:
-
-```sh
-aws --profile cardstack-mfa backup put-backup-vault-access-policy \
-  --backup-vault-name $V --policy file://vault-policy.json
-```
+`/persistent/aws-backup-restore_<time>/realm-history/<realm id>.git` once the
+job is `COMPLETED`.
 
 ### 3. Put the restored repo in place
 
@@ -180,7 +192,7 @@ longer a repo. Then copy the restored repo in and check it.
 
 ```sh
 hx 'R=/persistent/realm-history/<realm id>.git; \
-  [ -e $R ] && mv $R $R.lost-$(date -u +%Y%m%dT%H%M%SZ); \
+  { [ ! -e $R ] || mv $R $R.lost-$(date -u +%Y%m%dT%H%M%SZ); } && \
   cp -a /persistent/aws-backup-restore_<time>/realm-history/<realm id>.git $R && \
   git --git-dir=$R fsck --strict && git --git-dir=$R rev-parse refs/heads/main'
 ```
@@ -199,24 +211,23 @@ hx 'cd /realm-server/packages/realm-historian && \
 The script refuses a realm that isn't stalled. In one transaction it sets
 `head` to the restored `main`, moves the cursor back to the newest journal
 event the restored revisions cover, rebuilds `realm_history_path_state` from
-HEAD's tree, sets `gap_pending`, asks for a sweep, and sets `status` back to
-`ok`. It prints the old and new HEAD and cursor and how many events will be
-recorded again. It reads every file of HEAD, one git process each, so a realm
-of tens of thousands of files takes minutes.
+HEAD's tree, sets `gap_pending`, asks for a sweep, sets `status` back to
+`ok`, and notifies realm-historian. It prints the old and new HEAD and cursor
+and how many events will be recorded again. It reads every file of HEAD, one
+git process each, so a realm of tens of thousands of files takes minutes; it
+prints its progress every 1000 files.
 
-### 5. Restart realm-historian
+### 5. Let the realm resume
 
-ECS starts the new task, waits for it to pass its health check, then stops the
-old one, which releases the shard's lease. The realm records again a few
-seconds after that, about 2.5 minutes after the command.
+No restart is needed. The task that holds the realm's shard takes the
+script's notification, replaces the realm's stalled recorder with one that
+loads the restored HEAD, and reads the realm's events again from the new
+cursor before it records any later write. A task that missed the
+notification does the same when it next loads the realms or starts a
+recorder for the realm, since the cursor is behind the one it last read.
 
-```sh
-aws --profile cardstack-mfa ecs update-service --cluster staging \
-  --service boxel-realm-historian-staging --force-new-deployment
-```
-
-The new task loads the realm from the new cursor and records the journal's
-later events, one revision per group as before. The realm's next reconcile
+The task records the journal's later events, one revision per group as
+before. The realm's next reconcile
 pass, which runs before its next revision and at once when nothing is
 waiting, records as a gap revision the writes the journal no longer holds
 whose file meta agrees with the disk, and otherwise just clears

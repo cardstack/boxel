@@ -10,8 +10,8 @@
 //
 // - sets `head` to the repo's `refs/heads/main`;
 // - moves the cursor back to the furthest journal event the repo's revisions
-//   cover, as their `Boxel-Journal-Seq` trailers name it, or to the furthest
-//   event at or before it that the journal still holds, so the events after
+//   cover, as their `Boxel-Journal-Seq` trailers name it, or to the start of
+//   the journal once retention has deleted that event, so the events after
 //   it are recorded again;
 // - rebuilds `realm_history_path_state` from HEAD's tree;
 // - sets `gap_pending`, so the realm's next reconcile pass records, as a gap,
@@ -19,12 +19,16 @@
 //   the cursor had passed them, before the repo was lost;
 // - asks for a sweep, which records the edits that bypassed the realm server
 //   and that the lost repo's sweeps had recorded;
-// - sets `status` back to `ok`.
+// - sets `status` back to `ok`;
+// - notifies the journal's channel with `restore:` and the realm's id.
 //
 // Only a stalled realm is restored: its recorder writes nothing to the repo
-// and leaves the row alone, so nothing races the script. The restore takes
-// effect when a realm-historian task next starts or takes over the realm's
-// shard, which reads the realm's events again from the new cursor.
+// and leaves the row alone, so nothing races the script, and no task holds
+// the lease for the update. The task that holds the realm's shard takes the
+// notification, replaces the realm's recorder and reads the realm's events
+// again from the new cursor before it records any of them. A task that
+// misses the notification does the same once it loads the realms, or before
+// it starts a recorder for the realm (`historian.ts`).
 //
 // The database comes from the `PG*` environment variables. The script exits
 // 0 once the row is restored, 1 when the realm is refused, the repo can't be
@@ -33,7 +37,7 @@
 import '../setup-logger.ts';
 import { parseArgs } from 'node:util';
 import { PgAdapter } from '@cardstack/postgres';
-import { param } from '@cardstack/runtime-common';
+import { param, REALM_CHANGE_EVENTS_CHANNEL } from '@cardstack/runtime-common';
 import { HeadTree, pathStateAt, type PathState } from '../src/head-tree.ts';
 import {
   parseJournalSeq,
@@ -45,6 +49,9 @@ import {
 // Path state reads every file of HEAD, one git process each, so a realm of
 // tens of thousands of files takes minutes on EFS.
 const TIMEOUT_MS = 60 * 60_000;
+// How many files between progress lines while path state is read, so a
+// session that closes when idle, as ECS Exec's does, stays open.
+const PROGRESS_EVERY = 1000;
 
 function usage(message: string): never {
   console.error(message);
@@ -131,6 +138,11 @@ try {
   let pathStates: PathState[] = [];
   for (let [path, entry] of tree.files) {
     pathStates.push(await pathStateAt(gitDir, tree, path, entry));
+    if (pathStates.length % PROGRESS_EVERY === 0) {
+      console.log(
+        `read ${pathStates.length} of ${tree.files.size} file(s) of HEAD`,
+      );
+    }
   }
 
   let lastSeqs = new Set<number>();
@@ -147,9 +159,10 @@ try {
   // events that end the revisions' ranges. Overlapping writes commit out of
   // `seq` order, so an event with a lower `seq` than one the repo covers can
   // still come after it and be unrecorded; only an exact match is safe. Once
-  // retention has deleted all of those, the furthest event the journal still
-  // holds at or before the highest of them. With neither, the cursor goes to
-  // the start, and every event the journal holds is recorded again.
+  // retention has deleted all of those, the cursor goes to the start, and
+  // every event the journal holds is recorded again: retention deletes in
+  // `seq` order, and only events the cursor had passed, so any event of the
+  // realm left in the journal is one the repo doesn't cover.
   let cursor = { xid: '0', seq: 0 };
   if (maxSeq >= 0) {
     let [furthest] = await db.execute(
@@ -159,15 +172,6 @@ try {
        LIMIT 1`,
       { bind: [realmId, [...lastSeqs].map(String)] },
     );
-    if (!furthest) {
-      [furthest] = await db.execute(
-        `SELECT xid::text AS xid, seq::text AS seq FROM realm_change_events
-         WHERE realm_id = $1 AND seq <= $2
-         ORDER BY realm_change_events.xid DESC, realm_change_events.seq DESC
-         LIMIT 1`,
-        { bind: [realmId, String(maxSeq)] },
-      );
-    }
     if (furthest) {
       cursor = { xid: furthest.xid as string, seq: Number(furthest.seq) };
     }
@@ -219,6 +223,14 @@ try {
       'WHERE realm_id =',
       param(realmId),
     ]);
+    // Sent when the transaction commits.
+    await query([
+      'SELECT pg_notify(',
+      param(REALM_CHANGE_EVENTS_CHANNEL),
+      ',',
+      param(`restore:${realmId}`),
+      ')',
+    ]);
     let [count] = await query([
       'SELECT count(*)::int AS events FROM realm_change_events WHERE realm_id =',
       param(realmId),
@@ -240,8 +252,8 @@ try {
       `  path state: ${pathStates.length} file(s)`,
       `  events to record again: ${replay}`,
       `  status: stalled -> ok, gap_pending set, sweep requested`,
-      `Restart realm-historian, or let a task take over the realm's shard, ` +
-        `for recording to resume.`,
+      `The realm-historian task that holds the realm's shard resumes ` +
+        `recording it from the new cursor.`,
     ].join('\n'),
   );
 } catch (error: unknown) {
