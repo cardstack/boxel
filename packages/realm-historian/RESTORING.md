@@ -82,8 +82,9 @@ fsck --strict` on the repo finds it. Treat a repo that fails fsck as lost.
 ## Clear a stall whose repo is fine
 
 Not every stall means a lost repo. A failure reading the realm's own files,
-such as `ESTALE` when another realm-server task renamed a newer write over a
-file the recorder had open, stalls the realm too. When `git fsck --strict`
+such as `EIO` or `EACCES`, stalls the realm too. (`ESTALE`, from another
+realm-server task renaming a newer write over a file the recorder has open,
+doesn't: the recorder reads the file again.) When `git fsck --strict`
 passes and `refs/heads/main` equals the row's `head`, nothing needs
 restoring: set `status` back to `ok` and restart realm-historian (step 5
 below). The new task reads the realm's events again from its cursor.

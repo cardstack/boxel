@@ -1,6 +1,10 @@
 // Each test module gets its own migrated database on the Postgres the `PG*`
 // variables name, created before each test and dropped after it.
 
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { constants as osConstants } from 'node:os';
+import { dirname } from 'node:path';
 import { PgAdapter } from '@cardstack/postgres';
 import {
   dbAdapterQuerier,
@@ -269,4 +273,118 @@ export async function waitUntil(
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Replaces a function of `node:fs/promises` for every module, until the
+// returned function restores what it replaced. Restore in the reverse order
+// of replacing.
+function replaceFileSystem<K extends 'open' | 'readdir'>(
+  name: K,
+  replacement: (original: (typeof fsPromises)[K]) => (typeof fsPromises)[K],
+): () => void {
+  let original = fsPromises[name];
+  fsPromises[name] = replacement(original);
+  syncBuiltinESMExports();
+  return () => {
+    fsPromises[name] = original;
+    syncBuiltinESMExports();
+  };
+}
+
+function fileSystemError(code: string, syscall: string, path: string): Error {
+  return Object.assign(new Error(`${code}: ${syscall} '${path}'`), {
+    code,
+    syscall,
+    path,
+  });
+}
+
+// `ESTALE` as Node raises it: libuv has no name for it, so it has no
+// `ESTALE` code, only its number (116 on Linux).
+function staleError(syscall: string, path: string): Error {
+  let errno = -osConstants.errno.ESTALE;
+  let code = `Unknown system error ${errno}`;
+  return Object.assign(new Error(`${code}: ${code}, ${syscall} '${path}'`), {
+    code,
+    errno,
+    syscall,
+    path,
+  });
+}
+
+// Makes the next `times` reads of a file opened at `path` fail with
+// `ESTALE`, as an NFS client's read of an open file does once another client
+// renames a file over it. `beforeEach` runs before each failure, to make that
+// rename.
+export function staleReadsAt(
+  path: string,
+  times: number,
+  beforeEach?: () => Promise<void>,
+): () => void {
+  let left = times;
+  return replaceFileSystem(
+    'open',
+    (original) =>
+      (async (...args: Parameters<typeof original>) => {
+        let handle = await original(...args);
+        if (args[0] === path) {
+          let read = handle.read.bind(handle);
+          handle.read = (async (...readArgs: unknown[]) => {
+            if (left > 0) {
+              left--;
+              await beforeEach?.();
+              throw staleError('read', path);
+            }
+            return await (read as (...a: unknown[]) => unknown)(...readArgs);
+          }) as typeof handle.read;
+        }
+        return handle;
+      }) as typeof original,
+  );
+}
+
+// Makes the next `times` listings of the directory at `path` fail with
+// `ESTALE`.
+export function staleListingsAt(path: string, times: number): () => void {
+  let left = times;
+  return replaceFileSystem(
+    'readdir',
+    (original) =>
+      (async (...args: Parameters<typeof original>) => {
+        if (args[0] === path && left > 0) {
+          left--;
+          throw staleError('scandir', path);
+        }
+        return await (original as (...a: unknown[]) => unknown)(...args);
+      }) as typeof original,
+  );
+}
+
+// Makes `path` open as missing, as an NFS client that has cached it as
+// missing does (`lookupcache=all`), until its parent directory is opened,
+// which makes the client revalidate the directory. The first
+// `staleParentOpens` opens of the parent fail with `ESTALE` and revalidate
+// nothing.
+export function cachedAsMissing(
+  path: string,
+  { staleParentOpens = 0 }: { staleParentOpens?: number } = {},
+): () => void {
+  let cached = true;
+  let staleLeft = staleParentOpens;
+  return replaceFileSystem(
+    'open',
+    (original) =>
+      (async (...args: Parameters<typeof original>) => {
+        if (args[0] === dirname(path)) {
+          if (staleLeft > 0) {
+            staleLeft--;
+            throw staleError('open', dirname(path));
+          }
+          cached = false;
+        } else if (args[0] === path && cached) {
+          throw fileSystemError('ENOENT', 'open', path);
+        }
+        return await original(...args);
+      }) as typeof original,
+  );
 }
