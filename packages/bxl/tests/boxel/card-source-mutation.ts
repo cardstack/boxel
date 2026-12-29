@@ -24,6 +24,7 @@ import {
   type BxlMutationReadEvent,
 } from '../../src/mutation/index.ts';
 import { evaluateBxl } from '../../src/index.ts';
+import { runBxlTransform } from '../../src/transform.ts';
 import { requestContextBuiltinLibraries } from '../../src/bxl/registry/index.ts';
 import { withRequestContext } from '../../src/jqtools/evaluate/runtimeState.ts';
 
@@ -1431,6 +1432,134 @@ throws(
     /realmConfig\(key\) needs the realm configuration/.test(error.message),
   'a program naming realmConfig without one in the context fails',
 );
+
+// A realm stores an operation's program as `prepareBxlMutation`'s
+// `canonicalSource` and runs that text as solidified syntax, while an author
+// checks the readable source they wrote, often with `runBxlTransform`. All
+// three must agree. Each expected value is worked by hand from jq's grouping,
+// and each expression is one the printer once regrouped or glued together.
+const parityContext = {
+  realmConfig: { closedThrough: '2026-12-31', minimumTags: 2 },
+};
+const paritySnapshot = snapshotBxlCardSource(
+  sourceFixture(),
+  schema,
+  projectionOptions,
+);
+function storedProgram(readable: string): string {
+  return prepareBxlMutation(readable, {
+    schema: { fields: [] },
+    targetKind: 'card',
+    syntax: 'readable',
+  }).canonicalSource;
+}
+function runOnCard(
+  program: string,
+  syntax: 'readable' | 'solidified',
+): BxlCardSourceDocument {
+  return mutateBxlCardSource(sourceFixture(), program, {
+    schema,
+    syntax,
+    programId: 'stored-program-parity',
+    context: parityContext,
+    ...projectionOptions,
+  }).document;
+}
+const parityCases: Array<[expression: string, expected: unknown]> = [
+  // Read as `(x > a) // b`, the `false` falls through to `""`.
+  ['"2026-06-01" > (realmConfig("closedThrough") // "")', false],
+  // Read as `[(a, b) | length == 0]`, it takes the length of a boolean.
+  ['[.image == null, (.tags | length == 0)] | any', false],
+  // Glued as `nullor.cardInfo`, it named a filter that does not exist.
+  [
+    'if .image == null or .cardInfo.name == "TypeScript" then "yes" else "no" end',
+    'yes',
+  ],
+  // Read as `(11 == [...]) | add`, it adds up a boolean.
+  ['11 == ([.tags[] | length] | add)', true],
+  // Read as `.tags // ([][])`, it yields the array rather than its items.
+  ['[(.tags // [])[]]', ['language', 'web']],
+  ['10 - (4 - 1)', 7],
+  ['-(1 + 2)', -3],
+  // A computed key printed as a string literal was the text `.cardInfo.name`.
+  ['{"odd key": 1, (.cardInfo.name): 2}', { 'odd key': 1, TypeScript: 2 }],
+  [
+    'if .image == null then "a" elif (.tags | length) == 2 then "b" else "c" end',
+    'b',
+  ],
+  ['realmConfig("minimumTags") as $n | (.tags | length) == $n', true],
+  // Printed bare, an object value's `1,2` split the object.
+  ['[{k: (1, 2)}]', [{ k: 1 }, { k: 2 }]],
+];
+for (const [expression, expected] of parityCases) {
+  const readable = `.image = (${expression} | tojson);`;
+  const stored = storedProgram(readable);
+  const message = `${expression} (stored as ${stored})`;
+  deepStrictEqual(
+    runBxlTransform(`${expression} | tojson`, paritySnapshot, parityContext, {
+      syntax: 'readable',
+    }),
+    JSON.stringify(expected),
+    `runBxlTransform: ${message}`,
+  );
+  deepStrictEqual(
+    runOnCard(readable, 'readable').data.attributes?.image,
+    JSON.stringify(expected),
+    `readable source: ${message}`,
+  );
+  deepStrictEqual(
+    runOnCard(stored, 'solidified').data.attributes?.image,
+    JSON.stringify(expected),
+    `stored program: ${message}`,
+  );
+}
+
+// Statement-level forms: a binding ahead of the location, and a compound
+// assignment whose value is itself an operation of the same precedence.
+const statementCases: Array<[program: string, tags: string[]]> = [
+  // Glued as `as$i`, it read back as a field named "as$i".
+  [
+    'realmConfig("minimumTags") as $i | .tags[$i - 1] = "edited";',
+    ['language', 'edited'],
+  ],
+  // `.tags -= A - A` subtracts nothing; read as `(. - A) - A` it removes "web".
+  ['.tags -= ["web"] - ["web"];', ['language', 'web']],
+  // A compound value reads the whole card. Stored as `.tags |= . + [...]`, it
+  // read `.cardInfo` off the tags array.
+  ['.tags += [.cardInfo.name];', ['language', 'web', 'TypeScript']],
+];
+for (const [program, tags] of statementCases) {
+  const stored = storedProgram(program);
+  deepStrictEqual(
+    runOnCard(program, 'readable').data.attributes?.tags,
+    tags,
+    `readable source: ${program}`,
+  );
+  deepStrictEqual(
+    runOnCard(stored, 'solidified').data.attributes?.tags,
+    tags,
+    `stored program: ${program} (stored as ${stored})`,
+  );
+}
+
+// A parenthesized optional path before `//` must still read back as a `try`,
+// so the mutation profile refuses it. Glued as `.image?//"x"`, the stored text
+// held the destructuring operator `?//` instead, passed the profile check, and
+// failed only when the operation ran.
+for (const syntax of ['readable', 'solidified'] as const) {
+  throws(
+    () =>
+      prepareBxlMutation('.image = ((.image?) // "x");', {
+        schema: { fields: [] },
+        targetKind: 'card',
+        syntax,
+      }),
+    (error: unknown) =>
+      error instanceof BxlMutationError &&
+      /mutation-try-banned/.test(error.message),
+    `an optional path before // is refused at prepare (${syntax})`,
+  );
+}
 
 // A plan never shares structure with the host's context object, and a host
 // that reuses that object cannot change a plan already made. The isolation

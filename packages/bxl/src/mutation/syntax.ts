@@ -9,6 +9,7 @@ import type {
   FilterAst,
   IndexAst,
 } from '../jqtools/parser/AST.ts';
+import { Parser } from '../jqtools/parser/Parser.ts';
 import type {
   BxlMutationField,
   BxlMutationPath,
@@ -620,6 +621,82 @@ function quoted(value: string): string {
   return JSON.stringify(value);
 }
 
+const BARE_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+// The printed form is stored and parsed again as solidified source, so it must
+// read back to the same tree. These describe how the parser groups a node
+// next to an operator.
+
+// Nodes whose syntax runs to the end of the enclosing expression (`x as $v |
+// body`, `try body`), so anything printed after them is read into them.
+function isOpenEnded(node: ExpressionAst): boolean {
+  return (
+    node.type === 'varDeclaration' ||
+    node.type === 'label' ||
+    node.type === 'def' ||
+    (node.type === 'try' && !node.short)
+  );
+}
+
+function bindingPrecedence(node: ExpressionAst): number {
+  if (node.type === 'binary') return Parser.getPrecedence(node.operator);
+  return isOpenEnded(node) ? 0 : Infinity;
+}
+
+// Whether `child` needs parentheses as the `side` operand of `operator`. The
+// parser left-associates operators of equal precedence unless the right one
+// was parenthesized, so a right operand of equal precedence keeps its group.
+function groupsAsOperand(
+  child: ExpressionAst,
+  operator: string,
+  side: 'left' | 'right',
+): boolean {
+  if (child.type === 'binary' && child.parenthesized) return true;
+  const own = Parser.getPrecedence(operator);
+  const precedence = bindingPrecedence(child);
+  return side === 'left' ? precedence < own : precedence <= own;
+}
+
+// Nodes a postfix (`.key`, `[i]`, `[]`, `[a:b]`, `?`) can follow directly.
+function isPostfixBase(node: ExpressionAst): boolean {
+  return (
+    node.type === 'identity' ||
+    node.type === 'str' ||
+    node.type === 'filter' ||
+    node.type === 'array' ||
+    node.type === 'object' ||
+    node.type === 'var' ||
+    node.type === 'index' ||
+    node.type === 'iterator' ||
+    node.type === 'slice' ||
+    (node.type === 'try' && node.short)
+  );
+}
+
+// Whether an expression, printed bare, has a top-level `,` or an open-ended
+// tail — either of which an object value or a call argument would split on or
+// swallow its neighbours into.
+function hasBareCommaOrTail(node: ExpressionAst): boolean {
+  if (isOpenEnded(node)) return true;
+  if (node.type !== 'binary') return false;
+  if (node.operator === ',') return true;
+  return (
+    (!groupsAsOperand(node.left, node.operator, 'left') &&
+      hasBareCommaOrTail(node.left)) ||
+    (!groupsAsOperand(node.right, node.operator, 'right') &&
+      hasBareCommaOrTail(node.right))
+  );
+}
+
+function grouped(node: ExpressionAst, group: boolean): string {
+  const printed = printMutationAst(node);
+  return group ? `(${printed})` : printed;
+}
+
+function postfixBase(node: ExpressionAst): string {
+  return grouped(node, !isPostfixBase(node));
+}
+
 export function printMutationAst(node: ExpressionAst): string {
   switch (node.type) {
     case 'identity':
@@ -636,24 +713,47 @@ export function printMutationAst(node: ExpressionAst): string {
         );
       }
       return quoted(node.value);
-    case 'unary':
-      return `${node.operator}${printMutationAst(node.expr)}`;
-    case 'binary':
-      return `${printMutationAst(node.left)}${node.operator}${printMutationAst(node.right)}`;
-    case 'index': {
-      const base = printMutationAst(node.expr);
-      if (typeof node.index === 'string') {
-        const suffix = /^[A-Za-z_][A-Za-z0-9_]*$/.test(node.index)
-          ? `.${node.index}`
-          : `[${quoted(node.index)}]`;
-        return node.expr.type === 'identity' ? suffix : `${base}${suffix}`;
+    case 'unary': {
+      const operand = node.expr;
+      const bare =
+        isPostfixBase(operand) ||
+        operand.type === 'num' ||
+        operand.type === 'bool' ||
+        operand.type === 'null';
+      return `${node.operator}${grouped(operand, !bare)}`;
+    }
+    case 'binary': {
+      const left = grouped(
+        node.left,
+        groupsAsOperand(node.left, node.operator, 'left'),
+      );
+      const right = grouped(
+        node.right,
+        groupsAsOperand(node.right, node.operator, 'right'),
+      );
+      if (node.operator === 'and' || node.operator === 'or') {
+        return `${left} ${node.operator} ${right}`;
       }
-      return `${base}[${printMutationAst(node.index)}]`;
+      // `a--1` would not read back as `a - -1`, nor `a?//b` as `a? // b`.
+      const before = left.endsWith('?') && node.operator === '//' ? ' ' : '';
+      const after = right.startsWith('-') ? ' ' : '';
+      return `${left}${before}${node.operator}${after}${right}`;
+    }
+    case 'index': {
+      const onIdentity = node.expr.type === 'identity';
+      const base = onIdentity ? '' : postfixBase(node.expr);
+      if (typeof node.index === 'string') {
+        if (BARE_KEY.test(node.index)) {
+          return `${base}.${node.index}`;
+        }
+        return `${onIdentity ? '.' : base}[${quoted(node.index)}]`;
+      }
+      return `${onIdentity ? '.' : base}[${printMutationAst(node.index)}]`;
     }
     case 'iterator':
-      return `${printMutationAst(node.expr)}[]`;
+      return `${postfixBase(node.expr)}[]`;
     case 'slice':
-      return `${printMutationAst(node.expr)}[${node.from ? printMutationAst(node.from) : ''}:${node.to ? printMutationAst(node.to) : ''}]`;
+      return `${postfixBase(node.expr)}[${node.from ? printMutationAst(node.from) : ''}:${node.to ? printMutationAst(node.to) : ''}]`;
     case 'filter':
       return `${node.name.split('/')[0]}(${node.args.map(printMutationAst).join(';')})`;
     case 'array':
@@ -661,19 +761,38 @@ export function printMutationAst(node: ExpressionAst): string {
     case 'object':
       return `{${node.entries
         .map((entry) => {
-          const key =
-            typeof entry.key === 'string'
-              ? entry.key
-              : printMutationAst(entry.key);
-          return entry.value === undefined
-            ? key
-            : `${/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? key : quoted(key)}:${printMutationAst(entry.value)}`;
+          if (entry.value === undefined) {
+            return entry.key;
+          }
+          let key: string;
+          if (typeof entry.key === 'string') {
+            key = BARE_KEY.test(entry.key) ? entry.key : quoted(entry.key);
+          } else if (entry.key.type === 'str' && !entry.key.interpolated) {
+            key = quoted(entry.key.value);
+          } else {
+            key = `(${printMutationAst(entry.key)})`;
+          }
+          // An object value is read up to the next `,`.
+          return `${key}:${grouped(entry.value, hasBareCommaOrTail(entry.value))}`;
         })
         .join(',')}}`;
     case 'if':
-      return `if ${printMutationAst(node.cond)} then ${printMutationAst(node.then)}${node.else ? ` else ${printMutationAst(node.else)}` : ''} end`;
+      return `if ${printMutationAst(node.cond)} then ${printMutationAst(node.then)}${(
+        node.elifs ?? []
+      )
+        .map(
+          (elif) =>
+            ` elif ${printMutationAst(elif.cond)} then ${printMutationAst(elif.then)}`,
+        )
+        .join(
+          '',
+        )}${node.else ? ` else ${printMutationAst(node.else)}` : ''} end`;
     case 'try':
-      return `try ${printMutationAst(node.body)}${node.catch ? ` catch ${printMutationAst(node.catch)}` : ''}`;
+      if (node.short && !node.catch) {
+        return `${postfixBase(node.body)}?`;
+      }
+      // A nested catch-less `try` would take this one's `catch`.
+      return `try ${grouped(node.body, node.body.type === 'try' && !node.body.short)}${node.catch ? ` catch ${printMutationAst(node.catch)}` : ''}`;
     case 'var':
       return node.name;
     case 'varDeclaration':
@@ -685,10 +804,20 @@ export function printMutationAst(node: ExpressionAst): string {
           'Complex bindings are not supported in mutation canonicalization.',
         );
       }
-      return `${printMutationAst(node.expr)}as${node.destructuring[0].name}|${printMutationAst(node.next)}`;
+      return `${postfixBase(node.expr)} as ${node.destructuring[0].name}|${printMutationAst(node.next)}`;
     default:
       throw new Error(`Unsupported mutation expression node ${node.type}.`);
   }
+}
+
+/**
+ * Print a mutation argument where a call's argument list will be split on `;`
+ * and, for a single argument, on `,`.
+ */
+function printCallArgument(node: ExpressionAst): string {
+  // The argument splitter does not see inside `if … end`, so a comma in a
+  // branch would split the call.
+  return grouped(node, node.type === 'if' || hasBareCommaOrTail(node));
 }
 
 function parseExpression(
@@ -1040,16 +1169,22 @@ export function parseBxlMutationProgram(
       const location = argument(left, options, statementNumber, true);
       const value = argument(right, options, statementNumber, false);
       warnings.push(...location.warnings, ...value.warnings);
-      const canonicalOperator = assignment.operator === '=' ? '=' : '|=';
+      // A compound operator is kept as written: its value is read against the
+      // whole document, which `.n |= . - value` would change to the value at
+      // the location. `.n-=-1` would not split back at `-=`.
       let canonicalValue = value.argument.canonical;
-      if (assignment.operator !== '=' && assignment.operator !== '|=') {
-        canonicalValue = `.${assignment.operator.slice(0, -1)}${canonicalValue}`;
+      if (
+        assignment.operator !== '=' &&
+        assignment.operator !== '|=' &&
+        canonicalValue.startsWith('-')
+      ) {
+        canonicalValue = ` ${canonicalValue}`;
       }
       statements.push({
         kind: 'assignment',
         statement: statementNumber,
         source: statementSource,
-        canonical: `${location.argument.canonical}${canonicalOperator}${canonicalValue}`,
+        canonical: `${location.argument.canonical}${assignment.operator}${canonicalValue}`,
         operator: assignment.operator,
         location: location.argument,
         value: value.argument,
@@ -1123,7 +1258,7 @@ export function parseBxlMutationProgram(
       source: statementSource,
       name,
       args: args.map((entry) => entry.argument),
-      canonical: `${name}(${args.map((entry) => entry.argument.canonical).join(';')})`,
+      canonical: `${name}(${args.map((entry) => printCallArgument(entry.argument.ast)).join(';')})`,
     });
   }
 
