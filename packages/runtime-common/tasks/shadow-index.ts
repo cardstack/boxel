@@ -265,6 +265,7 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
             definitionMatches: parity.verdicts.match,
             definitionMismatches: parity.verdicts.mismatch,
             definitionRejections: parity.verdicts.rejected,
+            definitionsCurrent: parity.current,
             definitionsUnchecked: parity.unchecked,
             parityMs,
           }
