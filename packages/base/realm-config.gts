@@ -86,6 +86,7 @@ import type { FieldsTypeFor } from './card-api';
 import { isLiveRender } from './render-context';
 import RealmApiKeys from './realm-api-keys';
 import { HostRoutesEditor, RoutingRuleEditor } from './host-routes-editor';
+import RealmComputedFields from './realm-computed-fields';
 import RealmAutomations, {
   RealmAutomationNotices,
   type Automation,
@@ -1726,6 +1727,11 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
             @onNotices={{this.takeNotices}}
             @revealRequest={{this.revealRequest}}
           />
+          <RealmComputedFields
+            @realm={{this.realm}}
+            @context={{@context}}
+            @format='edit'
+          />
         </section>
       {{/if}}
       <footer class='notes-footer'>
@@ -1838,6 +1844,12 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
         @realm={{this.realm}}
         @context={{@context}}
         @createCard={{@createCard}}
+      />
+
+      <RealmComputedFields
+        @realm={{this.realm}}
+        @context={{@context}}
+        @format='isolated'
       />
     </article>
     <style scoped>
