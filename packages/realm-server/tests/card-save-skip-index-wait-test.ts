@@ -9,11 +9,13 @@ import {
   rri,
   type Realm,
 } from '@cardstack/runtime-common';
+import type { PgAdapter } from '@cardstack/postgres';
 import {
   setupPermissionedRealmCached,
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import { STAGING_WAIT_RETRY_AFTER_SECONDS } from '@cardstack/runtime-common/card-operations';
 
 // A JSON-API card POST / PATCH normally blocks before responding on the
@@ -78,6 +80,7 @@ module(basename(import.meta.filename), function () {
     let realmURL = new URL('http://127.0.0.1:4451/skip-index-wait/');
     let realm: Realm;
     let request: RealmRequest;
+    let dbAdapter: PgAdapter;
 
     setupPermissionedRealmCached(hooks, {
       mode: 'beforeEach',
@@ -97,11 +100,18 @@ module(basename(import.meta.filename), function () {
           },
         },
       },
-      onRealmSetup(args: { testRealm: Realm; request: SuperTest<Test> }) {
+      onRealmSetup(args: {
+        testRealm: Realm;
+        request: SuperTest<Test>;
+        dbAdapter: PgAdapter;
+      }) {
         realm = args.testRealm;
         request = withRealmPath(args.request, realmURL);
+        dbAdapter = args.dbAdapter;
       },
     });
+
+    testRowParity(() => ({ realm, dbAdapter }));
 
     test('a POST with x-boxel-skip-index-wait returns without awaiting the indexing gate', async function (assert) {
       assert.timeout(15000);

@@ -44,7 +44,7 @@ Pretui's honest scorecard:
 
 ## Theming
 
-`--tooltip` and `--tooltip-foreground` (the always-dark pair a theme must define for _both_ modes, not just light), `--shadow-lg`, and the `--boxel-font-size-xs`, `--boxel-sp-*` and `--boxel-border-radius-sm` steps. `--pretui-tooltip-measure` caps the bubble's width (unset by default, so a tip stays on one line); set it on the Tooltip for a long label, and the text wraps into balanced lines at that width. The 0.375rem offset is fixed. A theme that defines only a light value for `--tooltip` will produce a light-on-light tooltip in dark mode — this is the one token here that is easy to get wrong.
+`--tooltip` and `--tooltip-foreground` (the always-dark pair a theme must define for _both_ modes, not just light), a 1px outline of `--tooltip-foreground` at 35%, `--shadow-lg`, and the `--boxel-font-size-xs`, `--boxel-sp-*` and `--boxel-border-radius-sm` steps. `--pretui-tooltip-measure` caps the bubble's width (unset by default, so a tip stays on one line); set it on the Tooltip for a long label, and the text wraps into balanced lines at that width. The 0.375rem offset is fixed. A theme that defines only a light value for `--tooltip` will produce a light-on-light tooltip in dark mode — this is the one token here that is easy to get wrong.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
