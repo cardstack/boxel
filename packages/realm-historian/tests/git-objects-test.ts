@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
+  beginObjectRemoval,
   BLOB_MODE,
   ObjectStore,
   TREE_MODE,
@@ -216,6 +217,56 @@ module('git objects', (hooks) => {
       "its modification time is refreshed, which git prune's expiry reads",
     );
     assert.strictEqual(after.mode & 0o777, 0o444, 'objects are read-only');
+  });
+
+  test("a removal keeps an object a write uses once it has begun, whatever the object's age, and a write during a removal writes the object again", async (assert) => {
+    let hourAgo = new Date(Date.now() - 60 * 60_000);
+    let age = async (id: string) => utimes(store.pathOf(id), hourAgo, hourAgo);
+    let used = (await store.writeBlob('used during the pass')).id;
+    let racing = (await store.writeBlob('written while it is removed')).id;
+    let unused = (await store.writeBlob('never used again')).id;
+    for (let id of [used, racing, unused]) {
+      await age(id);
+    }
+
+    let removal = beginObjectRemoval(gitDir);
+    try {
+      assert.throws(
+        () => beginObjectRemoval(gitDir),
+        /under way/,
+        'one removal at a time',
+      );
+      // Used, then made old again, as a task whose clock is behind would:
+      // the use alone keeps it.
+      await store.writeBlob('used during the pass');
+      await age(used);
+      let olderThan = Date.now();
+      assert.false(await removal.remove(used, { olderThan }));
+      assert.strictEqual(
+        await git(gitDir, 'cat-file', 'blob', used),
+        'used during the pass',
+      );
+
+      // The write comes while the removal is under way: it waits, then
+      // writes the object again.
+      let removed = removal.remove(racing, { olderThan });
+      let written = store.writeBlob('written while it is removed');
+      assert.true(await removed, 'the old file was removed');
+      assert.true((await written).written, 'then written again');
+      assert.strictEqual(
+        await git(gitDir, 'cat-file', 'blob', racing),
+        'written while it is removed',
+      );
+
+      assert.true(await removal.remove(unused, { olderThan }));
+      await assert.rejects(
+        stat(store.pathOf(unused)),
+        'the unused one is gone',
+      );
+    } finally {
+      removal.end();
+    }
+    beginObjectRemoval(gitDir).end();
   });
 
   // Root can set the times of any file, so the test needs another user.

@@ -24,6 +24,7 @@ import {
   type ChangeEventChange,
 } from '@cardstack/runtime-common';
 import {
+  beginObjectRemoval,
   BLOB_MODE,
   blobBody,
   hashObject,
@@ -1508,6 +1509,109 @@ module('maintenance as background work', (hooks) => {
       '2',
     );
     assert.strictEqual((await countObjects(gitDir)).looseObjects, 0);
+  });
+
+  test('a realm records revisions while its pass repacks', async (assert) => {
+    let { scheduler, recorder } = schedule({ quietMs: 0, pruneExpiryMs: 0 });
+    await revision(recorder, '{"v":0}', 0);
+    let first = await readMain(gitDir);
+
+    // A git whose repack waits for the test to remove a gate, as a repack of
+    // a large repo on EFS runs for minutes.
+    let bin = join(root, 'bin');
+    await mkdir(bin);
+    let gate = join(root, 'repack-gate');
+    let repacking = join(root, 'repacking');
+    await writeFile(gate, '');
+    let realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    await writeFile(
+      join(bin, 'git'),
+      [
+        '#!/bin/sh',
+        'case "$*" in',
+        '  *" repack "*)',
+        `    : > '${repacking}'`,
+        `    while [ -e '${gate}' ]; do sleep 0.05; done ;;`,
+        'esac',
+        `exec '${realGit}' "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    let path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      scheduler.dispatch();
+      await waitUntil(
+        () =>
+          stat(repacking).then(
+            () => true,
+            () => false,
+          ),
+        { timeoutMs: 5000, what: 'the repack to start' },
+      );
+
+      // Without the fix this revision waits for the repack, which waits
+      // for the gate.
+      let recorded = revision(recorder, '{"v":1}', 60_000).then(() => true);
+      assert.true(
+        await Promise.race([recorded, sleep(10_000).then(() => false)]),
+        'the revision committed while the repack ran',
+      );
+      assert.strictEqual(
+        (await git(gitDir, 'rev-list', '--count', MAIN_REF)).trim(),
+        '2',
+      );
+      assert.strictEqual(scheduler.running, 1, 'the pass is still running');
+      assert.strictEqual(await maintainedHead(gitDir), undefined);
+    } finally {
+      await rm(gate, { force: true });
+      process.env.PATH = path;
+    }
+
+    await waitUntil(() => scheduler.running === 0, { what: 'the pass to end' });
+    let second = await readMain(gitDir);
+    assert.notStrictEqual(second, first);
+    assert.strictEqual(
+      await maintainedHead(gitDir),
+      second,
+      'info/refs names the HEAD when the pass ended',
+    );
+    assert.strictEqual(
+      (await git(gitDir, 'cat-file', '-p', `${MAIN_REF}:${PATH}`)).trim(),
+      '{"v":1}',
+    );
+  });
+
+  test('a pass keeps an object the realm used after the pass began, even once it is older than the expiry', async (assert) => {
+    let recorder = recorderFor(recordedRealm());
+    await revision(recorder, '{"v":0}', 0);
+    let store = new ObjectStore(gitDir);
+    let { id } = await store.writeBlob('captured long ago, used again now');
+    let old = new Date(Date.now() - 2 * 60 * 60_000);
+    await utimes(store.pathOf(id), old, old);
+
+    let removal = beginObjectRemoval(gitDir);
+    try {
+      // A capture of the same bytes during the pass, for a revision that
+      // hasn't committed yet. The object is then made old again, as a task
+      // whose clock is behind would leave it.
+      await store.writeBlob('captured long ago, used again now');
+      await utimes(store.pathOf(id), old, old);
+      let result = await maintainRepo(gitDir, { removal, pruneExpiryMs: 0 });
+      assert.strictEqual(result.pruned, 0);
+    } finally {
+      removal.end();
+    }
+    assert.strictEqual(
+      await git(gitDir, 'cat-file', 'blob', id),
+      'captured long ago, used again now',
+    );
+
+    let again = await maintainRepo(gitDir, { pruneExpiryMs: 0 });
+    assert.strictEqual(again.pruned, 1, 'a pass begun after the use prunes it');
   });
 
   test('after every 100 revisions the commit-graph covers them all, without waiting for a pass', async (assert) => {

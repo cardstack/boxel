@@ -2027,6 +2027,55 @@ module('recorder', (hooks) => {
     assert.false(contexts[0].signal.aborted);
   });
 
+  test('a job that removes objects is skipped while the realm has a group open, and once started the realm records on while it runs', async (assert) => {
+    let target = recorder();
+    let initial = await recordInitial(target);
+    let first = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":1}')],
+      occurredAt: at(0),
+    });
+    await feed(target, [first]);
+    let release!: () => void;
+    let released = new Promise<void>((resolve) => (release = resolve));
+    let contexts: BackgroundContext[] = [];
+    let job = {
+      kind: 'maintain',
+      removesObjects: true,
+      run: async (context: BackgroundContext) => {
+        contexts.push(context);
+        await released;
+      },
+    };
+    assert.strictEqual(
+      await target.runBackground(job),
+      'skipped',
+      'an open group skips the job',
+    );
+    assert.deepEqual(contexts, []);
+    target.tick(T0 + quietPeriodMs);
+    await target.settled();
+
+    let running = target.runBackground(job);
+    assert.strictEqual(contexts.length, 1, 'the job started at once');
+    assert.notStrictEqual(contexts[0].removal, undefined);
+    let second = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":2}')],
+      occurredAt: at(quietPeriodMs * 2),
+    });
+    await feed(target, [second], T0 + quietPeriodMs * 3);
+    assert.deepEqual(
+      await coveredSeqs(await history()),
+      [[initial.seq], [first.seq], [second.seq]],
+      'the realm committed a revision while the job ran',
+    );
+    assert.false(contexts[0].signal.aborted);
+
+    release();
+    assert.strictEqual(await running, 'ran');
+  });
+
   test('a background job asked for during a commit is skipped, and one asked for after it sees the new cursor', async (assert) => {
     let during: Promise<BackgroundOutcome> | undefined;
     let ran = false;

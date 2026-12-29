@@ -12,12 +12,17 @@
 // again: its name is its content, so the file is already right. Its
 // modification time is set to now instead, so `git prune`'s expiry counts
 // from the object's latest use.
+//
+// A maintenance pass removes the loose objects no revision reaches while the
+// realm goes on recording (`beginObjectRemoval`). Within the process, it
+// never removes an object a write has used since the pass began, whatever
+// the object's age: such an object may be in a revision about to commit.
 
 import { createHash } from 'node:crypto';
 import { deflate } from 'node:zlib';
 import { promisify } from 'node:util';
-import { mkdir, open, rename, unlink, utimes } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, open, rename, stat, unlink, utimes } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 
 // Deflating runs on the thread pool, so a large blob doesn't hold the event
 // loop that every recorder, the lease renewal and the health endpoint share.
@@ -197,6 +202,14 @@ export class ObjectStore {
   async write(type: ObjectType, body: Uint8Array): Promise<WriteResult> {
     let id = hashObject(type, body);
     let path = this.pathOf(id);
+    let removal = removals.get(resolve(this.#gitDir));
+    if (removal) {
+      // Marked before anything is awaited, so a removal that hasn't begun
+      // leaves the object alone, and one under way finishes first and the
+      // object is written again below.
+      removal.used.add(id);
+      await removal.removing.get(id);
+    }
     if (await freshen(path)) {
       return { id, written: false };
     }
@@ -245,6 +258,71 @@ async function freshen(path: string): Promise<boolean> {
 }
 
 const UNFRESHENABLE = new Set(['ENOENT', 'EPERM', 'EACCES', 'EROFS']);
+
+// The removal under way in each repo, by its resolved path: the objects
+// written or freshened since it began, and the removals started.
+interface Removal {
+  used: Set<string>;
+  removing: Map<string, Promise<void>>;
+}
+const removals = new Map<string, Removal>();
+
+export interface ObjectRemoval {
+  // Removes the object's loose file, unless a write in this process has
+  // used the object since the removal began, or the file was modified
+  // after `olderThan`, in milliseconds since the epoch, as another process
+  // using it would. True when it removed the file.
+  remove(id: string, options: { olderThan: number }): Promise<boolean>;
+  // Ends the removal: writes stop being tracked.
+  end(): void;
+}
+
+// Begins removing loose objects from the repo. A write that uses an object
+// once its removal has begun waits for it, then writes the object again, so
+// neither order loses it. Only one removal runs on a repo at a time.
+export function beginObjectRemoval(gitDir: string): ObjectRemoval {
+  let key = resolve(gitDir);
+  if (removals.has(key)) {
+    throw new Error(`a removal of objects from ${gitDir} is under way`);
+  }
+  let removal: Removal = { used: new Set(), removing: new Map() };
+  removals.set(key, removal);
+  return {
+    remove(id, { olderThan }) {
+      if (removal.used.has(id) || removal.removing.has(id)) {
+        return Promise.resolve(false);
+      }
+      let path = join(gitDir, 'objects', id.slice(0, 2), id.slice(2));
+      let removed = (async () => {
+        try {
+          if ((await stat(path)).mtimeMs > olderThan) {
+            return false;
+          }
+          await unlink(path);
+          return true;
+        } catch (error: any) {
+          if (error?.code === 'ENOENT') {
+            return false;
+          }
+          throw error;
+        }
+      })();
+      removal.removing.set(
+        id,
+        removed.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+      return removed;
+    },
+    end() {
+      if (removals.get(key) === removal) {
+        removals.delete(key);
+      }
+    },
+  };
+}
 
 function concat(parts: Uint8Array[]): Uint8Array {
   let length = parts.reduce((sum, part) => sum + part.byteLength, 0);
