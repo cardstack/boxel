@@ -5272,6 +5272,9 @@ module(`Integration | realm indexing`, function (hooks) {
         'https://localhost:4202/test/person',
         'https://packages/@cardstack/boxel-host/commands/create-ai-assistant-room',
         'https://packages/@cardstack/boxel-host/commands/send-ai-assistant-message',
+        // The person module's computed fields are BXL formulas. The host, not a
+        // realm, provides this package, so nothing behind it is recorded.
+        'https://packages/@cardstack/bxl',
         'https://packages/@ember/component',
         'https://packages/@ember/modifier',
         'https://packages/@ember/template-factory',
@@ -5338,6 +5341,9 @@ module(`Integration | realm indexing`, function (hooks) {
         'https://localhost:4202/test/person',
         'https://packages/@cardstack/boxel-host/commands/create-ai-assistant-room',
         'https://packages/@cardstack/boxel-host/commands/send-ai-assistant-message',
+        // The person module's computed fields are BXL formulas. The host, not a
+        // realm, provides this package, so nothing behind it is recorded.
+        'https://packages/@cardstack/bxl',
         'https://packages/@ember/component',
         'https://packages/@ember/modifier',
         'https://packages/@ember/template-factory',
