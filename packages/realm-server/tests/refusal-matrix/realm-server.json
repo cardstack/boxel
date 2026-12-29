@@ -882,6 +882,16 @@
       ],
       "telemetry": []
     },
+    "21d38c0754": {
+      "status": 400,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Request body is not valid JSON-API - invalid JSON\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains: 400 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "21df87c433": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -1209,6 +1219,16 @@
       ],
       "telemetry": []
     },
+    "34f3343dc0": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Session revoked\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "36619d29fc": {
       "status": 403,
       "headers": "c0fb315247",
@@ -1414,6 +1434,16 @@
       "logs": [
         "info realm:requests: <-- GET application/vnd.api+json <origin>/_public-realms",
         "info realm:requests: --> GET application/vnd.api+json <origin>/_public-realms: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "3fe2e4c342": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Missing Authorization header\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains?token=REDACTED",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains?token=REDACTED: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2437,6 +2467,16 @@
       ],
       "telemetry": []
     },
+    "7a4c91d407": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Token expired\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "7a5a3fb1c3": {
       "status": 403,
       "headers": "f1fd6cd519",
@@ -2935,6 +2975,16 @@
       "logs": [
         "info realm:requests: <-- GET application/vnd.api+json <origin>/_host-urls/visitor-access?realm=<realm-encoded>",
         "info realm:requests: --> GET application/vnd.api+json <origin>/_host-urls/visitor-access?realm=<realm-encoded>: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "947e6e022e": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Token invalid\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3983,6 +4033,17 @@
       ],
       "telemetry": []
     },
+    "d6128852ec": {
+      "status": 401,
+      "headers": "fd2802742c",
+      "body": "{\"error\":\"invalid_token\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d68a332a15": {
       "status": 401,
       "headers": "fd2802742c",
@@ -4103,6 +4164,17 @@
       "logs": [
         "info realm:requests: <-- GET application/json <origin>/_system-keys",
         "info realm:requests: --> GET application/json <origin>/_system-keys: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "df6a57defb": {
+      "status": 403,
+      "headers": "09a5b194c9",
+      "body": "{\"error\":\"insufficient_scope\",\"scope\":\"boxel:read boxel:write\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST /_boxel-claimed-domains\",\"message\":\"token refused: insufficient scope, Boxel API, POST /_boxel-claimed-domains, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4258,6 +4330,16 @@
       ],
       "telemetry": []
     },
+    "e8754efbaa": {
+      "status": 401,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"Missing Authorization header\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "e8f52fc660": {
       "status": 200,
       "headers": "dacef7be4e",
@@ -4346,6 +4428,16 @@
       "logs": [
         "info realm:requests: <-- POST application/json <origin>/_codemod/dry-runs?token=REDACTED",
         "info realm:requests: --> POST application/json <origin>/_codemod/dry-runs?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "f065463bde": {
+      "status": 404,
+      "headers": "257e0a35e1",
+      "body": "{\"errors\":[\"user is not found\"]}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains: 404 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4438,6 +4530,17 @@
       "logs": [
         "info realm:requests: <-- GET application/vnd.api+json <origin>/_host-urls/visitor-access?realm=<realm-encoded>",
         "info realm:requests: --> GET application/vnd.api+json <origin>/_host-urls/visitor-access?realm=<realm-encoded>: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "f6cd48c7f1": {
+      "status": 403,
+      "headers": "d7dad90e1f",
+      "body": "{\"error\":\"insufficient_scope\",\"scope\":\"boxel:spend-credit boxel:write\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <origin>/_boxel-claimed-domains",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"route\":\"POST /_boxel-claimed-domains\",\"message\":\"token refused: insufficient scope, Boxel API, POST /_boxel-claimed-domains, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <origin>/_boxel-claimed-domains: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7660,6 +7763,48 @@
         "realm's own Matrix user": "dba52ee126",
         "render session: owner": "8fdca18754",
         "webhook signature": "b435c251db"
+      },
+      "POST /_boxel-claimed-domains (write, refuses the connector)": {
+        "assume-user: realm's own user as reader": "f065463bde",
+        "automation run token: acts as a revoked user": "947e6e022e",
+        "automation run token: acts as the realm's own user": "947e6e022e",
+        "automation run token: another realm": "947e6e022e",
+        "automation run token: finished run": "947e6e022e",
+        "automation run token: may only read this realm": "947e6e022e",
+        "automation run token: this realm": "947e6e022e",
+        "capture-URL token: reader": "3fe2e4c342",
+        "delegated session: reader, another realm": "947e6e022e",
+        "delegated session: reader, this realm": "947e6e022e",
+        "delegation signature": "e8754efbaa",
+        "diagnostic session: reader": "947e6e022e",
+        "failed token: JWT-shaped": "947e6e022e",
+        "failed token: not a JWT": "d6128852ec",
+        "Grafana secret": "947e6e022e",
+        "monitoring token": "d6128852ec",
+        "none": "e8754efbaa",
+        "OAuth tab token: capture": "947e6e022e",
+        "OAuth tab token: run-command": "947e6e022e",
+        "OAuth tab token: run-command, boxel:spend-credit": "947e6e022e",
+        "OAuth token: boxel:read": "df6a57defb",
+        "OAuth token: boxel:read, assuming the reader": "df6a57defb",
+        "OAuth token: boxel:spend-credit": "f6cd48c7f1",
+        "OAuth token: boxel:write": "21d38c0754",
+        "operator token: system-keys": "947e6e022e",
+        "realm session: expired": "7a4c91d407",
+        "realm session: owner": "21d38c0754",
+        "realm session: owner, carrying realm authority": "947e6e022e",
+        "realm session: reader": "21d38c0754",
+        "realm session: revoked": "34f3343dc0",
+        "realm session: stale permissions": "21d38c0754",
+        "realm session: stranger": "f065463bde",
+        "realm session: writer": "21d38c0754",
+        "realm-server session: expired": "7a4c91d407",
+        "realm-server session: expired over a week ago": "7a4c91d407",
+        "realm-server session: owner": "21d38c0754",
+        "realm-server session: revoked": "34f3343dc0",
+        "realm's own Matrix user": "f065463bde",
+        "render session: owner": "947e6e022e",
+        "webhook signature": "e8754efbaa"
       },
       "POST /_client-telemetry": {
         "assume-user: realm's own user as reader": "1cc3c4152b",

@@ -142,6 +142,17 @@ const SERVER_PROBES: ServerProbe[] = [
     contentType: SupportedMimeType.JSON,
     body: 'not json',
   },
+  // The sample of the routes the Boxel API maps at write whose procedure
+  // refuses an `/mcp` caller (`refusesConnector`).
+  {
+    label: 'POST /_boxel-claimed-domains (write, refuses the connector)',
+    lands: 'POST /_boxel-claimed-domains',
+    method: 'POST',
+    path: '/_boxel-claimed-domains',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: 'not json',
+  },
   {
     label: `GET ${USER_KEYS_PATH} (no OAuth scope maps it)`,
     lands: `GET ${USER_KEYS_PATH}`,
