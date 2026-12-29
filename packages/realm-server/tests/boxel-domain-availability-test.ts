@@ -188,10 +188,16 @@ module(basename(import.meta.filename), function () {
     test('should return 200 with available=false for claimed subdomains', async function (assert) {
       const subdomain = 'claimed-site';
       const hostname = `${subdomain}.${boxelSiteDomain}`;
+      const otherUser = await insertUser(
+        dbAdapter,
+        'other-matrix-user-id',
+        'other-user',
+        'other-user@example.com',
+      );
 
       let { valueExpressions, nameExpressions: nameExpressions } =
         asExpressions({
-          user_id: user.id,
+          user_id: otherUser.id,
           source_realm_url: `https://${boxelSiteDomain}/test-realm`,
           hostname: hostname,
           claimed_at: Math.floor(Date.now() / 1000),
@@ -227,6 +233,34 @@ module(basename(import.meta.filename), function () {
         responseBody.hostname,
         hostname,
         'Should return correct hostname',
+      );
+    });
+
+    test("should name the caller's own workspace that holds the subdomain", async function (assert) {
+      const subdomain = 'shared-site';
+      const hostname = `${subdomain}.${boxelSiteDomain}`;
+
+      let { valueExpressions, nameExpressions } = asExpressions({
+        user_id: user.id,
+        source_realm_url: 'https://test-realm.com/first/',
+        hostname,
+        claimed_at: Math.floor(Date.now() / 1000),
+      });
+      await query(
+        dbAdapter,
+        insert('claimed_domains_for_sites', nameExpressions, valueExpressions),
+      );
+
+      const response = await makeCheckBoxelDomainRequest(
+        defaultToken,
+        subdomain,
+      );
+      assert.strictEqual(response.status, 200);
+      assert.false(response.body.available, 'Should be unavailable');
+      assert.strictEqual(
+        response.body.error,
+        `Your workspace https://test-realm.com/first/ holds ${hostname}. Release the site name there before you claim it for another workspace.`,
+        'Should name the workspace that holds it',
       );
     });
 

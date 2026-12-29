@@ -180,8 +180,46 @@ async function checkBoxelDomainAvailabilityRun(
       ` AND removed_at IS NULL`,
     ]);
     available = results.length === 0;
+    if (!available) {
+      let user = await getUserByMatrixUserId(
+        deps.dbAdapter,
+        clearance.requester.bearer,
+      );
+      error = user
+        ? await heldByCallerReason(deps.dbAdapter, hostname, user.id)
+        : undefined;
+    }
   }
   return { available, hostname, error };
+}
+
+// Why the caller can't claim a site name they already claimed, naming the
+// workspace that holds it so they know where to release it. Undefined when
+// someone else holds the name, whose workspace isn't the caller's to see.
+async function heldByCallerReason(
+  dbAdapter: Reads['dbAdapter'],
+  hostname: string,
+  userId: string,
+  sourceRealmURL?: string,
+): Promise<string | undefined> {
+  let [claim] = await query(dbAdapter, [
+    `SELECT COALESCE(r.url, c.source_realm_url) AS realm_url
+       FROM claimed_domains_for_sites c
+       LEFT JOIN realm_registry r ON r.id = c.realm_id
+       WHERE c.hostname = `,
+    param(hostname),
+    ` AND c.user_id = `,
+    param(userId),
+    ` AND c.removed_at IS NULL`,
+  ]);
+  if (!claim) {
+    return undefined;
+  }
+  let realmURL = String(claim.realm_url);
+  if (realmURL === sourceRealmURL) {
+    return `This workspace already holds ${hostname}`;
+  }
+  return `Your workspace ${realmURL} holds ${hostname}. Release the site name there before you claim it for another workspace.`;
 }
 
 async function readClaimedBoxelDomainRun(
@@ -318,7 +356,15 @@ async function claimBoxelDomainRun(
     ` AND removed_at IS NULL`,
   ]);
   if (existingClaims.length > 0) {
-    return unprocessable(requester, 'Hostname is already claimed');
+    return unprocessable(
+      requester,
+      (await heldByCallerReason(
+        dbAdapter,
+        normalizedHostname,
+        user.id,
+        sourceRealmURL,
+      )) ?? 'Hostname is already claimed',
+    );
   }
 
   // The claim names its realm by registry id, so it stays with the realm if

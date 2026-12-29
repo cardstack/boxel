@@ -59,8 +59,9 @@ export default class CheckDomainAvailabilityTool extends HostBaseTool<
     return new CheckDomainAvailabilityResult({
       available: result.available,
       publishedRealmURL,
-      // The server only returns an error for a rejected (e.g. invalid) name;
-      // pass it through as the reason, omitting it otherwise.
+      // The server returns an error for a rejected (e.g. invalid) name, or for
+      // a name another of the caller's workspaces holds; pass it through as
+      // the reason, omitting it otherwise.
       ...(result.error ? { reason: result.error } : {}),
     });
   }
