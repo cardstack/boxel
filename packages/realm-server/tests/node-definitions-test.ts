@@ -609,15 +609,14 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
-  test('a read that joins a parse whose thread fails parses the module itself', async function (assert) {
+  test('reads of a parse whose thread fails share one more parse', async function (assert) {
     onFetch = async (url) => serveBill(url);
-    let failed = false;
+    let parses = 0;
     let definitions = makeNodeDefinitions(VERSION, {
       // The first parse of fees.ts fails as one does when its pool thread
       // dies, after a second read has joined it.
       parseModule: async (moduleURL, source) => {
-        if (moduleURL.endsWith('fees.ts') && !failed) {
-          failed = true;
+        if (moduleURL.endsWith('fees.ts') && parses++ === 0) {
           await new Promise((resolve) => setTimeout(resolve, 50));
           throw new Error('the definition thread exited with code 1');
         }
@@ -625,21 +624,47 @@ module(basename(import.meta.filename), function (hooks) {
       },
     });
     let lookupModule = definitions.definitionsFor(clinicOwner).lookupModule;
-    let reads = await Promise.allSettled([
+    let reads = await Promise.all([
       lookupModule(rri(`${clinic}fees.ts`)),
       lookupModule(rri(`${clinic}fees.ts`)),
     ]);
-    assert.deepEqual(
-      reads.map(({ status }) => status).sort(),
-      ['fulfilled', 'rejected'],
-      'only the read whose parse failed fails',
-    );
-    let joined = reads.find(({ status }) => status === 'fulfilled');
     assert.ok(
-      ((joined as PromiseFulfilledResult<unknown>).value as ModuleSource).ir
-        .exports,
-      'and the read that joined it gets the IR',
+      reads.every((read) => (read as ModuleSource).ir.exports),
+      'both reads get the IR',
     );
+    assert.strictEqual(parses, 2, 'from one more parse');
+  });
+
+  test('a parse that fails twice is not tried again for a while', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let parses = 0;
+    let definitions = makeNodeDefinitions(VERSION, {
+      parseModule: async (moduleURL, source) => {
+        if (moduleURL.endsWith('fees.ts')) {
+          parses++;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          throw new Error(
+            `parsing ${moduleURL} ran out of its definition thread's 2048 MB heap limit`,
+          );
+        }
+        return await parseModuleIR(moduleURL, source);
+      },
+    });
+    let lookupModule = definitions.definitionsFor(clinicOwner).lookupModule;
+    let reads = await Promise.allSettled(
+      Array.from({ length: 10 }, () => lookupModule(rri(`${clinic}fees.ts`))),
+    );
+    assert.true(
+      reads.every(({ status }) => status === 'rejected'),
+      'every read fails',
+    );
+    assert.strictEqual(parses, 2, 'after one parse and one more');
+    await assert.rejects(
+      lookupModule(rri(`${clinic}fees.ts`)) as Promise<unknown>,
+      /ran out of its definition thread's 2048 MB heap limit/,
+      'a later read fails with the same error',
+    );
+    assert.strictEqual(parses, 2, 'without parsing again');
   });
 
   test('a resolve on a thread does not wait for a parse queued behind it', async function (assert) {

@@ -1,5 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { spawn } from 'child_process';
 import { readFileSync, existsSync } from 'fs';
 import { basename, join } from 'path';
 
@@ -75,6 +76,35 @@ const files: Record<string, string> = {
     export class Iconless extends CardDef {
       static icon = Icon;
     }
+  `,
+  // Past the nesting limits. The BXL literal and the module nest deeper than
+  // the main thread's stack can read but a thread's can, so only the limits
+  // keep the answers the same.
+  'deep-formula.gts': `
+    import { contains, field, CardDef } from "@cardstack/base/card-api";
+    import NumberField from "@cardstack/base/number";
+    export class DeepFormula extends CardDef {
+      @field a = contains(NumberField);
+      @field total = contains(NumberField, {
+        computeVia: function (this: DeepFormula) {
+          return ${Array(500).fill('this.a').join(' + ')};
+        },
+      });
+    }
+  `,
+  'deep-bxl.gts': `
+    import { contains, field, CardDef } from "@cardstack/base/card-api";
+    import NumberField from "@cardstack/base/number";
+    import { bxl } from "@cardstack/bxl";
+    export class DeepBxl extends CardDef {
+      @field a = contains(NumberField);
+      @field total = contains(NumberField, {
+        computeVia: bxl\`${'('.repeat(1_500)}.a${')'.repeat(1_500)}\`,
+      });
+    }
+  `,
+  'deep-module.ts': `
+    export const sum = ${Array(5_000).fill('1').join(' + ')};
   `,
 };
 
@@ -182,12 +212,38 @@ module(basename(import.meta.filename), function () {
         `${realmURL}unparsable` as any,
       )) as ModuleSource;
       assert.ok(ir.ir.parseError, 'a module that does not parse is among them');
+      let reasonsOf = async (file: string) =>
+        JSON.stringify(
+          await resolveInProcess(
+            (await inProcess.lookupModule(
+              `${realmURL}${file}` as any,
+            )) as ModuleSource,
+            inProcess.lookupModule,
+          ),
+        );
+      assert.true(
+        (await reasonsOf('deep-formula')).includes('"too-large"'),
+        'a deep computeVia is too large to translate',
+      );
+      assert.true(
+        (await reasonsOf('deep-bxl')).includes('"bxl-syntax"'),
+        'a deep BXL literal does not parse',
+      );
+      assert.strictEqual(
+        (
+          (await inProcess.lookupModule(
+            `${realmURL}deep-module` as any,
+          )) as ModuleSource
+        ).ir.parseError?.message,
+        'the module nests more than 1000 levels deep',
+        'a deep module does not parse',
+      );
     } finally {
       await pool.close();
     }
   });
 
-  test('a module is parsed once, on the thread of the resolve that needs it', async function (assert) {
+  test('the modules a resolve reaches are parsed on its own thread', async function (assert) {
     // A parse queued behind the resolve waiting for it would never start, so
     // the short limit stops the thread rather than the test timing out.
     let pool = new NodeDefinitionPool({ threads: 1, timeLimitMs: 10_000 });
@@ -352,5 +408,30 @@ module(basename(import.meta.filename), function () {
     } finally {
       await pool.close();
     }
+  });
+
+  test("a thread's heap limit holds in a process started with --max-old-space-size", async function (assert) {
+    let output = '';
+    let child = spawn(
+      process.execPath,
+      [
+        '--max-old-space-size=4096',
+        join(import.meta.dirname, 'fixtures/thread-heap-limit-child.ts'),
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    let code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', resolve);
+    });
+    assert.strictEqual(code, 0, output);
+    assert.true(
+      output.includes(
+        "parsing http://test/bundle.js ran out of its definition thread's 128 MB heap limit",
+      ),
+      output,
+    );
   });
 });

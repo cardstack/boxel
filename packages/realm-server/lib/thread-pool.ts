@@ -31,6 +31,7 @@
 // one running on it holds a database connection (ADR 074 §1.3). A main-thread
 // answer to a call takes and returns connections as any request does.
 
+import v8 from 'node:v8';
 import { Worker } from 'node:worker_threads';
 
 import { logger } from '@cardstack/runtime-common';
@@ -45,6 +46,19 @@ import {
 // How long a thread may take to load its code: a few seconds on a busy
 // machine, and the same whatever a pool's limit on a job.
 const THREAD_START_LIMIT_MS = 60_000;
+
+// V8 applies a `--max-old-space-size` the process started with, as the
+// deployed realm server does, to every thread in place of its
+// `resourceLimits`, so each thread could grow as large as the main heap.
+// Clearing the flag once the process has started leaves the main heap's
+// limit as it is and gives each thread started after it its own.
+let heapFlagCleared = false;
+function clearProcessHeapFlag() {
+  if (!heapFlagCleared) {
+    v8.setFlagsFromString('--max-old-space-size=0');
+    heapFlagCleared = true;
+  }
+}
 
 export interface ThreadPoolOptions {
   threads?: number;
@@ -266,6 +280,7 @@ export class ThreadPool {
   }
 
   #spawn(): Thread {
+    clearProcessHeapFlag();
     let worker = new Worker(this.#entry, {
       resourceLimits: { maxOldGenerationSizeMb: this.heapLimitMb },
     });

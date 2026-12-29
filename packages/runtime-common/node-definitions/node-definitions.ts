@@ -66,6 +66,10 @@ const log = logger('node-definitions');
 const REALMS_TTL_MS = 30_000;
 // How many module IRs a build's `RealmModules` keeps.
 const MAX_CACHED_IRS = 1_000;
+// How long a parse that failed twice in a row fails later reads at once. On a
+// pool thread such a parse ran out of memory or time, which takes up to the
+// pool's time limit each attempt.
+const FAILED_PARSE_MS = 10 * 60_000;
 // How long entries another `indexer_version` built are kept. During a rolling
 // deploy two versions run at once, and neither should delete what the other
 // is still using.
@@ -119,7 +123,8 @@ interface NodeDefinitionsArgs extends RealmModulesArgs {
 // parsed on a thread is parsed once too, except when a resolve on a thread
 // reaches a module whose parse hasn't finished: that parse may be waiting for
 // the thread the resolve holds, so the module is parsed again on the
-// resolve's thread.
+// resolve's thread. A parse that fails is tried once more, and one that fails
+// twice is remembered for a while (`#parse`).
 export class RealmModules {
   #args: RealmModulesArgs;
   // The latest read of the realms, which may still be under way.
@@ -128,6 +133,9 @@ export class RealmModules {
   #irs = new Map<string, Promise<ModuleIR>>();
   // The IRs in `#irs` whose parse has finished.
   #parsed = new WeakSet<Promise<ModuleIR>>();
+  // Parses that failed twice in a row, by the key of `#irs`, with the time
+  // until which a read fails at once with the same error.
+  #failed = new Map<string, { error: unknown; until: number }>();
   #maxCachedIRs: number;
   #parseModule: ModuleParser;
 
@@ -304,16 +312,21 @@ export class RealmModules {
     return file ?? { status };
   }
 
-  // `join` is false to parse again rather than wait for a parse in the cache.
+  // `retried` is true for the second attempt at a parse that failed.
   async #parse(
     url: string,
     source: string,
     parseModule?: ModuleParser,
-    join = true,
+    retried = false,
   ): Promise<ModuleIR> {
     let identifier = this.#args.virtualNetwork.unresolveURL(url);
     let key = `${computeContentHash(source)} ${identifier}`;
-    let cached = join ? this.#irs.get(key) : undefined;
+    let failed = this.#failed.get(key);
+    if (failed && failed.until > Date.now()) {
+      throw failed.error;
+    }
+    this.#failed.delete(key);
+    let cached = this.#irs.get(key);
     if (cached && parseModule && !this.#parsed.has(cached)) {
       cached = undefined;
     }
@@ -333,17 +346,25 @@ export class RealmModules {
     try {
       return await ir;
     } catch (error) {
+      // A module that doesn't parse gets an IR holding its `parseError`, so a
+      // rejection is the parser's own failure: a pool thread that ran out of
+      // memory or time, or one that died and failed every job on it, some of
+      // them another module's. So a failed parse is tried once more, and the
+      // reads that waited for it all wait for that one. When it fails too,
+      // later reads fail at once until `FAILED_PARSE_MS` has passed, rather
+      // than hold a thread with another attempt.
       if (this.#irs.get(key) === ir) {
         this.#irs.delete(key);
       }
-      if (!cached) {
-        throw error;
+      if (!retried) {
+        return await this.#parse(url, source, parseModule, true);
       }
-      // A module that doesn't parse gets an IR holding its `parseError`, so a
-      // rejection is the parser's own failure, such as a pool thread that
-      // died and failed every job on it. This read joined another's parse, so
-      // it tries once with its own.
-      return await this.#parse(url, source, parseModule, false);
+      this.#failed.delete(key);
+      this.#failed.set(key, { error, until: Date.now() + FAILED_PARSE_MS });
+      if (this.#failed.size > this.#maxCachedIRs) {
+        this.#failed.delete(this.#failed.keys().next().value!);
+      }
+      throw error;
     }
   }
 
