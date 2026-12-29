@@ -15,8 +15,9 @@
 // trusted past its reach is worse than none. It covers the engine behaviors
 // reachable from plain Node: tag dispatch, every derive refusal and every
 // allowed form, the aggregate-collect rules, the blank-input table, sentinel
-// versus non-sentinel failure, the date-function zone sweep, memoization modes,
-// `{ as: … }` shapes, and self-enumeration. Two things it cannot check:
+// versus non-sentinel failure, the date-function zone sweep, the default
+// memoization, `{ as: … }` shapes, and self-enumeration. `bxl.with` is covered
+// by `expression-factory.ts` instead. Two things it cannot check:
 //
 //   - Prose. A `shows()` snippet proves the example is still on the page, not
 //     that the sentence around it still says the right thing. The reason
@@ -672,6 +673,20 @@ check('the collect rule is only for the argument that iterates', () => {
   );
 });
 
+check('some field names need the dot form', () => {
+  shows('`Not` gives `false` with no error');
+  strictEqual(bxl`Not`.call({ not: 'v' }), false);
+  shows('Write `.end`, `.x`, `.q1`, `.URL` and `.not`');
+  const card = { end: 'a', x: 'b', q1: 'c', URL: 'd', not: 'e' };
+  deepStrictEqual(bxl`[.end, .x, .q1, .URL, .not]`.call(card), [
+    'a',
+    'b',
+    'c',
+    'd',
+    'e',
+  ]);
+});
+
 check('a quoted label with no schema fails loudly', () => {
   shows(
     'A quoted multi-word label is text, and a path through one fails loudly',
@@ -950,6 +965,28 @@ check('the date conversions the skill shows give the right answers', () => {
   `);
   strictEqual(wholeDays.call({ startDate: start, endDate: end }), 30);
   strictEqual(wholeDays.call({ startDate: start, endDate: null }), null);
+
+  shows(
+    'it is a day out in some time zones when the clocks change between the two dates',
+  );
+  const original = process.env.TZ;
+  try {
+    // A date field holds local midnight, so the clock change between these two
+    // leaves them an hour short of 214 days apart.
+    process.env.TZ = 'Europe/London';
+    const summer = {
+      startDate: new Date(2026, 2, 1),
+      endDate: new Date(2026, 9, 1),
+    };
+    strictEqual(wholeDays.call(summer), 214);
+    strictEqual(
+      bxl`DATEVALUE(EndDate) - DATEVALUE(StartDate)`.call(summer),
+      213,
+    );
+  } finally {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  }
 
   shows('bxl(jq`[.notes[].createdAt | values] | max_by(tojson)`)');
   const latest = bxl(jq`[.notes[].createdAt | values] | max_by(tojson)`);
@@ -1275,7 +1312,8 @@ check('every repo path the skill cites exists', () => {
   }
   // The docs are cited by bare filename, relative to the `packages/bxl/docs/`
   // entry above, so a rename there would otherwise slip through. A filename
-  // that is a link's text names a file in boxel-skills instead.
+  // that is a link's text names a file in boxel-skills, which
+  // the next case checks.
   for (const doc of Array.from(
     skill.matchAll(/(?<!\[)`([a-z-]+\.md)`/g),
     (match) => match[1],
@@ -1283,6 +1321,15 @@ check('every repo path the skill cites exists', () => {
     ok(
       existsSync(join(REPO_ROOT, 'packages/bxl/docs', doc)),
       `the skill cites a missing packages/bxl/docs/${doc}`,
+    );
+  }
+});
+
+check('every file the skill links exists in the release', () => {
+  for (const [, target] of skill.matchAll(/\]\((\.\.?\/[^)#\s]+)/g)) {
+    ok(
+      existsSync(join(SKILL_PATH, '..', target)),
+      `the skill links a missing ${target}`,
     );
   }
 });
