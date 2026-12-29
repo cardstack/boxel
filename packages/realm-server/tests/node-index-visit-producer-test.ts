@@ -254,6 +254,13 @@ const UNCOMPARED_CARDS: Record<string, { data: LooseCardResource }> = {
     {},
     { clock: '../clocks/now', owner: '../people/ann' },
   ),
+  // Links to a card whose own type holds a compound field.
+  'watches/badge.json': card(
+    '../watch',
+    'Watch',
+    {},
+    { clock: '../badges/named' },
+  ),
   'faulty/slow.json': card('../faulty', 'Slow'),
 };
 
@@ -518,6 +525,42 @@ module(basename(import.meta.filename), function (hooks) {
       (await depsAfter('orders/linked.json', 'people/ann.json')).sort(),
       alone.sort(),
     );
+  });
+
+  test('the definitions a visit names don’t depend on the cards visited before', async function (assert) {
+    await visits.withLinks(async (links) => {
+      let namedBy = async (
+        producer: ReturnType<typeof visits.nodeProducer>,
+        file: string,
+      ) =>
+        (await visits.visitInNode(producer, file, links)).definitions
+          .map(({ module, name }) => `${module}/${name}`)
+          .sort();
+      let shared = visits.nodeProducer();
+      let files = [...Object.keys(CARDS), 'watches/badge.json'];
+      for (let file of files) {
+        await namedBy(shared, file);
+      }
+      for (let file of files) {
+        assert.deepEqual(
+          await namedBy(shared, file),
+          await namedBy(visits.nodeProducer(), file),
+          file,
+        );
+      }
+      assert.true(
+        (await namedBy(shared, 'watches/badge.json')).includes(
+          `${REALM}price/Price`,
+        ),
+        'a linked card’s compound type is named',
+      );
+      assert.false(
+        (await namedBy(shared, 'people/ann.json')).includes(
+          `${REALM}city/City`,
+        ),
+        'the type of a link that is only stored isn’t',
+      );
+    });
   });
 
   test('names the fields whose formulas failed', async function (assert) {

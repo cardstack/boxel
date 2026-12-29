@@ -230,6 +230,39 @@ await check(
   },
 );
 
+await check(
+  'a formula that goes over a limit says which one, and one that fails otherwise names none',
+  async () => {
+    const evaluate = async (source: string) =>
+      await createLinkedEvaluationPass(memoryReader({}).reader, {
+        runtimeLimits: { maxSteps: 5_000 },
+      }).evaluateField(
+        {
+          id: 'x/1',
+          type: {
+            fields: {
+              bad: { type: 'contains', computed: { mode: 'jq', source } },
+            },
+          },
+          fields: {},
+        },
+        'bad',
+      );
+    for (const [source, limit] of [
+      ['[range(100000)] | length', 'maxSteps'],
+      ['"x" * 1000000000 | length', 'maxAllocation'],
+      ['"a" | test("(?:a{0,1000}){0,1000}")', 'regexSize'],
+      ['"a" | test("(")', undefined],
+      ['"a" | tonumber', undefined],
+    ] as const) {
+      const result = await evaluate(source);
+      strictEqual(result.value, null, source);
+      strictEqual(result.reason, 'evaluation-error', source);
+      strictEqual(result.limit, limit, `${source}: ${result.error}`);
+    }
+  },
+);
+
 await check('one memo is shared across two cards in a pass', async () => {
   const { reader, reads } = memoryReader({ 'c/alice': alice, 'c/usa': usa });
   const p = createLinkedEvaluationPass(reader);

@@ -42,6 +42,15 @@
 // realms also removes the history of a realm deleted while no task read its
 // event, such as while the task was down.
 //
+// A realm's cursor only moves forward, except when `scripts/restore.ts`
+// points a stalled realm at a repo restored from a backup and moves its cursor
+// back. The script's `restore:` notification makes the task drop the realm's
+// recorder and load the realms again; and whenever a load, or a recorder
+// about to start, finds a realm's cursor behind the one the task last read
+// for it, the consumer's position moves back to it, so the realm's events
+// after it are read again before any event is handed to the realm. Background
+// work doesn't start a recorder for such a realm until a load has done that.
+//
 // The loop exits rather than run degraded: a lost lease or a query that fails
 // ends `run()` with the error, and the process exits non-zero. A lost
 // listening connection doesn't: the adapter reopens it with backoff, and
@@ -68,6 +77,8 @@ import {
   Consumer,
   currentHorizon,
   positionOfCursors,
+  comparePositions,
+  type ReadPosition,
   type RealmRecorder,
 } from './consumer.ts';
 import { cursorsOf, loadRecordedRealms, type RecordedRealm } from './realms.ts';
@@ -96,6 +107,10 @@ const log = logger('realm-historian');
 // on with a gap to record, before its id: the trigger that sets
 // `gap_pending` sends it.
 const GAP_NOTIFICATION_PREFIX = 'gap:';
+
+// The journal channel's payload for a realm `scripts/restore.ts` pointed at a
+// restored repo, before its id.
+const RESTORE_NOTIFICATION_PREFIX = 'restore:';
 
 export interface HistorianOptions {
   db: PgAdapter;
@@ -184,6 +199,12 @@ export class Historian {
   // again.
   #unexplained = '';
   #realmsStale = true;
+  // The furthest cursor the task has read for each realm it records, from a
+  // load of the realms or before a recorder starts, to tell a cursor moved
+  // back by a restore.
+  #knownCursors = new Map<string, ReadPosition>();
+  // The realms a `restore:` notification named since the last load.
+  #restored = new Set<string>();
   #consumer: Consumer | undefined;
   #stopped = false;
   #failure: Error | undefined;
@@ -210,9 +231,24 @@ export class Historian {
     this.#background = new BackgroundScheduler({
       ...options.background,
       // A realm the last load dropped, such as one whose recording was turned
-      // off while a job's `isDue` ran, gets no recorder.
-      recorderFor: (realm) =>
-        this.#realms.has(realm.id) ? this.#recorderOf(realm) : undefined,
+      // off while a job's `isDue` ran, gets no recorder. Nor does a realm
+      // whose cursor a restore moved back, until a load has moved the
+      // consumer back too: the job is tried again later.
+      recorderFor: async (realm) => {
+        if (!this.#realms.has(realm.id)) {
+          return undefined;
+        }
+        if (!this.#recorders.has(realm.id)) {
+          let cursor = await this.#cursorOf(realm);
+          if (cursor && this.#movedBack(realm.id, cursor)) {
+            this.#restored.add(realm.id);
+            this.#realmsStale = true;
+            this.#wakeUp();
+            return undefined;
+          }
+        }
+        return this.#recorderOf(realm);
+      },
     });
   }
 
@@ -450,14 +486,20 @@ export class Historian {
   }
 
   // Loads the realms of the held shards. The consumer's position only
-  // advances, with one exception: a shard gained while the task runs brings
-  // realms whose cursors may lie behind the position, so the position moves
-  // back to the lowest of them, and their recorders ignore what they already
-  // recorded. A realm enabled in a shard the task already held starts from
-  // the events after the position; its earlier history is the backfill's.
+  // advances, with two exceptions: a shard gained while the task runs brings
+  // realms whose cursors may lie behind the position, and a restore moves a
+  // realm's cursor back, so the position moves back to the lowest of those
+  // cursors, and the recorders ignore what they already recorded. A realm
+  // enabled in a shard the task already held starts from the events after
+  // the position; its earlier history is the backfill's.
   async #loadRealms(): Promise<void> {
     let { db, realmsRoot, lease, heartbeat } = this.#options;
     let held = new Set(this.#lease.held);
+    // Taken before the first query, so a restore or a wakeup that arrives
+    // while the realms are read makes the next turn load them again.
+    let restored = this.#restored;
+    this.#restored = new Set();
+    this.#realmsStale = false;
     let horizon = await currentHorizon(db);
     heartbeat.beat();
     this.#realms = await loadRecordedRealms({
@@ -473,9 +515,23 @@ export class Historian {
         this.#drop(id, recorder);
       }
     }
+    // A restored realm's recorder, stalled or holding the lost repo's HEAD, is
+    // replaced by one that loads the restored state.
+    let movedBack: ReadPosition[] = [];
+    for (let realm of this.#realms.values()) {
+      if (restored.has(realm.id) || this.#movedBack(realm.id, realm.cursor)) {
+        let recorder = this.#recorders.get(realm.id);
+        if (recorder) {
+          this.#drop(realm.id, recorder);
+        }
+        movedBack.push(realm.cursor);
+      }
+    }
+    this.#knownCursors = new Map(
+      [...this.#realms.values()].map((realm) => [realm.id, realm.cursor]),
+    );
     this.#background.setRealms(this.#realms);
     await this.#removeDeletedHistories(held);
-    this.#realmsStale = false;
     if (!this.#consumer) {
       let cursors = cursorsOf(this.#realms.values());
       let position =
@@ -499,8 +555,9 @@ export class Historian {
       let gained = [...this.#realms.values()].filter(
         (realm) => !this.#loadedShards.has(realm.shard),
       );
-      if (gained.length > 0) {
-        this.#consumer.rewindTo(positionOfCursors(cursorsOf(gained)));
+      let rewinds = [...cursorsOf(gained), ...movedBack];
+      if (rewinds.length > 0) {
+        this.#consumer.rewindTo(positionOfCursors(rewinds));
       }
       log.info(`recording ${this.#realms.size} realm(s)`);
     }
@@ -524,7 +581,48 @@ export class Historian {
     if (!realm) {
       return undefined;
     }
+    if (!this.#recorders.has(realmId)) {
+      await this.#rewindIfMovedBack(realm);
+    }
     return this.#recorderOf(realm);
+  }
+
+  // Whether the realm's cursor is behind the furthest the task has read for
+  // it, as only a restore leaves it.
+  #movedBack(realmId: string, cursor: ReadPosition): boolean {
+    let known = this.#knownCursors.get(realmId);
+    return known !== undefined && comparePositions(cursor, known) < 0;
+  }
+
+  // Reads the realm's cursor before a recorder starts for it, which reads the
+  // same cursor, and moves the consumer's position back to it when a restore
+  // moved it back, so the poll reads the realm's events after it again before
+  // it hands over the event in hand. This covers a restore whose
+  // notification the task missed, for a realm it has no recorder for.
+  async #rewindIfMovedBack(realm: RecordedRealm): Promise<void> {
+    let cursor = await this.#cursorOf(realm);
+    if (!cursor) {
+      return;
+    }
+    if (this.#movedBack(realm.id, cursor)) {
+      log.info(
+        `the cursor of ${realm.url} moved back to xid ${cursor.xid}, seq ${cursor.seq}; reading its events again`,
+      );
+      this.#consumer?.rewindTo(cursor);
+    }
+    this.#knownCursors.set(realm.id, cursor);
+  }
+
+  // The realm's cursor in Postgres, or undefined once it records no history.
+  async #cursorOf(realm: RecordedRealm): Promise<ReadPosition | undefined> {
+    let [row] = await this.#options.db.execute(
+      `SELECT cursor_xid::text AS cursor_xid, cursor_seq::text AS cursor_seq
+       FROM realm_history_state WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    return row
+      ? { xid: row.cursor_xid as string, seq: Number(row.cursor_seq) }
+      : undefined;
   }
 
   // The realm's recorder, started if it has none. Undefined once the task
@@ -692,17 +790,26 @@ export class Historian {
   // when the realm's shard is held. A gap's names a realm whose recording was
   // turned back on, which may write nothing to bring it in: a realm not
   // loaded makes the next turn load the realms again, and a loaded one gets
-  // a reconcile pass now, either of which records the gap.
+  // a reconcile pass now, either of which records the gap. A restore's names
+  // a realm whose cursor moved back: the next turn loads the realms again,
+  // which replaces its recorder and reads its events again.
   #onNotification(payload: string): void {
     let gapOf = payload.startsWith(GAP_NOTIFICATION_PREFIX)
       ? payload.slice(GAP_NOTIFICATION_PREFIX.length)
       : undefined;
-    let realmId = gapOf ?? payload;
+    let restoredOf = payload.startsWith(RESTORE_NOTIFICATION_PREFIX)
+      ? payload.slice(RESTORE_NOTIFICATION_PREFIX.length)
+      : undefined;
+    let realmId = gapOf ?? restoredOf ?? payload;
     if (
       realmId !== '' &&
       !this.#lease.holds(shardOf(realmId, this.#options.lease.shardCount))
     ) {
       return;
+    }
+    if (restoredOf !== undefined) {
+      this.#restored.add(restoredOf);
+      this.#realmsStale = true;
     }
     if (gapOf !== undefined) {
       if (this.#realms.has(gapOf)) {

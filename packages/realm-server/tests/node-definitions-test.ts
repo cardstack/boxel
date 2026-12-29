@@ -1348,6 +1348,7 @@ module(basename(import.meta.filename), function (hooks) {
         due: false,
       });
 
+      let editedAt = Date.now();
       await edit('visit.gts', visitSource('Appointment'));
       assert.deepEqual(
         await trust(`${clinic}visit.gts`, 'Visit'),
@@ -1359,10 +1360,15 @@ module(basename(import.meta.filename), function (hooks) {
       onRendered = (_url, response) => withoutSearchable(response);
       await runShadowJob(true, clinic, `${clinic}visit.gts`);
       assert.strictEqual((await verdicts(clinic))[0].verdict, 'mismatch');
-      assert.deepEqual(await trust(`${clinic}visit.gts`, 'Visit'), {
-        trusted: false,
-        reason: 'mismatch',
-      });
+      let { sourcesChangedAt, ...rest } = (await trust(
+        `${clinic}visit.gts`,
+        'Visit',
+      )) as { sourcesChangedAt?: number };
+      assert.deepEqual(rest as any, { trusted: false, reason: 'mismatch' });
+      assert.true(
+        sourcesChangedAt! >= editedAt,
+        'it says when the sources it was trusted through changed',
+      );
     });
 
     test('a rebuild that fails leaves readers the tab entry they had', async function (assert) {

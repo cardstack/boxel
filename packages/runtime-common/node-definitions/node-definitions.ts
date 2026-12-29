@@ -29,6 +29,7 @@ import {
 import { lowerOperationDeclarations } from '../card-operations/index.ts';
 import { computeContentHash } from '../content-hash.ts';
 import { moduleFrom, type CodeRef } from '../code-ref.ts';
+import type { DefinitionCacheEntries } from '../definition-lookup.ts';
 import { resolveDefinition } from '../definition-resolver/resolve.ts';
 import type {
   LowerOperations,
@@ -555,6 +556,47 @@ export class NodeDefinitions {
       : undefined;
   }
 
+  // Whether a realm on this server holds a module.
+  async isServed(moduleURL: string): Promise<boolean> {
+    return (await this.#modules.owningRealm(moduleURL)) !== undefined;
+  }
+
+  // The definition of a class its module doesn't export, read as the owner of
+  // the realm that holds the module its ref starts from. `declaredAs` is the
+  // same for every ref that names the class. Undefined when it can't be built.
+  async unexportedDefinition(
+    codeRef: CodeRef,
+  ): Promise<
+    { definition: ResolvedDefinition; declaredAs?: string } | undefined
+  > {
+    let realm = await this.#modules.owningRealm(moduleFrom(codeRef));
+    if (!realm) {
+      return undefined;
+    }
+    let read = await this.#resolveUnexported(codeRef, (module) =>
+      this.#modules.read(module, realm.ownerUserId),
+    );
+    return 'definition' in read
+      ? { definition: read.definition, declaredAs: read.declaredAs }
+      : undefined;
+  }
+
+  // The entries modules of a realm have in the cache, by module. It builds none.
+  async cachedEntries(
+    moduleURLs: string[],
+    realmURL: string,
+  ): Promise<DefinitionCacheEntries> {
+    let realm = await this.#modules.owningRealm(realmURL);
+    return realm
+      ? await this.lookup.getCachedDefinitionsBatch({
+          moduleUrls: moduleURLs,
+          cacheScope: realm.cacheScope,
+          authUserId: realm.cacheUserId,
+          resolvedRealmURL: realmURL,
+        })
+      : {};
+  }
+
   // What an index visit reads definitions and modules through, as `userId`: a
   // module that user can't read answers as if it weren't there.
   definitionsFor(userId: string): VisitDefinitions {
@@ -628,7 +670,7 @@ export class NodeDefinitions {
   async #resolveUnexported(
     codeRef: CodeRef,
     lookupModule: ResolverContext['lookupModule'],
-  ): Promise<DefinitionRead> {
+  ): Promise<DefinitionRead & { declaredAs?: string }> {
     let reached = new Map<string | undefined, ModuleIR | 'missing'>();
     let resolved = await resolveDefinition(codeRef, {
       lookupModule: async (identifier) => {
@@ -645,7 +687,7 @@ export class NodeDefinitions {
       lowerOperations: lowerOperationDeclarations as LowerOperations,
     });
     if (resolved && 'definition' in resolved) {
-      return { built: true, definition: resolved.definition };
+      return { built: true, ...resolved };
     }
     let module = trimExecutableExtension(moduleFrom(codeRef));
     return {
