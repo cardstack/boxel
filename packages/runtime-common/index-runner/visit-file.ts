@@ -598,7 +598,7 @@ export async function renderFileForIndexing({
     fileExtract: indexResponse.fileExtract,
     fileRender: fileRenderResult,
     pageUnusableError,
-    diagnostics,
+    diagnostics: { ...diagnostics, visitStartedAt: fileRead.startedAt },
   };
 }
 

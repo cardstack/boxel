@@ -148,10 +148,12 @@ module(basename(import.meta.filename), function (hooks) {
           @field regex = contains(StringField, { computeVia: bxl(jq\`"aa" | sub("(?:a{0,1000}){0,1000}"; "b")\`) });
         }
       `,
+      // A file with the name of a module.
+      'person.json': '{"about": "people"}',
       'mango.json': personDoc('Mango'),
       'vangogh.json': personDoc('Van Gogh'),
       'frida.json': personDoc('Frida'),
-      'pair.json': cardOf('Pair', {}, { friend: './frida' }),
+      'pair.json': cardOf('Pair', {}, { friend: './frida.json' }),
       'slow.json': cardOf('Slow'),
       'oversized.json': cardOf('Oversized'),
     },
@@ -673,6 +675,61 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(event.differences, ['search_doc firstName']);
       assert.notOk(/Secret|Van Gogh/.test(JSON.stringify(events())));
       assert.strictEqual(await boxelIndexFingerprint(), before);
+    });
+
+    test('a job whose files all have no row completes', async function (assert) {
+      assert.deepEqual(await checkRowsOf(`${testRealm}missing.json`), []);
+      let [{ status }] = await shadowJobs();
+      assert.strictEqual(status, 'resolved');
+    });
+
+    test('a file that changed but kept its modified time is superseded', async function (assert) {
+      await dbAdapter.execute(
+        `update boxel_index
+            set search_doc = jsonb_set(search_doc, '{contentHash}', '"other"')
+          where url = $1 and type = 'file'`,
+        { bind: [`${testRealm}person.gts`] },
+      );
+      let [row] = await checkRowsOf(`${testRealm}person.gts`);
+      assert.deepEqual([row.verdict, row.reason], ['superseded', 'file-moved']);
+    });
+
+    test('an error row whose file changed while the row waited to be written is superseded', async function (assert) {
+      await dbAdapter.execute(
+        `update boxel_index i
+            set diagnostics = jsonb_set(
+              i.diagnostics, '{visitStartedAt}',
+              to_jsonb((f.last_modified::bigint - 1) * 1000))
+           from boxel_index f
+          where i.url = $1 and i.type = 'instance'
+            and f.url = i.url and f.type = 'file'`,
+        { bind: [oversized] },
+      );
+      let [row] = await checkRowsOf(oversized);
+      assert.deepEqual([row.verdict, row.reason], ['superseded', 'file-moved']);
+    });
+
+    test('a superseded row has the reason that superseded it, not one of an allowed difference', async function (assert) {
+      await dbAdapter.execute(
+        `update boxel_index
+            set search_doc = jsonb_set(search_doc, '{greeting}', '"Hi Diego"')
+          where url = $1 and type = 'instance'`,
+        { bind: [pair] },
+      );
+      await dbAdapter.execute(
+        `update boxel_index set generation = generation + 1 where url = $1`,
+        { bind: [`${testRealm}frida.json`] },
+      );
+      let [row] = await checkRowsOf(pair);
+      assert.strictEqual(
+        row.differences![0].code,
+        'loaded-link-spelling',
+        'an allowed difference comes first',
+      );
+      assert.deepEqual(
+        [row.verdict, row.reason],
+        ['superseded', 'stale-same-realm-read'],
+      );
     });
 
     test('a row written again during the check is superseded', async function (assert) {

@@ -10,7 +10,6 @@ import {
   RealmPaths,
   rri,
   verdictCoversRow,
-  type Diagnostics,
   type JobInfo,
   type LooseCardResource,
   type NodeIndexVisitTimings,
@@ -19,6 +18,7 @@ import {
 import {
   compareFileResults,
   compareIndexResults,
+  supersedingCodes,
   type CompareIndexResultsOptions,
   type IndexResultDifference,
   type IndexResultVerdict,
@@ -411,19 +411,18 @@ function isBuiltFrom(
     return row.last_modified === lastModified;
   }
   // An error row doesn't say what file it came from, only when. Modified times
-  // are in whole seconds.
-  let startedAt = visitStartOf(row.diagnostics);
-  return startedAt === undefined || lastModified <= startedAt / 1000;
+  // are in whole seconds. A visit that failed outright has no start.
+  let { visitStartedAt, indexedAt } = row.diagnostics ?? {};
+  let builtAt = visitStartedAt ?? indexedAt;
+  return builtAt === undefined || lastModified <= builtAt / 1000;
 }
 
-// When the browser visit that built a row started.
-function visitStartOf(diagnostics: Diagnostics | null): number | undefined {
-  let { indexedAt, indexVisitClientMs, totalElapsedMs } = diagnostics ?? {};
-  return indexedAt === undefined
-    ? undefined
-    : indexedAt -
-        (indexVisitClientMs?.indexVisit ?? totalElapsedMs ?? 0) -
-        (indexVisitClientMs?.bookkeeping ?? 0);
+// The hash of the file a row was built from. An error row keeps an older one's.
+function contentHashOf(
+  row: Pick<IndexRow, 'has_error' | 'search_doc'> | undefined,
+): unknown {
+  let searchDoc = row?.search_doc as { contentHash?: string } | null;
+  return row?.has_error ? undefined : searchDoc?.contentHash;
 }
 
 class RowComparer {
@@ -485,11 +484,18 @@ class RowComparer {
     let { virtualNetwork } = this.#context;
     let verdict: IndexResultVerdict = 'match';
     let differences: IndexResultDifference[] = [];
+    // A file written twice in a second can keep its modified time.
+    let [browserHash, nodeHash] = [committed.file, nodeRows.file].map(
+      contentHashOf,
+    );
+    if (browserHash && nodeHash && browserHash !== nodeHash) {
+      return superseded('file-moved');
+    }
     if (committed.instance && nodeRows.instance) {
       let { diagnostics, generation } = committed.instance;
       let browser = {
         ...cardResultOf(committed.instance, virtualNetwork),
-        visitStartedAt: visitStartOf(diagnostics),
+        visitStartedAt: diagnostics?.visitStartedAt,
         indexedAt: diagnostics?.indexedAt,
         generation,
       };
@@ -504,7 +510,9 @@ class RowComparer {
       differences = [{ column: 'pristine_doc', path: '' }];
     }
     if (verdict === 'superseded') {
-      let code = differences.find(({ code }) => code)?.code;
+      let code = differences.find(({ code }) =>
+        supersedingCodes.has(code),
+      )?.code;
       return { verdict, differences, reason: code ?? 'file-moved' };
     }
 

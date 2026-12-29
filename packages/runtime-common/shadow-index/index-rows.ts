@@ -1,6 +1,7 @@
 import { param, type Expression, type Querier } from '../expression.ts';
 import {
   addExplicitParens,
+  hasExecutableExtension,
   separatedByCommas,
   type DependencyIndexRow,
   type Diagnostics,
@@ -135,6 +136,9 @@ export async function readGenerations(
   realmURL: string,
   urls: readonly string[],
 ): Promise<Map<string, number>> {
+  if (urls.length === 0) {
+    return new Map();
+  }
   let rows = (await querier([
     `SELECT url, type, generation FROM boxel_index
      WHERE is_deleted IS NOT TRUE AND realm_url =`,
@@ -164,12 +168,19 @@ export async function readModuleHashes(
     return new Map();
   }
   let rows = (await querier([
-    `SELECT file_alias, search_doc->>'contentHash' AS hash FROM boxel_index
+    `SELECT url, file_alias, search_doc->>'contentHash' AS hash FROM boxel_index
      WHERE is_deleted IS NOT TRUE AND type = 'file' AND`,
     ...isAnyOf('file_alias', modules),
-  ] as Expression)) as { file_alias: string; hash: string | null }[];
+  ] as Expression)) as {
+    url: string;
+    file_alias: string;
+    hash: string | null;
+  }[];
   return new Map(
-    rows.flatMap(({ file_alias, hash }) => (hash ? [[file_alias, hash]] : [])),
+    // `person.json` has the alias `person.gts` has.
+    rows.flatMap(({ url, file_alias, hash }) =>
+      hash && hasExecutableExtension(url) ? [[file_alias, hash]] : [],
+    ),
   );
 }
 
