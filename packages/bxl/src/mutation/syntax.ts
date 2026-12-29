@@ -703,10 +703,9 @@ export function printMutationAst(node: ExpressionAst): string {
       return '.';
     case 'num':
       // A literal past the double range (`1e400`) parses to Infinity, which
-      // has no literal of its own; `1e1000` reads back as the same value.
-      if (node.value === Infinity) return '1e1000';
-      if (node.value === -Infinity) return '-1e1000';
-      return String(node.value);
+      // has no literal of its own; `1e1000` reads back as the same value. A
+      // negative literal parses as a unary minus, which prints its own sign.
+      return node.value === Infinity ? '1e1000' : String(node.value);
     case 'bool':
       return String(node.value);
     case 'null':
