@@ -414,7 +414,8 @@ function insertExplicitBulkDots(source: string): string {
 
 /**
  * Split a location at its first `[*` outside a string: the path before it,
- * the predicate inside it (empty for `[*]`), and the text after its `]`.
+ * the predicate inside it (empty for `[*]`), and the text after its `]`. A
+ * location has at most one `[*`.
  */
 function splitBulkLocation(
   source: string,
@@ -493,7 +494,12 @@ function solidifiedBulkLocation(source: string): string {
   if (!bulk) return source;
   const { base, predicate, suffix } = bulk;
   return `${base}[]${predicate ? `|select(${predicate})` : ''}${
-    !suffix ? '' : suffix.startsWith('|') ? suffix : `|${suffix}`
+    !suffix
+      ? ''
+      : suffix.startsWith('|')
+        ? suffix
+        : // `|[0]` would be an array, not an index.
+          `|${suffix.startsWith('[') ? '.' : ''}${suffix}`
   }`;
 }
 
@@ -559,6 +565,31 @@ const PATH_STEP_TYPES: ReadonlySet<string> = new Set([
   'slice',
 ]);
 
+/** `E as $x | N`: the one binding form the printer writes back. */
+function simpleBinding(
+  node: ExpressionAst,
+): { expr: ExpressionAst; name: string; next: ExpressionAst } | undefined {
+  if (node.type !== 'varDeclaration' || node.destructuring.length !== 1) {
+    return undefined;
+  }
+  const target = node.destructuring[0]!;
+  return target.type === 'var'
+    ? { expr: node.expr, name: target.name, next: node.next }
+    : undefined;
+}
+
+/**
+ * How many iterators a location's path steps through, counting those inside
+ * a binding's body but not in the value it binds.
+ */
+function pathIteratorCount(node: ExpressionAst): number {
+  return locationSteps(node).reduce((count, step) => {
+    const binding = simpleBinding(step.node);
+    if (binding) return count + pathIteratorCount(binding.next);
+    return count + (step.node.type === 'iterator' ? 1 : 0);
+  }, 0);
+}
+
 /**
  * Print a bulk location with its `[*` marker, which the stored program needs
  * to read back as bulk: the lowered `x[] | select(p)` would read back as a
@@ -570,18 +601,27 @@ function printBulkLocation(
   node: ExpressionAst,
   iteratorsBefore: number,
 ): string {
-  if (
-    node.type === 'varDeclaration' &&
-    node.destructuring.length === 1 &&
-    node.destructuring[0]?.type === 'var'
-  ) {
-    return `${postfixBase(node.expr)} as ${node.destructuring[0].name}|${printBulkLocation(node.next, iteratorsBefore)}`;
-  }
   const steps = locationSteps(node);
   let seen = 0;
-  const at = steps.findIndex(
-    (step) => step.node.type === 'iterator' && seen++ === iteratorsBefore,
-  );
+  let at = -1;
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index]!;
+    const binding = simpleBinding(step.node);
+    if (binding) {
+      // A binding scopes over the rest of the path, so the steps after it
+      // move into its body.
+      const before = buildLocationSteps(steps.slice(0, index));
+      const body = buildLocationSteps([
+        { node: binding.next, on: () => binding.next },
+        ...steps.slice(index + 1),
+      ])!;
+      return `${before ? `${printMutationAst(before)}|` : ''}${postfixBase(binding.expr)} as ${binding.name}|${printBulkLocation(body, iteratorsBefore - seen)}`;
+    }
+    if (step.node.type === 'iterator' && seen++ === iteratorsBefore) {
+      at = index;
+      break;
+    }
+  }
   if (at < 0) {
     throw new Error('Cannot find the bulk [* …] step in the location.');
   }
@@ -597,7 +637,8 @@ function printBulkLocation(
     : base.type === 'binary' && base.operator === '|'
       ? `${printMutationAst(base.left)}|${postfixBase(base.right)}`
       : postfixBase(base);
-  // A `[*` predicate that does not start with `.` gains one when read back.
+  // Reading `[*` back puts a `.` ahead of a predicate that does not start
+  // with one, which would turn `(.a) or (.b)` into `.(.a) or (.b)`.
   const marker =
     predicate === undefined
       ? '[*]'
@@ -735,6 +776,11 @@ function normalizeLocationAst(node: ExpressionAst): ExpressionAst {
       left: normalizeLocationAst(node.left),
       right: normalizeLocationAst(node.right),
     };
+  }
+  // A readable predicate that reads a root field binds `. as $root` around
+  // the whole location.
+  if (node.type === 'varDeclaration') {
+    return { ...node, next: normalizeLocationAst(node.next) };
   }
   return node;
 }
@@ -1067,10 +1113,10 @@ function argument(
   let canonical = parsed.canonical;
   if (bulk) {
     const iteratorsBefore = bulk.base
-      ? locationSteps(
+      ? pathIteratorCount(
           parseExpression(closeOpenGroups(bulk.base), options, statement, true)
             .ast,
-        ).filter((step) => step.node.type === 'iterator').length
+        )
       : 0;
     try {
       canonical = printBulkLocation(parsed.ast, iteratorsBefore);
