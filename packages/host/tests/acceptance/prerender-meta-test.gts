@@ -144,7 +144,7 @@ module('Acceptance | prerender | meta', function (hooks) {
       });
       @field numOfPets = contains(StringField, {
         computeVia: bxl(
-          jq`js_string(if js_truthy(.pets) then js_length(.pets) else 0 end)`,
+          jq`js_string(if ((.pets | type) == "array") then js_length(.pets) else 0 end)`,
         ),
       });
     }

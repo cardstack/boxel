@@ -147,7 +147,7 @@ module('Integration | computeds', function (hooks) {
       @field firstName = contains(StringField);
       @field languagesSpoken = containsMany(StringField);
       @field reverseLanguagesSpoken = containsMany(StringField, {
-        computeVia: bxl(jq`.languagesSpoken | reverse`),
+        computeVia: bxl(jq`(js_spread(.languagesSpoken) | reverse)`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -173,7 +173,7 @@ module('Integration | computeds', function (hooks) {
       @field firstName = contains(StringField);
       @field languagesSpoken = containsMany(StringField);
       @field reverseLanguagesSpoken = containsMany(StringField, {
-        computeVia: bxl(jq`.languagesSpoken | reverse`),
+        computeVia: bxl(jq`(js_spread(.languagesSpoken) | reverse)`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -204,7 +204,7 @@ module('Integration | computeds', function (hooks) {
     class Family extends CardDef {
       @field people = containsMany(Person);
       @field reversePeople = containsMany(Person, {
-        computeVia: bxl(jq`.people | reverse`),
+        computeVia: bxl(jq`(js_spread(.people) | reverse)`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template><@fields.reversePeople /></template>
@@ -258,7 +258,7 @@ module('Integration | computeds', function (hooks) {
     class Family extends CardDef {
       @field people = containsMany(Person);
       @field reversePeople = containsMany(Person, {
-        computeVia: bxl(jq`.people | reverse`),
+        computeVia: bxl(jq`(js_spread(.people) | reverse)`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template><@fields.reversePeople /></template>

@@ -171,7 +171,9 @@ module('Acceptance | prerender | html', function (hooks) {
       @field friendsOfFriend = linksToMany(() => Person, {
         // A first friend that isn't loaded, or whose link is broken, reads as
         // null, and so do that friend's friends.
-        computeVia: bxl(jq`.friends[0].friends // []`),
+        computeVia: bxl(
+          jq`if (((.friends | type) == "array") and js_lt(0; js_length(.friends))) then (((js_index(.friends; 0)).friends) as $value | if $value == null then [] else $value end) else [] end`,
+        ),
       });
     }
 
