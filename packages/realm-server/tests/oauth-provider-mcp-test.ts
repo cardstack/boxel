@@ -595,6 +595,12 @@ module(basename(import.meta.filename), function (hooks) {
       );
     }
     assert.strictEqual(typeof events[0]?.resultBytes, 'number', 'a size');
+    let callIds = events.map(({ callId }) => callId);
+    assert.true(
+      callIds.every((id) => typeof id === 'string' && id.length > 0),
+      'each names the id its call shares with the lines of its procedures',
+    );
+    assert.notStrictEqual(callIds[0], callIds[1], 'one id per call');
     // A tool that may write has its input as a keyed hash; a call refused
     // for its scopes ran nothing, and has none.
     assert.ok(
@@ -608,6 +614,7 @@ module(basename(import.meta.filename), function (hooks) {
           latencyMs: _l,
           resultBytes: _r,
           message: _m,
+          callId: _c,
           inputHash: _h,
           ...rest
         }) => rest,

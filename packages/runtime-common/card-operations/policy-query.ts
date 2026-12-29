@@ -32,6 +32,10 @@ import {
   type MisreadingType,
 } from './policy.ts';
 import { lowerQueryOperation } from './query.ts';
+import {
+  noteGateDecision,
+  type GateOutcome,
+} from '../realm-procedures/call-telemetry.ts';
 
 // ============================================================================
 // What a realm's policy contributes to a search.
@@ -211,6 +215,15 @@ export class RealmAuthorityPolicyScopeError extends Error {
 // Each call is recorded on `boxel:operations` as one `policy-search-scope`
 // line: the realm, the grants that contributed a filter, and how long judging
 // them took (see `SearchScopeRecording`).
+const SCOPE_GATE_OUTCOME: Record<
+  PolicySearchScopeEvent['outcome'],
+  GateOutcome
+> = {
+  scoped: 'allow',
+  none: 'deny',
+  failed: 'error',
+};
+
 export async function policyQueryScope(
   core: OperationCore,
   invocation: {
@@ -228,6 +241,13 @@ export async function policyQueryScope(
   let record = (outcome: PolicySearchScopeEvent['outcome']) => {
     if (invocation.advisory) {
       return;
+    }
+    // The procedure call the search runs in reports this judgment on its own
+    // line, as the gate's: a scope that admits some cards as an allow, one
+    // that admits none as a denial, and a failure as a fault. An explain
+    // decides nothing for the call it runs in.
+    if (!invocation.hypothetical) {
+      noteGateDecision(SCOPE_GATE_OUTCOME[outcome], elapsedMs(started));
     }
     recordSafely('policy-search-scope', () =>
       emitPolicySearchScope({

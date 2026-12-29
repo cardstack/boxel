@@ -241,6 +241,7 @@ module(basename(import.meta.filename), function () {
         scopes: lookup.caller.scopes,
         oauthCaller: lookup.caller,
         requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        callId: 'test-call',
       };
       let access = inProcessRealmAccess(
         inProcessHostFor(dbAdapter, origin, async () => testRealm),

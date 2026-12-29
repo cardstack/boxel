@@ -407,6 +407,7 @@ module(basename(import.meta.filename), function (hooks) {
       scopes,
       oauthCaller,
       requester: requesterFromOAuthCaller(oauthCaller, MCP),
+      callId: 'test-call',
     };
     let access = inProcessRealmAccess(
       inProcessHostFor(dbAdapter, ORIGIN, async (url) =>

@@ -744,6 +744,7 @@ module(basename(import.meta.filename), function (hooks) {
         scopes,
         oauthCaller,
         requester: requesterFromOAuthCaller(oauthCaller, mcp),
+        callId: 'test-call',
       },
     );
     assert.true(isRealmRefusal(refused), JSON.stringify(refused));
