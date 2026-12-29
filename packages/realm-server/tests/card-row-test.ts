@@ -880,6 +880,23 @@ const CARDS: Record<string, { data: LooseCardResource }> = {
     '@cardstack/base/realm-config',
     'RealmConfig',
   ),
+  // A route is stored with only the keys it uses, and always with its link.
+  'computeds/routes.json': card(
+    '@cardstack/base/realm-config',
+    'RealmConfig',
+    {
+      hostRoutingRules: [
+        { path: '/', name: null, where: {}, routes: [] },
+        {
+          path: '/tags/:slug',
+          type: { module: '@cardstack/base/tag', name: 'default' },
+          match: { name: ':slug' },
+          routes: [{ path: '/old', redirectTo: '/tags', statusCode: 302 }],
+        },
+      ],
+    },
+    { 'hostRoutingRules.0.instance': link('./tag') },
+  ),
   'computeds/tag.json': card('@cardstack/base/tag', 'default', { name: 'T' }),
   'computeds/country.json': card('@cardstack/base/country', 'Country', {
     name: 'Norway',

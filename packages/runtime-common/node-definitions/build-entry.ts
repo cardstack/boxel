@@ -15,6 +15,7 @@ import {
 import type { ModuleIR } from '../module-ir/types.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
+import { definitionHash, sourceHash } from './definition-hashes.ts';
 
 // What a Node build stores for a module: this file shapes the entry, so
 // `indexer_version` hashes it, and everything it needs from outside the hash
@@ -59,6 +60,9 @@ export interface BuildEntryContext {
   depFor(identifier: ResolutionError['module']): string | undefined;
   // The internal key a `types` list and an entry's `definitions` use.
   keyFor(ref: CodeRef): string;
+  // Whether a module is one of the platform's, the base realm's, which a
+  // definition's source hash leaves out and its platform hash covers.
+  isPlatformModule(dep: string): boolean;
   lowerOperations: LowerOperations;
   lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
 }
@@ -77,6 +81,7 @@ export async function buildDefinitionEntry(
     readModule,
     depFor,
     keyFor,
+    isPlatformModule,
     lowerOperations,
     lookupIconModuleIR,
   }: BuildEntryContext,
@@ -138,17 +143,34 @@ export async function buildDefinitionEntry(
     let culprit = reached.get(depFor(error.module) ?? '');
     return errorEntry(error.message, failureStatus(culprit));
   }
+  // Every definition of the module is built from all it reached, so each
+  // records the same sources: the realms' in one hash, and the base realm's,
+  // which change only with a deploy, in another.
+  let hashOf = (platform: boolean) =>
+    sourceHash(
+      new Map(
+        [...reached]
+          .filter(([dep]) => isPlatformModule(dep) === platform)
+          .map(([dep, ir]) => [dep, ir === 'missing' ? ir : ir.contentHash]),
+      ),
+    );
+  let sources = hashOf(false);
+  let platformSources = hashOf(true);
   let definitions: DefinitionBuildResult['definitions'] = {};
   if ('definitions' in resolved) {
     for (let [name, entry] of Object.entries(resolved.definitions)) {
       if ('definition' in entry) {
+        let types = typesOf(entry.definition).map(keyFor);
         definitions[
           keyFor({ module: trimExecutableExtension(identifier), name })
         ] = {
           type: 'definition',
           definition: entry.definition,
           moduleURL: trimExecutableExtension(moduleURL),
-          types: typesOf(entry.definition).map(keyFor),
+          types,
+          sourceHash: sources,
+          platformHash: platformSources,
+          definitionHash: definitionHash(entry.definition, types),
         };
       }
     }

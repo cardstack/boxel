@@ -45,7 +45,9 @@ A profile must be active. If `boxel profile list` shows none, the user has to ru
 
 `push`, `pull`, `sync`, `watch start` and `ingest-card` still write a local checkpoint to `.boxel-history/` and print a deprecation notice the first time: local checkpoints are going away. The realm's own history (`/boxel-cli:realm-history`) replaces them, but it can't hold work that was never pushed.
 
-`push` and `pull` have their own `--delete` and `--dry-run` flags but no `--prefer-*` flags (they're one-directional). When in doubt, dry-run first.
+`push` and `pull` have their own `--delete` and `--dry-run` flags. `pull` also takes `--prefer-local` and `--prefer-remote` (below); `push` takes `--force`. When in doubt, dry-run first.
+
+`pull` protects local edits too. Before writing anything, it compares each local file it would overwrite, or delete under `--delete`, with the sync manifest. When any changed since the last `pull`, `push`, `sync` or `watch`, or the manifest never recorded it, pull writes nothing, lists the files and exits 1 (`--dry-run` lists them without failing). Reconcile with `boxel realm sync …`, or rerun the pull with `--prefer-local` to keep those files and pull the rest, or `--prefer-remote` to overwrite them. Either flag first commits the local files to `.boxel-history` and prints the command that restores one. A directory with no manifest has no record to compare against, so pull overwrites its files.
 
 `watch` protects local edits without a flag: by default any file whose local hash differs from the sync manifest is skipped (with a yellow `⚠ skipped …` line) instead of overwritten. The warning re-fires on every poll until the user reconciles via `boxel realm sync …` (e.g. `--prefer-newest`) or reruns watch with `--overwrite-local` to accept the remote.
 
@@ -55,6 +57,18 @@ A profile must be active. If `boxel profile list` shows none, the user has to ru
 - If the local copy changed too, push uploads nothing, lists the files and exits 1.
 
 Reconcile with `boxel realm sync …`, or rerun the push with `--force` to replace the realm's copies. For a file the realm deleted, delete the local copy to accept the deletion. Push also stops with exit 1, uploading nothing, when it can't read the realm's modification times: retry, since without them it can't tell which files changed on the realm. A directory with no manifest (never pulled, or populated by `git clone`) can't tell the two kinds of change apart, so push uploads every file there and replaces what the realm has.
+
+## After you write
+
+- `boxel realm push` has saved every file it uploaded when it exits 0. Never push again because a check failed or is pending: a second push of the same files changes nothing.
+- The realm doesn't lint what you push. Before pushing a `.gts` or `.ts`, run `boxel file lint <path> --realm <realm-url> --file <local-file> --fix` on it, which fixes what it can in the local file, then fix what it still reports.
+- Check the push: run `boxel realm wait-for-ready --realm <realm-url>`, then `boxel realm indexing-errors --realm <realm-url>`. A push names no write to check, so the list covers the whole realm, older errors included: look for the files you pushed and the cards that use them.
+- Neither command reports an index job that was cancelled or gave up, so both can pass when the push's own index job failed. If a pushed card doesn't show up in `boxel search`, its index job may have failed.
+- `wait-for-ready` exits 1 at once when the realm's first index failed, with the reason. Waiting longer won't help: show the user the reason.
+- On errors, fix the files locally, push again, and check again. After three rounds, stop and show the user what remains.
+- A `.gts` change reindexes every card of that type and everything that imports it, so its check takes longer and errors can appear on cards you didn't touch.
+- Search can miss what you just pushed. Run `boxel realm wait-for-ready` before `boxel search`.
+- To check one file you change, write it with `boxel file write` instead, which can check that one write; see `/boxel-cli:file-ops`.
 
 ## Pushing without realm events (`--no-realm-events`)
 
@@ -163,6 +177,8 @@ Pull files from a Boxel realm to a local directory
 
 - `--delete` — Delete local files that do not exist in the realm
 - `--dry-run` — Show what would be done without making changes
+- `--prefer-local` — Keep local files that changed since the last sync and pull the rest
+- `--prefer-remote` — Overwrite local files that changed since the last sync (checkpointed in .boxel-history first)
 - `--no-claude-skills` — Skip mirroring the realm's skills/ directory into the checkout's .claude/skills/ (env: BOXEL_DISABLE_CLAUDE_SKILLS_SYNC=1)
 - `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
 
