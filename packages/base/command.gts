@@ -350,6 +350,14 @@ export class RealmKeySharesResult extends CardDef {
   @field shares = containsMany(RealmKeyShareField);
 }
 
+// The workspace whose waiting automations to list, or, with `automation` (its
+// card id), that one automation alone. The code covers exactly the automations
+// listed, so it matches a popup opened for the same ones.
+export class WaitingAutomationApprovalsInput extends CardDef {
+  @field realm = contains(StringField);
+  @field automation = contains(StringField);
+}
+
 // The automations of a workspace that wait for key approvals the user can
 // give, each by its card and title.
 export class WaitingAutomationField extends FieldDef {

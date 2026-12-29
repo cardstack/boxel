@@ -27,6 +27,7 @@ import {
 } from '../index.ts';
 import { CardError, mergeErrorsByGeneration } from '../error.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
+import { recordedContentMetaFor } from '../file-meta.ts';
 import {
   readServedFile,
   type VisitedFileRead,
@@ -301,16 +302,18 @@ export async function readFileForIndexing({
       // are present — `extractAttributes` re-reads the stream unless it has
       // the hash and the size — so a partial lookup buys nothing. Absent
       // values (pre-hashing files, no-op rewrites) fall back to the
-      // prerenderer's own buffered read. Every file gets a file extract, so
-      // every read looks them up.
-      let fileContentHash: string | undefined;
-      let fileContentSize: number | undefined;
+      // prerenderer's own buffered read, and so does a record whose size
+      // isn't the size of the bytes just read: the file was replaced without
+      // the realm writing it, and forwarding the record would index the hash
+      // of the bytes it replaced. Every file gets a file extract, so every
+      // read looks them up.
       let contentMetaStart = Date.now();
-      let { contentHash, contentSize } = await batch.getContentMeta(localPath);
-      if (contentHash !== undefined && contentSize !== undefined) {
-        fileContentHash = contentHash;
-        fileContentSize = contentSize;
-      }
+      let recorded = recordedContentMetaFor(
+        await batch.getContentMeta(localPath),
+        fileRef.size,
+      );
+      let fileContentHash = recorded?.contentHash;
+      let fileContentSize = recorded?.contentSize;
       let endedAt = Date.now();
       readSteps.contentMeta = endedAt - contentMetaStart;
 
@@ -604,6 +607,7 @@ export async function produceIndexVisit({
   realmURL,
   fileRead,
   claimedAt,
+  reader,
   definitions,
   jobInfo,
   priority,
@@ -614,6 +618,7 @@ export async function produceIndexVisit({
   realmURL: URL;
   fileRead: IndexVisitFileRead;
   claimedAt: number;
+  reader: Reader;
   definitions: DefinitionLookup;
   jobInfo: JobInfo;
   priority: number;
@@ -631,6 +636,15 @@ export async function produceIndexVisit({
     realmURL,
     fileRead: { ...fileRead, lastModified },
     claimedAt,
+    openFile: async () => {
+      let file = await reader.readStream(url);
+      if (!file) {
+        let error = new CardError(`missing file ${url.href}`, { status: 404 });
+        error.deps = [url.href];
+        throw error;
+      }
+      return file.stream;
+    },
     definitions,
     jobInfo,
     priority,

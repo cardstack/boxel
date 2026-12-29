@@ -170,11 +170,20 @@ describe('boxel automations', () => {
     stubServer([waiting([1, 2, 3, 4, 5]), waiting([])]);
     let browser = browserEnding('done');
     let output = captureOutput();
+    let shownBeforeOpening = '';
     let result = await automationsApprove({
       profileManager: manager,
       realm: REALM,
-      openBrowserFn: browser.openBrowserFn,
+      openBrowserFn: async (url) => {
+        shownBeforeOpening = output.text();
+        return await browser.openBrowserFn(url);
+      },
     });
+    expect(shownBeforeOpening).toContain('• New call: Issue create');
+    expect(shownBeforeOpening).toContain('• GitHub calls per run: 40 (was 20)');
+    expect(shownBeforeOpening).toContain(
+      'Approve only if the Boxel page shows these changes and code K7-4QF.',
+    );
     expect(browser.opened).toHaveLength(1);
     let page = new URL(browser.opened[0]);
     expect(`${page.origin}${page.pathname}`).toBe(`${SECURE_ORIGIN}approve`);
@@ -189,9 +198,6 @@ describe('boxel automations', () => {
       stillWaiting: [],
       code: 'K7-4QF',
     });
-    expect(output.text()).toContain(
-      'Approve only if the Boxel page shows code K7-4QF.',
-    );
     expect(output.text()).toContain(
       'Approved on the Boxel page: 5 automations, code K7-4QF.',
     );

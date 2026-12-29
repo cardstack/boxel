@@ -80,6 +80,10 @@ export interface ClassIR {
   // local one, and the resolver finds its markup in the other module's
   // `icons`. Absent when inherited.
   icon?: { local: string } | Ref | Unread;
+  // The class's own `static captures`, by name in source order: whether each
+  // is the one that feeds the card's thumbnail. Nothing else in a declaration
+  // reaches the index row. Absent when the class declares none.
+  captures?: Record<string, { useAsThumbnail: boolean }> | Unread;
   // Declaration order.
   fields: FieldIR[];
   operations: OperationIR[];
@@ -192,6 +196,9 @@ export const unreadReasons = [
   'non-literal-display-name',
   // static icon isn't a reference
   'non-literal-icon',
+  // static captures isn't an object literal of named object literals, or its
+  // useAsThumbnail isn't true or false
+  'non-literal-captures',
   // [serialize], [deserialize], [queryableValue] or [formatQuery] outside the
   // base realm (ADR 065)
   'serializer-override',

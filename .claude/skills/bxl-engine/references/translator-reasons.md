@@ -416,11 +416,13 @@ or an array or object of literals, nested to any depth.
 - **A table is a constant only when every use of it is a known read.** `const`
   doesn't stop code from changing what a table holds, so `isTableOnlyRead`
   (`constants.ts`) goes through each place the declaring module, and each
-  module it is imported through, names the table. Property reads,
+  module it is imported through, names the table. `HelperTranslator` checks the
+  modules it is given as `others` too, as `convertRealm` does with its realm's. Property reads,
   comparisons, copies, `Object.keys`, `values` and `entries`, `for…of`, and
   methods such as `map`, `find` and `join` are reads. Any other use, such as
   passing the table to a function, returning it, storing it or naming it in a
   template, makes it a `free-variable`, whether or not it changes the table.
+  The reason's `changedAt` lists those uses.
   A primitive, or a table's property that holds one, can be used in any way.
 - **A lookup that may find nothing translates only where `null` does the
   same.** JavaScript gives `undefined` for a key the table lacks, and BXL
@@ -498,19 +500,27 @@ again.
 
 ## Where a translation can still differ
 
-These come from BXL's data model, and row parity will show them if they
-matter:
+These come from BXL's data model. Row parity shows one only when an indexed card
+has the value that causes it:
 
 - **`undefined` reads as `null`.** A field the card's JSON omits is
   `undefined` to the JavaScript and `null` to BXL, so `price + tax` with `tax`
   omitted gives `price` where JavaScript gives `NaN`, and `String(x)` gives
   `"null"` where it gave `"undefined"`.
+  The codemod's report lists the converted fields where that changes a date, a
+  number, a comparison, a sort or text and no guard prevents it, as
+  `differsWhenEmpty`.
 - **So does an `undefined` an inline callback gives by returning nothing** on
   some path, as in `list.map((x) => { if (x.ok) return x.n; })`: adding to one
   of those items gives `NaN` in JavaScript and a number in BXL. Any other
   `undefined` the code makes is rejected where it could tell `undefined` from
   `null`, as `unassigned-variable`, `missing-argument` or `missing-return` (ADR
   069 §1.2).
+- **An empty search argument looks for "null", not "undefined".** With `term`
+  omitted, `this.title.includes(this.term)` on "null and void" is `false` in
+  JavaScript and `true` in BXL. `startsWith`, `endsWith`, `indexOf` and the text
+  `replace` looks for do the same. They differ only when the text holds one of
+  those words, or part of one, so `differsWhenEmpty` leaves them out.
 - **A property of `null` reads as `null`.** Where `this.customer.name`
   throws in JavaScript because `customer` is empty, the translation reads
   `null` and goes on, since a formula can't raise an error.
@@ -596,9 +606,11 @@ matter:
   object in JavaScript and `'-'` in BXL.
 - **A change made by a module off the import chain isn't seen.** The check
   reads the module that declares a table and the ones the body imports it
-  through. When any other module imports the table and changes it, the formula
-  keeps the values the table was declared with. Row parity catches it when an
-  indexed card's value differs.
+  through, and any given to `HelperTranslator` as `others`. When another module
+  imports the table and changes it, the formula keeps the values the table was
+  declared with. Row parity catches it while the field is still JavaScript, when
+  an indexed card's value differs. Once the codemod has written the formula it
+  can't, since both producers run the same formula.
 - **A chain of helpers has a depth limit.** An evaluation stops with an error
   when helper calls nest more than 50 deep.
 - **A long list can pass the evaluator's step limit.** An evaluation stops

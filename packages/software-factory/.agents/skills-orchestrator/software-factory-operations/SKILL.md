@@ -96,8 +96,9 @@ an import path; the `imports` validation step fails phantom ones.
    product-manager reviewer judges the rendered output. If it comes back
    with "Review feedback (rework requested)" in your context, those are
    the exact, complete required changes: make them with surgical
-   `Edit`s (nothing more — improvements beyond the list belong to
-   follow-up issues the reviewer files), then `signal_done` again.
+   `Edit`s, along with any card definition warnings listed with them
+   (nothing more — improvements beyond those belong to follow-up issues
+   the reviewer files), then `signal_done` again.
 
 ## Hard rules
 
@@ -154,6 +155,25 @@ an import path; the `imports` validation step fails phantom ones.
   do NOT emit a third fix attempt on intuition — `read_skill` the
   matching reference from the table above, diagnose against the doc,
   then fix once with `Edit`.
+- **Definition warnings are yours to fix, though lint passes with them.** A
+  `@cardstack/boxel/definition-syntax` warning means the realm server can't
+  read that card or field definition without running it. Most such cards still
+  work, but the server has to index them in a browser, which is slow, and a
+  later rollout stage will reject the form. A mistake inside a BXL formula gets
+  one too, and can stop the module from loading. `run_lint` returns these with
+  `severity: "warning"` and `status: "passed"`, and validation feedback lists
+  them. For each one in code you added or changed:
+  - Make the change the message names. It ends with a reason code and a link,
+    such as `js-compute` for a JavaScript `computeVia`, which becomes a BXL
+    formula (`read_skill({ name: 'bxl-authoring' })`). If `list_skills` shows
+    `card-definition-syntax`, that skill has an entry for every code.
+  - Find the place by the form the message describes. The line number is from
+    the file as lint formats it, so it can be off in an unformatted file.
+  - Run `run_lint({ path })` again before `signal_done`. A warning alone never
+    brings you another turn, so one you leave stays in the card.
+
+  Leave the rest alone, and never disable the rule.
+
 - **Decorators fail inside class EXPRESSIONS.** `@tracked` (or any
   decorator) on a field of `static isolated = class ... {}` fails
   `run_parse` with "Decorators are not valid here". Hoist the component

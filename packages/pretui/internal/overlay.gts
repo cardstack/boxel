@@ -370,6 +370,110 @@ function individualScale(value: string): [number, number] {
 // ember-basic-dropdown reads @renderInPlace.
 export const POPUPS_IN_PLACE = 'pretui-popups-in-place';
 
+// The open modals in the order they opened, each with the element that had
+// focus before it opened and the one that last had focus inside it.
+const openModals = new Map<
+  HTMLDialogElement,
+  { opener: Element | null; focused?: HTMLElement }
+>();
+
+const noteFocus = (e: Event) => {
+  let modal = openModals.get(e.currentTarget as HTMLDialogElement);
+  if (modal) {
+    modal.focused = e.target as HTMLElement;
+  }
+};
+
+// Moving an open modal in the document, as a keyed list does when it
+// reorders, takes it out of the top layer: it keeps `open`, but the page
+// behind it is live again and focus drops to the body, with no event and no
+// change of size to observe. A mutation callback runs before the next paint.
+let moveWatcher: MutationObserver | undefined;
+
+function openModal(el: HTMLDialogElement) {
+  // So that one the browser closed goes to the end when it opens again.
+  openModals.delete(el);
+  openModals.set(el, { opener: document.activeElement });
+  el.addEventListener('focusin', noteFocus);
+  el.showModal();
+  moveWatcher ??= new MutationObserver(restoreMovedModals);
+  moveWatcher.observe(document, { childList: true, subtree: true });
+}
+
+function restoreMovedModals() {
+  for (let el of openModals.keys()) {
+    if (!el.isConnected) {
+      openModals.delete(el);
+    }
+  }
+  if (!openModals.size) {
+    moveWatcher?.disconnect();
+  }
+  let modals = [...openModals].filter(([el]) => el.open);
+  let firstMoved = modals.findIndex(([el]) => !el.matches(':modal'));
+  if (firstMoved === -1) {
+    return;
+  }
+  // showModal() puts a dialog on top, so the ones opened after a moved one are
+  // shown again too, to stay above it. All of them come down first: while one
+  // is up, an opener outside it is inert and can't take focus. One that didn't
+  // move still has its scroll positions and its open popovers, which being
+  // shown again would reset and cover.
+  let affected = modals.slice(firstMoved).map(([el, { opener, focused }]) => ({
+    el,
+    opener,
+    focused,
+    scrolls: el.matches(':modal')
+      ? [el, ...el.querySelectorAll('*')].map((node) => ({
+          node,
+          top: node.scrollTop,
+          left: node.scrollLeft,
+        }))
+      : [],
+    popovers: [...el.querySelectorAll<HTMLElement>(':popover-open')],
+  }));
+  for (let { el } of [...affected].reverse()) {
+    takeDown(el);
+  }
+  for (let { el, opener, focused, scrolls, popovers } of affected) {
+    // showModal() returns focus on close to whatever has it now.
+    (opener as HTMLElement | null)?.focus({ preventScroll: true });
+    el.showModal();
+    // Document order puts a submenu back above its parent menu.
+    for (let popover of popovers) {
+      popover.hidePopover();
+      popover.showPopover();
+    }
+    focused?.focus();
+    // Written even when it reads the same: WebKit reports the old position until
+    // its next layout, then resets it.
+    for (let { node, top, left } of scrolls) {
+      node.scrollTo({ top, left, behavior: 'instant' });
+    }
+    // It was already open, so neither it nor a popover in it plays its opening
+    // transition again.
+    for (let animation of el.getAnimations({ subtree: true })) {
+      if (animation instanceof CSSTransition) {
+        animation.cancel();
+      }
+    }
+  }
+}
+
+function takeDown(el: HTMLDialogElement) {
+  if (!el.matches(':modal')) {
+    // close() would fire a `close` event.
+    el.removeAttribute('open');
+    return;
+  }
+  // The caller didn't close it, so its listeners don't hear that it closed.
+  el.addEventListener('close', (e) => e.stopImmediatePropagation(), {
+    capture: true,
+    once: true,
+  });
+  el.close();
+}
+
 // Keeps the native <dialog>'s modal state in sync with the controlled @open
 // arg, and owns its 'cancel' (Escape) and backdrop press and click listeners —
 // attached here rather than with {{on}} because the lint rule
@@ -387,9 +491,13 @@ export const modalBehavior = modifier(
     ],
   ) => {
     if (open && !el.open) {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
+      openModal(el);
+    } else if (!open) {
+      // The browser may have closed it already.
+      openModals.delete(el);
+      if (el.open) {
+        el.close();
+      }
     }
     el.addEventListener('cancel', onCancel);
     // Capture, so content that stops the event's propagation can't hide it, and

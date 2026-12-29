@@ -52,7 +52,7 @@ without its index wait, `/_atomic` without `waitForIndex`, and
 ### 1.3. Check within a budget
 
 The core MUST check a saved write by its workspace and writeId, as
-`boxel_check` does (ADR 057 §1.8), waiting at most 5 s for card data and 20 s
+`boxel_check` does (ADR 057 §1.8), waiting at most 10 s for card data and 40 s
 for source files, and never past the call's time limit, counted from when the
 call started. A write not indexed
 within its budget MUST be answered `pending`, telling the model to call

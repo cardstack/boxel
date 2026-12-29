@@ -503,6 +503,47 @@ module('Pretui | menu | render', function (hooks) {
     assert.ok(root().querySelector('[role="separator"]'), 'the separator has its role');
   });
 
+  test('a footer describes the root panel, and takes no room when its block renders nothing', async function (assert) {
+    class FooterState {
+      @tracked note: string | undefined = 'Updated 5 min ago';
+    }
+    let state = new MenuState();
+    let footer = new FooterState();
+    await render(
+      <template>
+        <Menu @items={{state.items}}>
+          <:trigger as |_open toggle|>
+            <button type='button' {{on 'click' toggle}}>Open</button>
+          </:trigger>
+          <:footer>
+            {{#if footer.note}}
+              <span data-test-note>{{footer.note}}</span>
+            {{/if}}
+          </:footer>
+        </Menu>
+      </template>,
+    );
+    await click('button');
+    let panel = panels()[0]!;
+    let footerEl = panel.querySelector('[data-test-pretui-menu-footer]') as HTMLElement;
+    assert.strictEqual(
+      panel.getAttribute('aria-describedby'),
+      footerEl.id,
+      'the panel is described by its footer',
+    );
+    assert.dom(footerEl).hasText('Updated 5 min ago');
+    assert.strictEqual(footerEl.getAttribute('role'), 'none', 'the footer is not a row');
+
+    footer.note = undefined;
+    await settled();
+    assert.strictEqual(getComputedStyle(footerEl).display, 'none', 'an empty footer draws no rule or padding');
+
+    footer.note = 'Created 3 hrs ago';
+    await settled();
+    assert.notStrictEqual(getComputedStyle(footerEl).display, 'none', 'it comes back with its text');
+    assert.dom(footerEl).hasText('Created 3 hrs ago');
+  });
+
   test('the ellipsis convention is applied by the component, not typed by callers', async function (assert) {
     let state = new MenuState();
     await render(

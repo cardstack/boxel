@@ -11,6 +11,7 @@ import {
   MCP_RESOURCE_PATH,
   OAUTH_SIGN_IN_TOKEN_PATH,
   OPENROUTER_PASSTHROUGH_PATH,
+  PLATFORM_OAUTH_CLIENTS_PATH,
   PLATFORM_SECRETS_PATH,
   REQUEST_FORWARD_PATH,
   SECURE_SESSION_PATH,
@@ -99,6 +100,15 @@ const SERVER_PROBES: ServerProbe[] = [
     body: 'not json',
   },
   {
+    // A declared procedure no OAuth scope maps: Clear admits a user's own
+    // session at read, and the route answers a session for each realm.
+    label: 'POST /_realm-auth (read, no OAuth scope maps it)',
+    lands: 'POST /_realm-auth',
+    method: 'POST',
+    path: '/_realm-auth?include-public=false',
+    accept: SupportedMimeType.JSON,
+  },
+  {
     label: 'GET /_archived-realms (read)',
     lands: 'GET /_archived-realms',
     method: 'GET',
@@ -138,6 +148,17 @@ const SERVER_PROBES: ServerProbe[] = [
     method: 'GET',
     path: USER_KEYS_PATH,
     accept: SupportedMimeType.JSONAPI,
+  },
+  // The sample of the routes Clear admits a user's own session to at write,
+  // behind `jwtMiddleware` alone, which no OAuth scope maps.
+  {
+    label: 'POST /_bot-commands (write, no OAuth scope maps it)',
+    lands: 'POST /_bot-commands',
+    method: 'POST',
+    path: '/_bot-commands',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: 'not json',
   },
   {
     label: 'POST /_prerender-module (render)',
@@ -201,6 +222,28 @@ const SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSON,
   },
   {
+    label: 'POST /_system-keys',
+    lands: 'POST /_system-keys',
+    method: 'POST',
+    path: '/_system-keys',
+    contentType: SupportedMimeType.JSON,
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: `GET ${PLATFORM_OAUTH_CLIENTS_PATH}`,
+    lands: `GET ${PLATFORM_OAUTH_CLIENTS_PATH}`,
+    method: 'GET',
+    path: PLATFORM_OAUTH_CLIENTS_PATH,
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'GET /_standby',
+    lands: 'GET /_standby',
+    method: 'GET',
+    path: '/_standby',
+    accept: 'text/html',
+  },
+  {
     label: 'POST /_delegate-session',
     lands: 'POST /_delegate-session',
     method: 'POST',
@@ -252,6 +295,21 @@ const SERVER_PROBES: ServerProbe[] = [
     lands: 'GET /_data-keys',
     method: 'GET',
     path: '/_data-keys',
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'POST /_data-keys/reseal',
+    lands: 'POST /_data-keys/reseal',
+    method: 'POST',
+    path: '/_data-keys/reseal',
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'POST /_codemod/dry-runs',
+    lands: 'POST /_codemod/dry-runs',
+    method: 'POST',
+    path: '/_codemod/dry-runs',
+    contentType: SupportedMimeType.JSON,
     accept: SupportedMimeType.JSON,
   },
   {

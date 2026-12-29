@@ -1,7 +1,8 @@
 import { primitive, Component, FieldDef } from './card-api';
-import { BoxelInput } from '@cardstack/boxel-ui/components';
+import { Input } from '@cardstack/pretui/components/input';
+import { not } from '@cardstack/pretui/helpers';
 import { TextInputValidator } from './text-input-validator';
-import { markdownEscape, not } from '@cardstack/boxel-ui/helpers';
+import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import Number99SmallIcon from '@cardstack/boxel-icons/number-99-small';
 import {
@@ -17,7 +18,7 @@ function validate(value: string | null): string | null {
   try {
     BigInt(value);
   } catch (error: any) {
-    return 'Not a valid big int';
+    return 'Enter a whole number, such as 42.';
   }
   return null;
 }
@@ -37,14 +38,28 @@ class View extends Component<typeof BigIntegerField> {
 
 class Edit extends Component<typeof BigIntegerField> {
   <template>
-    <BoxelInput
-      @value={{this.textInputValidator.asString}}
-      @onInput={{this.textInputValidator.onInput}}
-      @errorMessage={{this.textInputValidator.errorMessage}}
-      @state={{if this.textInputValidator.isInvalid 'invalid' 'none'}}
-      @disabled={{not @canEdit}}
-      {{ignoredByPasswordManagers}}
-    />
+    <div class='big-integer-edit'>
+      <Input
+        @value={{this.textInputValidator.asString}}
+        @onInput={{this.textInputValidator.onInput}}
+        @invalid={{this.textInputValidator.isInvalid}}
+        @errorMessage={{this.textInputValidator.errorMessage}}
+        @announceErrors={{true}}
+        @disabled={{not @canEdit}}
+        {{ignoredByPasswordManagers}}
+        data-test-big-integer-input
+      />
+    </div>
+    <style scoped>
+      .big-integer-edit {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+      /* an invalid entry stays red while focused */
+      .big-integer-edit:has([aria-invalid='true']) {
+        --ring: var(--destructive-ink);
+      }
+    </style>
   </template>
 
   textInputValidator: TextInputValidator<bigint> = new TextInputValidator(

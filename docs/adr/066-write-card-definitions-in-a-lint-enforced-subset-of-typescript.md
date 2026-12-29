@@ -7,7 +7,8 @@ scope:
   - packages/runtime-common/translator/reasons.ts
   - packages/eslint-plugin-boxel/lib/rules/definition-*.js
   - packages/eslint-plugin-boxel/lib/utils/bxl-string-form.js
-  - packages/eslint-plugin-boxel/lib/utils/helper-names.js
+  - packages/eslint-plugin-boxel/lib/utils/definition-reference.js
+  - packages/eslint-plugin-boxel/lib/utils/imported-targets.js
   - packages/runtime-common/tasks/lint*.ts
   - packages/runtime-common/etc/indexing-stage.cjs
   - packages/runtime-common/realm.ts
@@ -18,6 +19,7 @@ scope:
   - packages/bxl/src/bxl/analysis/**
   - packages/bxl/src/bxl/ast/index.ts
   - packages/bxl/README.md
+  - packages/ai-assistant-evals/eval-realm/**
   - docs/card-definition-syntax.md
   - docs/computed-fields.md
   - docs/card-def-field-def-relationships.md
@@ -151,12 +153,17 @@ ask for it only while the compiler needs it to tag an export built by a call.
 | `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                     | Read; any other: `operation-form`             |
 | `static displayName = 'literal'`                                                                                             | Read; any other: `non-literal-display-name`   |
 | `static icon = Identifier`                                                                                                   | Read; any other: `non-literal-icon`           |
+| `static captures = { name: { … } }`, literal in its names and in each `useAsThumbnail`                                       | Read; any other: `non-literal-captures`       |
 | `[primitive]`, and `static [fieldSerializer] = 'literal'` (ADR 065 §1.2)                                                     | Read; a non-literal: `non-literal-serializer` |
 | A `[fieldSerializer]` name the serializer registry doesn't have (ADR 065 §1.4)                                               | Rejecting: `unknown-serializer`               |
 | Overriding `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]` (ADR 065 §1.5)                              | Rejecting: `serializer-override`              |
 | Templates (`isolated`, `embedded`, `fitted`, `atom`, `edit`, `head`, `markdown` and others), methods, getters, other statics | Ignored                                       |
 
 An `icon` in an `enumField` config is read as `static icon` is.
+
+Of `static captures`, only the names and each `useAsThumbnail` are read, because
+a card's row holds the URL of the capture that feeds its thumbnail. A capture's
+other settings are ignored.
 
 The parser MUST lift the markup of a template-literal icon that a class in the
 module names, or that the module exports: a module-level `const`, or the
@@ -240,15 +247,16 @@ Each rejecting form MUST have exactly one reason code, the one this ADR names
 for it. The codes have these owners:
 
 - **Parser:** the Module IR's `unread` reasons. This ADR adds
-  `platform-name-not-static`, `non-literal-serializer` and `bxl-options` to
-  them, and narrows `serializer-override` to the four hooks in §1.6, so a
+  `platform-name-not-static`, `non-literal-serializer`, `non-literal-captures`
+  and `bxl-options` to them, and narrows `serializer-override` to the four hooks in §1.6, so a
   realm `[primitive]` is read (ADR 065 §1.2).
 - **Resolver:** `non-realm-definition`, `unknown-serializer`,
   `helper-name-mismatch`, `helper-not-one-def`, `helper-shadows-builtin`,
   `with-key-mismatch`, `unknown-helper`, `recursive-helper`, `bxl-syntax` and
   the `derive` profile's codes, and `bxl-options` for an `as` that names no
   definition it can refer to. Lint SHOULD report them too, as far as the
-  module it reads shows them. It MUST decide what is wrong in a formula with
+  module it reads, and the modules it can look up from there, show them. It
+  MUST decide what is wrong in a formula with
   the resolver's own code, and MUST NOT report one that a helper it can't
   read could make valid.
 - **Translator:** why a JavaScript `computeVia`, or a function it calls,
@@ -268,8 +276,10 @@ lint rule and the reference's documentation entry (§1.12).
 One lint engine MUST check the subset wherever authors write code: the realm's
 `_lint` endpoint, which the Boxel CLI and code mode call, and editors through
 `eslint-plugin-boxel`. It MUST report each rejecting form with its reason code
-and source span. Its severity MUST come from the same rollout-stage setting
-that routes definitions between the Node indexer and the browser, never from a
+and source span. A tool that doesn't save the source `_lint` returns SHOULD ask
+for a check instead (`_lint?check=definitions`), whose spans are in the source
+it was sent. Lint's severity MUST come from the same rollout-stage setting that
+routes definitions between the Node indexer and the browser, never from a
 severity written into the rule. That setting is `INDEXING_STAGE`, read through
 `packages/runtime-common/etc/indexing-stage.cjs`:
 

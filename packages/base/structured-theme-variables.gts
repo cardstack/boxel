@@ -1,14 +1,15 @@
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { schedule } from '@ember/runloop';
 import { tracked } from '@glimmer/tracking';
 import { modifier } from 'ember-modifier';
 
-import {
-  CopyButton,
-  FieldContainer,
-  Pill,
-  Swatch,
-  Tooltip,
-} from '@cardstack/boxel-ui/components';
+import { Button } from '@cardstack/pretui/components/button';
+import { Chip } from '@cardstack/pretui/components/chip';
+import { CopyButton } from '@cardstack/pretui/components/copy-button';
+import { Field } from '@cardstack/pretui/components/field';
+import { FormSection } from '@cardstack/pretui/components/form-section';
+import { HoverCard } from '@cardstack/pretui/components/hover-card';
+import { Tooltip } from '@cardstack/pretui/components/tooltip';
 import {
   buildCssVariableName,
   entriesToCssRuleMap,
@@ -34,6 +35,7 @@ import CSSValueField from './css-value';
 import enumField from './enum';
 import StringField from './string';
 import TypographyField from './typography';
+import ValueSwatch from './components/value-swatch';
 import GlimmerComponent from '@glimmer/component';
 
 export interface CssVariableFieldEntry extends CssVariableEntry {
@@ -230,40 +232,36 @@ export class ThemeTypographyField extends FieldDef {
     <template>
       <div class='theme-typography-edit'>
 
-        <section class='theme-typography-edit-section'>
-          <h4 class='theme-typography-edit-heading'>Heading</h4>
+        <FormSection @title='Heading' class='theme-typography-edit-section'>
           <@fields.heading />
-        </section>
+        </FormSection>
 
-        <section class='theme-typography-edit-section'>
-          <h4 class='theme-typography-edit-heading'>Section Heading</h4>
+        <FormSection
+          @title='Section Heading'
+          class='theme-typography-edit-section'
+        >
           <@fields.sectionHeading />
-        </section>
+        </FormSection>
 
-        <section class='theme-typography-edit-section'>
-          <h4 class='theme-typography-edit-heading'>Subheading</h4>
+        <FormSection @title='Subheading' class='theme-typography-edit-section'>
           <@fields.subheading />
-        </section>
+        </FormSection>
 
-        <section class='theme-typography-edit-section'>
-          <h4 class='theme-typography-edit-heading'>Body</h4>
+        <FormSection @title='Body' class='theme-typography-edit-section'>
           <@fields.body />
-        </section>
+        </FormSection>
 
-        <section class='theme-typography-edit-section'>
-          <h4 class='theme-typography-edit-heading'>Caption</h4>
+        <FormSection @title='Caption' class='theme-typography-edit-section'>
           <@fields.caption />
-        </section>
+        </FormSection>
 
-        <section class='theme-typography-edit-section'>
-          <h4 class='theme-typography-edit-heading'>Label</h4>
+        <FormSection @title='Label' class='theme-typography-edit-section'>
           <@fields.label />
-        </section>
+        </FormSection>
 
-        <section class='theme-typography-edit-section'>
-          <h4 class='theme-typography-edit-heading'>Eyebrow</h4>
+        <FormSection @title='Eyebrow' class='theme-typography-edit-section'>
           <@fields.eyebrow />
-        </section>
+        </FormSection>
 
       </div>
       <style scoped>
@@ -273,19 +271,9 @@ export class ThemeTypographyField extends FieldDef {
           gap: var(--boxel-sp-lg);
         }
         .theme-typography-edit-section {
-          display: flex;
-          flex-direction: column;
-          gap: var(--boxel-sp-sm);
-        }
-        .theme-typography-edit-heading {
-          margin: 0;
-          font-size: var(--boxel-font-size-sm);
-          font-weight: 600;
-          color: var(--muted-foreground, var(--boxel-400));
-          text-transform: uppercase;
-          letter-spacing: 0.04em;
-          padding-bottom: var(--boxel-sp-xs);
-          border-bottom: 1px solid var(--border, var(--boxel-border-color));
+          --pretui-section-gap: var(--boxel-sp-sm);
+          /* a fieldset's gap doesn't reach its legend */
+          padding-block-start: var(--boxel-sp-sm);
         }
       </style>
     </template>
@@ -399,17 +387,17 @@ export class ThemeTypographyField extends FieldDef {
 }
 
 // The variable name behind a sample, so a reader can find what to edit: a
-// muted Pill rendered as <code>, in the mono face
+// neutral Chip holding the name as <code>, in the mono face
 export class TokenPill extends GlimmerComponent<{
   Args: { name: string };
   Element: HTMLElement;
 }> {
   <template>
-    <Pill @tag='code' @variant='muted' class='token-pill' ...attributes>
-      {{@name}}
-    </Pill>
+    <Chip @dot={{false}} class='token-pill' ...attributes>
+      <code>{{@name}}</code>
+    </Chip>
     <style scoped>
-      .token-pill {
+      .token-pill code {
         font-family: var(--font-mono, var(--boxel-monospace-font-family));
         font-weight: 400;
         letter-spacing: normal;
@@ -618,6 +606,34 @@ class Embedded extends Component<typeof ThemeVarField> {
   </template>
 }
 
+// Copies a swatch's value. The tooltip shows the value whole, on keyboard focus
+// too, since the swatch beside it may cut it short.
+const CopyValueButton: TemplateOnlyComponent<{
+  Args: { value: string };
+  Element: HTMLElement;
+}> = <template>
+  <Tooltip
+    class='copy-value'
+    @content='Copy {{@value}}'
+    @labels={{true}}
+    ...attributes
+  >
+    {{! an empty title drops the native tooltip, which would repeat this one }}
+    <CopyButton
+      @text={{@value}}
+      @label='Copy {{@value}}'
+      @appearance='plain'
+      @size='xs'
+      title=''
+    />
+  </Tooltip>
+  <style scoped>
+    .copy-value {
+      --pretui-tooltip-measure: 20rem;
+    }
+  </style>
+</template>;
+
 // A field the theme leaves blank, shown with the value it inherits from the
 // Boxel defaults so the preview reads as the card will render
 class InheritedSwatch extends GlimmerComponent<{
@@ -671,29 +687,34 @@ class InheritedSwatch extends GlimmerComponent<{
       data-test-var-inherited={{this.resolved}}
       ...attributes
     >
-      <Tooltip class='inherited-swatch-tag' @placement='top'>
+      <HoverCard @placement='top' @label='Inherited value'>
         <:trigger>
-          <span class='inherited-tag'>inherited</span>
+          <Button
+            @tone='neutral'
+            @appearance='outlined'
+            @size='xs'
+            class='inherited-tag'
+            aria-label='inherited {{@name}}'
+          >
+            inherited
+          </Button>
         </:trigger>
-        <:content>
-          Not set on this theme. Resolves from the Boxel defaults as
-          <code>{{this.expression}}</code>
-        </:content>
-      </Tooltip>
+        <:default>
+          <div class='inherited-note'>
+            Not set on this theme. Resolves from the Boxel defaults as
+            <code>{{this.expression}}</code>
+          </div>
+        </:default>
+      </HoverCard>
       <div class='inherited-swatch-row'>
-        <Swatch
+        <ValueSwatch
           class='inherited-swatch-preview'
-          @color={{this.resolved}}
+          @value={{this.resolved}}
           @label={{@name}}
+          @layout='inline'
         />
         {{#if this.resolved}}
-          <CopyButton
-            @width='16px'
-            @height='16px'
-            @ariaLabel='Copy {{this.resolved}}'
-            @tooltipText='Copy {{this.resolved}}'
-            @textToCopy={{this.resolved}}
-          />
+          <CopyValueButton @value={{this.resolved}} />
         {{/if}}
       </div>
     </div>
@@ -720,47 +741,13 @@ class InheritedSwatch extends GlimmerComponent<{
           min-width: 0;
         }
         .inherited-swatch-preview {
-          --swatch-width: 2.75rem;
-          --swatch-height: 2.75rem;
-          display: flex;
-          flex-direction: row-reverse;
-          justify-content: flex-end;
-          align-items: center;
-          min-width: 0;
-        }
-        :deep(.boxel-swatch-preview) {
-          box-shadow: var(--swatch-background);
-          flex-shrink: 0;
-          aspect-ratio: 1;
-          border-style: dashed;
-        }
-        :deep(.boxel-swatch-label) {
-          min-width: 0;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
-        :deep(.boxel-swatch-name) {
-          font-weight: 600;
-          font-size: var(--boxel-font-size-xs);
-          font-family: var(--font-mono, var(--boxel-monospace-font-family));
-          text-wrap: wrap;
-          overflow-wrap: anywhere;
-        }
-        :deep(.boxel-swatch-value) {
-          font-size: var(--boxel-font-size-xs);
-          text-transform: lowercase;
+          --value-swatch-border-style: dashed;
         }
         .inherited-tag {
-          padding: var(--boxel-sp-5xs) var(--boxel-sp-3xs);
-          border: 1px solid var(--border, var(--boxel-border-color));
-          border-radius: var(--boxel-border-radius-xs);
-          color: var(--muted-foreground, var(--boxel-450));
-          font-size: var(--boxel-font-size-2xs);
-          font-weight: 600;
-          letter-spacing: var(--boxel-lsp-xs);
           text-transform: uppercase;
-          white-space: nowrap;
+        }
+        .inherited-note {
+          font-size: var(--boxel-font-size-xs);
         }
       }
     </style>
@@ -782,14 +769,8 @@ class ThemeSwatch extends GlimmerComponent<{
         data-test-var-value={{@label}}
         ...attributes
       >
-        <Swatch class='theme-swatch' @color={{@value}} @label={{@label}} />
-        <CopyButton
-          @width='16px'
-          @height='16px'
-          @ariaLabel='Copy {{@value}}'
-          @tooltipText='Copy {{@value}}'
-          @textToCopy={{@value}}
-        />
+        <ValueSwatch @value={{@value}} @label={{@label}} @layout='inline' />
+        <CopyValueButton @value={{@value}} />
       </div>
     {{else if @label.length}}
       <InheritedSwatch
@@ -805,35 +786,6 @@ class ThemeSwatch extends GlimmerComponent<{
           grid-template-columns: minmax(50%, 1fr) 1.875rem;
           align-items: end;
           width: 100%;
-        }
-        .theme-swatch {
-          --swatch-width: 2.75rem;
-          --swatch-height: 2.75rem;
-          display: flex;
-          flex-direction: row-reverse;
-          justify-content: flex-end;
-          align-items: center;
-        }
-        :deep(.boxel-swatch-preview) {
-          box-shadow: var(--swatch-background);
-          flex-shrink: 0;
-          aspect-ratio: 1;
-        }
-        :deep(.boxel-swatch-label) {
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
-        :deep(.boxel-swatch-name) {
-          font-weight: 600;
-          font-size: var(--boxel-font-size-xs);
-          font-family: var(--font-mono, var(--boxel-monospace-font-family));
-          text-wrap: wrap;
-          overflow-wrap: anywhere;
-        }
-        :deep(.boxel-swatch-value) {
-          font-size: var(--boxel-font-size-xs);
-          text-transform: lowercase;
         }
       }
     </style>
@@ -1453,574 +1405,629 @@ export default class ThemeVarField extends FieldDef {
     <template>
       <div class='theme-var-edit'>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Main</h4>
+        <FormSection @title='Main' class='theme-var-edit-section'>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Background'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='background'
             >
-              <@fields.background />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.background /></div>
+            </Field>
+            <Field
               @label='Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='foreground'
             >
-              <@fields.foreground />
-            </FieldContainer>
+              <div class='part'><@fields.foreground /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Primary</h4>
+        <FormSection @title='Primary' class='theme-var-edit-section'>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Primary'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='primary'
             >
-              <@fields.primary />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.primary /></div>
+            </Field>
+            <Field
               @label='Primary Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='primaryForeground'
             >
-              <@fields.primaryForeground />
-            </FieldContainer>
+              <div class='part'><@fields.primaryForeground /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Secondary & Accent</h4>
+        <FormSection @title='Secondary & Accent' class='theme-var-edit-section'>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Secondary'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='secondary'
             >
-              <@fields.secondary />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.secondary /></div>
+            </Field>
+            <Field
               @label='Secondary Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='secondaryForeground'
             >
-              <@fields.secondaryForeground />
-            </FieldContainer>
+              <div class='part'><@fields.secondaryForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Accent'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='accent'
             >
-              <@fields.accent />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.accent /></div>
+            </Field>
+            <Field
               @label='Accent Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='accentForeground'
             >
-              <@fields.accentForeground />
-            </FieldContainer>
+              <div class='part'><@fields.accentForeground /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>UI Components</h4>
+        <FormSection @title='UI Components' class='theme-var-edit-section'>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Card'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='card'
             >
-              <@fields.card />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.card /></div>
+            </Field>
+            <Field
               @label='Card Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='cardForeground'
             >
-              <@fields.cardForeground />
-            </FieldContainer>
+              <div class='part'><@fields.cardForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Popover'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='popover'
             >
-              <@fields.popover />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.popover /></div>
+            </Field>
+            <Field
               @label='Popover Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='popoverForeground'
             >
-              <@fields.popoverForeground />
-            </FieldContainer>
+              <div class='part'><@fields.popoverForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Muted'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='muted'
             >
-              <@fields.muted />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.muted /></div>
+            </Field>
+            <Field
               @label='Muted Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='mutedForeground'
             >
-              <@fields.mutedForeground />
-            </FieldContainer>
+              <div class='part'><@fields.mutedForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Subtle Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='subtleForeground'
             >
-              <@fields.subtleForeground />
-            </FieldContainer>
+              <div class='part'><@fields.subtleForeground /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Surfaces</h4>
+        <FormSection @title='Surfaces' class='theme-var-edit-section'>
           <p class='theme-var-edit-hint'>
             Neutral backgrounds beyond the card: the workspace ground, sunken
             wells, hover and selected states, zebra rows, and tooltips.
           </p>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Canvas'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='canvas'
             >
-              <@fields.canvas />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.canvas /></div>
+            </Field>
+            <Field
               @label='Inset'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='inset'
             >
-              <@fields.inset />
-            </FieldContainer>
+              <div class='part'><@fields.inset /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Field'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='field'
             >
-              <@fields.field />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.field /></div>
+            </Field>
+            <Field
               @label='Hover'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='hover'
             >
-              <@fields.hover />
-            </FieldContainer>
+              <div class='part'><@fields.hover /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Stripe'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='stripe'
             >
-              <@fields.stripe />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.stripe /></div>
+            </Field>
+            <Field
               @label='Selected'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='selected'
             >
-              <@fields.selected />
-            </FieldContainer>
+              <div class='part'><@fields.selected /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Tooltip'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='tooltip'
             >
-              <@fields.tooltip />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.tooltip /></div>
+            </Field>
+            <Field
               @label='Tooltip Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='tooltipForeground'
             >
-              <@fields.tooltipForeground />
-            </FieldContainer>
+              <div class='part'><@fields.tooltipForeground /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Form & Feedback</h4>
+        <FormSection @title='Form & Feedback' class='theme-var-edit-section'>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Border'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='border'
             >
-              <@fields.border />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.border /></div>
+            </Field>
+            <Field
               @label='Border Strong'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='borderStrong'
             >
-              <@fields.borderStrong />
-            </FieldContainer>
+              <div class='part'><@fields.borderStrong /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Input'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='input'
             >
-              <@fields.input />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.input /></div>
+            </Field>
+            <Field
               @label='Ring'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='ring'
             >
-              <@fields.ring />
-            </FieldContainer>
+              <div class='part'><@fields.ring /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Destructive'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='destructive'
             >
-              <@fields.destructive />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.destructive /></div>
+            </Field>
+            <Field
               @label='Destructive Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='destructiveForeground'
             >
-              <@fields.destructiveForeground />
-            </FieldContainer>
+              <div class='part'><@fields.destructiveForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Success'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='success'
             >
-              <@fields.success />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.success /></div>
+            </Field>
+            <Field
               @label='Success Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='successForeground'
             >
-              <@fields.successForeground />
-            </FieldContainer>
+              <div class='part'><@fields.successForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Warning'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='warning'
             >
-              <@fields.warning />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.warning /></div>
+            </Field>
+            <Field
               @label='Warning Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='warningForeground'
             >
-              <@fields.warningForeground />
-            </FieldContainer>
+              <div class='part'><@fields.warningForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Info'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='info'
             >
-              <@fields.info />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.info /></div>
+            </Field>
+            <Field
               @label='Info Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='infoForeground'
             >
-              <@fields.infoForeground />
-            </FieldContainer>
+              <div class='part'><@fields.infoForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Attention'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='attention'
             >
-              <@fields.attention />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.attention /></div>
+            </Field>
+            <Field
               @label='Attention Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='attentionForeground'
             >
-              <@fields.attentionForeground />
-            </FieldContainer>
+              <div class='part'><@fields.attentionForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Overlay'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='overlay'
             >
-              <@fields.overlay />
-            </FieldContainer>
+              <div class='part'><@fields.overlay /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Ink Colors</h4>
+        <FormSection @title='Ink Colors' class='theme-var-edit-section'>
           <p class='theme-var-edit-hint'>
             Each hue used as text or icon color on a neutral surface. Leave
             blank to derive from the hue and the foreground color.
           </p>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Primary Ink'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='primaryInk'
             >
-              <@fields.primaryInk />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.primaryInk /></div>
+            </Field>
+            <Field
               @label='Secondary Ink'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='secondaryInk'
             >
-              <@fields.secondaryInk />
-            </FieldContainer>
+              <div class='part'><@fields.secondaryInk /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Accent Ink'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='accentInk'
             >
-              <@fields.accentInk />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.accentInk /></div>
+            </Field>
+            <Field
               @label='Destructive Ink'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='destructiveInk'
             >
-              <@fields.destructiveInk />
-            </FieldContainer>
+              <div class='part'><@fields.destructiveInk /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Success Ink'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='successInk'
             >
-              <@fields.successInk />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.successInk /></div>
+            </Field>
+            <Field
               @label='Warning Ink'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='warningInk'
             >
-              <@fields.warningInk />
-            </FieldContainer>
+              <div class='part'><@fields.warningInk /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Info Ink'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='infoInk'
             >
-              <@fields.infoInk />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.infoInk /></div>
+            </Field>
+            <Field
               @label='Attention Ink'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='attentionInk'
             >
-              <@fields.attentionInk />
-            </FieldContainer>
+              <div class='part'><@fields.attentionInk /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Chart Colors</h4>
+        <FormSection @title='Chart Colors' class='theme-var-edit-section'>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Chart 1'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='chart1'
             >
-              <@fields.chart1 />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.chart1 /></div>
+            </Field>
+            <Field
               @label='Chart 2'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='chart2'
             >
-              <@fields.chart2 />
-            </FieldContainer>
+              <div class='part'><@fields.chart2 /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Chart 3'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='chart3'
             >
-              <@fields.chart3 />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.chart3 /></div>
+            </Field>
+            <Field
               @label='Chart 4'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='chart4'
             >
-              <@fields.chart4 />
-            </FieldContainer>
+              <div class='part'><@fields.chart4 /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Chart 5'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='chart5'
             >
-              <@fields.chart5 />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.chart5 /></div>
+            </Field>
+            <Field
               @label='Chart 6'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='chart6'
             >
-              <@fields.chart6 />
-            </FieldContainer>
+              <div class='part'><@fields.chart6 /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Chart 7'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='chart7'
             >
-              <@fields.chart7 />
-            </FieldContainer>
+              <div class='part'><@fields.chart7 /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Sidebar</h4>
+        <FormSection @title='Sidebar' class='theme-var-edit-section'>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Sidebar'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='sidebar'
             >
-              <@fields.sidebar />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.sidebar /></div>
+            </Field>
+            <Field
               @label='Sidebar Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='sidebarForeground'
             >
-              <@fields.sidebarForeground />
-            </FieldContainer>
+              <div class='part'><@fields.sidebarForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Sidebar Primary'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='sidebarPrimary'
             >
-              <@fields.sidebarPrimary />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.sidebarPrimary /></div>
+            </Field>
+            <Field
               @label='Sidebar Primary Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='sidebarPrimaryForeground'
             >
-              <@fields.sidebarPrimaryForeground />
-            </FieldContainer>
+              <div class='part'><@fields.sidebarPrimaryForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Sidebar Accent'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='sidebarAccent'
             >
-              <@fields.sidebarAccent />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.sidebarAccent /></div>
+            </Field>
+            <Field
               @label='Sidebar Accent Foreground'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='sidebarAccentForeground'
             >
-              <@fields.sidebarAccentForeground />
-            </FieldContainer>
+              <div class='part'><@fields.sidebarAccentForeground /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Sidebar Border'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='sidebarBorder'
             >
-              <@fields.sidebarBorder />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.sidebarBorder /></div>
+            </Field>
+            <Field
               @label='Sidebar Ring'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='sidebarRing'
             >
-              <@fields.sidebarRing />
-            </FieldContainer>
+              <div class='part'><@fields.sidebarRing /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Geometry</h4>
+        <FormSection @title='Geometry' class='theme-var-edit-section'>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Border Radius'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='radius'
             >
-              <@fields.radius />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.radius /></div>
+            </Field>
+            <Field
               @label='Spacing'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='spacing'
             >
-              <@fields.spacing />
-            </FieldContainer>
+              <div class='part'><@fields.spacing /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Base Font Size'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='themeFontSize'
             >
-              <@fields.themeFontSize />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.themeFontSize /></div>
+            </Field>
+            <Field
               @label='Typescale'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='themeScale'
             >
-              <@fields.themeScale />
-            </FieldContainer>
+              <div class='part'><@fields.themeScale /></div>
+            </Field>
           </div>
           {{#if this.typescaleSteps.length}}
             <div class='theme-var-typescale-preview'>
@@ -2040,25 +2047,26 @@ export default class ThemeVarField extends FieldDef {
             </div>
           {{/if}}
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Letter Spacing'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='trackingNormal'
             >
-              <@fields.trackingNormal />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.trackingNormal /></div>
+            </Field>
+            <Field
               @label='Control Height'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='controlHeight'
             >
-              <@fields.controlHeight />
-            </FieldContainer>
+              <div class='part'><@fields.controlHeight /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Box Shadows</h4>
+        <FormSection @title='Box Shadows' class='theme-var-edit-section'>
           {{#if this.shadows.length}}
             <div class='theme-var-shadow-previews'>
               {{#each this.shadows as |s|}}
@@ -2073,77 +2081,86 @@ export default class ThemeVarField extends FieldDef {
             </div>
           {{/if}}
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='2xs'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadow2xs'
             >
-              <@fields.shadow2xs />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.shadow2xs /></div>
+            </Field>
+            <Field
               @label='xs'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowXs'
             >
-              <@fields.shadowXs />
-            </FieldContainer>
+              <div class='part'><@fields.shadowXs /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='sm'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowSm'
             >
-              <@fields.shadowSm />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.shadowSm /></div>
+            </Field>
+            <Field
               @label='Base'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadow'
             >
-              <@fields.shadow />
-            </FieldContainer>
+              <div class='part'><@fields.shadow /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='md'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowMd'
             >
-              <@fields.shadowMd />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.shadowMd /></div>
+            </Field>
+            <Field
               @label='lg'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowLg'
             >
-              <@fields.shadowLg />
-            </FieldContainer>
+              <div class='part'><@fields.shadowLg /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='xl'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowXl'
             >
-              <@fields.shadowXl />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.shadowXl /></div>
+            </Field>
+            <Field
               @label='2xl'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadow2xl'
             >
-              <@fields.shadow2xl />
-            </FieldContainer>
+              <div class='part'><@fields.shadow2xl /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Shadow inset'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowInset'
             >
-              <@fields.shadowInset />
-            </FieldContainer>
+              <div class='part'><@fields.shadowInset /></div>
+            </Field>
           </div>
           <h5 class='theme-var-edit-subheading'>Imported shadow primitives</h5>
           <p class='theme-var-edit-hint'>
@@ -2152,57 +2169,62 @@ export default class ThemeVarField extends FieldDef {
             shadows.
           </p>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='X Offset'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowX'
             >
-              <@fields.shadowX />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.shadowX /></div>
+            </Field>
+            <Field
               @label='Y Offset'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowY'
             >
-              <@fields.shadowY />
-            </FieldContainer>
+              <div class='part'><@fields.shadowY /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Blur'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowBlur'
             >
-              <@fields.shadowBlur />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.shadowBlur /></div>
+            </Field>
+            <Field
               @label='Spread'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowSpread'
             >
-              <@fields.shadowSpread />
-            </FieldContainer>
+              <div class='part'><@fields.shadowSpread /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Opacity'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowOpacity'
             >
-              <@fields.shadowOpacity />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.shadowOpacity /></div>
+            </Field>
+            <Field
               @label='Color'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='shadowColor'
             >
-              <@fields.shadowColor />
-            </FieldContainer>
+              <div class='part'><@fields.shadowColor /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
 
-        <section class='theme-var-edit-section'>
-          <h4 class='theme-var-edit-heading'>Fonts</h4>
+        <FormSection @title='Fonts' class='theme-var-edit-section'>
           <p class='theme-var-edit-hint'>
             Custom font family links must be added to the
             <strong>CSS Imports</strong>
@@ -2211,31 +2233,34 @@ export default class ThemeVarField extends FieldDef {
           </p>
           <FontPreviews @fontStack={{this.fontStack}} />
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Sans-serif'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='fontSans'
             >
-              <@fields.fontSans />
-            </FieldContainer>
-            <FieldContainer
+              <div class='part'><@fields.fontSans /></div>
+            </Field>
+            <Field
               @label='Serif'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='fontSerif'
             >
-              <@fields.fontSerif />
-            </FieldContainer>
+              <div class='part'><@fields.fontSerif /></div>
+            </Field>
           </div>
           <div class='theme-var-edit-row theme-var-edit-row--2col'>
-            <FieldContainer
+            <Field
               @label='Monospace'
-              @vertical={{true}}
+              @labelTag='span'
+              @reserveMessage={{false}}
               data-test-field='fontMono'
             >
-              <@fields.fontMono />
-            </FieldContainer>
+              <div class='part'><@fields.fontMono /></div>
+            </Field>
           </div>
-        </section>
+        </FormSection>
       </div>
       <style scoped>
         .theme-var-edit {
@@ -2244,19 +2269,12 @@ export default class ThemeVarField extends FieldDef {
           gap: var(--boxel-sp-lg);
         }
         .theme-var-edit-section {
-          display: flex;
-          flex-direction: column;
-          gap: var(--boxel-sp-sm);
+          --pretui-section-gap: var(--boxel-sp-sm);
+          /* a fieldset's gap doesn't reach its legend */
+          padding-block-start: var(--boxel-sp-sm);
         }
-        .theme-var-edit-heading {
-          margin: 0;
-          font-size: var(--boxel-font-size-sm);
-          font-weight: 600;
-          color: var(--muted-foreground, var(--boxel-400));
-          text-transform: uppercase;
-          letter-spacing: 0.04em;
-          padding-bottom: var(--boxel-sp-xs);
-          border-bottom: 1px solid var(--border, var(--boxel-border-color));
+        .part {
+          justify-self: stretch;
         }
         .theme-var-edit-subheading {
           margin: var(--boxel-sp-sm) 0 0;

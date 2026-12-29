@@ -654,6 +654,7 @@ export function buildPrerenderApp(options: {
     affinityValue: string;
     realm: string;
     url: string;
+    separateTab?: boolean;
   };
 
   type RunCommandRouteArgs = RouteBaseArgs & {
@@ -756,6 +757,7 @@ export function buildPrerenderApp(options: {
               url: rawUrl as string,
               auth: rawAuth as string,
               renderOptions,
+              ...(attrs.separateTab === true ? { separateTab: true } : {}),
               ...(priority !== undefined ? { priority } : {}),
             },
       missing,

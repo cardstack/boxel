@@ -125,6 +125,7 @@ import {
 const HANDOFF_LOGIN_TYPE = 'ai.boxel.login.handoff';
 
 import { isSkillCard } from '../lib/file-def-manager';
+import { isMatrixError } from '../lib/matrix-utils';
 import { pickableModelIds, usedLLMsFromEvents } from '../lib/pickable-models';
 import { decideRoomInvite } from '../lib/room-invite-policy';
 import {
@@ -138,12 +139,14 @@ import {
 import { getSkillSourceTools, loadSkillSource } from '../lib/skill-tools';
 import { getUniqueValidToolDefinitions } from '../lib/tool-definitions';
 import { skillsIndexId } from '../lib/utils';
+import { withTimeout } from '../lib/with-timeout';
 import { importResource } from '../resources/import';
 
 import { getRoom } from '../resources/room';
 
 import type { RoomResource } from '../resources/room';
 import type CardService from './card-service';
+import type ClientTelemetryService from './client-telemetry';
 import type LoaderService from './loader-service';
 import type LocalPersistenceService from './local-persistence-service';
 import type {
@@ -207,6 +210,11 @@ const UNREACHABLE_RETRY_INTERVAL_MS = 10_000;
 const MAX_UNREACHABLE_RETRY_ATTEMPTS = 6;
 // How long logout waits for pending card saves before signing out anyway.
 const LOGOUT_SAVE_FLUSH_TIMEOUT_MS = 5_000;
+// How long a room state read or write may take. It holds the room's lock, so
+// one that never answers would block every later write to the room. Giving up on
+// a write doesn't cancel it on the server: it can still land after a newer one,
+// and the room then stays on the older value.
+const STATE_EVENT_TIMEOUT_MS = 10_000;
 
 // Whether Get started's steps are open, and if so minimized.
 type GetStartedSteps = Pick<
@@ -243,7 +251,7 @@ const MAX_POST_LOGIN_TRANSITIONS = 12;
 
 // Thrown by switchAccount so the caller can tell a non-destructive redemption
 // failure (the outgoing account is untouched) from a boot failure that happens
-// after the outgoing account has already been torn down and revoked.
+// after this browser has dropped the outgoing account's session.
 export class AccountSwitchError extends Error {
   constructor(
     readonly phase: 'redeem' | 'boot',
@@ -257,6 +265,7 @@ export default class MatrixService extends Service {
   @service declare private loaderService: LoaderService;
   @service declare private loggerService: LoggerService;
   @service declare private cardService: CardService;
+  @service declare private clientTelemetry: ClientTelemetryService;
   @service declare private toolService: ToolService;
   @service declare private realm: RealmService;
   @service declare private matrixSdkLoader: MatrixSDKLoader;
@@ -394,13 +403,14 @@ export default class MatrixService extends Service {
   }
 
   // Another tab switched accounts: the session stored in this browser is now
-  // another account's, and the device this tab acts with has been signed out.
-  // This tab stops its Matrix client and refuses every request that carries
-  // the old account's realm sessions, which it also stops writing over the
-  // new account's (`holdSharedSessions`), and the auth service worker stops
-  // authorizing its requests, so it makes no further request as the old
-  // account. Its UI shows a notice that offers to reload (ADR 060
-  // §1.3). It never reloads on its own, so nothing typed is lost unseen.
+  // another account's, and that tab asked the Matrix server to sign out the
+  // device this tab acts with. This tab stops its Matrix client and refuses
+  // every request that carries the old account's realm sessions, which it also
+  // stops writing over the new account's (`holdSharedSessions`), and the auth
+  // service worker stops authorizing its requests, so it makes no further
+  // request as the old account. Its UI shows a notice that offers to reload
+  // (ADR 060 §1.3). It never reloads on its own, so nothing typed is lost
+  // unseen.
   private onStoredAuthChange = (event: StorageEvent) => {
     if (event.key !== 'auth' || !event.newValue) {
       return;
@@ -415,8 +425,8 @@ export default class MatrixService extends Service {
       return;
     }
     // Already held: the alert names whichever account the browser is on now,
-    // this tab's own included, since its device was signed out at the first
-    // switch and it still has to reload.
+    // this tab's own included, since this tab has stopped its client and still
+    // has to reload.
     if (this.otherTabAccount) {
       this.otherTabAccount = user;
       return;
@@ -891,7 +901,10 @@ export default class MatrixService extends Service {
   // with the workspace-chooser state).
   async logout(opts?: {
     skipIndexTransition?: true;
-    serverLogoutAuth?: LoginResponse;
+    // The session to sign out on the Matrix server in place of the live
+    // client's. The request is sent, but not waited for: `onError` hears of a
+    // failure.
+    serverLogout?: { auth: LoginResponse; onError: (e: unknown) => void };
     // An account switch the secure origin marked as one keeps the outgoing
     // account's secure window sessions (ADR 005 §1.6).
     keepSecureWindows?: true;
@@ -907,16 +920,9 @@ export default class MatrixService extends Service {
     // an account switch the live client has already been rewritten to the
     // incoming account's token by loginWithToken(), and the outgoing account was
     // never booted here — so the only way to log it out server-side is a
-    // throwaway client built from its captured auth. Plain createClient has no
-    // side effects (no setClient/saveAuth) and logout(true) on a never-started
-    // client just POSTs /logout.
-    let client = opts?.serverLogoutAuth
-      ? this.matrixSDK.createClient({
-          baseUrl: matrixURL,
-          accessToken: opts.serverLogoutAuth.access_token,
-          userId: opts.serverLogoutAuth.user_id,
-          deviceId: opts.serverLogoutAuth.device_id,
-        })
+    // throwaway client built from its captured auth.
+    let client = opts?.serverLogout
+      ? this.clientToSignOut(opts.serverLogout.auth)
       : this._client;
     let didResetState = false;
     try {
@@ -963,7 +969,11 @@ export default class MatrixService extends Service {
       didResetState = true;
       // Sent before the transition below, so a transition that throws can't
       // stop the server-side session from being revoked.
-      let serverLogout = client?.logout(true);
+      let serverLogout: Promise<unknown> | undefined = client?.logout(true);
+      if (opts?.serverLogout) {
+        serverLogout?.catch(opts.serverLogout.onError);
+        serverLogout = undefined;
+      }
       try {
         if (!opts?.skipIndexTransition) {
           // when user logs out we transition them back to an empty stack with
@@ -998,6 +1008,22 @@ export default class MatrixService extends Service {
         this.resetState();
       }
     }
+  }
+
+  // A throwaway client that signs out, on the Matrix server, a session the app
+  // isn't running. Plain createClient has no side effects (no
+  // setClient/saveAuth) and logout(true) on a never-started client just POSTs
+  // /logout. Nothing waits for that request, so `keepalive` lets it finish if
+  // the page goes away first.
+  private clientToSignOut(auth: LoginResponse) {
+    return this.matrixSDK.createClient({
+      baseUrl: matrixURL,
+      accessToken: auth.access_token,
+      userId: auth.user_id,
+      deviceId: auth.device_id,
+      fetchFn: (resource, init) =>
+        globalThis.fetch(resource, { ...init, keepalive: true }),
+    });
   }
 
   // The sign-out the user asks for. The app signs out of its own session
@@ -1059,8 +1085,10 @@ export default class MatrixService extends Service {
   // A loginToken next to a session stored in this browser means "switch to the
   // token's account" (`boxel browse --profile B` against a browser signed in as
   // A). Ordered so a bad/expired token is non-destructive:
-  //   snapshot A → redeem B (validates the token) → tear down A (revoking it
-  //   server-side via the snapshot) → boot B.
+  //   snapshot A → redeem B (validates the token) → tear down A (sending its
+  //   server-side revocation via the snapshot) → boot B.
+  // The boot doesn't wait for the revocation's answer, so a slow Matrix server
+  // can't hold the switch up (ADR 060 §1.2).
   // Redemption runs first, so a dead token throws before any teardown and the
   // caller stays signed in as A. The snapshot is taken up front because
   // loginWithSsoToken() rewrites the live client's access token in place and
@@ -1111,9 +1139,27 @@ export default class MatrixService extends Service {
       }
       return;
     }
+    let bootEnded = new Deferred<void>();
     await this.logout({
       skipIndexTransition: true,
-      serverLogoutAuth: previousAuth,
+      serverLogout: {
+        auth: previousAuth,
+        onError: async (e) => {
+          if (isMatrixError(e) && e.errcode === 'M_UNKNOWN_TOKEN') {
+            // The stored session had already ended.
+            return;
+          }
+          // Client telemetry is off until the new session is up, so an error
+          // reported earlier would be lost. When the boot fails, telemetry
+          // stays off and the report reaches only the browser console.
+          await bootEnded.promise;
+          let error = new Error(
+            `Could not sign the previous account out of Matrix after an account switch: ${e}`,
+          );
+          console.error(error);
+          this.clientTelemetry.reportCaughtError(error);
+        },
+      },
       ...(handoff.handoff?.keepWindows
         ? { keepSecureWindows: true as const }
         : {}),
@@ -1127,10 +1173,12 @@ export default class MatrixService extends Service {
     try {
       await this.start({ auth, refreshRoutes: true });
     } catch (e) {
-      // Boot failed after the previous account was already torn down and
-      // revoked, so it is gone — tagged 'boot' so the caller falls through to
-      // the login form rather than offering "back to your account".
+      // Boot failed after the previous account was torn down, so this browser
+      // no longer holds its session — tagged 'boot' so the caller falls through
+      // to the login form rather than offering "back to your account".
       throw new AccountSwitchError('boot', e);
+    } finally {
+      bootEnded.fulfill();
     }
   }
 
@@ -2566,8 +2614,9 @@ export default class MatrixService extends Service {
         },
       };
     }
+    let response;
     try {
-      return await this.sendEvent(
+      response = await this.sendEvent(
         params.roomId,
         APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
         content,
@@ -2580,6 +2629,18 @@ export default class MatrixService extends Service {
         { cause: e },
       );
     }
+    // The result is in the room: a failure to record that must not read as a
+    // failed send, which would offer a Retry that sends a second result.
+    try {
+      this.clientTelemetry.toolCalls.answered(
+        params.roomId,
+        params.toolCallId,
+        params.status,
+      );
+    } catch {
+      // ignore: telemetry loss is acceptable.
+    }
+    return response;
   }
 
   async uploadFiles(files: FileDef[]) {
@@ -2745,6 +2806,39 @@ export default class MatrixService extends Service {
     attachedFiles: FileDef[] = [],
     clientGeneratedId = uuidv4(),
     context?: BoxelContext,
+  ): Promise<void> {
+    await this.trackMessageSend(roomId, () =>
+      this.uploadAndSendMessage(
+        roomId,
+        body,
+        attachedCards,
+        attachedFiles,
+        clientGeneratedId,
+        context,
+      ),
+    );
+  }
+
+  // Counts a message as in flight until the server has it. The Ask/Act toggle
+  // is locked meanwhile: a switch saved first would change the mode the message
+  // runs in.
+  async trackMessageSend<T>(roomId: string, send: () => Promise<T>) {
+    let roomData = this.ensureRoomData(roomId);
+    roomData.messageSendsInFlight++;
+    try {
+      return await send();
+    } finally {
+      roomData.messageSendsInFlight--;
+    }
+  }
+
+  private async uploadAndSendMessage(
+    roomId: string,
+    body: string | undefined,
+    attachedCards: CardDef[],
+    attachedFiles: FileDef[],
+    clientGeneratedId: string,
+    context: BoxelContext | undefined,
   ): Promise<void> {
     await this.updateSkillsAndToolsIfNeeded(roomId);
     let contentData = await this.withContextAndAttachments(
@@ -2924,22 +3018,13 @@ export default class MatrixService extends Service {
   }
 
   // Ends a session `redeemLoginToken` made that the user turned down, on the
-  // server, so it doesn't stay behind, with a throwaway client as `logout`
-  // does for the outgoing account of a switch.
-  async discardLogin(auth: LoginResponse) {
+  // server, so it doesn't stay behind. The request is sent, but not waited
+  // for, so a slow Matrix server can't hold up what the user does next.
+  discardLogin(auth: LoginResponse): void {
     this.chooseLogin(auth);
-    try {
-      await this.matrixSDK
-        .createClient({
-          baseUrl: matrixURL,
-          accessToken: auth.access_token,
-          userId: auth.user_id,
-          deviceId: auth.device_id,
-        })
-        .logout(true);
-    } catch (e) {
-      console.error('Error ending a declined sign-in', e);
-    }
+    this.clientToSignOut(auth)
+      .logout(true)
+      .catch((e) => console.error('Error ending a declined sign-in', e));
   }
 
   getRoomData(roomId: string) {
@@ -3204,7 +3289,11 @@ export default class MatrixService extends Service {
     stateKey: string = '',
   ) {
     try {
-      return await this.client.getStateEvent(roomId, eventType, stateKey);
+      return await withTimeout(
+        this.client.getStateEvent(roomId, eventType, stateKey),
+        STATE_EVENT_TIMEOUT_MS,
+        `Reading ${eventType}`,
+      );
     } catch (e: unknown) {
       if (e instanceof Error && 'errcode' in e && e.errcode === 'M_NOT_FOUND') {
         // this is fine, it just means the state event doesn't exist yet
@@ -3215,15 +3304,40 @@ export default class MatrixService extends Service {
     }
   }
 
+  // The caller holds the room's lock. `localTimeoutMs` aborts a request that
+  // has no headers yet; the SDK stops watching it once they arrive, so the
+  // outer limit covers a body that never does.
+  private async putStateEvent(
+    roomId: string,
+    eventType: string,
+    content: Record<string, any>,
+    stateKey: string,
+  ) {
+    return await withTimeout(
+      this.client.sendStateEvent(roomId, eventType, content, stateKey, {
+        localTimeoutMs: STATE_EVENT_TIMEOUT_MS,
+      }),
+      STATE_EVENT_TIMEOUT_MS,
+      `Saving ${eventType}`,
+    );
+  }
+
   async sendStateEvent(
     roomId: string,
     eventType: string,
     content: Record<string, any>,
     stateKey: string = '',
-  ) {
+  ): Promise<string> {
     let roomData = this.ensureRoomData(roomId);
-    await roomData.mutex.dispatch(async () => {
-      return this.client.sendStateEvent(roomId, eventType, content, stateKey);
+    return await roomData.mutex.dispatch(async () => {
+      let { event_id: eventId } = await this.putStateEvent(
+        roomId,
+        eventType,
+        content,
+        stateKey,
+      );
+      roomData.savedStateEventIds.push(eventId);
+      return eventId;
     });
   }
 
@@ -3252,12 +3366,7 @@ export default class MatrixService extends Service {
         return;
       }
 
-      return this.client.sendStateEvent(
-        roomId,
-        eventType,
-        newContent,
-        stateKey,
-      );
+      return this.putStateEvent(roomId, eventType, newContent, stateKey);
     });
   }
 
@@ -3485,12 +3594,12 @@ export default class MatrixService extends Service {
     // none active. Without `from`, the model's configuration comes from the
     // active card, once it has loaded.
     from?: { systemCard: SystemCard | undefined },
-  ) {
+  ): Promise<string> {
     let systemCard = from ? from.systemCard : await this.systemCardReady();
     let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides, {
       systemCard,
     });
-    await this.client.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
+    return await this.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
       model,
       toolsSupported: caps.toolsSupported,
       reasoningEffort: caps.reasoningEffort,
@@ -3498,8 +3607,8 @@ export default class MatrixService extends Service {
     });
   }
 
-  async sendLLMModeEvent(roomId: string, mode: LLMMode) {
-    await this.client.sendStateEvent(roomId, APP_BOXEL_LLM_MODE, { mode });
+  async sendLLMModeEvent(roomId: string, mode: LLMMode): Promise<string> {
+    return await this.sendStateEvent(roomId, APP_BOXEL_LLM_MODE, { mode });
   }
 
   private async addRoomEvent(event: TempEvent, oldEventId?: string) {

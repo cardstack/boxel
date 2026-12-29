@@ -331,7 +331,7 @@ test('answers each check with what the model does next, the findings last', asyn
   }
 });
 
-test('waits for indexing within the budget for what it saved: card data 5 s, source files 20 s', async (t) => {
+test('waits for indexing within the budget for what it saved: card data 10 s, source files 40 s', async (t) => {
   // The check asks the realm to wait for what is left of the budget by the
   // clock, so the whole budget is left only while the clock stands still.
   t.mock.timers.enable({ apis: ['Date'] });
@@ -343,7 +343,7 @@ test('waits for indexing within the budget for what it saved: card data 5 s, sou
       kind,
     );
   }
-  assert.deepEqual(WRITE_CHECK_BUDGET_MS, { card: 5_000, source: 20_000 });
+  assert.deepEqual(WRITE_CHECK_BUDGET_MS, { card: 10_000, source: 40_000 });
 });
 
 test("cuts the check's budget to what is left of the call's time limit after a slow save", async () => {
@@ -356,7 +356,7 @@ test("cuts the check's budget to what is left of the call's time limit after a s
     },
   });
   // 10 s, less the 0.5 s save, the 2 s kept to answer and the check's own
-  // 1 s margin: well under the source budget's 19 s. A timer may fire a
+  // 1 s margin: well under the source budget's 39 s. A timer may fire a
   // millisecond early by the clock, so the bound leaves room for it, and
   // stays well below the 7 s the check would get had the save taken no time.
   let waitMs = asked[0].waitMs!;

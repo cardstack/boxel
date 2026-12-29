@@ -20,6 +20,10 @@ const MODES = [
   { value: 'act', label: 'Act' },
 ];
 
+// Disabled per option, not with the control's @disabled: the selected side then
+// stays focusable, so the keyboard's place isn't lost while the toggle is locked.
+const LOCKED_MODES = MODES.map((mode) => ({ ...mode, disabled: true }));
+
 // Ask or Act, as Pret UI's SegmentedControl: the chosen side is a white face
 // that slides between the two, never teal, which is spent on Send.
 export default class LLMModeToggle extends Component<Signature> {
@@ -37,10 +41,9 @@ export default class LLMModeToggle extends Component<Signature> {
     <div class='llm-mode-toggle' ...attributes>
       <SegmentedControl
         @label='Assistant mode'
-        @options={{MODES}}
+        @options={{if @disabled LOCKED_MODES MODES}}
         @value={{this.selected}}
         @onValueChange={{this.change}}
-        @disabled={{@disabled}}
         title='Ask answers without changing anything. Act applies changes, runs commands and reads web pages without asking.'
         data-test-llm-mode-toggle
       />

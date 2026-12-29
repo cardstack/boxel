@@ -171,6 +171,12 @@ export function throwIfJobReleased(reservationId: number | undefined): void {
   }
 }
 
+// How long a finished job stays in the queue's tables before the daily
+// `job-queue-cleanup` deletes it. A reader of finished jobs sees at most this
+// much history: the reconcile sweep, which counts a row's retries that died
+// from them, treats a row whose failing job is gone as past its retries.
+export const FINISHED_JOB_RETENTION_DAYS = 30;
+
 export const systemInitiatedPriority = 1;
 export const systemInitiatedPrerenderHtmlPriority = 0;
 // The shadow indexer's tier, below every other lane's floor, so no worker but

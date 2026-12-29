@@ -3,7 +3,10 @@ import FolderIcon from '@cardstack/boxel-icons/folder';
 import FileIcon from '@cardstack/boxel-icons/file';
 import { htmlSafe } from '@ember/template';
 import GlimmerComponent from '@glimmer/component';
-import { extensionOfIdentifier } from '@cardstack/runtime-common';
+import {
+  extractZipAttributes,
+  type ZipAttributes,
+} from '@cardstack/runtime-common/file-extract/archive';
 
 import type { BaseDefComponent } from './card-api';
 import {
@@ -17,15 +20,9 @@ import {
 } from './card-api';
 import BooleanField from './boolean';
 import DateTimeField from './datetime';
-import {
-  FileContentMismatchError,
-  FileDef,
-  type ByteStream,
-  type SerializedFile,
-} from './file-api';
+import { FileDef, type ByteStream, type SerializedFile } from './file-api';
 import { humanSize } from './file-formats/file-presentation';
 import type { FilePreviewSignature } from './file-formats/file-preview-stage';
-import { extractZipListing } from './zip-archive';
 
 // One file inside the archive, as its central-directory header declares it. No
 // bytes are inflated to produce this: the sizes and timestamp come straight from
@@ -424,22 +421,10 @@ function eqStr(a: string | undefined, b: string): boolean {
   return a === b;
 }
 
-// The attributes a ZIP subclass's `extractAttributes` adds on top of the base
-// file identity. Each entry arrives as a plain nested object, which is how a
-// contained FieldDef is carried over the wire.
-export interface SerializedArchiveEntry {
-  path: string;
-  size?: number;
-  compressedSize?: number;
-  modifiedAt?: string;
-}
-
-export interface ZipAttributes {
-  archiveContents?: SerializedArchiveEntry[];
-  uncompressedSize?: number;
-  compressedSize?: number;
-  truncatedListing?: boolean;
-}
+export type {
+  SerializedArchiveEntry,
+  ZipAttributes,
+} from '@cardstack/runtime-common/file-extract/archive';
 
 export class ZipDef extends FileDef {
   static displayName = 'ZIP Archive';
@@ -499,39 +484,7 @@ export class ZipDef extends FileDef {
     getStream: () => Promise<ByteStream>,
     options: { contentHash?: string; contentSize?: number } = {},
   ): Promise<SerializedFile<ZipAttributes>> {
-    let extension = extensionOfIdentifier(url);
-    if (extension !== '.zip') {
-      throw new FileContentMismatchError(
-        `Expected a .zip file extension, got "${extension || 'none'}"`,
-      );
-    }
-
-    let base = await super.extractAttributes(url, getStream, options);
-    let listing = await extractZipListing(await getStream());
-    if (!listing) {
-      // No readable central directory means the bytes aren't a ZIP (or are
-      // corrupt beyond recognition) — a valid *empty* archive still carries an
-      // EOCD record and reads as an empty listing, so it doesn't land here. Fall
-      // back to the base FileDef rather than mislabeling a mis-extensioned file
-      // as an empty archive, matching how the other extractors (PNG, MP4, …)
-      // reject content that doesn't match the format.
-      throw new FileContentMismatchError(
-        `"${base.name ?? url}" has no readable ZIP central directory`,
-      );
-    }
-
-    return {
-      ...base,
-      archiveContents: listing.entries.map((entry) => ({
-        path: entry.path,
-        size: entry.uncompressedSize,
-        compressedSize: entry.compressedSize,
-        ...(entry.modifiedAt ? { modifiedAt: entry.modifiedAt } : {}),
-      })),
-      uncompressedSize: listing.uncompressedSize,
-      compressedSize: listing.compressedSize,
-      truncatedListing: listing.truncated,
-    };
+    return extractZipAttributes(url, getStream, options);
   }
 }
 

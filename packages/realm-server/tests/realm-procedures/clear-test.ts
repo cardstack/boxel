@@ -219,13 +219,150 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
-    test('the server is refused as a programming error', async function (assert) {
+    test('only a route for a service, naming it, or for worker jobs clears the server as a target', async function (assert) {
       await assert.rejects(
         clearFor(session(person('a')), descriptor('read', 'server'), {
           kind: 'server',
         }),
-        /does not clear a server target/,
+        /only a service or a worker job for it/,
+        'a route for users',
       );
+      await assert.rejects(
+        clearFor(
+          { kind: 'service', service: 'monitoring' },
+          descriptor('read', 'caller', {
+            callers: 'service',
+            service: { name: 'monitoring' },
+          }),
+        ),
+        /a service is cleared only for the server/,
+        'a service route about its caller',
+      );
+      await assert.rejects(
+        clearFor(
+          { kind: 'service', service: 'monitoring' },
+          descriptor('read', 'server', { callers: 'service' }),
+          { kind: 'server' },
+        ),
+        /admits a service without naming it/,
+      );
+      await assert.rejects(
+        clearFor(
+          { kind: 'worker' },
+          descriptor('write', 'server', {
+            callers: 'worker',
+            service: { name: 'deploy' },
+          }),
+          { kind: 'server' },
+        ),
+        /names a service, but admits worker/,
+      );
+    });
+
+    test('a call about the server asks for no session of its caller', async function (assert) {
+      for (let option of [
+        { requiresSecureSession: true },
+        { ownSessionOnly: true },
+        { asPerson: true },
+      ] as const) {
+        await assert.rejects(
+          clearFor(
+            { kind: 'service', service: 'deploy' },
+            descriptor('write', 'server', {
+              callers: 'service',
+              service: { name: 'deploy' },
+              ...option,
+            }),
+            { kind: 'server' },
+          ),
+          /whose callers have no session of their own/,
+          Object.keys(option)[0],
+        );
+      }
+    });
+
+    test('an operator route names the scope of the tokens it admits', function (assert) {
+      // @ts-expect-error an operator route must name its scope
+      let unscoped: ServerPosture['service'] = { name: 'operator' };
+      let misspelled: ServerPosture['service'] = {
+        name: 'operator',
+        // @ts-expect-error a scope is one of the operator token's scopes
+        scope: 'system-key',
+      };
+      assert.deepEqual(
+        [unscoped?.name, misspelled?.name],
+        ['operator', 'operator'],
+      );
+    });
+  });
+
+  module('1, for a service: the one the route names', function () {
+    const operator = (scope: string): Requester => ({
+      kind: 'service',
+      service: 'operator',
+      scope,
+      issuedAt: ISSUED_AT,
+    });
+
+    test('the named service is cleared about the server', async function (assert) {
+      let monitor: Requester = { kind: 'service', service: 'monitoring' };
+      let clearance = await cleared_(
+        monitor,
+        descriptor('read', 'server', {
+          callers: 'service',
+          service: { name: 'monitoring' },
+        }),
+        { kind: 'server' },
+      );
+      assert.strictEqual(clearance.requester, monitor);
+      assert.deepEqual(clearance.subject, { kind: 'server' });
+      assert.strictEqual(clearance.level, 'read');
+    });
+
+    test('an operator token is cleared only for the scope the route names', async function (assert) {
+      let d = descriptor('write', 'server', {
+        callers: 'service',
+        service: { name: 'operator', scope: 'system-keys' },
+      });
+      let clearance = await cleared_(operator('system-keys'), d, {
+        kind: 'server',
+      });
+      assert.deepEqual(clearance.subject, { kind: 'server' });
+      let refusal = await refused(operator('data-keys'), d, {
+        kind: 'server',
+      });
+      assert.strictEqual(refusal.kind, 'unauthenticated');
+    });
+
+    test('everyone else is refused, naming nobody', async function (assert) {
+      let d = descriptor('read', 'server', {
+        callers: 'service',
+        service: { name: 'deploy' },
+      });
+      for (let requester of [
+        { kind: 'worker' },
+        { kind: 'service', service: 'monitoring' },
+        operator('system-keys'),
+        session(person('a')),
+        { kind: 'anonymous' },
+        { kind: 'unidentified' },
+      ] as Requester[]) {
+        let refusal = await refused(requester, d, { kind: 'server' });
+        assert.strictEqual(
+          refusal.kind,
+          'unauthenticated',
+          JSON.stringify(requester),
+        );
+        assert.strictEqual(refusal.requester, requester);
+      }
+    });
+
+    test('a route for users refuses a service', async function (assert) {
+      let refusal = await refused(
+        { kind: 'service', service: 'monitoring' },
+        descriptor('read', 'caller'),
+      );
+      assert.strictEqual(refusal.kind, 'unauthenticated');
     });
   });
 
@@ -334,6 +471,27 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
       assert.deepEqual(clearance.requester, { kind: 'worker' });
       assert.strictEqual(clearance.effectiveUser, undefined);
+    });
+
+    test('is cleared about the server by a route for worker jobs, which refuses a service', async function (assert) {
+      let d = descriptor('write', 'server', { callers: 'worker' });
+      let clearance = await cleared_({ kind: 'worker' }, d, {
+        kind: 'server',
+      });
+      assert.deepEqual(clearance.requester, { kind: 'worker' });
+      assert.deepEqual(clearance.subject, { kind: 'server' });
+      for (let requester of [
+        { kind: 'service', service: 'deploy' },
+        session(person('a')),
+        { kind: 'anonymous' },
+      ] as Requester[]) {
+        let refusal = await refused(requester, d, { kind: 'server' });
+        assert.strictEqual(
+          refusal.kind,
+          'unauthenticated',
+          JSON.stringify(requester),
+        );
+      }
     });
 
     test('is refused by the archived seal', async function (assert) {

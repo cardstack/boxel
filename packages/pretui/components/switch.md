@@ -18,7 +18,7 @@ Hybrid controlled/uncontrolled — `@checked ?? @internal`, with `@internal` wri
 
 The implementation is a `<button role="switch">` rather than `<input type="checkbox" role="switch">`. That is the one decision worth questioning: the checkbox route keeps native `checked` state, form participation and the platform's own toggle semantics, and it is what React Aria and Web Awesome both do. The button route is simpler to style and is what Radix does. Neither is wrong; the button route just means form submission is entirely on the caller.
 
-The `disabled` guard is doubled — the native `disabled` attribute _and_ an early return in `toggle` — which is belt-and-braces rather than redundant, since `...attributes` could in principle re-enable the element.
+The `disabled` guard is doubled — the native `disabled` attribute _and_ an early return in `toggle` — which is belt-and-braces rather than redundant, since `...attributes` could in principle re-enable the element. `type='button'`, `role='switch'`, `aria-checked`, and `data-state` come after `...attributes`, so a caller can't make the switch submit a form, lose its role, or show or report the wrong on/off state.
 
 ## Prior art
 
@@ -31,7 +31,7 @@ Where it is behind:
 - **No arrow-key toggling.** Web Awesome adds Left/Right, which is a small, real usability gain on a settings page.
 - **No form participation.** Radix and Web Awesome both submit a value; Pretui submits nothing. `name`/`value` cannot be threaded because there is no input.
 - **No hint slot or visible label**, and no invalid state. A visible label belongs to Field or the caller.
-- **No glyphs in the thumb.** boxel-ui's Switch drew `@checkedIcon` / `@uncheckedIcon` in the thumb. A caller that labels the two states with icons puts them beside the switch, as ThemeFrame does with its sun and moon.
+- **No glyphs in the thumb.** boxel-ui's Switch drew `@checkedIcon` / `@uncheckedIcon` in the thumb. A caller that labels the two states with icons puts them beside the switch inside a `<label>`, as ThemeFrame does with its sun and moon, so a click on an icon toggles it. Name that switch with `aria-label`: a wrapping label with no text overrides `@label`.
 
 ## Accessibility
 
@@ -45,6 +45,8 @@ Target size: at `m`, with the default tokens, the drawn track is 30×18 CSS px, 
 
 Direction: the thumb starts at the inline start and travels toward the inline end, so in a right-to-left row a checked switch ends at the left.
 
+Forced colors: the track draws a `ButtonText` edge and the thumb a system color. When on, the track is `Highlight` and the thumb `HighlightText`.
+
 Gaps:
 
 - **A bare Switch still has no name.** Without `@label`, a Field, a `<label for>` or `aria-label`, it is announced as "switch, off" with no indication of what it controls. This is the most likely real-world failure, because a Switch is visually self-evident and developers do not notice the omission.
@@ -54,16 +56,14 @@ Gaps:
 
 ## Theming
 
-Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) when off, `--primary` when on. Thumb: `--background`, with a 1px edge of `--foreground` at 12% and a `--shadow-ink-mid` drop. Pressed: `--pretui-shadow-inset`. Focus: `--ring`. Motion: `--pretui-dur-snap`, `--pretui-ease-snap`. Size: `--pretui-size-xs` through `--pretui-size-xl`, as on Button.
+Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) when off, `--primary` when on, both inside a 1px edge of `--muted-foreground` mixed 70% into `--background`. Thumb: `--background` with the same edge, on and off. In the default theme the edge keeps 3:1 against the page and a card, so the track still shows where `--input` or `--primary` is faint. It is softer than 3:1 against the track itself, in light and dark. A theme whose `--muted-foreground` is close to `--background` takes the edge below 3:1 on the page too. Pressed: `--shadow-inset`. Focus: `--ring`. Motion: `--pretui-dur-snap`, `--pretui-ease-snap`. Size: `--pretui-size-xs` through `--pretui-size-xl`, as on Button.
 
-A theme that sets `--primary` close in luminance to `--input` makes on and off indistinguishable for anyone not perceiving hue; the thumb position is the only other cue.
-
-Visual changes from the earlier Switch: the off track follows the theme's `--input` (it was always `--boxel-400`, because the `--line-strong` it read is defined nowhere), the thumb is `--background` (it was `--card`) with a thin edge, so it stays visible where it meets `--input` in dark mode, the thumb mirrors in right-to-left text, and in forced-colors mode the track draws a system-color edge and the thumb a system color.
+A theme that sets `--primary` close in luminance to `--input` leaves only the thumb's position to tell on from off.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
 ## React ecosystem
 
 Immediate on/off setting. **Toggle** is a pressed _button_ (toolbar).
-**Checkbox** is a form value. Accept `isSelected` / `onSelectedChange`
-as aliases of `@checked` / `@onChange`.
+**Checkbox** is a form value. Accepts `@isSelected` / `@selected` as aliases of `@checked`,
+`@isDisabled` of `@disabled`, and `@onChange` of `@onCheckedChange`.

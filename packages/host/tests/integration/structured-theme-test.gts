@@ -447,6 +447,44 @@ module('Integration | structured-theme', function (hooks) {
     );
   });
 
+  test('a swatch paints var() values, shadows and values with a trailing semicolon', async function (this: RenderingTestContext, assert) {
+    let loader: Loader = getService('loader-service').loader;
+    let vars = new ThemeVarField({
+      primary: '#d04f99;',
+      background: 'var(--not-declared, rgb(1, 2, 3))',
+      shadowMd: '0 4px 6px rgb(4, 5, 6)',
+    });
+    let card = new StructuredTheme({ rootVariables: vars });
+    await renderCard(loader, card, 'isolated');
+
+    let chipStyle = (name: string) =>
+      getComputedStyle(
+        document.querySelector(
+          `[data-test-root-vars] [data-test-var-value="${name}"] [data-test-swatch-chip]`,
+        )!,
+      );
+    assert.strictEqual(
+      chipStyle('--primary').backgroundColor,
+      'rgb(208, 79, 153)',
+    );
+    assert.strictEqual(
+      chipStyle('--background').backgroundColor,
+      'rgb(1, 2, 3)',
+    );
+    assert.true(
+      chipStyle('--shadow-md').boxShadow.includes('rgb(4, 5, 6)'),
+      'a shadow value paints as a shadow',
+    );
+
+    vars.primary = '#0050ff;';
+    await settled();
+    assert.strictEqual(
+      chipStyle('--primary').backgroundColor,
+      'rgb(0, 80, 255)',
+      'an edited value repaints',
+    );
+  });
+
   // Style Reference renders the palette unconditionally, so flipping the
   // preview's color mode never tears the swatch grid down — the resolution has
   // to follow the toggle on its own

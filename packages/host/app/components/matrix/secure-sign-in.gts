@@ -275,12 +275,10 @@ export default class SecureSignIn extends Component {
   };
 
   // Turning the account down ends the session redeemed to name it, and goes
-  // on to sign in as usual. The confirmation page stays up, busy, until the
-  // session is ended.
-  private decline = async () => {
-    let auth = this.pendingAuth;
-    if (auth) {
-      await this.matrixService.discardLogin(auth);
+  // on to sign in as usual.
+  private decline = () => {
+    if (this.pendingAuth) {
+      this.matrixService.discardLogin(this.pendingAuth);
     }
     this.redirect();
     this.pendingAuth = undefined;

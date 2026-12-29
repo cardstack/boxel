@@ -39,6 +39,7 @@ import {
   type RenderVisitResponse,
   type Stats,
 } from '../index.ts';
+import { recordedContentMetaFor } from '../file-meta.ts';
 import {
   putMedia,
   REALM_AUTHORITY_RENDER,
@@ -1230,8 +1231,15 @@ async function visitForPrerenderedHtml({
 
   // Hand through the write-time content hash + size so the extract pass can
   // skip buffering the file (same optimization as the index visit; only
-  // forwarded when both are present).
-  let { contentHash, contentSize } = await batch.getContentMeta(localPath);
+  // forwarded when both are present and the recorded size is the size of the
+  // bytes just read). The captures below key file-content slots by the same
+  // hash, so a record that no longer describes the file carries no capture
+  // of the bytes it replaced forward either.
+  let recorded = recordedContentMetaFor(
+    await batch.getContentMeta(localPath),
+    fileRef.size,
+  );
+  let contentHash = recorded?.contentHash;
   // And the file's timestamps, the same values the index visit writes to its
   // row (visit-file.ts): the extract stamps them onto the resource this
   // visit's fileRender pass hydrates its FileDef from, so the HTML it bakes
@@ -1252,8 +1260,11 @@ async function visitForPrerenderedHtml({
     // boxel_index read.
     fileExtract: true,
     loaderEpoch,
-    ...(contentHash !== undefined && contentSize !== undefined
-      ? { fileContentHash: contentHash, fileContentSize: contentSize }
+    ...(recorded
+      ? {
+          fileContentHash: recorded.contentHash,
+          fileContentSize: recorded.contentSize,
+        }
       : {}),
     // Floored the way the index visit floors it (visit-file.ts), because the
     // row this visit runs after already holds that floor: leaving the option

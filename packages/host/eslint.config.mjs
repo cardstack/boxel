@@ -120,7 +120,11 @@ export default defineConfig([
     '**/.*/',
   ]),
   {
-    languageOptions: { globals: globals.browser },
+    languageOptions: {
+      globals: globals.browser,
+      // Set for the reason `rootConfig` in `eslint/shared.mjs` sets it.
+      parserOptions: { tsconfigRootDir: import.meta.dirname },
+    },
   },
   {
     // Cloud provider SDKs only in adapter modules, and host has none

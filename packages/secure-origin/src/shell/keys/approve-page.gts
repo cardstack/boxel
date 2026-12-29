@@ -1352,9 +1352,10 @@ class Approve extends Component<{ Args: ApproveArgs }> {
       : `the limits and ${callsPhrase}`;
   }
 
-  // Opened from the AI assistant, the CLI or the workspace's settings, the
-  // page that opened this one showed the same changes and code, so the code
-  // follows the changes here for the user to compare. The code proves only
+  // Opened from the AI assistant, the CLI, an automation's card or the
+  // workspace's settings, the page that opened this one showed the same
+  // changes and code, so the code follows the changes here for the user to
+  // compare. The code proves only
   // that the opener read this summary, not that it described it honestly, so
   // the changes always show on this page. Opened from the key page, nothing
   // else showed them, so there is no code to compare.

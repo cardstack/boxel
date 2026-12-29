@@ -831,6 +831,7 @@ export class RealmServer {
     __testOnlyOAuthResources,
     __testOnlyOAuthDocumentOrigins,
     __testOnlyMcpTools,
+    mcpProbe = false,
   }: {
     serverURL: URL;
     realms: Realm[];
@@ -949,6 +950,8 @@ export class RealmServer {
     // Tools a test adds to the MCP server at `/mcp`. main.ts never passes
     // it: the server's tools are declared in `@cardstack/mcp-server`.
     __testOnlyMcpTools?: readonly McpTool[];
+    // Serves the MCP probe at `/mcp` (`lib/mcp-probe.ts`). Off unless set.
+    mcpProbe?: boolean;
   }) {
     if (!matrixRegistrationSecret && !getRegistrationSecret) {
       throw new Error(
@@ -1065,6 +1068,7 @@ export class RealmServer {
         testOnlyResources: __testOnlyOAuthResources,
         testOnlyDocumentOrigins: __testOnlyOAuthDocumentOrigins,
         testOnlyMcpTools: __testOnlyMcpTools,
+        ...(mcpProbe ? { mcpProbe: { assetsURL } } : {}),
       });
     }
   }
@@ -1091,7 +1095,7 @@ export class RealmServer {
   }
 
   private buildApp() {
-    let { serveIndex, serveHostApp } = createServeIndex({
+    let { serveIndex, serveHostApp, hostAppShell } = createServeIndex({
       serverURL: this.serverURL,
       assetsURL: this.assetsURL,
       realms: this.realms,
@@ -1246,6 +1250,7 @@ export class RealmServer {
           accountSwitcherEnabled: this.accountSwitcherEnabled,
           virtualNetwork: this.virtualNetwork,
           serveHostApp,
+          hostAppShell,
           serveIndex,
           serveFromRealm,
           sendEvent,

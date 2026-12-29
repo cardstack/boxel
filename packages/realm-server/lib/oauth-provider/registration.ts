@@ -90,11 +90,22 @@ export function checkRegistration(
       'this provider issues no client secrets',
     );
   }
+  // A client that prefers another method but lists `none` among the ones it
+  // supports, as ChatGPT's document does with `private_key_jwt`, is
+  // registered as a public client by the rewrite below.
   let authMethod = body.token_endpoint_auth_method;
-  if (authMethod !== undefined && authMethod !== 'none') {
+  let supportedAuthMethods = body.token_endpoint_auth_methods_supported;
+  if (
+    authMethod !== undefined &&
+    authMethod !== 'none' &&
+    !(
+      Array.isArray(supportedAuthMethods) &&
+      supportedAuthMethods.includes('none')
+    )
+  ) {
     return refuse(
       'invalid_client_metadata',
-      'token_endpoint_auth_method must be none: this provider registers only public clients',
+      'token_endpoint_auth_method must be none, or token_endpoint_auth_methods_supported must include none: this provider registers only public clients',
     );
   }
   let redirectURIs = body.redirect_uris;

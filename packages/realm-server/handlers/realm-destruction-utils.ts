@@ -213,6 +213,10 @@ export async function removeRealmDatabaseArtifacts(args: {
     param(realmURL),
   ]);
   await q([`DELETE FROM shadow_index WHERE realm_url =`, param(realmURL)]);
+  await q([
+    `DELETE FROM shadow_definitions WHERE realm_url =`,
+    param(realmURL),
+  ]);
   await q([`DELETE FROM realm_file_meta WHERE realm_url =`, param(realmURL)]);
   await q([`DELETE FROM realm_metadata WHERE url =`, param(realmURL)]);
   // A deleted realm's shares serve no one, and kept, they would resume for a

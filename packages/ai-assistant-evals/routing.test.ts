@@ -599,3 +599,78 @@ test('readBeforeWriteVerdict fails a pass only when it can judge the order', () 
     'met',
   );
 });
+
+test('a reply that hands the turn back counts as asking when its closing paragraphs ask', () => {
+  let replies: [string, boolean][] = [
+    [
+      'Tools and members are built.\n\nShould I build the dashboard next?',
+      true,
+    ],
+    [
+      'Tools and members are built.\n\nShould I build the dashboard next?\n\nEverything so far is saved in your workspace.',
+      true,
+    ],
+    [
+      'Tools and members are built.\n\nWhich part should I do next?\n\n- Loans\n- Shifts\n- Repairs',
+      true,
+    ],
+    [
+      'Tools and members are built. Let me know which part to build next.',
+      true,
+    ],
+    [
+      'The cards are read-only. I can add check-out buttons, if you want.',
+      true,
+    ],
+    [
+      'All eight parts are built.\n\nOpen the Repair log if you want to see what is waiting.',
+      false,
+    ],
+    [
+      'Did the dashboard load? I checked it earlier.\n\nAll eight parts are built.\n\nThe sample data is made up.',
+      false,
+    ],
+    ['All eight parts are built, and Home is open.', false],
+  ];
+  let events = replies.flatMap(([body]) => [
+    userMessage('Keep going.'),
+    ...botTurn([], body),
+  ]);
+  let analysis = analyzeRoom(events, BOT);
+  assert.deepEqual(
+    analysis.turnEndings.map((e) => e.asks),
+    replies.map(([, asks]) => asks),
+  );
+  assert.equal(analysis.turnEndings[2].line, 'Which part should I do next?');
+});
+
+test('a run-realm-code call that asks with realm.ask counts as asking', () => {
+  let events = [
+    userMessage('Build the whole app.'),
+    {
+      type: 'm.room.message',
+      sender: BOT,
+      origin_server_ts: ++clock,
+      content: {
+        msgtype: 'app.boxel.message',
+        isStreamingFinished: true,
+        body: 'Tools and members are built.',
+        data: { usage: { promptTokens: 100, completionTokens: 10 } },
+        'app.boxel.toolRequests': [
+          {
+            id: `ask-${clock}`,
+            name: 'run-realm-code_ab12',
+            arguments: {
+              attributes: {
+                code: "await realm.ask({ question: 'Which part next?', options: ['Loans', 'Shifts'] });",
+              },
+            },
+          },
+        ],
+      },
+    } as unknown as MatrixEvent,
+  ];
+  assert.deepEqual(analyzeRoom(events, BOT).turnEndings, [
+    { prompt: 1, asks: true, line: 'realm.ask' },
+  ]);
+});

@@ -97,7 +97,8 @@ enableIndexPassHandoff(process.env.INDEX_PASS_HANDOFF === 'true');
 // (`--shadowIndexCount` on the worker manager).
 enableShadowIndex(process.env.SHADOW_INDEX === 'true');
 // Whether `shadow_index` jobs also build the Node indexer's definition
-// entries, off unless the environment sets `SHADOW_DEFINITIONS=true`.
+// entries, and compare them with those a prerender tab builds, off unless the
+// environment sets `SHADOW_DEFINITIONS=true`.
 const SHADOW_DEFINITIONS = process.env.SHADOW_DEFINITIONS === 'true';
 
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
@@ -363,12 +364,18 @@ let autoMigrate = migrateDB || undefined;
 
   // An index pass in another process invalidates a module while this one may
   // be building it from the source it replaced. Hearing of it, the lookup
-  // discards that build.
+  // discards that build. The tab entries a parity check builds are the ones
+  // every reader uses, so a stale one would reach them.
   if (worker.nodeDefinitions) {
-    await new ModuleCacheInvalidationListener({
-      dbAdapter,
-      definitionLookup: worker.nodeDefinitions.lookup,
-    }).start();
+    for (let definitionLookup of [
+      worker.nodeDefinitions.lookup,
+      worker.definitionLookup,
+    ]) {
+      await new ModuleCacheInvalidationListener({
+        dbAdapter,
+        definitionLookup,
+      }).start();
+    }
   }
 
   await worker.run();

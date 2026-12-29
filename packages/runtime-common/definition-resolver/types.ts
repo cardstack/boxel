@@ -14,6 +14,7 @@ import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { SerializerName } from '../serializers/names.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import type { TranslatorReasonCode } from '../translator/reasons.ts';
+import type { CaughtFallback } from '../translator/translate.ts';
 
 // The resolved definition: the second of the two layers of a module
 // definition, compiled from the module IR of its module and of the modules it
@@ -29,6 +30,12 @@ export interface ResolvedDefinition extends Definition {
   // `BaseDef`, as the index's `display_names` holds them. A class left with
   // the name it inherits from its family's base class goes by its class name.
   displayNames: string[];
+  // What `this.constructor.displayName` is for an instance: the name the
+  // nearest class in the lineage declares, whatever class that is. Unlike
+  // `displayName`, a field type has one, and unlike the first of
+  // `displayNames`, a class that inherits a base class's name goes by it.
+  // `null` when no class that could be read declares one.
+  typeName: string | null;
   // The serializer of a field type's values, declared or inherited.
   serializerName?: SerializerName;
   fieldDefs: { [defId: string]: ResolvedFieldDefinition };
@@ -39,6 +46,10 @@ export interface ResolvedDefinition extends Definition {
   // Absent when no class it adopts from declares one, which only `BaseDef`
   // and a class that extends it directly can lack.
   icon?: ResolvedIcon;
+  // The name of the declared capture that feeds a card's thumbnail, among the
+  // `static captures` of the class and of those it adopts from. Absent when
+  // none does, and when more than one does, which the card API refuses.
+  thumbnailCapture?: string;
   // Which indexer handles the definition's cards. The resolver always says
   // `browser`.
   route: 'node' | 'browser';
@@ -51,10 +62,16 @@ export interface ResolvedFieldDefinition extends FieldDefinition {
   // its definition: one the base realm writes in JavaScript, or whose formula
   // or body is among the reasons the definition is rejected.
   computed?: ComputedField;
+  // The base realm class whose JavaScript computes the field, when that is
+  // how it is computed. The platform has its own implementation of each,
+  // which the class and the field's name identify.
+  computedBy?: CodeRef;
 }
 
 export interface ComputedField {
   mode: FormulaIR['mode'];
+  // In a formula the translator gave, and in its helpers, a `null` the
+  // JavaScript wrote is `js_null`, and any other stands for `undefined`.
   source: string;
   // The helpers the formula reaches, by the name it calls each by, as keys
   // into the definition's `helpers`.
@@ -65,10 +82,15 @@ export interface ComputedField {
   // parameters included. `''` is the card itself.
   reads: string[];
   tainted?: Taint;
+  // On a formula the translator gave, present when a `catch` in the
+  // JavaScript returns something where the formula gives `null`.
+  caught?: CaughtFallback;
 }
 
 // Why the indexer skips a computed field without running it: its value depends
-// on a query's results, or on a path nothing is known about.
+// on a query's results, or on a path nothing is known about. A field that
+// depends on one only through the base realm's JavaScript has none, and the
+// indexer leaves it out after running it.
 export interface Taint {
   reason: 'reads-query-field' | 'unresolved-read';
   // The query field, or the shortest path that can't be resolved, from the

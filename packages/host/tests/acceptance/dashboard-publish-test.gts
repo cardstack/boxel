@@ -32,8 +32,8 @@ module('Acceptance | dashboard publish', function (hooks) {
   test("a publishable workspace's menu has no Publish", async function (assert) {
     await openPublishableWorkspaceMenu();
 
-    assert.dom('[data-test-boxel-menu-item-text="Realm Settings"]').exists();
-    assert.dom('[data-test-boxel-menu-item-text="Publish"]').doesNotExist();
+    assert.dom('[data-test-pretui-menu-item="Realm Settings"]').exists();
+    assert.dom('[data-test-pretui-menu-item="Publish"]').doesNotExist();
   });
 
   module('with Host Mode v2', function (hooks) {
@@ -42,8 +42,8 @@ module('Acceptance | dashboard publish', function (hooks) {
     test("a publishable workspace's menu has no Host URLs", async function (assert) {
       await openPublishableWorkspaceMenu();
 
-      assert.dom('[data-test-boxel-menu-item-text="Realm Settings"]').exists();
-      assert.dom('[data-test-boxel-menu-item-text="Host URLs"]').doesNotExist();
+      assert.dom('[data-test-pretui-menu-item="Realm Settings"]').exists();
+      assert.dom('[data-test-pretui-menu-item="Host URLs"]').doesNotExist();
     });
   });
 });

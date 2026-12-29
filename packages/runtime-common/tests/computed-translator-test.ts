@@ -3792,7 +3792,11 @@ for (let [name, fixture] of Object.entries({
     }
     assert.strictEqual(result.formula.source, fixture.bxl, 'the call site');
     assert.deepEqual(
-      result.helpers,
+      Object.fromEntries(
+        Object.entries(result.helpers).map(
+          ([name, { constants: _constants, ...helper }]) => [name, helper],
+        ),
+      ),
       Object.fromEntries(
         Object.entries(helpers).map(([name, { from, bxl, calls = [] }]) => [
           name,
@@ -3824,6 +3828,437 @@ for (let [name, { modules, source, reasons }] of Object.entries(
     assert.deepEqual(
       describeReasons(await translateIn(modules, source), source, modules),
       reasons,
+    );
+  };
+}
+
+// A body, the kinds of difference reported for it and a card that omits
+// something it reads. The JavaScript and the formula give that card different
+// values exactly when a kind is reported.
+const differsWhenEmpty: Record<
+  string,
+  {
+    modules?: Modules;
+    source: string;
+    input: Record<string, unknown>;
+    kinds: string[];
+  }
+> = {
+  'a date': {
+    source: 'function () { return new Date(this.due).getUTCFullYear(); }',
+    input: {},
+    kinds: ['date'],
+  },
+  'a date after a return without one': {
+    source:
+      'function () { if (!this.due) { return null; } return new Date(this.due).getUTCFullYear(); }',
+    input: {},
+    kinds: [],
+  },
+  'a date in a branch that has one': {
+    source:
+      'function () { return this.due ? new Date(this.due).getTime() : 0; }',
+    input: {},
+    kinds: [],
+  },
+  'a date in the other branch': {
+    source:
+      'function () { return this.paid ? 0 : new Date(this.due).getTime(); }',
+    input: { paid: false },
+    kinds: ['date'],
+  },
+  'a sum': {
+    source: 'function () { return this.price + this.tax; }',
+    input: { price: 2 },
+    kinds: ['number'],
+  },
+  'a sum with fallbacks': {
+    source: 'function () { return (this.price ?? 0) + (this.tax || 0); }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'a sum after a return that tests one part': {
+    source:
+      'function () { if (this.price == null) { return 0; } return this.price + this.tax; }',
+    input: { price: 2 },
+    kinds: ['number'],
+  },
+  'a sum after a return that tests both parts': {
+    source:
+      'function () { if (!this.price || !this.tax) { return 0; } return this.price + this.tax; }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'a sum after a return that needs both parts empty': {
+    source:
+      'function () { if (!this.price && !this.tax) { return 0; } return this.price + this.tax; }',
+    input: { price: 2 },
+    kinds: ['number'],
+  },
+  'a product that is only tested': {
+    source: "function () { return this.price * this.count ? 'some' : 'none'; }",
+    input: { price: 2 },
+    kinds: [],
+  },
+  'a sum that is only tested': {
+    source: "function () { return this.price + this.tax ? 'some' : 'none'; }",
+    input: { price: 2 },
+    kinds: ['number'],
+  },
+  'a comparison that 0 passes': {
+    source: 'function () { return this.price < 5; }',
+    input: {},
+    kinds: ['comparison'],
+  },
+  'a comparison that 0 fails': {
+    source: 'function () { return this.price > 0; }',
+    input: {},
+    kinds: [],
+  },
+  'a comparison with a fallback': {
+    source: 'function () { return (this.price ?? 0) < 5; }',
+    input: {},
+    kinds: [],
+  },
+  'an optional length': {
+    source: 'function () { return this.tags?.length < 1; }',
+    input: {},
+    kinds: ['comparison'],
+  },
+  'a sort key': {
+    source:
+      'function () { return [...this.items].sort((a, b) => a.rank - b.rank).map((i) => i.name); }',
+    input: {
+      items: [{ name: 'a', rank: 1 }, { name: 'b' }, { name: 'c', rank: -1 }],
+    },
+    kinds: ['sort'],
+  },
+  'a sort key with a fallback': {
+    source:
+      'function () { return [...this.items].sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0)).map((i) => i.name); }',
+    input: {
+      items: [{ name: 'a', rank: 1 }, { name: 'b' }, { name: 'c', rank: -1 }],
+    },
+    kinds: [],
+  },
+  text: {
+    source: "function () { return 'Note: ' + this.note; }",
+    input: {},
+    kinds: ['text'],
+  },
+  'a template literal': {
+    source: 'function () { return `${this.first} ${this.last}`; }',
+    input: { first: 'Ada' },
+    kinds: ['text'],
+  },
+  'text with a fallback': {
+    source: "function () { return `Note: ${this.note ?? ''}`; }",
+    input: {},
+    kinds: [],
+  },
+  'text that String converts': {
+    source: 'function () { return String(this.note); }',
+    input: {},
+    kinds: ['text'],
+  },
+  'a name given the value': {
+    source:
+      'function () { let due = this.due; if (!due) { return null; } return new Date(due).getTime(); }',
+    input: {},
+    kinds: [],
+  },
+  'items a loop skips': {
+    source:
+      'function () { let total = 0; for (let i of this.items) { if (!i.price) { continue; } total += i.price; } return total; }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: [],
+  },
+  'items a loop adds': {
+    source:
+      'function () { let total = 0; for (let i of this.items) { total += i.price; } return total; }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: ['number'],
+  },
+  'a sum after a condition that goes on to it': {
+    source:
+      "function () { if (this.price) { console.log('priced'); } return this.price + 1; }",
+    input: {},
+    kinds: ['number'],
+  },
+  'a sum after a condition that changes something else': {
+    source:
+      'function () { let rate = 1; if (this.price) { rate = 2; } return this.price * rate; }',
+    input: {},
+    kinds: ['number'],
+  },
+  'a variable given a value where it is empty': {
+    source:
+      'function () { let price = this.price; if (!price) { price = 0; } return price + 1; }',
+    input: {},
+    kinds: [],
+  },
+  'a variable given a value where another is empty': {
+    source:
+      'function () { let price = this.price; if (!this.tax) { price = 0; } return price + 1; }',
+    input: { tax: 1 },
+    kinds: ['number'],
+  },
+  "a constant's property": {
+    modules: { card: 'const RATES = [{ rate: 1 }, { rate: 2 }];' },
+    source: 'function () { return RATES.map((r) => r.rate * 2); }',
+    input: {},
+    kinds: [],
+  },
+  'a value a function converts': {
+    modules: {
+      card: "import { yearOf } from './dates';",
+      dates: 'export const yearOf = (day) => new Date(day).getUTCFullYear();',
+    },
+    source: 'function () { return yearOf(this.due); }',
+    input: {},
+    kinds: ['date in dates'],
+  },
+  'a value a function converts, with a fallback in the call': {
+    modules: { card: 'const double = (n) => n * 2;' },
+    source: 'function () { return double(this.price ?? 0); }',
+    input: {},
+    kinds: [],
+  },
+  'a value a function converts, after a return in the function': {
+    modules: {
+      card: 'const double = (n) => { if (!n) { return 0; } return n * 2; };',
+    },
+    source: 'function () { return double(this.price); }',
+    input: {},
+    kinds: [],
+  },
+  'a value two functions pass on': {
+    modules: {
+      card: "import { outer } from './outer';",
+      outer:
+        "import { inner } from './inner'; export const outer = (a, b) => inner(b, a);",
+      inner: 'export const inner = (a, b) => a * 2 + (b ?? 0);',
+    },
+    source: 'function () { return outer(this.price ?? 0, this.tax); }',
+    input: {},
+    kinds: ['number in inner'],
+  },
+  'a value two functions pass on where it has a fallback': {
+    modules: {
+      card: "import { outer } from './outer';",
+      outer:
+        "import { inner } from './inner'; export const outer = (a, b) => inner(b, a);",
+      inner: 'export const inner = (a, b) => a * 2 + (b ?? 0);',
+    },
+    source: 'function () { return outer(this.price, this.tax ?? 0); }',
+    input: {},
+    kinds: [],
+  },
+  'a value a function gives back': {
+    modules: { card: 'const same = (n) => n;' },
+    source: 'function () { return same(this.price) + 1; }',
+    input: {},
+    kinds: ['number'],
+  },
+  'a value a function gives back with a fallback': {
+    modules: { card: 'const orZero = (n) => n ?? 0;' },
+    source: 'function () { return orZero(this.price) + 1; }',
+    input: {},
+    kinds: [],
+  },
+  'the items of a list a function adds': {
+    modules: {
+      card: 'const sum = (list) => list.reduce((total, n) => total + n, 0);',
+    },
+    source: 'function () { return sum(this.items.map((i) => i.price)); }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: ['number'],
+  },
+  'the items of a list a function adds, with fallbacks': {
+    modules: {
+      card: 'const sum = (list) => list.reduce((total, n) => total + n, 0);',
+    },
+    source: 'function () { return sum(this.items.map((i) => i.price ?? 0)); }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: [],
+  },
+  'an index past the end of a list a function takes': {
+    modules: { card: 'const first = (list) => list?.[0];' },
+    source: 'function () { return first(this.nums) + 1; }',
+    input: { nums: [] },
+    kinds: ['number'],
+  },
+  'an index past the end of a list with fallbacks': {
+    source:
+      'function () { return this.items.map((i) => i.price ?? 0).sort((a, b) => b - a)[0] * 2; }',
+    input: { items: [] },
+    kinds: ['number'],
+  },
+  'an index past the end of a list, with a fallback': {
+    source:
+      'function () { return (this.items.map((i) => i.price ?? 0)[0] ?? 0) * 2; }',
+    input: { items: [] },
+    kinds: [],
+  },
+  'items that Number converts': {
+    source:
+      'function () { return [this.price, this.tax].map(Number).reduce((total, n) => total + n, 0); }',
+    input: { price: 2 },
+    kinds: ['number'],
+  },
+  'items that Number converts, with fallbacks': {
+    source:
+      'function () { return [this.price ?? 0, this.tax ?? 0].map(Number).reduce((total, n) => total + n, 0); }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'items that parseFloat converts': {
+    source: 'function () { return [this.price, this.tax].map(parseFloat); }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'items that String converts': {
+    source:
+      "function () { return this.items.map((i) => i.name).map(String).join(' '); }",
+    input: { items: [{ name: 'a' }, {}] },
+    kinds: ['text'],
+  },
+  'items that Number only tests': {
+    source: 'function () { return [this.price, this.tax].filter(Number); }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'the last value a reduce gives': {
+    source:
+      'function () { return this.items.reduce((last, i) => i.price, 0) + 1; }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: ['number'],
+  },
+  'the last value a reduce gives, with a fallback': {
+    source:
+      'function () { return this.items.reduce((last, i) => i.price ?? last, 0) + 1; }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: [],
+  },
+  'the greatest value a reduce finds': {
+    source:
+      'function () { return this.items.reduce((most, i) => (i.price && i.price > most ? i.price : most), 0) + 1; }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: [],
+  },
+  'the items of a list a reduce builds': {
+    source:
+      'function () { return this.items.reduce((list, i) => [...list, i.price], []).reduce((total, n) => total + n, 0); }',
+    input: { items: [{ price: 2 }, {}] },
+    kinds: ['number'],
+  },
+  'a value a reduce passes to its next item': {
+    source:
+      "function () { return this.items.reduce((name, i) => (i.last ? `${name}!` : i.name), ''); }",
+    input: { items: [{}, { last: true }] },
+    kinds: ['text'],
+  },
+  'a value a reduce passes to its next item, with a fallback': {
+    source:
+      "function () { return this.items.reduce((name, i) => (i.last ? `${name}!` : i.name ?? ''), ''); }",
+    input: { items: [{}, { last: true }] },
+    kinds: [],
+  },
+  'the items of the lists in a list a function adds': {
+    modules: {
+      card: 'const sum = (rows) => rows.flat().reduce((total, n) => total + n, 0);',
+    },
+    source: 'function () { return sum([[this.price, this.tax]]); }',
+    input: { price: 2 },
+    kinds: ['number'],
+  },
+  'the items of the lists in a list a function loops over': {
+    modules: {
+      card: 'const sum = (rows) => { let total = 0; for (const row of rows) { for (const n of row) { total += n; } } return total; };',
+    },
+    source: 'function () { return sum([[this.price, this.tax]]); }',
+    input: { price: 2 },
+    kinds: ['number'],
+  },
+  'the items of the lists in a list a function adds, with fallbacks': {
+    modules: {
+      card: 'const sum = (rows) => rows.flat().reduce((total, n) => total + n, 0);',
+    },
+    source: 'function () { return sum([[this.price ?? 0, this.tax ?? 0]]); }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'a date after an else if that returns without one': {
+    source:
+      "function () { if (this.done) { return 'x'; } else if (!this.due) { return ''; } return new Date(this.due).getTime(); }",
+    input: {},
+    kinds: [],
+  },
+  'a sum after an else if for each part': {
+    source:
+      'function () { if (!this.price) { return 0; } else if (!this.tax) { return 1; } return this.price + this.tax; }',
+    input: { price: 2 },
+    kinds: [],
+  },
+  'a date after an else if that goes on to it': {
+    source:
+      "function () { if (this.done) { return 'x'; } else if (!this.due) { console.log('none'); } return new Date(this.due).getTime(); }",
+    input: {},
+    kinds: ['date'],
+  },
+  'a date after an if that goes on past its else if': {
+    source:
+      "function () { if (this.open) { console.log('open'); } else if (!this.due) { return ''; } return new Date(this.due).getTime(); }",
+    input: { open: true },
+    kinds: ['date'],
+  },
+  'a comparison with text that is not a number': {
+    source: "function () { return this.due > '2024-01-01'; }",
+    input: {},
+    kinds: [],
+  },
+  'a comparison with the text of a number': {
+    source: "function () { return this.price < '5'; }",
+    input: {},
+    kinds: ['comparison'],
+  },
+  'a comparator from another module': {
+    modules: {
+      card: "import { byRank } from './order';",
+      order: 'export const byRank = (a, b) => a.rank - b.rank;',
+    },
+    source:
+      'function () { return [...this.items].sort(byRank).map((i) => i.name); }',
+    input: {
+      items: [{ name: 'a', rank: 1 }, { name: 'b' }, { name: 'c', rank: -1 }],
+    },
+    kinds: ['sort in order'],
+  },
+};
+
+for (let [
+  name,
+  { modules = { card: '' }, source, input, kinds },
+] of Object.entries(differsWhenEmpty)) {
+  tests[`says how ${name} differs when an input is empty`] = async (assert) => {
+    let result = await translateIn(modules, source);
+    if (result.status !== 'translated') {
+      assert.deepEqual(result.reasons, [], 'the body translates');
+      return;
+    }
+    assert.deepEqual(
+      result.differences.map(({ kind, module }) =>
+        module ? `${kind} in ${module.slice(REALM.length)}` : kind,
+      ),
+      kinds,
+    );
+    let stored = (value: unknown) => JSON.stringify(normalize(value));
+    let expected = stored(await runInModule(modules, source, input));
+    let actual = stored(runWithHelpers(result, input));
+    assert.strictEqual(
+      actual !== expected,
+      kinds.length > 0,
+      `the JavaScript gives ${expected}, and the formula ${actual}`,
     );
   };
 }
@@ -4074,6 +4509,40 @@ for (let [name, { caught, ...fixture }] of Object.entries(nullsFallback)) {
     }
   };
 }
+
+tests['says what a catch returns where the formula gives null'] = async (
+  assert,
+) => {
+  let modules = {
+    card: `const NONE = 'None';`,
+  };
+  let cases: [body: string, caught: { text?: string } | undefined][] = [
+    [`try { return this.a.b; } catch { return 'No "b"'; }`, { text: 'No "b"' }],
+    [`try { return this.a.b; } catch { return NONE; }`, { text: 'None' }],
+    [
+      `if (this.k) { try { return this.a.b; } catch { return 'x'; } }
+       try { return this.c.d; } catch { return 'x'; }`,
+      { text: 'x' },
+    ],
+    [
+      `if (this.k) { try { return this.a.b; } catch { return 'x'; } }
+       try { return this.c.d; } catch { return 'y'; }`,
+      {},
+    ],
+    [`try { return this.a.b; } catch { return 'No ' + this.k; }`, {}],
+    // The formula gives these exactly.
+    [`try { return this.a.b; } catch { return null; }`, undefined],
+    [`try { return this.a?.b; } catch { return 'x'; }`, undefined],
+    [`return this.a?.b;`, undefined],
+  ];
+  for (let [body, caught] of cases) {
+    let result = await translateIn(modules, `function () { ${body} }`);
+    assert.strictEqual(result.status, 'translated', body);
+    if (result.status === 'translated') {
+      assert.deepEqual(result.caught, caught, body);
+    }
+  }
+};
 
 // Bodies that build a compound value. `field` is the call the field is
 // declared with, and `as` the class the formula names, both as the card's

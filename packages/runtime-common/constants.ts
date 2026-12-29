@@ -131,6 +131,15 @@ export const MINIMUM_AI_CREDITS_TO_CONTINUE = 10;
 // chat shows is what the account is charged.
 export const CREDITS_PER_USD = 1000;
 
+// The longest a write that waits for indexing waits, in all, for the passes
+// already in flight that can move what it stages: those over a changed module
+// or the realm's config document. Past it the write is refused with a 503 and
+// `Retry-After` before anything is written (`staging-wait-timeout`). Bounds
+// `/_operations`, card `POST` and `PATCH`, and `/_atomic?waitForIndex=true`.
+// The realm server's `STAGING_WAIT_LIMIT_MS` environment variable, when set to
+// a positive number, takes its place.
+export const STAGING_WAIT_LIMIT_MS = 30_000;
+
 // The title of the 409 a realm answers a create of a path that already holds
 // a card or file with. A client tells it apart from a version conflict, the
 // other 409, by this title: the MCP connector tells a model whose retried

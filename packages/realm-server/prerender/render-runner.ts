@@ -1456,6 +1456,7 @@ export class RenderRunner {
     auth,
     opts,
     renderOptions,
+    separateTab,
     priority,
     signal,
     onTabAcquired,
@@ -1467,6 +1468,7 @@ export class RenderRunner {
     auth: string;
     opts?: { timeoutMs?: number; simulateTimeoutMs?: number };
     renderOptions?: RenderRouteOptions;
+    separateTab?: boolean;
     priority?: number;
     signal?: AbortSignal;
     // Fires after `getPageForAffinity` resolves AND the per-page
@@ -1487,7 +1489,12 @@ export class RenderRunner {
     pool: PoolInfo;
   }> {
     this.#nonce++;
-    let affinityKey = toAffinityKey({ affinityType, affinityValue, auth });
+    let affinityKey = toAffinityKey({
+      affinityType,
+      affinityValue,
+      auth,
+      separateTab,
+    });
     log.info(
       `module prerendering url ${url}, nonce=${this.#nonce} affinity=${affinityKey} realm=${realm} loaderEpoch=${renderOptions?.loaderEpoch ?? 'none'}`,
     );

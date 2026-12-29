@@ -4,6 +4,8 @@ import window from 'ember-window-mock';
 
 import { module, test } from 'qunit';
 
+import { Deferred } from '@cardstack/runtime-common';
+
 import SecureSignIn from '@cardstack/host/components/matrix/secure-sign-in';
 import ENV from '@cardstack/host/config/environment';
 import {
@@ -52,9 +54,15 @@ function handedBack(appPage: string, fragment: string) {
 module('Integration | Component | matrix/secure-sign-in', function (hooks) {
   setupRenderingTest(hooks);
 
-  let { setLoginWithTokenInterceptor } = setupMockMatrix(hooks, {});
+  // Answers the Matrix server's sign-out of a session.
+  let answerSignOut: (accessToken?: string) => Promise<{}>;
+
+  let { setLoginWithTokenInterceptor } = setupMockMatrix(hooks, {
+    logoutInterceptor: (accessToken) => answerSignOut(accessToken),
+  });
 
   hooks.beforeEach(function () {
+    answerSignOut = async () => ({});
     window.sessionStorage.clear();
     window.location.href = APP_PAGE;
   });
@@ -491,7 +499,7 @@ module('Integration | Component | matrix/secure-sign-in', function (hooks) {
     }
   });
 
-  test('turning down the account a query login token names ends its session and goes to sign in', async function (assert) {
+  test('turning down the account a query login token names ends its session and goes to sign in without waiting for that', async function (assert) {
     window.location.href = `${APP_PAGE}&loginToken=from-a-link`;
     setLoginWithTokenInterceptor(() =>
       Promise.resolve({
@@ -502,25 +510,26 @@ module('Integration | Component | matrix/secure-sign-in', function (hooks) {
     );
     let service = matrixService(this);
     let originalStart = service.start.bind(service);
-    let originalDiscard = service.discardLogin.bind(service);
     let started = false;
-    let discarded: string | undefined;
+    let signedOut: (string | undefined)[] = [];
+    let answer = new Deferred<{}>();
+    answerSignOut = (accessToken) => {
+      signedOut.push(accessToken);
+      return answer.promise;
+    };
     service.start = (async () => {
       started = true;
     }) as typeof service.start;
-    service.discardLogin = async (auth) => {
-      discarded = auth.access_token;
-    };
     try {
       await render(<template><SecureSignIn /></template>);
       await waitFor('[data-test-confirm-sign-in]');
       await click('[data-test-confirm-sign-in-decline]');
-      assert.strictEqual(discarded, 'declined-token', 'its session is ended');
+      assert.deepEqual(signedOut, ['declined-token'], 'its session is ended');
       assert.false(started, 'it never signs in');
       assert.strictEqual(window.location.href, signInURLFor(APP_PAGE));
     } finally {
       service.start = originalStart;
-      service.discardLogin = originalDiscard;
+      answer.fulfill({});
     }
   });
 

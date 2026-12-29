@@ -8,6 +8,7 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -1238,6 +1239,35 @@ module('recorder', (hooks) => {
     assert.strictEqual(again.state, 'stalled', 'a stalled realm stays stalled');
   });
 
+  test('a realm whose repo is in the SHA-1 object format stalls, and nothing is written to the repo', async (assert) => {
+    execFileSync('git', [
+      'init',
+      '--quiet',
+      '--bare',
+      '--object-format=sha1',
+      gitDir,
+    ]);
+    let target = recorder();
+    let write = await event({
+      author: ALICE,
+      changes: [await put('card.json', '{}', 'A')],
+      occurredAt: at(0),
+    });
+    await feed(target, [write], T0 + quietPeriodMs);
+    assert.strictEqual(target.state, 'stalled');
+    assert.deepEqual(fatals, []);
+    let [row] = await database.db.execute(
+      `SELECT status, stalled_reason FROM realm_history_state WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    assert.strictEqual(row.status, 'stalled');
+    assert.true(String(row.stalled_reason).includes('not a SHA-256 repo'));
+    assert.strictEqual(
+      (await git(gitDir, 'count-objects')).trim(),
+      '0 objects, 0 kilobytes',
+    );
+  });
+
   test('a task that has lost the lease leaves a failing realm unstalled', async (assert) => {
     await holdLease('another-task');
     let target = recorder();
@@ -1360,6 +1390,48 @@ module('recorder', (hooks) => {
     assert.deepEqual(await cursorOf(), { xid: later.xid, seq: later.seq });
     await feed(restarted, [later], T0 + 10_000);
     assert.strictEqual((await history()).length, 1);
+  });
+
+  test('the HEAD check finds the furthest event by xid, not its text', async (assert) => {
+    let first = await event({
+      author: ALICE,
+      changes: [await put('a.json', '{"a":1}', 'A')],
+      occurredAt: at(0),
+    });
+    let second = await event({
+      author: BOB,
+      changes: [await put('b.json', '{"b":1}', 'A')],
+      occurredAt: at(500),
+    });
+    // "100" sorts before "99" as text.
+    for (let [appended, xid] of [
+      [first, '99'],
+      [second, '100'],
+    ] as const) {
+      await database.db.execute(
+        `UPDATE realm_change_events SET xid = $2::xid8 WHERE seq = $1`,
+        { bind: [appended.seq, xid] },
+      );
+      appended.xid = xid;
+    }
+    let target = recorder();
+    await feed(target, [first, second], T0 + 500 + quietPeriodMs);
+    await target.stop();
+    assert.strictEqual((await history()).length, 2);
+
+    // Postgres is behind the repo by both revisions.
+    await database.db.execute(
+      `UPDATE realm_history_state
+       SET cursor_xid = '0', cursor_seq = 0, head = NULL WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    await database.db.execute(
+      `DELETE FROM realm_history_path_state WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    await put('b.json', '{"b":2}');
+    await feed(recorder(), [first], T0 + 10_000);
+    assert.deepEqual(await cursorOf(), { xid: '100', seq: second.seq });
   });
 
   test('a change to a path history cannot hold is left out, and the rest of its event is recorded', async (assert) => {

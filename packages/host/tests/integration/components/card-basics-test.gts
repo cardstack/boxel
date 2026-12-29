@@ -7,6 +7,7 @@ import {
   fillIn,
   click,
   render,
+  settled,
   triggerEvent,
   triggerKeyEvent,
 } from '@ember/test-helpers';
@@ -50,9 +51,12 @@ import EthereumAddressField from '@cardstack/base/ethereum-address';
 import { FileDef } from '@cardstack/base/file-api';
 import MarkdownField from '@cardstack/base/markdown';
 import NumberField from '@cardstack/base/number';
-import PhoneNumberField from '@cardstack/base/phone-number';
+import PhoneNumberField, {
+  ContactPhoneNumber,
+} from '@cardstack/base/phone-number';
 import StringField from '@cardstack/base/string';
 import TextAreaField from '@cardstack/base/text-area';
+import UrlField from '@cardstack/base/url';
 import Plane from '@cardstack/boxel-icons/plane';
 import { getService } from '@universal-ember/test-support';
 import format from 'date-fns/format';
@@ -142,7 +146,7 @@ module('Integration | card-basics', function (hooks) {
       assert.dom('[data-test-field="phone"] input').hasAttribute('disabled');
 
       assert
-        .dom('[data-test-field="boolean"] .boxel-radio-fieldset')
+        .dom('[data-test-field="boolean"] [data-test-boolean-switch]')
         .hasAttribute('disabled');
 
       assert
@@ -1880,7 +1884,10 @@ module('Integration | card-basics', function (hooks) {
 
       let driver = new DriverCard();
       await renderCard(loader, driver, 'edit');
-      triggerEvent('[data-test-base64-field]', 'change', {
+      assert
+        .dom('[data-test-field="base64"] [data-test-base64-empty]')
+        .exists('an empty image shows an empty state');
+      triggerEvent('[data-test-base64-field] input[type="file"]', 'change', {
         files: [base64ToBlob(mango, 'image/png')],
       });
       await waitFor('[data-test-actual-img]');
@@ -1892,7 +1899,17 @@ module('Integration | card-basics', function (hooks) {
         .dom('[data-test-actual-img]')
         .hasAttribute('alt', 'picture of mango');
 
-      await click(getRadioQuerySelector('size', 'contain'));
+      await click(
+        '[data-test-image-size="size"] [data-test-pretui-select-trigger]',
+      );
+      let contain = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "[role='listbox'] [data-test-pretui-select-option]",
+        ),
+      ).find((option) => option.textContent?.trim() === 'Contain');
+      assert.ok(contain, 'the size picker lists Contain');
+      await click(contain!);
+      assert.strictEqual(driver.image.size, 'contain', 'the size is stored');
       assert.dom('[data-test-height-warning]').exists('height warning exists');
       await fillIn('[data-test-field="height"] input', '200');
       assert
@@ -1922,6 +1939,17 @@ module('Integration | card-basics', function (hooks) {
       assert
         .dom('[data-test-contain-cover-img]')
         .hasAttribute('aria-label', 'picture of mango');
+
+      await renderCard(loader, driver, 'edit');
+      await click('[data-test-base64-remove]');
+      assert.notOk(driver.image.base64, 'removing the image clears it');
+      assert
+        .dom('[data-test-field="base64"] [data-test-base64-empty]')
+        .exists('the empty state returns');
+      assert.dom('[data-test-base64-remove]').doesNotExist();
+      assert
+        .dom('[data-test-base64-field] button')
+        .isFocused('focus moves to the upload button');
     });
 
     test('render card typeDisplayName', async function (assert) {
@@ -4802,6 +4830,167 @@ module('Integration | card-basics', function (hooks) {
       assert.strictEqual(product.price.amount, 25);
     });
 
+    test('typing an amount keeps its currency', async function (assert) {
+      class Product extends CardDef {
+        @field price = contains(AmountWithCurrency);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Product });
+      let product = new Product({
+        price: new AmountWithCurrency({
+          amount: 1234.5,
+          currency: new CurrencyField({ code: 'EUR' }),
+        }),
+      });
+      let changes: string[] = [];
+      let subscriber = (_instance: BaseDef, fieldName: string) => {
+        changes.push(fieldName);
+      };
+      subscribeToChanges(product, subscriber);
+
+      await renderCard(loader, product, 'edit');
+      let input = '[data-test-field="price"] input';
+      let picker =
+        '[data-test-field="price"] [data-test-pretui-select-trigger]';
+      assert.dom(picker).hasText('EUR');
+
+      await fillIn(input, '25');
+      assert.strictEqual(product.price.amount, 25);
+      assert.strictEqual(product.price.currency.code, 'EUR');
+      assert.dom(picker).hasText('EUR');
+      assert.dom('[data-test-field="price"]').containsText('€');
+      assert.true(
+        changes.includes('price.amount'),
+        'the card is told its amount changed',
+      );
+
+      await fillIn(input, '');
+      assert.strictEqual(product.price.amount, null, 'the amount is cleared');
+      assert.strictEqual(product.price.currency.code, 'EUR');
+      assert.dom(picker).hasText('EUR');
+
+      unsubscribeFromChanges(product, subscriber);
+    });
+
+    test('typing an amount with no currency chosen uses USD', async function (assert) {
+      class Product extends CardDef {
+        @field price = contains(AmountWithCurrency);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Product });
+      let product = new Product();
+
+      await renderCard(loader, product, 'edit');
+      let picker =
+        '[data-test-field="price"] [data-test-pretui-select-trigger]';
+      assert.dom(picker).hasText('USD');
+
+      await fillIn('[data-test-field="price"] input', '25');
+      assert.strictEqual(product.price.amount, 25);
+      assert.strictEqual(product.price.currency.code, 'USD');
+      assert.dom(picker).hasText('USD');
+    });
+
+    test('typing an amount in a subclass of the amount field keeps the subclass', async function (assert) {
+      class TaxedAmount extends AmountWithCurrency {
+        @field taxCode = contains(StringField);
+      }
+      class Product extends CardDef {
+        @field price = contains(TaxedAmount);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Product,
+        TaxedAmount,
+      });
+      let product = new Product({
+        price: new TaxedAmount({
+          amount: 12,
+          currency: new CurrencyField({ code: 'EUR' }),
+          taxCode: 'VAT',
+        }),
+      });
+
+      await renderCard(loader, product, 'edit');
+      await fillIn('[data-test-field="price"] input', '25');
+      assert.true(product.price instanceof TaxedAmount);
+      assert.strictEqual(product.price.amount, 25);
+      assert.strictEqual(product.price.currency.code, 'EUR');
+      assert.strictEqual(product.price.taxCode, 'VAT');
+    });
+
+    test('typing an amount in a price assigned after the card was opened notifies the card', async function (assert) {
+      class Product extends CardDef {
+        @field price = contains(AmountWithCurrency);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Product });
+      let product = new Product();
+      let changes: string[] = [];
+      let subscriber = (_instance: BaseDef, fieldName: string) => {
+        changes.push(fieldName);
+      };
+      subscribeToChanges(product, subscriber);
+      await renderCard(loader, product, 'edit');
+
+      let price = new AmountWithCurrency({
+        amount: 12,
+        currency: new CurrencyField({ code: 'EUR' }),
+      });
+      product.price = price;
+      await settled();
+      let input = '[data-test-field="price"] input';
+      assert.dom(input).hasValue('12');
+      let inputElement = document.querySelector(input);
+      changes.length = 0;
+
+      await fillIn(input, '25');
+      assert.true(changes.length > 0, 'the card is told of the change');
+      assert.strictEqual(product.price, price, 'the value is the same one');
+      assert.strictEqual(product.price.amount, 25);
+      assert.strictEqual(product.price.currency.code, 'EUR');
+      assert.strictEqual(
+        document.querySelector(input),
+        inputElement,
+        'the input is not rendered again',
+      );
+
+      unsubscribeFromChanges(product, subscriber);
+    });
+
+    test('typing an amount in a null price creates one', async function (assert) {
+      class Product extends CardDef {
+        @field price = contains(AmountWithCurrency);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Product });
+      let product = new Product();
+      (product as any).price = null;
+
+      await renderCard(loader, product, 'edit');
+      await fillIn('[data-test-field="price"] input', '25');
+      assert.strictEqual(product.price?.amount, 25);
+      assert.strictEqual(product.price?.currency.code, 'USD');
+      assert.dom('[data-test-field="price"] input').hasValue('25');
+    });
+
+    test('typing an amount in a null price of a subclass creates the subclass', async function (assert) {
+      class TaxedAmount extends AmountWithCurrency {
+        @field taxCode = contains(StringField);
+      }
+      class Product extends CardDef {
+        @field price = contains(TaxedAmount);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Product,
+        TaxedAmount,
+      });
+      let product = new Product();
+      (product as any).price = null;
+
+      await renderCard(loader, product, 'edit');
+      await fillIn('[data-test-field="price"] input', '25');
+      assert.true(product.price instanceof TaxedAmount);
+      assert.strictEqual(product.price?.amount, 25);
+      assert.strictEqual(product.price?.currency.code, 'USD');
+      assert.dom('[data-test-field="price"] input').hasValue('25');
+    });
+
     test('renders boolean edit view', async function (assert) {
       class Person extends CardDef {
         @field firstName = contains(StringField);
@@ -4817,21 +5006,27 @@ module('Integration | card-basics', function (hooks) {
 
       await renderCard(loader, mango, 'edit');
 
-      assertRadioInput(assert, 'isCool', 'true', true);
-      assertRadioInput(assert, 'isCool', 'false', false);
-      assertRadioInput(assert, 'isHuman', 'true', false);
-      assertRadioInput(assert, 'isHuman', 'false', true);
+      let isCool = '[data-test-boolean-switch="isCool"]';
+      let isHuman = '[data-test-boolean-switch="isHuman"]';
+      assert.dom(isCool).hasAttribute('aria-checked', 'true');
+      assert.dom(isHuman).hasAttribute('aria-checked', 'false');
+      assert
+        .dom(isHuman)
+        .hasText('Is Human', 'the switch is named after its field');
 
-      await click(getRadioQuerySelector('isHuman', 'true'));
+      await click(isHuman);
 
-      // make sure radio group changes don't bleed into one another
-      assertRadioInput(assert, 'isCool', 'true', true);
-      assertRadioInput(assert, 'isCool', 'false', false);
-      assertRadioInput(assert, 'isHuman', 'true', true);
-      assertRadioInput(assert, 'isHuman', 'false', false);
+      // each switch changes only its own field
+      assert.dom(isCool).hasAttribute('aria-checked', 'true');
+      assert.dom(isHuman).hasAttribute('aria-checked', 'true');
 
       assert.true(mango.isCool, 'the isCool field has the correct value');
       assert.true(mango.isHuman, 'the isHuman field has the correct value');
+
+      await click(isCool);
+      assert.dom(isCool).hasAttribute('aria-checked', 'false');
+      assert.false(mango.isCool, 'turning a switch off stores false');
+      assert.true(mango.isHuman, 'the other field keeps its value');
     });
 
     test('can adopt a card', async function (assert) {
@@ -5583,6 +5778,78 @@ module('Integration | card-basics', function (hooks) {
         .exists({ count: 0 });
     });
 
+    test('the url edit reports an entry that is not a URL and stores it as typed', async function (assert) {
+      class Bookmark extends CardDef {
+        @field link = contains(UrlField);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Bookmark });
+      let bookmark = new Bookmark({ link: 'https://example.com' });
+
+      await renderCard(loader, bookmark, 'edit');
+      let input = '[data-test-field="link"] [data-test-url-input]';
+      let message =
+        '[data-test-field="link"] [data-test-pretui-text-control-error]';
+      assert.dom(message).doesNotExist('a valid URL shows no message');
+      assert
+        .dom(input)
+        .doesNotHaveAttribute(
+          'aria-describedby',
+          'a valid URL points at no message',
+        );
+
+      await fillIn(input, 'example dot com');
+      assert
+        .dom(message)
+        .doesNotExist('an entry is not flagged while it is typed');
+      await triggerEvent(input, 'blur');
+      assert
+        .dom(message)
+        .hasText('Enter a valid URL, such as https://example.com.');
+      assert
+        .dom('[data-test-field="link"] [aria-live="polite"]')
+        .hasText(
+          'Enter a valid URL, such as https://example.com.',
+          'the error is announced',
+        );
+      assert.dom(input).hasAttribute('aria-invalid', 'true');
+      assert
+        .dom(input)
+        .hasAttribute(
+          'aria-describedby',
+          document.querySelector(message)!.id,
+          'the message describes the input',
+        );
+      assert.strictEqual(bookmark.link, 'example dot com');
+
+      await fillIn(input, 'https://example.org/a');
+      assert.dom(message).doesNotExist('the message goes once the URL parses');
+      assert.strictEqual(bookmark.link, 'https://example.org/a');
+    });
+
+    test('picking a phone number type stores its label and index', async function (assert) {
+      class Contact extends CardDef {
+        @field phone = contains(ContactPhoneNumber);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Contact });
+      let contact = new Contact({ phone: new ContactPhoneNumber() });
+
+      await renderCard(loader, contact, 'edit');
+      let trigger =
+        '[data-test-phone-number-type] [data-test-pretui-select-trigger]';
+      await click(trigger);
+      let work = Array.from(
+        document.querySelectorAll(
+          "[role='listbox'] [data-test-pretui-select-option]",
+        ),
+      ).find((option) => option.textContent?.trim() === 'Work');
+      assert.ok(work, 'the list offers each type');
+      await click(work!);
+
+      assert.strictEqual(contact.phone.type.label, 'Work');
+      assert.strictEqual(contact.phone.type.index, 2);
+      assert.dom(trigger).hasText('Work');
+    });
+
     test('default value of BooleanField must be false', async function (assert) {
       class Attendance extends FieldDef {
         @field name = contains(StringField);
@@ -5600,15 +5867,12 @@ module('Integration | card-basics', function (hooks) {
       );
       assert.dom('[data-test-field="name"] input').hasValue('');
       assert
-        .dom(
-          '[data-test-field="isPresent"] [data-test-boxel-radio-option-id="false"] input',
-        )
-        .isChecked();
-      assert
-        .dom(
-          '[data-test-field="isPresent"] [data-test-boxel-radio-option-id="true"] input',
-        )
-        .isNotChecked();
+        .dom('[data-test-boolean-switch="isPresent"]')
+        .hasAttribute('aria-checked', 'false');
+      assert.false(
+        attendanceRecord.attandances[0].isPresent,
+        'a new boolean field holds false, not null',
+      );
     });
   });
 });
@@ -5644,28 +5908,6 @@ interface TestShape {
   firstName: string;
   age: number;
 }
-
-let getRadioQuerySelector = (fieldName: string, optionVal: string) => {
-  return `[data-test-radio-group="${fieldName}"]  [data-test-boxel-radio-option-id="${optionVal}"] input[type="radio"]`;
-};
-
-let assertRadioInput = (
-  assert: Assert,
-  fieldName: string,
-  optionVal: string,
-  checked: boolean,
-) => {
-  let querySelector = getRadioQuerySelector(fieldName, optionVal);
-  if (checked === true) {
-    assert
-      .dom(querySelector)
-      .isChecked('the isCool true radio has correct state');
-  } else {
-    assert
-      .dom(querySelector)
-      .isNotChecked('the isCool true radio has correct state');
-  }
-};
 
 function fittedViewDriver() {
   class FitedViewDriver extends CardDef {

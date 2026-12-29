@@ -3,10 +3,12 @@ import { freemem, loadavg, totalmem } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
 
-import type { ImportedHelperNames } from '../definition-resolver/helper-names.ts';
+import type { ImportedTargets } from '../definition-resolver/imported-targets.ts';
+import type { IndexingStage } from '../etc/indexing-stage.cjs';
+import type { LintCheck } from '../lint-headers.ts';
 import type { Task } from './index.ts';
 import type { LintPass } from './lint-engines.ts';
-import type { HelperNameLookup } from './lint-helper-names.ts';
+import type { ImportLookup } from './lint-imports.ts';
 import type {
   EngineStageTiming,
   LintThreadRequest,
@@ -44,16 +46,34 @@ export interface LintMessage {
   endColumn?: number;
   /** Which engine produced this finding. Optional for backwards compat. */
   source?: LintMessageSource;
+  // The next three come only from a check (`LintArgs.check`), and are absent
+  // when the source couldn't be checked, such as when it doesn't parse or
+  // doesn't import `field`.
+  /** The reason code, which `message` also ends with. */
+  code?: string;
+  /** The reason code's entry in the authoring reference. */
+  url?: string;
+  /** Whether a lint without `check` would repair this in the source it
+   * returns. */
+  fixable?: boolean;
 }
 
 export interface LintArgs {
   source: string;
   filename?: string;
-  // Lets the lint read the modules that declare the BXL helpers the source
-  // imports: the realm that `filename` is a path in, and the user whose read
-  // access they are read with, '' for someone who isn't signed in. Without it
-  // those helpers aren't checked.
+  // Lets the lint read the modules that declare the classes and BXL helpers the
+  // source's definitions import: the realm that `filename` is a path in, and
+  // the user whose read access they are read with, '' for someone who isn't
+  // signed in. Without it those imports aren't checked.
   imports?: { realmURL: string; readAs: string };
+  // 'definitions' reports only what `@cardstack/boxel/definition-syntax` finds
+  // in the source as written, or why its definitions can't be read. Nothing is
+  // fixed or formatted, so each line and column is the source's own.
+  check?: LintCheck;
+  // The source is final: no later edit will come to use an import it doesn't
+  // use yet, as with a submission. Lint then removes every unused import,
+  // including the ones it keeps for an edit to come.
+  final?: boolean;
 }
 
 export interface LintResult {
@@ -63,6 +83,14 @@ export interface LintResult {
   /** True iff `messages` contains no error-severity entries. Optional for
    * backwards compat — callers can also compute from `messages`. */
   passed?: boolean;
+  /** The indexing rollout stage a check was made at, which decides whether its
+   * rule is off, warns or errors (ADR 066 §1.10). Every check names it, and a
+   * lint without `check` never does. */
+  stage?: IndexingStage;
+  /** Why what the source imports from realms wasn't looked up, when the lookup
+   * was given up on, so what only those modules show isn't reported. Another
+   * lint may succeed. An import that can't be followed isn't a reason. */
+  importsNotChecked?: string;
 }
 
 // No coalesce handler: each lint enqueue carries its own `source` (the file
@@ -185,7 +213,9 @@ export class LintThread {
     source: string,
     filename: string,
     onProgress?: (progress: LintProgress) => void,
-    helperNames?: ImportedHelperNames,
+    importedTargets?: ImportedTargets,
+    check?: LintCheck,
+    final?: boolean,
   ): Promise<LintResult> {
     clearTimeout(this.#idleTimer);
     let worker = this.#worker ?? this.#start();
@@ -199,7 +229,9 @@ export class LintThread {
         id,
         source,
         filename,
-        helperNames,
+        importedTargets,
+        check,
+        final,
       } satisfies LintThreadRequest);
     });
   }
@@ -417,46 +449,59 @@ function describeStartup({ startedAt, stages }: LintThreadStartup): string {
 // Task
 // ---------------------------------------------------------------------------
 
-// How long a lint waits for the modules its helpers are declared in. A save
+// How long a lint waits for the modules its definitions import from. A save
 // waits on its lint, so a realm that is slow to answer costs only that check.
-const HELPER_LOOKUP_TIMEOUT_MS = 5_000;
+const IMPORT_LOOKUP_TIMEOUT_MS = 5_000;
+
+interface LookedUpImports {
+  targets?: ImportedTargets;
+  // As in `LintResult.importsNotChecked`.
+  notChecked?: string;
+}
 
 export const lintSource: Task<LintArgs, LintResult> = (taskArgs) => {
   let { reportStatus, log } = taskArgs;
-  let lookup: Promise<HelperNameLookup> | undefined;
+  let lookup: Promise<ImportLookup> | undefined;
 
-  // The names of the helpers the source imports, or undefined when they can't
-  // be looked up or, in the shadow stage, when nothing would report them.
-  async function helperNamesFor(
-    args: LintArgs,
-  ): Promise<ImportedHelperNames | undefined> {
+  // What the source's definitions import, or why it couldn't be looked up.
+  // Neither in the shadow stage, when nothing would report it.
+  async function importedTargetsFor(args: LintArgs): Promise<LookedUpImports> {
     if (!args.imports || indexingStage() === 'shadow') {
-      return undefined;
+      return {};
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timeout = new AbortController();
+    let timedOut = false;
     try {
       // Loaded here because it reaches all of runtime-common, which imports
       // this module.
-      lookup ??= import('./lint-helper-names.ts').then(
-        (module) => new module.HelperNameLookup(taskArgs),
+      lookup ??= import('./lint-imports.ts').then(
+        (module) => new module.ImportLookup(taskArgs),
       );
-      return await Promise.race([
-        lookup.then((names) => names.of(args, timeout.signal)),
+      let targets = await Promise.race([
+        lookup.then((imports) => imports.of(args, timeout.signal)),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
+            timedOut = true;
             let error = new Error('it took too long');
             timeout.abort(error);
             reject(error);
-          }, HELPER_LOOKUP_TIMEOUT_MS);
+          }, IMPORT_LOOKUP_TIMEOUT_MS);
         }),
       ]);
+      return { targets };
     } catch (error) {
+      // One read that failed ends the lookup, the others under way included.
+      timeout.abort(error);
       log.warn(
-        `could not look up the BXL helpers ${args.filename} imports, so its lint doesn't check their names`,
+        `could not look up what ${args.filename} imports, so its lint doesn't check the classes and BXL helpers of other modules`,
         error,
       );
-      return undefined;
+      return {
+        notChecked: timedOut
+          ? `looking up the modules it imports took longer than ${IMPORT_LOOKUP_TIMEOUT_MS / 1000} seconds`
+          : "the modules it imports couldn't be read",
+      };
     } finally {
       clearTimeout(timer);
     }
@@ -476,17 +521,17 @@ export const lintSource: Task<LintArgs, LintResult> = (taskArgs) => {
     // often a save waits on an engine load and how long it takes on this host.
     // A source rejected before it reaches the thread starts nothing, and a
     // thread that never got ready is not timed.
-    let startsThread = !thread.isRunning;
+    let previousStartup = thread.startup;
     // The thread's start and each completed pass are progress, so the queue's
     // no-progress deadline doesn't count the engine load against the lint.
     const result = await lintArgs(
       args,
       thread,
       () => heartbeatJob(args.jobInfo?.reservationId),
-      () => helperNamesFor(args),
+      () => importedTargetsFor(args),
     );
     let startup = thread.startup;
-    if (startsThread && startup?.readyAt !== undefined) {
+    if (startup !== previousStartup && startup?.readyAt !== undefined) {
       let tookMs = startup.readyAt - startup.startedAt;
       let io = describeStartupIo(startup);
       let message = `${jobIdentity(jobInfo as any)} lint-source started the lint thread, which loaded its engines in ${tookMs} ms before linting ${filename}: ${describeStartup(startup)}${
@@ -512,7 +557,17 @@ export async function lintArgs(
   thread: LintThread,
   onProgress?: (progress: LintProgress) => void,
   // Called only for a source that is going to be linted.
-  lookUpHelperNames?: () => Promise<ImportedHelperNames | undefined>,
+  lookUpImports?: () => Promise<LookedUpImports>,
+): Promise<LintResult> {
+  const result = await lintInThread(args, thread, onProgress, lookUpImports);
+  return args.check ? { ...result, stage: indexingStage() } : result;
+}
+
+async function lintInThread(
+  args: LintArgs,
+  thread: LintThread,
+  onProgress?: (progress: LintProgress) => void,
+  lookUpImports?: () => Promise<LookedUpImports>,
 ): Promise<LintResult> {
   const validated = validateArgs(args);
   if (!validated.ok) {
@@ -535,12 +590,20 @@ export async function lintArgs(
     );
   }
   try {
-    return await thread.lint(
+    if (args.check && indexingStage() === 'shadow') {
+      // The one rule a check runs is off.
+      return { passed: true, output: args.source, fixed: false, messages: [] };
+    }
+    let { targets, notChecked } = (await lookUpImports?.()) ?? {};
+    let result = await thread.lint(
       args.source,
       validated.filename,
       onProgress,
-      await lookUpHelperNames?.(),
+      targets,
+      args.check,
+      args.final,
     );
+    return notChecked ? { ...result, importsNotChecked: notChecked } : result;
   } catch (e) {
     if (e instanceof LintThreadOutOfMemoryError) {
       return notLinted(
