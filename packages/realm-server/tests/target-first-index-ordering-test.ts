@@ -37,14 +37,13 @@ function makeFileSystem() {
     'person.gts': `
       import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
       import StringField from "@cardstack/base/string";
+      import { bxl, jq } from "@cardstack/bxl";
 
       export class Person extends CardDef {
         @field firstName = contains(StringField);
         @field friend = linksTo(() => Person);
         @field friendName = contains(StringField, {
-          computeVia: function (this: Person) {
-            return this.friend?.firstName;
-          },
+          computeVia: bxl(jq\`.friend.firstName\`),
         });
         static atom = class Atom extends Component<typeof this> {
           <template>

@@ -528,13 +528,12 @@ module(basename(import.meta.filename), function () {
               `
                 import { CardDef, field, contains } from "@cardstack/base/card-api";
                 import StringField from "@cardstack/base/string";
+                import { bxl, jq } from "@cardstack/bxl";
 
                 export class Tag extends CardDef {
                   @field label = contains(StringField);
                   @field cardTitle = contains(StringField, {
-                    computeVia: function (this: Tag) {
-                      return this.label;
-                    },
+                    computeVia: bxl(jq\`.label\`),
                   });
                 }
               `,
@@ -545,14 +544,13 @@ module(basename(import.meta.filename), function () {
                 import { CardDef, field, contains, linksTo } from "@cardstack/base/card-api";
                 import StringField from "@cardstack/base/string";
                 import { Tag } from "./tag";
+                import { bxl, jq } from "@cardstack/bxl";
 
                 export class Article extends CardDef {
                   @field title = contains(StringField);
                   @field tag = linksTo(Tag);
                   @field cardTitle = contains(StringField, {
-                    computeVia: function (this: Article) {
-                      return this.title;
-                    },
+                    computeVia: bxl(jq\`.title\`),
                   });
                 }
               `,
@@ -6041,13 +6039,12 @@ module(basename(import.meta.filename), function () {
               import { contains, field, linksTo, CardDef } from '@cardstack/base/card-api';
               import StringField from '@cardstack/base/string';
               import { Friend } from './friend';
+              import { bxl, jq } from '@cardstack/bxl';
 
               export class FriendTag extends CardDef {
                 @field friend = linksTo(() => Friend);
                 @field friendName = contains(StringField, {
-                  computeVia: function (this: FriendTag) {
-                    return this.friend?.firstName;
-                  },
+                  computeVia: bxl(jq\`.friend.firstName\`),
                 });
               }
             `,

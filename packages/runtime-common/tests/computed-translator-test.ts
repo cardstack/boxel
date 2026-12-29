@@ -409,6 +409,19 @@ const translates: Record<string, Translates> = {
       { total: null, paid: null, cap: 3 },
     ],
   },
+  'Math.max and Math.min of a spread list': {
+    source: `function(this: Day) {
+      const starts = this.blocks.map((block) => block.start ?? 0);
+      return [Math.min(...starts), Math.max(this.floor ?? 0, ...starts, ...this.extra), Math.max(...this.extra) > 3];
+    }`,
+    bxl: '(if .blocks == null then null else [.blocks[] as $block | if $block.start == null then 0 else $block.start end] end) as $starts | [reduce (js_spread($starts))[] as $item (infinite; js_min(.; $item)), reduce [if .floor == null then 0 else .floor end, js_spread($starts)[], js_spread(.extra)[]][] as $item_2 ((-infinite); js_max(.; $item_2)), js_lt(3; reduce (js_spread(.extra))[] as $item_3 ((-infinite); js_max(.; $item_3)))]',
+    inputs: [
+      { blocks: [{ start: 9 }, { start: 2 }, {}], extra: [4, '12'] },
+      { blocks: [{ start: -9 }, { start: -2 }], extra: [], floor: -20 },
+      { blocks: [], extra: [-5, null] },
+      { blocks: [{ start: 1 }], extra: ['x', 7] },
+    ],
+  },
   'a switch over string literals': {
     source: `function(this: Attachment) {
       switch(this.kind){
@@ -3561,7 +3574,8 @@ const rejectsHelpers: Record<
       return [T[this.a] > T[this.b], found * 3, found + 1, -found, \`v:\${found}\`, String(found), Number(found),
         Math.max(found, 0), twice(T[this.k]), rank(this.k) + 1, T.gone + 1, P[this.k]?.x + 1, (this.n ? found : 0) + 1,
         [this.k].reduce((sum, k) => T[k], 0) + 1, [T[this.k]].map((v) => v + 1), [T[this.k]].map(twice),
-        [T[this.k]].map(String), ROWS.map((row) => row.n * 2), [T[this.k]][0] + 1, this.s.slice(T[this.k])];
+        [T[this.k]].map(String), ROWS.map((row) => row.n * 2), [T[this.k]][0] + 1, this.s.slice(T[this.k]),
+        Math.min(1, ...this.ks.map((k) => T[k]))];
     }`,
     reasons: [
       ['computed-member', 'T[this.a]'],
@@ -3585,6 +3599,7 @@ const rejectsHelpers: Record<
       ['computed-member', 'row.n'],
       ['computed-member', '[T[this.k]][0]'],
       ['computed-member', 'T[this.k]'],
+      ['computed-member', 'Math.min(1, ...this.ks.map((k) => T[k]))'],
     ],
   },
   'a list whose items a lookup may not have found, given to a helper': {
@@ -4280,6 +4295,18 @@ const differsWhenEmpty: Record<
   'a comparison with text that is not a number': {
     source: "function () { return this.due > '2024-01-01'; }",
     input: {},
+    kinds: [],
+  },
+  'the largest of a spread list with an empty item': {
+    source:
+      'function () { return Math.max(...this.items.map((i) => i.rank)); }',
+    input: { items: [{ rank: -3 }, {}] },
+    kinds: ['number'],
+  },
+  'the largest of a spread list whose items have a fallback': {
+    source:
+      'function () { return Math.max(...this.items.map((i) => i.rank ?? 0)); }',
+    input: { items: [{ rank: -3 }, {}] },
     kinds: [],
   },
   'a comparison with the text of a number': {

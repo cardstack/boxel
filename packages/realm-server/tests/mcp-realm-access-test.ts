@@ -153,12 +153,11 @@ const READ_REALM_FILES = {
   [`${READ_WORKSPACE.typeModule}.gts`]: `
     import { contains, field, CardDef } from "@cardstack/base/card-api";
     import StringField from "@cardstack/base/string";
+    import { bxl, jq } from "@cardstack/bxl";
     export class Person extends CardDef {
       @field firstName = contains(StringField);
       @field greeting = contains(StringField, {
-        computeVia: function (this: Person) {
-          return 'Hello, ' + this.firstName;
-        },
+        computeVia: bxl(jq\`js_add("Hello, "; .firstName)\`),
       });
     }
   `,
@@ -235,12 +234,11 @@ const PET_MODULE = `
   import StringField from "@cardstack/base/string";
   import { operation } from "@cardstack/base/operations";
   import { ${READ_WORKSPACE.typeName} } from "./${READ_WORKSPACE.typeModule}";
+  import { bxl, jq } from "@cardstack/bxl";
 
   export class Pet extends ${READ_WORKSPACE.typeName} {
     @field nickname = contains(StringField, {
-      computeVia: function (this: Pet) {
-        return this.firstName;
-      },
+      computeVia: bxl(jq\`.firstName\`),
     });
     @field owner = linksTo(${READ_WORKSPACE.typeName});
     @field tags = containsMany(StringField);

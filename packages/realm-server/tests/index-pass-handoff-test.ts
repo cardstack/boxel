@@ -51,14 +51,13 @@ function personGts(version: string) {
   return `
     import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
     import StringField from "@cardstack/base/string";
+    import { bxl, jq } from "@cardstack/bxl";
     import { label } from "./label";
 
     export class Person extends CardDef {
       @field name = contains(StringField);
       @field version = contains(StringField, {
-        computeVia: function () {
-          return label + " ${version}";
-        },
+        computeVia: bxl.with({ label })(jq\`label + " ${version}"\`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template><p class="person">{{@model.name}} {{@model.version}}</p></template>
@@ -70,7 +69,9 @@ function personGts(version: string) {
 // A module every person's computed field reads, so a change to it re-indexes
 // the same cards a change to the person module does.
 function labelTs(label: string) {
-  return `export const label = "${label}";\n`;
+  return `import { jq } from "@cardstack/bxl";
+export const label = jq\`def label: "${label}";\`;
+`;
 }
 
 const petGts = `

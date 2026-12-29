@@ -79,7 +79,7 @@ export const TRANSLATOR_REASONS = {
   'unsupported-statement':
     'A statement the translator does not map, such as a labeled statement or a `switch` case that falls through into the next.',
   'unsupported-expression':
-    'An expression the translator does not map, such as `await`, a spread or a tagged template.',
+    'An expression the translator does not map, such as `await`, a tagged template, or a spread argument to anything but `Math.max` and `Math.min`.',
   'too-large':
     'The translation grows past the size limit, from branches that each repeat the statements after them.',
 } as const;

@@ -580,6 +580,17 @@ const MATH_FUNCTIONS: Record<string, { builtin: string; arity: number }> = {
   pow: { builtin: 'js_pow', arity: 2 },
 };
 
+// `Math.max` and `Math.min`: the builtin for two arguments, and the value for
+// none.
+interface Extreme {
+  builtin: string;
+  identity: Out;
+}
+const EXTREMES = new Map<unknown, Extreme>([
+  ['max', { builtin: 'js_max', identity: literal('(-infinite)') }],
+  ['min', { builtin: 'js_min', identity: literal('infinite') }],
+]);
+
 // The number functions with a js-semantics builtin, by the name they are
 // called by. `isNaN` is true for `undefined` and false for `null`, so what it
 // is given can't be either, nor be converted from either. `Number.isNaN`
@@ -3354,6 +3365,48 @@ class Translator {
     return this.reject(node, 'new-expression');
   }
 
+  // What `Math.max` or `Math.min` becomes, and what it gives for no arguments,
+  // when `callee` is one of them.
+  private extremeOf(callee: t.Node, scope: Scope): Extreme | undefined {
+    if (
+      callee.type !== 'MemberExpression' &&
+      callee.type !== 'OptionalMemberExpression'
+    ) {
+      return undefined;
+    }
+    let object = unwrap(callee.object);
+    return object.type === 'Identifier' &&
+      object.name === 'Math' &&
+      !scope.has('Math')
+      ? EXTREMES.get(propertyKey(callee))
+      : undefined;
+  }
+
+  // `Math.max(...list, a)`, which goes through the items of `[...list, a]`.
+  private extremeItem(
+    node: t.CallExpression | t.OptionalCallExpression,
+    { builtin, identity }: Extreme,
+    scope: Scope,
+  ): Out {
+    this.throwsOnBigInt(node);
+    let value = this.arrayLiteral(node.arguments, scope);
+    let held = itemsOf(value);
+    if (held?.missing) {
+      return this.reject(node, 'computed-member');
+    }
+    let item = {
+      ...this.parameter(undefined, 'item', hidesUndefined(value)),
+      ...held,
+    };
+    this.differs('number', item);
+    let current: Out = { ...identity, code: '.' };
+    let next = call(builtin, current, item);
+    return {
+      ...next,
+      code: `reduce ${term(value)}[] as ${item.code} (${identity.code}; ${next.code})`,
+    };
+  }
+
   // A function in `GLOBAL_FUNCTIONS`, or undefined when `name` isn't one or
   // is given nothing.
   private globalFunction(
@@ -3393,6 +3446,10 @@ class Translator {
       this.within(scope, receiver, ...node.arguments);
       return this.reject(node, code);
     };
+    let extreme = this.extremeOf(callee, scope);
+    if (extreme && node.arguments.some((arg) => arg.type === 'SpreadElement')) {
+      return this.extremeItem(node, extreme, scope);
+    }
     if (
       node.arguments.some(
         (arg) =>
@@ -3495,13 +3552,10 @@ class Translator {
               ...(math.arity === 1 ? number() : leading(math.arity, 'number')),
             );
           }
-          if (method === 'max' || method === 'min') {
+          if (extreme) {
             // `Math.max(a, b, c)` is `max(max(a, b), c)`, and with one
             // argument it is that argument against `-Infinity`.
-            let builtin = `js_${method}`;
-            let identity = literal(
-              method === 'max' ? '(-infinite)' : 'infinite',
-            );
+            let { builtin, identity } = extreme;
             let outs = leading(args.length, 'number');
             if (outs.length < 2) {
               return outs.length === 0

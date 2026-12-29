@@ -111,6 +111,7 @@ test.describe('Query-backed relationship whose page cuts its result set short', 
           // rendering '0' or an empty slot for "nobody counted" is the confident
           // number this whole signal exists to avoid.
           @field pagedCount = contains(StringField, {
+            // @js-compute-fixture: calls getRelationshipMembershipState, which a formula can't
             computeVia: function (this: Roster) {
               let { totalMatchCount } = getRelationshipMembershipState(
                 this,
@@ -123,6 +124,7 @@ test.describe('Query-backed relationship whose page cuts its result set short', 
           });
 
           @field pagedRows = contains(StringField, {
+            // @js-compute-fixture: calls getRelationshipMembershipState, which a formula can't
             computeVia: function (this: Roster) {
               let { membership } = getRelationshipMembershipState(
                 this,
@@ -135,6 +137,7 @@ test.describe('Query-backed relationship whose page cuts its result set short', 
           });
 
           @field pagedIsPartial = contains(StringField, {
+            // @js-compute-fixture: calls getRelationshipMembershipState, which a formula can't
             computeVia: function (this: Roster) {
               return String(
                 getRelationshipMembershipState(this, 'firstFew').isPartial,
@@ -143,6 +146,7 @@ test.describe('Query-backed relationship whose page cuts its result set short', 
           });
 
           @field wholeRows = contains(StringField, {
+            // @js-compute-fixture: calls getRelationshipMembershipState, which a formula can't
             computeVia: function (this: Roster) {
               let { membership } = getRelationshipMembershipState(
                 this,
@@ -155,6 +159,7 @@ test.describe('Query-backed relationship whose page cuts its result set short', 
           });
 
           @field wholeIsPartial = contains(StringField, {
+            // @js-compute-fixture: calls getRelationshipMembershipState, which a formula can't
             computeVia: function (this: Roster) {
               return String(
                 getRelationshipMembershipState(this, 'everyone').isPartial,
