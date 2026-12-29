@@ -155,6 +155,8 @@ interface Outcome {
   root: string;
   changed: string[];
   notes: string[];
+  // Where the files are as they were before the write, when git can't tell.
+  backup?: string;
 }
 
 async function convertFiles(
@@ -184,11 +186,10 @@ async function convertServed(
   { write, profile }: { write: boolean; profile?: string },
 ): Promise<Outcome> {
   let root = servedRealmURL(url);
-  let { report, changed, editedMeanwhile } = await convertServedRealm(root, {
-    realms,
-    write,
-    server: await signIn(root, profile),
-  });
+  let { report, changed, editedMeanwhile, backup } = await convertServedRealm(
+    root,
+    { realms, write, server: await signIn(root, profile) },
+  );
   return {
     report,
     root,
@@ -197,13 +198,14 @@ async function convertServed(
       (path) =>
         `Left alone: ${path} changed while the codemod ran. Run it again to convert it.`,
     ),
+    backup,
   };
 }
 
 async function main() {
   let args = readArgs();
   let realms = [...args.map.map(readMapping), ...REPO_REALMS];
-  let { report, root, changed, notes } = args.isURL
+  let { report, root, changed, notes, backup } = args.isURL
     ? await convertServed(args.target, realms, args)
     : await convertFiles(args.target, realms, {
         write: args.write,
@@ -233,6 +235,9 @@ async function main() {
     );
     for (let path of changed) {
       console.error(`  ${path}`);
+    }
+    if (backup) {
+      console.error(`The files as they were are in ${backup}`);
     }
   }
 }

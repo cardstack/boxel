@@ -52,6 +52,7 @@ module(basename(import.meta.filename), function (hooks) {
   let realmPath: string;
   let tokens: Record<string, string>;
   let home: string;
+  let systemTmp: string | undefined;
 
   setupPermissionedRealmsCached(hooks, {
     realms: [
@@ -108,9 +109,17 @@ module(basename(import.meta.filename), function (hooks) {
   hooks.beforeEach(async function () {
     home = await mkdtemp(join(tmpdir(), 'codemod-served-realm-'));
     writeProfile(new URL(garden).origin);
+    // Where a write saves the files it replaces.
+    systemTmp = process.env.TMPDIR;
+    process.env.TMPDIR = home;
   });
 
   hooks.afterEach(async function () {
+    if (systemTmp === undefined) {
+      delete process.env.TMPDIR;
+    } else {
+      process.env.TMPDIR = systemTmp;
+    }
     // The database goes away next.
     await realm.incrementalIndexing();
     await rm(home, { recursive: true });
@@ -261,6 +270,13 @@ module(basename(import.meta.filename), function (hooks) {
     let written = await codemod(garden.slice(0, -1), '--write');
     assert.strictEqual(written.status, 0, written.stderr);
     assert.deepEqual(filesNamedIn(written.stderr), converted);
+    let [, backup] = written.stderr.match(/as they were are in (.+)$/m)!;
+    assert.deepEqual(
+      converted.map((path) => readFileSync(join(backup, path), 'utf8')),
+      before,
+      'the text it replaced is saved',
+    );
+    assert.false(dryRun.stderr.includes('as they were'));
     let events = await indexEvents();
     assert.strictEqual(events.length, 1, 'one index event');
     let { invalidations } = events[0] as { invalidations: string[] };
@@ -434,7 +450,7 @@ module(basename(import.meta.filename), function (hooks) {
           throw new CodemodRefusal('fetch failed');
         }
       }),
-      /may have written some of the files.*fetch failed/,
+      /may have written some of the files.*as they were are in .*fetch failed/,
     );
   });
 

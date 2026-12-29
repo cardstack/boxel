@@ -153,7 +153,7 @@ The codemod doesn't format what it writes. Run Prettier on the changed files, an
 
 `--write` sends every changed file in one request, so the realm's history has one revision to undo and the realm indexes once. `--allow-dirty` doesn't apply.
 
-**Keep a copy first,** with `boxel realm pull <realm URL> <directory>`: a local stack may not record history.
+**It saves the files it replaces,** since a local stack may not record history. The last line on stderr names the directory, which holds each file at its path in the realm. To undo the write, run `boxel realm push <that directory> <realm URL>` without `--delete`. That also replaces any edit made to those files since. The directory is in the system's temporary files, so move it if you want to keep it.
 
 **A file that changed after the codemod read it is left alone,** and named on stderr as "Left alone". Files that need a change to it keep their JavaScript too. Run the task again to convert them. The check comes just before the write, so an edit that lands in the moment between the two is overwritten: don't convert a realm while someone is saving to it.
 

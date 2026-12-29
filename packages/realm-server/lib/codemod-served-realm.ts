@@ -1,3 +1,7 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
+
 import {
   convertRealm,
   type RealmModule,
@@ -41,6 +45,9 @@ export interface ServedRealmConversion {
   changed: string[];
   // The files left alone because they changed after they were read.
   editedMeanwhile: string[];
+  // The directory that holds the changed files as they were, when any were
+  // written.
+  backup?: string;
 }
 
 const MAX_CONCURRENT_READS = 10;
@@ -82,6 +89,7 @@ export async function convertServedRealm(
     directory,
   }));
   let edited = new Set<string>();
+  let backup: string | undefined;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     let modules = new ServedModules(paths, known, server);
     // The codemod reads an edited file that another imports, and leaves it as
@@ -94,7 +102,12 @@ export async function convertServedRealm(
     });
     let changed = files.map(({ moduleURL, source }) => {
       let url = server.network.toURL(moduleURL);
-      return { url: url.href, path: paths.local(url), source };
+      return {
+        url: url.href,
+        path: paths.local(url),
+        authored: modules.sourceOf(url.href),
+        source,
+      };
     });
     if (write && changed.length > 0) {
       let editedNow = await modules.editedSinceRead();
@@ -102,7 +115,8 @@ export async function convertServedRealm(
         editedNow.forEach((url) => edited.add(url));
         continue;
       }
-      await writeFiles(realmURL, changed, server);
+      backup = await backUp(changed);
+      await writeFiles(realmURL, changed, backup, server);
     }
     return {
       report,
@@ -112,6 +126,7 @@ export async function convertServedRealm(
         .filter((url) => paths.inRealm(url))
         .map((url) => paths.local(url))
         .sort(),
+      backup,
     };
   }
   throw new CodemodRefusal(
@@ -209,6 +224,11 @@ class ServedModules {
     };
   }
 
+  // The text of a file that was read.
+  sourceOf(url: string): string {
+    return this.#read.get(url)!.source;
+  }
+
   // The files whose text isn't what the conversion read, or that are gone.
   //
   // Reading them all again takes seconds in a large realm. The modified times
@@ -281,6 +301,20 @@ class ServedModules {
   }
 }
 
+// Saves the files' text from before the conversion in a new directory, laid out
+// as in the realm. A realm on this machine may have no history to go back to.
+async function backUp(
+  files: { path: string; authored: string }[],
+): Promise<string> {
+  let directory = await mkdtemp(join(tmpdir(), 'codemod-bxl-'));
+  for (let { path, authored } of files) {
+    let file = join(directory, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, authored);
+  }
+  return directory;
+}
+
 // Writes the files in one request, which the realm makes one commit of.
 //
 // The realm can't be asked to check that a batch's files are still what they
@@ -288,9 +322,10 @@ class ServedModules {
 async function writeFiles(
   realmURL: string,
   files: { url: string; source: string }[],
+  backup: string,
   server: RealmServerAccess,
 ): Promise<void> {
-  let failed = `${realmURL} failed while it wrote, and may have written some of the files. Run the codemod again`;
+  let failed = `${realmURL} failed while it wrote, and may have written some of the files. Run the codemod again. The files as they were are in ${backup}`;
   let response: Response;
   try {
     response = await server.fetch(`${realmURL}_atomic`, {
@@ -310,11 +345,13 @@ async function writeFiles(
   } catch (error) {
     throw refusal(failed, error);
   }
+  if (response.status >= 500) {
+    throw await failure(failed, response);
+  }
   if (!response.ok) {
+    await rm(backup, { recursive: true });
     throw await failure(
-      response.status < 500
-        ? `Nothing was written, because ${realmURL} refused it`
-        : failed,
+      `Nothing was written, because ${realmURL} refused it`,
       response,
     );
   }
