@@ -31,8 +31,8 @@ export const MODULE_COMPILE_POOL_DEFAULT_THREADS = 2;
 
 // About ten times the longest compile the size limit allows: a 5.5 million
 // character bundle compiles in about 6 s on a thread. The limit counts from
-// when the compile gets its thread, so it includes the second or so a new
-// thread takes to load Babel.
+// when the compile's thread has loaded Babel, which takes a new thread a
+// second or so.
 export const MODULE_COMPILE_TIME_LIMIT_MS = 120_000;
 
 export const MODULE_COMPILE_THREAD_IDLE_MS = 120_000;

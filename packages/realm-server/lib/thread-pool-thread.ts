@@ -34,16 +34,20 @@ export function serveJobs<Request>(
   handle: (request: Request, call: CallMainThread) => Promise<unknown>,
 ): void {
   let port = parentPort!;
+  // The calls each job is waiting on, by job and call.
   let waiting = new Map<
-    string,
-    { resolve: (reply: unknown) => void; reject: (e: Error) => void }
+    number,
+    Map<
+      number,
+      { resolve: (reply: unknown) => void; reject: (e: Error) => void }
+    >
   >();
   let nextCallId = 0;
   port.on('message', async (message: ToThread) => {
     if ('callId' in message) {
-      let key = `${message.id} ${message.callId}`;
-      let pending = waiting.get(key);
-      waiting.delete(key);
+      let calls = waiting.get(message.id);
+      let pending = calls?.get(message.callId);
+      calls?.delete(message.callId);
       if ('error' in message) {
         pending?.reject(errorFrom(message.error));
       } else {
@@ -52,10 +56,15 @@ export function serveJobs<Request>(
       return;
     }
     let { id, request } = message;
+    let calls = new Map<
+      number,
+      { resolve: (reply: unknown) => void; reject: (e: Error) => void }
+    >();
+    waiting.set(id, calls);
     let call: CallMainThread = (payload) =>
       new Promise((resolve, reject) => {
         let callId = nextCallId++;
-        waiting.set(`${id} ${callId}`, { resolve, reject });
+        calls.set(callId, { resolve, reject });
         port.postMessage({ id, callId, call: payload } satisfies FromThread);
       });
     let response: FromThread;
@@ -64,6 +73,9 @@ export function serveJobs<Request>(
     } catch (e) {
       response = { id, error: serializeError(e) };
     }
+    // A call still unanswered, such as one a rejected sibling left behind,
+    // gets no answer once the job is done.
+    waiting.delete(id);
     try {
       port.postMessage(response);
     } catch (e) {

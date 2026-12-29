@@ -25,6 +25,7 @@ import {
   shadowIndexConcurrencyGroup,
 } from '@cardstack/runtime-common/jobs/shadow-index';
 import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-resolver/types';
+import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
@@ -208,7 +209,7 @@ module(basename(import.meta.filename), function (hooks) {
   // Reads public realms, noting what is read and as whom.
   function makeNodeDefinitions(
     indexerVersion = VERSION,
-    pool?: NodeDefinitionPool,
+    pool?: Partial<Pick<NodeDefinitionPool, 'parseModule' | 'resolveModule'>>,
   ): NodeDefinitions {
     return new NodeDefinitions({
       dbAdapter,
@@ -606,6 +607,39 @@ module(basename(import.meta.filename), function (hooks) {
     } finally {
       await pool.close();
     }
+  });
+
+  test('a read that joins a parse whose thread fails parses the module itself', async function (assert) {
+    onFetch = async (url) => serveBill(url);
+    let failed = false;
+    let definitions = makeNodeDefinitions(VERSION, {
+      // The first parse of fees.ts fails as one does when its pool thread
+      // dies, after a second read has joined it.
+      parseModule: async (moduleURL, source) => {
+        if (moduleURL.endsWith('fees.ts') && !failed) {
+          failed = true;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          throw new Error('the definition thread exited with code 1');
+        }
+        return await parseModuleIR(moduleURL, source);
+      },
+    });
+    let lookupModule = definitions.definitionsFor(clinicOwner).lookupModule;
+    let reads = await Promise.allSettled([
+      lookupModule(rri(`${clinic}fees.ts`)),
+      lookupModule(rri(`${clinic}fees.ts`)),
+    ]);
+    assert.deepEqual(
+      reads.map(({ status }) => status).sort(),
+      ['fulfilled', 'rejected'],
+      'only the read whose parse failed fails',
+    );
+    let joined = reads.find(({ status }) => status === 'fulfilled');
+    assert.ok(
+      ((joined as PromiseFulfilledResult<unknown>).value as ModuleSource).ir
+        .exports,
+      'and the read that joined it gets the IR',
+    );
   });
 
   test('a resolve on a thread does not wait for a parse queued behind it', async function (assert) {

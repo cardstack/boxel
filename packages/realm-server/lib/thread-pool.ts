@@ -15,7 +15,8 @@
 // otherwise keep its thread for the life of the process, while the health
 // check still passes. A job's time starts once its thread has loaded its code,
 // which takes a second or two, so the limit measures the work. A thread that
-// hasn't loaded within the limit is stopped as well.
+// hasn't loaded within `THREAD_START_LIMIT_MS` is stopped as well, failing
+// the jobs given to it.
 //
 // A job may call back to the main thread while it runs, for something only
 // the main thread can do, such as reading a file from a realm (`onCall`). The
@@ -40,6 +41,10 @@ import {
   type FromThread,
   type ToThread,
 } from './thread-pool-thread.ts';
+
+// How long a thread may take to load its code: a few seconds on a busy
+// machine, and the same whatever a pool's limit on a job.
+const THREAD_START_LIMIT_MS = 60_000;
 
 export interface ThreadPoolOptions {
   threads?: number;
@@ -272,18 +277,18 @@ export class ThreadPool {
         thread,
         new Error(
           `the ${this.#names.thread} did not start within ${
-            this.timeLimitMs / 1000
+            THREAD_START_LIMIT_MS / 1000
           } s`,
         ),
       );
       void worker.terminate();
-    }, this.timeLimitMs);
+    }, THREAD_START_LIMIT_MS);
     thread.startTimer.unref();
     worker.on('message', (message: FromThread) =>
       this.#receive(thread, message),
     );
     worker.on('error', (e: Error & { code?: string }) => {
-      let label = this.#runningLabel(thread);
+      let label = this.#givenLabel(thread);
       this.#die(
         thread,
         e.code === 'ERR_WORKER_OUT_OF_MEMORY' && label
@@ -302,10 +307,10 @@ export class ThreadPool {
     return thread;
   }
 
-  // The job the thread was most recently given: when one runs beside a job
-  // waiting on a call, it is the one doing the work.
-  #runningLabel(thread: Thread): string | undefined {
-    return [...thread.jobs.values()].at(-1)?.label;
+  // The job the thread was given from the queue. Any other job on it is one
+  // that job asked for (`runHere`), so its work is that job's too.
+  #givenLabel(thread: Thread): string | undefined {
+    return [...thread.jobs.values()][0]?.label;
   }
 
   #receive(thread: Thread, message: FromThread) {
@@ -348,12 +353,14 @@ export class ThreadPool {
       }
       let answer = await job.onCall(call, (request, next) =>
         this.#run(request, next, (here) => {
-          if (this.#threads.has(thread)) {
+          // Only while the job is still waiting: once it is done, its thread
+          // may be running someone else's.
+          if (this.#threads.has(thread) && thread.jobs.get(job.id) === job) {
             this.#start(thread, here);
           } else {
             here.reject(
               new Error(
-                `${next.label} could not start: its ${this.#names.thread} had stopped`,
+                `${next.label} could not start: the job that needed it had ended`,
               ),
             );
           }

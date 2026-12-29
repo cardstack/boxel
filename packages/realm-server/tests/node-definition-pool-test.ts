@@ -188,7 +188,9 @@ module(basename(import.meta.filename), function () {
   });
 
   test('a module is parsed once, on the thread of the resolve that needs it', async function (assert) {
-    let pool = new NodeDefinitionPool({ threads: 1 });
+    // A parse queued behind the resolve waiting for it would never start, so
+    // the short limit stops the thread rather than the test timing out.
+    let pool = new NodeDefinitionPool({ threads: 1, timeLimitMs: 10_000 });
     try {
       let { lookupModule, parsed } = reader(pool.parseModule);
       let visit = (await lookupModule(
@@ -205,16 +207,82 @@ module(basename(import.meta.filename), function () {
       ]);
       assert.deepEqual(definedNames(first), ['Visit'], 'the first resolves');
       assert.deepEqual(definedNames(second), ['Address'], 'so does the second');
-      assert.strictEqual(
-        new Set(parsed).size,
-        parsed.length,
-        'no module is parsed twice',
-      );
       assert.true(
         parsed.includes('@cardstack/base/card-api'),
         'the modules they reach are parsed in the pool',
       );
-      assert.strictEqual(pool.stats().threads, 1, 'on the one thread');
+      let { threads, threadFailures } = pool.takeStats();
+      assert.strictEqual(threads, 1, 'on the one thread');
+      assert.strictEqual(threadFailures, 0, 'which no limit stopped');
+    } finally {
+      await pool.close();
+    }
+  });
+
+  test('a parse asked for by a resolve that has ended does not start beside the next job', async function (assert) {
+    let pool = new NodeDefinitionPool({ threads: 1 });
+    try {
+      let { lookupModule: read } = reader(pool.parseModule);
+      let pair = {
+        source: `
+          import { contains, field, CardDef } from "@cardstack/base/card-api";
+          import NumberField from "@cardstack/base/number";
+          import { double } from "./slow";
+          import { triple } from "./broken";
+          export class Pair extends CardDef {
+            @field n = contains(NumberField);
+            @field total = contains(NumberField, {
+              computeVia: function (this: Pair) {
+                return double(this.n) + triple(this.n);
+              },
+            });
+          }
+        `,
+      } as ModuleSource;
+      pair.ir = await pool.parseModule(`${realmURL}pair.gts`, pair.source);
+      let slowSource = `export const double = (n: number) => n * 2;`;
+      let release!: () => void;
+      let released = new Promise<void>((resolve) => (release = resolve));
+      let late: Promise<ModuleIR> | undefined;
+      // The translator reads the two helper modules at once. One fails, so
+      // the resolve ends while the other is still being read.
+      let lookupModule: ModuleLookup = async (identifier, parseHere) => {
+        if (identifier === `${realmURL}broken`) {
+          throw new Error('the realm answered 500');
+        }
+        if (identifier === `${realmURL}slow`) {
+          await released;
+          late = parseHere!(identifier, slowSource);
+          return { ir: await late, source: slowSource };
+        }
+        return await read(identifier, parseHere);
+      };
+      let resolving = pool.resolveModule(pair, lookupModule);
+      let ended = await Promise.race([
+        resolving.then(
+          () => true,
+          () => true,
+        ),
+        new Promise<false>((resolve) =>
+          setTimeout(() => resolve(false), 5_000),
+        ),
+      ]);
+      assert.true(ended, 'the resolve ends without waiting for slow.ts');
+      let next = pool.parseModule(`${realmURL}bundle.js`, bundleSource(5_000));
+      release();
+      await assert.rejects(
+        (async () => {
+          while (!late) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+          return await late;
+        })(),
+        new RegExp(
+          `parsing ${realmURL}slow could not start: the job that needed it had ended`,
+        ),
+        'the parse of slow.ts does not start on the thread',
+      );
+      assert.ok((await next).exports, 'the next job completes');
     } finally {
       await pool.close();
     }

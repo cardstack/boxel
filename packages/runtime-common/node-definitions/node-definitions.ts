@@ -303,14 +303,16 @@ export class RealmModules {
     return file ?? { status };
   }
 
+  // `join` is false to parse again rather than wait for a parse in the cache.
   async #parse(
     url: string,
     source: string,
     parseModule?: ModuleParser,
+    join = true,
   ): Promise<ModuleIR> {
     let identifier = this.#args.virtualNetwork.unresolveURL(url);
     let key = `${computeContentHash(source)} ${identifier}`;
-    let cached = this.#irs.get(key);
+    let cached = join ? this.#irs.get(key) : undefined;
     if (cached && parseModule && !this.#parsed.has(cached)) {
       cached = undefined;
     }
@@ -330,8 +332,17 @@ export class RealmModules {
     try {
       return await ir;
     } catch (error) {
-      this.#irs.delete(key);
-      throw error;
+      if (this.#irs.get(key) === ir) {
+        this.#irs.delete(key);
+      }
+      if (!cached) {
+        throw error;
+      }
+      // A module that doesn't parse gets an IR holding its `parseError`, so a
+      // rejection is the parser's own failure, such as a pool thread that
+      // died and failed every job on it. This read joined another's parse, so
+      // it tries once with its own.
+      return await this.#parse(url, source, parseModule, false);
     }
   }
 
