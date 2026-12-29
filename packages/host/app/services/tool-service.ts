@@ -58,6 +58,7 @@ import {
   CHECK_CORRECTNESS_COMMAND_NAME,
   isAutoExecutableTool,
 } from '../lib/tool-auto-execute';
+import { withExtendableTimeout, withTimeout } from '../lib/with-timeout';
 import { isHostURLCall } from '../utils/host-urls';
 
 import type MessageTool from '../lib/matrix-classes/message-tool';
@@ -129,58 +130,6 @@ class ToolInputError extends Error {}
 // the user's approval waits on the user, the rest are ai-bot's to run.
 function botToolSkipReason(messageTool: MessageTool): ToolCallSkipReason {
   return messageTool.awaitsApproval ? 'needs-approval' : 'run-by-ai-bot';
-}
-
-// Promise.race with a cleared timer: the losing execute keeps running (we
-// cannot cancel it), but the run task settles and reports. That means a
-// timed-out execute may still commit its side effects later, and the Retry
-// the failure UI offers can then double-apply — idempotent for a re-write
-// of the same attributes, a genuine duplicate for a tool that creates
-// something. Real cancellation needs an abort signal threaded through
-// Command.execute.
-async function withTimeout<T>(
-  promise: Promise<T>,
-  ms: number,
-  label: string,
-): Promise<T> {
-  return await withExtendableTimeout(() => promise, ms, label);
-}
-
-// The same, for work that may learn it needs longer once it has started:
-// `extend` pushes the end out by that many ms.
-async function withExtendableTimeout<T>(
-  run: (extend: (ms: number) => void) => Promise<T>,
-  ms: number,
-  label: string,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>;
-  let total = ms;
-  let reject: (error: Error) => void;
-  let arm = (delay: number) => {
-    clearTimeout(timer);
-    timer = setTimeout(
-      () => reject(new Error(`${label} did not complete within ${total}ms`)),
-      delay,
-    );
-  };
-  let started = Date.now();
-  let timedOut = new Promise<never>((_, r) => {
-    reject = r;
-  });
-  arm(ms);
-  try {
-    return await Promise.race([
-      run((extra) => {
-        if (extra > 0) {
-          total += extra;
-          arm(total - (Date.now() - started));
-        }
-      }),
-      timedOut,
-    ]);
-  } finally {
-    clearTimeout(timer!);
-  }
 }
 
 // A step of a tool validation, and when the validation entered it.

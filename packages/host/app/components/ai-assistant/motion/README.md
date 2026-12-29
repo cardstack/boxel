@@ -19,7 +19,7 @@ The assistant is the first part of operator mode to run on this model. The motio
 
 Mounted as the message list inside `AiAssistantConversation` (`message/index.gts`).
 
-Participants: each message's section, `role='message'`, or `role='message-live'` while it streams; the id is the Matrix event id (`message/index.gts`).
+Participants: each message's section, `role='message'`, or `role='message-live'` while it streams; the id is the Matrix event id (`message/index.gts`). The message saying a model or Ask/Act switch failed is one too (`role='message-live'`, id `llm-switch-error`, `matrix/room.gts`): it moves with the messages, and leaves at once, so it is never drawn over the message that takes its place.
 
 Score, declared once the room's first render has settled (`SETTLE_AFTER_MS`), so opening a room never plays:
 
