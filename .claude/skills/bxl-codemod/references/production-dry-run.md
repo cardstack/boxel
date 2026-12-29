@@ -20,12 +20,12 @@ scripts/rank-codemod-blockers/run.sh > "$TMPDIR/ranking.md"
 
 Read the list at the top first:
 
-- **Not read** counts the realm directories, files and requests that gave nothing. Failed requests mean the run is incomplete, so run it again. A few missing directories are realms that no longer have files.
-- **Rows whose type was found** leaves out rows whose module or export is gone from the realm's files. The codemod can't help those, and they aren't in the ranking.
+- **Not read** counts the realm directories, files and requests that gave nothing. Failed requests mean the run is incomplete, so run it again. A few missing directories are realms that no longer have files. A module nested too deeply to parse counts as missing.
+- **Rows whose type was found** leaves out rows whose own module is gone from the realm's files, doesn't parse, or no longer has the export. The codemod can't help those, and they aren't in the ranking.
 
 ## Read the ranking
 
-A row is held back when the card's own definition, or one its indexing reads, has a reason the resolver rejects. The definitions it reads are its parents, the types of the fields it contains, and the types of the links that a `searchable` route or a formula follows.
+A row is held back when the card's own definition, or one its indexing reads, has a reason the resolver rejects. The definitions it reads are its parents, the types of the fields it contains, and the types of the links that a `searchable` route or a formula follows. Those routes are the card's own: a linked card's `searchable` fields aren't followed. A link that is only stored doesn't hold a row back.
 
 - **Rows it alone holds back** is what supporting the code would gain by itself. The tables are sorted by it.
 - **Rows that reach it** also counts rows that something else on the same list holds back too. Supporting only this code leaves those where they are.
@@ -34,10 +34,14 @@ A row is held back when the card's own definition, or one its indexing reads, ha
 - **Codes that come together** hold back rows that are alone under neither. When two codes near the top both have many rows and few alone, look for a definition with both.
 - **Names** splits `method-call`, `unsupported-builtin` and `new-expression` by what the code calls. A name is alone when the row has no other reason of any code. A method is listed as `.name`, whatever it is called on.
 - **From the catalog, from copies, from other code** says whose code is at fault. A fix to a catalog definition reaches the rows from the catalog as soon as the catalog deploys. A copy is a module, class or function outside the catalog with exactly the catalog's text, which that fix doesn't reach. A copy somebody edited counts as other code. A row can count under more than one.
-- **`module-error`** is a module or an icon that is missing, doesn't parse, or lacks an export asked of it. Its author has to fix it.
-- **An object passed to a rejected call**, such as the options of `toLocaleDateString`, counts as part of the call. The codemod's report and the comments it leaves name `object-literal` as well.
+- **`module-error`** is a module or an icon that another definition needs and that is missing, doesn't parse, or lacks an export asked of it. Its author has to fix it.
+- **An object passed to a rejected method, builtin or constructor**, such as the options of `toLocaleDateString`, counts as part of the call. One passed to an author's function (`helper-call`) is counted as its own reason. The codemod's report and the comments it leaves name `object-literal` as well.
 
-Both counts can be too low for a card with a JavaScript body the translator rejects. What that body reads through a link isn't known, so a second reason behind the link shows only once the body translates. Run it again after a pattern ships instead of adding up rows from an old ranking.
+The counts are estimates, because rows are grouped by type and no card's data is read:
+
+- **Too low** for a card with a JavaScript body the translator rejects. What that body reads through a link isn't known, so a second reason behind the link shows only once the body translates. Run it again after a pattern ships instead of adding up rows from an old ranking.
+- **Too low** for a link or contained value that holds a subtype of its declared type, such as `linksTo(() => CardDef)`. The indexer reads the type the value names, and the ranking knows only the declared one. Running it again doesn't show these.
+- **Too high** for a card whose links are empty, since every link is taken as set.
 
 The last table says what the codemod would do to each realm's definitions, with the outcomes and codes of the [report](../../bxl-engine/SKILL.md#converting-a-whole-realm-and-its-report). It counts definitions, whether or not they have cards. Published realms aren't in it, because each is a copy of a realm that is, but their rows count in the tables above.
 

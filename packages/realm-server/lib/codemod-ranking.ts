@@ -20,6 +20,10 @@ import {
 } from '@cardstack/runtime-common/module-ir/parse';
 import type { Span } from '@cardstack/runtime-common/module-ir/types';
 import { rri } from '@cardstack/runtime-common/realm-identifiers';
+import {
+  matchSearchableRoutes,
+  routesForField,
+} from '@cardstack/runtime-common/searchable-routes';
 import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 
 import { lookupPlatformIconModuleIR } from './platform-icon-modules.ts';
@@ -79,6 +83,9 @@ export interface CodemodRanking {
     matched: number;
     heldBack: number;
   };
+  // Modules a row or a comparison with the catalog needed that nest too deeply
+  // for the parser. They count as missing.
+  tooDeep: number;
   codes: ({ code: BlockerCode } & Weight)[];
   // The methods, globals and constructors with no translation.
   names: ({ code: BlockerCode; name: string } & Weight)[];
@@ -178,6 +185,7 @@ export async function rankCodemodBlockers(
 
   return {
     rows,
+    tooDeep: modules.tooDeep,
     codes: codes.ranked(),
     names: names.ranked(),
     places: places.ranked().map(({ place, origin, rows, rowsAlone }) => ({
@@ -237,7 +245,10 @@ export function rankingMarkdown(
       `- Instance rows: ${rows.total}`,
       `- Rows whose type was found in the realms' files: ${share(rows.matched)}`,
       `- Rows held back: ${share(rows.heldBack)}`,
-      ...Object.entries(notRead).map(([gap, n]) => `- Not read, ${gap}: ${n}`),
+      ...Object.entries({
+        ...notRead,
+        'modules nested too deeply to parse': ranking.tooDeep,
+      }).map(([gap, n]) => `- Not read, ${gap}: ${n}`),
     ].join('\n'),
     '## Reason codes',
     table(
@@ -355,6 +366,54 @@ class Tally<T extends object> {
   }
 }
 
+// A type the indexer needs, and what it needs of it.
+type Step = { ref: CodeRef } & (
+  | // The whole value goes in the search doc, with the links these routes name.
+  { routes: string[] }
+  // A formula reads this path of it, dotted. `''` is the value itself.
+  | { path: string }
+  // A link to it is stored, so only whether it is a card's or a file's.
+  | { stored: true }
+);
+
+// The types that one step leads to.
+function nextSteps(step: Step, { fields, fieldDefs }: ResolvedDefinition) {
+  let steps: Step[] = [];
+  if ('stored' in step) {
+    return steps;
+  }
+  let [head, ...tail] = 'path' in step ? step.path.split('.') : [];
+  for (let [name, id] of Object.entries(fields)) {
+    let { type, isPrimitive, fieldOrCard, query, computed } = fieldDefs[id];
+    let isContained = type === 'contains' || type === 'containsMany';
+    let isRead = 'routes' in step || name === head;
+    // The indexer doesn't run a tainted field.
+    if (computed && !computed.tainted) {
+      if (computed.as) {
+        steps.push({ ref: computed.as, path: '' });
+      }
+      if (isRead) {
+        steps.push(...computed.reads.map((path) => ({ ref: step.ref, path })));
+      }
+    }
+    if (isPrimitive) {
+      continue;
+    }
+    if (!isContained && !query && !computed) {
+      steps.push({ ref: fieldOrCard, stored: true });
+    }
+    if ('routes' in step) {
+      let { matched, tails } = matchSearchableRoutes(step.routes, name);
+      if (isContained || (matched && !query)) {
+        steps.push({ ref: fieldOrCard, routes: tails });
+      }
+    } else if (isContained || (isRead && !query)) {
+      steps.push({ ref: fieldOrCard, path: isRead ? tail.join('.') : '' });
+    }
+  }
+  return steps;
+}
+
 // What the cards of a type reach that Node can't index.
 class Reach {
   #modules: Modules;
@@ -397,8 +456,10 @@ class Reach {
   }
 
   // A definition's cards also need the types of the fields they contain and of
-  // the links their searchable routes and formulas read. What a JavaScript body
-  // that doesn't translate reads isn't known.
+  // the links their searchable routes and formulas read. A link that is only
+  // stored needs nothing of its type. What a JavaScript body that doesn't
+  // translate reads isn't known, and neither is the type of a value that names
+  // a subtype of the declared one.
   async #follow(root: CodeRef): Promise<Blocker[] | undefined> {
     if (typeof this.#modules.authored(this.#moduleOf(root)) === 'string') {
       return undefined;
@@ -410,13 +471,37 @@ class Reach {
     if (!own || isBroken) {
       return undefined;
     }
-    let refs = new Map([[JSON.stringify(root), root]]);
+    // An array grows safely while it is iterated.
+    let steps: Step[] = [];
+    let taken = new Set<string>();
+    let take = (step: Step) => {
+      let key = JSON.stringify(step);
+      if (!taken.has(key) && depthOf(step.ref) <= MAX_PRIVATE_DEPTH) {
+        taken.add(key);
+        steps.push(step);
+      }
+    };
+    take({
+      ref: root,
+      routes:
+        'definition' in own
+          ? Object.entries(own.definition.fields).flatMap(([name, id]) =>
+              routesForField(name, own.definition.fieldDefs[id].searchable),
+            )
+          : [],
+    });
     let blockers = new Map<string, Blocker>();
-    for (let [key, ref] of refs) {
-      let resolved = await this.#resolve(ref);
-      if (!resolved) {
+    for (let step of steps) {
+      let resolved = await this.#resolve(step.ref);
+      // A definition says which it is unless its parents couldn't be followed.
+      let isKindKnown =
+        resolved &&
+        'definition' in resolved &&
+        resolved.definition.type !== 'field-def';
+      if (!resolved || ('stored' in step && isKindKnown)) {
         continue;
       }
+      let key = JSON.stringify(step.ref);
       let found = this.#blockers.get(key);
       if (!found) {
         found = this.#blockersOf(resolved);
@@ -426,11 +511,7 @@ class Reach {
         blockers.set(JSON.stringify(blocker), blocker);
       }
       if ('definition' in resolved) {
-        for (let next of await this.#typesRead(resolved.definition)) {
-          if (depthOf(next) <= MAX_PRIVATE_DEPTH) {
-            refs.set(JSON.stringify(next), next);
-          }
-        }
+        nextSteps(step, resolved.definition).forEach(take);
       }
     }
     return [...blockers.values()];
@@ -438,56 +519,6 @@ class Reach {
 
   #moduleOf(ref: CodeRef): string {
     return 'type' in ref ? this.#moduleOf(ref.card) : ref.module;
-  }
-
-  async #typesRead(definition: ResolvedDefinition): Promise<CodeRef[]> {
-    let types: CodeRef[] = [];
-    for (let [name, id] of Object.entries(definition.fields)) {
-      let { type, isPrimitive, fieldOrCard, query, searchable, computed } =
-        definition.fieldDefs[id];
-      let isLink = type === 'linksTo' || type === 'linksToMany';
-      if (!isLink && !isPrimitive) {
-        types.push(fieldOrCard);
-      }
-      if (searchable && !query) {
-        let routes = searchable === true ? [] : [searchable].flat();
-        for (let route of ['', ...routes]) {
-          types.push(
-            ...(await this.#typesOn(
-              definition,
-              [name, ...route.split('.')].filter(Boolean),
-            )),
-          );
-        }
-      }
-      // The indexer doesn't run a tainted field.
-      if (computed && !computed.tainted) {
-        for (let path of computed.reads) {
-          types.push(...(await this.#typesOn(definition, path.split('.'))));
-        }
-      }
-    }
-    return types;
-  }
-
-  // The types a path of fields leads through.
-  async #typesOn(
-    definition: ResolvedDefinition,
-    path: string[],
-  ): Promise<CodeRef[]> {
-    let types: CodeRef[] = [];
-    let from: ResolvedDefinition | undefined = definition;
-    for (let name of path) {
-      let field: ResolvedDefinition['fieldDefs'][string] | undefined =
-        from?.fieldDefs[from.fields[name]];
-      if (!field || field.isPrimitive) {
-        break;
-      }
-      types.push(field.fieldOrCard);
-      let next = await this.#resolve(field.fieldOrCard);
-      from = next && 'definition' in next ? next.definition : undefined;
-    }
-    return types;
   }
 
   async #blockersOf(
@@ -513,12 +544,14 @@ class Reach {
       ),
     );
     for (let [i, { code, module, span }] of translation.reasons.entries()) {
-      // An object passed to a call, such as the options of
-      // `toLocaleDateString`, translates or not with the call.
+      // An object passed to what JavaScript provides, such as the options of
+      // `toLocaleDateString`, translates or not with the call. One passed to
+      // an author's function is a reason of its own.
       let isArgument =
         code === 'object-literal' &&
         calls.some(
           (call, c) =>
+            translation.reasons[c].code !== 'helper-call' &&
             translation.reasons[c].module === module &&
             call?.args.some(
               (arg) => contains(arg, span) && contains(span, arg),
@@ -564,7 +597,9 @@ const NAMED_CODES = new Set<BlockerCode>([
 
 class Modules {
   #realms: RankedRealm[];
-  #parsed = new Map<string, Promise<Module>>();
+  // How many modules couldn't be parsed because they nest too deeply.
+  tooDeep = 0;
+  #parsed = new Map<string, Promise<Module | 'missing'>>();
   #catalogTexts: Promise<Set<string>> | undefined;
 
   constructor(realms: RankedRealm[]) {
@@ -631,11 +666,17 @@ class Modules {
     let { moduleURL, realm, source } = found;
     let parsed = this.#parsed.get(moduleURL);
     if (!parsed) {
-      parsed = parseModuleIR(moduleURL, source).then((ir) => ({
-        ir,
-        source,
-        realm,
-      }));
+      parsed = parseModuleIR(moduleURL, source).then(
+        (ir) => ({ ir, source, realm }),
+        (error) => {
+          // Too deeply nested for the parser's stack.
+          if (error instanceof RangeError) {
+            this.tooDeep++;
+            return 'missing';
+          }
+          throw error;
+        },
+      );
       this.#parsed.set(moduleURL, parsed);
     }
     return await parsed;
@@ -684,7 +725,10 @@ class Modules {
     let hashes = new Set<string>();
     for (let { realm, kind, modules } of this.#realms) {
       for (let path of kind === 'catalog' ? modules.keys() : []) {
-        let module = (await this.parsed(realm + path)) as Module;
+        let module = await this.parsed(realm + path);
+        if (typeof module === 'string') {
+          continue;
+        }
         hashes.add(computeContentHash(module.source));
         for (let { span } of await declarationsOf(module)) {
           hashes.add(textHash(module.source, span));
@@ -701,9 +745,14 @@ class Modules {
     span: Span,
   ): Promise<Call | undefined> {
     let module = CALL_CODES.has(code) && (await this.parsed(identifier));
-    return module && typeof module !== 'string'
-      ? await readCall(code, module.source, span)
-      : undefined;
+    if (!module || typeof module === 'string') {
+      return undefined;
+    }
+    let call = (await callsIn(module)).get(`${span.start}-${span.end}`);
+    // Which value a method is called on makes no difference.
+    return call?.name && code === 'method-call'
+      ? { ...call, name: call.name.replace(/^.*(?=\.)/, '') }
+      : call;
   }
 }
 
@@ -760,40 +809,64 @@ interface Call {
   args: Span[];
 }
 
-async function readCall(
-  code: BlockerCode,
-  source: string,
-  { start, end }: Span,
-): Promise<Call | undefined> {
-  // The parentheses make it an expression, and shift it by one.
-  let { program } = await parseProgram(`(${source.slice(start, end)})`);
-  let [statement] = program.node.body;
-  let node: any =
-    statement?.type === 'ExpressionStatement'
-      ? statement.expression
-      : undefined;
-  let args: Span[] = (node?.arguments ?? []).map((arg: any) => {
-    while (/^TS.*Expression$/.test(arg.type)) {
-      arg = arg.expression;
-    }
-    return { start: arg.start - 1 + start, end: arg.end - 1 + start };
+const callsByModule = new WeakMap<Module, Promise<Map<string, Call>>>();
+
+// A module's calls by `<start>-<end>`, along with what else can be named as a
+// function to call, such as `Number.parseInt` in `list.map(Number.parseInt)`.
+function callsIn(module: Module): Promise<Map<string, Call>> {
+  let found = callsByModule.get(module);
+  if (!found) {
+    found = readCalls(module);
+    callsByModule.set(module, found);
+  }
+  return found;
+}
+
+async function readCalls({ source }: Module): Promise<Map<string, Call>> {
+  let found = new Map<string, Call>();
+  let { program } = await parseProgram(source);
+  program.traverse({
+    enter({ node }: { node: any }) {
+      let isCall = CALL_TYPES.has(node.type);
+      if (isCall || MEMBER_TYPES.has(node.type) || node.type === 'Identifier') {
+        let name = calledName(isCall ? node.callee : node);
+        found.set(`${node.start}-${node.end}`, {
+          ...(name && {
+            name: node.type === 'NewExpression' ? `new ${name}` : name,
+          }),
+          args: isCall ? node.arguments.map(argumentSpan) : [],
+        });
+      }
+    },
   });
-  let prefix = node?.type === 'NewExpression' ? 'new ' : '';
-  let callee = node?.callee ?? node;
-  if (callee?.type === 'Identifier') {
-    return { name: prefix + callee.name, args };
+  return found;
+}
+
+const CALL_TYPES = new Set([
+  'CallExpression',
+  'OptionalCallExpression',
+  'NewExpression',
+]);
+const MEMBER_TYPES = new Set(['MemberExpression', 'OptionalMemberExpression']);
+
+function calledName(callee: any): string | undefined {
+  if (callee.type === 'Identifier') {
+    return callee.name;
   }
   if (
-    (callee?.type === 'MemberExpression' ||
-      callee?.type === 'OptionalMemberExpression') &&
-    callee.property.type === 'Identifier' &&
-    !callee.computed
+    !MEMBER_TYPES.has(callee.type) ||
+    callee.computed ||
+    callee.property.type !== 'Identifier'
   ) {
-    let { object, property } = callee;
-    // Which value a method is called on makes no difference.
-    let owner =
-      code !== 'method-call' && object.type === 'Identifier' ? object.name : '';
-    return { name: `${prefix}${owner}.${property.name}`, args };
+    return undefined;
   }
-  return { args };
+  let { object, property } = callee;
+  return `${object.type === 'Identifier' ? object.name : ''}.${property.name}`;
+}
+
+// A type assertion around the argument is left out.
+function argumentSpan(node: any): Span {
+  return /^TS.*Expression$/.test(node.type)
+    ? argumentSpan(node.expression)
+    : { start: node.start, end: node.end };
 }
