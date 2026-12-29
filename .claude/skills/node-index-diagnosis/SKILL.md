@@ -221,23 +221,23 @@ A card's `instance` and `file` rows come from one visit and hold the same breakd
 
 ## Definition verdicts
 
-`shadow_definitions` has one row per definition: its latest verdict. A definition is compared on what a `Definition` says (kind, code ref, display name, fields, operations). What only the Node builder's has, such as formulas and icons, isn't compared.
+`shadow_definitions` has one row per definition: its latest verdict. A definition is compared on what a `Definition` says (kind, code ref, display name, fields, operations) and on `types`, the adoption chain cached beside it. What only the Node builder's has, such as formulas and icons, isn't compared.
 
-| Column                            | Meaning                                                                                                                       |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `realm_url`, `module_url`, `name` | The realm that holds the module, the module's URL without its extension (`modules.file_alias`), and the export                |
-| `verdict`                         | `match`, `mismatch` or `rejected`                                                                                             |
-| `reasons`                         | The codes behind the verdict, each once: what differs for a `mismatch`, why the translation is rejected for a `rejected`      |
-| `differences`                     | `{ path, code }` for each path that differs; never what either side holds there. A `rejected` definition can have them too    |
-| `translation`                     | `{ status }`: `authored`, `translated` with its `fields`, or `rejected` with its `reasons`. Null when Node has no definition  |
-| `indexer_version`                 | The build hash of the Node indexer that was checked                                                                           |
-| `confirmed_versions`              | Other `indexer_version`s found to build the checked sources the same way; `[]` after each check                               |
-| `node_built_at`                   | `created_at` of the Node entry in `modules` that was checked                                                                  |
-| `source_hash`                     | Hash of the sources the Node build read: the module and every module its definitions reach, by content hash, base realm aside |
-| `platform_hash`                   | Hash of the base realm's modules the Node build read, which change only with a deploy                                         |
-| `definition_hash`                 | Hash of what parity covers in the Node builder's definition, `types` included. Null when Node has no definition               |
-| `builder_changed_version`         | The `indexer_version` that built a different definition from the same sources; null otherwise                                 |
-| `job_id`, `checked_at`            | The `shadow_index` job, and when, epoch ms                                                                                    |
+| Column                            | Meaning                                                                                                                                        |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `realm_url`, `module_url`, `name` | The realm that holds the module, the module's URL without its extension (`modules.file_alias`), and the export                                 |
+| `verdict`                         | `match`, `mismatch` or `rejected`                                                                                                              |
+| `reasons`                         | The codes behind the verdict, each once: what differs for a `mismatch`, why the translation is rejected for a `rejected`                       |
+| `differences`                     | `{ path, code }` for each path that differs; never what either side holds there. A `rejected` definition can have them too                     |
+| `translation`                     | `{ status }`: `authored`, `translated` with its `fields`, or `rejected` with its `reasons`. Null when Node has no definition                   |
+| `indexer_version`                 | The build hash of the Node indexer that was checked                                                                                            |
+| `confirmed_versions`              | Other `indexer_version`s found to build the checked sources the same way; `[]` after each check                                                |
+| `node_built_at`                   | `created_at` of the Node entry in `modules` that was checked                                                                                   |
+| `source_hash`                     | Hash of the sources the Node build read: the module and every module its definitions reach, by content hash, base realm aside                  |
+| `platform_hash`                   | Hash of the base realm's modules the Node build read, which change only with a deploy                                                          |
+| `definition_hash`                 | Hash of what parity covers in the Node builder's definition, `types` and the list of parts compared included. Null when Node has no definition |
+| `builder_changed_version`         | The `indexer_version` that built a different definition from the same sources; null otherwise                                                  |
+| `job_id`, `checked_at`            | The `shadow_index` job, and when, epoch ms                                                                                                     |
 
 Each definition in a Node entry in `modules` carries the same two hashes, `sourceHash` and `definitionHash`, in `definitions`. A verdict on an export that only the tab's entry has records the module's `source_hash`. A verdict without hashes was recorded before verdicts had them.
 
@@ -329,7 +329,7 @@ SELECT d.name, diff->>'code' AS code, diff->>'path' AS path,
  ORDER BY d.name, path;
 ```
 
-A `path` is in the definition, with each field's own definition under the field's name: `fields.author.searchable`. It is empty when the whole definition is on one side only.
+A `path` is in the definition, with each field's own definition under the field's name: `fields.author.searchable`, or in the adoption chain cached beside it: `types[1]`. It is empty when the whole definition is on one side only.
 
 | Code                                                                                                | What differs                                                                              |
 | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -338,6 +338,9 @@ A `path` is in the definition, with each field's own definition under the field'
 | `field-kind`, `field-type`, `is-primitive`, `is-computed`, `serializer-name`, `searchable`, `query` | That part of a field: `contains` or `linksTo`, the card or field type it holds, and so on |
 | `missing-in-node`, `missing-in-browser`                                                             | The module's other entry has no such export                                               |
 | `node-error`, `browser-error`                                                                       | The other side built the definition, and this one answered with an error                  |
+| `types`                                                                                             | An entry of the adoption chain, the type and each type it descends from, in order         |
+
+A `types` difference matters for permissions. Operation-permission policies decide which rules apply to a card from its type's chain (`card-operations/gate.ts`, `policy.ts`, `explain.ts`, and `#adoptedTypes` in `realm.ts`), so with Node's chain a rule could grant or refuse access that the tab's chain wouldn't. A type missing from the middle shifts every entry after it, so its path and all the later ones are listed; in another order, the swapped entries are. A rejected definition's chain is compared as well, so a rejected verdict can list `types` among its differences, though not among its reasons. The definition hash covers the list of parts compared, so a release that compares a new part gives every definition a new hash: no verdict is current, and each definition is untrusted (`builder-changed`) until the shadow checks it again.
 
 Before a mismatch is recorded, both entries are built again, the Node one both before and after the tab's. If the definition reaches another realm (the base realm aside), a mismatch or a match counts only once a tab has built it after dropping the modules it holds, since an edit in another realm drops neither side's entry and two old entries can agree. If the two Node builds differ, an edit landed in between and the module is counted unchecked. So a `mismatch` doesn't come from entries of different ages, though an edit in another realm after the check can outdate it. A `node-error` already on record is recorded again without another tab build. To see the two values, read both entries: `indexing-diagnostics`, Mode T, "One module's entries side by side", with `definitions` added to its columns; it also says how to read a Node entry's error.
 

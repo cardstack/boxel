@@ -39,9 +39,11 @@ A verdict MUST record three hashes: a source hash of the realm modules the Node
 build read (the module and every module its definitions reach, by content
 hash), a platform hash of the base realm modules it read, which change only
 with a deploy, and a definition hash of everything parity compares in Node's
-definition, its `types` included. Each definition in a Node entry MUST carry
-the same three hashes. A verdict MUST NOT
-depend on a `modules` row still existing.
+definition, its `types` included. The definition hash MUST also cover the list
+of parts parity compares, so that comparing one more part ends the trust of
+every `match` recorded without it until it is checked again. Each definition
+in a Node entry MUST carry the same three hashes. A verdict MUST NOT depend on
+a `modules` row still existing.
 
 ### 1.4. An edit keeps the trust until it is checked
 

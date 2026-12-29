@@ -5,14 +5,20 @@ import type {
   Translation,
 } from '../definition-resolver/types.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
+import type { ModuleDefinitionResult } from '../index.ts';
 import { joinKey } from '../index-runner/compare-index-results.ts';
 import { isPlainObject } from '../is-plain-object.ts';
-import { DEFINITION_CODES, FIELD_CODES } from './definition-hashes.ts';
+import {
+  DEFINITION_CODES,
+  FIELD_CODES,
+  TYPES_CODE,
+} from './definition-hashes.ts';
 
 // How the definition the Node builder resolves for an export compares with the
 // one a prerender tab builds.
 //
-//   match     they agree on everything a `Definition` says
+//   match     they agree on everything a `Definition` says, and on `types`,
+//             the adoption chain cached beside it
 //   mismatch  they don't, or only one of the two exists
 //   rejected  the Node builder can't express part of the definition, so its
 //             cards stay with the browser whether or not the rest agrees
@@ -22,6 +28,10 @@ export type DefinitionVerdict = 'match' | 'mismatch' | 'rejected';
 export type DefinitionDifferenceCode =
   | (typeof DEFINITION_CODES)[keyof typeof DEFINITION_CODES]
   | (typeof FIELD_CODES)[keyof typeof FIELD_CODES]
+  // An entry of `types` that differs, is missing or is extra. Operation
+  // permission policies decide which rules apply to a card from its type's
+  // `types`, so this one can grant or refuse access.
+  | typeof TYPES_CODE
   // A field only the tab's definition has, or only the Node builder's.
   | 'missing-field'
   | 'extra-field'
@@ -36,7 +46,8 @@ export type DefinitionDifferenceCode =
 // safe to log and store.
 export interface DefinitionDifference {
   // A JSON path in the definition, with each field's definition under its
-  // name, such as `fields.author.searchable`; '' for the definition itself.
+  // name, such as `fields.author.searchable`, or in `types`, such as
+  // `types[1]`; '' for the definition itself.
   path: string;
   code: DefinitionDifferenceCode;
 }
@@ -70,10 +81,18 @@ export function compareDefinitions(
   ]);
   return [...names].sort().flatMap((name) => {
     let ofBrowser = browserDefinitions.get(name);
-    let ofNode = nodeDefinitions.get(name) as ResolvedDefinition | undefined;
+    let ofNode = nodeDefinitions.get(name);
     let differences: DefinitionDifference[];
     if (ofBrowser && ofNode) {
-      differences = differencesBetween(ofBrowser, ofNode);
+      differences = [
+        ...differencesBetween(
+          ofBrowser.definition,
+          ofNode.definition as ResolvedDefinition,
+        ),
+        ...differingPaths(ofBrowser.types, ofNode.types, TYPES_CODE).map(
+          (path): DefinitionDifference => ({ path, code: TYPES_CODE }),
+        ),
+      ];
     } else if (ofBrowser) {
       let code = node.error
         ? ('node-error' as const)
@@ -89,7 +108,9 @@ export function compareDefinitions(
     } else {
       return [];
     }
-    let translation = ofNode?.translation ?? null;
+    let translation =
+      (ofNode?.definition as ResolvedDefinition | undefined)?.translation ??
+      null;
     let rejected = translation?.status === 'rejected' ? translation : undefined;
     return [
       {
@@ -111,14 +132,18 @@ export function compareDefinitions(
   });
 }
 
-// Each definition by its export's name, undefined for one that is an error.
+// Each definition, with the adoption chain cached beside it, by its export's
+// name, undefined for one that is an error.
 function definitionsByName({
   definitions,
-}: Side): Map<string, Definition | undefined> {
+}: Side): Map<
+  string,
+  Pick<ModuleDefinitionResult, 'definition' | 'types'> | undefined
+> {
   return new Map(
     Object.entries(definitions).map(([key, entry]) => [
       key.slice(key.lastIndexOf('/') + 1),
-      entry.type === 'definition' ? entry.definition : undefined,
+      entry.type === 'definition' ? entry : undefined,
     ]),
   );
 }

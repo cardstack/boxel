@@ -51,6 +51,7 @@ import {
 const clinic = 'http://127.0.0.1:4445/clinic/';
 const zoo = 'http://127.0.0.1:4446/zoo/';
 const vault = 'http://127.0.0.1:4447/vault/';
+const baseCardKey = '@cardstack/base/card-api/CardDef';
 const clinicOwner = '@node-test_realm:localhost';
 const zooOwner = '@test_realm:localhost';
 const VERSION = 'test-version';
@@ -144,6 +145,16 @@ module(basename(import.meta.filename), function (hooks) {
           'orphan.gts': `
             import { Parent } from "./parent";
             export class Orphan extends Parent {}
+          `,
+          'pet.gts': `
+            import { contains, field, CardDef } from "@cardstack/base/card-api";
+            import StringField from "@cardstack/base/string";
+            class Creature extends CardDef {
+              @field nickname = contains(StringField);
+            }
+            export class Pet extends Creature {
+              static displayName = "Pet";
+            }
           `,
         },
       },
@@ -1271,6 +1282,19 @@ module(basename(import.meta.filename), function (hooks) {
         [sourceHash, definitionHash],
         'it records what it was checked against',
       );
+      let chain = [
+        `${clinic}patient/Patient`,
+        `${zoo}animal/Animal`,
+        baseCardKey,
+      ];
+      assert.deepEqual(
+        [
+          definitionIn(node, 'Patient')?.types,
+          definitionIn(tab, 'Patient')?.types,
+        ],
+        [chain, chain],
+        'both record the same adoption chain, its ancestor in another realm included',
+      );
       assert.deepEqual(
         (await verdicts(zoo)).map(({ name, verdict }) => ({ name, verdict })),
         [{ name: 'Animal', verdict: 'match' }],
@@ -1305,6 +1329,73 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(job.definitionMatches, 2);
       assert.strictEqual(job.definitionMismatches, 0);
       assert.strictEqual(job.definitionRejections, 0);
+    });
+
+    // Changes the adoption chain the tab records beside each definition.
+    function withTypes(change: (types: string[]) => string[]) {
+      return (_url: string, response: ModuleResponse): ModuleResponse => {
+        let changed = structuredClone(response);
+        for (let definition of Object.values(changed.definitions)) {
+          if (definition.type === 'definition') {
+            definition.types = change(definition.types);
+          }
+        }
+        return changed;
+      };
+    }
+
+    test('an adoption chain with a type missing, or in another order, is a mismatch at each entry that differs', async function (assert) {
+      let changes: Record<string, (types: string[]) => string[]> = {
+        // [Patient, Animal, CardDef]
+        [`${clinic}patient.gts`]: ([self, , root]) => [self, root],
+        // [Pet, its unexported ancestor, CardDef]
+        [`${clinic}pet.gts`]: ([self, parent, root]) => [self, root, parent],
+      };
+      onRendered = (url, response) =>
+        changes[url] ? withTypes(changes[url])(url, response) : response;
+      await deleteTabRow(`${clinic}patient.gts`);
+      await deleteTabRow(`${clinic}pet.gts`);
+      await runShadowJob(true, clinic, Object.keys(changes));
+
+      let [patient, pet] = await verdicts(clinic);
+      for (let verdict of [patient, pet]) {
+        assert.strictEqual(verdict.verdict, 'mismatch', verdict.name);
+        assert.deepEqual(verdict.reasons, ['types'], verdict.name);
+        assert.deepEqual(
+          verdict.differences,
+          [
+            { path: 'types[1]', code: 'types' },
+            { path: 'types[2]', code: 'types' },
+          ],
+          verdict.name,
+        );
+      }
+      assert.false(
+        (await trust(`${clinic}patient.gts`, 'Patient'))?.trusted,
+        'a chain that differs takes the trust away',
+      );
+    });
+
+    test('an ancestor its module does not export is in the chain both builders record', async function (assert) {
+      await runShadowJob(true, clinic, `${clinic}pet.gts`);
+
+      let [pet] = await verdicts(clinic);
+      assert.strictEqual(pet.name, 'Pet');
+      assert.deepEqual(pet.differences, []);
+      assert.strictEqual(pet.verdict, 'match');
+      let types = [
+        `${clinic}pet/Pet`,
+        `${clinic}pet/Pet/ancestor`,
+        baseCardKey,
+      ];
+      assert.deepEqual(
+        definitionIn(await nodeRow(`${clinic}pet.gts`), 'Pet')?.types,
+        types,
+      );
+      assert.deepEqual(
+        definitionIn(await tabRow(`${clinic}pet.gts`), 'Pet')?.types,
+        types,
+      );
     });
 
     test('a `searchable` that differs is a mismatch', async function (assert) {
@@ -1535,6 +1626,8 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test('a definition whose translation is rejected says why', async function (assert) {
+      onRendered = withTypes(([self]) => [self]);
+      await deleteTabRow(`${clinic}clock.gts`);
       await runShadowJob(true, clinic, `${clinic}clock.gts`);
 
       let [clock] = await verdicts(clinic);
@@ -1543,8 +1636,8 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(clock.reasons, ['reads-clock']);
       assert.deepEqual(
         clock.differences,
-        [],
-        'what the Node builder does make of it is compared',
+        [{ path: 'types[1]', code: 'types' }],
+        'what the Node builder does make of it is compared, its chain included',
       );
       assert.strictEqual(clock.translation?.status, 'rejected');
       assert.deepEqual(
