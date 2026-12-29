@@ -27,6 +27,7 @@ import {
   type RealmRequest,
   withRealmPath,
 } from '../helpers/index.ts';
+import { testRowParity } from '../helpers/row-parity.ts';
 import {
   holdIndexingLane,
   settlePrerenderHtmlJobs,
@@ -162,6 +163,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         );
       },
     });
+
+    testRowParity(() => ({ realm: sourceRealm, dbAdapter }));
 
     test('lists errored entries with their error doc and diagnostics', async function (assert) {
       await sourceRealm.realmIndexUpdater.fullIndex();
@@ -909,6 +912,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         request = withRealmPath(args.request, realmURL);
       },
     });
+
+    testRowParity(() => ({ realm: testRealm, dbAdapter }));
 
     function auth() {
       return `Bearer ${createJWT(testRealm, ownerUserId, DEFAULT_PERMISSIONS)}`;

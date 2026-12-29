@@ -4,12 +4,14 @@ import { basename } from 'path';
 
 import { rri, SupportedMimeType } from '@cardstack/runtime-common';
 import type { DBAdapter, Realm } from '@cardstack/runtime-common';
+import type { PgAdapter } from '@cardstack/postgres';
 import {
   setupPermissionedRealmCached,
   createJWT,
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import {
   depsForIndexEntry,
   settlePrerenderHtmlJobs,
@@ -89,6 +91,15 @@ module(basename(import.meta.filename), function (hooks) {
       testDbAdapter = args.dbAdapter;
       request = withRealmPath(args.request, testRealm);
     },
+  });
+
+  testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }), {
+    write: Object.fromEntries(
+      [
+        person('add', 'mango.json', 'Mango'),
+        person('add', 'van-gogh.json', 'Van Gogh', './mango'),
+      ].map(({ href, data }) => [href, JSON.stringify({ data })]),
+    ),
   });
 
   // A push, then both channels drained: the index job so its rows are
