@@ -213,6 +213,21 @@ const LOGOUT_SAVE_FLUSH_TIMEOUT_MS = 5_000;
 // How long an interrupted boot waits before booting again. Long enough for a
 // page that is being left to be gone by then.
 const INTERRUPTED_BOOT_RETRY_MS = 5_000;
+
+// Whether a request failed because no server answered it, which says nothing
+// about the session. The Matrix SDK wraps that failure in a `ConnectionError`.
+// The app's own requests reject with `fetch`'s TypeError, which only its
+// message, in Chromium's, Firefox's and Safari's words, tells from a bug's.
+function isUnansweredRequest(e: unknown): boolean {
+  return (
+    e instanceof Error &&
+    (e.name === 'ConnectionError' ||
+      (e.name === 'TypeError' &&
+        /^(Failed to fetch|NetworkError when attempting|Load failed)/.test(
+          e.message,
+        )))
+  );
+}
 // How long a room state read or write may take. It holds the room's lock, so
 // one that never answers would block every later write to the room. Giving up on
 // a write doesn't cancel it on the server: it can still land after a newer one,
@@ -350,6 +365,8 @@ export default class MatrixService extends Service {
     [];
   private timelineQueue: { event: MatrixEvent; oldEventId?: string }[] = [];
   private roomStateQueue: MatrixSDK.RoomState[] = [];
+  // The newest `start()`, for an older one it replaced to wait for.
+  #latestStart: Deferred<void> | undefined;
   #ready: Promise<void>;
   #clientReadyDeferred = new Deferred<void>();
   #matrixSDK: ExtendedMatrixSDK | undefined;
@@ -1694,6 +1711,8 @@ export default class MatrixService extends Service {
       return;
     }
     let waiterToken = signInWaiter.beginAsync();
+    let ended = new Deferred<void>();
+    this.#latestStart = ended;
     // Leaving the page aborts its requests, and their failures still reach the
     // boot. Browsers may abort them before `pagehide`, so `beforeunload` is
     // needed too.
@@ -1710,9 +1729,12 @@ export default class MatrixService extends Service {
         // the navigation was cancelled or the back/forward cache restored it,
         // boots again.
         await this.waitToBootAgain();
-        // A replaced client means another boot took over from this one.
-        if (this.isDestroying || this.isDestroyed || this._client !== client) {
+        if (this.isDestroying || this.isDestroyed) {
           return;
+        }
+        if (this._client !== client) {
+          outcome = 'replaced';
+          break;
         }
         // Booting would act as the other account in this page (ADR 060 §1.1).
         if (this.holdIfAccountChanged()) {
@@ -1726,7 +1748,13 @@ export default class MatrixService extends Service {
           () => isLeavingPage,
         );
       }
+      // The caller takes the end of `start()` to mean that the session is up
+      // or that there is none, so it waits for the boot that took over.
+      if (outcome === 'replaced' && this.#latestStart !== ended) {
+        await this.#latestStart?.promise;
+      }
     } finally {
+      ended.fulfill();
       window.removeEventListener('beforeunload', onLeave);
       window.removeEventListener('pagehide', onLeave);
       signInWaiter.endAsync(waiterToken);
@@ -1739,14 +1767,15 @@ export default class MatrixService extends Service {
   }
 
   // Resolves to 'interrupted' when the boot failed in a way that says nothing
-  // about the session, which is then left as it was.
+  // about the session, which is then left as it was, and to 'replaced' when it
+  // failed after another boot took over.
   private async boot(
     opts: {
       auth?: MatrixSDK.LoginResponse;
       refreshRoutes?: true;
     },
     isLeavingPage: () => boolean,
-  ): Promise<'interrupted' | void> {
+  ): Promise<'interrupted' | 'replaced' | void> {
     await this.ready;
 
     let { auth, refreshRoutes } = opts;
@@ -1770,11 +1799,14 @@ export default class MatrixService extends Service {
       this.realmServer.setClient(this.client);
       if (isTesting()) console.warn('[start-phase] realmServer.login');
       await this.realmServer.login();
-      // Another boot, or another tab's account, took over meanwhile.
-      if (this._client !== client || this.holdIfAccountChanged()) {
+      if (this.holdIfAccountChanged()) {
         return;
       }
       this.subscribeToRealmsListUpdatesOnce();
+      // Boots overlap when the index route's model runs again during an account
+      // switch. Both then carry on with the newer client, so it is unbound
+      // first for its events to be handled once.
+      this.unbindEventListeners();
       this.bindEventListeners();
 
       // Whether *this* start() invocation completed the post-login boot. The
@@ -2086,20 +2118,19 @@ export default class MatrixService extends Service {
         // already populated and resets postLoginCompleted, which would strand
         // the index route on the login form.
         if (!loginCompletedThisRun) {
-          // Another boot took over, and this failure is not about its session.
+          // This failure is not about the newer boot's session.
           if (this._client !== client) {
-            return;
+            return 'replaced';
           }
           // Signing out would clear the other account's session, and drop the
           // open cards from the address that Reload loads.
           if (this.holdIfAccountChanged()) {
             return;
           }
-          // The Matrix SDK's error for a request no server answered. It also
-          // covers a page left without a `beforeunload`, which not every
-          // mobile browser fires.
-          let isUnanswered = (e as Error)?.name === 'ConnectionError';
-          if (isLeavingPage() || isUnanswered) {
+          // The second covers a page left without a `beforeunload`, which not
+          // every mobile browser fires, and one still being left when a retry
+          // is aborted.
+          if (isLeavingPage() || isUnansweredRequest(e)) {
             return 'interrupted';
           }
           await this.logout();
