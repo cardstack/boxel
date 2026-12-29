@@ -1770,12 +1770,11 @@ export default class MatrixService extends Service {
       this.realmServer.setClient(this.client);
       if (isTesting()) console.warn('[start-phase] realmServer.login');
       await this.realmServer.login();
-      // Saving this session would sign the other tab's account out.
-      if (this.holdIfAccountChanged()) {
+      // Another boot, or another tab's account, took over meanwhile.
+      if (this._client !== client || this.holdIfAccountChanged()) {
         return;
       }
       this.subscribeToRealmsListUpdatesOnce();
-      this.saveAuth(auth);
       this.bindEventListeners();
 
       // Whether *this* start() invocation completed the post-login boot. The

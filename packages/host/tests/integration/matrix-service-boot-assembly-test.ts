@@ -4,7 +4,12 @@ import { getService } from '@universal-ember/test-support';
 import window from 'ember-window-mock';
 import { module, test } from 'qunit';
 
-import { baseRealm, ensureTrailingSlash, ri } from '@cardstack/runtime-common';
+import {
+  baseRealm,
+  Deferred,
+  ensureTrailingSlash,
+  ri,
+} from '@cardstack/runtime-common';
 
 import ENV from '@cardstack/host/config/environment';
 import type MatrixService from '@cardstack/host/services/matrix-service';
@@ -838,6 +843,44 @@ module('Integration | matrix-service | a boot that fails', function (hooks) {
     await matrixService.start();
 
     await assertHeld(matrixService);
+  });
+
+  test('stores nothing and listens to nothing when another boot took over before the first one logged in', async function (assert) {
+    let matrixService = getService('matrix-service') as MatrixService;
+    let realmServer = getService('realm-server') as RealmServerService;
+    let login = realmServer.login;
+    let reachedLogin = new Deferred<void>();
+    let finishLogin = new Deferred<void>();
+    realmServer.login = async () => {
+      realmServer.login = login;
+      reachedLogin.fulfill();
+      await finishLogin.promise;
+    };
+    let on = MockClient.prototype.on;
+    let timesBound = 0;
+    MockClient.prototype.on = function (this: MockClient, ...args: any[]) {
+      if (args[0] === 'RoomMember.membership') {
+        timesBound++;
+      }
+      return (on as any).apply(this, args);
+    } as typeof on;
+    let storedAuth = () => JSON.parse(window.localStorage.getItem('auth')!);
+
+    try {
+      let first = matrixService.start();
+      await reachedLogin.promise;
+      await matrixService.start({
+        auth: { ...storedAuth(), device_id: 'newer-device' },
+      });
+      finishLogin.fulfill();
+      await first;
+    } finally {
+      MockClient.prototype.on = on;
+    }
+
+    assert.strictEqual(storedAuth().device_id, 'newer-device');
+    assert.strictEqual(timesBound, 1, 'each Matrix event is handled once');
+    assert.true(matrixService.isLoggedIn, 'the newer session is up');
   });
 
   test('leaves the session alone when another boot took over before the first one failed', async function (assert) {
