@@ -26,11 +26,11 @@
 //     the `{ id }` clip across a cycle are pinned by the host integration
 //     suites the skill names, and the last case here asserts those pointers
 //     resolve. §10's stale-paint interaction with Glimmer's render flush is NOT
-//     pinned anywhere — it follows from runloop ordering, and the mitigation
-//     the skill gives (`memoize: false`) is what is pinned.
+//     pinned anywhere — it follows from runloop ordering. The per-microtask
+//     cache behind it is what is pinned.
 
 import { existsSync, readFileSync } from 'node:fs';
-import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import {
@@ -179,9 +179,6 @@ check('the tag table rows still read true', () => {
   shows(
     '| Bare PascalCase field labels (`PaidAmount`) | `` fx`…` ``     | The compiler resolves them to `.paidAmount`            |',
   );
-  shows(
-    '| Quoted multi-word labels (`"Line Item"`)    | `fx` + `schema` | Label resolution needs the schema — see trap 3         |',
-  );
   strictEqual(expression(fx`PaidAmount`).bxl.compiledSource, '.paidAmount');
   strictEqual(
     expression('PaidAmount').bxl.compiledSource,
@@ -221,7 +218,7 @@ check('a JavaScript ${…} in the bxl tag throws', () => {
 
 check('expression and expr take only the call form', () => {
   shows(
-    '`expression` and `expr` are older aliases of `bxl` that take only the call form',
+    "`expression` and `expr` are older aliases of `bxl`, and a definition can't use them",
   );
   // Only the types refuse the tag form, so `lint:types` is what holds this.
   // @ts-expect-error -- the alias is typed without the tag overload
@@ -287,7 +284,7 @@ check('every call the skill lists as refused is refused', () => {
   shows(
     'Refused: volatile calls (`TODAY`, `NOW`, `RAND`, `RANDBETWEEN`, and the two clock-reading validator helpers `isAfter` / `isBefore`)',
   );
-  shows('Compare two stored dates with the operators instead');
+  shows('Compare the `tojson` text of two stored dates instead');
   // Each entry: the names it covers in the skill's list, a source that reaches
   // them, and the diagnostic code the factory must answer with.
   const refused: Array<[string | string[], () => unknown, string]> = [
@@ -675,30 +672,11 @@ check('the collect rule is only for the argument that iterates', () => {
   );
 });
 
-check('a schema makes implicit iteration collect on its own', () => {
-  shows('`SUM("Line Item"."Line Total")` compiles to');
-  shows('`SUM([.lineItems[].lineTotal])`');
-  const schema = {
-    fields: [
-      {
-        key: 'lineItems',
-        label: 'Line Item',
-        kind: 'array' as const,
-        item: { fields: [{ key: 'lineTotal', label: 'Line Total' }] },
-      },
-    ],
-  };
-  const run = evaluateBxl(
-    'SUM("Line Item"."Line Total")',
-    { lineItems: [{ lineTotal: 10 }, { lineTotal: 5 }] },
-    { schema },
-  );
-  strictEqual(run.compiledSource, 'SUM([.lineItems[].lineTotal])');
-  strictEqual(run.value, 15);
-});
-
 check('a quoted label with no schema fails loudly', () => {
-  shows('loudly (`Cannot index string with string`)');
+  shows(
+    'A quoted multi-word label is text, and a path through one fails loudly',
+  );
+  shows('(`Cannot index string with string`)');
   let message = '';
   try {
     evaluateBxl('SUM("Line Item"."Line Total")', { lineItems: [] });
@@ -896,14 +874,14 @@ check('the catch-it-deliberately examples still work', () => {
 // ------------------------------------------------- dates
 
 check('the date functions the skill calls safe agree across host zones', () => {
-  shows('`DATE`, `EDATE`, `EOMONTH`, `WEEKDAY`, `DATEVALUE`, `YEARFRAC`,');
-  shows('`DAYS`, `NETWORKDAYS` and friends give one answer across host zones');
+  shows(
+    '`DATE`, `EDATE`, `EOMONTH`, `WEEKDAY`, `YEARFRAC`, `DAYS` and `NETWORKDAYS` over serials such as `DATE(2026, 3, 1)` give one answer in every time zone',
+  );
   const sources = [
     'DATE(2026, 2, 5)',
     'EDATE(DATE(2026, 2, 5), 1)',
     'EOMONTH(DATE(2026, 2, 5), 1)',
     'WEEKDAY(DATE(2026, 4, 30))',
-    'DATEVALUE("April 30, 2026 23:30")',
     'YEARFRAC(DATE(2026, 1, 31), DATE(2026, 3, 31), 0)',
     'DAYS(DATE(2026, 4, 30), DATE(2026, 4, 22))',
     'NETWORKDAYS(DATE(2026, 4, 1), DATE(2026, 4, 30))',
@@ -929,6 +907,60 @@ check('the date functions the skill calls safe agree across host zones', () => {
   }
 });
 
+check('unconverted date fields go wrong the way the table says', () => {
+  const span = {
+    startDate: new Date('2026-03-01T00:00:00Z'),
+    endDate: new Date('2026-03-31T00:00:00Z'),
+  };
+  shows('| `StartDate < EndDate`, `StartDate > EndDate` | always `false` |');
+  strictEqual(bxl`StartDate < EndDate`.call(span), false);
+  strictEqual(bxl`StartDate > EndDate`.call(span), false);
+  shows('| `StartDate = EndDate` | always `true` |');
+  strictEqual(bxl`StartDate = EndDate`.call(span), true);
+  shows('| `DAYS(EndDate, StartDate)`, `EDATE(StartDate, 1)` | `null` |');
+  strictEqual(bxl`DAYS(EndDate, StartDate)`.call(span), null);
+  strictEqual(bxl`EDATE(StartDate, 1)`.call(span), null);
+  shows('| `EndDate - StartDate` | throws, and the card fails to index |');
+  throws(() => bxl`EndDate - StartDate`.call(span));
+});
+
+check('the date conversions the skill shows give the right answers', () => {
+  const start = new Date('2026-03-01T00:00:00Z');
+  const end = new Date('2026-03-31T00:00:00Z');
+
+  shows(
+    'bxl`.startDate != null and .endDate != null and (.startDate | tojson) < (.endDate | tojson)`',
+  );
+  const isLater = bxl`.startDate != null and .endDate != null and (.startDate | tojson) < (.endDate | tojson)`;
+  strictEqual(isLater.call({ startDate: start, endDate: end }), true);
+  strictEqual(isLater.call({ startDate: end, endDate: start }), false);
+  strictEqual(isLater.call({ startDate: start, endDate: null }), false);
+
+  shows(`bxl(jq\`
+    def seconds(d): d | tojson | fromjson | .[0:19] + "Z" | fromdateiso8601;
+    if .startDate and .endDate
+    then (seconds(.endDate) - seconds(.startDate)) / 86400 | round
+    else null end
+  \`)`);
+  const wholeDays = bxl(jq`
+    def seconds(d): d | tojson | fromjson | .[0:19] + "Z" | fromdateiso8601;
+    if .startDate and .endDate
+    then (seconds(.endDate) - seconds(.startDate)) / 86400 | round
+    else null end
+  `);
+  strictEqual(wholeDays.call({ startDate: start, endDate: end }), 30);
+  strictEqual(wholeDays.call({ startDate: start, endDate: null }), null);
+
+  shows('bxl(jq`[.notes[].createdAt | values] | max_by(tojson)`)');
+  const latest = bxl(jq`[.notes[].createdAt | values] | max_by(tojson)`);
+  deepStrictEqual(
+    latest.call({
+      notes: [{ createdAt: end }, { createdAt: null }, { createdAt: start }],
+    }),
+    end,
+  );
+});
+
 check('TODAY and NOW are unavailable in a computed', () => {
   shows('`TODAY` and `NOW` are not available in a computed at all');
   strictEqual(
@@ -943,19 +975,14 @@ check('TODAY and NOW are unavailable in a computed', () => {
 
 // ------------------------------------------------- memoization
 
-check('memoize: false re-runs on every read', () => {
-  shows('memoize: false,');
+check('a computed caches within the microtask', () => {
+  shows('caches its result per card instance until the current microtask ends');
   const card = { status: 'Open' };
   const memoized = expression(jq`{ label: .status }`);
   strictEqual(
     memoized.call(card),
     memoized.call(card),
     'the default caches within the microtask',
-  );
-  const fresh = expression(jq`{ label: .status }`, { memoize: false });
-  ok(
-    fresh.call(card) !== fresh.call(card),
-    'memoize: false should hand back a new value each read',
   );
 });
 
@@ -1027,7 +1054,7 @@ function cardOf(
 check('the cardTitle example prefers cardInfo.name, then the headline', () => {
   const formula =
     'IF(LEN(TRIM(CardInfo.Name)) > 0, CardInfo.Name, IF(LEN(TRIM(Headline)) > 0, TRIM(Headline), "Untitled " & cardDisplayName()))';
-  shows(`'${formula}'`);
+  shows(`bxl\`${formula}\``);
   const title = expression(formula);
   const titleOf = (name: string | null, headline: string | null) =>
     title.call(cardOf('Article', { cardInfo: { name }, headline }));
@@ -1247,9 +1274,10 @@ check('every repo path the skill cites exists', () => {
     ok(existsSync(join(REPO_ROOT, path)), `the skill cites a missing ${path}`);
   }
   // The docs are cited by bare filename, relative to the `packages/bxl/docs/`
-  // entry above, so a rename there would otherwise slip through.
+  // entry above, so a rename there would otherwise slip through. A filename
+  // that is a link's text names a file in boxel-skills instead.
   for (const doc of Array.from(
-    skill.matchAll(/`([a-z-]+\.md)`/g),
+    skill.matchAll(/(?<!\[)`([a-z-]+\.md)`/g),
     (match) => match[1],
   )) {
     ok(
