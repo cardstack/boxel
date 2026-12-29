@@ -1087,6 +1087,7 @@ import {
 } from './spliced-content.ts';
 import {
   POLICY_OPENS_SHARES_CODE,
+  POLICY_OPENS_SHARES_TITLE,
   policyAuditConfirmation,
   policyAuditOptions,
   type PolicyAuditOptions,
@@ -3168,7 +3169,7 @@ function policyShareAuditRefusal(audit: PolicyShareAudit): CardError {
   ];
   let error = new CardError(parts.join(' '), {
     status: 409,
-    title: 'Confirm the shared keys this change opens',
+    title: POLICY_OPENS_SHARES_TITLE,
   });
   error.meta = { code: POLICY_OPENS_SHARES_CODE, audit };
   return error;

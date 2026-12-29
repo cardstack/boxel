@@ -320,13 +320,13 @@ An OAuth token MAY change what a realm's policy admits (ADR 006 §1.3), as its
 user may: the realm MUST judge its writes to `realm.json`, to the
 `RealmPolicy` card `policy` names and to the modules that card is built from
 as it judges the same user's writes, and MUST NOT refuse one for changing the
-policy. Consent MUST say, on each scope that writes, that changing a
-workspace's policy can let other people in. A write whose policy opens shared
-keys to people who aren't signed in is still refused until it carries the
-confirmation of that list (`policy-share-audit.ts`): a Boxel API caller MAY
-send it, since only boxel-cli holds a Boxel API token and it sends the
-confirmation only once a person answers its prompt or passes
-`--confirm-shared-keys`, and `/mcp` MUST NOT. A policy grant that reads the card
+policy. Consent MUST say, on each scope that writes, that the app can change
+who can open a workspace, including letting in people who aren't signed in. A
+write whose policy opens shared keys to people who aren't signed in is still
+refused until it carries the confirmation of that list
+(`policy-share-audit.ts`): a Boxel API caller MAY send it, and `/mcp` MUST
+NOT. The confirmation tells the caller which keys would open; it doesn't prove
+that a person agreed. A policy grant that reads the card
 it guards gives that part of the decision to anyone who can write the card,
 OAuth tokens included.
 
@@ -493,7 +493,7 @@ may write them may change it as the user may. Refusing that would need the
 realm to refuse an app's write to any module a policy imports, and to render
 policy cards apart from every other card, while boxel-cli, which pushes a
 realm's policy with the rest of its files, would still have to change it.
-Consent says instead that changing a policy can let other people in. The
+Consent says instead that the app can change who can open a workspace. The
 connector at `/mcp` is still kept from deleting, archiving and publishing a
 realm (ADR 056 §1.5), and that difference is deliberate: those act on the
 realm as a whole and reach past what any `/mcp` scope describes, while a

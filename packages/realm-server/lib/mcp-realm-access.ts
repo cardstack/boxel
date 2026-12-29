@@ -28,6 +28,7 @@ import {
   parseRealmsFromPayload,
   query,
   registeredRealmURL,
+  POLICY_OPENS_SHARES_TITLE,
   RESOURCE_ALREADY_EXISTS_TITLE,
   rri,
   isPrefixForm,
@@ -1636,6 +1637,16 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
   // such a refusal is named by its reason. A refusal for the connection's
   // rate or the server's load says when to call again.
   let { reason } = refusal;
+  // A write whose policy opens shared keys to people who aren't signed in
+  // lands only with a confirmation, which `/mcp` never sends (ADR 021 §1.6),
+  // so neither re-reading nor confirming gets it saved here.
+  if (opensSharedKeys(reason)) {
+    return {
+      refused: 'forbidden',
+      message: `${refusal.message.replace(/ Confirm to save it;.*$/, '')} This connection can't confirm that.`,
+      next: 'Tell the user that a person has to make this change in Boxel.',
+    };
+  }
   let answer: RealmRefusal = {
     refused: codeOf(refusal),
     message: refusal.message,
@@ -1799,6 +1810,28 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
           return 'authentication-required';
       }
     }
+  }
+}
+
+// The realm's refusal of a write for want of the confirmation of the shared
+// keys its policy change opens: a 409 titled so, by whichever write route.
+function opensSharedKeys(reason: Refusal['reason']): boolean {
+  switch (reason.code) {
+    case 'card-write-refused':
+    case 'file-write-refused':
+      return (
+        reason.error.status === 409 &&
+        'title' in reason.error &&
+        reason.error.title === POLICY_OPENS_SHARES_TITLE
+      );
+    case 'atomic-write-refused':
+      return (
+        reason.refused.as === 'card-error' &&
+        reason.refused.status === 409 &&
+        reason.refused.title === POLICY_OPENS_SHARES_TITLE
+      );
+    default:
+      return false;
   }
 }
 

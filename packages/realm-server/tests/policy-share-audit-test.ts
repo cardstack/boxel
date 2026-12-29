@@ -621,10 +621,19 @@ module(basename(import.meta.filename), function (hooks) {
       ],
     });
     assert.strictEqual(response.status, 200, response.text);
-    assert.true(
-      response.body.result.isError,
-      JSON.stringify(response.body.result.structuredContent),
-    );
+    let answer = JSON.stringify(response.body.result.structuredContent);
+    assert.true(response.body.result.isError, answer);
+    // The audit's refusal, not a stale version's: it names what the change
+    // opens and says a person has to make it in Boxel.
+    for (let part of [
+      '"forbidden"',
+      'send a key shared into the workspace',
+      "This connection can't confirm that.",
+      'a person has to make this change in Boxel',
+    ]) {
+      assert.true(answer.includes(part), `the refusal says ${part}: ${answer}`);
+    }
+    assert.false(answer.includes('Confirm to save it'), answer);
     assert.strictEqual(
       await stored(org, 'policies/team.json'),
       policy(),

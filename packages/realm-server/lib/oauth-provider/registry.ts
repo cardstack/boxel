@@ -298,7 +298,7 @@ const MCP: OAuthResourceDefinition = {
       // call through `/mcp` runs within Boxel: one that would send a request
       // to an outside service (`callApi`) is refused.
       description:
-        "Create, change and delete cards and files, upload files, create workspaces, and run actions cards offer. Changing a workspace's policy can let other people in.",
+        "Create, change and delete cards and files, upload files, create workspaces, and run actions cards offer. It can also change who can open a workspace, including letting in people who aren't signed in.",
       label: 'Change',
       caution: true,
       routes: MCP_ROUTES,
@@ -328,7 +328,7 @@ const BOXEL_API: OAuthResourceDefinition = {
     {
       name: 'boxel:write',
       description:
-        "Create and change cards and files, and create, publish, archive and delete workspaces you own or administer. Changing a workspace's policy can let other people in.",
+        "Create and change cards and files, and create, publish, archive and delete workspaces you own or administer. It can also change who can open a workspace through its rules, including letting in people who aren't signed in.",
       label: 'Change',
       caution: true,
       routes: BOXEL_API_WRITE_ROUTES,

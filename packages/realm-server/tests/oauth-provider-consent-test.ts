@@ -428,7 +428,7 @@ module(basename(import.meta.filename), function (hooks) {
         ),
         [
           'See the cards and files in your workspaces.',
-          "Create, change and delete cards and files, upload files, create workspaces, and run actions cards offer. Changing a workspace's policy can let other people in.",
+          "Create, change and delete cards and files, upload files, create workspaces, and run actions cards offer. It can also change who can open a workspace, including letting in people who aren't signed in.",
         ],
         "the /mcp scopes' consent sentences",
       );

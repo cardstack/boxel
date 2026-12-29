@@ -31,6 +31,11 @@ export const POLICY_AUDIT_CONFIRMATION_HEADER =
 
 export const POLICY_OPENS_SHARES_CODE = 'policy-opens-shares-to-anonymous';
 
+// The title of the refusal a write gets for want of that confirmation, which
+// a caller that receives only the status and title tells it apart by.
+export const POLICY_OPENS_SHARES_TITLE =
+  'Confirm the shared keys this change opens';
+
 // One share the change opens to visitors.
 export interface PolicyShareAuditEntry {
   // The realm the share is in, which the policy governs.

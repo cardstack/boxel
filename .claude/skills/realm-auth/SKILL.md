@@ -225,8 +225,10 @@ user's effective permissions read fresh, never `isSessionRevoked`, and never
 the exact permission match. Its scopes cap what a realm requires of it
 (`boxel:read` reads, `boxel:write` reads and writes, nothing administers;
 `boxel:spend-credit` admits nothing in a realm and reaches only the two routes
-that spend AI credits), and
-in a realm it can't change what a policy admits (ADR 021 §1.6). The map in
+that spend AI credits). In a realm it may change what a policy admits as its
+user may, and a write that opens shared keys to people who aren't signed in is
+audited as the user's would be, except that `/mcp` can't confirm it (ADR 021
+§1.6). The map in
 `lib/oauth-provider/registry.ts` lists what each scope reaches; every other
 route refuses the token, including every key, secure-session, token-minting
 and permissions route. A route that checks a session token itself
