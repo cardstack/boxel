@@ -217,10 +217,6 @@ export class Collapsible extends Component<CollapsibleSignature> {
           text-align: start;
           cursor: pointer;
           min-inline-size: 0;
-          /* A one-line label sizes the trigger to its full text, so without
-             a cap a long one runs past the container instead of ending in
-             an ellipsis. */
-          max-inline-size: calc(100% + var(--pretui-collapsible-px, 0.5em));
         }
         .pretui-collapsible-trigger:hover {
           background: var(--hover, var(--boxel-100));
