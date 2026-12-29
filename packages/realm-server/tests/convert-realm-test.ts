@@ -896,15 +896,15 @@ export class BigKit extends Kit {
       report.definitions.flatMap(({ fields }) =>
         fields.map(({ field, outcome, reasons }) => [
           field,
-          outcome === 'left' ? reasons.map(({ code }) => code) : outcome,
+          outcome === 'left' ? reasons.map(({ code }) => code).join() : outcome,
         ]),
       ),
     );
-    let left = ['reads-getter'];
+    let left = 'reads-getter';
     assert.deepEqual(outcomes, {
       // No base realm is read here, so what a link is to isn't known to be one.
-      main: ['non-realm-definition'],
-      parts: ['non-realm-definition'],
+      main: 'non-realm-definition',
+      parts: 'non-realm-definition',
       own: left,
       inherited: left,
       property: left,
