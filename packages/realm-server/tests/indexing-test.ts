@@ -997,6 +997,15 @@ module(basename(import.meta.filename), function () {
         indexVisit <= serverMs + renderRpc,
         `indexVisitClientMs.indexVisit (${indexVisit}) is the server render (${serverMs}) plus transport (${renderRpc}) at most`,
       );
+      // The visit's start, which the row's own write time can't give.
+      let { visitStartedAt, indexedAt } = diagRow!.diagnostics as {
+        visitStartedAt: number;
+        indexedAt: number;
+      };
+      assert.true(
+        visitStartedAt + indexVisit <= indexedAt,
+        `the visit started (${visitStartedAt}) at least its own time (${indexVisit}) before the row was written (${indexedAt})`,
+      );
 
       // The model build's four stages ride the same channel. They are the
       // dominant part of a card-instance visit's `indexRoutesMs.card.meta`
