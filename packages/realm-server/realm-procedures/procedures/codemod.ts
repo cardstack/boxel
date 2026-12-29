@@ -70,7 +70,7 @@ export const startCodemodDryRuns: ServerProcedure<
 // converted, unless the environment says otherwise.
 const DEFAULT_NOTICE_PERIOD_DAYS = 14;
 
-function noticePeriodMs(): number {
+export function noticePeriodMs(): number {
   let configured = process.env.CODEMOD_NOTICE_PERIOD_DAYS;
   let days = configured ? Number(configured) : DEFAULT_NOTICE_PERIOD_DAYS;
   if (!Number.isFinite(days) || days < 0) {
