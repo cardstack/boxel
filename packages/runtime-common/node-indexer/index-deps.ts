@@ -11,6 +11,7 @@ import type { ResolverContext } from '../definition-resolver/types.ts';
 import { trimExecutableExtension } from '../executable-extensions.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
 import { PACKAGES_FAKE_ORIGIN } from '../host-package-names.ts';
+import { internalKeyOf } from '../internal-key.ts';
 import { TEMPLATE_EXPRESSION_MODULES } from '../module-ir/loads.ts';
 import type { ClassIR, ModuleIR, Ref, Span } from '../module-ir/types.ts';
 import { rri, type RealmResourceIdentifier } from '../realm-identifiers.ts';
@@ -36,7 +37,8 @@ export interface CardSource extends CardContext {
   resource: LooseCardResource;
 }
 
-// A link target that a formula or a searchable route read.
+// A link target that a formula or a searchable route read, or a broken one that
+// nothing read.
 export type LinkedRead =
   | {
       kind: 'card';
@@ -59,11 +61,12 @@ export interface CardDeps {
 }
 
 // The rules a tab writes a search doc by. The browser records it as a
-// dependency of every card.
-const SEARCHABLE_MODULE = '@cardstack/base/searchable';
+// dependency of every card it writes one for.
+export const SEARCHABLE_MODULE = '@cardstack/base/searchable';
 
 // Computes what a card's row depends on, given every link target the row's
-// values were read from. A target of a query field is never among them.
+// values were read from and those of its other broken links, which the row
+// lists. A target of a query field is never among them.
 //
 // A card whose definition can't be built, or whose stored values don't fit it,
 // has dependencies too: its error row is indexed again when one changes. The
@@ -124,7 +127,10 @@ function fileTypeModules(files: readonly string[]): string[] {
   return files.map((id) => canonical(resolveFileDefCodeRef(rri(id)).module));
 }
 
-async function schemaModulesOf(
+// The modules of the definitions the given cards reach: their types, those of
+// their fields and what those build on. A change to one can change the cards'
+// rows.
+export async function schemaModulesOf(
   cards: readonly CardSource[],
   graph: ModuleGraph,
 ): Promise<Set<string>> {
@@ -132,25 +138,27 @@ async function schemaModulesOf(
   return await graph.schemaModules(refs.flat());
 }
 
-// Every type a card's file names, and those of its compound fields, with each
-// module as the file names it: one that only re-exports the type is part of
-// what the card depends on.
+// Every type a card's file names for a field the card has, and its own, with
+// each module as the file names it: one that only re-exports the type is part
+// of what the card depends on. The types its fields declare are reached from
+// these, or are behind a module the host bundles, where the browser's
+// dependencies stop.
 async function typesUsedBy(card: CardSource): Promise<CodeRef[]> {
-  let refs: CodeRef[] = [];
+  let named = typesNamedIn(card.resource.meta, card.id);
+  let used = new Set<string>();
   try {
     await readStoredFields(card.resource, {
       ...card,
       async lookupDefinition(ref) {
-        refs.push(ref);
+        used.add(internalKeyOf(ref));
         return await card.lookupDefinition(ref);
       },
     });
-    return refs;
   } catch {
-    // The read stopped part way. The types it didn't get to are still in the
-    // file, and those of the declared fields are reached from the card's own.
-    return typesNamedIn(card.resource.meta, card.id);
+    // The read stopped part way, so what it didn't get to counts as used.
+    return named;
   }
+  return named.filter((ref) => used.has(internalKeyOf(ref)));
 }
 
 // Every type that a card's `meta` names, whether or not the card has a field

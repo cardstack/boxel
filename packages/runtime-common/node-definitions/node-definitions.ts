@@ -28,17 +28,29 @@ import {
 } from '../index.ts';
 import { lowerOperationDeclarations } from '../card-operations/index.ts';
 import { computeContentHash } from '../content-hash.ts';
+import { moduleFrom, type CodeRef } from '../code-ref.ts';
+import type { DefinitionCacheEntries } from '../definition-lookup.ts';
+import { resolveDefinition } from '../definition-resolver/resolve.ts';
 import type {
   LowerOperations,
+  ResolvedDefinition,
   ResolverContext,
 } from '../definition-resolver/types.ts';
 import { getMatrixUsername } from '../matrix-client.ts';
 import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
 import type { ModuleIR } from '../module-ir/types.ts';
+import type {
+  DefinitionRead,
+  VisitDefinitions,
+} from '../node-indexer/index-visit.ts';
 import type { TaskArgs } from '../tasks/index.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
-import { buildDefinitionEntry, findModuleSource } from './build-entry.ts';
+import {
+  buildDefinitionEntry,
+  failureStatus,
+  findModuleSource,
+} from './build-entry.ts';
 
 const log = logger('node-definitions');
 
@@ -85,12 +97,13 @@ interface NodeDefinitionsArgs extends RealmModulesArgs {
 // A module's IR is cached by its content hash, for the life of the process,
 // which runs one `indexer_version`. So a module is parsed once however many
 // realms import it, and an IR is never stale: the source is read each time to
-// learn its hash. Its readers, the Node builder and the lint of a module that
-// imports BXL helpers, each keep their own, so it is not stored in the
-// `modules` table.
+// learn its hash. Its readers, the Node builder and the lint that looks up what
+// a module's definitions import, each keep their own, so it is not stored in
+// the `modules` table.
 export class RealmModules {
   #args: RealmModulesArgs;
-  #realms: Promise<Realms> | undefined;
+  // The latest read of the realms, which may still be under way.
+  #realms: { readAt: number; read: Promise<Realms> } | undefined;
   #runStartedAt = 0;
   #irs = new Map<string, Promise<ModuleIR>>();
   #maxCachedIRs: number;
@@ -140,7 +153,10 @@ export class RealmModules {
     if (realm || realms.readAt > this.#runStartedAt) {
       return realm;
     }
-    return await this.#owningRealmIn(await this.#readRealms(), identifier);
+    return await this.#owningRealmIn(
+      await this.#realmsReadAfter(this.#runStartedAt),
+      identifier,
+    );
   }
 
   async #owningRealmIn(
@@ -174,8 +190,9 @@ export class RealmModules {
   async read(
     identifier: RealmResourceIdentifier,
     userId: string,
+    signal?: AbortSignal,
   ): Promise<ModuleSource | 'missing' | 'non-realm'> {
-    let found = await this.readSource(identifier, userId);
+    let found = await this.readSource(identifier, userId, signal);
     return typeof found === 'string'
       ? found
       : {
@@ -186,13 +203,16 @@ export class RealmModules {
 
   // A module's authored source, with its URL and its realm's. It is read as the
   // owner of the realm that holds it, but only when `userId` may read that
-  // realm; otherwise it answers as if the module weren't there.
+  // realm; otherwise it answers as if the module weren't there. Once `signal` is
+  // aborted, it rejects before the next file it would read.
   async readSource(
     identifier: RealmResourceIdentifier,
     userId: string,
+    signal?: AbortSignal,
   ): Promise<
     { url: string; realmURL: string; source: string } | 'missing' | 'non-realm'
   > {
+    signal?.throwIfAborted();
     let url = this.depFor(identifier);
     let realm = url && (await this.owningRealm(url));
     if (!url || !realm) {
@@ -201,10 +221,20 @@ export class RealmModules {
     if (!(await this.#mayRead(userId, realm))) {
       return 'missing';
     }
-    let found = await findModuleSource(identifier, url, (file) =>
-      this.#readFile(file, realm),
-    );
+    let found = await findModuleSource(identifier, url, async (file) => {
+      signal?.throwIfAborted();
+      return await this.#readFile(file, realm);
+    });
     return found ? { ...found, realmURL: realm.realmURL } : 'missing';
+  }
+
+  // The realm that holds a module, when `userId` may read it.
+  async readableRealm(
+    moduleURL: string,
+    userId: string,
+  ): Promise<OwningRealm | undefined> {
+    let realm = await this.owningRealm(moduleURL);
+    return realm && (await this.#mayRead(userId, realm)) ? realm : undefined;
   }
 
   async #mayRead(userId: string, realm: OwningRealm): Promise<boolean> {
@@ -266,38 +296,48 @@ export class RealmModules {
   }
 
   async #currentRealms(): Promise<Realms> {
-    let realms = await this.#realms?.catch(() => undefined);
-    if (realms && Date.now() - realms.readAt < REALMS_TTL_MS) {
-      return realms;
-    }
-    return await this.#readRealms();
+    return await this.#realmsReadAfter(Date.now() - REALMS_TTL_MS);
   }
 
-  async #readRealms(): Promise<Realms> {
-    let { dbAdapter, matrixServerName, virtualNetwork } = this.#args;
-    this.#realms = (async () => {
+  // Modules are read several at a time, so those that need a newer list than
+  // the one here share the read of it.
+  async #realmsReadAfter(time: number): Promise<Realms> {
+    if (!this.#realms || this.#realms.readAt <= time) {
       let readAt = Date.now();
-      let rows = await fetchAllRealmsWithOwners(dbAdapter, matrixServerName);
-      // Longest first, so that a module in a realm nested in another is found
-      // in the inner one.
-      rows.sort((a, b) => b.realm_url.length - a.realm_url.length);
-      return {
-        readAt,
-        owned: rows.map(({ realm_url: realmURL, owner_user_id }) => ({
-          // In canonical form, as the modules asked about are. `RealmPaths`
-          // doesn't match a realm's alias URL against its prefix form.
-          paths: new RealmPaths(
-            virtualNetwork.unresolveURL(realmURL) as string as RealmIdentifier,
-          ),
-          realmURL,
-          ownerUserId: owner_user_id,
-        })),
-        contexts: new Map(),
-        readers: new Map(),
-        access: new Map(),
-      };
-    })();
-    return await this.#realms;
+      this.#realms = { readAt, read: this.#readRealms(readAt) };
+    }
+    let current = this.#realms;
+    try {
+      return await current.read;
+    } catch (error) {
+      if (this.#realms === current) {
+        this.#realms = undefined;
+      }
+      throw error;
+    }
+  }
+
+  async #readRealms(readAt: number): Promise<Realms> {
+    let { dbAdapter, matrixServerName, virtualNetwork } = this.#args;
+    let rows = await fetchAllRealmsWithOwners(dbAdapter, matrixServerName);
+    // Longest first, so that a module in a realm nested in another is found
+    // in the inner one.
+    rows.sort((a, b) => b.realm_url.length - a.realm_url.length);
+    return {
+      readAt,
+      owned: rows.map(({ realm_url: realmURL, owner_user_id }) => ({
+        // In canonical form, as the modules asked about are. `RealmPaths`
+        // doesn't match a realm's alias URL against its prefix form.
+        paths: new RealmPaths(
+          virtualNetwork.unresolveURL(realmURL) as string as RealmIdentifier,
+        ),
+        realmURL,
+        ownerUserId: owner_user_id,
+      })),
+      contexts: new Map(),
+      readers: new Map(),
+      access: new Map(),
+    };
   }
 }
 
@@ -323,6 +363,12 @@ async function memoized<T>(
       memo.delete(key);
     }
   }
+}
+
+// Whether a module is the base realm's, whose modules change only with a
+// deploy.
+function isPlatformModule(dep: string): boolean {
+  return baseRealm.inRealm(rri(dep));
 }
 
 // Builds a module's definitions from its authored source, running none of its
@@ -359,6 +405,7 @@ class NodeDefinitionBuilder implements DefinitionBuilder {
           : this.#modules.read(module, userId),
       depFor: (module) => this.#modules.depFor(module),
       keyFor: (ref) => internalKeyFor(ref, undefined, this.#virtualNetwork),
+      isPlatformModule,
       lowerOperations: lowerOperationDeclarations as LowerOperations,
       lookupIconModuleIR: this.#lookupIconModuleIR,
     });
@@ -509,11 +556,139 @@ export class NodeDefinitions {
       : undefined;
   }
 
+  // The entries modules of a realm have in the cache, by module. It builds none.
+  async cachedEntries(
+    moduleURLs: string[],
+    realmURL: string,
+  ): Promise<DefinitionCacheEntries> {
+    let realm = await this.#modules.owningRealm(realmURL);
+    return realm
+      ? await this.lookup.getCachedDefinitionsBatch({
+          moduleUrls: moduleURLs,
+          cacheScope: realm.cacheScope,
+          authUserId: realm.cacheUserId,
+          resolvedRealmURL: realmURL,
+        })
+      : {};
+  }
+
+  // What an index visit reads definitions and modules through, as `userId`: a
+  // module that user can't read answers as if it weren't there.
+  definitionsFor(userId: string): VisitDefinitions {
+    let lookupModule: ResolverContext['lookupModule'] = (module) =>
+      this.#modules.read(module, userId);
+    let { lookupIconModuleIR } = this.#args;
+    return {
+      lookupModule,
+      lookupIconModuleIR,
+      lookup: async (codeRef) =>
+        'type' in codeRef
+          ? await this.#resolveUnexported(codeRef, lookupModule)
+          : await this.#lookupExported(codeRef, userId),
+    };
+  }
+
+  async #lookupExported(
+    codeRef: Exclude<CodeRef, { type: string }>,
+    userId: string,
+  ): Promise<DefinitionRead> {
+    let { module, name } = codeRef;
+    let moduleURL = this.#modules.depFor(module);
+    let realm =
+      moduleURL && (await this.#modules.readableRealm(moduleURL, userId));
+    let notFound = (message: string, built: boolean): DefinitionRead => ({
+      built,
+      error: {
+        message,
+        status: 404,
+        deps: [trimExecutableExtension(module)],
+        additionalErrors: null,
+      },
+    });
+    if (!moduleURL || !realm) {
+      return notFound(`${module} not found`, false);
+    }
+    let startedAt = Date.now();
+    let generation = this.lookup.definitionGeneration();
+    let entry = await this.#populate(moduleURL, realm, {});
+    if (!entry) {
+      if (this.lookup.definitionGeneration() !== generation) {
+        throw new Error(
+          `the definitions of ${moduleURL} were invalidated while they were being built`,
+        );
+      }
+      return notFound(`${module} not found`, true);
+    }
+    // An entry is dated from the start of its build.
+    let built = (entry.createdAt ?? 0) >= startedAt;
+    if (entry.error) {
+      return { built, error: entry.error.error };
+    }
+    let found =
+      entry.definitions[
+        internalKeyFor(
+          { module: trimExecutableExtension(module), name },
+          undefined,
+          this.#args.virtualNetwork,
+        )
+      ];
+    return found && 'definition' in found
+      ? { built, definition: found.definition as ResolvedDefinition }
+      : notFound(
+          `Cannot find card ${name}. Make sure ${module} exports ${name}`,
+          built,
+        );
+  }
+
+  // No entry holds a class its module doesn't export, so it is resolved each
+  // time.
+  async #resolveUnexported(
+    codeRef: CodeRef,
+    lookupModule: ResolverContext['lookupModule'],
+  ): Promise<DefinitionRead> {
+    let reached = new Map<string | undefined, ModuleIR | 'missing'>();
+    let resolved = await resolveDefinition(codeRef, {
+      lookupModule: async (identifier) => {
+        let found = await lookupModule(identifier);
+        if (found !== 'non-realm') {
+          reached.set(
+            this.#modules.depFor(identifier),
+            found === 'missing' ? found : found.ir,
+          );
+        }
+        return found;
+      },
+      lookupIconModuleIR: this.#args.lookupIconModuleIR,
+      lowerOperations: lowerOperationDeclarations as LowerOperations,
+    });
+    if (resolved && 'definition' in resolved) {
+      return { built: true, definition: resolved.definition };
+    }
+    let module = trimExecutableExtension(moduleFrom(codeRef));
+    return {
+      built: true,
+      error: {
+        message:
+          resolved?.error.message ??
+          `${internalKeyFor(codeRef, undefined, this.#args.virtualNetwork)} is not a card or field definition`,
+        status: resolved
+          ? failureStatus(
+              reached.get(this.#modules.depFor(resolved.error.module)),
+            )
+          : 404,
+        deps: [
+          ...new Set([module, ...(resolved ? [resolved.error.module] : [])]),
+        ],
+        additionalErrors: null,
+      },
+    };
+  }
+
   // Whether a module's definitions depend on a realm other than its own,
   // leaving out the base realm, whose modules change only with a deploy.
   async reachesOtherRealm({ realmURL, entry }: ModuleEntry): Promise<boolean> {
     for (let dep of entry.deps) {
-      if (baseRealm.inRealm(rri(dep))) {
+      if (isPlatformModule(dep)) {
         continue;
       }
       let owner = await this.#modules.owningRealm(dep);

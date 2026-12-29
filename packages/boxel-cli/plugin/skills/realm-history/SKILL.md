@@ -127,7 +127,7 @@ Revert a file, a directory or the whole realm to how it was at a revision, as on
 
 ### `boxel realm wait-for-ready`
 
-Poll a realm readiness-check endpoint until it responds OK or the timeout is reached
+Poll a realm readiness-check endpoint until it responds OK or the timeout is reached. Stops at once with an error when the realm's index failed
 
 **Options:**
 
@@ -152,3 +152,4 @@ Cancel running indexing jobs for a realm (use --cancel-pending to also cancel qu
 - A refusal that says reading history needs write access means the active profile may only read the realm; switch to a profile that can write to it.
 - A realm that answers that it does not record revision history has recording turned off; there is nothing to list.
 - `wait-for-ready` polls. On a healthy realm it returns in seconds; on a stuck realm it can hang. If it doesn't return within a minute or two, check the realm-server logs.
+- When the realm's index failed, `wait-for-ready` exits 1 at once with the reason the realm gives. Waiting won't clear it, so don't run it again: show the user the reason.

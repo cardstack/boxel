@@ -4,15 +4,22 @@ import { computeContentHash } from '../content-hash.ts';
 import {
   definitionMarkers,
   definitionProblems,
+  type FormulaProblem,
 } from '../definition-resolver/definition-markers.ts';
-import { realmModule } from '../definition-resolver/class-graph.ts';
 import {
-  importedHelperNames,
-  type ImportedHelperNames,
-} from '../definition-resolver/helper-names.ts';
+  cardDefRef,
+  inBaseRealm,
+  realmModule,
+  type ClassNode,
+} from '../definition-resolver/class-graph.ts';
+import {
+  importedTargets,
+  type ImportedTargets,
+} from '../definition-resolver/imported-targets.ts';
 import { contains } from '../definition-resolver/reasons.ts';
+import { DefinitionInspector } from '../definition-resolver/resolve.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
-import type { ModuleIR, Span } from '../module-ir/types.ts';
+import type { ClassIR, ModuleIR, Span } from '../module-ir/types.ts';
 import { HelperTranslator, type ModuleSource } from '../translator/helpers.ts';
 import {
   CODEMOD_MARKER,
@@ -143,10 +150,11 @@ export async function convertRealm({
           new Set([...(needs.get(moduleURL) ?? []), ...added, ...earlier]),
         );
       }
-      for (let { definition, field, constants } of converted) {
+      for (let { definition, field, constants, differences } of converted) {
         let report = definitions.field(moduleURL, definition, field);
         report.outcome = 'converted';
         report.inlined = sortBy(constants, ['module', 'name']);
+        report.differsWhenEmpty = differences;
       }
     }
   } while (conversions.some(({ converted }) => converted.length > 0));
@@ -201,11 +209,15 @@ export async function convertRealm({
   }
   let outsideDefinitions: RealmReport['outsideDefinitions'] = [];
   for (let [url, { current }] of own) {
-    let helperNames = await importedHelperNames(current, (identifier) =>
+    let targets = await importedTargets(current, (identifier) =>
       modules.source(identifier),
     );
-    for (let { code, span } of syntaxReasons(current.ir, helperNames)) {
-      comment(url, code, span);
+    for (let { code, span, from } of syntaxReasons(current.ir, targets)) {
+      // A fault inside a helper is fixed where the helper is.
+      let cause = from ?? { module: url, span };
+      if (own.has(cause.module)) {
+        comment(cause.module, code, cause.span);
+      }
       let place = placeOf(current.ir, span);
       if (!place) {
         if (
@@ -220,7 +232,7 @@ export async function convertRealm({
         field === undefined
           ? definitions.at(url, definition)
           : definitions.field(url, definition, field);
-      addReason(reasons, code, url, url);
+      addReason(reasons, code, cause.module, url);
     }
   }
   // A module with no reasons has no comments either: an earlier run's went when
@@ -233,6 +245,12 @@ export async function convertRealm({
   let files = modules.files();
   let reports = [...own].flatMap(([url, { current }]) =>
     definitions.inOrderOf(current.ir, url, (module) => own.has(module)),
+  );
+  // After `files`, which leaves out what only this reads.
+  let stopsWorking = await definitionsThatStop(
+    realm,
+    [...own.values()],
+    modules,
   );
   return {
     files: files.flatMap(({ module }) =>
@@ -250,6 +268,7 @@ export async function convertRealm({
       realm,
       summary: summaryOf(reports),
       definitions: reports,
+      ...(stopsWorking ? { stopsWorking } : {}),
       outsideDefinitions,
       skipped,
       convertFirst: [...convertFirst].sort(byKey).map(([realm, inRealm]) => ({
@@ -274,21 +293,95 @@ export async function convertRealm({
   };
 }
 
+// See `RealmReport.stopsWorking`. A base realm's type that a field holds is
+// never followed: if Node can't read one, that is the platform's to change.
+async function definitionsThatStop(
+  realm: string,
+  own: ReadModule[],
+  modules: ModuleReader,
+): Promise<RealmReport['stopsWorking']> {
+  if (typeof (await modules.source(cardDefRef.module)) === 'string') {
+    return undefined;
+  }
+  let inspector = new DefinitionInspector(
+    own.map(({ current }) => current),
+    (identifier) => modules.source(identifier),
+  );
+  let inspected = new Map<ClassIR, ReturnType<typeof inspector.needsOf>>();
+  let needsOf = (node: ClassNode) => {
+    let needs = inspected.get(node.cls);
+    if (!needs) {
+      needs = inspector.needsOf(node);
+      inspected.set(node.cls, needs);
+    }
+    return needs;
+  };
+  let stopping: NonNullable<RealmReport['stopsWorking']> = [];
+  for (let { url, current } of own) {
+    let { ir } = current;
+    for (let cls of ir.classes) {
+      if (
+        ir.classes.some((c) => c !== cls && contains(c.span, cls.span)) ||
+        !(await needsOf({ ir, cls }))
+      ) {
+        continue;
+      }
+      let whole = new Map([[cls, { ir, cls }]]);
+      let read = new Map(whole);
+      let because = new Map<string, string | null>();
+      // A map's iterator goes on to what is added while it runs.
+      for (let node of whole.values()) {
+        for (let type of (await needsOf(node))?.types ?? []) {
+          if (!inBaseRealm(type.node.ir)) {
+            read.set(type.node.cls, type.node);
+            if (type.whole) {
+              whole.set(type.node.cls, type.node);
+            }
+          }
+        }
+      }
+      for (let node of read.values()) {
+        for (let { module } of (await needsOf(node))?.rejectedFor ?? []) {
+          let found = await modules.lookup(module);
+          if (found instanceof ReadModule) {
+            because.set(found.url, found.realm);
+          } else {
+            because.set(module, module.startsWith(realm) ? realm : null);
+          }
+        }
+      }
+      if (because.size > 0) {
+        stopping.push({
+          module: url,
+          definition: cls.local,
+          because: [...because]
+            .sort(byKey)
+            .map(([module, realm]) => ({ module, realm })),
+        });
+      }
+    }
+  }
+  return stopping;
+}
+
 // The module's markers and rejected names, but for the JavaScript bodies,
-// which have the translator's reasons.
+// which have the translator's reasons. `from` is where the fault is when it is
+// in another module's helper.
 function syntaxReasons(
   ir: ModuleIR,
-  helperNames: ImportedHelperNames,
-): ModuleReason[] {
+  targets: ImportedTargets,
+): (ModuleReason & Pick<FormulaProblem, 'from'>)[] {
   return [
-    ...definitionMarkers(ir).map(({ reason, span }) => ({
+    ...definitionMarkers(ir, targets).map(({ reason, span }) => ({
       code: reason,
       span,
     })),
-    ...definitionProblems(ir, helperNames),
-  ]
-    .filter(({ code }) => code !== 'js-compute')
-    .map(({ code, span }) => ({ code, span }));
+    ...definitionProblems(ir, targets).map((problem) => ({
+      code: problem.code,
+      span: problem.span,
+      ...('from' in problem ? { from: problem.from } : {}),
+    })),
+  ].filter(({ code }) => code !== 'js-compute');
 }
 
 function addReason(
@@ -348,6 +441,7 @@ class DefinitionReports {
       outcome: 'left',
       reasons: [],
       inlined: [],
+      differsWhenEmpty: [],
     };
     fields.set(field, found);
     return found;

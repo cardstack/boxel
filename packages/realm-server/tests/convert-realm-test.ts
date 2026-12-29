@@ -8,6 +8,7 @@ import {
 } from '@cardstack/runtime-common/codemod/convert-realm';
 import { realmReportMarkdown } from '@cardstack/runtime-common/codemod/realm-report';
 import { trimExecutableExtension } from '@cardstack/runtime-common';
+import { repoModule } from './helpers/definition-resolver.ts';
 
 const REALM = 'https://realm.example/garden/';
 const SHARED = '@cardstack/catalog/';
@@ -17,7 +18,11 @@ type Files = Record<string, string>;
 // Converts the `REALM` files of `files`, which are given by URL. Each lookup
 // takes its own time, so the modules arrive in no fixed order.
 async function convert(files: Files, options: Partial<RealmToConvert> = {}) {
-  return await convertRealm({
+  return await convertRealm({ ...realmsOf(files), ...options });
+}
+
+function realmsOf(files: Files): RealmToConvert {
+  return {
     realm: REALM,
     modules: Object.keys(files).filter((url) => url.startsWith(REALM)),
     async lookupModule(identifier) {
@@ -32,8 +37,7 @@ async function convert(files: Files, options: Partial<RealmToConvert> = {}) {
       }
       return realm ? 'missing' : 'non-realm';
     },
-    ...options,
-  });
+  };
 }
 
 function withChanges(
@@ -116,6 +120,19 @@ export const stored = field;
 `,
 };
 
+// The Markdown's sections, by title.
+function sectionsOf(markdown: string): Map<string, string> {
+  return new Map(
+    markdown
+      .split(/^## /m)
+      .slice(1)
+      .map((section) => {
+        let [title, ...body] = section.split('\n');
+        return [title, body.join('\n')];
+      }),
+  );
+}
+
 module(basename(import.meta.filename), function () {
   test('converts what it can and reports on every definition', async function (assert) {
     let { files, report } = await convert(GARDEN);
@@ -144,18 +161,26 @@ module(basename(import.meta.filename), function () {
           definition: 'Bed',
           outcome: 'partly-converted',
           fields: [
-            { field: 'place', outcome: 'converted', reasons: [], inlined: [] },
+            {
+              field: 'place',
+              outcome: 'converted',
+              reasons: [],
+              inlined: [],
+              differsWhenEmpty: [],
+            },
             {
               field: 'sign',
               outcome: 'left',
               reasons: [{ code: 'method-call', module: `${REALM}text.ts` }],
               inlined: [],
+              differsWhenEmpty: [],
             },
             {
               field: 'age',
               outcome: 'left',
               reasons: [{ code: 'reads-clock' }],
               inlined: [],
+              differsWhenEmpty: [],
             },
           ],
           reasons: [{ code: 'non-literal-display-name' }],
@@ -170,6 +195,7 @@ module(basename(import.meta.filename), function () {
               outcome: 'left',
               reasons: [{ code: 'reads-clock' }],
               inlined: [],
+              differsWhenEmpty: [],
             },
           ],
           reasons: [],
@@ -179,8 +205,20 @@ module(basename(import.meta.filename), function () {
           definition: 'Plant',
           outcome: 'converted',
           fields: [
-            { field: 'title', outcome: 'converted', reasons: [], inlined: [] },
-            { field: 'copy', outcome: 'converted', reasons: [], inlined: [] },
+            {
+              field: 'title',
+              outcome: 'converted',
+              reasons: [],
+              inlined: [],
+              differsWhenEmpty: [],
+            },
+            {
+              field: 'copy',
+              outcome: 'converted',
+              reasons: [],
+              inlined: [],
+              differsWhenEmpty: [],
+            },
           ],
           reasons: [],
         },
@@ -196,6 +234,7 @@ module(basename(import.meta.filename), function () {
                 { code: 'module-not-writable', module: `${SHARED}money.ts` },
               ],
               inlined: [],
+              differsWhenEmpty: [],
             },
           ],
           reasons: [],
@@ -210,6 +249,7 @@ module(basename(import.meta.filename), function () {
               outcome: 'left',
               reasons: [{ code: 'helper-call' }],
               inlined: [],
+              differsWhenEmpty: [],
             },
           ],
           reasons: [],
@@ -503,6 +543,42 @@ export const helper_a = jq\`def helper_a($s): $s;\`;
     assert.true(files[0]?.source.includes('with-key-mismatch: '));
   });
 
+  test("puts a fault inside a helper in the helper's own module", async function (assert) {
+    let card = (
+      from: string,
+    ) => `${IMPORTS}import { bxl } from '@cardstack/bxl';
+import { since } from '${from}';
+
+export class Card extends CardDef {
+  @field age = contains(StringField, { computeVia: bxl.with({ since })\`since(Born)\` });
+}
+`;
+    let helpers = `import { jq } from '@cardstack/bxl';
+export const since = jq\`def since(d): now - d;\`;
+`;
+    let { files, report } = await convert({
+      [`${REALM}card.gts`]: card('./helpers'),
+      [`${REALM}helpers.ts`]: helpers,
+    });
+    assert.deepEqual(
+      files.map(({ moduleURL }) => moduleURL),
+      [`${REALM}helpers.ts`],
+    );
+    assert.true(files[0].source.includes('derive-call-banned: '));
+    assert.deepEqual(report.definitions[0].fields[0].reasons, [
+      { code: 'derive-call-banned', module: `${REALM}helpers.ts` },
+    ]);
+
+    let shared = await convert({
+      [`${REALM}card.gts`]: card(`${SHARED}helpers`),
+      [`${SHARED}helpers.ts`]: helpers,
+    });
+    assert.deepEqual(shared.files, []);
+    assert.deepEqual(shared.report.definitions[0].fields[0].reasons, [
+      { code: 'derive-call-banned', module: `${SHARED}helpers.ts` },
+    ]);
+  });
+
   test('leaves a field that reads a table another module of the realm changes', async function (assert) {
     let card = `${IMPORTS}import { RATES } from './rates';
 import { price } from './money';
@@ -613,8 +689,16 @@ export const all = [Icons, pkg];
     let rates = [{ module: `${REALM}rates.ts`, name: 'RATES' }];
     assert.deepEqual(
       report.definitions.flatMap(({ fields }) => fields),
-      ['rate', 'price'].map((field) => ({
-        field,
+      [
+        { field: 'rate', differsWhenEmpty: [{ kind: 'number' as const }] },
+        {
+          field: 'price',
+          differsWhenEmpty: [
+            { kind: 'number' as const, module: `${REALM}money.ts` },
+          ],
+        },
+      ].map((field) => ({
+        ...field,
         outcome: 'converted' as const,
         reasons: [],
         inlined: rates,
@@ -682,6 +766,57 @@ export class Card extends CardDef {
     );
   });
 
+  test('lists the converted fields whose value differs when an input is empty', async function (assert) {
+    let { report } = await convert({
+      [`${REALM}card.gts`]: `${IMPORTS}import { yearOf } from './dates';
+
+export class Card extends CardDef {
+  @field year = contains(StringField, { computeVia() { return yearOf(this.due); } });
+  @field total = contains(StringField, { computeVia() { return this.price + this.tax; } });
+  @field note = contains(StringField, { computeVia() { return 'Note: ' + this.text; } });
+  @field guarded = contains(StringField, { computeVia() { return (this.price ?? 0) + (this.tax ?? 0); } });
+  @field left = contains(StringField, { computeVia() { return this.price + Date.now(); } });
+}
+`,
+      [`${REALM}dates.ts`]: `export const yearOf = (day: string) => new Date(day).getUTCFullYear();
+`,
+    });
+    assert.deepEqual(
+      report.definitions[0].fields.map(({ field, differsWhenEmpty }) => [
+        field,
+        differsWhenEmpty,
+      ]),
+      [
+        ['year', [{ kind: 'date', module: `${REALM}dates.ts` }]],
+        ['total', [{ kind: 'number' }]],
+        ['note', [{ kind: 'text' }]],
+        ['guarded', []],
+        ['left', []],
+      ],
+    );
+    let sections = sectionsOf(realmReportMarkdown(report));
+    let wrong = sections.get(
+      'Fields that give a wrong value when an input is empty',
+    )!;
+    assert.true(
+      /### Dates\n[^#]*- `Card\.year` in `card\.gts`, because of `dates\.ts`\n/.test(
+        wrong,
+      ),
+      wrong,
+    );
+    assert.true(
+      /### Numbers\n[^#]*- `Card\.total` in `card\.gts`\n/.test(wrong),
+      wrong,
+    );
+    assert.false(
+      /note|guarded|left/.test(wrong.replaceAll('this.', '')),
+      wrong,
+    );
+    let nulls = sections.get('Fields that say "null" when an input is empty')!;
+    assert.true(nulls.includes('- `Card.note` in `card.gts`'), nulls);
+    assert.false(/total|year|guarded/.test(nulls), nulls);
+  });
+
   test('comments a field whose class the class expression around it hides', async function (assert) {
     let { files, report } = await convert({
       [`${REALM}card.gts`]: `${IMPORTS}class Money extends FieldDef {}
@@ -701,6 +836,7 @@ export const Local = class Money extends CardDef {
               outcome: 'left',
               reasons: [{ code: 'class-name-hidden' }],
               inlined: [],
+              differsWhenEmpty: [],
             },
           ],
         ],
@@ -741,15 +877,7 @@ export const Local = class Money extends CardDef {
   test('the Markdown says what to change, and what is left for another reason', async function (assert) {
     let { report } = await convert(GARDEN);
     let markdown = realmReportMarkdown(report);
-    let sections = new Map(
-      markdown
-        .split(/^## /m)
-        .slice(1)
-        .map((section) => {
-          let [title, ...body] = section.split('\n');
-          return [title, body.join('\n')];
-        }),
-    );
+    let sections = sectionsOf(markdown);
     let toChange = sections.get('What you need to change')!;
     assert.true(toChange.includes('### reads-clock\n'), markdown);
     assert.true(toChange.includes('- `Bed.age` in `bed.gts`\n- `Pot.made`'));
@@ -764,6 +892,102 @@ export const Local = class Money extends CardDef {
     assert.true(elsewhere.includes('- `Price.shown` in `price.gts`'));
     assert.true(
       sections.get('Files left alone')!.includes('- `broken.gts`: syntax'),
+    );
+  });
+
+  test('lists the definitions Node rejects, and those that need one it does', async function (assert) {
+    let files: Files = {
+      [`${REALM}plant.gts`]: `${IMPORTS}import { now, money } from '@cardstack/catalog/shared';
+import { linksTo } from '@cardstack/base/card-api';
+import { Gone } from './gone';
+
+export class Seed extends FieldDef {
+  @field made = contains(StringField, { computeVia() { return Date.now(); } });
+}
+export class Plant extends CardDef {
+  @field age = contains(StringField, { computeVia() { return Date.now(); } });
+}
+export class Fern extends Plant {
+  @field copy = contains(StringField, { computeVia() { return this.id; } });
+}
+export class Moss extends Plant {}
+export class Stone extends Plant {
+  @field age = contains(StringField);
+}
+export class Packet extends CardDef {
+  @field seed = contains(Seed);
+}
+export class Label extends CardDef {
+  @field plant = linksTo(Plant);
+}
+export class Shelf extends CardDef {
+  @field packet = linksTo(Packet);
+}
+export class Shop extends CardDef {
+  @field packet = linksTo(Packet, { searchable: true });
+}
+export class Till extends CardDef {
+  @field packet = linksTo(Packet);
+  @field name = contains(StringField, { computeVia() { return this.packet?.cardTitle; } });
+}
+export class Lost extends Gone {
+  @field name = contains(StringField);
+}
+export class Command extends Gone {
+  run() {}
+}
+export class Clock extends CardDef {
+  @field time = contains(StringField, { computeVia() { return now(); } });
+}
+export class Price extends CardDef {
+  @field shown = contains(StringField, { computeVia() { return money(this.id); } });
+}
+`,
+      [`${SHARED}shared.ts`]: `export const now = () => Date.now();
+export const money = (n: string) => n ?? '0';
+`,
+    };
+    let { lookupModule } = realmsOf(files);
+
+    let { report } = await convert(files, {
+      async lookupModule(identifier) {
+        if (!identifier.startsWith('@cardstack/base/')) {
+          return await lookupModule(identifier);
+        }
+        let found = await repoModule(trimExecutableExtension(identifier));
+        return found === 'missing'
+          ? found
+          : {
+              moduleURL: found.ir.moduleURL,
+              realm: '@cardstack/base/',
+              source: found.source,
+            };
+      },
+    });
+
+    let own = { module: `${REALM}plant.gts`, realm: REALM };
+    assert.deepEqual(
+      report.stopsWorking?.map(({ definition, because }) => [
+        definition,
+        because,
+      ]),
+      [
+        ['Seed', [own]],
+        ['Plant', [own]],
+        ['Fern', [own]],
+        ['Moss', [own]],
+        ['Packet', [own]],
+        ['Label', [own]],
+        ['Shop', [own]],
+        ['Till', [own]],
+        ['Lost', [{ module: `${REALM}gone`, realm: REALM }]],
+        ['Clock', [{ module: `${SHARED}shared.ts`, realm: SHARED }]],
+      ],
+    );
+    assert.deepEqual(
+      report.files.map(({ module }) => module),
+      [`${SHARED}shared.ts`, `${REALM}plant.gts`],
+      'the base realm is not part of the conversion',
     );
   });
 });

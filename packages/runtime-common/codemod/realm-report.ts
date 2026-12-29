@@ -1,4 +1,8 @@
-import type { ConstantRead } from '../translator/translate.ts';
+import type {
+  ConstantRead,
+  DifferenceKind,
+  ValueDifference,
+} from '../translator/translate.ts';
 import type { LeftField } from './convert-module.ts';
 import { messageFor, type ReasonCode } from './reason-messages.ts';
 
@@ -29,6 +33,10 @@ export interface FieldReport {
   // The constants whose values the formula, or a helper it calls, was written
   // with. A later edit to one doesn't reach the field.
   inlined: ConstantRead[];
+  // How the formula's value can differ from the JavaScript's when the card's
+  // JSON omits something it reads that the code doesn't guard. A field that is
+  // left has none, whatever its JavaScript would give as a formula.
+  differsWhenEmpty: ValueDifference[];
 }
 
 export type DefinitionOutcome =
@@ -77,6 +85,22 @@ export interface RealmReport {
   // The definitions with something to convert or change. One that is in the
   // supported syntax already isn't here.
   definitions: DefinitionReport[];
+  // The realm's definitions whose cards stop being indexed once every card is
+  // indexed in Node, with what the codemod converts converted: those Node
+  // rejects, inherited reasons included, and those that hold a value of a type
+  // it rejects. For a type that is only linked to, the cards that stop are the
+  // ones with such a link. Only a card's file says that it holds a subtype of
+  // what a field declares, so that isn't known here.
+  //
+  // Absent when the base realm couldn't be read, without which nothing is known
+  // of any definition.
+  stopsWorking?: {
+    module: string;
+    definition: string;
+    // The modules to change. `realm` is null for one of another realm that
+    // couldn't be read.
+    because: { module: string; realm: string | null }[];
+  }[];
   // Reasons in code that belongs to no definition.
   outsideDefinitions: { module: string; code: ReportedCode }[];
   // The modules to convert that were left alone, because they can't be read.
@@ -91,7 +115,8 @@ export interface RealmReport {
   // Imports the codemod followed to a realm's module that can't be read. A
   // field that calls something from one is left, as if it came from a package.
   unreadImports: ({ module: string; specifier: string } & Unread)[];
-  // Every file read, those of other realms included.
+  // Every file the conversion read, those of other realms included. One read
+  // only for `stopsWorking` isn't here.
   files: {
     module: string;
     realm: string;
@@ -118,8 +143,36 @@ const WAITING_MESSAGES: Record<WaitingCode, string> = {
     "These fields call a function whose file the codemod couldn't write correctly.",
 };
 
+// The heading of each kind of difference that gives a wrong value.
+const DIFFERENCE_TITLES: Record<Exclude<DifferenceKind, 'text'>, string> = {
+  comparison: 'Comparisons',
+  date: 'Dates',
+  number: 'Numbers',
+  sort: 'Sort orders',
+};
+
+// What each kind of difference gives, and how to guard against it.
+const DIFFERENCE_MESSAGES: Record<DifferenceKind, string> = {
+  date: 'JavaScript gives an invalid date, and the formula gives 1970. Return first, as in `if (!this.due) { return null; }`.',
+  number:
+    'JavaScript gives `NaN`, and the formula counts the empty value as 0. Write `this.price ?? 0`. Where `+` joins text, they say "undefined" and "null", so write `this.first ?? \'\'`.',
+  comparison:
+    'JavaScript gives `false`, and the formula compares the empty value as 0. Write `this.price ?? 0`, or test for the value first.',
+  sort: 'JavaScript leaves an item with an empty key out of order, and the formula sorts the key as 0. Write `(a.rank ?? 0) - (b.rank ?? 0)`.',
+  text: "Write `this.note ?? ''`.",
+};
+
 function isWaiting(code: ReportedCode): code is WaitingCode {
   return Object.hasOwn(WAITING_MESSAGES, code);
+}
+
+// What a reason says to a person who can change the realm, and the authoring
+// reference's entry on it when it has one.
+export function reasonText(code: ReportedCode): {
+  text: string;
+  link?: string;
+} {
+  return isWaiting(code) ? { text: WAITING_MESSAGES[code] } : messageFor(code);
 }
 
 // Whether the codemod leaves a comment for a reason. `isOwn` says which modules
@@ -166,9 +219,7 @@ export function realmReportMarkdown(report: RealmReport): string {
   }
   let byReason = (places: Map<ReportedCode, string[]>) =>
     [...places].sort(byKey).flatMap(([reason, lines]) => {
-      let { text, link } = isWaiting(reason)
-        ? { text: WAITING_MESSAGES[reason], link: undefined }
-        : messageFor(reason);
+      let { text, link } = reasonText(reason);
       return [
         `### ${reason}`,
         link ? `${text} [Read more](${link})` : text,
@@ -197,6 +248,21 @@ export function realmReportMarkdown(report: RealmReport): string {
       }
     }
   }
+  let differing = new Map<keyof typeof DIFFERENCE_TITLES, string[]>();
+  let nulls: string[] = [];
+  for (let { module, definition, fields } of definitions) {
+    for (let { field, differsWhenEmpty } of fields) {
+      for (let { kind, module: from } of differsWhenEmpty) {
+        let because = from ? `, because of ${name(from)}` : '';
+        let line = `- ${code(`${definition}.${field}`)} in ${name(module)}${because}`;
+        if (kind === 'text') {
+          nulls.push(line);
+        } else {
+          differing.set(kind, [...(differing.get(kind) ?? []), line]);
+        }
+      }
+    }
+  }
   let section = (title: string, intro: string, body: string[]) =>
     body.length === 0 ? [] : [`## ${title}`, intro, ...body];
   let list = (lines: string[]) => (lines.length ? [lines.join('\n')] : []);
@@ -220,6 +286,22 @@ export function realmReportMarkdown(report: RealmReport): string {
         'What you need to change',
         'The codemod marks each place in the code with a comment that starts with `@boxel-codemod`.',
         byReason(toChange),
+      ),
+      ...section(
+        'Fields that give a wrong value when an input is empty',
+        "When a card leaves the value out, these formulas give a date, a number or an order that looks right, where the JavaScript didn't. Before you use the formulas, give the empty value a fallback in the JavaScript and run the codemod again.",
+        [...differing]
+          .sort(byKey)
+          .flatMap(([kind, lines]) => [
+            `### ${DIFFERENCE_TITLES[kind]}`,
+            DIFFERENCE_MESSAGES[kind],
+            lines.join('\n'),
+          ]),
+      ),
+      ...section(
+        'Fields that say "null" when an input is empty',
+        `When a card leaves the value out, these formulas write "null" where the JavaScript wrote "undefined". To write neither, give it a fallback. ${DIFFERENCE_MESSAGES.text}`,
+        list(nulls),
       ),
       ...section(
         'Left because of something outside the converted files',

@@ -1,8 +1,4 @@
-import {
-  byteStreamToUint8Array,
-  extensionOfIdentifier,
-  nameWithoutExtension,
-} from '@cardstack/runtime-common';
+import { extractTextFileAttributes } from '@cardstack/runtime-common/file-extract/text';
 import TextFileIcon from '@cardstack/boxel-icons/file-text';
 import GlimmerComponent from '@glimmer/component';
 import type { BaseDefComponent } from './card-api';
@@ -13,23 +9,9 @@ import {
   contains,
   field,
 } from './card-api';
-import {
-  FileContentMismatchError,
-  FileDef,
-  type ByteStream,
-  type SerializedFile,
-} from './file-api';
+import { FileDef, type ByteStream, type SerializedFile } from './file-api';
 import type { FilePreviewSignature } from './file-formats/file-preview-stage';
 import { fencedCodeBlock } from './markdown-helpers';
-
-const EXCERPT_MAX_LENGTH = 500;
-
-function truncateExcerpt(text: string): string {
-  if (text.length <= EXCERPT_MAX_LENGTH) {
-    return text;
-  }
-  return `${text.slice(0, EXCERPT_MAX_LENGTH - 3).trimEnd()}...`;
-}
 
 // The family renderer the four shared shells mount into. Plain text has no
 // structure to render, so every format shows the bytes verbatim in a monospace
@@ -212,33 +194,12 @@ export class TextFileDef extends FileDef {
       lineCount: number;
     }>
   > {
-    let extension = extensionOfIdentifier(url);
-    if (!this.textExtensions.includes(extension)) {
-      throw new FileContentMismatchError(
-        `Expected text file extension, got "${extension || 'none'}"`,
-      );
-    }
-
-    let bytesPromise: Promise<Uint8Array> | undefined;
-    let memoizedStream = async () => {
-      bytesPromise ??= byteStreamToUint8Array(await getStream());
-      return bytesPromise;
-    };
-
-    let base = await super.extractAttributes(url, memoizedStream, options);
-    let bytes = await memoizedStream();
-    let text = new TextDecoder().decode(bytes);
-    let fallbackTitle = nameWithoutExtension(base.name ?? '');
-
-    return {
-      ...base,
-      title: fallbackTitle || 'Untitled text file',
-      excerpt: truncateExcerpt(text.trim()),
-      content: text,
-      // A trailing newline shouldn't inflate the count, and empty content is
-      // zero lines rather than one.
-      lineCount: text ? text.replace(/\n$/, '').split('\n').length : 0,
-    };
+    return extractTextFileAttributes(
+      url,
+      getStream,
+      options,
+      this.textExtensions,
+    );
   }
 }
 

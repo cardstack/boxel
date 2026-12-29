@@ -192,6 +192,13 @@ async function recordClientTelemetryRun(
       ? json.client_app
       : DEFAULT_CLIENT_APP;
   let sessionId = json.session_id;
+  // The host tab's agent id (the one its Matrix events carry) and browser
+  // family. Self-reported like the session id, so kept only when shaped like
+  // what the host sends, and only from a beacon with a session: only the host
+  // sends them, and a caller who isn't signed in must not be able to put lines
+  // under a tab's agent id.
+  let agentId = user ? envelopeLabel(json.agent_id) : null;
+  let browser = user ? envelopeLabel(json.browser) : null;
   let env = json.env;
   let appVersion = json.app_version;
 
@@ -209,6 +216,8 @@ async function recordClientTelemetryRun(
         channel: 'boxel:client-perf',
         client_app: clientApp,
         session_id: sessionId,
+        agent_id: agentId,
+        browser,
         matrix_user_id: user ?? null,
         env,
         app_version: appVersion,
@@ -217,4 +226,11 @@ async function recordClientTelemetryRun(
   }
 
   return { accepted: true };
+}
+
+// A short id or label from the envelope, or null.
+function envelopeLabel(value: unknown): string | null {
+  return typeof value === 'string' && /^[\w.:-]{1,64}$/.test(value)
+    ? value
+    : null;
 }

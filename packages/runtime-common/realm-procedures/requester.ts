@@ -129,6 +129,10 @@ export interface UserRequester {
     // The resource a tab token names, where it isn't the realm's own: its
     // route map is the one the caller meets.
     resource?: string;
+    // The token is for `/mcp`, the connector's resource. The realm server's
+    // Clear refuses such a caller every call whose posture keeps it from the
+    // connector, whatever its scopes (ADR 056 §1.5).
+    connector?: true;
   };
   // The `secure_sessions` row a realm-server session signed in on the secure
   // origin names (ADR 005 §1.2). Set only from a session token that carries
@@ -268,8 +272,9 @@ type VerifiedTimes = { iat: number; exp: number };
 // family of operator endpoints, the monitor with the monitoring token, the
 // deploy with the realm server's secret seed, Stripe with a webhook
 // delivery's signature,
-// ai-bot with its delegation signature, or the homeserver's modules with the
-// Matrix module secret.
+// ai-bot with its delegation signature, the homeserver's modules with the
+// Matrix module secret, or the sender of a delivery to an incoming webhook
+// with the webhook's signature.
 // No user stands behind it, so it reaches no realm: the realm server's Clear
 // clears it only for a call about the server itself, and a realm never
 // admits one.
@@ -285,6 +290,15 @@ export type ServiceRequester =
   | {
       kind: 'service';
       service: 'monitoring' | 'deploy' | 'stripe' | 'ai-bot' | 'homeserver';
+    }
+  | {
+      kind: 'service';
+      service: 'webhook';
+      // The incoming webhook whose signing secret signed the delivery, and
+      // the user who owns it, whom the delivery's commands and automation
+      // runs act as. The owner is what the work runs for, not who is
+      // calling: the caller is the webhook's sender.
+      webhook: { id: string; path: string; owner: string };
     };
 
 export type ServiceName = ServiceRequester['service'];

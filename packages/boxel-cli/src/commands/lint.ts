@@ -11,6 +11,17 @@ import { cliLog } from '../lib/cli-log.ts';
 import { validateRealmRelativePath } from '../lib/realm-relative-path.ts';
 import { lint as lintSingleFile, type LintMessage } from './file/lint.ts';
 import { listFiles } from './file/list.ts';
+import {
+  checkDefinitions,
+  withCheckedDefinitions,
+  type LintFindings,
+} from '../lib/definition-check.ts';
+import {
+  definitionsNotCheckedNote,
+  fixableMark,
+  fixableNote,
+  importsNotCheckedNote,
+} from '../lib/definition-problem-text.ts';
 import { resolveRealmIdentifier } from '../lib/resolve-realm-identifier.ts';
 
 const LINTABLE_EXTENSIONS = ['.gts', '.gjs', '.ts', '.js'] as const;
@@ -22,6 +33,12 @@ export interface LintRealmViolation {
   column: number;
   message: string;
   severity: 'error' | 'warning';
+  /** A definition problem's reason code, which `message` also ends with. */
+  code?: string;
+  /** The reason code's entry in the authoring reference. */
+  url?: string;
+  /** Whether `boxel file lint --fix` repairs this. */
+  fixable?: boolean;
 }
 
 export interface LintRealmResult {
@@ -34,6 +51,24 @@ export interface LintRealmResult {
   lintableFiles: string[];
   violations: LintRealmViolation[];
   errorMessage?: string;
+  /**
+   * The indexing rollout stage the definitions were checked at: `shadow` when
+   * the rule is off. Absent when no file was checked: the realm server doesn't
+   * have that check, every check failed (see `definitionsNotChecked`), or there
+   * was nothing to check.
+   */
+  stage?: string;
+  /**
+   * Files whose definitions couldn't be checked as written, and why. Any
+   * definition problem listed for one is at its line in the text after autofix.
+   */
+  definitionsNotChecked?: { file: string; reason: string }[];
+  /**
+   * Files whose definitions were checked without the modules they import, and
+   * why, so a problem that only those show isn't listed. Linting again may
+   * work.
+   */
+  importsNotChecked?: { file: string; reason: string }[];
 }
 
 export interface LintRealmOptions {
@@ -46,7 +81,8 @@ export interface LintRealmOptions {
  * Lint every lintable file (`.gts`, `.gjs`, `.ts`, `.js`) in a realm,
  * or a single file when `options.path` is set. Source is fetched from
  * the realm; the realm's `_lint` endpoint runs ESLint + Prettier with
- * the `@cardstack/boxel` rules.
+ * the `@cardstack/boxel` rules. Definition problems come from a check of the
+ * source as written, so their lines are the file's own.
  */
 export async function lintRealm(
   realmUrl: string,
@@ -109,11 +145,10 @@ export async function lintRealm(
     };
   }
 
-  let violations: LintRealmViolation[] = [];
-  let filesWithErrors = 0;
-  let errorCount = 0;
-  let warningCount = 0;
-
+  let results: (
+    | { file: string; source: string; found: LintFindings }
+    | { file: string; error: string }
+  )[] = [];
   for (let file of lintableFiles) {
     let source: string;
     try {
@@ -124,85 +159,95 @@ export async function lintRealm(
       });
       if (!response.ok) {
         let body = await response.text().catch(() => '(no body)');
-        recordReadError(
+        results.push({
           file,
-          `HTTP ${response.status}: ${body.slice(0, 300)}`,
-          violations,
-        );
-        filesWithErrors += 1;
-        errorCount += 1;
+          error: `HTTP ${response.status}: ${body.slice(0, 300)}`,
+        });
         continue;
       }
       source = await response.text();
     } catch (err) {
-      recordReadError(
+      results.push({
         file,
-        err instanceof Error ? err.message : String(err),
-        violations,
-      );
-      filesWithErrors += 1;
-      errorCount += 1;
+        error: err instanceof Error ? err.message : String(err),
+      });
       continue;
     }
 
     let result = await lintSingleFile(normalizedRealmUrl, source, file, {
       profileManager: pm,
     });
+    results.push(
+      result.ok
+        ? { file, source, found: result }
+        : { file, error: result.error ?? 'lint failed' },
+    );
+  }
 
-    if (!result.ok) {
-      recordReadError(file, result.error ?? 'lint failed', violations);
-      filesWithErrors += 1;
-      errorCount += 1;
+  let check = await checkDefinitions(
+    pm,
+    normalizedRealmUrl,
+    results.flatMap((result) =>
+      'error' in result ? [] : [{ path: result.file, source: result.source }],
+    ),
+  );
+
+  let violations: LintRealmViolation[] = [];
+  let definitionsNotChecked: { file: string; reason: string }[] = [];
+  let importsNotChecked: { file: string; reason: string }[] = [];
+  for (let result of results) {
+    let { file } = result;
+    if ('error' in result) {
+      violations.push({
+        rule: 'lint-error',
+        file,
+        line: 0,
+        column: 0,
+        message: result.error,
+        severity: 'error',
+      });
       continue;
     }
-
-    let fileHasError = false;
-    for (let msg of result.messages ?? []) {
-      let severity: 'error' | 'warning' =
-        msg.severity === 2 ? 'error' : 'warning';
+    let {
+      messages,
+      importsNotChecked: withoutImports,
+      notChecked,
+    } = withCheckedDefinitions(result.found, file, check);
+    if (notChecked) {
+      definitionsNotChecked.push({ file, reason: notChecked });
+    }
+    if (withoutImports) {
+      importsNotChecked.push({ file, reason: withoutImports });
+    }
+    for (let msg of messages) {
       violations.push({
         rule: msg.ruleId,
         file,
         line: msg.line,
         column: msg.column,
         message: msg.message,
-        severity,
+        severity: msg.severity === 2 ? 'error' : 'warning',
+        ...(msg.code
+          ? { code: msg.code, url: msg.url, fixable: msg.fixable }
+          : {}),
       });
-      if (severity === 'error') {
-        errorCount += 1;
-        fileHasError = true;
-      } else {
-        warningCount += 1;
-      }
     }
-    if (fileHasError) filesWithErrors += 1;
   }
+  let errors = violations.filter(({ severity }) => severity === 'error');
 
   return {
-    status: errorCount === 0 ? 'passed' : 'failed',
+    status: errors.length === 0 ? 'passed' : 'failed',
     filesChecked: lintableFiles.length,
-    filesWithErrors,
-    errorCount,
-    warningCount,
+    filesWithErrors: new Set(errors.map(({ file }) => file)).size,
+    errorCount: errors.length,
+    warningCount: violations.length - errors.length,
     durationMs: Date.now() - startedAt,
     lintableFiles,
     violations,
+    ...(check.stage ? { stage: check.stage } : {}),
+    ...(definitionsNotChecked.length > 0 ? { definitionsNotChecked } : {}),
+    ...(importsNotChecked.length > 0 ? { importsNotChecked } : {}),
   };
-}
-
-function recordReadError(
-  file: string,
-  detail: string,
-  violations: LintRealmViolation[],
-): void {
-  violations.push({
-    rule: 'lint-error',
-    file,
-    line: 0,
-    column: 0,
-    message: detail,
-    severity: 'error',
-  });
 }
 
 function emptyErrorResult(message: string): LintRealmResult {
@@ -260,6 +305,20 @@ export function registerLintCommand(program: Command): void {
         process.exit(1);
       }
 
+      for (let { file, reason } of result.definitionsNotChecked ?? []) {
+        let note = definitionsNotCheckedNote(
+          file,
+          reason,
+          result.violations.filter((violation) => violation.file === file),
+        );
+        if (note) {
+          console.error(note);
+        }
+      }
+      for (let { file, reason } of result.importsNotChecked ?? []) {
+        console.error(importsNotCheckedNote(file, reason));
+      }
+
       if (result.violations.length === 0) {
         console.log(
           `${DIM}No lint issues found (${result.filesChecked} file(s) checked).${RESET}`,
@@ -276,13 +335,17 @@ export function registerLintCommand(program: Command): void {
         let color = v.severity === 'error' ? FG_RED : FG_YELLOW;
         let rule = v.rule ? ` (${v.rule})` : '';
         console.log(
-          `  ${color}${v.severity}${RESET} ${v.line}:${v.column} ${v.message}${DIM}${rule}${RESET}`,
+          `  ${color}${v.severity}${RESET} ${v.line}:${v.column} ${v.message}${DIM}${rule}${fixableMark(v)}${RESET}`,
         );
       }
 
       console.log(
         `\n${DIM}${result.errorCount} error(s), ${result.warningCount} warning(s) across ${result.filesChecked} file(s)${RESET}`,
       );
+      let note = fixableNote(result.violations, { realm: opts.realm, path });
+      if (note) {
+        console.log(note);
+      }
 
       if (result.errorCount > 0) {
         process.exit(1);

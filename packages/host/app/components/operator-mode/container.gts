@@ -57,6 +57,7 @@ import { Submodes } from '../submode-switcher';
 
 import CardHistory from './card-history';
 import CreateListingModal from './create-listing-modal';
+import OtherTabSwitched from './other-tab-switched';
 import PolicyAuditConfirmationModal from './policy-audit-confirmation-modal';
 
 import type CapabilitiesService from '../../services/capabilities';
@@ -320,7 +321,12 @@ export default class OperatorModeContainer extends Component<Signature> {
           @onCancel={{this.declinePendingSignIn}}
         />
       {{else if (not this.matrixService.isLoggedIn)}}
-        <SecureSignIn />
+        {{#if this.matrixService.otherTabAccount}}
+          {{! Signing in would navigate a tab that only the user may reload. }}
+          <OtherTabSwitched />
+        {{else}}
+          <SecureSignIn />
+        {{/if}}
       {{else if this.isCodeMode}}
         <CodeSubmode @saveSourceOnClose={{perform this.saveSource}} />
       {{else if this.isHostMode}}

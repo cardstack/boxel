@@ -104,6 +104,8 @@ jobs:
               - *shared
             count-js-definitions:
               - 'scripts/count-js-definitions/**'
+              # its reader of the realms' files
+              - 'scripts/prod-realm-files.mts'
               # its psql reader
               - 'scripts/measure-boxel-ui-usage/psql.mts'
               # The serializer registry is read from runtime-common, and
@@ -544,6 +546,8 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/init
+      - name: Type-check the script
+        run: pnpm exec ember-tsc -p scripts/measure-boxel-ui-usage
       - name: Measure boxel-ui usage suite
         run: node --test scripts/measure-boxel-ui-usage/analyze.test.mts scripts/measure-boxel-ui-usage/psql.test.mts scripts/measure-boxel-ui-usage/measure.test.mts
 

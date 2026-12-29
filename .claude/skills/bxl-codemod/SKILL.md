@@ -9,11 +9,15 @@ description: >-
   (`--map`), guarding fields whose value would change when an input is empty,
   writing the result (`--write`, `--allow-dirty`), what to do about
   each `@boxel-codemod` comment and each reason code, showing that the realm's
-  cards still index the same, and linting the result. Also covers a synced
+  cards still index the same, and linting the result. Also covers cards declared
+  inside test files, and a synced
   workspace whose realm the platform converted already: pull first, then convert
-  local edits. Use when asked to run the codemod, convert a realm, card or
-  `computeVia` to BXL, resolve `@boxel-codemod` comments, or explain a
-  conversion report. For the codemod's own code, use `bxl-engine`.
+  local edits. Also covers dry-running the codemod over every production realm,
+  and reading its ranking of which reason codes, methods and definitions hold
+  the most index rows back. Use when asked to run the codemod, convert a realm,
+  card or `computeVia` to BXL, resolve `@boxel-codemod` comments, explain a
+  conversion report, or decide which JavaScript pattern the translator should
+  support next. For the codemod's own code, use `bxl-engine`.
 ---
 
 # Convert a local realm to BXL
@@ -21,6 +25,8 @@ description: >-
 **Rollout stage:** this skill applies to stages 1 (shadow) and 2 (Node with browser fallback) of the Indexing Speed Up rollout. The browser runs both JavaScript and BXL computed fields in both, so a partly converted realm works. [`docs/card-definition-syntax.md`](../../../docs/card-definition-syntax.md#which-rollout-stage-this-describes) says which stage is current and what a field left in JavaScript means in each. In stage 3, cards that use one become error rows.
 
 `mise run codemod:bxl` rewrites each JavaScript `computeVia` it can translate as a formula in place, adds BXL versions of the shared functions those fields call, and comments what it can't convert. It reads files on this machine and needs no running stack. It never calls a realm server: a deployed realm is converted by the platform, not from here.
+
+To see what the codemod would do to every production realm, and which reasons keep the most cards off the Node indexer, read [`references/production-dry-run.md`](references/production-dry-run.md). That run is read-only and private.
 
 ## 1. Find the realm
 
@@ -33,7 +39,7 @@ grep -rl --include='*.gts' computeVia <directory>
 
 - **Leave `packages/base` as it is.** It is platform code, not a realm to convert.
 - **Leave a card that exists to show or test a JavaScript `computeVia`.** The task has no option to skip a file, so restore it after writing, and say so in the pull request.
-- **The task reads files, not cards written as strings inside test files.**
+- **The task reads realm files, not cards declared in a test file.** For those, see [Cards declared in test files](#8-cards-declared-in-test-files).
 - **boxel-catalog is its own repo.** Convert a checkout of it in a pull request there, after loading `catalog-pairing`. `packages/catalog/contents` is a clone that boxel's git ignores.
 
 ### A synced workspace
@@ -87,7 +93,7 @@ Read these sections first, because they say whether the rest can be trusted:
 
 Then:
 
-- **What you need to change** groups the fields left by reason code. Each has a comment in the code after `--write`.
+- **What you need to change** groups the fields left by reason code. Each has a comment in the code after `--write`. When the fault is inside an imported helper, the comment is in the helper's module, and there is none if this run doesn't convert that module: the report names it.
 - **Functions that need a BXL version first** are in a realm or a file this run may not change. For one in the same realm, convert the realm's root instead of a directory in it. For one in another realm, add the helper there first, in that realm's own pull request, then run again.
 - **Constants copied into formulas:** each formula holds the constant's value. A later edit to the constant doesn't reach it.
 
@@ -95,16 +101,28 @@ A converted definition has nothing left for the codemod to do. That doesn't prom
 
 ### Guard what can be empty
 
-A converted field can give a different value from its JavaScript when something it reads is empty, and the report doesn't say which fields can. BXL reads a value the card's JSON omits as `null`, where the JavaScript read `undefined`.
+A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The report lists the converted fields where that happens, in two sections:
 
-So before `--write`, read the JavaScript of each field under "What the codemod converts", and of the functions it calls. Where a card can leave out the value, guard these forms:
+- **Fields that give a wrong value when an input is empty.** The formula gives a date, a number or an order that looks right, such as 1970 for `new Date(this.due)`. Guard every one before `--write`.
+- **Fields that say "null" when an input is empty.** The text says "null" where it said "undefined". Guard the ones whose text people read.
 
-- **A date:** `new Date(this.due)` becomes 1970, where JavaScript gives an invalid date. Return first: `if (!this.due) { return null; }`.
-- **Arithmetic or a comparison:** `this.price + this.tax` and `this.price < 5` count the missing number as 0, where JavaScript gives `NaN` and `false`. Write `this.price ?? 0`.
-- **A sort key:** `a.rank - b.rank` counts a missing rank as 0, where JavaScript gives `NaN`. Write `(a.rank ?? 0) - (b.rank ?? 0)`.
-- **Text:** `String(this.note)`, `${this.note}` and `'Note: ' + this.note` say "null", where JavaScript says "undefined". Write `this.note ?? ''`.
+The report shows the guard for each kind. "Because of" a file means a shared function there converts the value, so guard it in that function or in the call. In the JSON the list is `differsWhenEmpty`, on each field.
 
-These are the common ones. ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) lists every known difference, including values that make the formula fail. Read it before converting a realm.
+A field whose code already handles the empty value, with `??`, a condition or an early return, isn't listed. Some guards aren't recognized, so a field that has one is listed though it needs no change. Leave it as it is:
+
+- a filter that takes out the empty items before they are added up;
+- a test of the list's length before `this.tags[0]`;
+- a test of another name for the value, such as `const p = this.price; if (!p) { return 0; }` before a use of `this.price`;
+- a test held in a variable, such as `const has = !!this.price`;
+- a `case` of a `switch`.
+
+**The report doesn't list a computed list or compound field that can be empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list for `containsMany` and `linksToMany`, and a new instance for a `contains` of a compound type such as `Money`. The formula gives `null`, and code that then loops over the field or reads a property of it fails. Look for these yourself, and guard each one whose source can be empty:
+
+- `this.friend?.pets ?? []` for a list;
+- `this.friend?.price ?? new Money()` for a compound field;
+- `return [];` or `return new Money();` in place of a bare `return;`, which gives `undefined` too.
+
+The two sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
 
 A guard also changes what the field gives today for an empty value, so pick the value its readers should see, and list the guarded fields in the pull request. Then do the dry run again.
 
@@ -170,3 +188,40 @@ INDEXING_STAGE=browser-fallback pnpm lint:js    # warns on each form still rejec
 ```
 
 Every warning should match a comment you decided to leave. For a synced workspace, `boxel file lint <path> --realm <realm URL> --file <local file>` lints at the severity of that realm's server.
+
+## 8. Cards declared in test files
+
+The host tests declare most of their cards as classes inside a test's function, and some as source text in a string. The task reads neither. Call the codemod core from a throwaway script, and don't add a mode to the task for it.
+
+The core converts only classes at a module's top level. So the script builds one module for each function that declares cards, and converts that:
+
+1. Parse the test file with `parseProgram` (`runtime-common/module-ir/parse.ts`). Its offsets are offsets into the test file, templates included.
+2. For each function, write a module with the test file's own imports, then each class the function declares, with `export` in front.
+3. Pass those modules to `convertRealm` (`runtime-common/codemod/convert-realm.ts`), with a `lookupModule` that reads `@cardstack/base/` from `packages/base`.
+4. Put each class of the result back over the one in the test file.
+5. Take out the `@boxel-codemod` comments that came with them. In a realm the next run removes them, but no run reads a test file.
+6. Add the `@cardstack/bxl` import once, at the top, and run Prettier.
+
+A field that reads a variable of its test is left, as `free-variable`, unless its module declares the variable too. A class that extends one its module doesn't have still converts, with a `non-literal-extends` comment for step 5 to take out.
+
+**A field that gives a date needs a `Date`.** The value of a `DateField` is a `Date` at local midnight, and `new Date(year, month, day)` is left as `reads-zone-or-locale`. By hand, add days to the field it starts from: ``bxl(jq`js_date(js_get_time(.birthdate) + 7 * 24 * 60 * 60 * 1000)`)``. When clocks go back between the two dates it gives the day before, so use it for a fixture's fixed dates and not in a realm's cards. `DATE` gives a serial number, which the field doesn't read as a date, `EDATE` gives `null` for a `Date`, and `js_date_utc` gives midnight UTC, which is the day before in the Americas.
+
+**Keep the JavaScript when the test is about it.** The browser runs JavaScript computed fields until stage 3, so a test of how they run still needs one. These do:
+
+- a card that throws on purpose. A formula gives `null` instead;
+- a test of what card-api does with an `undefined` result, which it turns into the field's empty value. A formula can't give `undefined`;
+- a `computeVia` that counts its own calls;
+- one that reads what a formula can't, such as `this[realmURL]`;
+- a test that compares JavaScript with BXL.
+
+Read each test before you convert it, because the codemod doesn't warn about the first kind when the error comes from reading an empty value. `this.other.name` with no `other` throws in JavaScript, and its formula gives `null`.
+
+Mark each one with a comment on the line above its `computeVia` that says what the test checks, such as `// @js-compute-fixture: checks that a computeVia that throws makes an error row`. Stage 3 finds them all by it:
+
+```sh
+grep -rn '@js-compute-fixture' packages/*/tests
+```
+
+A test about something else, such as serialization or links, converts even when its name says "computed". List the marked tests in the pull request.
+
+The assertions stay as they are. If one fails after the conversion, the formula gives a different value: fix the formula, not the assertion.

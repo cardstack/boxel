@@ -72,6 +72,9 @@ export interface Linted {
   syntax: LintFinding[];
   // Why the lint skipped the file, when it did.
   notLinted?: { path: string; message: string };
+  // Why the lint gave up on looking up the modules the file imports, when it
+  // did.
+  importsNotChecked?: { path: string; message: string };
 }
 
 // One of a lint's messages, as a tool answers it. The line is that of the text
@@ -184,12 +187,16 @@ export async function lintStep<C extends McpCaller>(
         finding(message, message.severity === 2 ? 'error' : 'warning'),
       ),
     ...(skipped ? { notLinted: { path, message: skipped.message } } : {}),
+    ...(report.importsNotChecked
+      ? { importsNotChecked: { path, message: report.importsNotChecked } }
+      : {}),
   };
 }
 
 // What a saved write's answer says of the lint of the files it saved: nothing
 // when each was linted and none uses unsupported definition syntax. Otherwise
-// `notLinted` names the files lint skipped, so they don't read as clean, and
+// `notLinted` names the files lint skipped and `importsNotChecked` those it
+// checked without the modules they import, so they don't read as clean, and
 // `definitionSyntax` lists the findings, with what to do about each in `next`,
 // the bound on fixing them included (ADR 070 §1.9). The list of findings is held to a
 // quarter of the result's size limit, which leaves room for what was saved and
@@ -197,20 +204,33 @@ export async function lintStep<C extends McpCaller>(
 // before any file's later ones, gives how many there are in all, and names in
 // `definitionSyntaxUnlisted` each file whose findings were all cut.
 export function lintAnswer(
-  files: readonly Pick<Linted, 'syntax' | 'notLinted'>[],
+  files: readonly Pick<Linted, 'syntax' | 'notLinted' | 'importsNotChecked'>[],
   { resultBytes }: Pick<Limits, 'resultBytes'>,
   report: McpCallReport,
 ): Pick<SaveAnswer, 'next' | 'more'> {
   let notLinted = files.flatMap(({ notLinted }) => notLinted ?? []);
-  let skipped = notLinted.length
-    ? {
-        next: 'Saved, but lint skipped the files in `notLinted`, so problems in their code may go unreported; each `message` says why.',
-        more: { notLinted },
-      }
-    : undefined;
+  let importsNotChecked = files.flatMap(
+    ({ importsNotChecked }) => importsNotChecked ?? [],
+  );
+  let unchecked = [
+    ...(notLinted.length
+      ? [
+          'Saved, but lint skipped the files in `notLinted`, so problems in their code may go unreported; each `message` says why.',
+        ]
+      : []),
+    ...(importsNotChecked.length
+      ? [
+          "Saved, but lint couldn't look up the modules that the files in `importsNotChecked` import, so a parent, field type or BXL helper from one that Boxel doesn't support may go unreported; each `message` says why. The next edit of each file checks it again.",
+        ]
+      : []),
+  ].join(' ');
+  let more = {
+    ...(notLinted.length ? { notLinted } : {}),
+    ...(importsNotChecked.length ? { importsNotChecked } : {}),
+  };
   let all = files.flatMap(({ syntax }) => syntax);
   if (all.length === 0) {
-    return skipped ?? {};
+    return unchecked ? { next: unchecked, more } : {};
   }
   let room = Math.floor(resultBytes / 4);
   let byRank = files
@@ -243,9 +263,9 @@ export function lintAnswer(
       (unlisted.length
         ? ' The files in `definitionSyntaxUnlisted` have findings too, but none fit here: the next edit of each lists them.'
         : '') +
-      (skipped ? ` ${skipped.next}` : ''),
+      (unchecked ? ` ${unchecked}` : ''),
     more: {
-      ...skipped?.more,
+      ...more,
       definitionSyntax: listed,
       ...(cut ? { definitionSyntaxCount: all.length } : {}),
       ...(unlisted.length ? { definitionSyntaxUnlisted: unlisted } : {}),

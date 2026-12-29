@@ -45,7 +45,7 @@ Practical guidance: **Toaster** does not render Toast; it draws its own item wit
 
 `--popover` / `--popover-foreground` (surface and title), a 75% mix of `--popover-foreground` into `--popover` (message, so it holds contrast in both schemes), `--border` and `--shadow-md` (edge and lift), `--boxel-border-radius`, the `--boxel-sp-*` spacing scale, and `--boxel-font-size-xs` (title and message). `--pretui-toast-max-w` sets the width cap.
 
-Because the surface is `--popover` rather than `--card`, a toast matches **Menu** and **Popover** rather than **Panel** — the "floating above" vocabulary. The edge is a 1px `--border` ring plus `--shadow-md`. A theme should keep `--popover` distinct from `--background`, since shadows fade on dark surfaces; the default light theme doesn't, so there the ring carries the edge.
+Because the surface is `--popover` rather than `--card`, a toast matches **Menu** and **Popover** rather than **Panel** — the "floating above" vocabulary. The edge is a 1px `--border` ring plus `--shadow-md`. The default themes give `--popover` the same color as `--background`, so the ring carries the edge.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

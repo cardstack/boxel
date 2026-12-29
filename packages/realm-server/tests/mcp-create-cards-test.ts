@@ -30,7 +30,8 @@ import { inProcessHostFor } from './helpers/workspace-list.ts';
 // `boxel_create_cards` over the realm server's in-process access, against a
 // mounted realm: what one call writes, all or nothing, at the paths it names;
 // the same call sent again; and a caller the realm ACL won't let read the
-// workspace, whom its policy lets create cards, at paths the realm chooses.
+// workspace, whom its policy lets create cards, at paths the realm chooses,
+// so the same call sent again creates them again.
 // The tool through `/mcp` itself is `mcp-create-cards-endpoint-test.ts`'s.
 // ============================================================================
 
@@ -110,6 +111,7 @@ function callerOf(
     scopes,
     oauthCaller,
     requester: requesterFromOAuthCaller(oauthCaller, MCP),
+    callId: 'test-call',
   };
 }
 
@@ -362,6 +364,26 @@ module(basename(import.meta.filename), function (hooks) {
       new URL(link, `${REALM}${bob.path}`).href,
       `${REALM}${ada.path.replace(/\.json$/, '')}`,
       "Bob's friend is Ada, wherever the realm put her",
+    );
+  });
+
+  // The one create W5 calls unsafe to retry: the realm chose the paths, so
+  // nothing refuses the repeat. The tool's description tells such a caller
+  // to read before retrying.
+  test('a retry of a call by a caller only the policy admits creates the cards again, at other paths the realm chose', async function (assert) {
+    let first = await create(GRANTEE, LINKED);
+    assert.strictEqual(first.isError, undefined, JSON.stringify(first.answer));
+    let retry = await create(GRANTEE, LINKED);
+    assert.strictEqual(retry.isError, undefined, JSON.stringify(retry.answer));
+
+    let pathsOf = (answer: Record<string, any>) =>
+      (answer.saved as { path: string }[]).map(({ path }) => path);
+    let paths = [...pathsOf(first.answer), ...pathsOf(retry.answer)];
+    assert.strictEqual(new Set(paths).size, 4, `four paths: ${paths}`);
+    assert.deepEqual(
+      paths.map((path) => stored(path)?.data.attributes.firstName),
+      ['Ada', 'Bob', 'Ada', 'Bob'],
+      'the workspace holds each card twice',
     );
   });
 });

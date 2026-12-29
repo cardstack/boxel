@@ -402,7 +402,7 @@ module(basename(import.meta.filename), function () {
       );
 
       let missing = await history('readAtRevision', '/docs/a.txt', {
-        revision: 'f'.repeat(40),
+        revision: 'f'.repeat(64),
       });
       assert.strictEqual(missing.kind, 'revision-not-found');
 

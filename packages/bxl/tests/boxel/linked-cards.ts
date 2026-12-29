@@ -230,6 +230,39 @@ await check(
   },
 );
 
+await check(
+  'a formula that goes over a limit says which one, and one that fails otherwise names none',
+  async () => {
+    const evaluate = async (source: string) =>
+      await createLinkedEvaluationPass(memoryReader({}).reader, {
+        runtimeLimits: { maxSteps: 5_000 },
+      }).evaluateField(
+        {
+          id: 'x/1',
+          type: {
+            fields: {
+              bad: { type: 'contains', computed: { mode: 'jq', source } },
+            },
+          },
+          fields: {},
+        },
+        'bad',
+      );
+    for (const [source, limit] of [
+      ['[range(100000)] | length', 'maxSteps'],
+      ['"x" * 1000000000 | length', 'maxAllocation'],
+      ['"a" | test("(?:a{0,1000}){0,1000}")', 'regexSize'],
+      ['"a" | test("(")', undefined],
+      ['"a" | tonumber', undefined],
+    ] as const) {
+      const result = await evaluate(source);
+      strictEqual(result.value, null, source);
+      strictEqual(result.reason, 'evaluation-error', source);
+      strictEqual(result.limit, limit, `${source}: ${result.error}`);
+    }
+  },
+);
+
 await check('one memo is shared across two cards in a pass', async () => {
   const { reader, reads } = memoryReader({ 'c/alice': alice, 'c/usa': usa });
   const p = createLinkedEvaluationPass(reader);
@@ -377,7 +410,7 @@ await check(
     };
     const d = 6;
     const cards: Record<string, LinkedCardRead> = {};
-    for (let i = 1; i < d; i++) {
+    for (let i = 0; i < d; i++) {
       cards[`n/${i}`] = found(Node, { next: `n/${(i + 1) % d}` });
     }
     const { reader } = memoryReader(cards);
@@ -397,6 +430,35 @@ await check(
     // to the root before re-entering it.
     strictEqual(last.reason, 'computed-cycle');
     deepStrictEqual(last.cardsRead, ['n/0']);
+  },
+);
+
+await check(
+  'the reader decides what a link leads to, even to a card the pass evaluated',
+  async () => {
+    const shared = createLinkedEvaluationPass(
+      memoryReader({ 'c/alice': alice, 'c/usa': usa }).reader,
+    );
+    const missing = createLinkedEvaluationPass(
+      memoryReader({ 'c/alice': alice }).reader,
+    );
+    const invoice = { type: Invoice, fields: { customer: 'c/alice' } };
+    for (const [p, value] of [
+      [shared, 'Country: USA'],
+      [missing, null],
+    ] as const) {
+      await p.evaluateField(
+        { id: 'c/usa', type: Country, fields: { name: 'USA' } },
+        'label',
+      );
+      const { evaluations } = p.stats();
+      const result = await p.evaluateField(
+        { id: 'i/1', ...invoice },
+        'countryLabel',
+      );
+      strictEqual(result.value, value);
+      strictEqual(p.stats().evaluations - evaluations, 1, 'no second run');
+    }
   },
 );
 
@@ -556,6 +618,7 @@ await check(
       },
     };
     const { reader } = memoryReader({
+      a: found(A, { b: 'b' }),
       b: found(B, { a: 'a', x: 'x' }),
       x: found(N, { y: 'y' }),
       y: found(N, { name: 'Y' }),
@@ -762,6 +825,7 @@ await check(
       'x/1': found(X, { y: 'y/1' }),
       'y/1': found(Y, { p: 'p/1' }),
       'p/1': found(Customer, { name: 'P' }),
+      'a/1': found(A, { x: 'x/1', b: 'b/1' }),
       'b/1': found(B, { a: 'a/1' }),
     });
     const p = createLinkedEvaluationPass(reader);
@@ -1116,6 +1180,13 @@ await check(
     strictEqual(await valueOf('readsOwn'), null);
     strictEqual(await valueOf('unreturned'), false);
     strictEqual((await p.evaluateField(card, 'own')).undefinedRead, undefined);
+    // Only a field with no empty value says that its `null` is an `undefined`.
+    const isUndefined = async (name: string) =>
+      (await p.evaluateField(card, name)).isUndefined;
+    strictEqual(await isUndefined('text'), true);
+    strictEqual(await isUndefined('flag'), undefined);
+    strictEqual(await isUndefined('own'), undefined);
+    strictEqual(await isUndefined('authored'), undefined);
   },
 );
 
@@ -1285,6 +1356,10 @@ await check(
             },
           },
         },
+        unset: {
+          type: 'contains',
+          computed: { native: (card) => card.nick },
+        },
       },
     };
     const p = createLinkedEvaluationPass(reader);
@@ -1297,6 +1372,10 @@ await check(
     const broken = await p.evaluateField(card, 'broken');
     strictEqual(broken.value, null);
     strictEqual(broken.reason, 'evaluation-error');
+    strictEqual(broken.isUndefined, undefined);
+    const unset = await p.evaluateField(card, 'unset');
+    strictEqual(unset.value, null);
+    strictEqual(unset.isUndefined, true);
   },
 );
 
@@ -1403,6 +1482,50 @@ await check('{ as } makes instances of its type', async () => {
   const many = (await p.evaluateField(card, 'many')).value as LinkedCompound[];
   deepStrictEqual(many[0].fields, { amount: 1 });
   strictEqual(many[1], null);
+});
+
+await check('a read that fails leaves none of the others running', async () => {
+  const type: LinkedCardType = {
+    fields: {
+      first: { type: 'linksTo' },
+      second: { type: 'linksTo' },
+      both: {
+        type: 'contains',
+        computed: { mode: 'jq', source: '[.first.name, .second.name]' },
+      },
+    },
+  };
+  const started: string[] = [];
+  let running = 0;
+  const p = createLinkedEvaluationPass({
+    async read(id) {
+      started.push(id);
+      running++;
+      try {
+        if (id === 'c/fails') {
+          throw new Error('the read failed');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { status: 'not-found' };
+      } finally {
+        running--;
+      }
+    },
+  });
+  const card = {
+    id: 'i/1',
+    type,
+    fields: { first: 'c/fails', second: 'c/slow' },
+  };
+  let error: unknown;
+  try {
+    await p.evaluateField(card, 'both');
+  } catch (e) {
+    error = e;
+  }
+  strictEqual((error as Error | undefined)?.message, 'the read failed');
+  deepStrictEqual(started.sort(), ['c/fails', 'c/slow']);
+  strictEqual(running, 0);
 });
 
 console.log(`BXL link evaluation: ${pass}/${pass + fail} cases passed`);

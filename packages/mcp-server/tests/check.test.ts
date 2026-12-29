@@ -428,7 +428,7 @@ test('checks the writes in the workspace named, and answers the worst with every
   assert.equal(report.truncated, false);
   // The record says how the check went, and that its budget didn't run out.
   assert.deepEqual(report.write, {
-    checkBudgetMs: 30_000,
+    checkBudgetMs: 40_000,
     indexWaitMs: report.write?.indexWaitMs,
     checks: 'errors',
     budgetRanOut: false,

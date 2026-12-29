@@ -131,34 +131,11 @@ export interface FrontmatterParseError {
   column?: number;
 }
 
-// Global symbol channel used by file-def `extractAttributes` implementations
-// to route a `FrontmatterParseError` back to the host file extractor without
-// it leaking into the flat `search_doc`. Producer and consumer must agree on
-// the exact string key — exported here so callers share one source of truth
-// and a typo can't silently break the handoff.
-export const FRONTMATTER_PARSE_ERROR_SYMBOL = Symbol.for(
-  'boxel:file-frontmatter-parse-error',
-);
-
-// Same symbol-channel pattern for a frontmatter value that must differ
-// between the search doc and the file-meta resource: when a
-// `FrontmatterField` subclass produces index-only enrichment (e.g. a skill's
-// generated tool definitions, which are multi-KB and must never land in
-// `search_doc`), `extractAttributes` routes the enriched copy under this key
-// and the host file extractor stamps it onto the resource, leaving the
-// search doc's `frontmatter` as authored.
-export const FRONTMATTER_FILE_META_VALUE_SYMBOL = Symbol.for(
-  'boxel:file-frontmatter-file-meta-value',
-);
-
-// Same symbol-channel pattern for the `Partial<Diagnostics>` a
-// `FrontmatterField` subclass contributes to the indexed row (e.g. a skill's
-// `toolSchemaErrors`); the host file extractor lifts it into the extract
-// result so the indexer can merge it onto the row's `diagnostics`. Which
-// keys the bag carries is the subclass's own knowledge.
-export const FRONTMATTER_DIAGNOSTICS_SYMBOL = Symbol.for(
-  'boxel:file-frontmatter-diagnostics',
-);
+export {
+  FRONTMATTER_DIAGNOSTICS_SYMBOL,
+  FRONTMATTER_FILE_META_VALUE_SYMBOL,
+  FRONTMATTER_PARSE_ERROR_SYMBOL,
+} from './file-extract/symbols.ts';
 
 // One tool a skill's frontmatter declared whose schema generation failed
 // during file extraction — the module wouldn't load, the export was missing,
@@ -1063,6 +1040,13 @@ export interface ModuleDefinitionResult {
   moduleURL: string; // node resolution w/o extension
   definition: Definition;
   types: string[];
+  // A Node entry's only: hashes of the sources its build read (the realms' and
+  // the base realm's apart) and of what
+  // definition parity compares, which a verdict records to tell what changed
+  // since the definition was checked (`node-definitions/definition-hashes.ts`).
+  sourceHash?: string;
+  platformHash?: string;
+  definitionHash?: string;
 }
 
 export interface ModulePrerenderModel {
@@ -1206,6 +1190,39 @@ export interface IndexVisitClientTimings {
   // (a row cannot time its own INSERT); the job's aggregate write time lives on
   // the job result's `phaseTimings.writeMs` (`jobs.result.phaseTimings.writeMs`).
   bookkeeping?: number;
+}
+
+// Where the Node indexer spent its time on one file, and how much of the work
+// was already done. The phases don't overlap: `linksMs` leaves out the
+// definitions of the linked cards, and `evaluationMs` the links and definitions
+// a formula waited for. What `totalMs` has beyond them is reading the card's
+// stored fields, serializing it, its search doc and its dependencies.
+export interface NodeIndexVisitTimings {
+  // From the start of the file's read to the row being ready: the Node
+  // indexer's per-card cost. The time the read then waited for its visit isn't
+  // in it.
+  totalMs: number;
+  fileReadMs: number;
+  // Looking up definitions and the modules behind them.
+  definitionsMs: number;
+  // The definitions the visit used: those that were ready, in the definition
+  // cache or from an earlier visit of the pass, and those it had to build.
+  definitionHits: number;
+  definitionMisses: number;
+  // Running the formulas of the card's computed fields, and of those it reads
+  // from linked cards.
+  evaluationMs: number;
+  // Computed fields evaluated, and reads of one that an earlier evaluation in
+  // the pass answered.
+  evaluations: number;
+  memoHits: number;
+  // Reading linked cards and files, and checking the links nothing reads.
+  linksMs: number;
+  // Linked cards and files read, without those an earlier visit of the pass
+  // had read.
+  linkLoads: number;
+  // The file row's extract.
+  fileExtractMs: number;
 }
 
 // The shape persisted to the `diagnostics` columns — `boxel_index` for the
@@ -1448,9 +1465,16 @@ export interface Diagnostics
   // Omitted when nothing was measured (e.g. a resumed row promoted without a
   // fresh visit).
   indexVisitClientMs?: IndexVisitClientTimings;
+  // When the index visit that produced the row began, before it read the file or
+  // any linked card. `indexedAt` can't stand in for it: a buffered row is
+  // stamped when its buffer flushes, up to a hundred visits later. Absent on a
+  // row whose visit gave no output.
+  visitStartedAt?: number;
   // `indexVisitClientMs.read` split into its spans. See
   // `IndexVisitReadTimings`. Omitted when the visit made no read.
   indexVisitReadMs?: IndexVisitReadTimings;
+  // Set on a row the Node indexer computed. See `NodeIndexVisitTimings`.
+  nodeVisit?: NodeIndexVisitTimings;
 }
 
 // Flatten a prerender `response.meta` block into the shape persisted to

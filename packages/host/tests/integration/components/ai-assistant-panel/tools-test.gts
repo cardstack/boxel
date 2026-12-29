@@ -46,6 +46,7 @@ import OperatorMode from '@cardstack/host/components/operator-mode/container';
 import { Submodes } from '@cardstack/host/components/submode-switcher';
 import ENV from '@cardstack/host/config/environment';
 
+import type { ToolCallEvent } from '@cardstack/host/services/client-telemetry';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 
 import {
@@ -952,6 +953,74 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
     assert.dom('.result-list li:nth-child(1)').containsText('Jackie');
     assert.dom('.result-list li:nth-child(2)').containsText('Mango');
     assert.dom('[data-test-toggle-show-button]').doesNotExist();
+  });
+
+  test('records each step of a tool call, in the tab it was addressed to and in another', async function (assert) {
+    let telemetry = getService('client-telemetry');
+    let roomId = await renderAiAssistantPanel(`${testRealmURL}Pet/mango.json`);
+    await addSkillToAiAssistant(`${testRealmURL}Skill/boxel-environment`);
+    telemetry.enableForTest();
+    try {
+      telemetry.drainBufferForTest();
+      let search = (id: string, agentId: string) =>
+        simulateRemoteMessage(roomId, '@aibot:localhost', {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          body: 'Search for the following card',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+          [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+            {
+              id,
+              name: searchCardsToolName,
+              arguments: JSON.stringify({
+                description: 'Searching for a private pet',
+                attributes: {
+                  type: { module: `${testRealmURL}pet`, name: 'Pet' },
+                },
+              }),
+            },
+          ],
+          data: { context: { agentId } },
+        });
+      let ourAgentId = getService('matrix-service').agentId!;
+      search('steps-elsewhere', 'another-tab-agent');
+      search('steps-here', ourAgentId);
+      await waitForToolResult();
+
+      let events = telemetry
+        .drainBufferForTest()
+        .filter((e) => e.event_type === 'tool-call') as ToolCallEvent[];
+      // Waits depend on timing; the steps around them don't.
+      let stepsOf = (id: string) =>
+        events
+          .filter((e) => e.tool_call_id === id && !e.step.includes('waiting'))
+          .map((e) => [e.step, e.reason ?? e.status, e.call_agent_id]);
+      assert.deepEqual(stepsOf('steps-here'), [
+        ['received', null, null],
+        ['validating', null, ourAgentId],
+        ['started', null, ourAgentId],
+        ['answered', 'applied', ourAgentId],
+      ]);
+      assert.deepEqual(
+        stepsOf('steps-elsewhere'),
+        [
+          ['received', null, null],
+          ['skipped', 'another-tab', 'another-tab-agent'],
+        ],
+        'a call addressed to another tab records which tab it was for',
+      );
+      assert.true(
+        events.every(
+          (e) => e.room_id === roomId && e.tool_name === searchCardsToolName,
+        ),
+      );
+      assert.false(
+        JSON.stringify(events).includes('private pet'),
+        "a call's arguments are never recorded",
+      );
+    } finally {
+      telemetry.teardown();
+    }
   });
 
   test('it can search for card instances based upon title of card', async function (assert) {
@@ -4281,6 +4350,278 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
       { type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE },
     );
   }
+
+  // The result card's resource re-runs whenever anything upstream of the
+  // tool row changes, which in a busy room is nearly every event. A long room
+  // must not download and deserialize every result again each time, and a
+  // new result file must still replace the card.
+  test('a tool result card is loaded once while other events arrive', async function (assert) {
+    let roomId = await renderAiAssistantPanel();
+    // A card deleted since the call ran, so the result shows the room's copy
+    let deletedCardId = `${testRealmURL}Person/deleted-since`;
+    let matrixService = getService('matrix-service');
+    let originalDownload =
+      matrixService.downloadCardFileDef.bind(matrixService);
+    let downloads: string[] = [];
+    matrixService.downloadCardFileDef = async (serializedFile) => {
+      let firstName = serializedFile.url.match(/result-(\w+)$/)?.[1];
+      if (!firstName) {
+        return originalDownload(serializedFile);
+      }
+      downloads.push(firstName);
+      if (downloads.length === 1) {
+        throw new Error('the first download fails');
+      }
+      return {
+        data: {
+          id: deletedCardId,
+          type: 'card',
+          attributes: { firstName },
+          meta: {
+            adoptsFrom: { module: `${testRealmURL}person`, name: 'Person' },
+          },
+        },
+      } as unknown as LooseSingleCardDocument;
+    };
+    let store = getService('store');
+    let originalAdd = store.addWithoutPersisting.bind(store);
+    let deserializations: string[] = [];
+    store.addWithoutPersisting = (async (
+      ...args: Parameters<typeof originalAdd>
+    ) => {
+      let doc = args[0] as { data?: { attributes?: { firstName?: string } } };
+      let firstName = doc?.data?.attributes?.firstName;
+      if (firstName === 'First' || firstName === 'Second') {
+        deserializations.push(firstName);
+      }
+      return originalAdd(...args);
+    }) as typeof store.addWithoutPersisting;
+
+    let commandRequestId = 'deleted-card-request-id';
+    simulateRemoteMessage(roomId, '@aibot:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'Showing the card',
+      format: 'org.matrix.custom.html',
+      isStreamingFinished: true,
+      [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+        {
+          id: commandRequestId,
+          name: 'showCard',
+          arguments: JSON.stringify({
+            attributes: { cardId: deletedCardId },
+          }),
+        },
+      ],
+    });
+    let postResult = (firstName: string) =>
+      simulateRemoteMessage(
+        roomId,
+        '@aibot:localhost',
+        {
+          msgtype: APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
+          commandRequestId,
+          'm.relates_to': {
+            rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+            key: 'applied',
+            event_id: 'bot-message-event-id',
+          },
+          data: {
+            card: {
+              url: `mxc://mock-server/result-${firstName}`,
+              sourceUrl: deletedCardId,
+              name: firstName,
+              contentType: 'application/vnd.card+json',
+            },
+          },
+        },
+        { type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE },
+      );
+    postResult('First');
+    await waitUntil(() => downloads.length === 1, {
+      timeout: TOOL_RESULT_TIMEOUT_MS,
+    });
+    await settled();
+
+    // the failed download is tried again on the next room event
+    simulateRemoteMessage(roomId, '@testuser:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'Another message in the same room',
+      format: 'org.matrix.custom.html',
+    });
+    await waitForToolResult('[data-test-boxel-tool-call-result]');
+    await settled();
+
+    simulateRemoteMessage(roomId, '@testuser:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'A third message in the same room',
+      format: 'org.matrix.custom.html',
+    });
+    await settled();
+    let otherRoomId = createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'another room',
+    });
+    simulateRemoteMessage(otherRoomId, '@aibot:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'A message in another room',
+      format: 'org.matrix.custom.html',
+    });
+    await settled();
+
+    assert.deepEqual(
+      downloads,
+      ['First', 'First'],
+      'a failed download is tried once more, and a loaded result is not downloaded again',
+    );
+    assert.deepEqual(
+      deserializations,
+      ['First'],
+      'the result card is deserialized once',
+    );
+    assert
+      .dom('[data-test-boxel-tool-call-result]')
+      .containsText('First', 'the tool result still shows its card');
+
+    postResult('Second');
+    await waitUntil(
+      () =>
+        document
+          .querySelector('[data-test-boxel-tool-call-result]')
+          ?.textContent?.includes('Second'),
+      { timeout: TOOL_RESULT_TIMEOUT_MS },
+    );
+    assert.deepEqual(
+      deserializations,
+      ['First', 'Second'],
+      'a new result file loads its own card',
+    );
+  });
+
+  // A result naming a saved card holds one store reference to the live card
+  // for as long as it shows it, also across a new result file for the call.
+  test('a tool result naming a saved card holds one reference to the live card', async function (assert) {
+    let roomId = await renderAiAssistantPanel();
+    let cardId = `${testRealmURL}Person/fadhlan`;
+    let matrixService = getService('matrix-service');
+    let originalDownload =
+      matrixService.downloadCardFileDef.bind(matrixService);
+    matrixService.downloadCardFileDef = async (serializedFile) => {
+      let firstName = serializedFile.url.match(/snapshot-(\w+)$/)?.[1];
+      if (!firstName) {
+        return originalDownload(serializedFile);
+      }
+      return {
+        data: {
+          id: cardId,
+          type: 'card',
+          attributes: { firstName },
+          meta: {
+            adoptsFrom: { module: `${testRealmURL}person`, name: 'Person' },
+          },
+        },
+      } as unknown as LooseSingleCardDocument;
+    };
+    let store = getService('store');
+    let baseline = store.getReferenceCount(cardId);
+    let originalAddReference = store.addReference.bind(store);
+    let referencesAdded = 0;
+    store.addReference = (...args: Parameters<typeof originalAddReference>) => {
+      if (args[0] === cardId) {
+        referencesAdded++;
+      }
+      return originalAddReference(...args);
+    };
+
+    let commandRequestId = 'saved-card-request-id';
+    simulateRemoteMessage(roomId, '@aibot:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'Showing the card',
+      format: 'org.matrix.custom.html',
+      isStreamingFinished: true,
+      [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+        {
+          id: commandRequestId,
+          name: 'showCard',
+          arguments: JSON.stringify({ attributes: { cardId } }),
+        },
+      ],
+    });
+    let postResult = (firstName: string) =>
+      simulateRemoteMessage(
+        roomId,
+        '@aibot:localhost',
+        {
+          msgtype: APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
+          commandRequestId,
+          'm.relates_to': {
+            rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+            key: 'applied',
+            event_id: 'bot-message-event-id',
+          },
+          data: {
+            card: {
+              url: `mxc://mock-server/snapshot-${firstName}`,
+              sourceUrl: cardId,
+              name: firstName,
+              contentType: 'application/vnd.card+json',
+            },
+          },
+        },
+        { type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE },
+      );
+
+    postResult('StaleOne');
+    await waitForToolResult('[data-test-boxel-tool-call-result]');
+    await settled();
+    assert
+      .dom('[data-test-boxel-tool-call-result]')
+      .containsText('Fadhlan', 'the result shows the live card');
+    assert.strictEqual(
+      store.getReferenceCount(cardId),
+      baseline + 1,
+      'the result holds one reference to the live card',
+    );
+
+    postResult('StaleTwo');
+    await waitUntil(() => referencesAdded === 2, {
+      timeout: TOOL_RESULT_TIMEOUT_MS,
+    });
+    await settled();
+    assert
+      .dom('[data-test-boxel-tool-call-result]')
+      .containsText('Fadhlan', 'the new result still shows the live card');
+    assert.strictEqual(
+      store.getReferenceCount(cardId),
+      baseline + 1,
+      'the new result file replaces the reference rather than adding one',
+    );
+
+    // A code change replaces every instance in the store; the result follows
+    // the new one.
+    store.refreshReferencesForCodeChange();
+    await waitUntil(
+      () => {
+        let current = store.peek(cardId) as { firstName?: string } | undefined;
+        return current?.firstName === 'Fadhlan';
+      },
+      { timeout: TOOL_RESULT_TIMEOUT_MS },
+    );
+    simulateRemoteMessage(roomId, '@testuser:localhost', {
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      body: 'A message after the code change',
+      format: 'org.matrix.custom.html',
+    });
+    await settled();
+    (store.peek(cardId) as unknown as { firstName: string }).firstName =
+      'Fadhlan Edited';
+    await settled();
+    assert
+      .dom('[data-test-boxel-tool-call-result]')
+      .containsText(
+        'Fadhlan Edited',
+        "after a code change the result shows the store's current instance",
+      );
+  });
 
   test<TestContextWithSave>('rendering a tool result that snapshots a card already in the store leaves the live instance untouched', async function (assert) {
     let roomId = await renderAiAssistantPanel(`${testRealmURL}Person/fadhlan`);

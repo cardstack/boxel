@@ -26,7 +26,7 @@ The genuine improvement over both: **invalid styling travels through a token.** 
 
 ## Accessibility
 
-Native `<input>`; no APG pattern needed. The wiring that matters: `aria-invalid` when `@invalid` and the field isn't disabled, `aria-errormessage` pointing at the rendered error row, and `aria-describedby` naming the `@describedBy` ids, then the error row, then the helper row, so the error is read with the field even where `aria-errormessage` isn't supported. A native `aria-describedby` replaces that list, so pass extra ids through `@describedBy` when the field has its own error or helper row. The error row is read whenever the field has focus. It is announced as it appears only with `@announceErrors`, which makes its container a polite live region from the first render. Set it only for an error that arrives on one discrete commit, such as a submit: like FormField's `announce`, a message that changes while the user types must not be a live region. UrlInput and NumberInput, which validate as the user types, never announce.
+Native `<input>`; no APG pattern needed. The wiring that matters: `aria-invalid` when `@invalid` and the field isn't disabled, `aria-errormessage` pointing at the rendered error row, and `aria-describedby` naming the `@describedBy` ids, then the error row, then the helper row, so the error is read with the field even where `aria-errormessage` isn't supported. A native `aria-describedby` replaces that list, so pass extra ids through `@describedBy` when the field has its own error or helper row. The error row is read whenever the field has focus. It is announced as it appears only with `@announceErrors`, which makes its container a polite live region from the first render. Set it for an error that arrives on a commit, such as a submit, or for one of a few fixed messages shown while an entry is invalid. Text that changes with each keystroke must not be a live region. UrlInput and NumberInput, which validate as the user types, never announce.
 
 Honest gaps:
 
@@ -50,7 +50,7 @@ A fourth, `--pretui-field-message-inset`, sets how far the error and helper rows
 
 The field takes its width from its container. A caller's `class` or `style` lands on the `<input>`, so size the container rather than the input, or the magnifier and the reveal and clear buttons stay placed against the full field.
 
-A theme must keep `--field` and `--card` visually distinct or inputs vanish into panels; and must not set `--input` equal to `--border` if it wants controls to read as inset rather than as bordered boxes.
+The default theme sets `--input` to the same color as `--border`. In light, where `--field` and `--card` also match, its fields read as bordered boxes. A theme that wants them to read as inset gives `--field` a different color from `--card`. Where the two match, the edge is all that marks the field, so `--input` should reach 3:1 against them. The light default doesn't: `#d3d3d3` on white is 1.5:1.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

@@ -10,6 +10,7 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -1259,6 +1260,35 @@ module('recorder', (hooks) => {
     });
     await feed(again, [later], T0 + 1000 + quietPeriodMs);
     assert.strictEqual(again.state, 'stalled', 'a stalled realm stays stalled');
+  });
+
+  test('a realm whose repo is in the SHA-1 object format stalls, and nothing is written to the repo', async (assert) => {
+    execFileSync('git', [
+      'init',
+      '--quiet',
+      '--bare',
+      '--object-format=sha1',
+      gitDir,
+    ]);
+    let target = recorder();
+    let write = await event({
+      author: ALICE,
+      changes: [await put('card.json', '{}', 'A')],
+      occurredAt: at(0),
+    });
+    await feed(target, [write], T0 + quietPeriodMs);
+    assert.strictEqual(target.state, 'stalled');
+    assert.deepEqual(fatals, []);
+    let [row] = await database.db.execute(
+      `SELECT status, stalled_reason FROM realm_history_state WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+    assert.strictEqual(row.status, 'stalled');
+    assert.true(String(row.stalled_reason).includes('not a SHA-256 repo'));
+    assert.strictEqual(
+      (await git(gitDir, 'count-objects')).trim(),
+      '0 objects, 0 kilobytes',
+    );
   });
 
   test('a task that has lost the lease leaves a failing realm unstalled', async (assert) => {

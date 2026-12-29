@@ -78,6 +78,8 @@ import * as signedCapture from '../lib/signed-capture';
 import * as threeLoader from '../lib/three-loader';
 import { shimHostTools } from '../tools';
 
+import { shimFileExtractors } from './file-extract-shims';
+
 export function shimExternals(virtualNetwork: VirtualNetwork) {
   // Always shim qunit on the virtual network. In non-test environments (code
   // mode, card rendering), this no-op stub prevents realm cards that co-locate
@@ -454,6 +456,7 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
     resolve: () =>
       import('@cardstack/runtime-common/helpers/card-directory-name'),
   });
+  shimFileExtractors(virtualNetwork);
 
   shimModulesForLiveTests(virtualNetwork);
 

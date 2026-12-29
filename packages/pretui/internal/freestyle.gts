@@ -21,7 +21,8 @@ interface PropRowSignature {
     label?: string;
     required?: boolean;
     /** id of the row's control: the rail becomes its <label for>, so the
-     * visible text names the control and a click on it focuses it */
+     * visible text names the control, and a click on it focuses the
+     * control or toggles a switch */
     controlId?: string;
   };
   Blocks: { default: [] };

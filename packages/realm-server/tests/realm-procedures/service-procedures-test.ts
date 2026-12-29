@@ -33,6 +33,7 @@ import { execute } from '../../realm-procedures/server.ts';
 import { readQueueStatus } from '../../realm-procedures/procedures/queue-status.ts';
 import { validateSkills } from '../../realm-procedures/procedures/validate-skills.ts';
 import { startCodemodDryRuns } from '../../realm-procedures/procedures/codemod.ts';
+import { releaseCodemodNotices } from '../../realm-procedures/procedures/codemod-notices.ts';
 import {
   addSystemKey,
   deleteSystemKey,
@@ -48,6 +49,7 @@ import {
 import { runPostDeployment } from '../../realm-procedures/procedures/post-deployment.ts';
 import { runWorkerRequest } from '../../realm-procedures/procedures/worker-request.ts';
 import { applyStripeEvent } from '../../realm-procedures/procedures/stripe-webhook.ts';
+import { receiveWebhookDelivery } from '../../realm-procedures/procedures/webhook-delivery.ts';
 import { boxelUIChecker } from '../../lib/boxel-ui-change-checker.ts';
 import { reindexRequestPaths } from '../../lib/reindex-requests.ts';
 import { readSecureOriginInfo } from '../../realm-procedures/procedures/secure-origin-info.ts';
@@ -80,6 +82,11 @@ const monitor: ServiceRequester = { kind: 'service', service: 'monitoring' };
 const deploy: ServiceRequester = { kind: 'service', service: 'deploy' };
 const worker: Requester = { kind: 'worker' };
 const stripe: ServiceRequester = { kind: 'service', service: 'stripe' };
+const webhookSender: ServiceRequester = {
+  kind: 'service',
+  service: 'webhook',
+  webhook: { id: 'webhook-id', path: 'whk_path', owner: '@owner:localhost' },
+};
 function operator(scope: string): ServiceRequester {
   return { kind: 'service', service: 'operator', scope, issuedAt: ISSUED_AT };
 }
@@ -138,6 +145,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       ['runPostDeployment', runPostDeployment, deploy],
       ['runWorkerRequest', runWorkerRequest, worker],
       ['applyStripeEvent', applyStripeEvent, stripe],
+      ['receiveWebhookDelivery', receiveWebhookDelivery, webhookSender],
       ['listSystemKeys', listSystemKeys, operator('system-keys')],
       ['showSystemKey', showSystemKey, operator('system-keys')],
       ['addSystemKey', addSystemKey, operator('system-keys')],
@@ -151,12 +159,14 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       ['readDataKeyStatus', readDataKeyStatus, operator('data-keys')],
       ['startReseal', startReseal, operator('data-keys')],
       ['startCodemodDryRuns', startCodemodDryRuns, operator('codemod')],
+      ['releaseCodemodNotices', releaseCodemodNotices, operator('codemod')],
     ];
     let everyone: Requester[] = [
       monitor,
       deploy,
       worker,
       stripe,
+      webhookSender,
       operator('system-keys'),
       operator('data-keys'),
       operator('codemod'),

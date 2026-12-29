@@ -10,7 +10,7 @@ import type {
   Unread,
 } from '../module-ir/types.ts';
 import { HelperTranslator } from '../translator/helpers.ts';
-import { asTrackedBxl } from '../translator/translate.ts';
+import { asTrackedBxl, type CaughtFallback } from '../translator/translate.ts';
 import {
   canonical,
   exportedRefOf,
@@ -46,6 +46,7 @@ interface ReadFormula {
   // What `{ as }` names, and its lineage when that is a class.
   as?: Target;
   shape?: Lineage;
+  caught?: CaughtFallback;
 }
 
 type RefOf = (target: Target) => CodeRef | undefined;
@@ -147,7 +148,7 @@ export class FormulaResolver {
     if (!formula || (await this.reasons(lineage, name)).length > 0) {
       return undefined;
     }
-    let { literal, helpers, analysis, as } = await this.#read(
+    let { literal, helpers, analysis, as, caught } = await this.#read(
       formula,
       resolved.field,
       ir,
@@ -163,6 +164,7 @@ export class FormulaResolver {
       ...(asRef ? { as: asRef } : {}),
       reads,
       ...(tainted ? { tainted } : {}),
+      ...(caught ? { caught } : {}),
     };
   }
 
@@ -241,6 +243,7 @@ export class FormulaResolver {
       helpers,
       ...analyzeFormula(literal, helpers, at),
       ...(await this.#shapeOf(as, ir)),
+      ...(translation.caught ? { caught: translation.caught } : {}),
     };
   }
 

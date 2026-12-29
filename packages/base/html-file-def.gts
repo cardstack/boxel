@@ -1,26 +1,10 @@
-import {
-  byteStreamToUint8Array,
-  extensionOfIdentifier,
-  nameWithoutExtension,
-} from '@cardstack/runtime-common';
+import { extractHtmlFileAttributes } from '@cardstack/runtime-common/file-extract/text';
 import FileCodeIcon from '@cardstack/boxel-icons/file-code';
 import { StringField, contains, field } from './card-api';
-import {
-  FileContentMismatchError,
-  FileDef,
-  type ByteStream,
-  type SerializedFile,
-} from './file-api';
+import { FileDef, type ByteStream, type SerializedFile } from './file-api';
 import { HtmlMetadataField } from './file-formats/metadata-fields';
 import { HtmlPreview } from './file-formats/html-preview';
-import {
-  extractHtmlExcerpt,
-  extractHtmlMetadata,
-  type HtmlDocumentMetadata,
-} from './html-meta-extractor';
-
-const HTML_EXTENSIONS = new Set(['.html', '.htm']);
-const EXCERPT_MAX_LENGTH = 500;
+import type { HtmlDocumentMetadata } from './html-meta-extractor';
 
 // A browser document, not a code file or a prose file: it has a rendered form
 // (safe inside a sandboxed frame) and an inspectable source form, and its
@@ -50,33 +34,7 @@ export class HtmlDef extends FileDef {
       htmlMetadata: HtmlDocumentMetadata;
     }>
   > {
-    let extension = extensionOfIdentifier(url);
-    if (!HTML_EXTENSIONS.has(extension)) {
-      throw new FileContentMismatchError(
-        `Expected HTML file extension, got "${extension || 'none'}"`,
-      );
-    }
-
-    let bytesPromise: Promise<Uint8Array> | undefined;
-    let memoizedStream = async () => {
-      bytesPromise ??= byteStreamToUint8Array(await getStream());
-      return bytesPromise;
-    };
-
-    let base = await super.extractAttributes(url, memoizedStream, options);
-    let bytes = await memoizedStream();
-    let text = new TextDecoder().decode(bytes);
-    let htmlMetadata = extractHtmlMetadata(text);
-    let fallbackTitle = nameWithoutExtension(base.name ?? '');
-
-    return {
-      ...base,
-      // `||`, not `??`: a file named bare `.html` leaves an empty-string
-      // fallback title, which must not persist as the title.
-      title: (htmlMetadata.documentTitle ?? fallbackTitle) || 'Untitled page',
-      excerpt: extractHtmlExcerpt(text, EXCERPT_MAX_LENGTH),
-      htmlMetadata,
-    };
+    return extractHtmlFileAttributes(url, getStream, options);
   }
 }
 

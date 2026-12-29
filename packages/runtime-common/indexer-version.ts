@@ -106,17 +106,26 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/translator',
   // What the Node definition builder stores for a module.
   'packages/runtime-common/node-definitions/build-entry.ts',
+  'packages/runtime-common/node-definitions/definition-hashes.ts',
   // The Node indexer's row computation, the serializers it runs, and what they
   // import beyond the above.
   'packages/runtime-common/node-indexer',
   'packages/runtime-common/serializers',
+  'packages/runtime-common/capture-name-url.ts',
   'packages/runtime-common/constants.ts',
   'packages/runtime-common/file-def-code-ref.ts',
   'packages/runtime-common/host-package-names.ts',
   'packages/runtime-common/internal-key.ts',
   'packages/runtime-common/paths.ts',
   'packages/runtime-common/relationship-utils.ts',
+  'packages/runtime-common/searchable-routes.ts',
   'packages/runtime-common/url.ts',
+  // The platform's file extractors, and what they import beyond the above.
+  'packages/runtime-common/file-extract',
+  'packages/runtime-common/file-meta-timestamps.ts',
+  'packages/runtime-common/file-name-extension.ts',
+  'packages/runtime-common/frontmatter-parse.ts',
+  'packages/runtime-common/infer-content-type.ts',
   // What its implementations of the base realm's computed fields run.
   'packages/runtime-common/bfm-card-references.ts',
   'packages/runtime-common/formats.ts',
@@ -154,8 +163,11 @@ export const INDEXER_VERSION_PACKAGES: readonly {
       'date-fns',
       'ember-source',
       'ethers',
+      'fflate',
       'lodash-es',
+      'mime-types',
       'super-fast-md5',
+      'yaml',
     ],
   },
 ];
