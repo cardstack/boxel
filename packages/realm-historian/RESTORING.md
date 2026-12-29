@@ -47,6 +47,12 @@ only in the account, cluster and file system, noted where they appear.
              (SELECT last_value FROM realm_change_events_seq_seq)));
   ```
 
+- **Recovery points that hold SHA-1 repos can't be restored.**
+  realm-historian writes only SHA-256 repos, and `scripts/restore.ts` refuses
+  a SHA-1 one. On staging, every recovery point taken before
+  2026-12-29 19:00 UTC holds only SHA-1 repos, which were then started over as
+  SHA-256 (`scripts/reset-sha1-history.ts`).
+
 ## How a lost repo shows up
 
 A realm whose repo can't be committed to (removed, corrupted, disk full) is
@@ -137,7 +143,9 @@ aws --profile cardstack-mfa backup list-recovery-points-by-resource \
   --query 'RecoveryPoints[].[CreationDate,Status,RecoveryPointArn]' --output text
 ```
 
-Use the newest `COMPLETED` one taken while the repo was healthy.
+Use the newest `COMPLETED` one taken while the repo was healthy, and after
+the realm's history was started over as SHA-256 (on staging, after
+2026-12-29 19:00 UTC).
 
 The vault's access policy, which AWS creates, denies `backup:StartRestoreJob`
 to everyone, so restores stay deliberate. Take that action out of the deny for

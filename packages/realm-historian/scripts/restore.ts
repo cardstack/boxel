@@ -40,6 +40,7 @@ import { PgAdapter } from '@cardstack/postgres';
 import { param, REALM_CHANGE_EVENTS_CHANNEL } from '@cardstack/runtime-common';
 import { HeadTree, pathStateAt, type PathState } from '../src/head-tree.ts';
 import {
+  isInOtherObjectFormat,
   parseJournalSeq,
   readMain,
   readRevisions,
@@ -128,6 +129,13 @@ try {
   }
 
   let gitDir = repoPath(historyRoot, realmId);
+  if (await isInOtherObjectFormat(gitDir)) {
+    throw new Refused(
+      `${gitDir} is a SHA-1 repo, which realm-historian no longer writes to. ` +
+        `Restore a recovery point taken after the realm's history was ` +
+        `started over as SHA-256.`,
+    );
+  }
   let head = await readMain(gitDir);
   if (!head) {
     throw new Refused(`${gitDir} has no refs/heads/main`);

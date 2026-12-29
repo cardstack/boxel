@@ -1262,7 +1262,7 @@ module('recorder', (hooks) => {
     assert.strictEqual(again.state, 'stalled', 'a stalled realm stays stalled');
   });
 
-  test('a realm whose repo is in the SHA-1 object format stalls, and nothing is written to the repo', async (assert) => {
+  test('a realm whose repo is in the SHA-1 object format stalls, nothing is written to the repo, and scripts/restore.ts refuses it', async (assert) => {
     execFileSync('git', [
       'init',
       '--quiet',
@@ -1289,6 +1289,11 @@ module('recorder', (hooks) => {
       (await git(gitDir, 'count-objects')).trim(),
       '0 objects, 0 kilobytes',
     );
+
+    let run = await restore();
+    assert.strictEqual(run.code, 1, 'a SHA-1 repo is refused');
+    assert.true(run.log.includes('is a SHA-1 repo'), run.log);
+    assert.strictEqual(await statusOf(), 'stalled');
   });
 
   test('a task that has lost the lease leaves a failing realm unstalled', async (assert) => {
