@@ -538,6 +538,26 @@ for (let ruleId of ['lint-source/too-large', 'lint-source/out-of-memory']) {
   });
 }
 
+test("a file linted without the modules it imports is saved and named in importsNotChecked, beside another file's findings", async () => {
+  let message = 'the modules it imports could not be read';
+  let { answer } = await create(
+    [
+      { path: 'person.gts', content: PERSON_GTS },
+      { path: 'pet.gts', content: PERSON_GTS },
+    ],
+    {
+      lint: async (input) =>
+        input.filename === 'person.gts'
+          ? { ...clean(input), importsNotChecked: message }
+          : syntaxFindings(input, 1),
+    },
+  );
+  assert.deepEqual(answer.importsNotChecked, [{ path: 'person.gts', message }]);
+  assert.equal(answer.notLinted, undefined);
+  assert.equal(answer.definitionSyntax.length, 1);
+  assert.match(answer.next, /lint found .* couldn't look up/);
+});
+
 test('a lint the realm refuses refuses the call, naming the file, and nothing is sent', async () => {
   let { answer, sent } = await create(
     [{ path: 'person.gts', content: PERSON_GTS }],

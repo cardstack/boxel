@@ -60,32 +60,32 @@ function nameOf(automation: WaitingAutomation): string {
   return automation.title ?? automation.id;
 }
 
-function printWaiting(waiting: WaitingApprovals): void {
+// The automations that wait, what changed in them and the code: what a person
+// compares with the approve page, so `approve` prints it before opening it.
+function waitingText(waiting: WaitingApprovals): string {
   let count = waiting.automations.length;
   if (count === 0) {
-    console.log('No automation in this workspace waits for your approval.');
-    return;
+    return 'No automation in this workspace waits for your approval.';
   }
-  console.log(
+  let lines = [
     `${count} ${count === 1 ? 'automation waits' : 'automations wait'} for your approval · code ${waiting.changes?.code ?? ''}`,
-  );
-  for (let automation of waiting.automations) {
-    console.log(`  ${nameOf(automation)}`);
-  }
+    ...waiting.automations.map((automation) => `  ${nameOf(automation)}`),
+  ];
   if (waiting.changes?.lines.length) {
-    console.log('Changed since your last approval:');
-    for (let line of waiting.changes.lines) {
-      console.log(`  • ${line}`);
-    }
+    lines.push(
+      'Changed since your last approval:',
+      ...waiting.changes.lines.map((line) => `  • ${line}`),
+    );
   }
-  console.log(
+  lines.push(
     `${DIM}One approval on the Boxel page covers all ${waiting.operations.length} ${waiting.operations.length === 1 ? 'call' : 'calls'} with your key.${RESET}`,
   );
   if (waiting.remaining > 0) {
-    console.log(
+    lines.push(
       `${DIM}Boxel asks for ${waiting.remaining} more ${waiting.remaining === 1 ? 'operation' : 'operations'} after this approval.${RESET}`,
     );
   }
+  return lines.join('\n');
 }
 
 export async function automationsChanges(
@@ -93,7 +93,7 @@ export async function automationsChanges(
 ): Promise<WaitingApprovals> {
   let ctx = context(options.json, options);
   let waiting = await waitingApprovals(ctx, options.realm);
-  emit(ctx, waiting, () => printWaiting(waiting));
+  emit(ctx, waiting, () => console.log(waitingText(waiting)));
   return waiting;
 }
 
@@ -124,9 +124,10 @@ export async function automationsApprove(
     return result;
   }
   let code = before.changes.code;
+  say(ctx, waitingText(before));
   say(
     ctx,
-    `Approve only if the Boxel page shows code ${code}. A different code means the page asks about something else.`,
+    `Approve only if the Boxel page shows these changes and code ${code}. A different code means the page asks about something else.`,
   );
   let outcome = await finishInSecureWindow(ctx, {
     page: 'approve',

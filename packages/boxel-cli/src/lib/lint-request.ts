@@ -43,6 +43,12 @@ export interface LintResult {
    * in `messages` is then at its line in `output`, not in the source.
    */
   definitionsNotChecked?: string;
+  /**
+   * Why the realm server couldn't look up the modules the source imports, so
+   * definition problems that only those show aren't in `messages`. Linting
+   * again may work.
+   */
+  importsNotChecked?: string;
 }
 
 /**
@@ -89,6 +95,7 @@ export async function requestLint(
       output: string;
       messages: LintMessage[];
       stage?: string;
+      importsNotChecked?: string;
     };
 
     return {
@@ -97,6 +104,9 @@ export async function requestLint(
       output: json.output,
       messages: json.messages,
       ...(json.stage ? { stage: json.stage } : {}),
+      ...(json.importsNotChecked
+        ? { importsNotChecked: json.importsNotChecked }
+        : {}),
     };
   } catch (err) {
     return {

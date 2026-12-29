@@ -106,6 +106,12 @@ export class Switch extends Component<SwitchSignature> {
           --_h: 1.44em;
           --_w: 2.4em;
           --_pad: 0.16em;
+          /* outlines the track and the thumb, since --input and --primary
+             can each be too faint against the page. 70% is about the
+             softest mix that keeps 3:1 on --background and --card in the
+             default theme, light and dark. */
+          --_edge: inset 0 0 0 1px
+            color-mix(in oklch, var(--muted-foreground) 70%, var(--background));
           position: relative;
           flex: none;
           box-sizing: border-box;
@@ -115,6 +121,7 @@ export class Switch extends Component<SwitchSignature> {
           background-color: var(--pretui-control-border, var(--input));
           cursor: pointer;
           border: 0;
+          box-shadow: var(--_edge);
           padding: 0;
           font-size: var(--pretui-size-m, 0.78rem);
           transition: background-color var(--pretui-dur-snap, 180ms)
@@ -145,7 +152,7 @@ export class Switch extends Component<SwitchSignature> {
           outline-offset: 2px;
         }
         .pretui-switch:active:not(:disabled) {
-          box-shadow: var(--shadow-inset);
+          box-shadow: var(--_edge), var(--shadow-inset);
         }
         .pretui-switch[data-state='checked'] {
           background-color: var(--primary);
@@ -174,10 +181,7 @@ export class Switch extends Component<SwitchSignature> {
           /* --background rather than --card, which in a dark theme sits
              too close to --input */
           background-color: var(--background);
-          /* the edge keeps the thumb visible in a theme whose --background
-             and --input meet; --foreground so it inverts in dark mode */
-          box-shadow: 0 0 0 1px
-            color-mix(in oklch, var(--foreground) 12%, transparent);
+          box-shadow: var(--_edge);
           transition: transform var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
         }

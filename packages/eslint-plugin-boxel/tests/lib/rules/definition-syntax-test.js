@@ -29,10 +29,16 @@ const NAME_CODES = [
   'helper-name-mismatch',
   'unknown-serializer',
   'with-key-mismatch',
+  'non-realm-definition',
 ];
 
 // One module for each reason code, with « » around what the rule reports.
 const REJECTED = {
+  'non-realm-definition': `
+    import { MoneyField } from '@acme/fields';
+    export class Order extends CardDef {
+      @field price = contains(«MoneyField»);
+    }`,
   'non-literal-extends': `
     export class Ticket extends «withTimestamps(CardDef)» {
       @field title = contains(StringField);
@@ -531,6 +537,33 @@ new RuleTester({ languageOptions }).run('definition-syntax', rule, {
         }
       `,
     },
+    // Nothing here says what another realm module declares.
+    {
+      name: 'classes from modules nothing looked up',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        import { Base, Range } from './base';
+        import { MoneyField } from 'https://cdn.example.com/money.js';
+        export class Order extends Base {
+          @field price = contains(MoneyField);
+          @field range = contains(Range, { computeVia: bxl(jq\`{}\`, { as: Range }) });
+        }
+      `,
+    },
+    // The parent a class shares with a definition holds the field.
+    {
+      name: 'an as that a card further down holds in a field',
+      filename: 'card.gts',
+      code: `${IMPORTS}
+        class Range extends FieldDef {}
+        class Ranged extends CardDef {
+          @field best = contains(FieldDef, { computeVia: bxl(jq\`{}\`, { as: Range }) });
+        }
+        export class Survey extends Ranged {
+          @field range = contains(Range);
+        }
+      `,
+    },
     // No formula passes the helper, and the other formulas aren't a field's.
     {
       name: 'a helper and a formula no field uses',
@@ -591,6 +624,57 @@ new RuleTester({ languageOptions }).run('definition-syntax', rule, {
         };
       }),
     ),
+    ...[
+      [
+        'a parent from a package',
+        `import { Base } from '@acme/cards';
+        export class Order extends «Base» { @field price = contains(NumberField); }`,
+        'non-realm-definition',
+      ],
+      [
+        'the parent of an enumField',
+        `import { Text } from '@acme/fields';
+        export const Status = markDefinition(enumField(«Text», { options: [] }));`,
+        'non-realm-definition',
+      ],
+      [
+        'the parent of an enumField in a field',
+        `import { Text } from '@acme/fields';
+        export class Order extends CardDef { @field status = contains(enumField(«Text», { options: [] })); }`,
+        'non-realm-definition',
+      ],
+      [
+        'a type that extends nothing',
+        `class Plain {}
+        export class Order extends CardDef { @field price = contains(«Plain»); }`,
+        'class-factory',
+      ],
+      [
+        'an as that nothing can name',
+        `class Range extends FieldDef {}
+        export class Survey extends CardDef {
+          @field best = contains(FieldDef, { computeVia: bxl(jq\`{}\`, «{ as: Range }») });
+        }`,
+        'bxl-options',
+      ],
+      [
+        'an as that names a component',
+        `import Component from '@glimmer/component';
+        export class Panel extends Component {}
+        export class Survey extends CardDef {
+          @field best = contains(FieldDef, { computeVia: bxl(jq\`{}\`, «{ as: Panel }») });
+        }`,
+        'bxl-options',
+      ],
+    ].map(([name, marked, messageId]) => {
+      let { source, span } = unmark(IMPORTS + marked);
+      return {
+        name,
+        filename: 'card.gts',
+        code: source,
+        errors: [{ messageId, ...span }],
+      };
+    }),
     {
       name: 'what is wrong beside an imported helper',
       filename: 'card.gts',
@@ -743,27 +827,174 @@ test('a message about a name says which names differ', () => {
   expect(messages[2]).toContain('Pass the helper as `netOf`');
 });
 
-test('a key is checked against an imported helper when its name was looked up', () => {
-  let source = `${IMPORTS}
-    import { netOf as net } from './money';
-    import * as money from './money';
-    export class Order extends CardDef {
-      @field a = contains(NumberField, { computeVia: bxl.with({ net })\`net(Price)\` });
-      @field b = contains(NumberField, { computeVia: bxl.with({ net: money.netOf })\`net(Price)\` });
-      @field c = contains(NumberField, { computeVia: bxl.with({ netOf: net })\`netOf(Price)\` });
-      @field d = contains(NumberField, { computeVia: bxl.with({ x: money.unknown })\`x(Price)\` });
-    }`;
-  let lint = () => lintAt('browser-fallback', source);
-  expect(lint()).toEqual([]);
-  let messages = plugin.utils.withHelperNames(
-    { './money netOf': 'netOf' },
-    lint,
-  );
-  expect(messages.map(({ messageId, line }) => [messageId, line])).toEqual([
-    ['with-key-mismatch', positionAt(source, source.indexOf('@field a')).line],
-    ['with-key-mismatch', positionAt(source, source.indexOf('@field b')).line],
+test('what was looked up about an import is reported where this module uses it', () => {
+  let helper = (source, exported = 'netOf', defName = exported) => ({
+    kind: 'helper',
+    moduleURL: 'https://realm.example/other',
+    helper: {
+      exported,
+      defName,
+      mode: 'jq',
+      source,
+      span: { start: 0, end: 9999 },
+    },
+  });
+  let fn = { kind: 'other' };
+  let card = { kind: 'class', isDefinition: true, end: 'base-def' };
+  // Each use of the imports `x` and `y` from './other', with « » around what is
+  // reported.
+  let cases = [
+    [
+      'bxl.with({ «net: x» })`net(Price)`',
+      'with-key-mismatch',
+      { x: helper('def netOf(n): n;') },
+    ],
+    [
+      'bxl.with({ «net: ns.x» })`net(Price)`',
+      'with-key-mismatch',
+      { x: helper('def netOf(n): n;') },
+    ],
+    [
+      'bxl.with({ netOf: x })`netOf(Price)`',
+      undefined,
+      { x: helper('def netOf(n): n;') },
+    ],
+    ['bxl.with({ netOf: x })`netOf(Price)`', undefined, {}],
+    [
+      'bxl.with({ netOf: x })`«netOf»(Price; 2)`',
+      'unknown-helper',
+      { x: helper('def netOf(n): n;') },
+    ],
+    [
+      'bxl.with({ «netOf: x» })`netOf(Price)`',
+      'derive-call-banned',
+      { x: helper('def netOf(n): now;') },
+    ],
+    [
+      'bxl.with({ «netOf: x» })`netOf(Price)`',
+      'bxl-syntax',
+      { x: helper('def netOf(n): (n;') },
+    ],
+    [
+      'bxl.with({ «netOf: x» })`netOf(Price)`',
+      'recursive-helper',
+      { x: helper('def netOf(n): netOf(n);') },
+    ],
+    [
+      'bxl.with({ «netOf: x» })`netOf(Price)`',
+      'unknown-helper',
+      { x: helper('def netOf(n): fee(n);') },
+    ],
+    [
+      'bxl.with({ «netOf: x» })`netOf(Price)`',
+      'helper-not-one-def',
+      { x: helper('def netOf(n): n; def b: 1;') },
+    ],
+    [
+      'bxl.with({ «twice: x» })`twice(Price)`',
+      'helper-not-one-def',
+      { x: helper('def net(n): n; net(.price)', 'twice', 'net') },
+    ],
+    [
+      'bxl.with({ «sum: x» })`sum(Price; 1)`',
+      'helper-shadows-builtin',
+      { x: helper('def sum(a; b): a;', 'sum') },
+    ],
+    ['bxl.with({ «netOf: x» })`netOf(Price)`', 'helper-not-one-def', { x: fn }],
+    [
+      'bxl.with({ «netOf: x» })`netOf(Price)`',
+      'helper-not-one-def',
+      { x: card },
+    ],
+    // Its own module reports the helper's name.
+    [
+      'bxl.with({ net: x })`net(Price)`',
+      undefined,
+      { x: helper('def netOf(n): n;', 'net', 'netOf') },
+    ],
+    ['bxl(jq`{}`, «{ as: x }»)', 'bxl-options', { x: fn }],
+    [
+      'bxl(jq`{}`, «{ as: ns.x }»)',
+      'bxl-options',
+      { x: { ...card, isDefinition: false, end: 'non-realm' } },
+    ],
+    ['bxl(jq`{}`, { as: x })', undefined, { x: card }],
+    ['bxl(jq`{}`, { as: x })', undefined, {}],
+  ].map(([formula, ...rest]) => [
+    `export class Order extends CardDef {
+      @field net = contains(NumberField, { computeVia: ${formula} });
+    }`,
+    ...rest,
   ]);
-  expect(lint()).toEqual([]);
+  for (let [target, code] of [
+    [{ kind: 'non-realm' }, 'non-realm-definition'],
+    [{ ...card, end: 'non-realm' }, 'non-realm-definition'],
+    [fn, 'class-factory'],
+    [{ ...card, end: 'other' }, 'class-factory'],
+    [card, undefined],
+    // The marker in the other module says why.
+    [{ ...card, end: 'unread' }, undefined],
+    [{ kind: 'base-def' }, undefined],
+  ]) {
+    cases.push(
+      [
+        `export class Order extends CardDef { @field a = contains(«x»); }`,
+        code,
+        { x: target },
+      ],
+      [
+        `export class Order extends «x» { @field a = contains(NumberField); }`,
+        code,
+        { x: target },
+      ],
+    );
+  }
+  // A class with nothing of a definition's in it, whose parent isn't one.
+  let panel = `export class Panel extends x { static icon = makeIcon(); }`;
+  cases.push(
+    [
+      panel,
+      undefined,
+      { x: { ...card, isDefinition: false, end: 'non-realm' } },
+    ],
+    [
+      `export class Panel extends x { «static icon = makeIcon();» }`,
+      'non-literal-icon',
+      {},
+    ],
+  );
+  for (let [marked, code, found] of cases) {
+    let { source, span } = unmark(`${IMPORTS}
+      import { x, y } from './other';
+      import * as ns from './other';
+      ${marked}`);
+    let targets = Object.fromEntries(
+      Object.entries(found).map(([name, target]) => [
+        `./other ${name}`,
+        target,
+      ]),
+    );
+    let messages = plugin.utils.withImportedTargets(targets, () =>
+      lintAt('browser-fallback', source),
+    );
+    let name = `${marked} with ${JSON.stringify(found)}`;
+    expect(
+      messages.map(({ messageId, line, column, endLine, endColumn }) => ({
+        messageId,
+        line,
+        column,
+        endLine,
+        endColumn,
+      })),
+      name,
+    ).toEqual(code ? [{ messageId: code, ...span }] : []);
+    expect(messages[0]?.message ?? '', name).not.toMatch(/\{\{|undefined/);
+    if (code === 'derive-call-banned') {
+      expect(messages[0].message).toContain(
+        "In the helper `netOf`: A computed field can't call `now`",
+      );
+    }
+  }
 });
 
 // What a formula computes for a card, run as the browser runs it: as JavaScript

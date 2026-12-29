@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import Module from 'node:module';
 import { delimiter, extname, resolve } from 'node:path';
 
-import type { ImportedHelperNames } from '../definition-resolver/helper-names.ts';
+import type { ImportedTargets } from '../definition-resolver/imported-targets.ts';
 import type { LintMessage, LintResult } from './lint.ts';
 
 import { resolvePrettierConfig } from '../prettier-config.ts';
@@ -112,7 +112,9 @@ export async function loadEngines(
 interface LoadedESLint {
   eslint: any;
   // The plugin's, for the rule that checks what a module imports.
-  withHelperNames<T>(names: ImportedHelperNames | undefined, lint: () => T): T;
+  withImportedTargets<T>(names: ImportedTargets | undefined, lint: () => T): T;
+  // The plugin's, for `no-unused-imports` in a final source (`LintArgs.final`).
+  withFinalSource<T>(lint: () => T): T;
   definitionReferenceURL(code: string): string;
 }
 
@@ -138,6 +140,11 @@ async function initESLint(): Promise<LoadedESLint> {
   );
   const importMappings = (importMappingConfig.default ?? importMappingConfig)
     .importMappings;
+  const invokablesConfig = await import(
+    // @ts-ignore no types for the invokables config
+    /* webpackIgnore: true */ '../etc/eslint/missing-invokables-config.js'
+  );
+  const { invokables } = invokablesConfig.default ?? invokablesConfig;
   // The `callApi` rules run lowering's own code, which reaches all of
   // runtime-common and BXL. The specifier is computed so that a package
   // type-checking this engine from outside (postgres, with an older `lib`)
@@ -205,17 +212,27 @@ async function initESLint(): Promise<LoadedESLint> {
         ],
         '@cardstack/boxel/no-duplicate-imports': 'error',
         // Generated card code routinely carries unused imports (the import
-        // block streams before the template, so plans drift). Removing them
-        // is safe to automate: if a usage appears later, the
-        // missing-card-api-import rule re-injects the import. Unused
+        // block streams before the template, so plans drift), and each one
+        // reported is a fix round. Each save is linted on its own, so an
+        // import may be unused only until a later edit uses it. The rule
+        // removes only the imports the inject rules put back when a usage
+        // appears (`restorableImports`); an invokable comes back only from a
+        // use inside `<template>`. Any other unused import, such as a
+        // sibling module or a Pret UI component, is kept and not reported.
+        // The card compiler drops an import none of whose bindings is used,
+        // so a kept import doesn't evaluate its module until something uses
+        // it; a module imported for its effects alone is imported bare. A
+        // final source (`LintArgs.final`, as a submission is linted) has no
+        // edit to come, so there every unused import is removed. Unused
         // *variables* stay reported via @typescript-eslint/no-unused-vars —
-        // deleting those would change behavior. Whole declarations are
-        // deleted only for platform module namespaces that are known
-        // side-effect-free; any other module keeps a bare side-effect
-        // import so its top-level code still runs.
+        // deleting those would change behavior. A removed declaration is
+        // deleted whole only for platform module namespaces that are known
+        // side-effect-free; any other module keeps a bare side-effect import
+        // so its top-level code still runs.
         '@cardstack/boxel/no-unused-imports': [
           'error',
           {
+            restorableImports: { ...importMappings, ...invokables },
             sideEffectFreeModules: [
               '@cardstack/base/*',
               // eslint-disable-next-line @cardstack/boxel/no-url-form-base-imports -- recognizes legacy alias imports in submitted code
@@ -301,7 +318,8 @@ export async function lintOne(
   source: string,
   filename: string,
   onPass: (pass: LintPass) => void = () => {},
-  helperNames?: ImportedHelperNames,
+  importedTargets?: ImportedTargets,
+  final?: boolean,
 ): Promise<LintResult> {
   const ext = extname(filename).toLowerCase();
   const messages: LintMessage[] = [];
@@ -312,7 +330,7 @@ export async function lintOne(
   if (ESLINT_EXTENSIONS.has(ext)) {
     // 1. ESLint autofix — dedup imports, inject missing card-api imports,
     //    resolve template invokables, etc.
-    const fixed = await runESLint(working, filename, helperNames);
+    const fixed = await runESLint(working, filename, importedTargets, final);
     onPass('eslint-fix');
     if (typeof fixed.output === 'string' && fixed.output !== working) {
       working = fixed.output;
@@ -327,7 +345,7 @@ export async function lintOne(
     }
     // 3. Settle any fixes Prettier's reflow re-triggered, and collect the
     //    residual messages against the final formatted output.
-    const settled = await runESLint(working, filename, helperNames);
+    const settled = await runESLint(working, filename, importedTargets, final);
     onPass('eslint-settle');
     if (typeof settled.output === 'string' && settled.output !== working) {
       working = settled.output;
@@ -348,7 +366,12 @@ export async function lintOne(
       // The fixes can move the code ESLint reported on, so its messages are
       // collected again from the source this lint returns.
       if (eslintMessages.length > 0) {
-        const moved = await runESLint(working, filename, helperNames);
+        const moved = await runESLint(
+          working,
+          filename,
+          importedTargets,
+          final,
+        );
         onPass('eslint-settle');
         working = moved.output ?? working;
         eslintMessages = moved.messages;
@@ -387,13 +410,13 @@ export async function lintOne(
 export async function checkDefinitions(
   source: string,
   filename: string,
-  helperNames?: ImportedHelperNames,
+  importedTargets?: ImportedTargets,
 ): Promise<LintResult> {
   const messages: LintMessage[] = [];
   if (ESLINT_EXTENSIONS.has(extname(filename).toLowerCase())) {
     const { definitionReferenceURL } = await getESLint();
     const found = await checkingDefinitions.run(true, () =>
-      runESLint(source, filename, helperNames),
+      runESLint(source, filename, importedTargets),
     );
     // Definitions are recognized by what the module imports, so without an
     // import that a lint would add, problems are missed or misreported.
@@ -516,17 +539,19 @@ function toLintMessage(m: Linter.LintMessage): LintMessage {
 async function runESLint(
   source: string,
   filename: string,
-  helperNames: ImportedHelperNames | undefined,
+  importedTargets: ImportedTargets | undefined,
+  final?: boolean,
 ): Promise<{ output?: string; messages: Linter.LintMessage[] }> {
-  const { eslint, withHelperNames } = await getESLint();
+  const { eslint, withImportedTargets, withFinalSource } = await getESLint();
   let filePath = resolve(LINT_ANCHOR, filename);
   // Host config has no .gjs parser override; lint as .gts (same parser).
   if (filePath.endsWith('.gjs')) {
     filePath = `${filePath.slice(0, -4)}.gts`;
   }
   try {
-    const results = await withHelperNames(helperNames, () =>
-      eslint.lintText(source, { filePath }),
+    const lint = () => eslint.lintText(source, { filePath });
+    const results = await withImportedTargets(importedTargets, () =>
+      final ? withFinalSource(lint) : lint(),
     );
     const r = results[0] ?? {};
     return { output: r.output, messages: r.messages ?? [] };

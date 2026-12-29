@@ -2614,8 +2614,9 @@ export default class MatrixService extends Service {
         },
       };
     }
+    let response;
     try {
-      return await this.sendEvent(
+      response = await this.sendEvent(
         params.roomId,
         APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
         content,
@@ -2628,6 +2629,18 @@ export default class MatrixService extends Service {
         { cause: e },
       );
     }
+    // The result is in the room: a failure to record that must not read as a
+    // failed send, which would offer a Retry that sends a second result.
+    try {
+      this.clientTelemetry.toolCalls.answered(
+        params.roomId,
+        params.toolCallId,
+        params.status,
+      );
+    } catch {
+      // ignore: telemetry loss is acceptable.
+    }
+    return response;
   }
 
   async uploadFiles(files: FileDef[]) {

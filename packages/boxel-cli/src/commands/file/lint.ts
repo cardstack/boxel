@@ -17,6 +17,7 @@ import {
   definitionsNotCheckedNote,
   fixableMark,
   fixableNote,
+  importsNotCheckedNote,
 } from '../../lib/definition-problem-text.ts';
 import {
   requestLint,
@@ -72,14 +73,15 @@ export async function lintAsWritten(
   let check = await checkDefinitions(target.pm, target.realmUrl, [
     { path: filename, source },
   ]);
-  let { messages, notChecked } = withCheckedDefinitions(
-    result.messages ?? [],
+  let { messages, importsNotChecked, notChecked } = withCheckedDefinitions(
+    result,
     filename,
     check,
   );
   return {
     ...result,
     messages,
+    importsNotChecked,
     ...(check.stage ? { stage: check.stage } : {}),
     ...(notChecked ? { definitionsNotChecked: notChecked } : {}),
   };
@@ -227,6 +229,11 @@ export function registerLintCommand(parent: Command): void {
         if (notChecked) {
           console.error(notChecked);
         }
+      }
+      if (result.importsNotChecked) {
+        console.error(
+          importsNotCheckedNote(filePath, result.importsNotChecked),
+        );
       }
 
       if (messages.length === 0) {

@@ -77,11 +77,18 @@ export default class KeyboardCursor {
     this.keyboardEngaged = false;
   };
 
-  // Focus anywhere in an item, a tile's star or menu or a story's buttons
-  // included, moves the cursor there, so the ring never marks one item while
-  // another has focus.
+  // Focus on an item or its controls, a tile's star or menu button or a
+  // story's buttons included, moves the cursor there. Rows in an open menu are
+  // the exception.
   onFocusIn = (event: Event) => {
     let target = event.target as HTMLElement;
+    // An opening menu focuses a row while it renders, when a write would trip
+    // the backtracking-rerender assertion. The cursor moves when the menu's
+    // button takes focus, as it does when the menu closes from the keyboard
+    // or on a choice.
+    if (target.closest('[data-menu-panel]')) {
+      return;
+    }
     let item =
       target.closest<HTMLElement>('[data-nav-index]') ??
       target

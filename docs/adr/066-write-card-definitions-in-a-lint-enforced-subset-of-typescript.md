@@ -8,7 +8,7 @@ scope:
   - packages/eslint-plugin-boxel/lib/rules/definition-*.js
   - packages/eslint-plugin-boxel/lib/utils/bxl-string-form.js
   - packages/eslint-plugin-boxel/lib/utils/definition-reference.js
-  - packages/eslint-plugin-boxel/lib/utils/helper-names.js
+  - packages/eslint-plugin-boxel/lib/utils/imported-targets.js
   - packages/runtime-common/tasks/lint*.ts
   - packages/runtime-common/etc/indexing-stage.cjs
   - packages/runtime-common/realm.ts
@@ -250,7 +250,8 @@ for it. The codes have these owners:
   `with-key-mismatch`, `unknown-helper`, `recursive-helper`, `bxl-syntax` and
   the `derive` profile's codes, and `bxl-options` for an `as` that names no
   definition it can refer to. Lint SHOULD report them too, as far as the
-  module it reads shows them. It MUST decide what is wrong in a formula with
+  module it reads, and the modules it can look up from there, show them. It
+  MUST decide what is wrong in a formula with
   the resolver's own code, and MUST NOT report one that a helper it can't
   read could make valid.
 - **Translator:** why a JavaScript `computeVia`, or a function it calls,

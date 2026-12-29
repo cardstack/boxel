@@ -12,6 +12,7 @@ import {
   setupAutomationView,
   AUTOMATION,
   ACTIVE,
+  automationJSON,
   openIsolated,
   openFormat,
   text,
@@ -35,6 +36,20 @@ module('Acceptance | automation view | key approvals', function (hooks) {
       return 'opened';
     };
   });
+
+  // A read still held when an assertion fails would keep the test from
+  // settling, and hang the run.
+  let answerReads: (() => void) | undefined;
+  hooks.afterEach(() => answerReads?.());
+
+  function holdReads() {
+    view.holdApprovalReads = new Promise((resolve) => {
+      answerReads = () => {
+        view.holdApprovalReads = undefined;
+        resolve();
+      };
+    });
+  }
 
   const INBOX_MODULE = `${testRealmURL}inbox`;
   const ME = '@testuser:localhost';
@@ -197,6 +212,27 @@ module('Acceptance | automation view | key approvals', function (hooks) {
       ),
       slotText('userKey'),
     );
+    let section = '[data-test-automation-key-approvals]';
+    assert
+      .dom(`${section} [data-test-automation-approval-code]`)
+      .hasText(
+        'K7-4QF',
+        'the code the popup asks the viewer to match shows before it opens',
+      );
+    assert.deepEqual(
+      [
+        ...document.querySelectorAll(
+          `${section} [data-test-automation-approval-line]`,
+        ),
+      ].map((line) => line.textContent?.trim()),
+      ['First approval', 'New call: Inbox list'],
+      'and so do the changes',
+    );
+    assert.true(
+      view.askedApprovals.every((automation) => automation === AUTOMATION),
+      'the code asked for covers only the automation the popup opens for',
+    );
+    assert.deepEqual(opened, [], 'nothing opens until the viewer asks');
     await click('[data-test-automation-key-approval-fix="approve"]');
     await waitUntil(() => opened.length > 0, { timeout: 10000 });
     assert.true(opened[0].includes('/approve'), opened[0]);
@@ -232,6 +268,249 @@ module('Acceptance | automation view | key approvals', function (hooks) {
     assert
       .dom('[data-test-automation-key-approvals-window-blocked]')
       .doesNotExist('a failed opening replaces the blocked state');
+  });
+
+  const APPROVE = '[data-test-automation-key-approval-fix="approve"]';
+
+  function waitingOnViewer() {
+    return {
+      status: 200,
+      attributes: withApprovals([
+        operationWith('list', [
+          {
+            slot: 'userKey',
+            kind: 'userKey',
+            state: 'waiting',
+            viewerIsKeyOwner: true,
+            keyOwner: ME,
+            fix: 'approve',
+          },
+        ]),
+      ]),
+    };
+  }
+
+  function automationEdited() {
+    view.mockMatrixUtils.simulateRemoteMessage(
+      view.mockMatrixUtils.getRoomIdForRealmAndUser(testRealmURL, ME),
+      testRealmInfo.realmUserId!,
+      {
+        eventName: 'automation',
+        automation: AUTOMATION,
+        realmURL: testRealmURL,
+      },
+      { type: APP_BOXEL_REALM_EVENT_TYPE },
+    );
+  }
+
+  test('an automation whose file name has a space and an accent shows its code', async function (assert) {
+    await view.realm.write(
+      'automations/my café.json',
+      JSON.stringify(automationJSON),
+    );
+    view.answer = waitingOnViewer();
+    await openIsolated(new URL('automations/my café', testRealmURL).href);
+    await waitFor(APPROVE, { timeout: 10000 });
+    assert.dom('[data-test-automation-approval-code]').hasText('K7-4QF');
+    assert.dom('[data-test-automation-approval-failure]').doesNotExist();
+  });
+
+  test('no code shows when the answer covers other automations, or the realm server lists none to the viewer', async function (assert) {
+    view.alsoWaiting = `${testRealmURL}automations/denver`;
+    view.answer = waitingOnViewer();
+    await openIsolated();
+    await waitFor('[data-test-automation-approval-failure]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-approval-failure]')
+      .includesText('older version of Boxel');
+    assert.dom('[data-test-automation-approval-code]').doesNotExist();
+    assert.dom(APPROVE).doesNotExist();
+
+    view.alsoWaiting = undefined;
+    view.approval = { status: 404 };
+    await click('[data-test-automation-approval-retry]');
+    await waitUntil(
+      () =>
+        text('[data-test-automation-approval-failure]')?.includes(
+          'The realm server didn’t list your approvals',
+        ),
+      { timeout: 10000 },
+    );
+    assert
+      .dom('[data-test-automation-approval-none]')
+      .doesNotExist('a refusal doesn’t read as nothing to approve');
+  });
+
+  test('Approve pressed while the code is read again opens the popup only when the code still holds', async function (assert) {
+    view.answer = waitingOnViewer();
+    await openIsolated();
+    await waitFor(APPROVE, { timeout: 10000 });
+    let editedAndPressed = async () => {
+      let reads = view.askedApprovals.length;
+      automationEdited();
+      await waitUntil(() => view.askedApprovals.length > reads, {
+        timeout: 10000,
+      });
+      document.querySelector<HTMLElement>(APPROVE)!.click();
+      await waitFor(`${APPROVE}[aria-disabled="true"]`, { timeout: 10000 });
+    };
+
+    assert.dom('[data-test-automation-approval-changed]').hasNoText();
+
+    holdReads();
+    view.approval = { lines: ['New call: Inbox send'], code: 'FG-HJK' };
+    await editedAndPressed();
+    answerReads?.();
+    await waitFor(`${APPROVE}:not([aria-disabled])`, { timeout: 10000 });
+    assert.dom('[data-test-automation-approval-code]').hasText('FG-HJK');
+    assert.deepEqual(opened, [], 'no popup opens for the code that left');
+    assert
+      .dom('[data-test-automation-approval-changed]')
+      .includesText('the popup didn’t open', 'the press isn’t left unanswered');
+
+    holdReads();
+    await editedAndPressed();
+    assert.deepEqual(opened, [], 'the press waits for the read');
+    answerReads?.();
+    await waitUntil(() => opened.length > 0, { timeout: 10000 });
+    assert.strictEqual(opened.length, 1, 'the same code opens the popup');
+  });
+
+  test('Approve reads the code again on each press, since a call’s request can change with no event for the automation', async function (assert) {
+    view.answer = waitingOnViewer();
+    await openIsolated();
+    await waitFor(APPROVE, { timeout: 10000 });
+    assert.dom('[data-test-automation-approval-code]').hasText('K7-4QF');
+
+    view.approval = { lines: ['Request changed: Inbox list'], code: 'FG-HJK' };
+    await click(APPROVE);
+    await waitFor(`${APPROVE}:not([aria-disabled])`, { timeout: 10000 });
+    assert.deepEqual(opened, [], 'no popup opens beside the old code');
+    assert.dom('[data-test-automation-approval-code]').hasText('FG-HJK');
+    assert
+      .dom('[data-test-automation-approval-line]')
+      .hasText('Request changed: Inbox list');
+    assert
+      .dom('[data-test-automation-approval-changed]')
+      .includesText('the popup didn’t open');
+
+    await click(APPROVE);
+    await waitUntil(() => opened.length > 0, { timeout: 10000 });
+    assert.strictEqual(opened.length, 1, 'the code now shown opens the popup');
+    assert.dom('[data-test-automation-approval-changed]').hasNoText();
+  });
+
+  test('a run that moves reads no code again, and a request that comes back never starts with the code already approved', async function (assert) {
+    view.answer = waitingOnViewer();
+    await openIsolated();
+    await waitFor(APPROVE, { timeout: 10000 });
+    let codeReads = view.askedApprovals.length;
+    let statusReads = view.askedKeyApprovals.length;
+    view.mockMatrixUtils.simulateRemoteMessage(
+      view.mockMatrixUtils.getRoomIdForRealmAndUser(testRealmURL, ME),
+      testRealmInfo.realmUserId!,
+      {
+        eventName: 'job',
+        automation: AUTOMATION,
+        realmURL: testRealmURL,
+        runId: 'run-live',
+        state: 'running',
+        step: 'script',
+        milestone: null,
+      },
+      { type: APP_BOXEL_REALM_EVENT_TYPE },
+    );
+    await waitUntil(() => view.askedKeyApprovals.length > statusReads, {
+      timeout: 10000,
+    });
+    await settled();
+    assert.strictEqual(view.askedApprovals.length, codeReads);
+
+    view.answer = {
+      status: 200,
+      attributes: withApprovals(
+        [
+          {
+            ...operationWith('list', [
+              {
+                slot: 'userKey',
+                kind: 'userKey',
+                state: 'approved',
+                viewerIsKeyOwner: true,
+                keyOwner: ME,
+                approvedAt: '2030-01-01T09:00:00.000Z',
+              },
+            ]),
+            state: 'approved',
+          },
+        ],
+        { approved: true, state: 'active' },
+      ),
+    };
+    automationEdited();
+    await waitFor('[data-test-automation-key-approval-state="approved"]', {
+      timeout: 10000,
+    });
+    assert.dom('[data-test-automation-approval-code]').doesNotExist();
+
+    holdReads();
+    codeReads = view.askedApprovals.length;
+    view.answer = waitingOnViewer();
+    view.approval = { lines: ['New call: Inbox send'], code: 'FG-HJK' };
+    automationEdited();
+    await waitUntil(() => view.askedApprovals.length > codeReads, {
+      timeout: 10000,
+    });
+    await waitFor('[data-test-automation-key-approval-state="waiting"]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-approval-code]')
+      .doesNotExist('the code already approved doesn’t come back');
+    assert.dom(APPROVE).doesNotExist();
+    answerReads?.();
+    await waitFor(APPROVE, { timeout: 10000 });
+    assert.dom('[data-test-automation-approval-code]').hasText('FG-HJK');
+  });
+
+  test('no approve button without a code to compare: a failed read offers another, an edit shows the new code, and nothing to give says so', async function (assert) {
+    view.approval = { status: 500 };
+    view.answer = waitingOnViewer();
+    await openIsolated();
+    await waitFor('[data-test-automation-approval-failure]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-key-approval-fix="approve"]')
+      .doesNotExist('the popup can’t open with nothing to match it with');
+    view.approval = { lines: ['First approval'], code: 'AB-CDE' };
+    await click('[data-test-automation-approval-retry]');
+    await waitFor('[data-test-automation-key-approval-fix="approve"]', {
+      timeout: 10000,
+    });
+    assert.dom('[data-test-automation-approval-code]').hasText('AB-CDE');
+    assert
+      .dom('[data-test-automation-approval-request]')
+      .isFocused('focus moves from Try again, which left, to what it read');
+
+    view.approval = { lines: ['New call: Inbox send'], code: 'FG-HJK' };
+    automationEdited();
+    await waitUntil(
+      () => text('[data-test-automation-approval-code]')?.trim() === 'FG-HJK',
+      { timeout: 10000 },
+    );
+    assert
+      .dom('[data-test-automation-approval-line]')
+      .hasText('New call: Inbox send');
+
+    view.approval = undefined;
+    automationEdited();
+    await waitFor('[data-test-automation-approval-none]', { timeout: 10000 });
+    assert
+      .dom('[data-test-automation-key-approval-fix="approve"]')
+      .doesNotExist('nor when the viewer has no approval to give');
   });
 
   test('a row fix the browser blocks: the blocked callout names the row’s button', async function (assert) {

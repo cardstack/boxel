@@ -6,9 +6,11 @@
 //
 // Lint reads the source it is sent, under the file name it is sent with, which
 // picks the parser and is the path its relative imports start from. Of other
-// modules it reads only those that declare the BXL helpers the source imports,
-// as the caller may read them. It writes nothing. A source that is empty, or only
-// whitespace, is refused (`empty-lint-source`).
+// modules it reads only those that the source's card and field definitions take
+// their parents, field types and BXL helpers from, as the caller may read them.
+// A lint in an automation run reads none, since the run's own writes are staged.
+// It writes nothing. A source that is empty, or only whitespace, is refused
+// (`empty-lint-source`).
 
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';

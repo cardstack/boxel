@@ -184,7 +184,6 @@ import {
 } from '../lib/realm-runner/transform';
 import { STOPPED_BY_USER } from '../lib/realm-runner/types';
 import { canonicalRealmIdentifier } from '../lib/realm-utils';
-import { secureWindowURL } from '../lib/secure-window';
 import { loadSkillSource } from '../lib/skill-tools';
 import {
   captureDeadline,
@@ -247,7 +246,6 @@ import type OperatorModeStateService from '../services/operator-mode-state-servi
 import type RealmService from '../services/realm';
 import type RealmServerService from '../services/realm-server';
 import type RecentFilesService from '../services/recent-files-service';
-import type SecureWindowService from '../services/secure-window';
 import type StoreService from '../services/store';
 import type ToolService from '../services/tool-service';
 import type Base64ImageFieldType from '@cardstack/base/base64-image';
@@ -4799,7 +4797,6 @@ export default class RunRealmCodeTool extends HostBaseTool<
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
   @service declare private recentFilesService: RecentFilesService;
-  @service declare private secureWindow: SecureWindowService;
   @service declare private store: StoreService;
   @service declare private toolService: ToolService;
 
@@ -4900,12 +4897,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'realm?) answers { path, bytes, text?, truncated? } for one file a ' +
     'Preview staged, passing the realm stagedFiles names for a file in ' +
     'another workspace. switchOn answers ' +
-    '{ state, nextRun, keyApprovals: { approved, secureWindow?, forYou, ' +
-    'byOthers, needShare, suspended } }: the Boxel popup opens for the ' +
-    'approvals in forYou, and secureWindow says whether the popup opened ' +
-    '("opened") or the browser blocked the popup ("blocked"); on ' +
-    '"blocked", tell the user to click "Open the popup" in the dialog the ' +
-    'app shows; ' +
+    '{ state, nextRun, keyApprovals: { approved, forYou, ' +
+    'byOthers, needShare, suspended } } and opens no popup: when forYou ' +
+    'names any approval, call list-waiting-automation-approvals for the ' +
+    'workspace, explain its changes and quote its code in the chat, and ' +
+    'then open the popup with open-secure-window; ' +
     'tell the person who must approve each one in byOthers, that a realm ' +
     'administrator must share a key for each operation in needShare, that ' +
     'each share in suspended waits for its owner to resume the share, and ' +
@@ -5178,8 +5174,10 @@ export default class RunRealmCodeTool extends HostBaseTool<
   }
 
   // Switches the automation on for the person, who becomes its payer, at the
-  // monthly cap the person confirmed. Key approvals the person can give open in the secure
-  // window; the answer names who gives the rest.
+  // monthly cap the person confirmed. The answer names who gives each missing
+  // key approval. It opens no popup for the person's own: the popup asks them
+  // to match a code, so the assistant quotes the code first
+  // (`list-waiting-automation-approvals`, ADR 039 §1.3).
   private async switchOn(
     io: AutomationIO,
     confirmation: AutomationConfirmation,
@@ -5203,17 +5201,6 @@ export default class RunRealmCodeTool extends HostBaseTool<
     }
     let attributes = answer.data.attributes ?? {};
     let approvals = keyApprovalReport(answer.meta?.keyApprovals);
-    let secureWindow: string | undefined;
-    if (approvals.forYou.length > 0) {
-      secureWindow = this.secureWindow.open(
-        secureWindowURL({
-          mode: 'approve',
-          automation: cardURL,
-          reason:
-            'Approve the keys the automation calls with, so the automation can run',
-        }),
-      );
-    }
     return {
       automation: cardURL,
       state: attributes.state,
@@ -5222,9 +5209,6 @@ export default class RunRealmCodeTool extends HostBaseTool<
       estimatedCredits: answer.meta?.estimate?.credits,
       keyApprovals: {
         approved: approvals.approved,
-        // The popup opened ("opened"), or the browser blocked the popup and
-        // the app shows the person an "Open the popup" button ("blocked").
-        ...(secureWindow ? { secureWindow } : {}),
         forYou: approvals.forYou,
         byOthers: approvals.byOthers,
         needShare: approvals.needShare,

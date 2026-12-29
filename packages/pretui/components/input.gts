@@ -21,8 +21,9 @@ export interface InputSignature {
     helperText?: string;
     /** additive — error line under the control; renders while @invalid */
     errorMessage?: string;
-    /** additive — announce the error line when it appears; only for errors
-     * set on a discrete commit, such as a submit, not while the user types */
+    /** additive — announce the error line when it appears; for an error
+     * set on a commit, or one of a few fixed messages shown while an entry is
+     * invalid, never for text that changes with each keystroke */
     announceErrors?: boolean;
     /** additive — the id (or ids) of elements that describe the control, such
      * as a note under it; read with the error and helper lines */

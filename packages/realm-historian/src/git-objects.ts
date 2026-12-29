@@ -1,7 +1,9 @@
 // Loose git objects, written in git's own format so that git reads them and
 // nothing else has to: an object is the zlib deflate of
-// `<type> <length>\0<body>`, named by the SHA-1 of those same bytes, at
-// `objects/<first 2 hex>/<remaining 38>`.
+// `<type> <length>\0<body>`, named by the SHA-256 of those same bytes, at
+// `objects/<first 2 hex>/<remaining 62>`. Every repo is in git's SHA-256
+// object format (ADR 034 §1.1): a realm writer chooses each blob's bytes,
+// and two SHA-1 colliding blobs would share one object.
 //
 // Each object goes to a temp file beside its final path, is fsynced, then
 // renamed into place, so a reader never sees a partial object and a crash
@@ -22,13 +24,18 @@ const deflateAsync = promisify(deflate);
 
 export type ObjectType = 'blob' | 'tree' | 'commit';
 
+// An object id, 64 hex characters, and the id git writes for no object, as
+// in a ref update that creates the ref.
+export const OBJECT_ID_PATTERN = /^[0-9a-f]{64}$/;
+export const NULL_OBJECT_ID = '0'.repeat(64);
+
 export const BLOB_MODE = '100644';
 export const TREE_MODE = '40000';
 
 export interface TreeEntry {
   mode: typeof BLOB_MODE | typeof TREE_MODE;
   name: string;
-  // The entry's object id, as 40 hex characters.
+  // The entry's object id, as 64 hex characters.
   id: string;
 }
 
@@ -55,9 +62,9 @@ export interface WriteResult {
 
 const textEncoder = new TextEncoder();
 
-// The object's id: the SHA-1 of the header and body git hashes.
+// The object's id: the SHA-256 of the header and body git hashes.
 export function hashObject(type: ObjectType, body: Uint8Array): string {
-  return createHash('sha1').update(framed(type, body)).digest('hex');
+  return createHash('sha256').update(framed(type, body)).digest('hex');
 }
 
 function framed(type: ObjectType, body: Uint8Array): Uint8Array {
@@ -72,7 +79,7 @@ export function blobBody(content: string | Uint8Array): Uint8Array {
   return typeof content === 'string' ? textEncoder.encode(content) : content;
 }
 
-// A tree body: each entry as `<mode> <name>\0<20 raw id bytes>`, in git's
+// A tree body: each entry as `<mode> <name>\0<32 raw id bytes>`, in git's
 // order: by the UTF-8 bytes of the name, with every subtree's name read as if
 // it ended in `/`.
 export function treeBody(entries: TreeEntry[]): Uint8Array {
@@ -97,6 +104,11 @@ export function treeBody(entries: TreeEntry[]): Uint8Array {
       throw new Error(`invalid tree entry name ${JSON.stringify(entry.name)}`);
     }
     names.add(entry.name);
+    // A shorter id, such as a SHA-1 id from a repo in the old format, would
+    // write a tree git can't read.
+    if (!OBJECT_ID_PATTERN.test(entry.id)) {
+      throw new Error(`invalid tree entry id ${JSON.stringify(entry.id)}`);
+    }
     parts.push(textEncoder.encode(`${entry.mode} ${entry.name}\0`));
     parts.push(Uint8Array.from(Buffer.from(entry.id, 'hex')));
   }

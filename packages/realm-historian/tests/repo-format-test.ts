@@ -8,8 +8,10 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { BLOB_MODE, ObjectStore, TREE_MODE } from '../src/git-objects.ts';
 import {
   authorIdentity,
@@ -18,6 +20,7 @@ import {
   committerIdentity,
   formatTrailers,
   initRepo,
+  ObjectFormatError,
   parseSizeOnlyMarker,
   parseTrailers,
   readMain,
@@ -29,6 +32,8 @@ import {
   SIZE_ONLY_MARKER_NAME,
 } from '../src/repo-format.ts';
 import { fsck, git } from './git-objects-test.ts';
+
+const execFileAsync = promisify(execFile);
 
 module('repo format', (hooks) => {
   let historyRoot: string;
@@ -71,6 +76,10 @@ module('repo format', (hooks) => {
       'true',
     );
     assert.strictEqual(
+      (await git(gitDir, 'rev-parse', '--show-object-format')).trim(),
+      'sha256',
+    );
+    assert.strictEqual(
       (await git(gitDir, 'symbolic-ref', 'HEAD')).trim(),
       'refs/heads/main',
     );
@@ -105,6 +114,18 @@ module('repo format', (hooks) => {
     );
   });
 
+  test('init refuses a repo in the SHA-1 object format', async (assert) => {
+    let sha1 = join(historyRoot, 'sha1.git');
+    await execFileAsync('git', [
+      'init',
+      '--quiet',
+      '--bare',
+      '--object-format=sha1',
+      sha1,
+    ]);
+    await assert.rejects(initRepo(sha1), ObjectFormatError);
+  });
+
   test('main moves only from the commit it is expected to be at', async (assert) => {
     let first = await commit('first');
     let second = await commit('second', first);
@@ -120,7 +141,7 @@ module('repo format', (hooks) => {
     assert.strictEqual(await readMain(gitDir), second);
     await assert.rejects(
       updateMain(gitDir, first, first),
-      /is at [0-9a-f]{40} but expected [0-9a-f]{40}/,
+      /is at [0-9a-f]{64} but expected [0-9a-f]{64}/,
       'an expectation of a commit main has moved past is refused',
     );
     assert.strictEqual(await readMain(gitDir), second);
