@@ -396,11 +396,11 @@ export default class MatrixService extends Service {
     this.setAgentId();
     this.#ready = this.loadState.perform();
     registerDestructor(this, () => this.teardownClient());
+    registerDestructor(this, () => releaseSharedSessions());
     if (ENV.featureFlags?.ACCOUNT_SWITCHER) {
       window.addEventListener('storage', this.onStoredAuthChange);
       registerDestructor(this, () => {
         window.removeEventListener('storage', this.onStoredAuthChange);
-        releaseSharedSessions();
       });
     }
   }
@@ -439,11 +439,15 @@ export default class MatrixService extends Service {
     if (!current || user === current) {
       return;
     }
+    this.holdForOtherAccount(user);
+  };
+
+  private holdForOtherAccount(user: string) {
     holdSharedSessions();
     stopWorkerAuthorizingThisTab();
     this.otherTabAccount = user;
     this.teardownClient();
-  };
+  }
 
   setMessageToSend(roomId: string, message: string | undefined) {
     this.ensureMessageDraftRestored(roomId);
@@ -1671,6 +1675,10 @@ export default class MatrixService extends Service {
       refreshRoutes?: true;
     } = {},
   ) {
+    // A held tab acts as no account until it loads again (ADR 060 §1.3).
+    if (this.otherTabAccount) {
+      return;
+    }
     let waiterToken = signInWaiter.beginAsync();
     // Leaving the page aborts its requests, and their failures still reach the
     // boot. Browsers may abort them before `pagehide`, so `beforeunload` is
@@ -1681,13 +1689,25 @@ export default class MatrixService extends Service {
     window.addEventListener('pagehide', onLeave);
     try {
       let outcome = await this.boot(opts, () => isLeavingPage);
-      while (outcome === 'interrupted') {
+      while (outcome === 'interrupted' && !this.otherTabAccount) {
+        let client = this._client;
         // Returning here would render the sign-in page, whose redirect
         // replaces the navigation the user started. A page that stays, because
         // the navigation was cancelled or the back/forward cache restored it,
         // boots again.
         await this.waitToBootAgain();
-        if (this.isDestroying || this.isDestroyed) {
+        // A replaced client means another boot took over from this one.
+        if (this.isDestroying || this.isDestroyed || this._client !== client) {
+          return;
+        }
+        // Another tab may have switched accounts without this tab having heard
+        // of it yet. Booting would then act as that account in this page
+        // (ADR 060 §1.1).
+        let storedUser = this.persistedUserId;
+        if (storedUser && storedUser !== this.loadedUserId) {
+          this.holdForOtherAccount(storedUser);
+        }
+        if (this.otherTabAccount) {
           return;
         }
         isLeavingPage = false;
@@ -2058,7 +2078,10 @@ export default class MatrixService extends Service {
           // covers a page left without a `beforeunload`, which not every
           // mobile browser fires.
           let isUnanswered = (e as Error)?.name === 'ConnectionError';
-          if (isLeavingPage() || isUnanswered) {
+          // The tab that switched accounts has already ended a held tab's
+          // session, so its requests fail. Signing out here would also drop
+          // the open cards from the address that Reload loads.
+          if (isLeavingPage() || isUnanswered || this.otherTabAccount) {
             return 'interrupted';
           }
           await this.logout();

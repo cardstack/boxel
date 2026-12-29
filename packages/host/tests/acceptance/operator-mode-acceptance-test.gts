@@ -61,6 +61,7 @@ import {
 } from '../helpers';
 import { setupFeatureFlag } from '../helpers/feature-flags';
 import { setupMockMatrix } from '../helpers/mock-matrix';
+import { MockClient } from '../helpers/mock-matrix/_client';
 import {
   getPlaygroundSelections,
   setPlaygroundSelections,
@@ -1937,6 +1938,42 @@ module('Acceptance | operator mode tests', function (hooks) {
         );
         // The module's teardown makes requests of its own.
         releaseSharedSessions();
+      });
+
+      test('a tab another tab switched while it was booting offers to reload, and is not sent to sign in', async function (assert) {
+        let readAccountData = MockClient.prototype.getAccountDataFromServer;
+        MockClient.prototype.getAccountDataFromServer = async () => {
+          let error = new Error('fetch failed');
+          error.name = 'ConnectionError';
+          throw error;
+        };
+        let waited = false;
+        getService('matrix-service').waitToBootAgain = async () => {
+          if (waited) {
+            throw new Error('the boot waited a second time');
+          }
+          waited = true;
+          window.localStorage.setItem(
+            'auth',
+            JSON.stringify({
+              user_id: '@someone-else:localhost',
+              access_token: 'other-token',
+              device_id: 'other-device',
+            }),
+          );
+        };
+        try {
+          await visit('/');
+          assert
+            .dom('[data-test-other-tab-account]')
+            .hasText('@someone-else:localhost');
+          assert.dom('[data-test-other-tab-reload]').exists();
+          assert.dom('[data-test-secure-sign-in-landing]').doesNotExist();
+        } finally {
+          MockClient.prototype.getAccountDataFromServer = readAccountData;
+          // The module's teardown makes requests of its own.
+          releaseSharedSessions();
+        }
       });
 
       test('a refused card opens the account menu from its Switch account', async function (assert) {
