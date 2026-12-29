@@ -543,6 +543,14 @@ export class Other extends CardDef {
     }
   });
 
+  test('a card whose type the host bundles depends on that module, and not on those of its fields', async function (assert) {
+    let realmConfig = '@cardstack/base/realm-config';
+    let { deps } = await depsOf({}, ref(realmConfig, 'RealmConfig'), [], {
+      attributes: { cardInfo: { name: 'A realm' } },
+    });
+    assert.deepEqual(deps, [realmConfig, SEARCHABLE]);
+  });
+
   test('the render edge follows side-effect, dynamic and missing imports, and stops at a bundled module', async function (assert) {
     let { deps, renderEdge } = await depsOf(
       {
