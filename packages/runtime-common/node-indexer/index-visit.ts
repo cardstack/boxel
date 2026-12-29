@@ -6,6 +6,7 @@ import type {
   ResolvedDefinition,
   ResolverContext,
 } from '../definition-resolver/types.ts';
+import type { DefinitionKind } from '../definitions.ts';
 import type { SerializedError } from '../error.ts';
 import {
   extractFile,
@@ -453,6 +454,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         computed: new ComputedFieldsPass({
           ...this.#options,
           lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
+          kindOf: (codeRef) => this.#kindOf(codeRef),
           links: this.#measured(links),
           clock: this.#clock,
         }),
@@ -481,6 +483,15 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         return links.sameRealmReads;
       },
     };
+  }
+
+  // Whether a link's type is a card's or a file's. A rejected definition says,
+  // unless its parents couldn't be followed to either.
+  async #kindOf(codeRef: CodeRef): Promise<DefinitionKind> {
+    let { type } = await this.#definitionOf(codeRef);
+    return type === 'field-def'
+      ? (await this.#lookupDefinition(codeRef)).type
+      : type;
   }
 
   // The definition of a type whose fields the row is computed from.
