@@ -162,22 +162,6 @@ export class ReachesBroken extends CardDef {
 `,
 };
 
-// The modules that decide what a card's row holds. The rest are only rendered.
-const SCHEMA_MODULES = [
-  ...Object.keys(MODULES)
-    .filter((name) => name !== 'avatar.gts')
-    .map((name) => REALM + name.replace(/\.g?ts$/, '')),
-  // The base modules that declare the types the cards' fields have.
-  '@cardstack/base/card-api',
-  '@cardstack/base/file-api',
-  '@cardstack/base/number',
-  '@cardstack/base/string',
-];
-// A card whose type its module doesn't export depends on that module alone.
-const SCHEMA_MODULES_OF: Record<string, string[]> = {
-  'broken/missing-export.json': [`${REALM}person`],
-};
-
 function card(
   module: string,
   name: string,
@@ -309,11 +293,13 @@ const EXPECTED_CODES: Record<string, AllowedDifferenceCode[]> = {
 const KNOWN_GAPS: Record<string, KnownGap> = {
   'broken/reaches.json': {
     why: 'the tab stops at the module that does not parse, before it records what the others import; the Node dep only re-indexes the card more often',
-    differences: ['deps (whole column) @cardstack/base/card-api'],
+    differences: ['deps (whole column) @cardstack/base/card-api, only in Node'],
   },
   'faulty/failing.json': {
     why: 'a formula that fails is `null` in Node, which names the field in `failedFields`, and fails the whole card in the browser',
-    differences: ['error_doc (whole column)'],
+    differences: [
+      'error_doc (whole column), browser: instance-error 500, Node: none',
+    ],
   },
   'files/tone.flac': {
     why: 'only the browser’s audio decoder gives a FLAC’s waveform, so the producer reports the extract as one it can’t make',
@@ -351,7 +337,9 @@ const KNOWN_GAPS: Record<string, KnownGap> = {
         '@cardstack/base/number',
         '@cardstack/base/string',
         `${REALM}files/no-such-tool`,
-      ].map((dep) => `file row deps (whole column) ${dep}`),
+      ].map(
+        (dep) => `file row deps (whole column) ${dep}, only in the browser`,
+      ),
     ],
   },
 };
@@ -390,8 +378,6 @@ module(basename(import.meta.filename), function (hooks) {
     visits = await IndexVisits.of({ realm, dbAdapter });
   });
 
-  // The modules that decide what a card's row holds are listed by hand here,
-  // so that this checks what the definition resolver says they are.
   testRowParity(() => ({ realm, dbAdapter }), {
     files: [
       ...Object.keys(MODULES),
@@ -402,8 +388,13 @@ module(basename(import.meta.filename), function (hooks) {
     ],
     knownGaps: KNOWN_GAPS,
     expectedCodes: EXPECTED_CODES,
-    isSchemaModule: (file, dep) =>
-      (SCHEMA_MODULES_OF[file] ?? SCHEMA_MODULES).includes(dep),
+    // Only templates use the avatar, and the type a linked file gets from its
+    // extension. A card whose type its module doesn't export depends on that
+    // module alone.
+    isRenderEdgeOnly: (file, dep) =>
+      dep === `${REALM}avatar` ||
+      dep === '@cardstack/base/text-file-def' ||
+      (file === 'broken/missing-export.json' && dep !== `${REALM}person`),
   });
 
   const jobInfo: JobInfo = {

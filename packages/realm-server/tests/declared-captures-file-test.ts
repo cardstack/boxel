@@ -208,7 +208,7 @@ module(basename(import.meta.filename), function (hooks) {
         why: 'the extension’s type is one of the realm’s own, as only tests have, and Node leaves out what its templates import',
         differences: ['component', 'template-factory'].map(
           (name) =>
-            `file row deps (whole column) https://packages/@ember/${name}`,
+            `file row deps (whole column) https://packages/@ember/${name}, only in the browser`,
         ),
       },
     },

@@ -127,9 +127,7 @@ function fileTypeModules(files: readonly string[]): string[] {
   return files.map((id) => canonical(resolveFileDefCodeRef(rri(id)).module));
 }
 
-// The modules that decide what the given cards' rows hold: those that declare
-// each type a card's file names, and what those types are made of.
-export async function schemaModulesOf(
+async function schemaModulesOf(
   cards: readonly CardSource[],
   graph: ModuleGraph,
 ): Promise<Set<string>> {

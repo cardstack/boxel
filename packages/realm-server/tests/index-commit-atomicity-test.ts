@@ -15,6 +15,8 @@ import {
   waitUntil,
   type RealmRequest,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
+import type { PgAdapter } from '@cardstack/postgres';
 
 const testRealm = new URL('http://127.0.0.1:4445/test/');
 
@@ -113,6 +115,18 @@ module(basename(import.meta.filename), function (hooks) {
       realm = args.testRealm;
       dbAdapter = args.dbAdapter;
       request = withRealmPath(args.request, testRealm);
+    },
+  });
+
+  testRowParity(() => ({ realm, dbAdapter: dbAdapter as PgAdapter }), {
+    write: {
+      'person-1.json': JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { firstName: 'Mango' },
+          meta: { adoptsFrom: { module: rri('./person'), name: 'Person' } },
+        },
+      }),
     },
   });
 

@@ -1966,11 +1966,15 @@ module(basename(import.meta.filename), function () {
         ),
         'boom2.json': {
           why: 'a template that does not compile fails the whole module in the browser, and Node compiles none',
-          differences: ['error_doc (whole column)'],
+          differences: [
+            'error_doc (whole column), browser: instance-error 406, Node: none',
+          ],
         },
         'random-file.mismatch': {
           why: 'the extension’s type is one of the realm’s own, as only tests have, and Node does not run its extractor',
-          differences: ['file row error_doc (whole column)'],
+          differences: [
+            'file row error_doc (whole column), browser: instance-error 500, Node: none',
+          ],
         },
       },
       unansweredLinks: {
@@ -2121,10 +2125,10 @@ module(basename(import.meta.filename), function () {
               'website-1.json': {
                 why: 'a module its realm may not read is missing (404) to Node and unauthorized (401) to the browser, which stops there, and fails the file’s extract too',
                 differences: [
-                  'error_doc (whole column)',
-                  'deps (whole column) @cardstack/base/card-api',
-                  `deps (whole column) ${testRealm1URL}article`,
-                  'file row error_doc (whole column)',
+                  'error_doc (whole column), browser: instance-error 401, Node: instance-error 404',
+                  'deps (whole column) @cardstack/base/card-api, only in Node',
+                  `deps (whole column) ${testRealm1URL}article, only in Node`,
+                  'file row error_doc (whole column), browser: instance-error 401, Node: none',
                 ],
               },
             },
