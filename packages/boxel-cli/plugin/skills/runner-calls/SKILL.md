@@ -23,10 +23,10 @@ What to do after a write, and how to check it, is in "After you write" in [`/box
 
 ## Runner calls with no command
 
-- `realm.fs.copy`: `boxel file read` the file, then `boxel file write` it at the new path.
+- `realm.fs.copy`: `boxel file read` the file into a local file, then `boxel file write <new-path> --file <local-file>`. Don't pipe one into the other: `file write` reads stdin as text, which corrupts a binary file.
 - `realm.fs.download`: download the file with your own tools, then `boxel file write <path> --file <downloaded-file>`.
 - `realm.operations.capabilities`: no command asks what you may do. Try the command; a refusal says what you may not do.
 - `realm.operations.invokeBatchOperation`: nothing runs several operations all or nothing. `boxel operations invoke` runs one at a time.
 - `realm.transform`, `realm.resolve`, `realm.web.*` and `realm.images.generate`: run in the app's script runtime. Do the work yourself, or ask the user to run it in the Boxel app.
-- `realm.ui.*`, `room.*`, `realm.ask` and the progress and console calls: these act on the Boxel app or its chat. Skip them, or ask the user in the chat.
+- `realm.ui.*`, `room.*`, `realm.ask`, `realm.plan`, `realm.activity`, `realm.progress.*` and `console.*`: these act on the Boxel app or its chat. Skip them, or ask the user in the chat.
 - `realm.automations.*`: no command runs, previews or switches on an automation. Tell the user it has to be done in the Boxel app.

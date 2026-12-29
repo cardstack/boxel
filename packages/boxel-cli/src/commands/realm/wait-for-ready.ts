@@ -88,9 +88,9 @@ export async function waitForReady(
         let reason = (await response.text().catch(() => '')).trim();
         return {
           ready: false,
-          error:
-            `Realm can't become ready: its index failed, and waiting won't fix it` +
-            (reason ? `. ${reason}` : '.'),
+          error: reason
+            ? `Realm can't become ready, and waiting won't fix it: ${reason}`
+            : `Realm can't become ready: its index failed, and waiting won't fix it.`,
         };
       }
     } catch {

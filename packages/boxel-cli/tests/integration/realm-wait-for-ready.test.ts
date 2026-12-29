@@ -90,7 +90,7 @@ describe('realm wait-for-ready (integration)', () => {
       { home },
     );
     expect(res.exitCode).toBe(1);
-    expect(res.stderr).toContain('index failed');
+    expect(res.stderr).toContain("waiting won't fix it");
     expect(res.stderr).toContain('the index ran out of memory');
     expect(res.stderr).not.toContain('not ready after');
     expect(Date.now() - startedAt).toBeLessThan(15_000);

@@ -28,25 +28,25 @@ export const RUNNER_MAP: RunnerMapEntry[] = [
     command: 'search',
     replaces: ['cards.search', 'entries.search'],
     differs:
-      "Takes the same card query as JSON in `--query`, across every realm named with `--realm`, the catalog included. It answers cards, not files: to find a file, use `boxel file list`. Run `boxel realm wait-for-ready` first when it must see what you just wrote: search can miss a write that hasn't indexed.",
+      "Takes the same card query as JSON in `--query`, across every realm named with `--realm` and no others: name the catalog with `--realm` to search it. Without a filter on a card type it lists plain files too. Run `boxel realm wait-for-ready` first when it must see what you just wrote: search can miss a write that hasn't indexed.",
   },
   {
     command: 'file write',
     replaces: ['fs.writeText', 'fs.writeBytes', 'fs.replace', 'cards.update'],
     differs:
-      "Writes one whole file a run, from stdin or `--file`, and replaces a file already at the path: it never refuses one, and checks no version, so read the file first when someone else may have changed it. There is no edit by text and no merge of card fields: change the file locally and write it whole. It doesn't lint, so lint a `.gts` first with `boxel file lint <path> --realm <realm-url> --file <local-file> --fix`. It prints the client request id to check the write with `boxel realm indexing-errors --touched-by`.",
+      "Writes one whole file a run, from stdin or `--file`, and replaces a file already at the path: it never refuses one, and checks no version, so read the file first when someone else may have changed it. Stdin is read as text, so send a binary file only with `--file <local-file>`. There is no edit by text and no merge of card fields: change the file locally and write it whole. It doesn't lint, so lint a `.gts` first with `boxel file lint <path> --realm <realm-url> --file <local-file> --fix`. It prints the client request id to check the write with `boxel realm indexing-errors --touched-by`.",
   },
   {
     command: 'realm push',
     replaces: ['fs.writeText', 'fs.writeBytes', 'fs.replace', 'cards.update'],
     differs:
-      'Writes every changed file of a local checkout in one run, where a script writes one file a call. It uploads nothing when a file changed both locally and on the realm since the last pull. It prints no client request id: check its writes with `boxel realm wait-for-ready`, then `boxel realm indexing-errors` for the whole realm.',
+      'Writes every changed file of a local checkout in one run, where a script writes one file a call. It uploads nothing when a file changed both locally and on the realm since the last pull, and exits 2 when some uploads failed, which the output lists. It prints no client request id: check its writes with `boxel realm wait-for-ready`, then `boxel realm indexing-errors` for the whole realm.',
   },
   {
     command: 'file delete',
     replaces: ['fs.delete'],
     differs:
-      'Removes one file a run, by its realm-relative path, with no version check and no confirmation. The app asks the user before a script deletes; here, delete only what the user asked to remove. `boxel realm revert` can bring it back.',
+      'Removes one file a run, by its realm-relative path, with no version check and no confirmation. Always give the extension: a path with none that matches no file deletes the first of `.js`, `.gjs`, `.ts`, `.gts` and `.json` beside it, so deleting it twice removes another file. The app asks the user before a script deletes; here, delete only what the user asked to remove. `boxel realm revert` can bring it back.',
   },
   {
     command: 'file list',
@@ -82,7 +82,7 @@ export const RUNNER_MAP: RunnerMapEntry[] = [
     command: 'file touch',
     replaces: ['index.reindex', 'index.invalidate', 'index.fullReindex'],
     differs:
-      'Reindexes files by saving each with an edit that changes nothing it means, which indexes it and what depends on it again; `--all` touches every `.json` and `.gts` in the realm. It skips other extensions.',
+      "Reindexes files by saving each with an edit that changes nothing it means, which indexes it and what depends on it again. Each touch is a write: a revision in the realm's history, with no version check against someone else's edit; `--all` touches every `.json` and `.gts` in the realm. It skips other extensions.",
   },
   {
     command: 'realm cancel-indexing',

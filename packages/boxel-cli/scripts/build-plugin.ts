@@ -243,24 +243,7 @@ async function syncCodexManifest(): Promise<boolean> {
       websiteURL: 'https://boxel.ai',
     },
   };
-  // Formatted the way the repo's Prettier config would, so the file this
-  // writes is the file lint-staged leaves alone: a layout-only difference
-  // would otherwise make every regeneration a diff that the pre-commit hook
-  // reformats back into an empty commit.
-  const next = await format(JSON.stringify(codex, null, 2), {
-    // `editorconfig: true` matches the Prettier CLI that lint-staged runs,
-    // which reads `.editorconfig` by default; the API does not.
-    ...((await resolveConfig(CODEX_MANIFEST_PATH, { editorconfig: true })) ??
-      {}),
-    filepath: CODEX_MANIFEST_PATH,
-  });
-  const prior = existsSync(CODEX_MANIFEST_PATH)
-    ? readFileSync(CODEX_MANIFEST_PATH, 'utf8')
-    : null;
-  if (next === prior) return false;
-  mkdirSync(resolve(PLUGIN_DIR, '.codex-plugin'), { recursive: true });
-  writeFileSync(CODEX_MANIFEST_PATH, next);
-  return true;
+  return writeFormatted(CODEX_MANIFEST_PATH, JSON.stringify(codex, null, 2));
 }
 
 const RUNNER_MAP_PATH = resolve(
@@ -332,10 +315,14 @@ function runnerMap(program: Command): string {
   ].join('\n');
 }
 
-// Formatted as the repo's Prettier config formats it, so lint-staged leaves
-// the file alone and a second run changes nothing.
+// Formatted the way the repo's Prettier config would, so the file this writes
+// is the file lint-staged leaves alone: a layout-only difference would
+// otherwise make every regeneration a diff that the pre-commit hook reformats
+// back into an empty commit. A second run changes nothing.
 async function writeFormatted(path: string, text: string): Promise<boolean> {
   const next = await format(text, {
+    // `editorconfig: true` matches the Prettier CLI that lint-staged runs,
+    // which reads `.editorconfig` by default; the API does not.
     ...((await resolveConfig(path, { editorconfig: true })) ?? {}),
     filepath: path,
   });
