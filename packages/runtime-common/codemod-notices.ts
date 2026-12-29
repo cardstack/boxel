@@ -132,6 +132,9 @@ export interface CodemodReport {
   reportedAt: string;
   // The newest conversion of the realm. Null before the first.
   conversion: CodemodConversion | null;
+  // The files somebody put back after the codemod converted them, by path. The
+  // codemod leaves them alone from then on.
+  reverted: string[];
   // The definitions with something to convert or change.
   definitions: CodemodDefinition[];
   // The definitions whose cards stop being indexed once every card is indexed
@@ -162,6 +165,7 @@ export interface CodemodReport {
 export interface ReleasedCodemod {
   report: RealmReport;
   applied: AppliedCodemod[];
+  reverted: string[];
   // Epoch milliseconds, all three. `noticeReleasedAt` is null until the realm's
   // administrators are told that it will be converted.
   reportReleasedAt: number;
@@ -181,7 +185,7 @@ export function realmsNamedIn(report: RealmReport): string[] {
 }
 
 export function codemodReport(
-  { report, applied, reportReleasedAt, dryRunAt }: ReleasedCodemod,
+  { report, applied, reverted, reportReleasedAt, dryRunAt }: ReleasedCodemod,
   // Whether the report's reader can read another realm, by identifier.
   canRead: (realm: string) => boolean,
 ): CodemodReport {
@@ -217,6 +221,7 @@ export function codemodReport(
           revertTo: newest.previousRevision ?? null,
         }
       : null,
+    reverted,
     definitions: report.definitions.map(
       ({ module, definition, fields, reasons }) => ({
         module,
@@ -268,7 +273,7 @@ export function codemodNotice({
   applied,
   reportReleasedAt,
   noticeReleasedAt,
-}: Omit<ReleasedCodemod, 'dryRunAt'>): CodemodNotice | undefined {
+}: Omit<ReleasedCodemod, 'dryRunAt' | 'reverted'>): CodemodNotice | undefined {
   let isOwn = ownModulesOf(report);
   let leftIn = (reasons: ReportedReason[], ...place: string[]) =>
     reasons

@@ -19,32 +19,37 @@ description: >-
   differing paths and its translation status), the BXL codemod's dry run (the
   `codemod-dry-run` job and its `realm_codemods` table: each realm's state,
   report and the history of what was applied), releasing its report to the
-  people who administer a realm and seeing which notices are out, shadow
-  lag (from a pass's commit to the shadow's verdict), the `boxel:node-index` log channel, and the shadow
+  people who administer a realm and seeing which notices are out, the batches
+  that apply it (the `codemod-apply` and `codemod-batch-advance` jobs and the
+  `codemod_batches` table), shadow lag (from a pass's commit
+  to the shadow's verdict), the `boxel:node-index` log channel, and the shadow
   panels of the "Indexing speedup" Grafana dashboard. Answers: is the shadow on
   in this environment and is anything running it; why no shadow rows appear
   for a realm or a card; why shadow jobs pile up; how far behind the shadow
   is; what verdicts and reasons a realm's cards get and what the browser cost
   per card is; why a card's rows mismatched and at which path; which formulas
-  go over a time, memory or regex limit; why a definition mismatched the browser-built one, or was
-  rejected, and where; which definitions have no verdict yet; where a realm
-  stands with the codemod, why the codemod left a definition unconverted, and how
-  to start a dry run; where a slow Node row spent its time
-  (`shadow_index.node_visit`); how to reproduce and read a row-parity failure in
-  an indexing test ("both indexers give the same rows for the fixture"), and
-  what may go in its known-gaps list. For staging and
+  go over a time, memory or regex limit; why a definition mismatched the
+  browser-built one, or was rejected, and where; which definitions have no
+  verdict yet; why a definition routes to the browser, and which definition
+  holds it back; where a realm
+  stands with the codemod, why the codemod left a definition unconverted, how
+  to start a dry run, how to start, pause, resume or cancel a batch, why a batch
+  paused or left a realm alone, and how to undo one realm's conversion; where a
+  slow Node row spent its time (`shadow_index.node_visit`); how to reproduce and
+  read a row-parity failure in an indexing test ("both indexers give the same
+  rows for the fixture"), and what may go in its known-gaps list. For staging and
   production it layers on `aws-access` (AWS session, read-only database over
   SSM, Loki auth) and `tail-logs` (the Loki wrapper). Use when someone asks
   about the shadow indexer, `shadow_index` rows or jobs, definition parity,
   `shadow_definitions`, a failing row-parity test, `testRowParity`,
   `knownGaps`, shadow lag, the shadow-index lane, the codemod, a
-  codemod dry run, `realm_codemods`, or the
+  codemod dry run or batch, `realm_codemods`, `codemod_batches`, or the
   `SHADOW_INDEX` and `SHADOW_DEFINITIONS` flags.
 ---
 
 # Node index diagnosis
 
-**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes, per-definition routing and readiness all get sections then.
+**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes and readiness get sections then. Nothing acts on a definition's route yet, but it can be worked out ("Why does this definition route to the browser?").
 
 The job runs the Node indexer only when the shadow-index worker has `SHADOW_DEFINITIONS=true`. Without it, the job records every URL it checks as verdict `rejected` with reason `node-producer-unavailable`: a realm full of those is that flag being off, not a fault.
 
@@ -323,23 +328,25 @@ A new test file that indexes cards to check what a pass writes calls `testRowPar
 
 ## Definition verdicts
 
-`shadow_definitions` has one row per definition: its latest verdict. A definition is compared on what a `Definition` says (kind, code ref, display name, fields, operations). What only the Node builder's has, such as formulas and icons, isn't compared.
+`shadow_definitions` has one row per definition: its latest verdict. A definition is compared on what a `Definition` says (kind, code ref, display name, fields, operations) and on `types`, the adoption chain cached beside it. What only the Node builder's has, such as formulas and icons, isn't compared.
 
-| Column                            | Meaning                                                                                                                       |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `realm_url`, `module_url`, `name` | The realm that holds the module, the module's URL without its extension (`modules.file_alias`), and the export                |
-| `verdict`                         | `match`, `mismatch` or `rejected`                                                                                             |
-| `reasons`                         | The codes behind the verdict, each once: what differs for a `mismatch`, why the translation is rejected for a `rejected`      |
-| `differences`                     | `{ path, code }` for each path that differs; never what either side holds there. A `rejected` definition can have them too    |
-| `translation`                     | `{ status }`: `authored`, `translated` with its `fields`, or `rejected` with its `reasons`. Null when Node has no definition  |
-| `indexer_version`                 | The build hash of the Node indexer that was checked                                                                           |
-| `confirmed_versions`              | Other `indexer_version`s found to build the checked sources the same way; `[]` after each check                               |
-| `node_built_at`                   | `created_at` of the Node entry in `modules` that was checked                                                                  |
-| `source_hash`                     | Hash of the sources the Node build read: the module and every module its definitions reach, by content hash, base realm aside |
-| `platform_hash`                   | Hash of the base realm's modules the Node build read, which change only with a deploy                                         |
-| `definition_hash`                 | Hash of what parity covers in the Node builder's definition, `types` included. Null when Node has no definition               |
-| `builder_changed_version`         | The `indexer_version` that built a different definition from the same sources; null otherwise                                 |
-| `job_id`, `checked_at`            | The `shadow_index` job, and when, epoch ms                                                                                    |
+| Column                            | Meaning                                                                                                                                        |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `realm_url`, `module_url`, `name` | The realm that holds the module, the module's URL without its extension (`modules.file_alias`), and the export                                 |
+| `verdict`                         | `match`, `mismatch` or `rejected`                                                                                                              |
+| `reasons`                         | The codes behind the verdict, each once: what differs for a `mismatch`, why the translation is rejected for a `rejected`                       |
+| `differences`                     | `{ path, code }` for each path that differs; never what either side holds there. A `rejected` definition can have them too                     |
+| `translation`                     | `{ status }`: `authored`, `translated` with its `fields`, or `rejected` with its `reasons`. Null when Node has no definition                   |
+| `indexer_version`                 | The build hash of the Node indexer that was checked                                                                                            |
+| `confirmed_versions`              | Other `indexer_version`s found to build the checked sources the same way; `[]` after each check                                                |
+| `node_built_at`                   | `created_at` of the Node entry in `modules` that was checked                                                                                   |
+| `source_hash`                     | Hash of the sources the Node build read: the module and every module its definitions reach, by content hash, base realm aside                  |
+| `platform_hash`                   | Hash of the base realm's modules the Node build read, which change only with a deploy                                                          |
+| `definition_hash`                 | Hash of what parity covers in the Node builder's definition, `types` and the list of parts compared included. Null when Node has no definition |
+| `types`                           | The adoption chain that was checked, in order, as an index row's `types` holds one. Null when Node has no definition                           |
+| `builder_changed_version`         | The `indexer_version` that built a different definition from the same sources; null otherwise                                                  |
+| `sources_changed_at`              | When the first Node entry with other sources than the last match was built; null after a match                                                 |
+| `job_id`, `checked_at`            | The `shadow_index` job, and when, epoch ms                                                                                                     |
 
 Each definition in a Node entry in `modules` carries the same two hashes, `sourceHash` and `definitionHash`, in `definitions`. A verdict on an export that only the tab's entry has records the module's `source_hash`. A verdict without hashes was recorded before verdicts had them.
 
@@ -349,16 +356,17 @@ Each definition in a Node entry in `modules` carries the same two hashes, `sourc
 
 ADR 075 records this rule and why. A definition is trusted, so Node's definition can be used in place of the browser's, when its last verdict is `match` and Node can express its current source, so its translation isn't `rejected`. `definitionTrust` in `runtime-common/node-definitions/definition-trust.ts` answers it for each definition of a Node entry, comparing the entry's hashes with the verdict's:
 
-| What changed since the verdict                        | Answer                                                                                    |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Nothing                                               | Trusted; the verdict is current                                                           |
-| The sources (an edit to the module or one it reaches) | Trusted, and **due a check**: an edit doesn't wait for the shadow                         |
-| Only the base realm's modules (a deploy)              | Trusted, and **due a check**: the tab may now build it differently                        |
-| The sources, and the version that built it            | Not trusted, `new-builder`, until checked: the edit could hide a builder change           |
-| The definition, from the same sources                 | Not trusted, `builder-changed`: a new `indexer_version` changed it, so it can change many |
-| Node now rejects the definition                       | Not trusted, `rejected`, at once                                                          |
+| What changed since the verdict                        | Answer                                                                                      |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Nothing                                               | Trusted; the verdict is current                                                             |
+| The sources (an edit to the module or one it reaches) | Trusted, and **due a check**: an edit doesn't wait for the shadow                           |
+| The sources, and with them `types`                    | Not trusted, `chain-changed`, until checked: the chain decides which permission rules apply |
+| Only the base realm's modules (a deploy)              | Trusted, and **due a check**: the tab may now build it differently                          |
+| The sources, and the version that built it            | Not trusted, `new-builder`, until checked: the edit could hide a builder change             |
+| The definition, from the same sources                 | Not trusted, `builder-changed`: a new `indexer_version` changed it, so it can change many   |
+| Node now rejects the definition                       | Not trusted, `rejected`, at once                                                            |
 
-A definition with no verdict, or one without hashes, isn't trusted (`never-checked`), and neither is one whose verdict is `mismatch` or `rejected`. A `builder-changed` definition is recorded in `builder_changed_version` when it is found, so a later edit doesn't bring the trust back; the next verdict clears it. That mark binds only the version that made it, so after a rollback, or during a rolling deploy, the version that was checked still trusts the definition. A new version that builds a definition the same way from the sources that were checked adds itself to `confirmed_versions`, so later edits keep the trust under it, as under the version that was checked. The base realm's modules are left out of `source_hash`: they change only with a deploy, so a definition a deploy changes reads as `builder-changed`, not as an edit. When the check of an edit finds a difference, the verdict becomes `mismatch` and the definition stops being trusted. Until that check, a bug in the Node builder can reach readers: that is the cost of not making authors wait for the browser after each edit.
+A definition with no verdict, or one without hashes or `types`, isn't trusted (`never-checked`), and neither is one whose verdict is `mismatch` or `rejected`. A `chain-changed` definition is trusted again once the shadow checks its new chain, or once an edit puts back the chain that was checked; the shadow checks such modules before others, since their cards wait for it. A `builder-changed` definition is recorded in `builder_changed_version` when it is found, so a later edit doesn't bring the trust back; the next verdict clears it. That mark binds only the version that made it, so after a rollback, or during a rolling deploy, the version that was checked still trusts the definition. The exception is a release that changes what parity covers: every definition hashes differently under each of the two versions, so a definition one version checks reads `builder-changed` to the other until that one checks it too. A new version that builds a definition the same way from the sources that were checked adds itself to `confirmed_versions`, so later edits keep the trust under it, as under the version that was checked. The base realm's modules are left out of `source_hash`: they change only with a deploy, so a definition a deploy changes reads as `builder-changed`, not as an edit. When the check of an edit finds a difference, the verdict becomes `mismatch` and the definition stops being trusted. Until that check, a bug in the Node builder can reach readers: that is the cost of not making authors wait for the browser after each edit.
 
 Definitions a realm has verdicts on that aren't trusted, and why. A definition with no row was never checked. A `match` can also be untrusted because the Node entry now rejects it or a new version builds it differently, which the second query below finds:
 
@@ -375,11 +383,13 @@ SELECT d.module_url, d.name,
  ORDER BY reason, d.module_url, d.name;
 ```
 
-Matches whose Node entry differs from what was checked: `due` when the sources changed (still trusted, unless the entry's `indexer_version` is not the verdict's, which is `new-builder`), `rejected` when Node now rejects it, `builder-changed` when the same sources give another definition (found and recorded the next time anything asks). Add `AND m.indexer_version = '<indexer_version>'` to look at one version's entries:
+Matches whose Node entry differs from what was checked: `chain-changed` when the sources changed and with them the chain (compare `e.value->'types'` with `d.types` to see how), `due` when the sources changed (still trusted, unless the entry's `indexer_version` is not the verdict's, which is `new-builder`), `rejected` when Node now rejects it, `builder-changed` when the same sources give another definition (found and recorded the next time anything asks). Add `AND m.indexer_version = '<indexer_version>'` to look at one version's entries:
 
 ```sql
 SELECT d.module_url, d.name, m.indexer_version,
        CASE WHEN e.value->'definition'->'translation'->>'status' = 'rejected' THEN 'rejected'
+            WHEN e.value->>'sourceHash' <> d.source_hash
+             AND e.value->'types' IS DISTINCT FROM d.types THEN 'chain-changed'
             WHEN e.value->>'sourceHash' <> d.source_hash
              AND m.indexer_version <> d.indexer_version THEN 'new-builder'
             WHEN e.value->>'sourceHash' <> d.source_hash THEN 'due'
@@ -401,7 +411,78 @@ SELECT d.module_url, d.name, m.indexer_version,
  ORDER BY state, d.module_url, d.name;
 ```
 
+Matches the running version hasn't confirmed. Neither query above lists a `match` whose module has no Node entry from the running version yet. After a release that changes what parity covers, that is every definition no shadow job has reached, and each is untrusted until it is checked:
+
+```sql
+SELECT d.module_url, d.name, d.indexer_version,
+       to_timestamp(d.checked_at / 1000) AS checked_at
+  FROM shadow_definitions d
+ WHERE d.realm_url = '<realmURL>' AND d.verdict = 'match'
+   AND d.indexer_version <> '<indexer_version>'
+   AND NOT d.confirmed_versions ? '<indexer_version>'
+ ORDER BY d.module_url, d.name;
+```
+
 A definition stays due until a shadow job reaches its module, which happens when an index pass indexes the module. How long that takes is shadow lag ("How far behind is the shadow?").
+
+### Why does this definition route to the browser?
+
+A definition's route says which indexer handles its cards. ADR 076 has the rule: it is `node` when the definition is trusted and so is every definition its cards reach, which are its ancestors, the types of its fields and of their fields, and the types of linked cards that a formula or a searchable route reads. A link that nothing reads doesn't count, unless its type's parents can't be followed far enough to tell a card from a file. A read past a computed field counts what the field's formula returned. No table holds a route: `DefinitionRoutes.routeOf` in `runtime-common/node-definitions/definition-route.ts` works it out from the verdicts when it is asked, and the `route` in a `modules` entry always says `browser`.
+
+For a `browser` route it answers a `blocker`: the nearest `definition` that isn't ready, the `path` of steps to it, and the `cause`:
+
+| Cause                            | Meaning, and what ends it                                                                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rejected`                       | Node can't express it. `reasons` has the codes; `no-node-computed` is a base realm field without a Node implementation. Mending the source, then a check |
+| `mismatch`                       | Its last check found a difference ("Why did a definition mismatch?")                                                                                     |
+| `never-checked`                  | No shadow job has reached its module. A field type or a base realm type needs a verdict too                                                              |
+| `builder-changed`, `new-builder` | A deploy changed the builder ("When is a definition trusted?"). A check                                                                                  |
+| `unserved-realm`                 | It builds on a definition that no realm on this server holds, such as one in a realm on another realm server                                             |
+| `not-built`                      | Its module is gone, doesn't parse, or doesn't export it                                                                                                  |
+
+An edit doesn't change a route: the definition stays trusted until a check. When the check finds a difference, `sourcesChangedAt` on the blocker (`sources_changed_at` on the verdict) says since when Node's definition went unchecked. Cards that reach the definition and that Node indexed since then need the browser.
+
+From SQL, this lists what one definition reaches that has no `match`, nearest first. It follows ancestors, field types and links from the Node entries in `modules`, so a restart or a deploy leaves it incomplete until they are built again. It can't tell which links are read, so it follows every link that isn't a query's and marks what it finds behind one `through_link`: for those, check that a formula's `reads` or a `searchable` on the way names the link.
+
+```sql
+WITH RECURSIVE defs AS (
+  SELECT DISTINCT ON (key) e.key, e.value->'definition' AS def,
+         m.resolved_realm_url AS realm_url, m.file_alias AS module_url,
+         regexp_replace(e.key, '^.*/', '') AS name
+    FROM modules m, jsonb_each(m.definitions) AS e(key, value)
+   WHERE m.builder = 'node' AND e.value->>'type' = 'definition'
+   ORDER BY key, m.created_at::bigint DESC
+), steps AS (
+  SELECT d.key AS from_key, a->>'module' || '/' || (a->>'name') AS to_key,
+         'extends' AS step, false AS is_link
+    FROM defs d, jsonb_array_elements(d.def->'extends') a
+  UNION ALL
+  SELECT d.key, f.value->'fieldOrCard'->>'module' || '/' || (f.value->'fieldOrCard'->>'name'),
+         n.key, f.value->>'type' LIKE 'linksTo%'
+    FROM defs d, jsonb_each_text(d.def->'fields') n
+    JOIN LATERAL (SELECT d.def->'fieldDefs'->n.value AS value) f ON true
+   WHERE NOT f.value ? 'query'
+), reached AS (
+  SELECT '<module URL without extension>/<export>' AS key, '' AS path,
+         false AS through_link, 0 AS depth
+  UNION
+  SELECT s.to_key, r.path || ' > ' || s.step, r.through_link OR s.is_link, r.depth + 1
+    FROM reached r JOIN steps s ON s.from_key = r.key
+   WHERE r.depth < 4 AND s.to_key IS NOT NULL
+)
+SELECT DISTINCT ON (r.key) r.key, r.path, r.through_link, r.depth,
+       coalesce(v.verdict, 'never-checked') AS verdict, v.reasons,
+       v.builder_changed_version,
+       to_timestamp(v.sources_changed_at / 1000) AS sources_changed_at
+  FROM reached r
+  LEFT JOIN defs d ON d.key = r.key
+  LEFT JOIN shadow_definitions v
+    ON v.realm_url = d.realm_url AND v.module_url = d.module_url AND v.name = d.name
+ WHERE v.verdict IS DISTINCT FROM 'match' OR v.builder_changed_version IS NOT NULL
+ ORDER BY r.key, r.through_link, r.depth;
+```
+
+A key with a null `verdict` row can also be one with no Node entry in `modules`. A type its module doesn't export has no key of its own, and is left out: its reasons are on the definition that names it. A `match` can be untrusted too; the queries under "When is a definition trusted?" find those.
 
 ### What verdicts do a realm's definitions get?
 
@@ -431,7 +512,7 @@ SELECT d.name, diff->>'code' AS code, diff->>'path' AS path,
  ORDER BY d.name, path;
 ```
 
-A `path` is in the definition, with each field's own definition under the field's name: `fields.author.searchable`. It is empty when the whole definition is on one side only.
+A `path` is in the definition, with each field's own definition under the field's name: `fields.author.searchable`, or in the adoption chain cached beside it: `types[1]`. It is empty when the whole definition is on one side only.
 
 | Code                                                                                                | What differs                                                                              |
 | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -440,6 +521,9 @@ A `path` is in the definition, with each field's own definition under the field'
 | `field-kind`, `field-type`, `is-primitive`, `is-computed`, `serializer-name`, `searchable`, `query` | That part of a field: `contains` or `linksTo`, the card or field type it holds, and so on |
 | `missing-in-node`, `missing-in-browser`                                                             | The module's other entry has no such export                                               |
 | `node-error`, `browser-error`                                                                       | The other side built the definition, and this one answered with an error                  |
+| `types`                                                                                             | An entry of the adoption chain, the type and each type it descends from, in order         |
+
+A `types` difference matters for permissions. Operation-permission policies decide which rules apply from a type's chain, and these decisions read it from the definition cache: a create (`card-operations/gate.ts`), a search (`policy-query.ts`), reading a card's stored source or a file, the paths a grant opens (`granted-paths.ts`), `explain.ts`, and whether a write makes a policy or automation card (`#adoptedTypes` in `realm.ts`). With Node's chain, a rule could grant or refuse any of those where the tab's chain wouldn't. A stored card is different: the gate takes its chain from `types` on its index row (`cardAdoptionChain` in `gate.ts`), which row parity compares (the `shadow_index` table), not definition parity. A type missing from the middle shifts every entry after it, so its path and all the later ones are listed; in another order, the swapped entries are. A rejected definition's chain is compared as well, so a rejected verdict can list `types` among its differences, though not among its reasons. The definition hash covers each part compared and the code it is recorded with, so a release that compares a new part, or renames a code, gives every definition a new hash. No verdict is then current, and each definition is untrusted (`builder-changed`, or `new-builder` for one edited since its check) until the shadow checks it again, which it does when a shadow job next reaches its module, after an index pass over it.
 
 Before a mismatch is recorded, both entries are built again, the Node one both before and after the tab's. If the definition reaches another realm (the base realm aside), a mismatch or a match counts only once a tab has built it after dropping the modules it holds, since an edit in another realm drops neither side's entry and two old entries can agree. If the two Node builds differ, an edit landed in between and the module is counted unchecked. So a `mismatch` doesn't come from entries of different ages, though an edit in another realm after the check can outdate it. A `node-error` already on record is recorded again without another tab build. To see the two values, read both entries: `indexing-diagnostics`, Mode T, "One module's entries side by side", with `definitions` added to its columns; it also says how to read a Node entry's error.
 
@@ -511,8 +595,10 @@ One row per realm that has had a dry run. Deleting the realm deletes it.
 | `report`             | The codemod's report: outcomes, reason codes, counts, module URLs and hashes, never source or card values. `files` has the `contentHash` of each file read and whether it would be `changed`. Null when skipped                                                   |
 | `translator_version` | The version of the codemod that ran: the worker's `indexer_version`, which covers the translator, then a hash of `runtime-common/codemod`. A row with another value than the newest rows have came from other code                                                |
 | `job_id`             | The job that ran it                                                                                                                                                                                                                                               |
-| `dry_run_at`         | When it ran, epoch ms                                                                                                                                                                                                                                             |
-| `applied`            | What was applied to the realm. A dry run never changes it                                                                                                                                                                                                         |
+| `dry_run_at`         | When it began to read the realm, epoch ms. An older reading never replaces a newer one                                                                                                                                                                            |
+| `applied`            | One entry per commit the codemod made to the realm (see "Applying the codemod"). A dry run never changes it                                                                                                                                                       |
+| `reverted`           | Paths of the files whose owner put back what the codemod had converted. They are read but never changed again, unless a batch is started with `--include-reverted`                                                                                                |
+| `applying`           | A commit that is being made; null otherwise. One left by a job that died is settled by the next advance, which records what landed                                                                                                                                |
 | `report_released_at` | When an operator first let the realm's administrators see its report, epoch ms. Null until then. A dry run never changes it                                                                                                                                       |
 | `notice_released_at` | When an operator told them the realm will be converted, epoch ms, which the notice period counts from. Null while there has been nothing to convert, even if the report is out. A dry run that finds nothing to convert clears it, unless the realm was converted |
 | `notice_dismissals`  | The Matrix id of each person who dismissed a notice, with the version of the last one they dismissed                                                                                                                                                              |
@@ -535,7 +621,7 @@ SELECT state, skip_reason, translator_version, to_timestamp(dry_run_at / 1000) A
 
 No row means no dry run has finished for the realm. A row describes the realm's files as they were at `dry_run_at`. Published copies have rows of their own.
 
-**A `converted` field or state doesn't prove that values stay the same.** It says the translator found nothing it can't express. A formula can still give another value than the JavaScript did, mostly for an input the card leaves unset. The report lists the converted fields where no guard prevents that, with the `kind` of difference: `date`, `number`, `comparison` and `sort` for a wrong value that looks right, such as 0 (1970) for `new Date(this.due).getTime()`, and `text` for "null" in place of "undefined".
+**A `converted` field or state doesn't prove that values stay the same.** It says the translator found nothing it can't express. A formula can still give another value than the JavaScript did, mostly for an input the card leaves unset. The report lists the converted fields where no guard prevents that, with the `kind` of difference: `date`, `number`, `comparison` and `sort` for a wrong value that looks right, such as 0 (1970) for `new Date(this.due).getTime()`, `text` for "null" in place of "undefined", and `list`, `compound` and `boolean` for a field that is `null` in place of an empty list, a new instance of its type or `false`.
 
 ```sql
 SELECT d->>'module' AS module, d->>'definition' AS definition, f->>'field' AS field,
@@ -589,7 +675,7 @@ A released realm's administrators each see one notice, with one of these reasons
 | `report-waiting`           | Nothing has been applied, the realm isn't told of a conversion, and a person has something to fix or cards will stop being indexed                                                                  |
 | `converted-with-work-left` | The codemod was applied, and a person has something to fix or cards will stop being indexed                                                                                                         |
 
-There is no notice when none of these holds, when the realm is archived, or for a person whose entry in `notice_dismissals` is the notice's current `version`. The version changes with the reason, the notice period, and anything the notice counts, so a person who dismissed a notice gets another when a dry run finds something else to tell them, and none when it finds the same. `GET /_codemod-notices` lists the caller's notices, and `GET /_codemod-report?realm=<realmURL>` answers the report, without the names of modules in realms the caller can't read. Someone who doesn't administer the realm gets the same 403 whether or not it has a report. An administrator gets a 404 until the notice is released, and when the last dry run skipped the realm.
+There is no notice when none of these holds, when the realm is archived, or for a person whose entry in `notice_dismissals` is the notice's current `version`. The version changes with the reason, the notice period, and anything the notice counts, so a person who dismissed a notice gets another when a dry run finds something else to tell them, and none when it finds the same. `GET /_codemod-notices` lists the caller's notices, and `GET /_codemod-report?realm=<realmURL>` answers the report, without the names of modules in realms the caller can't read. Its `reverted` lists the files somebody put back after a conversion. Someone who doesn't administer the realm gets the same 403 whether or not it has a report. An administrator gets a 404 until the notice is released, and when the last dry run skipped the realm.
 
 ### Which cards will stop being indexed?
 
@@ -599,7 +685,7 @@ SELECT d->>'module' AS module, d->>'definition' AS definition, d->'because' AS b
  WHERE c.realm_url = '<realmURL>';
 ```
 
-These are the definitions the Node indexer will reject after the conversion, and those that need one it rejects: by extending it, by containing a value of it, or by linking to it. For a link, only the cards that have one stop. `because` lists the modules to change. A field left as `module-not-writable` isn't a cause, because Node translates it when it builds the definition. A report with no `stopsWorking` was stored before the codemod looked for it, or by a run that couldn't read the base realm.
+These are the definitions the Node indexer will reject after the conversion, and those that need one it rejects: by extending it, by containing a value of it, or by reading one through a link, in a formula or a searchable route. For a link, only the cards that have one stop. A link that is only stored stops nothing, unless its type extends a class the codemod can't follow. `because` lists the modules to change. A field left as `module-not-writable` isn't a cause, because Node translates it when it builds the definition. A report with no `stopsWorking` was stored before the codemod looked for it, or by a run that couldn't read the base realm.
 
 ### Why wasn't a definition converted?
 
@@ -624,6 +710,89 @@ SELECT reason.key AS code, sum(reason.value::int) AS definitions, count(*) AS re
   FROM realm_codemods, jsonb_each_text(report->'summary'->'reasons') AS reason
  GROUP BY 1 ORDER BY 2 DESC;
 ```
+
+## Applying the codemod
+
+A batch converts realms, one after another unless told otherwise. Each realm's files are written as one commit, which realm-historian records as one revision, so its owner can undo it. Nothing starts a batch but an operator, and one is open at a time.
+
+### Start a batch
+
+```bash
+boxel realm-server codemod apply --realm-server <url> --realm <realmURL> [<realmURL>...]
+boxel realm-server codemod apply --realm-server <url> --next 10
+```
+
+`--next` takes that many of the realms that are ready: they have something to convert, their owners have had the report for the notice period, and nothing below refuses them. `--at-once <count>` has more than one realm under way, which speeds up a batch that mostly waits for indexing; conversions themselves never overlap. `--waive-notice` leaves out the notice period for the batch's realms, where there is no one to notify; the commit's entry then says `noticeWaived`, unless the owner had had the notice anyway. It doesn't cover another realm that one of them needs a helper in: unless that realm is in the batch or has the same owner, its owner must have had notice, and until then the field waits. `--include-reverted`, with `--realm`, converts again the files their owners put back.
+
+Fields whose value changes when an input is unset are converted like any other, since that difference is accepted (ADR 069). The realm's result names them in `valuesChange`, and so does its report before the batch.
+
+The notice period counts from `notice_released_at` (see "Release a realm's notice"), and is 14 days, or `CODEMOD_NOTICE_PERIOD_DAYS` on the realm server when the batch is started.
+
+A stored dry run says which realms to convert, and never what to write. The `codemod-apply` job runs the codemod again over the files as they are, so an edit made since the dry run is kept. If a file it changes, or one those rely on, such as a module with a constant a formula now holds, changes between that reading and the commit, nothing is written and the realm is read again. On the third try, a file that keeps changing is left out (`leftOut` in the realm's result), with every file that relies on it and every field that needs a helper in it. The realm server checks the files of the realm it writes to as it makes the commit. Those in other realms are checked just before, so an edit there in that moment can be missed. A field that needs a helper in another realm gets it committed there first, when that realm may be written to and has nothing of its own left to convert; its entry there has `forRealm`.
+
+### Follow, pause and resume a batch
+
+```sql
+SELECT id, paused_reason, finished_at, jsonb_array_length(waiting) AS waiting,
+       in_flight, results
+  FROM codemod_batches ORDER BY id DESC LIMIT 1;
+```
+
+```bash
+boxel realm-server codemod pause --realm-server <url>
+boxel realm-server codemod resume --realm-server <url>
+boxel realm-server codemod cancel --realm-server <url>
+```
+
+A realm that is being converted when a batch is paused or canceled is finished: a commit is never cut short. A paused batch keeps its waiting realms, and a canceled one drops them and can't be paused or resumed. Pausing a batch that paused itself keeps its reason.
+
+`codemod-apply` converts a realm and `codemod-batch-advance` starts the next, both on the ordinary workers. An advance runs when a conversion ends and every minute. A realm stays in `in_flight` until the index passes its commit queued, the jobs those left work to, and their renders have ended and its revision is recorded. No realm is started while an index pass has waited more than 120 seconds for a worker (`CODEMOD_MAX_INDEX_QUEUE_WAIT_SEC` on the worker).
+
+| `paused_reason`    | What happened, and what to do                                                                                                                                                                                                                                                                                                                         |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `operator`         | Someone paused it                                                                                                                                                                                                                                                                                                                                     |
+| `canceled`         | Someone canceled it. It finishes once the realms under way have                                                                                                                                                                                                                                                                                       |
+| `failed`           | A conversion failed: `message` in the realm's result. When its commit landed all the same, `applied` has it                                                                                                                                                                                                                                           |
+| `index-failed`     | An index pass of a commit, or a job it left work to, was rejected. Read `jobs.result`, and `indexing-diagnostics`                                                                                                                                                                                                                                     |
+| `new-error-rows`   | The URLs in `newErrors` indexed and rendered before the commit and don't now (`boxel_index.error_doc`, `prerendered_html.error_doc`). A module that doesn't load shows here through its cards, so one without cards doesn't show. The owner may have caused it with an edit at the same time: compare the module with the commit's entry in `applied` |
+| `revision-missing` | A commit didn't show in the realm's history within ten minutes. Check that realm-historian is recording before you resume: until it is, the owner can't undo. The revision goes on the entry once it is recorded, for up to a week                                                                                                                    |
+
+The realms after it wait until you resume or cancel. Fix or undo the realm first, then resume. When no realm is left, the batch finishes and keeps its `paused_reason`, so read the last batch's reason even when it has a `finished_at`.
+
+The realm's `outcome` in `results`:
+
+| Outcome              | Meaning                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------ |
+| `converted`          | A commit was made, to this realm or one it needs a helper in. `leftOut` names files that kept changing |
+| `nothing-to-convert` | Nothing was written                                                                                    |
+| `refused`            | Left alone, for the `refusal` below. The batch goes on                                                 |
+| `conflicts`          | Files kept changing while the realm was converted, a helper realm's included. Convert it another time  |
+| `failed`             | See above                                                                                              |
+
+Refusals: `repo-backed` and `archived` (as for a dry run), `no-local-owner`, `published` (a published copy has no history), `no-dry-run`, `in-notice-period`, `no-history` (the realm's revisions aren't recorded, so its owner couldn't undo the commit) and `no-such-realm`.
+
+### Undo one realm
+
+Each entry of `applied` has the commit's `revision` and `previousRevision`, the `files` it changed with their hashes before and after, and the `fields` it converted, each with what can differ when an input is unset (`differsWhenEmpty`).
+
+```sql
+SELECT e->>'id' AS id, to_timestamp((e->>'at')::bigint / 1000) AS at, e->>'revision' AS revision,
+       e->>'previousRevision' AS previous_revision, e->>'forRealm' AS for_realm,
+       jsonb_array_length(e->'files') AS files, jsonb_array_length(e->'fields') AS fields
+  FROM realm_codemods, jsonb_array_elements(applied) AS e
+ WHERE realm_url = '<realmURL>' ORDER BY at DESC;
+```
+
+`boxel realm revert` restores a realm to a revision, so give it `previous_revision`:
+
+```bash
+boxel realm revert <previous_revision> --realm <realmURL> --dry-run --diff
+boxel realm revert <previous_revision> --realm <realmURL>
+```
+
+It restores every file to that revision, so it also undoes what was written since. When the preview lists files the commit didn't change, revert the commit's files one at a time by adding each path after the revision. It needs write access to the realm, so the owner runs it, or someone they gave access to.
+
+A file its owner puts back is listed in `reverted`, within a minute or by the next dry run or conversion, and stays there whatever is written to it afterwards. Only the exact content from before a commit counts: a file whose owner put the JavaScript back by hand, with other changes in the same save, is converted again. A commit with `for_realm` added helpers for that realm's fields. Undo the realm that uses them first, or its fields import what is gone.
 
 ## The `boxel:node-index` log channel
 
@@ -655,6 +824,8 @@ The `row-verdict` line has `realmURL`, `url`, `jobId`, `verdict`, `reason`, `def
 The `definition-verdict` line has `realmURL`, `module` and `name`, `verdict`, `reasons`, `translation` (its status), `differences` (the first 20, each as `<code> <path>`), `differenceCount`, `jobId` and `indexerVersion`. `realmURL` is the realm that holds the module, which can differ from the job's.
 
 Each codemod dry run that stores its outcome emits one `codemod-dry-run` line: `realmURL`, `jobId`, `state`, `skipReason` when skipped, otherwise the report's counts (`definitionsConverted`, `definitionsPartlyConverted`, `definitionsCommented`, `definitionsNotConverted`, `fieldsConverted`, `fieldsLeft`, `reasons` by code, `filesToChange`, `filesUnread`), `translatorVersion` and `dryRunMs`.
+
+Each realm a batch reaches emits one `codemod-apply` line: `realmURL`, `jobId`, `batchId`, `outcome`, `refusal` when refused, `filesLeftOut`, `translatorVersion` and `applyMs`. What its indexing led to is in the batch's `results`.
 
 ```bash
 packages/observability/scripts/tail-logs.sh --env staging --service worker \

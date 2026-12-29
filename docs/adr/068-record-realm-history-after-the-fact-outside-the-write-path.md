@@ -110,7 +110,11 @@ that fingerprint alone (§2.3).
 
 A task MUST NOT start recording a realm without holding the Postgres lease of
 the realm's shard. A cursor update MUST check the lease in its own
-transaction. A task that loses its lease can still move HEAD with a
+transaction, with one exception: restoring a stalled realm's repo from a
+backup MAY move its cursor back without the lease, since no recorder moves a
+stalled realm's cursor. The task that holds the realm's shard MUST then read
+the realm's events again from the restored cursor before it hands the realm
+any later event. A task that loses its lease can still move HEAD with a
 `git update-ref` it had started. The compare-and-swap (ADR 034 §1.1) and the
 HEAD check below make that safe. Before every commit, the recorder MUST
 compare HEAD with the HEAD it last committed or read. When HEAD has moved, it

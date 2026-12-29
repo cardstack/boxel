@@ -88,7 +88,7 @@ With a realm's URL, the modules are the ones the realm lists, which leaves out w
 
 ### Map the other realms
 
-A field that calls a function from another realm can be judged only when the codemod can read that realm. The base, openrouter and Pret UI realms are read from this repo. Give a directory for each other one, by the realm's prefix or URL as the imports spell it:
+A field that calls a function from another realm, or whose type is from one, can be judged only when the codemod can read that realm. The base, openrouter and Pret UI realms are read from this repo. Give a directory for each other one, by the realm's prefix or URL as the imports spell it:
 
 ```sh
 mise run codemod:bxl -- packages/experiments-realm \
@@ -111,7 +111,7 @@ Mapped realms are only read. Use a checkout at the revision the realm runs again
 
 Read these sections first, because they say whether the rest can be trusted:
 
-- **Imports that could not be read.** For "wasn't given a directory", map the realm and run again. An import from a CDN says the same but has no realm to map, and a field that calls it stays JavaScript. "File not found" is a wrong path or a stale checkout.
+- **Imports that could not be read.** For "wasn't given a directory", map the realm and run again. An import from a CDN says the same but has no realm to map, and a field that calls it stays JavaScript. The import can also be of a field's type: see [Guard what can be empty](#guard-what-can-be-empty). "File not found" is a wrong path or a stale checkout.
 - **Files left alone.** A module with a syntax error is skipped, and its fields aren't counted.
 
 Then:
@@ -124,9 +124,10 @@ A converted definition has nothing left for the codemod to do. That doesn't prom
 
 ### Guard what can be empty
 
-A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The report lists the converted fields where that happens, in two sections:
+A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The report lists the converted fields where that happens, in three sections:
 
 - **Fields that give a wrong value when an input is empty.** The formula gives a date, a number or an order that looks right, such as 1970 for `new Date(this.due)`. Guard every one before `--write`.
+- **Fields that become null when an input is empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list, a new instance of a compound type such as `Money`, or `false` for a `BooleanField`. The formula gives `null`. Code that loops over the field or reads a property of it can fail, and a search for `false` misses the card. Guard every one before `--write`, as in `this.friend?.pets ?? []`, `this.friend?.price ?? new Money()` or `this.friend?.active ?? false`.
 - **Fields that say "null" when an input is empty.** The text says "null" where it said "undefined". Guard the ones whose text people read.
 
 The report shows the guard for each kind. "Because of" a file means a shared function there converts the value, so guard it in that function or in the call. In the JSON the list is `differsWhenEmpty`, on each field.
@@ -137,15 +138,15 @@ A field whose code already handles the empty value, with `??`, a condition or an
 - a test of the list's length before `this.tags[0]`;
 - a test of another name for the value, such as `const p = this.price; if (!p) { return 0; }` before a use of `this.price`;
 - a test held in a variable, such as `const has = !!this.price`;
-- a `case` of a `switch`.
+- a `case` of a `switch`;
+- a fallback inside a computed field that this field reads, such as `this.friendPets` whose own formula ends in `?? []`.
 
-**The report doesn't list a computed list or compound field that can be empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list for `containsMany` and `linksToMany`, and a new instance for a `contains` of a compound type such as `Money`. The formula gives `null`, and code that then loops over the field or reads a property of it fails. Look for these yourself, and guard each one whose source can be empty:
+Two kinds of list, compound or boolean field can become `null` without being listed, so look for them yourself:
 
-- `this.friend?.pets ?? []` for a list;
-- `this.friend?.price ?? new Money()` for a compound field;
-- `return [];` or `return new Money();` in place of a bare `return;`, which gives `undefined` too.
+- a field that returns a property of something other than the card, such as `this.friends[0].config`, or `config` read inside a shared function that is given `this.friend`;
+- a compound or boolean field whose type comes from an import under "Imports that could not be read". Map that realm and run again.
 
-The two sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
+The three sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
 
 A guard also changes what the field gives today for an empty value, so pick the value its readers should see, and list the guarded fields in the pull request. Then do the dry run again.
 

@@ -14,7 +14,6 @@ import { TrackedSet } from 'tracked-built-ins';
 import type { BoxelDropdownAPI } from '@cardstack/boxel-ui/components';
 import { BoxelDropdown, Menu } from '@cardstack/boxel-ui/components';
 import { cn } from '@cardstack/boxel-ui/helpers';
-import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
 import {
   Eye,
@@ -66,6 +65,7 @@ import type {
   CardDef,
   FileDef,
   Format,
+  MenuItemOptions,
 } from '@cardstack/base/card-api';
 
 // Adorn's `@compact` variant shrinks the label and selection chip

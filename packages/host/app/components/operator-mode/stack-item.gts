@@ -25,7 +25,6 @@ import {
   MenuDivider,
   MenuItem,
   getContrastColor,
-  type MenuItemOptions,
 } from '@cardstack/boxel-ui/helpers';
 import { cn, cssVar, optional } from '@cardstack/boxel-ui/helpers';
 
@@ -93,6 +92,7 @@ import type {
   CardContext,
   CardCrudFunctions,
   CardDef,
+  MenuItemOptions,
 } from '@cardstack/base/card-api';
 
 export interface StackItemComponentAPI {
