@@ -1,0 +1,160 @@
+import * as fs from 'fs/promises';
+import * as path from 'path';
+import { DIM, FG_RED, FG_YELLOW, RESET } from './colors.ts';
+import { checkDefinitions } from './definition-check.ts';
+import { fixableMark, fixableNote } from './definition-problem-text.ts';
+import type { LintMessage } from './lint-request.ts';
+import type { RealmAuthenticator } from './realm-authenticator.ts';
+import { shellWord } from './shell-word.ts';
+
+const CHECKED_FILES = /\.(gts|ts)$/;
+
+// How long an upload waits for its check. Files that weren't checked by then
+// are uploaded all the same.
+const CHECK_TIMEOUT_MS = 30_000;
+
+const PROBLEMS_PRINTED = 20;
+
+export interface UploadedDefinitions {
+  /**
+   * The indexing rollout stage the definitions were checked at: `shadow` when
+   * the rule is off. Absent when the upload has no `.gts` or `.ts` file, the
+   * realm server doesn't have the check, or every check failed.
+   */
+  stage?: string;
+  /** Each problem with its file, at the line of the local copy. */
+  definitionProblems: (LintMessage & { file: string })[];
+  /** Files that couldn't be checked, and why. */
+  definitionsNotChecked?: { file: string; reason: string }[];
+  /**
+   * Files that were checked without the modules they import, and why, so a
+   * problem that only those show isn't listed.
+   */
+  importsNotChecked?: { file: string; reason: string }[];
+}
+
+/**
+ * Checks the card definitions in the `.gts` and `.ts` files of an upload, given
+ * as local paths by realm-relative path. Imports are judged by the modules the
+ * realm holds before the upload.
+ */
+export async function checkUploadedDefinitions(
+  authenticator: RealmAuthenticator,
+  realmUrl: string,
+  uploads: Map<string, string>,
+): Promise<UploadedDefinitions> {
+  let modules = await Promise.all(
+    [...uploads]
+      .filter(([file]) => CHECKED_FILES.test(file))
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(async ([file, localPath]) => ({
+        path: file,
+        source: await fs.readFile(localPath, 'utf8'),
+      })),
+  );
+  let timeout = new AbortController();
+  let timer = setTimeout(
+    () =>
+      timeout.abort(
+        new Error(`the check took over ${CHECK_TIMEOUT_MS / 1000} seconds`),
+      ),
+    CHECK_TIMEOUT_MS,
+  );
+  try {
+    let { stage, problems, notChecked, importsNotChecked } =
+      await checkDefinitions(authenticator, realmUrl, modules, timeout.signal);
+    return {
+      ...(stage ? { stage } : {}),
+      definitionProblems: [...problems].flatMap(([file, messages]) =>
+        messages.map((message) => ({ file, ...message })),
+      ),
+      ...(notChecked.size > 0
+        ? { definitionsNotChecked: filesWithReasons(notChecked) }
+        : {}),
+      ...(importsNotChecked.size > 0
+        ? { importsNotChecked: filesWithReasons(importsNotChecked) }
+        : {}),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function filesWithReasons(
+  reasons: Map<string, string>,
+): { file: string; reason: string }[] {
+  return [...reasons].map(([file, reason]) => ({ file, reason }));
+}
+
+/** Prints what a check of an upload found, on stderr. */
+export function printUploadedDefinitions(
+  {
+    definitionProblems: problems,
+    definitionsNotChecked = [],
+    importsNotChecked = [],
+  }: UploadedDefinitions,
+  { realmUrl, localDir }: { realmUrl: string; localDir: string },
+): void {
+  if (problems.length > 0) {
+    let files = new Set(problems.map(({ file }) => file));
+    console.warn(
+      `${FG_YELLOW}Warning:${RESET} ${problems.length} problem(s) in the card definitions of ${files.size} file(s) to upload, which Node indexing can't read. They don't stop the upload.`,
+    );
+    let currentFile: string | undefined;
+    for (let problem of problems.slice(0, PROBLEMS_PRINTED)) {
+      if (problem.file !== currentFile) {
+        currentFile = problem.file;
+        console.warn(`\n${DIM}${currentFile}${RESET}`);
+      }
+      let severity =
+        problem.severity === 2
+          ? `${FG_RED}error${RESET}`
+          : `${FG_YELLOW}warning${RESET}`;
+      console.warn(
+        `  ${severity} ${problem.line}:${problem.column} ${problem.message}${DIM}${fixableMark(problem)}${RESET}`,
+      );
+    }
+    console.warn('');
+    if (problems.length > PROBLEMS_PRINTED) {
+      console.warn(
+        `${problems.length - PROBLEMS_PRINTED} more not shown. Once the files are uploaded, list every problem in the realm with: boxel lint --realm ${shellWord(realmUrl)}`,
+      );
+    }
+    let [file] = files;
+    let note = fixableNote(problems, {
+      realm: realmUrl,
+      path: files.size === 1 ? file : undefined,
+      localFile: path.join(localDir, files.size === 1 ? file : '<path>'),
+    });
+    if (note) {
+      console.warn(note);
+    }
+  }
+  if (definitionsNotChecked.length > 0) {
+    console.warn(
+      oneLineNote(
+        "couldn't be checked before the upload",
+        definitionsNotChecked,
+      ),
+    );
+  }
+  if (importsNotChecked.length > 0) {
+    console.warn(
+      oneLineNote(
+        'were checked without the modules they import',
+        importsNotChecked,
+      ),
+    );
+  }
+}
+
+// One line however many files it is about, since what a realm server answers a
+// failed request with can span several.
+function oneLineNote(
+  outcome: string,
+  [{ file, reason }, ...others]: { file: string; reason: string }[],
+): string {
+  let files =
+    others.length > 0 ? `${file} and ${others.length} other file(s)` : file;
+  return `${FG_YELLOW}Note:${RESET} the card definitions in ${files} ${outcome}: ${reason.replace(/\s+/g, ' ').trim()}`;
+}

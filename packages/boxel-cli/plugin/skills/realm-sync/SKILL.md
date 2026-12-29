@@ -61,7 +61,7 @@ Reconcile with `boxel realm sync …`, or rerun the push with `--force` to repla
 ## After you write
 
 - `boxel realm push` has saved every file it uploaded when it exits 0. Never push again because a check failed or is pending: a second push of the same files changes nothing.
-- The realm doesn't lint what you push. Before pushing a `.gts` or `.ts`, run `boxel file lint <path> --realm <realm-url> --file <local-file> --fix` on it, which fixes what it can in the local file, then fix what it still reports.
+- A push checks only card definitions (see [Definition warnings](#definition-warnings-from-push)); it runs no other lint rule, and the realm runs none. Before pushing a `.gts` or `.ts`, run `boxel file lint <path> --realm <realm-url> --file <local-file> --fix` on it, which fixes what it can in the local file, then fix what it still reports.
 - Check the push: run `boxel realm wait-for-ready --realm <realm-url>`, then `boxel realm indexing-errors --realm <realm-url>`. A push names no write to check, so the list covers the whole realm, older errors included: look for the files you pushed and the cards that use them.
 - Neither command reports an index job that was cancelled or gave up, so both can pass when the push's own index job failed. If a pushed card doesn't show up in `boxel search`, its index job may have failed.
 - `wait-for-ready` exits 1 at once when the realm's first index failed, with the reason. Waiting longer won't help: show the user the reason.
@@ -69,6 +69,19 @@ Reconcile with `boxel realm sync …`, or rerun the push with `--force` to repla
 - A `.gts` change reindexes every card of that type and everything that imports it, so its check takes longer and errors can appear on cards you didn't touch.
 - Search can miss what you just pushed. Run `boxel realm wait-for-ready` before `boxel search`.
 - To check one file you change, write it with `boxel file write` instead, which can check that one write; see `/boxel-cli:file-ops`.
+
+## Definition warnings from `push`
+
+Before it uploads, `push` checks the `.gts` and `.ts` files it is about to send, and only those, for card definitions that Node indexing can't read, such as a JavaScript `computeVia`. It prints what it finds on stderr, then uploads as usual. `--dry-run` prints the same.
+
+- **They never stop the push or change its exit code.** The files are saved, so don't push again because of a warning. Fix the local file, then push that change.
+- Each one gives its line in the local file, what to change, a reason code and a link to the code's entry in the [authoring reference](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md). `[fixable]` marks one that `boxel file lint --fix` repairs. The command printed after the list includes `--file <local-file>`: keep it, or the fix goes to the copy in the realm.
+- A push prints at most 20, with the total. After the push, `boxel lint --realm <realm-url>` lists every problem in the realm, including those in files this push didn't upload.
+- **"couldn't be checked before the upload"** names a file and the reason, such as a platform import it lacks, a request that failed, or a check that took over 30 seconds. The file was uploaded unchecked. Run `boxel file lint <path> --realm <realm-url> --file <local-file>` on it.
+- Imports are judged by the modules the realm had before the push. When you push a module together with one it imports, a warning about the import can be out of date, and a new problem with it can be missing: lint the module again after the push.
+- **No warning doesn't mean no problem.** The realm server's rollout stage can have the check off, and an older realm server doesn't have it. The push says nothing in either case. The `stage` in `boxel lint --json` tells: `shadow` means off, and none means the server doesn't have the check.
+
+`sync` and `boxel file write` don't check definitions.
 
 ## Pushing without realm events (`--no-realm-events`)
 
@@ -147,7 +160,7 @@ Stop all running boxel realm watch processes
 
 ### `boxel realm push <local-dir> <realm-url>`
 
-Push local files to a Boxel realm
+Push local files to a Boxel realm. Warns about card definitions in the uploaded .gts and .ts files that Node indexing can't read, then uploads them as usual
 
 **Arguments:**
 
@@ -157,7 +170,7 @@ Push local files to a Boxel realm
 **Options:**
 
 - `--delete` — Delete remote files that do not exist locally
-- `--dry-run` — Show what would be done without making changes
+- `--dry-run` — Show what would be done, definition warnings included, without making changes
 - `--force` — Upload all files, even if unchanged, replacing files changed on the realm since your last pull or push. Without it, push keeps the realm's version of such a file, and uploads nothing when you changed it too
 - `--changed-since <revision>` — Upload only files that differ from this git revision (one the realm already holds), plus files git does not track and files missing from the realm, instead of comparing against the sync manifest. Repeat it to name every revision the realm may hold part of, such as one a failed sync stopped partway through; a file is skipped only when it matches all of them. A file edited directly on the realm stays as it is until it changes in git. The local directory must be a git checkout whose history reaches each revision
 - `--no-realm-events` — Index the pushed changes without announcing them to open tabs, which pick them up on their next load (for deploys)

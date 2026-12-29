@@ -12,6 +12,10 @@ const DEFINITION_SYNTAX_RULE = '@cardstack/boxel/definition-syntax';
 // same capacity.
 const CHECKS_AT_ONCE = 4;
 
+// How many checks may fail before the realm server has answered any. After
+// that the rest aren't asked for.
+const FAILURES_BEFORE_GIVING_UP = 3;
+
 export interface ModuleSource {
   /** Realm-relative path. */
   path: string;
@@ -41,12 +45,14 @@ export interface DefinitionCheck {
  * Checks card definitions as they are written, without fixing or formatting
  * them. Modules are checked one at a time until the realm server answers, so
  * that one where the rule is off, or that doesn't have the check, answers only
- * once.
+ * once, and one that fails every check is asked only a few times. A module whose
+ * check `signal` aborts is one that couldn't be checked, for the abort's reason.
  */
 export async function checkDefinitions(
   authenticator: RealmAuthenticator,
   realmUrl: string,
   modules: ModuleSource[],
+  signal?: AbortSignal,
 ): Promise<DefinitionCheck> {
   let check: DefinitionCheck = {
     problems: new Map(),
@@ -54,11 +60,14 @@ export async function checkDefinitions(
     importsNotChecked: new Map(),
   };
   let ask = ({ path, source }: ModuleSource) =>
-    requestLint(authenticator, realmUrl, source, path, 'definitions');
+    requestLint(authenticator, realmUrl, source, path, 'definitions', signal);
 
   let answers: LintResult[] = [];
   let answered: LintResult | undefined;
-  while (!answered && answers.length < modules.length) {
+  while (
+    !answered &&
+    answers.length < Math.min(modules.length, FAILURES_BEFORE_GIVING_UP)
+  ) {
     let answer = await ask(modules[answers.length]);
     answers.push(answer);
     if (answer.ok) {
@@ -75,6 +84,9 @@ export async function checkDefinitions(
     answers.push(
       ...(await Promise.all(rest.map((module) => limit(() => ask(module))))),
     );
+  } else {
+    let rest = modules.slice(answers.length);
+    answers.push(...rest.map(() => answers[answers.length - 1]));
   }
   answers.forEach((answer, i) => {
     let { path } = modules[i];

@@ -29,6 +29,11 @@ import {
   confirmPolicyAuditFor,
   type ConfirmPolicyAudit,
 } from '../../lib/policy-audit.ts';
+import {
+  checkUploadedDefinitions,
+  printUploadedDefinitions,
+  type UploadedDefinitions,
+} from '../../lib/uploaded-definitions.ts';
 
 interface PushOptions extends SyncOptions {
   deleteRemote?: boolean;
@@ -101,6 +106,7 @@ class RealmPusher extends RealmSyncBase {
   // changed on the realm since the last pull or push, or the realm's mtimes
   // couldn't be read to tell.
   refused = false;
+  definitions: UploadedDefinitions = { definitionProblems: [] };
   private pushOptions: PushOptions;
 
   constructor(pushOptions: PushOptions, authenticator: RealmAuthenticator) {
@@ -425,6 +431,16 @@ class RealmPusher extends RealmSyncBase {
     if (filesToUpload.size === 0) {
       console.log('No files to upload - everything is up to date');
     } else {
+      this.definitions = await checkUploadedDefinitions(
+        this.authenticator,
+        this.normalizedRealmUrl,
+        filesToUpload,
+      );
+      printUploadedDefinitions(this.definitions, {
+        realmUrl: this.normalizedRealmUrl,
+        localDir: this.options.localDir,
+      });
+
       console.log(`Uploading ${filesToUpload.size} file(s) via /_atomic...`);
 
       // Choose `op: add` vs `op: update` per file. When we have a
@@ -653,14 +669,19 @@ export interface PushCommandOptions {
 export function registerPushCommand(realm: Command): void {
   realm
     .command('push')
-    .description('Push local files to a Boxel realm')
+    .description(
+      "Push local files to a Boxel realm. Warns about card definitions in the uploaded .gts and .ts files that Node indexing can't read, then uploads them as usual",
+    )
     .argument('<local-dir>', 'The local directory containing files to sync')
     .argument(
       '<realm-url>',
       'The URL of the target realm (e.g., https://app.boxel.ai/demo/)',
     )
     .option('--delete', 'Delete remote files that do not exist locally')
-    .option('--dry-run', 'Show what would be done without making changes')
+    .option(
+      '--dry-run',
+      'Show what would be done, definition warnings included, without making changes',
+    )
     .option(
       '--force',
       "Upload all files, even if unchanged, replacing files changed on the realm since your last pull or push. Without it, push keeps the realm's version of such a file, and uploads nothing when you changed it too",
@@ -714,11 +735,16 @@ export function registerPushCommand(realm: Command): void {
     );
 }
 
+/**
+ * Pushes a local directory to a realm, and returns what it found in the card
+ * definitions it uploaded, or with `dryRun` would upload. Exits the process when
+ * the push fails or is refused.
+ */
 export async function pushCommand(
   localDir: string,
   realmUrl: string,
   options: PushCommandOptions,
-): Promise<void> {
+): Promise<UploadedDefinitions> {
   const resolvedRealm = await resolveRealmIdentifier(realmUrl, {
     profileManager: options.profileManager,
   });
@@ -780,6 +806,7 @@ export async function pushCommand(
     } else {
       console.log('Push completed successfully');
     }
+    return pusher.definitions;
   } catch (error) {
     console.error('Push failed:', error);
     process.exit(1);
