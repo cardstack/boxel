@@ -20,6 +20,7 @@ import {
 } from '../lib/codemod-directory.ts';
 import {
   convertServedRealm,
+  NoRealmAccess,
   servedRealmURL,
   type RealmServerAccess,
 } from '../lib/codemod-served-realm.ts';
@@ -134,7 +135,12 @@ async function signIn(
     try {
       return await request;
     } catch (error) {
-      throw new CodemodRefusal(describeFetchError(error));
+      let message = describeFetchError(error);
+      // `fetch` rejects with a `TypeError` when a request fails. The CLI throws
+      // the rest itself, when it has no token for the realm.
+      throw error instanceof TypeError
+        ? new CodemodRefusal(message)
+        : new NoRealmAccess(message);
     }
   };
   return {

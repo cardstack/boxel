@@ -97,7 +97,7 @@ mise run codemod:bxl -- ../boxel-catalog --map @cardstack/catalog/=../boxel-cata
 
 A synced workspace's own address comes from its `.boxel-sync.json`. With neither, the report calls the realm `https://realm.invalid/<directory>/`, which affects nothing else.
 
-With a realm's URL, a realm you don't map is read from the same machine's realm servers when the profile's user can read it, so most need no `--map`.
+With a realm's URL, a realm you don't map is read from the same machine's realm servers when the profile's user can read it, so most need no `--map`. One the user can't read is reported as one the codemod has no directory for. If its server fails, the task stops.
 
 Mapped realms are only read. Use a checkout at the revision the realm runs against: the codemod trusts what it finds there.
 

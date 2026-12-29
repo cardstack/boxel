@@ -510,7 +510,7 @@ function encodeSegment(segment: string): string {
   return encodeURI(segment).replace(/[?#]/g, encodeURIComponent);
 }
 
-export function localPath(urlPath: string): string {
+function localPath(urlPath: string): string {
   let [path] = urlPath.split(/[?#]/, 1);
   try {
     return decodeURIComponent(path);

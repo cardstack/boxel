@@ -1,7 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { execFile } from 'child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
@@ -10,8 +10,11 @@ import type { RealmReport } from '@cardstack/runtime-common/codemod/realm-report
 import { PrefixRealmNetwork } from '@cardstack/runtime-common/prefix-realm-network';
 import { rri } from '@cardstack/runtime-common/realm-identifiers';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
-import type { LocalRealm } from '../lib/codemod-directory.ts';
-import { convertServedRealm } from '../lib/codemod-served-realm.ts';
+import { CodemodRefusal, type LocalRealm } from '../lib/codemod-directory.ts';
+import {
+  convertServedRealm,
+  NoRealmAccess,
+} from '../lib/codemod-served-realm.ts';
 import {
   createJWT,
   setupPermissionedRealmsCached,
@@ -156,22 +159,35 @@ module(basename(import.meta.filename), function (hooks) {
     return stderr.match(/^ {2}.+$/gm)?.map((line) => line.trim());
   }
 
+  // `onFetch` can answer a request in the server's place.
   function convert(
-    onFetch: (url: string, init?: RequestInit) => void = () => {},
+    onFetch: (url: string, init?: RequestInit) => Response | void = () => {},
+    {
+      realms = [],
+      network = new PrefixRealmNetwork(),
+      write = true,
+    }: {
+      realms?: LocalRealm[];
+      network?: PrefixRealmNetwork;
+      write?: boolean;
+    } = {},
   ) {
     return convertServedRealm(garden, {
-      realms: [BASE],
-      write: true,
+      realms: [...realms, BASE],
+      write,
       server: {
-        fetch(url, init) {
-          onFetch(url, init);
+        async fetch(url, init) {
+          let answer = onFetch(url, init);
+          if (answer) {
+            return answer;
+          }
           let realmURL = url.startsWith(garden) ? garden : words;
           return fetch(url, {
             ...init,
             headers: { ...init?.headers, Authorization: tokens[realmURL] },
           });
         },
-        network: new PrefixRealmNetwork(),
+        network,
       },
     });
   }
@@ -334,6 +350,115 @@ module(basename(import.meta.filename), function (hooks) {
     assert.throws(() => onDisk('beds/bed.gts'), /ENOENT/);
   });
 
+  test('leaves a file that changed after it was checked again', async function (assert) {
+    let text = card('Bed', 'return this.name + 1;');
+    let listings = 0;
+    let { changed, editedMeanwhile } = await convert((url) => {
+      if (url.endsWith('_mtimes') && ++listings === 2) {
+        edit('beds/bed.gts', text);
+        // The times are in seconds, and the test can be quicker than that.
+        let later = Date.now() / 1000 + 10;
+        utimesSync(join(realmPath, 'beds/bed.gts'), later, later);
+      }
+    });
+    assert.deepEqual(editedMeanwhile, ['beds/bed.gts']);
+    assert.strictEqual(onDisk('beds/bed.gts'), text, 'the edit is kept');
+    assert.true(changed.includes('plant.gts'));
+  });
+
+  test("reads a realm from the directory it is mapped to, by the realm's prefix or its URL", async function (assert) {
+    let directory = join(home, 'words');
+    mkdirSync(directory);
+    // The realm server has `shout.ts`.
+    writeFileSync(
+      join(directory, 'shout.gts'),
+      `export function shout(s: string) { return s + '?'; }\n`,
+    );
+    for (let address of ['@test/words/', words]) {
+      let { report } = await convert(
+        (url) => {
+          assert.false(url.startsWith(words), `${url} is not requested`);
+        },
+        {
+          realms: [{ address, directory }],
+          network: new PrefixRealmNetwork({ '@test/words/': words }),
+          write: false,
+        },
+      );
+      assert.deepEqual(
+        report.convertFirst,
+        [
+          {
+            realm: '@test/words/',
+            modules: [
+              { module: '@test/words/shout.gts', functions: ['shout'] },
+            ],
+          },
+        ],
+        `mapped as ${address}`,
+      );
+    }
+  });
+
+  test('tells a realm the user cannot read from one whose server fails', async function (assert) {
+    for (let refuse of [
+      () => new Response('', { status: 403 }),
+      () => {
+        throw new NoRealmAccess('No realm token available');
+      },
+    ]) {
+      let { report } = await convert(
+        (url) => (url.startsWith(words) ? refuse() : undefined),
+        { write: false },
+      );
+      assert.deepEqual(
+        report.unreadImports.map(({ specifier, why }) => [specifier, why]),
+        [[`${words}shout`, 'unmapped']],
+      );
+    }
+
+    let shed = onDisk('shed.gts');
+    await assert.rejects(
+      convert((url) =>
+        url.startsWith(words) ? new Response('', { status: 500 }) : undefined,
+      ),
+      /shout could not be read: HTTP 500/,
+    );
+    assert.strictEqual(onDisk('shed.gts'), shed, 'nothing is written');
+  });
+
+  test('says that files may have been written when the connection drops', async function (assert) {
+    await assert.rejects(
+      convert((_url, init) => {
+        if (init?.method === 'POST') {
+          throw new CodemodRefusal('fetch failed');
+        }
+      }),
+      /may have written some of the files.*fetch failed/,
+    );
+  });
+
+  test('writes nothing to a realm whose own URL is another one', async function (assert) {
+    let posts = 0;
+    await assert.rejects(
+      convert((url, init) => {
+        if (init?.method === 'POST') {
+          posts++;
+        }
+        return url.endsWith('_mtimes')
+          ? Response.json({
+              data: {
+                id: 'https://app.boxel.ai/example-user/garden/',
+                attributes: { mtimes: { [`${garden}plant.gts`]: 1 } },
+              },
+            })
+          : undefined;
+      }),
+      /says its URL is https:\/\/app\.boxel\.ai/,
+    );
+    assert.strictEqual(posts, 0);
+  });
+
   test('writes nothing when the files keep changing', async function (assert) {
     let edits = 0;
     let bed = onDisk('beds/bed.gts');
@@ -356,7 +481,7 @@ module(basename(import.meta.filename), function (hooks) {
       return stderr;
     };
     for (let url of [
-      'https://app.boxel.ai/hassan/garden/',
+      'https://app.boxel.ai/example-user/garden/',
       'https://localhost.example.com/garden/',
       'http://192.168.1.20:4201/garden/',
     ]) {

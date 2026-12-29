@@ -6,7 +6,10 @@ import type { RealmReport } from '@cardstack/runtime-common/codemod/realm-report
 import { hasExecutableExtension } from '@cardstack/runtime-common/executable-extensions';
 import { isLoopbackHostname } from '@cardstack/runtime-common/is-https-loopback';
 import { limiter } from '@cardstack/runtime-common/limiter';
-import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
+import {
+  ensureTrailingSlash,
+  RealmPaths,
+} from '@cardstack/runtime-common/paths';
 import type { PrefixRealmNetwork } from '@cardstack/runtime-common/prefix-realm-network';
 import { isPrefixForm } from '@cardstack/runtime-common/realm-identifiers';
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
@@ -14,7 +17,6 @@ import {
   CodemodRefusal,
   decode,
   localModules,
-  localPath,
   locate,
   type LocalRealm,
 } from './codemod-directory.ts';
@@ -22,8 +24,12 @@ import {
 // Runs the codemod over a realm that a realm server on this machine serves,
 // through the realm's API. `scripts/codemod-bxl.ts` is the command over it.
 
+// The signed-in user has no way into the realm a request is for.
+export class NoRealmAccess extends CodemodRefusal {}
+
 export interface RealmServerAccess {
-  // Sends a request as the signed-in user.
+  // Sends a request as the signed-in user. Rejects with `NoRealmAccess`, or
+  // with another `CodemodRefusal` when the request fails.
   fetch(url: string, init?: RequestInit): Promise<Response>;
   // Where the realm server serves each realm that has a prefix.
   network: PrefixRealmNetwork;
@@ -69,10 +75,15 @@ export async function convertServedRealm(
   }: { realms: LocalRealm[]; write: boolean; server: RealmServerAccess },
 ): Promise<ServedRealmConversion> {
   let realmURL = servedRealmURL(url);
-  let known = await locate(realms);
+  let paths = new RealmPaths(new URL(realmURL));
+  // In the form `ServedModules` looks a module up by, whichever one was given.
+  let known = (await locate(realms)).map(({ address, directory }) => ({
+    address: server.network.unresolveURL(address),
+    directory,
+  }));
   let edited = new Set<string>();
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    let modules = new ServedModules(realmURL, known, server);
+    let modules = new ServedModules(paths, known, server);
     // The codemod reads an edited file that another imports, and leaves it as
     // it is. So nothing it writes needs a change to that file.
     let listed = (await modules.list()).filter((url) => !edited.has(url));
@@ -81,10 +92,10 @@ export async function convertServedRealm(
       modules: listed.map((url) => server.network.unresolveURL(url)),
       lookupModule: (identifier) => modules.lookup(identifier),
     });
-    let changed = files.map(({ moduleURL, source }) => ({
-      url: server.network.toURLHref(moduleURL),
-      source,
-    }));
+    let changed = files.map(({ moduleURL, source }) => {
+      let url = server.network.toURL(moduleURL);
+      return { url: url.href, path: paths.local(url), source };
+    });
     if (write && changed.length > 0) {
       let editedNow = await modules.editedSinceRead();
       if (editedNow.length > 0) {
@@ -93,13 +104,13 @@ export async function convertServedRealm(
       }
       await writeFiles(realmURL, changed, server);
     }
-    let pathOf = (url: string) => localPath(url.slice(realmURL.length));
     return {
       report,
-      changed: changed.map(({ url }) => pathOf(url)),
+      changed: changed.map(({ path }) => path),
       editedMeanwhile: [...edited]
-        .filter((url) => url.startsWith(realmURL))
-        .map(pathOf)
+        .map((url) => new URL(url))
+        .filter((url) => paths.inRealm(url))
+        .map((url) => paths.local(url))
         .sort(),
     };
   }
@@ -118,43 +129,51 @@ interface ServedFile {
 // The modules one conversion reads, each with the text it had when it was
 // first read.
 class ServedModules {
-  #realmURL: string;
+  #paths: RealmPaths;
   #server: RealmServerAccess;
   #local: ReturnType<typeof localModules>;
   #read = new Map<string, ServedFile>();
+  // When each of the realm's files was last modified, before any was read.
+  #listed: Record<string, number> = {};
   #limit = limiter(MAX_CONCURRENT_READS);
 
   constructor(
-    realmURL: string,
+    paths: RealmPaths,
     known: LocalRealm[],
     server: RealmServerAccess,
   ) {
-    this.#realmURL = realmURL;
+    this.#paths = paths;
     this.#server = server;
     this.#local = localModules(known);
   }
 
   // The URLs of the realm's modules, but for those it ignores.
   async list(): Promise<string[]> {
-    let url = `${this.#realmURL}_mtimes`;
+    this.#listed = await this.#mtimes();
+    return Object.keys(this.#listed).filter((url) =>
+      hasExecutableExtension(url),
+    );
+  }
+
+  async #mtimes(): Promise<Record<string, number>> {
+    let realmURL = this.#paths.url;
+    let url = this.#paths.fileURL('_mtimes').href;
     let response = await this.#server.fetch(url, {
       headers: { Accept: SupportedMimeType.Mtimes },
     });
     if (!response.ok) {
-      throw await failure(`${this.#realmURL} could not be read`, response);
+      throw await failure(`${realmURL} could not be read`, response);
     }
     let { data } = (await response.json()) as {
       data: { id: string; attributes: { mtimes: Record<string, number> } };
     };
     // A tunnel or a proxy can put a deployed realm at an address here.
-    if (data.id !== this.#realmURL) {
+    if (new RealmPaths(new URL(data.id)).url !== realmURL) {
       throw new CodemodRefusal(
-        `The realm at ${this.#realmURL} says its URL is ${data.id}. Give a realm's own URL.`,
+        `The realm at ${realmURL} says its URL is ${data.id}. Give a realm's own URL.`,
       );
     }
-    return Object.keys(data.attributes.mtimes).filter((url) =>
-      hasExecutableExtension(url),
-    );
+    return data.attributes.mtimes;
   }
 
   async lookup(
@@ -165,7 +184,7 @@ class ServedModules {
       !isPrefixForm(identifier) || network.realmForReference(identifier)
         ? network.toURLHref(identifier)
         : undefined;
-    if (!url?.startsWith(this.#realmURL)) {
+    if (!url || !this.#paths.inRealm(new URL(url))) {
       let found = await this.#local.lookupModule(
         network.unresolveURL(identifier),
       );
@@ -191,6 +210,10 @@ class ServedModules {
   }
 
   // The files whose text isn't what the conversion read, or that are gone.
+  //
+  // Reading them all again takes seconds in a large realm. The modified times
+  // take one request, so they catch an edit to a file already read again. They
+  // are in whole seconds, too coarse to find every edit by themselves.
   async editedSinceRead(): Promise<string[]> {
     let edited = await Promise.all(
       [...this.#read.values()].map(({ url, source }) =>
@@ -200,11 +223,19 @@ class ServedModules {
         }),
       ),
     );
-    return edited.flat();
+    if (edited.flat().length > 0) {
+      return edited.flat();
+    }
+    let now = await this.#mtimes();
+    return [...this.#read.keys()].filter(
+      (url) => now[url] !== this.#listed[url],
+    );
   }
 
-  async #fetch(url: string): Promise<ServedFile | 'missing' | 'non-realm'> {
-    let isOwn = url.startsWith(this.#realmURL);
+  async #fetch(
+    url: string,
+  ): Promise<ServedFile | 'missing' | 'unmapped' | 'non-realm'> {
+    let isOwn = this.#paths.inRealm(new URL(url));
     // The realm's cache can be behind an edit made on disk.
     let request = new URL(url);
     request.search = 'noCache';
@@ -214,13 +245,19 @@ class ServedModules {
         headers: { Accept: SupportedMimeType.CardSource },
       });
     } catch (error) {
-      if (isOwn) {
-        throw error;
+      // Mapping the realm to a directory is the way to have it read.
+      if (!isOwn && error instanceof NoRealmAccess) {
+        return 'unmapped';
       }
-      // The user can't read the realm it is in.
-      return 'missing';
+      throw refusal(`${url} could not be read`, error);
     }
-    if (response.status === 404 || (!isOwn && !response.ok)) {
+    if (!isOwn && [401, 403].includes(response.status)) {
+      return 'unmapped';
+    }
+    if (
+      response.status === 404 ||
+      (!isOwn && response.status < 500 && !response.ok)
+    ) {
       return 'missing';
     }
     if (!response.ok) {
@@ -247,34 +284,46 @@ class ServedModules {
 // Writes the files in one request, which the realm makes one commit of.
 //
 // The realm can't be asked to check that a batch's files are still what they
-// were, so an edit that lands between the last read and this is overwritten.
+// were, so an edit that lands between the last check and this is overwritten.
 async function writeFiles(
   realmURL: string,
   files: { url: string; source: string }[],
   server: RealmServerAccess,
 ): Promise<void> {
-  let response = await server.fetch(`${realmURL}_atomic`, {
-    method: 'POST',
-    headers: {
-      Accept: SupportedMimeType.JSONAPI,
-      'Content-Type': SupportedMimeType.JSONAPI,
-    },
-    body: JSON.stringify({
-      'atomic:operations': files.map(({ url, source }) => ({
-        op: 'update',
-        href: url,
-        data: { type: 'source', attributes: { content: source }, meta: {} },
-      })),
-    }),
-  });
+  let failed = `${realmURL} failed while it wrote, and may have written some of the files. Run the codemod again`;
+  let response: Response;
+  try {
+    response = await server.fetch(`${realmURL}_atomic`, {
+      method: 'POST',
+      headers: {
+        Accept: SupportedMimeType.JSONAPI,
+        'Content-Type': SupportedMimeType.JSONAPI,
+      },
+      body: JSON.stringify({
+        'atomic:operations': files.map(({ url, source }) => ({
+          op: 'update',
+          href: url,
+          data: { type: 'source', attributes: { content: source }, meta: {} },
+        })),
+      }),
+    });
+  } catch (error) {
+    throw refusal(failed, error);
+  }
   if (!response.ok) {
     throw await failure(
       response.status < 500
         ? `Nothing was written, because ${realmURL} refused it`
-        : `${realmURL} failed while it wrote, and may have written some of the files. Run the codemod again`,
+        : failed,
       response,
     );
   }
+}
+
+function refusal(what: string, error: unknown): unknown {
+  return error instanceof CodemodRefusal
+    ? new CodemodRefusal(`${what}: ${error.message}`)
+    : error;
 }
 
 async function failure(
