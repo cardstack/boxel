@@ -1040,6 +1040,13 @@ export interface ModuleDefinitionResult {
   moduleURL: string; // node resolution w/o extension
   definition: Definition;
   types: string[];
+  // A Node entry's only: hashes of the sources its build read (the realms' and
+  // the base realm's apart) and of what
+  // definition parity compares, which a verdict records to tell what changed
+  // since the definition was checked (`node-definitions/definition-hashes.ts`).
+  sourceHash?: string;
+  platformHash?: string;
+  definitionHash?: string;
 }
 
 export interface ModulePrerenderModel {

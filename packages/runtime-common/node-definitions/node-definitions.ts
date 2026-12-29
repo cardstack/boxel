@@ -364,6 +364,12 @@ async function memoized<T>(
   }
 }
 
+// Whether a module is the base realm's, whose modules change only with a
+// deploy.
+function isPlatformModule(dep: string): boolean {
+  return baseRealm.inRealm(rri(dep));
+}
+
 // Builds a module's definitions from its authored source, running none of its
 // code (ADR 064).
 class NodeDefinitionBuilder implements DefinitionBuilder {
@@ -398,6 +404,7 @@ class NodeDefinitionBuilder implements DefinitionBuilder {
           : this.#modules.read(module, userId),
       depFor: (module) => this.#modules.depFor(module),
       keyFor: (ref) => internalKeyFor(ref, undefined, this.#virtualNetwork),
+      isPlatformModule,
       lowerOperations: lowerOperationDeclarations as LowerOperations,
       lookupIconModuleIR: this.#lookupIconModuleIR,
     });
@@ -664,7 +671,7 @@ export class NodeDefinitions {
   // leaving out the base realm, whose modules change only with a deploy.
   async reachesOtherRealm({ realmURL, entry }: ModuleEntry): Promise<boolean> {
     for (let dep of entry.deps) {
-      if (baseRealm.inRealm(rri(dep))) {
+      if (isPlatformModule(dep)) {
         continue;
       }
       let owner = await this.#modules.owningRealm(dep);
