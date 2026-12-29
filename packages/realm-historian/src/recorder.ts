@@ -628,6 +628,11 @@ export class Recorder implements ManagedRecorder {
       return Promise.resolve('skipped');
     }
     if (job.removesObjects) {
+      // A queued job still running may have written objects it hasn't
+      // committed yet, so the removal waits for it, as the queue would.
+      if (this.#backgroundAbort !== undefined) {
+        return Promise.resolve('skipped');
+      }
       // Begun while the realm holds nothing uncommitted, so every object a
       // later revision uses is reachable from HEAD now or written from now
       // on, which the removal leaves alone.

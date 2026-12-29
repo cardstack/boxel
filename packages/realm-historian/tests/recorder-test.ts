@@ -21,6 +21,7 @@ import {
   type ChangeEventChange,
   type ChangeStatus,
 } from '@cardstack/runtime-common';
+import { beginObjectRemoval } from '../src/git-objects.ts';
 import {
   Recorder,
   RecorderFatalError,
@@ -2074,6 +2075,24 @@ module('recorder', (hooks) => {
 
     release();
     assert.strictEqual(await running, 'ran');
+    // The job's removal has ended, so another can begin.
+    beginObjectRemoval(gitDir).end();
+
+    await assert.rejects(
+      target.runBackground({
+        ...job,
+        run: async () => {
+          throw new Error('the pass failed');
+        },
+      }),
+      /the pass failed/,
+    );
+    beginObjectRemoval(gitDir).end();
+    assert.strictEqual(
+      await target.runBackground({ ...job, run: async () => {} }),
+      'ran',
+      'a later pass runs',
+    );
   });
 
   test('a background job asked for during a commit is skipped, and one asked for after it sees the new cursor', async (assert) => {

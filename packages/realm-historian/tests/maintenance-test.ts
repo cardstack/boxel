@@ -45,10 +45,12 @@ import {
   maintainedHead,
   maintenanceKinds,
   maintainRepo,
+  needsMaintenance,
   passLogLine,
   pruneRerunAt,
   revisionsPastCommitGraph,
   writeCommitGraph,
+  type MaintenanceResult,
 } from '../src/maintenance.ts';
 import { BackgroundScheduler } from '../src/background.ts';
 import {
@@ -747,6 +749,93 @@ module('maintenance', (hooks) => {
       [],
     );
     assert.strictEqual(await fsck(gitDir), '');
+  });
+
+  test("a consolidating pass leaves loose, for the prune, an object of an old pack that HEAD doesn't reach", async (assert) => {
+    await writeLooseHistory(gitDir, 3);
+    await maintainRepo(gitDir);
+    // A pack written for a revision that hasn't committed yet, 10 minutes
+    // ago, holding an object nothing reaches.
+    let store = new ObjectStore(gitDir);
+    let { id } = await store.writeBlob('for a revision not yet committed');
+    let packDir = join(gitDir, 'objects', 'pack');
+    let name = execFileSync(
+      'git',
+      [`--git-dir=${gitDir}`, 'pack-objects', '-q', join(packDir, 'pack')],
+      { input: `${id}\n`, encoding: 'utf8' },
+    ).trim();
+    await git(gitDir, 'prune-packed');
+    let tenMinutesAgo = new Date(Date.now() - 10 * 60_000);
+    for (let file of (await readdir(packDir)).filter((file) =>
+      file.includes(name),
+    )) {
+      await utimes(join(packDir, file), tenMinutesAgo, tenMinutesAgo);
+    }
+
+    let result = await maintainRepo(gitDir, { consolidateAtPacks: 2 });
+    assert.true(result.consolidated);
+    assert.strictEqual(result.after.packs, 1);
+    assert.strictEqual(
+      await git(gitDir, 'cat-file', 'blob', id),
+      'for a revision not yet committed',
+      'the object is kept, loose, while it is younger than the expiry',
+    );
+    assert.strictEqual(result.after.looseObjects, 1);
+
+    let later = await maintainRepo(gitDir, { pruneExpiryMs: 0 });
+    assert.strictEqual(later.pruned, 1, 'and pruned once past it');
+  });
+
+  test('a pass whose info/refs names a revision committed after its count leaves a rerun due', async (assert) => {
+    await writeLooseHistory(gitDir, 3);
+    // A git that commits a revision with a loose object just before it
+    // writes info/refs, as the recorder can during a pass.
+    let bin = join(root, 'bin');
+    await mkdir(bin);
+    let realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    await writeFile(
+      join(bin, 'git'),
+      [
+        '#!/bin/sh',
+        'case "$*" in',
+        '  *update-server-info*)',
+        `    g="$1"; r='${realGit}'`,
+        '    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t',
+        '    p=$("$r" "$g" rev-parse refs/heads/main)',
+        '    b=$(echo late | "$r" "$g" hash-object -w --stdin)',
+        `    t=$(printf '100644 blob %s\\tlate.json\\n' "$b" | "$r" "$g" mktree)`,
+        '    c=$("$r" "$g" commit-tree "$t" -p "$p" -m late)',
+        '    "$r" "$g" update-ref refs/heads/main "$c" "$p" ;;',
+        'esac',
+        `exec '${realGit}' "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    let path = process.env.PATH;
+    let result: MaintenanceResult;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      result = await maintainRepo(gitDir);
+    } finally {
+      process.env.PATH = path;
+    }
+    let head = await readMain(gitDir);
+    assert.strictEqual(
+      await maintainedHead(gitDir),
+      head,
+      'info/refs names the late revision',
+    );
+    assert.strictEqual(
+      result.after.looseObjects,
+      0,
+      'none were loose at the count',
+    );
+    assert.true(result.pruneRerun);
+    assert.notStrictEqual(await pruneRerunAt(gitDir), undefined);
+    assert.true(await needsMaintenance(gitDir), 'so another pass is due');
   });
 
   test('a commit-graph lock left by a killed git is removed once stale, and a current one is left alone', async (assert) => {

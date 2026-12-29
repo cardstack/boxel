@@ -217,7 +217,10 @@ export function maintenanceKinds({
       quietMs,
       everyMs,
       isDue: (realm) => needsMaintenance(repoPath(historyRoot, realm.id)),
-      run: async (realm, { gitDir, head, signal, removal }) => {
+      run: async (realm, { gitDir, head: held, signal, removal }) => {
+        // A pass starts without loading the recorder, so one started for the
+        // pass holds no HEAD yet.
+        let head = held ?? (await readMain(gitDir));
         let trigger: PassTrigger =
           head !== undefined && head === (await maintainedHead(gitDir))
             ? 'prune-rerun'
@@ -458,6 +461,7 @@ export async function maintainRepo(
   // they pass it is recorded in the repo, so the pass that removes them runs
   // whichever task records the realm then, across a restart. It is written
   // before `info/refs`, which marks the pass done.
+  let counted = await readMain(gitDir);
   let after = await countObjects(gitDir, signal);
   let pruneAfter = join(gitDir, PRUNE_AFTER_FILE);
   let pruneRerun =
@@ -475,6 +479,13 @@ export async function maintainRepo(
   step = performance.now();
   await runGit(gitDir, ['update-server-info'], { signal });
   let updateServerInfo = performance.now() - step;
+  // The realm records on during the pass, so `info/refs` can name a revision
+  // committed after the count, whose objects are loose. A rerun packs them,
+  // where `isMaintained` would otherwise say the repo needs nothing.
+  if (!pruneRerun && (await maintainedHead(gitDir)) !== counted) {
+    pruneRerun = true;
+    await writeFile(pruneAfter, `${Date.now() + pruneExpiryMs}\n`);
+  }
 
   return {
     before,
