@@ -12,7 +12,8 @@ import {
 // `codemod-batch-advance` starts the next ones once the realms before them have
 // been converted and indexed. A `codemod-apply` job enqueues an advance as it
 // ends, and a cron enqueues one every minute while a batch is open, for the
-// indexing that has landed since, or while a commit's revision is missing.
+// indexing that has landed since, while a commit's revision is missing, or when
+// an owner has put back a file the codemod converted.
 
 export const CODEMOD_APPLY_JOB_TYPE = 'codemod-apply';
 // Every conversion is in one group, so no two ever write at once: converting a
@@ -38,6 +39,31 @@ export const COMMITS_WITHOUT_REVISION = `
     FROM realm_codemods, jsonb_array_elements(applied) AS entry
    WHERE entry->>'revision' IS NULL
      AND to_timestamp((entry->>'at')::bigint / 1000) > now() - interval '7 days'`;
+
+// The files whose owner has put back what the codemod converted them from, and
+// that their realm's `reverted` doesn't list yet. The change journal has the
+// hash each write left, so a file counts whatever was written to it since. Only
+// writes after the codemod's last one to the file do. The journal is kept for
+// days, so `reverted` has to be given what it says before then.
+export const REVERTS_NOT_LISTED = `
+  SELECT DISTINCT c.realm_url, p.path
+    FROM realm_codemods c
+    JOIN realm_registry r ON r.url = c.realm_url
+   CROSS JOIN LATERAL jsonb_array_elements(c.applied) AS entry
+   CROSS JOIN LATERAL jsonb_array_elements(entry->'files') AS file
+    JOIN realm_change_event_paths p
+      ON p.realm_id = r.id AND p.path = file->>'path'
+    JOIN realm_change_events e ON e.seq = p.seq
+   WHERE NOT c.reverted @> to_jsonb(p.path)
+     AND e.changes @> jsonb_build_array(
+           jsonb_build_object('path', p.path, 'contentHash', file->>'from'))
+     AND NOT EXISTS (
+           SELECT 1 FROM realm_change_event_paths later
+             JOIN realm_change_events own ON own.seq = later.seq
+            WHERE later.realm_id = p.realm_id AND later.path = p.path
+              AND later.seq >= p.seq
+              AND c.applied @> jsonb_build_array(
+                    jsonb_build_object('id', own.correlation_id)))`;
 
 // At the system tier, behind people's work and in arrival order with the rest
 // of the platform's.

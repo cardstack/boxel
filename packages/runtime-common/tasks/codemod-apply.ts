@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 import {
   codemodRefusal,
+  hasHadNotice,
   realmsOpenToHelpers,
   type CodemodRefusal,
   type Notice,
@@ -27,6 +28,7 @@ import {
   COMMITS_WITHOUT_REVISION,
   enqueueCodemodApply,
   enqueueCodemodBatchAdvance,
+  REVERTS_NOT_LISTED,
   type CodemodApplyArgs,
 } from '../jobs/codemod-batch.ts';
 import { indexJobsLeftBy } from '../jobs/indexing.ts';
@@ -109,6 +111,9 @@ export interface CodemodBatchResult extends Ended {
   realmURL: string;
   // The files its commits gave error rows.
   newErrors?: string[];
+  // The converted fields that give another value than their JavaScript did when
+  // an input is unset.
+  valuesChange?: AppliedCodemod['fields'];
 }
 
 interface BatchRow {
@@ -635,6 +640,14 @@ class Conversion {
         return reverted.map((path) => ({ realmURL, path }));
       }
     }
+    let isWaived =
+      this.#notice.waived &&
+      !(await hasHadNotice(
+        dbAdapter,
+        realmURL,
+        this.#realmURL,
+        this.#notice.periodMs,
+      ));
     let entry: AppliedCodemod = {
       id: uuidv4(),
       at: Date.now(),
@@ -649,7 +662,7 @@ class Conversion {
       })),
       fields,
       ...(realmURL === this.#realmURL ? {} : { forRealm: this.#realmURL }),
-      ...(this.#waivedFor.includes(realmURL) ? { noticeWaived: true } : {}),
+      ...(isWaived ? { noticeWaived: true } : {}),
     };
     let applying: Applying = {
       entry,
@@ -775,9 +788,21 @@ class Conversion {
   async #storeReport(): Promise<void> {
     let { dbAdapter } = this.#taskArgs;
     if (this.#batch.include_reverted) {
-      // Any that are still as their owner left them are found again.
+      // The ones it converted again are the codemod's once more. Any it had
+      // nothing to convert in stays its owner's.
+      let { applied, reverted } = await codemodHistory(
+        dbAdapter,
+        this.#realmURL,
+      );
+      let written = new Set(
+        applied
+          .filter(({ jobId }) => jobId === this.#watcher.jobId)
+          .flatMap(({ files }) => files.map(({ path }) => path)),
+      );
       await query(dbAdapter, [
-        `UPDATE realm_codemods SET reverted = '[]'::jsonb WHERE realm_url =`,
+        'UPDATE realm_codemods SET reverted =',
+        param(JSON.stringify(reverted.filter((path) => !written.has(path)))),
+        '::jsonb WHERE realm_url =',
         param(this.#realmURL),
       ]);
     }
@@ -842,8 +867,8 @@ async function erroredFiles(
 // Moves the open batch forward: settles the commits of conversions that died,
 // records what became of the realms it started, once what they caused has
 // landed, pauses it when something went wrong, and otherwise starts the next
-// realms. It also finds the revisions of commits that have none yet, whether or
-// not a batch is open.
+// realms. Whether or not a batch is open, it also finds the revisions of commits
+// that have none yet, and lists the files owners have put back.
 const codemodBatchAdvance: Task<JSONTypes.Object, JSONTypes.Object> = (
   taskArgs,
 ) =>
@@ -860,6 +885,7 @@ const codemodBatchAdvance: Task<JSONTypes.Object, JSONTypes.Object> = (
     let open = await openBatch();
     let endings = await settleEnded(open, taskArgs);
     await recordRevisions(taskArgs);
+    await listReverts(dbAdapter);
     if (!open) {
       reportStatus(jobInfo, 'finish');
       return { batchId: null };
@@ -884,10 +910,12 @@ const codemodBatchAdvance: Task<JSONTypes.Object, JSONTypes.Object> = (
         }
         let all = realm.commits.map(({ id }) => landed.get(id)!);
         let newErrors = all.flatMap(({ newErrors }) => newErrors);
+        let valuesChange = all.flatMap(({ valuesChange }) => valuesChange);
         batch.results.push({
           realmURL: realm.realmURL,
           ...ended,
           ...(newErrors.length > 0 ? { newErrors } : {}),
+          ...(valuesChange.length > 0 ? { valuesChange } : {}),
         });
         batch.paused_reason ??=
           (ended.outcome === 'failed' ? 'failed' : undefined) ??
@@ -972,6 +1000,7 @@ async function endedByQueue(
 
 interface Landed {
   newErrors: string[];
+  valuesChange: AppliedCodemod['fields'];
   problem?: CodemodPauseReason;
 }
 
@@ -987,7 +1016,8 @@ async function landingOf(
     return undefined;
   }
   let { applied } = await codemodHistory(dbAdapter, realmURL);
-  let isRecorded = Boolean(applied.find((entry) => entry.id === id)?.revision);
+  let entry = applied.find((entry) => entry.id === id);
+  let isRecorded = Boolean(entry?.revision);
   if (!isRecorded && Date.now() - at < REVISION_WAIT_MS) {
     return undefined;
   }
@@ -1002,7 +1032,10 @@ async function landingOf(
       : isRecorded
         ? undefined
         : 'revision-missing';
-  return { newErrors, ...(problem ? { problem } : {}) };
+  let valuesChange = (entry?.fields ?? []).filter(
+    ({ differsWhenEmpty }) => differsWhenEmpty.length > 0,
+  );
+  return { newErrors, valuesChange, ...(problem ? { problem } : {}) };
 }
 
 // The index jobs `passes` led to, themselves included, and whether one failed.
@@ -1030,6 +1063,19 @@ async function finishedIndexJobs(
     next.forEach((id) => ids.add(id));
   }
   return { ids: [...ids], failed };
+}
+
+// Adds the files owners have put back to their realm's `reverted`.
+async function listReverts(dbAdapter: DBAdapter): Promise<void> {
+  await query(dbAdapter, [
+    `WITH found AS (${REVERTS_NOT_LISTED})
+     UPDATE realm_codemods c SET reverted =
+       (SELECT jsonb_agg(path ORDER BY path) FROM
+         (SELECT jsonb_array_elements_text(c.reverted) AS path
+           UNION SELECT path FROM found WHERE found.realm_url = c.realm_url)
+         AS paths)
+      WHERE c.realm_url IN (SELECT realm_url FROM found)`,
+  ]);
 }
 
 // Finds the revision of each commit that has none yet. One realm-historian

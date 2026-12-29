@@ -614,10 +614,88 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(helper.forRealm, ORCHARD);
     assert.ok(helper.revision);
     assert.deepEqual(helper.fields, []);
+    assert.true(helper.noticeWaived, 'no one had notice of it');
     let [own] = (await row(ORCHARD)).applied;
     assert.strictEqual(own.forRealm, undefined);
     assert.ok(own.revision);
     assert.strictEqual((await row(ORCHARD)).state, 'converted');
+  });
+
+  test('a commit whose owner had had the notice does not say it was waived', async function (assert) {
+    await query(dbAdapter, [
+      'UPDATE realm_codemods SET notice_released_at = 0 WHERE realm_url =',
+      param(ORCHARD),
+    ]);
+
+    await runBatch({ realmURLs: [ORCHARD] });
+
+    for (let url of [ORCHARD, SHARED]) {
+      let [{ noticeWaived }] = (await row(url)).applied;
+      assert.strictEqual(noticeWaived, undefined, url);
+    }
+  });
+
+  test('a file its owner put back and then edited stays theirs', async function (assert) {
+    await runBatch({ realmURLs: [GARDEN] });
+    let [{ previousRevision }] = (await row(GARDEN)).applied;
+    await revertTo(GARDEN, previousRevision!);
+    let edited = `// mine\n${POT}`;
+    await editGarden('pot.gts', edited);
+
+    await enqueueCodemodDryRuns(publisher, [GARDEN]);
+    await jobsDone('codemod-dry-run');
+
+    let { reverted, report } = await row(GARDEN);
+    assert.deepEqual(reverted, ['plant.gts', 'pot.gts', 'text.ts']);
+    assert.deepEqual(
+      report!.files.filter(({ changed }) => changed),
+      [],
+    );
+    let batch = await runBatch({ realmURLs: [GARDEN] });
+    assert.strictEqual(batch.results[0].outcome, 'nothing-to-convert');
+    assert.strictEqual(await onDisk(GARDEN, 'pot.gts'), edited);
+  });
+
+  test('an advance lists what owners put back before the journal forgets it', async function (assert) {
+    await runBatch({ realmURLs: [GARDEN] });
+    let edited = `// mine\n${POT}`;
+    await editGarden('pot.gts', POT);
+    await editGarden('pot.gts', edited);
+
+    await enqueueCodemodBatchAdvance(publisher);
+    await jobsDone('codemod-batch-advance');
+
+    assert.deepEqual((await row(GARDEN)).reverted, ['pot.gts']);
+    await recorded(GARDEN);
+    await query(dbAdapter, ['DELETE FROM realm_change_event_paths']);
+    await query(dbAdapter, ['DELETE FROM realm_change_events']);
+    let batch = await runBatch({ realmURLs: [GARDEN] });
+    assert.strictEqual(batch.results[0].outcome, 'nothing-to-convert');
+    assert.strictEqual(await onDisk(GARDEN, 'pot.gts'), edited);
+  });
+
+  test("a realm's result names the fields whose value changes when an input is unset", async function (assert) {
+    await editGarden(
+      'pot.gts',
+      POT.replace('return this.name', "return 'Copy of ' + this.name"),
+    );
+
+    let batch = await runBatch({ realmURLs: [GARDEN] });
+
+    assert.deepEqual(batch.results, [
+      {
+        realmURL: GARDEN,
+        outcome: 'converted',
+        valuesChange: [
+          {
+            module: 'pot.gts',
+            definition: 'Pot',
+            field: 'copy',
+            differsWhenEmpty: [{ kind: 'text' }],
+          },
+        ],
+      },
+    ]);
   });
 
   test('a helper another realm put back is not given to it again', async function (assert) {

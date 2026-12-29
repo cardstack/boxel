@@ -61,9 +61,9 @@ exports.up = (pgm) => {
 
 exports.down = (pgm) => {
   pgm.dropTable('codemod_batches', { ifExists: true });
-  pgm.dropColumns(
-    'realm_codemods',
-    ['notice_released_at', 'reverted', 'applying'],
-    { ifExists: true },
-  );
+  // `notice_released_at` stays: the migration that adds the owners' notices has
+  // it too.
+  pgm.dropColumns('realm_codemods', ['reverted', 'applying'], {
+    ifExists: true,
+  });
 };

@@ -19,6 +19,7 @@ import {
   enqueueCodemodDryRuns,
   type CodemodDryRunArgs,
 } from '../jobs/codemod-dry-run.ts';
+import { REVERTS_NOT_LISTED } from '../jobs/codemod-batch.ts';
 import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
 import { heartbeatJob, throwIfJobReleased } from '../queue.ts';
@@ -166,6 +167,7 @@ export interface AppliedCodemod {
   }[];
   // Set on a commit that only added helpers, for the fields of this other realm.
   forRealm?: string;
+  // Set when an operator waived the notice period and it wasn't over.
   noticeWaived?: true;
 }
 
@@ -217,7 +219,7 @@ export interface CodemodRealm {
   // is one of this realm's unless another's URL is given.
   hashOf(path: string, inRealm?: string): Promise<string | undefined>;
   // `known`, and the files that are back at the content a commit converted them
-  // from.
+  // from, or have been since, whatever they hold now.
   revertedFiles(applied: AppliedCodemod[], known: string[]): Promise<string[]>;
   // The URL of the realm a module in a report belongs to, and its path there.
   locate(module: string, realm: string): { realmURL: string; path: string };
@@ -353,13 +355,20 @@ export async function openCodemodRealm(
     locate,
     hashOf,
     async revertedFiles(applied, known) {
+      let journaled = (await query(dbAdapter, [
+        `SELECT path FROM (${REVERTS_NOT_LISTED}) AS found WHERE realm_url =`,
+        param(realmURL),
+      ])) as { path: string }[];
+      let reverted = new Set([...known, ...journaled.map(({ path }) => path)]);
       // Later commits replace earlier ones.
       let last = new Map(
         applied.flatMap(({ files }) => files).map((file) => [file.path, file]),
       );
       let candidates = [...last.values()].filter(
-        ({ path }) => !known.includes(path),
+        ({ path }) => !reverted.has(path),
       );
+      // A file can be put back without a write the journal has, such as while
+      // its realm's history was turned off.
       let found = await Promise.all(
         candidates.map(async ({ path, to }) => {
           let hash = await hashOf(path);
@@ -374,7 +383,7 @@ export async function openCodemodRealm(
           return isReverted ? [path] : [];
         }),
       );
-      return [...known, ...found.flat()].sort();
+      return [...reverted, ...found.flat()].sort();
     },
     async convert({ leave, canWriteRealm }) {
       let urls = Object.keys(

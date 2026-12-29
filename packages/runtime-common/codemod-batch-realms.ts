@@ -10,8 +10,8 @@ import type { CodemodSkipReason } from './tasks/codemod-dry-run.ts';
 // How long a realm's owner must have had its report first.
 export interface Notice {
   periodMs: number;
-  // Whether an operator waived it, for the realms they convert. It holds for
-  // any other realm those need a helper in.
+  // Whether an operator waived it, for the realms they convert. It doesn't hold
+  // for another realm that one of those needs a helper in.
   waived: boolean;
 }
 
@@ -84,6 +84,29 @@ export async function codemodRefusal(
     return 'in-notice-period';
   }
   return realm.recorded ? undefined : 'no-history';
+}
+
+// Whether a realm's owner has had notice of what is written to it for
+// `forRealm`, which can be the realm itself. An owner of both has read of it in
+// either's report.
+export async function hasHadNotice(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  forRealm: string,
+  periodMs: number,
+): Promise<boolean> {
+  let rows = await query(dbAdapter, [
+    `SELECT 1 FROM ${REALMS} WHERE (r.url =`,
+    param(realmURL),
+    'OR (r.url =',
+    param(forRealm),
+    `AND r.owner_username =
+          (SELECT owner_username FROM realm_registry WHERE url =`,
+    param(realmURL),
+    '))) AND',
+    ...noticeGiven({ periodMs, waived: false }),
+  ]);
+  return rows.length > 0;
 }
 
 // The other realms that may be given the helpers this one's fields call. Each
