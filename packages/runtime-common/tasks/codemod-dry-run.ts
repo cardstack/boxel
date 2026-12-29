@@ -2,7 +2,7 @@ import type * as JSONTypes from 'json-typescript';
 
 import type { ConvertedFile } from '../codemod/convert-realm.ts';
 import { mayBeConverted } from '../codemod-notices.ts';
-import type { RealmReport } from '../codemod/realm-report.ts';
+import type { FieldReport, RealmReport } from '../codemod/realm-report.ts';
 import { computeContentHash } from '../content-hash.ts';
 import {
   fetchRealmOwnerUserId,
@@ -21,10 +21,10 @@ import {
   type CodemodDryRunArgs,
 } from '../jobs/codemod-dry-run.ts';
 import { REVERTS_NOT_LISTED } from '../jobs/codemod-batch.ts';
+import { limiter } from '../limiter.ts';
 import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
 import { heartbeatJob, throwIfJobReleased } from '../queue.ts';
-import type { ValueDifference } from '../translator/translate.ts';
 import type { Task, TaskArgs } from './index.ts';
 
 export { codemodDryRun };
@@ -164,7 +164,7 @@ export interface AppliedCodemod {
     module: string;
     definition: string;
     field: string;
-    differsWhenEmpty: ValueDifference[];
+    differsWhenEmpty: FieldReport['differsWhenEmpty'];
   }[];
   // Set on a commit that only added helpers, for the fields of this other realm.
   forRealm?: string;
@@ -458,30 +458,6 @@ function neededFirst(
   };
   files.forEach(({ moduleURL }) => visit(moduleURL));
   return [...ordered];
-}
-
-// Runs at most `max` of the functions it is given at once, in the order given.
-function limiter(max: number) {
-  let running = 0;
-  let waiting: (() => void)[] = [];
-  return async function <T>(run: () => Promise<T>): Promise<T> {
-    if (running >= max) {
-      // Whoever ends hands its place over, so `running` stays as it is.
-      await new Promise<void>((resolve) => waiting.push(resolve));
-    } else {
-      running++;
-    }
-    try {
-      return await run();
-    } finally {
-      let next = waiting.shift();
-      if (next) {
-        next();
-      } else {
-        running--;
-      }
-    }
-  };
 }
 
 function stateOf(

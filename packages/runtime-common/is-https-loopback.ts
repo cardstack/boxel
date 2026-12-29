@@ -17,12 +17,16 @@ export function isHttpsLoopback(url: string | undefined): boolean {
   } catch {
     return false;
   }
-  if (parsed.protocol !== 'https:') return false;
+  return parsed.protocol === 'https:' && isLoopbackHostname(parsed.hostname);
+}
+
+// Whether a `URL`'s hostname names this machine.
+export function isLoopbackHostname(hostname: string): boolean {
   return (
-    parsed.hostname === 'localhost' ||
-    parsed.hostname.endsWith('.localhost') ||
-    parsed.hostname === '127.0.0.1' ||
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname === '127.0.0.1' ||
     // `URL` keeps the brackets on an IPv6 hostname.
-    parsed.hostname === '[::1]'
+    hostname === '[::1]'
   );
 }
