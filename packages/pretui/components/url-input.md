@@ -12,9 +12,9 @@ A URL field with format validation that surfaces after the user has touched it. 
 
 Same shape as **EmailInput** and **PhoneInput** — the typed-input family is deliberately interchangeable.
 
-**The `touched` gate is the interesting bit here**, and unlike its siblings it is implemented in the Pretui layer rather than delegated. The component tracks `touched` and derives a three-state `state`: `'initial'` until the user has interacted at all, then `'invalid'` if there is an error, then `'valid'` if there is a value, else `'initial'` again, reflected as `data-state` on the wrapper. So a pristine empty field is neutral, and only a touched field with a bad value goes red.
+**The `touched` gate is the interesting bit here.** The component tracks `touched` and derives a three-state `state`: `'initial'` until the user has interacted at all, then `'invalid'` if there is an error, then `'valid'` if there is a value, else `'initial'` again, reflected as `data-state` on the wrapper. So a pristine empty field is neutral, and only a touched field with a bad value goes red.
 
-That three-state model is worth noting because it is richer than the rest of the family: **EmailInput** and **PhoneInput** hand you an error and let the underlying engine decide when to show it; **UrlInput** owns the display gate itself.
+**EmailInput** and **PhoneInput** reflect the same three states, but wait for blur again after each fix; once touched, UrlInput shows an error as the user types.
 
 `@onValidation(error | null)` is the same split-out channel as the rest of the family, so a call site that ignores validation is written like a plain **Input**.
 
