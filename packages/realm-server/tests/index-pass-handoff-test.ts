@@ -52,12 +52,12 @@ function personGts(version: string) {
     import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
     import StringField from "@cardstack/base/string";
     import { bxl, jq } from "@cardstack/bxl";
-    import { label } from "./label";
+    import { versionLabel } from "./label";
 
     export class Person extends CardDef {
       @field name = contains(StringField);
       @field version = contains(StringField, {
-        computeVia: bxl.with({ label })(jq\`label + " ${version}"\`),
+        computeVia: bxl.with({ versionLabel })(jq\`versionLabel + " ${version}"\`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template><p class="person">{{@model.name}} {{@model.version}}</p></template>
@@ -70,7 +70,7 @@ function personGts(version: string) {
 // the same cards a change to the person module does.
 function labelTs(label: string) {
   return `import { jq } from "@cardstack/bxl";
-export const label = jq\`def label: "${label}";\`;
+export const versionLabel = jq\`def versionLabel: "${label}";\`;
 `;
 }
 
