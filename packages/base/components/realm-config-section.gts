@@ -59,6 +59,8 @@ export const RealmConfigSection: TemplateOnlyComponent<RealmConfigSectionSignatu
       }
       .field-body {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        min-width: 0;
         gap: var(--boxel-sp-xs);
       }
       /* Whitespace-only text never counts as empty, so "holds no element"

@@ -490,6 +490,28 @@ const NoteList: TemplateOnlyComponent<NoteListSignature> = <template>
   </style>
 </template>;
 
+interface DisclosureSignature {
+  Args: { label: string };
+  Blocks: { default: [] };
+  Element: HTMLDivElement;
+}
+
+// A collapsed list under a label that wraps in a narrow stack.
+const Disclosure: TemplateOnlyComponent<DisclosureSignature> = <template>
+  <Collapsible class='disclosure' ...attributes>
+    <:trigger><span class='label'>{{@label}}</span></:trigger>
+    <:default>{{yield}}</:default>
+  </Collapsible>
+  <style scoped>
+    .disclosure {
+      --pretui-collapsible-caret-align: baseline;
+    }
+    .label {
+      white-space: normal;
+    }
+  </style>
+</template>;
+
 interface RealmComputedFieldsSignature {
   Args: {
     // The realm's URL.
@@ -712,7 +734,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
             {{/if}}
 
             {{#if summary.rewrittenPlaces.length}}
-              <Collapsible
+              <Disclosure
                 @label={{summary.rewrittenHeading}}
                 data-test-codemod-rewritten
               >
@@ -721,10 +743,10 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                   @label={{summary.rewrittenHeading}}
                   @onOpen={{this.openFile}}
                 />
-              </Collapsible>
+              </Disclosure>
             {{/if}}
             {{#if summary.toRewriteCount}}
-              <Collapsible
+              <Disclosure
                 @label={{summary.toRewriteHeading}}
                 data-test-codemod-to-rewrite
               >
@@ -733,10 +755,10 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                   @label={{summary.toRewriteHeading}}
                   @onOpen={{this.openFile}}
                 />
-              </Collapsible>
+              </Disclosure>
             {{/if}}
             {{#if summary.waitingCount}}
-              <Collapsible
+              <Disclosure
                 @label={{summary.waitingHeading}}
                 data-test-codemod-waiting
               >
@@ -750,10 +772,10 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                     @onOpen={{this.openFile}}
                   />
                 </div>
-              </Collapsible>
+              </Disclosure>
             {{/if}}
             {{#if summary.reverted.length}}
-              <Collapsible
+              <Disclosure
                 @label={{summary.revertedHeading}}
                 data-test-codemod-reverted
               >
@@ -768,7 +790,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                     @onOpen={{this.openFile}}
                   />
                 </div>
-              </Collapsible>
+              </Disclosure>
             {{/if}}
 
             {{#if summary.isConverted}}
@@ -801,7 +823,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
               Boxel checked the code on
               <FormatDate
                 @date={{summary.report.reportedAt}}
-                @dateStyle='long'
+                @dateStyle='medium'
                 @timeStyle='short'
               />
               and will list later edits after the next check.
@@ -813,6 +835,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
     <style scoped>
       .realm-computed-fields {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--boxel-sp-xs);
       }
       .realm-computed-fields:not(:has(*)) {
