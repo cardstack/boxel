@@ -1288,10 +1288,12 @@ types of the card's fields:
   `new`, a path that returns nothing doesn't count, because there the formula
   gives the empty value itself.
 - **`codemod/emptied-field.ts` reads the types.** It lists the field when it is a
-  list or compound and a path ends in a link or a primitive, the fields that can
-  be `undefined`. So `return this.pets` of a list field isn't listed. A path it
-  can't follow counts as one that can be empty, and a `contains` whose type it
-  can't follow isn't listed.
+  list or compound and a path ends in a field that can be empty: a link, a
+  primitive other than a boolean, or a computed field, since a formula can give
+  `null` whatever its type. So `return this.pets` of a stored list isn't listed.
+  A path it can't follow counts as one that can be empty. A `contains` whose type
+  it can't follow isn't listed, and `unreadImports` has the import it couldn't
+  read.
 - **A property of anything but the card isn't followed,** as in
   `this.prices.find((p) => p.main).amounts`, so a field that is `undefined` only
   because of one isn't listed.

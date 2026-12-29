@@ -840,7 +840,10 @@ export class Card extends CardDef {
   test('lists the converted lists and compound fields that become null when an input is empty', async function (assert) {
     let { report } = await convertWithBase({
       [`${REALM}person.gts`]: `import { CardDef, contains, containsMany, field, linksTo, linksToMany } from '@cardstack/base/card-api';
+import BooleanField from '@cardstack/base/boolean';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
+import { Gone } from '@cardstack/catalog/gone';
 import { Money } from './money';
 import { Pet } from './pet';
 
@@ -850,6 +853,8 @@ export class Person extends CardDef {
   @field tags = containsMany(StringField);
   @field note = contains(StringField);
   @field price = contains(Money);
+  @field active = contains(BooleanField);
+  @field formulaPets = linksToMany(Pet, { computeVia: bxl(jq\`.friend.pets\`) });
 
   @field friendPets = linksToMany(Pet, { computeVia() { return this.friend?.pets; } });
   @field friendTags = containsMany(StringField, { computeVia() { return this.friend?.tags; } });
@@ -859,6 +864,12 @@ export class Person extends CardDef {
   });
   @field words = containsMany(StringField, { computeVia() { return this.note?.split(' '); } });
 
+  @field petNames = containsMany(StringField, {
+    computeVia() { return this.formulaPets?.map((pet) => pet.id); },
+  });
+
+  @field activePets = linksToMany(Pet, { computeVia() { return this.active && this.pets; } });
+  @field unreadType = contains(Gone, { computeVia() { return this.friend?.price; } });
   @field petsOrNone = linksToMany(Pet, { computeVia() { return this.friend?.pets ?? []; } });
   @field priceOrNew = contains(Money, { computeVia() { return this.friend?.price ?? new Money(); } });
   @field returnsNone = linksToMany(Pet, {
@@ -899,7 +910,19 @@ export class Money extends FieldDef {
         ['friendPrice', [{ kind: 'compound' }]],
         ['returnsFirst', [{ kind: 'list' }]],
         ['words', [{ kind: 'list' }]],
+        ['petNames', [{ kind: 'list' }]],
       ],
+    );
+    assert.deepEqual(
+      report.unreadImports,
+      [
+        {
+          module: `${REALM}person.gts`,
+          specifier: '@cardstack/catalog/gone',
+          why: 'missing',
+        },
+      ],
+      'the type that hides whether a field is compound is reported',
     );
     let section = sectionsOf(realmReportMarkdown(report)).get(
       'Lists and compound values that become null when an input is empty',
@@ -913,6 +936,7 @@ export class Money extends FieldDef {
     assert.deepEqual(listed(lists).sort(), [
       'friendPets',
       'friendTags',
+      'petNames',
       'returnsFirst',
       'words',
     ]);
@@ -1003,6 +1027,7 @@ export const Local = class Money extends CardDef {
       [`${REALM}plant.gts`]: `${IMPORTS}import { now, money } from '@cardstack/catalog/shared';
 import { linksTo } from '@cardstack/base/card-api';
 import { Gone } from './gone';
+import { Outside } from 'https://cdn.example/outside';
 
 export class Seed extends FieldDef {
   @field made = contains(StringField, { computeVia() { return Date.now(); } });
@@ -1022,6 +1047,12 @@ export class Packet extends CardDef {
 }
 export class Label extends CardDef {
   @field plant = linksTo(Plant);
+}
+export class Leaf extends Outside {
+  @field age = contains(StringField, { computeVia() { return Date.now(); } });
+}
+export class Tag extends CardDef {
+  @field leaf = linksTo(Leaf);
 }
 export class Shelf extends CardDef {
   @field packet = linksTo(Packet);
@@ -1064,7 +1095,8 @@ export const money = (n: string) => n ?? '0';
         ['Fern', [own]],
         ['Moss', [own]],
         ['Packet', [own]],
-        ['Label', [own]],
+        ['Leaf', [own]],
+        ['Tag', [own]],
         ['Shop', [own]],
         ['Till', [own]],
         ['Lost', [{ module: `${REALM}gone`, realm: REALM }]],

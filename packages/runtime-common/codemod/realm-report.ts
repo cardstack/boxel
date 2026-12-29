@@ -96,8 +96,9 @@ export interface RealmReport {
   // The realm's definitions whose cards stop being indexed once every card is
   // indexed in Node, with what the codemod converts converted: those Node
   // rejects, inherited reasons included, and those that hold a value of a type
-  // it rejects. For a type that is only linked to, the cards that stop are the
-  // ones with such a link. Only a card's file says that it holds a subtype of
+  // it rejects, or read one through a link in a formula or a searchable route.
+  // For a link, the cards that stop are the ones that have it. One that is only
+  // stored stops nothing, unless its type's parents can't be followed. Only a card's file says that it holds a subtype of
   // what a field declares, so that isn't known here.
   //
   // Absent when the base realm couldn't be read, without which nothing is known
@@ -122,6 +123,8 @@ export interface RealmReport {
   }[];
   // Imports the codemod followed to a realm's module that can't be read. A
   // field that calls something from one is left, as if it came from a package.
+  // A `contains` whose type leads to one is missing from `differsWhenEmpty` if
+  // the type is compound.
   unreadImports: ({ module: string; specifier: string } & Unread)[];
   // Every file the conversion read, those of other realms included. One read
   // only for `stopsWorking` isn't here.
@@ -352,7 +355,7 @@ export function realmReportMarkdown(report: RealmReport): string {
       ),
       ...section(
         'Imports that could not be read',
-        'A field that calls something from one of these is left as it was.',
+        "A field that calls something from one of these is left as it was. One whose type comes from one of these may become `null` when an input is empty, and isn't listed above.",
         list(
           report.unreadImports.map(
             (unread) =>

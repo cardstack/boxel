@@ -67,7 +67,7 @@ Nothing is written without `--write`. The report goes to stdout, as Markdown or 
 
 ### Map the other realms
 
-A field that calls a function from another realm can be judged only when the codemod can read that realm. The base, openrouter and Pret UI realms are read from this repo. Give a directory for each other one, by the realm's prefix or URL as the imports spell it:
+A field that calls a function from another realm, or whose type is from one, can be judged only when the codemod can read that realm. The base, openrouter and Pret UI realms are read from this repo. Give a directory for each other one, by the realm's prefix or URL as the imports spell it:
 
 ```sh
 mise run codemod:bxl -- packages/experiments-realm \
@@ -88,7 +88,7 @@ Mapped realms are only read. Use a checkout at the revision the realm runs again
 
 Read these sections first, because they say whether the rest can be trusted:
 
-- **Imports that could not be read.** For "wasn't given a directory", map the realm and run again. An import from a CDN says the same but has no realm to map, and a field that calls it stays JavaScript. "File not found" is a wrong path or a stale checkout.
+- **Imports that could not be read.** For "wasn't given a directory", map the realm and run again. An import from a CDN says the same but has no realm to map, and a field that calls it stays JavaScript. The import can also be of a field's type: see [Guard what can be empty](#guard-what-can-be-empty). "File not found" is a wrong path or a stale checkout.
 - **Files left alone.** A module with a syntax error is skipped, and its fields aren't counted.
 
 Then:
@@ -115,7 +115,13 @@ A field whose code already handles the empty value, with `??`, a condition or an
 - a test of the list's length before `this.tags[0]`;
 - a test of another name for the value, such as `const p = this.price; if (!p) { return 0; }` before a use of `this.price`;
 - a test held in a variable, such as `const has = !!this.price`;
-- a `case` of a `switch`.
+- a `case` of a `switch`;
+- a fallback inside a computed list or compound field that this field reads, such as `this.friendPets` whose own formula ends in `?? []`.
+
+Two kinds of list and compound field can become `null` without being listed, so look for them yourself:
+
+- a field that returns a property of something other than the card, such as `this.friends[0].config`, or `config` read inside a shared function that is given `this.friend`;
+- a compound field whose type comes from an import under "Imports that could not be read". Map that realm and run again.
 
 The three sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
 

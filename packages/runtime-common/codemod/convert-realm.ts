@@ -276,7 +276,15 @@ export async function convertRealm({
     let { ir } = modules.at(module).current;
     let cls = ir.classes.find(({ local }) => local === definition)!;
     let fieldIR = cls.fields.find(({ name }) => name === field)!;
-    let kind = await emptiedField(graph, { ir, cls }, fieldIR, undefinedWhen);
+    let kind = await emptiedField(
+      graph,
+      { ir, cls },
+      fieldIR,
+      undefinedWhen,
+      async (specifier, from) => {
+        await modules.imported(specifier, from.moduleURL);
+      },
+    );
     if (kind) {
       let report = definitions.field(module, definition, field);
       report.differsWhenEmpty = sortBy(
@@ -661,7 +669,7 @@ class ModuleReader {
     return file.module;
   }
 
-  // What the translator gets for an import.
+  // The module an import names. One that can't be read goes in the report.
   async imported(
     specifier: string,
     from: string,

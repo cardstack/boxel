@@ -541,7 +541,7 @@ SELECT d->>'module' AS module, d->>'definition' AS definition, d->'because' AS b
  WHERE c.realm_url = '<realmURL>';
 ```
 
-These are the definitions the Node indexer will reject after the conversion, and those that need one it rejects: by extending it, by containing a value of it, or by linking to it. For a link, only the cards that have one stop. `because` lists the modules to change. A field left as `module-not-writable` isn't a cause, because Node translates it when it builds the definition. A report with no `stopsWorking` was stored before the codemod looked for it, or by a run that couldn't read the base realm.
+These are the definitions the Node indexer will reject after the conversion, and those that need one it rejects: by extending it, by containing a value of it, or by reading one through a link, in a formula or a searchable route. For a link, only the cards that have one stop. A link that is only stored stops nothing, unless its type extends a class the codemod can't follow. `because` lists the modules to change. A field left as `module-not-writable` isn't a cause, because Node translates it when it builds the definition. A report with no `stopsWorking` was stored before the codemod looked for it, or by a run that couldn't read the base realm.
 
 ### Why wasn't a definition converted?
 

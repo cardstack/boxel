@@ -34,7 +34,7 @@ export interface ConvertedField extends ComputedFieldAt {
   constants: ConstantRead[];
   // How its value can differ from the JavaScript's when an input is empty.
   differences: ValueDifference[];
-  // When the JavaScript can give it `undefined`, absent when it can't.
+  // When the JavaScript can give it `undefined`, as in `ComputeViaTranslation`.
   undefinedWhen?: UndefinedWhen;
 }
 

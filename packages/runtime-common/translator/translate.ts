@@ -89,7 +89,9 @@ export type ComputeViaTranslation =
       // card's JSON omits something it reads, with one of each.
       differences: ValueDifference[];
       // When the JavaScript can give the field `undefined`, which the formula
-      // gives as `null`. Absent when it can't.
+      // gives as `null`. Absent when nothing that is followed does: a property
+      // read from anything but the card, such as `this.friends[0].config` or a
+      // shared function's argument, may still be `undefined`.
       undefinedWhen?: UndefinedWhen;
       // Present when a `catch` returns something in place of which the formula
       // gives `null`.
