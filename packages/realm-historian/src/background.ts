@@ -105,7 +105,9 @@ export interface BackgroundOptions {
 export interface BackgroundSchedulerOptions extends BackgroundOptions {
   // The recorder that runs a job on the realm, started if the realm has
   // none; undefined when the task no longer records the realm.
-  recorderFor: (realm: RecordedRealm) => ManagedRecorder | undefined;
+  recorderFor: (
+    realm: RecordedRealm,
+  ) => ManagedRecorder | undefined | Promise<ManagedRecorder | undefined>;
   now?: () => number;
 }
 
@@ -477,7 +479,7 @@ export class BackgroundScheduler {
       if (kind.isDue && !(await kind.isDue(realm))) {
         return { outcome: 'ran' };
       }
-      let recorder = this.#stopped ? undefined : this.#recorderFor(realm);
+      let recorder = this.#stopped ? undefined : await this.#recorderFor(realm);
       if (!recorder?.runBackground) {
         return { outcome: 'unavailable' };
       }
