@@ -186,7 +186,10 @@ const DIFFERENCE_MESSAGES: Record<DifferenceKind | EmptiedKind, string> = {
 };
 
 // The same, for a field that is a formula already.
-export const FORMULA_DIFFERENCE_MESSAGES: Record<DifferenceKind, string> = {
+export const FORMULA_DIFFERENCE_MESSAGES: Record<
+  FieldReport['differsWhenEmpty'][number]['kind'],
+  string
+> = {
   date: 'The formula gives 1970 for an empty date. To give nothing instead, test for the date first, as in `if .due == null then null else … end`.',
   number:
     'The formula counts an empty number as 0, and joins an empty text as "null". For another value, give the empty one a fallback, as in `(.first // "")`.',
@@ -194,6 +197,11 @@ export const FORMULA_DIFFERENCE_MESSAGES: Record<DifferenceKind, string> = {
     'The formula compares an empty value as 0. To give nothing instead, test for the value first, as in `if .price == null then null else … end`.',
   sort: 'The formula sorts an item with an empty key as 0. To put the item somewhere else, give the key a fallback, as in `($a.rank // 1000)`.',
   text: 'The formula writes "null" for an empty value. To write nothing, give the value a fallback, as in `(.note // "")`.',
+  list: 'The formula gives `null` for an empty list, and a template or another field that loops over the list can then fail. To give an empty list, write a fallback, as in `(.friend.pets // [])`.',
+  compound:
+    "The formula gives `null` for an empty value, and a template or another field that reads a property of the value can then fail. To give a new instance, write a fallback and name the field's own type, as in ``bxl(jq`.friend.price // {}`, { as: Money })``.",
+  boolean:
+    'The formula gives `null` for an empty value, and a search for `false` no longer finds the card. To give `false`, write a fallback, as in `(.friend.active // false)`.',
 };
 
 function isWaiting(code: ReportedCode): code is WaitingCode {
@@ -211,10 +219,15 @@ export function reasonText(code: ReportedCode): {
 
 // What a formula gives when a card leaves something out, and how to write the
 // code so that it gives something else.
-export function differenceText(kind: DifferenceKind): string {
+export function differenceText(
+  kind: FieldReport['differsWhenEmpty'][number]['kind'],
+): string {
   let message = DIFFERENCE_MESSAGES[kind];
-  return kind === 'text'
-    ? `JavaScript writes "undefined" in the text, and the formula writes "null". To write neither, give the value a fallback. ${message}`
+  if (kind === 'text') {
+    return `JavaScript writes "undefined" in the text, and the formula writes "null". To write neither, give the value a fallback. ${message}`;
+  }
+  return Object.hasOwn(BECOMES_NULL_TITLES, kind)
+    ? `The formula gives \`null\`, and a template, a search or another field that uses the value can then go wrong. ${message}`
     : message;
 }
 
