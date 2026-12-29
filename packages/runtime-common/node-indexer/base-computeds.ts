@@ -314,16 +314,179 @@ const computeds: Record<string, Record<string, BaseComputed>> = {
   },
 };
 
+// The field paths each implementation reads, dotted, through links and list
+// fields alike, as a formula's `reads` in a resolved definition. A path to a
+// compound value stands for every field in it. A test runs each implementation
+// and fails when it reads a path that isn't here.
+const skillReads = ['cardTitle', 'instructions'].map(
+  (name) => `relatedSkills.skill.${name}`,
+);
+const skillEntryReads = ['topicName', 'inclusionMode', 'essentials'].map(
+  (name) => `relatedSkills.${name}`,
+);
+const themeReads = ['rootVariables', 'darkModeVariables', 'typography'];
+
+const computedReads: Record<string, Record<string, string[]>> = {
+  [`${realm}card-api/CardDef`]: {
+    cardTitle: ['cardInfo.name'],
+    cardDescription: ['cardInfo.summary'],
+    cardTheme: ['cardInfo.theme'],
+    cardThumbnailURL: [
+      'cardInfo.cardThumbnailURL',
+      'cardInfo.cardThumbnail.url',
+    ],
+  },
+  [`${realm}address/default`]: {
+    fullAddress: [
+      'poBoxNumber',
+      'addressLine1',
+      'addressLine2',
+      'city',
+      'state',
+      'postalCode',
+      'country.name',
+    ],
+  },
+  [`${realm}cards-grid/CardsGrid`]: {
+    realmName: [],
+    cardTitle: ['realmName'],
+  },
+  [`${realm}workspace/Workspace`]: {
+    realmName: [],
+    cardTitle: ['realmName'],
+  },
+  [`${realm}commands/search-card-result/SearchCardsResult`]: { cardTitle: [] },
+  [`${realm}country/Country`]: { cardTitle: ['name'] },
+  [`${realm}date-range-field/default`]: { cardTitle: [] },
+  [`${metadataFields}QuantityField`]: {
+    display: ['displayText', 'value', 'unit'],
+  },
+  [`${metadataFields}CodedValueField`]: { label: ['scheme', 'code'] },
+  [`${metadataFields}CameraCaptureField`]: {
+    cameraName: ['make', 'cameraModel'],
+  },
+  [`${metadataFields}GeoLocationField`]: {
+    coordinates: ['latitude', 'longitude'],
+    place: ['placeName', 'city', 'region', 'country'],
+  },
+  [`${metadataFields}ColorProfileField`]: { hasAlphaLabel: ['hasAlpha'] },
+  [`${metadataFields}HtmlMetadataField`]: {
+    interactivityLabel: ['isInteractive'],
+  },
+  [`${realm}markdown-file-def/MarkdownDef`]: {
+    cardReferenceUrls: ['content'],
+    fileReferenceUrls: ['content'],
+  },
+  [`${realm}rich-markdown/RichMarkdownField`]: {
+    cardReferenceUrls: ['content'],
+    fileReferenceUrls: ['content'],
+  },
+  [`${realm}process-card/ProcessCard`]: { cardTitle: ['listingName'] },
+  [`${realm}realm-config/RealmConfig`]: { cardTitle: ['cardInfo.name'] },
+  [`${realm}remix-card/RemixCard`]: { cardTitle: ['listingName'] },
+  [`${realm}skill-plus/SkillPlus`]: {
+    cardTitle: ['cardInfo.name'],
+    cardDescription: ['cardInfo.summary'],
+    instructionsWithIds: ['instructions'],
+    toc: ['instructions'],
+  },
+  [`${realm}skill-plus/SkillPlusMarkdown`]: {
+    instructions: ['instructionsSource.content'],
+    cardTitle: ['cardInfo.name', 'instructionsSource.title'],
+  },
+  [`${realm}skill-reference/SkillReference`]: {
+    topicName: ['alternateTitle', 'skill.cardInfo.name'],
+    essentials: ['skill.instructions'],
+  },
+  [`${realm}skill-set/SkillSet`]: {
+    cardTitle: ['cardInfo.name'],
+    tableOfContents: [...skillReads, ...skillEntryReads],
+    frontMatterToc: ['frontMatter', 'toc'],
+    backMatterToc: ['backMatter', 'toc'],
+    contentToc: [
+      'toc',
+      'frontMatter',
+      'backMatter',
+      ...skillReads,
+      ...skillEntryReads,
+    ],
+    instructions: [
+      'frontMatter',
+      'backMatter',
+      'relatedSkills.contentSummary',
+      'relatedSkills.skill.id',
+      'relatedSkills.skill.instructions',
+      ...skillEntryReads,
+    ],
+  },
+  [`${realm}brand-guide/default`]: {
+    cssVariables: [
+      ...themeReads,
+      'functionalPalette',
+      'brandColorPalette',
+      'markUsage',
+      'brandImageAttachments.name',
+      'brandImageAttachments.image.url',
+      'customCssVariables',
+    ],
+    cardThumbnailURL: [
+      'cardInfo.cardThumbnail.url',
+      'cardInfo.cardThumbnailURL',
+      'markUsage.socialMediaProfileIcon',
+    ],
+  },
+  [`${realm}spec/Spec`]: {
+    isField: ['specType'],
+    isCard: ['specType'],
+    isComponent: ['specType'],
+    isFile: ['specType'],
+    moduleHref: ['ref'],
+  },
+  [`${realm}structured-theme/default`]: {
+    cardTitle: ['cardInfo.name'],
+    cssImports: ['customCssImports', ...themeReads],
+    cssVariables: themeReads,
+  },
+  [`${realm}style-reference/default`]: {
+    themeName: ['cardTitle'],
+    cardTitle: ['cardInfo.name', 'styleName'],
+    cardDescription: ['cardInfo.summary', 'visualDNA'],
+    cardThumbnailURL: ['cardInfo.cardThumbnailURL', 'wallpaperImages'],
+  },
+  [`${realm}tag/default`]: { cardTitle: ['name'] },
+  [`${realm}tool-field/ToolField`]: {
+    cardTitle: ['codeRef'],
+    functionName: ['codeRef'],
+  },
+  [`${realm}zip-file-def/ArchiveEntryField`]: { name: ['path'] },
+};
+
 // The implementation of a field that `computedBy`, a class of the base realm,
 // computes. Undefined for one that has none.
 export function baseComputed(
   computedBy: CodeRef,
   fieldName: string,
 ): BaseComputed | undefined {
+  return ofField(computeds, computedBy, fieldName);
+}
+
+// The field paths that implementation reads. Undefined for a field that has
+// none.
+export function baseComputedReads(
+  computedBy: CodeRef,
+  fieldName: string,
+): string[] | undefined {
+  return ofField(computedReads, computedBy, fieldName);
+}
+
+function ofField<T>(
+  from: Record<string, Record<string, T>>,
+  computedBy: CodeRef,
+  fieldName: string,
+): T | undefined {
   let key = internalKeyOf(computedBy);
-  return Object.hasOwn(computeds, key) &&
-    Object.hasOwn(computeds[key], fieldName)
-    ? computeds[key][fieldName]
+  return Object.hasOwn(from, key) && Object.hasOwn(from[key], fieldName)
+    ? from[key][fieldName]
     : undefined;
 }
 
