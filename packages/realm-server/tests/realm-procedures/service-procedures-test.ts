@@ -33,6 +33,7 @@ import { execute } from '../../realm-procedures/server.ts';
 import { readQueueStatus } from '../../realm-procedures/procedures/queue-status.ts';
 import { validateSkills } from '../../realm-procedures/procedures/validate-skills.ts';
 import { startCodemodDryRuns } from '../../realm-procedures/procedures/codemod.ts';
+import { releaseCodemodNotices } from '../../realm-procedures/procedures/codemod-notices.ts';
 import {
   addSystemKey,
   deleteSystemKey,
@@ -158,6 +159,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       ['readDataKeyStatus', readDataKeyStatus, operator('data-keys')],
       ['startReseal', startReseal, operator('data-keys')],
       ['startCodemodDryRuns', startCodemodDryRuns, operator('codemod')],
+      ['releaseCodemodNotices', releaseCodemodNotices, operator('codemod')],
     ];
     let everyone: Requester[] = [
       monitor,
