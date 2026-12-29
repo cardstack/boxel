@@ -140,7 +140,8 @@ on with `scripts/enable.ts`, then restart realm-historian: a running task keeps
 the stalled recorder, which drops the realm's writes. The new task takes a new
 initial snapshot.
 The path-state rows go too, because they hold SHA-1 object ids. The revisions
-the old repo recorded are lost.
+the old repo recorded are lost. `scripts/reset-sha1-history.ts` does this for
+every such realm (see [Scripts](#scripts)).
 
 ## Sweeps and initial snapshots
 
@@ -529,6 +530,29 @@ realm's recording before and after, and says when the realm is stalled. It
 refuses a published realm, whose source realm's history covers it, and a URL
 no realm is registered at; both exit 1. It is how recording is turned on
 locally and in each deployed environment.
+
+`scripts/reset-sha1-history.ts` starts over the history of every realm
+recorded in the SHA-1 object format:
+
+```
+node scripts/reset-sha1-history.ts --historyRoot=<dir> [--apply]
+```
+
+It finds each realm whose repo isn't SHA-256 or whose state rows hold SHA-1
+ids, each SHA-1 repo no state row points to, and each realm an earlier run
+stalled and didn't finish. A realm with a SHA-256 repo but SHA-1 path-state
+rows is reset too, and the dry run warns that its revisions will be lost.
+Without `--apply` it lists them and changes nothing. With it, it refuses to
+run while any realm-historian task holds a shard lease, since a recorder
+loading a realm while its rows are replaced can stall the fresh row. Stop
+realm-historian, run the script, then start realm-historian again; the new
+task takes each realm's initial snapshot. `--apply` marks the realms stalled,
+then for each deletes the repo and the state rows, and creates a fresh state
+row with recording on when recording was on and the realm is still
+registered. A realm that fails stays stalled, and running the script again
+finds it. In a deployed environment, run it as a one-off task from the
+realm-historian image with `--historyRoot=/persistent/realm-history`, while
+the service is scaled to 0.
 
 ## Tests
 
