@@ -129,9 +129,6 @@ class ReportView {
   private get leftovers() {
     let toChange = new Notes();
     let waiting = new Notes();
-    // Each place the conversion leaves a comment on, once: a file that holds
-    // the cause of several rows is one place.
-    let commented = new Set<string>();
     let places = [
       ...this.report.definitions.flatMap(({ module, definition, left }) =>
         left.map((leftover) => ({
@@ -140,23 +137,15 @@ class ReportView {
           title: leftover.field
             ? `${definition}.${leftover.field}`
             : definition,
-          isWholeFile: false,
         })),
       ),
       ...this.report.outsideDefinitions.map(({ module, ...leftover }) => ({
         module,
         leftover,
         title: this.name(module),
-        isWholeFile: true,
       })),
     ];
-    for (let { module, leftover, title, isWholeFile } of places) {
-      if (leftover.needsPerson) {
-        commented.add(
-          leftover.because?.module ??
-            (isWholeFile ? module : `${module}#${title}`),
-        );
-      }
+    for (let { module, leftover, title } of places) {
       (leftover.needsPerson ? toChange : waiting).add(
         leftover.code,
         leftover.message,
@@ -186,11 +175,7 @@ class ReportView {
         },
       );
     }
-    return {
-      toChange: toChange.all,
-      waiting: waiting.all,
-      commentCount: commented.size,
-    };
+    return { toChange: toChange.all, waiting: waiting.all };
   }
 
   get toChange(): Note[] {
@@ -202,7 +187,7 @@ class ReportView {
   }
 
   get toChangeCount(): number {
-    return this.commentCount + this.report.unread.length;
+    return this.report.commentCount + this.report.unread.length;
   }
 
   get waitingCount(): number {
@@ -307,14 +292,9 @@ class ReportView {
     return this.isConverted && !this.isUndone;
   }
 
-  // How many places the conversion leaves a comment on.
-  private get commentCount(): number {
-    return this.leftovers.commentCount;
-  }
-
   // Whether the conversion has anything to do before code elsewhere changes.
   get hasSomethingToWrite(): boolean {
-    return this.toRewriteCount + this.commentCount > 0;
+    return this.toRewriteCount + this.report.commentCount > 0;
   }
 
   // Whether the soonest day of the conversion is still to come.

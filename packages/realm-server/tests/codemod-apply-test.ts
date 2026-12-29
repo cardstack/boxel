@@ -300,6 +300,30 @@ module(basename(import.meta.filename), function (hooks) {
     return found as unknown as CodemodRow;
   }
 
+  // What the report on a realm says is in place of the codemod's conversions.
+  async function inPlace(url: string) {
+    let { report, applied, reverted } = await row(url);
+    let { conversion } = codemodReport(
+      {
+        report: report!,
+        applied,
+        reverted,
+        reportReleasedAt: 0,
+        noticeReleasedAt: null,
+        dryRunAt: 0,
+      },
+      () => true,
+      0,
+    );
+    return {
+      revertTo: conversion!.revertTo,
+      files: conversion!.files.sort(),
+      fields: conversion!.fields
+        .map(({ definition, field }) => `${definition}.${field}`)
+        .sort(),
+    };
+  }
+
   function operator(
     method: 'post' | 'patch',
     path: string,
@@ -549,21 +573,9 @@ module(basename(import.meta.filename), function (hooks) {
     let last = await row(GARDEN);
     assert.deepEqual(last.reverted, []);
     assert.strictEqual(last.applied.length, 2);
-    let { conversion } = codemodReport(
-      {
-        report: last.report!,
-        applied: last.applied,
-        reverted: last.reverted,
-        reportReleasedAt: 0,
-        noticeReleasedAt: null,
-        dryRunAt: 0,
-      },
-      () => true,
-      0,
-    );
     assert.ok(last.applied[1].previousRevision);
     assert.strictEqual(
-      conversion!.revertTo,
+      (await inPlace(GARDEN)).revertTo,
       last.applied[1].previousRevision,
       'undoing it keeps what its owner did after undoing the first conversion',
     );
@@ -673,6 +685,93 @@ module(basename(import.meta.filename), function (hooks) {
     let batch = await runBatch({ realmURLs: [GARDEN] });
     assert.strictEqual(batch.results[0].outcome, 'nothing-to-convert');
     assert.strictEqual(await onDisk(GARDEN, 'pot.gts'), edited);
+  });
+
+  test('putting a file back undoes only the conversions made since it held that', async function (assert) {
+    await runBatch({ realmURLs: [GARDEN] });
+    let edited = (await onDisk(GARDEN, 'pot.gts')).replace(
+      /}\n$/,
+      `  @field again = contains(StringField, { computeVia() { return this.name; } });\n}\n`,
+    );
+    await editGarden('pot.gts', edited);
+    await runBatch({ realmURLs: [GARDEN] });
+    await editGarden('pot.gts', edited);
+    await enqueueCodemodBatchAdvance(publisher);
+    await jobsDone('codemod-batch-advance');
+
+    let { applied, reverted } = await row(GARDEN);
+    assert.strictEqual(applied.length, 2);
+    assert.deepEqual(reverted, ['pot.gts']);
+    let firstStands = {
+      revertTo: applied[0].previousRevision,
+      files: ['plant.gts', 'pot.gts', 'text.ts'],
+      fields: ['Plant.title', 'Pot.copy'],
+    };
+    assert.deepEqual(await inPlace(GARDEN), firstStands);
+
+    await runBatch({ realmURLs: [GARDEN], includeReverted: true });
+    assert.deepEqual((await row(GARDEN)).reverted, []);
+    assert.deepEqual(await inPlace(GARDEN), {
+      ...firstStands,
+      fields: ['Plant.title', 'Pot.again', 'Pot.copy'],
+    });
+
+    await editGarden('pot.gts', POT);
+    await enqueueCodemodBatchAdvance(publisher);
+    await jobsDone('codemod-batch-advance');
+    assert.deepEqual(
+      await inPlace(GARDEN),
+      {
+        revertTo: applied[0].previousRevision,
+        files: ['plant.gts', 'text.ts'],
+        fields: ['Plant.title'],
+      },
+      'the file is back to before the first conversion',
+    );
+
+    await editGarden('pot.gts', `// mine\n${POT}`);
+    await runBatch({ realmURLs: [GARDEN], includeReverted: true });
+    assert.deepEqual((await row(GARDEN)).reverted, []);
+    await editGarden('pot.gts', POT);
+    await enqueueCodemodBatchAdvance(publisher);
+    await jobsDone('codemod-batch-advance');
+    assert.deepEqual((await row(GARDEN)).reverted, ['pot.gts']);
+    assert.deepEqual((await inPlace(GARDEN)).fields, ['Plant.title']);
+  });
+
+  test("files converted again by a job that died are the codemod's once more", async function (assert) {
+    await runBatch({ realmURLs: [GARDEN] });
+    await revertTo(GARDEN, (await row(GARDEN)).applied[0].previousRevision!);
+    let { release } = await dieAfterRewriting(GARDEN, {
+      realmURLs: [GARDEN],
+      includeReverted: true,
+    });
+    await settled();
+    release();
+
+    let { applied, reverted } = await row(GARDEN);
+    assert.strictEqual(applied.length, 2);
+    assert.deepEqual(reverted, []);
+    assert.strictEqual(
+      (await inPlace(GARDEN)).revertTo,
+      applied[1].previousRevision,
+    );
+
+    let pot = await onDisk(GARDEN, 'pot.gts');
+    await editGarden(
+      'pot.gts',
+      pot.replace(
+        /}\n$/,
+        `  @field again = contains(StringField, { computeVia() { return this.name; } });\n}\n`,
+      ),
+    );
+    await runBatch({ realmURLs: [GARDEN], includeReverted: true });
+    assert.strictEqual((await row(GARDEN)).applied.length, 3);
+    assert.deepEqual(await inPlace(GARDEN), {
+      revertTo: applied[1].previousRevision,
+      files: ['plant.gts', 'pot.gts', 'text.ts'],
+      fields: ['Plant.title', 'Pot.again', 'Pot.copy'],
+    });
   });
 
   test('an advance lists what owners put back before the journal forgets it', async function (assert) {
@@ -1111,6 +1210,47 @@ export class Tag extends CardDef {
     let plant = await onDisk(GARDEN, 'plant.gts');
     assert.true(plant.startsWith('// edited\n'), plant);
     assert.false(plant.includes('return label(this.name)'), plant);
+  });
+
+  test('a file put back between two commits of one job is undone in the first', async function (assert) {
+    let calls = 0;
+    rewrite = async (realmURL, files, opts) => {
+      if (++calls === 1) {
+        let helper = files.filter(({ path }) => path === 'text.ts');
+        await sendRewrite(realmURL, helper, opts);
+        throw new Error('the disk is full');
+      }
+      if (calls === 2) {
+        await editGarden('text.ts', LABEL);
+        await editGarden(
+          'plant.gts',
+          `// edited\n${FILES[GARDEN]['plant.gts']}`,
+        );
+      }
+      return await sendRewrite(realmURL, files, opts);
+    };
+
+    await runBatch({ realmURLs: [GARDEN], includeReverted: true });
+
+    let { applied, reverted } = await row(GARDEN);
+    assert.deepEqual(
+      applied.map(({ files }) =>
+        files.map(({ path, putBack }) => [path, putBack ?? false]).sort(),
+      ),
+      [
+        [['text.ts', true]],
+        [
+          ['plant.gts', false],
+          ['pot.gts', false],
+          ['text.ts', false],
+        ],
+      ],
+    );
+    assert.deepEqual(reverted, []);
+    assert.strictEqual(
+      (await inPlace(GARDEN)).revertTo,
+      applied[1].previousRevision,
+    );
   });
 
   test('a batch pauses when a card no longer renders after the commit, and keeps that reason when paused', async function (assert) {

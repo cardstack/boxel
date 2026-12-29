@@ -67,8 +67,14 @@ function plant(rest: Partial<Definition>): Definition {
   };
 }
 
+// With a comment for each leftover a person can fix, unless `rest` says
+// otherwise.
 function reportOf(rest: Partial<CodemodReport> = {}): CodemodReport {
   return {
+    commentCount: [
+      ...(rest.definitions ?? []).flatMap(({ left }) => left),
+      ...(rest.outsideDefinitions ?? []),
+    ].filter(({ needsPerson }) => needsPerson).length,
     releasedAt: '2027-01-01T00:00:00.000Z',
     reportedAt: '2027-01-02T00:00:00.000Z',
     convertsAfter: null,
@@ -378,11 +384,12 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
       .containsText('1 place waiting on code elsewhere');
   });
 
-  test('a place to change is counted once, whatever the number of fields and reasons', async function (assert) {
+  test('the verdict counts the comments in the code, not the rows', async function (assert) {
     let shared = { code: 'helper-call', because: { module: RATES } } as const;
     await visitConfig(
       reportOf({
         conversion: CONVERSION,
+        commentCount: 2,
         definitions: [
           plant({
             left: [

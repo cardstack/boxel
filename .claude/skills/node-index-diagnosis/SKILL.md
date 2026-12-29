@@ -776,7 +776,7 @@ Refusals: `repo-backed` and `archived` (as for a dry run), `no-local-owner`, `pu
 
 ### Undo one realm
 
-Each entry of `applied` has the commit's `revision` and `previousRevision`, the `files` it changed with their hashes before and after, and the `fields` it converted, each with what can differ when an input is unset (`differsWhenEmpty`).
+Each entry of `applied` has the commit's `revision` and `previousRevision`, the `files` it changed with their hashes before and after, and the `fields` it converted, each with what can differ when an input is unset (`differsWhenEmpty`). A file has `putBack` once somebody has put it back to what it held before that commit or an earlier one, so the commit no longer stands for that file.
 
 ```sql
 SELECT e->>'id' AS id, to_timestamp((e->>'at')::bigint / 1000) AS at, e->>'revision' AS revision,

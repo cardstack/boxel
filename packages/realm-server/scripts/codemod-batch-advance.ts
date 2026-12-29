@@ -4,7 +4,7 @@ import { logger } from '@cardstack/runtime-common';
 import {
   COMMITS_WITHOUT_REVISION,
   enqueueCodemodBatchAdvance,
-  REVERTS_NOT_LISTED,
+  PUT_BACKS_NOT_RECORDED,
 } from '@cardstack/runtime-common/jobs/codemod-batch';
 import { PgAdapter, PgQueuePublisher } from '@cardstack/postgres';
 import * as Sentry from '@sentry/node';
@@ -26,7 +26,7 @@ export async function enqueueCodemodBatchAdvanceIfNeeded({
     let [{ needed }] = await dbAdapter.execute(
       `SELECT EXISTS (SELECT 1 FROM codemod_batches WHERE finished_at IS NULL)
            OR EXISTS (${COMMITS_WITHOUT_REVISION})
-           OR EXISTS (${REVERTS_NOT_LISTED}) AS needed`,
+           OR EXISTS (${PUT_BACKS_NOT_RECORDED}) AS needed`,
     );
     if (!needed) {
       return;

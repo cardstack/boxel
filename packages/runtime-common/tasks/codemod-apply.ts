@@ -28,7 +28,7 @@ import {
   COMMITS_WITHOUT_REVISION,
   enqueueCodemodApply,
   enqueueCodemodBatchAdvance,
-  REVERTS_NOT_LISTED,
+  PUT_BACKS_NOT_RECORDED,
   type CodemodApplyArgs,
 } from '../jobs/codemod-batch.ts';
 import { indexJobsLeftBy } from '../jobs/indexing.ts';
@@ -43,6 +43,7 @@ import {
   codemodHistory,
   dryRunRealm,
   openCodemodRealm,
+  recordPutBacks,
   storeDryRun,
   type AppliedCodemod,
   type CodemodRealm,
@@ -394,8 +395,9 @@ async function settleCommit(
   return true;
 }
 
-// Records a commit that landed. A job the queue released can still get here,
-// after another has recorded the same commit or begun one of its own, so a
+// Records a commit that landed. The files it converted again after their owner
+// had put them back leave `reverted`. A job the queue released can still get
+// here, after another has recorded the same commit or begun one of its own, so a
 // commit is recorded once, and only its own note is cleared.
 async function recordCommit(
   realmURL: string,
@@ -430,7 +432,11 @@ async function recordCommit(
     param(JSON.stringify([{ id: entry.id }])),
     '::jsonb THEN applied ELSE applied ||',
     param(JSON.stringify([entry])),
-    '::jsonb END WHERE realm_url =',
+    '::jsonb END, reverted = CASE WHEN applied @>',
+    param(JSON.stringify([{ id: entry.id }])),
+    '::jsonb THEN reverted ELSE reverted - ARRAY(SELECT jsonb_array_elements_text(',
+    param(JSON.stringify(entry.files.map(({ path }) => path))),
+    '::jsonb)) END WHERE realm_url =',
     param(realmURL),
   ]);
 }
@@ -532,7 +538,7 @@ class Conversion {
         outcome,
         ...(isLast ? { leftOut: conflicts.toJSON() } : {}),
       });
-      let { files, report, putBack } = await this.#read(
+      let { files, report } = await this.#read(
         realm,
         isLast ? conflicts : new FilesByRealm(),
       );
@@ -551,14 +557,7 @@ class Conversion {
           realm,
           target,
           toWrite,
-          target === this.#realmURL
-            ? {
-                fields: convertedFields(realm, report),
-                reconverted: toWrite.flatMap(({ path }) =>
-                  putBack.has(path) ? [path] : [],
-                ),
-              }
-            : { fields: [], reconverted: [] },
+          target === this.#realmURL ? convertedFields(realm, report) : [],
           written,
         );
         if (changed.length > 0) {
@@ -578,13 +577,9 @@ class Conversion {
   // those its owner put back, the `unsettled` ones, or any that relies on an
   // unsettled one. A field whose helper would go in one of them stays
   // JavaScript, since the codemod only reads a file it isn't given to convert.
-  //
-  // `putBack` in the answer holds the files the owner put back, less those this
-  // job has converted again.
   async #read(realm: CodemodRealm, unsettled: FilesByRealm) {
     let { dbAdapter } = this.#taskArgs;
-    let { applied, reverted } = await codemodHistory(dbAdapter, this.#realmURL);
-    let putBack = await realm.revertedFiles(applied, reverted);
+    let putBack = await realm.recordPutBacks();
     let leave = new Set([
       ...(this.#batch.include_reverted ? [] : putBack),
       ...unsettled.in(this.#realmURL),
@@ -603,11 +598,7 @@ class Conversion {
         reliesOn.some((file) => unsettled.has(file)),
       );
       if (relying.length === 0) {
-        let written = this.#writtenIn(applied);
-        return {
-          ...conversion,
-          putBack: new Set(putBack.filter((path) => !written.has(path))),
-        };
+        return conversion;
       }
       for (let { realmURL, path } of relying) {
         if (realmURL === this.#realmURL) {
@@ -639,10 +630,7 @@ class Conversion {
     realm: CodemodRealm,
     realmURL: string,
     files: FileToWrite[],
-    {
-      fields,
-      reconverted,
-    }: { fields: AppliedCodemod['fields']; reconverted: string[] },
+    fields: AppliedCodemod['fields'],
     written: FileToWrite[],
   ): Promise<FileInRealm[]> {
     if (files.length === 0) {
@@ -677,7 +665,6 @@ class Conversion {
         to: computeContentHash(content),
       })),
       fields,
-      ...(reconverted.length > 0 ? { reconverted } : {}),
       ...(realmURL === this.#realmURL ? {} : { forRealm: this.#realmURL }),
       ...(isWaived ? { noticeWaived: true } : {}),
     };
@@ -757,9 +744,7 @@ class Conversion {
       return reverted;
     }
     let realm = await this.#open(realmURL);
-    return typeof realm === 'string'
-      ? reverted
-      : await realm.revertedFiles(applied, reverted);
+    return typeof realm === 'string' ? reverted : await realm.recordPutBacks();
   }
 
   async #send(
@@ -801,33 +786,9 @@ class Conversion {
     throw new Error('unreachable');
   }
 
-  // The files of `applied` that this job's own commits changed.
-  #writtenIn(applied: AppliedCodemod[]): Set<string> {
-    return new Set(
-      applied
-        .filter(({ jobId }) => jobId === this.#watcher.jobId)
-        .flatMap(({ files }) => files.map(({ path }) => path)),
-    );
-  }
-
   // Replaces the realm's report with what is left in it now.
   async #storeReport(): Promise<void> {
     let { dbAdapter } = this.#taskArgs;
-    if (this.#batch.include_reverted) {
-      // The ones it converted again are the codemod's once more. Any it had
-      // nothing to convert in stays its owner's.
-      let { applied, reverted } = await codemodHistory(
-        dbAdapter,
-        this.#realmURL,
-      );
-      let written = this.#writtenIn(applied);
-      await query(dbAdapter, [
-        'UPDATE realm_codemods SET reverted =',
-        param(JSON.stringify(reverted.filter((path) => !written.has(path)))),
-        '::jsonb WHERE realm_url =',
-        param(this.#realmURL),
-      ]);
-    }
     let readAt = Date.now();
     let outcome = await dryRunRealm(
       this.#realmURL,
@@ -907,7 +868,7 @@ const codemodBatchAdvance: Task<JSONTypes.Object, JSONTypes.Object> = (
     let open = await openBatch();
     let endings = await settleEnded(open, taskArgs);
     await recordRevisions(taskArgs);
-    await listReverts(dbAdapter);
+    await recordAllPutBacks(dbAdapter);
     if (!open) {
       reportStatus(jobInfo, 'finish');
       return { batchId: null };
@@ -1087,17 +1048,14 @@ async function finishedIndexJobs(
   return { ids: [...ids], failed };
 }
 
-// Adds the files owners have put back to their realm's `reverted`.
-async function listReverts(dbAdapter: DBAdapter): Promise<void> {
-  await query(dbAdapter, [
-    `WITH found AS (${REVERTS_NOT_LISTED})
-     UPDATE realm_codemods c SET reverted =
-       (SELECT jsonb_agg(path ORDER BY path) FROM
-         (SELECT jsonb_array_elements_text(c.reverted) AS path
-           UNION SELECT path FROM found WHERE found.realm_url = c.realm_url)
-         AS paths)
-      WHERE c.realm_url IN (SELECT realm_url FROM found)`,
-  ]);
+// Records the files owners have put back, in every realm.
+async function recordAllPutBacks(dbAdapter: DBAdapter): Promise<void> {
+  let realms = (await query(dbAdapter, [
+    `SELECT DISTINCT realm_url FROM (${PUT_BACKS_NOT_RECORDED}) AS found`,
+  ])) as { realm_url: string }[];
+  for (let { realm_url } of realms) {
+    await recordPutBacks(dbAdapter, realm_url);
+  }
 }
 
 // Finds the revision of each commit that has none yet. One realm-historian

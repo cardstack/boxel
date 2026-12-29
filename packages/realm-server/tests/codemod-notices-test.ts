@@ -253,7 +253,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   async function markApplied(
     applied: (AppliedCodemod & {
-      files?: { path: string; from: string; to: string }[];
+      files?: { path: string; from: string; to: string; putBack?: true }[];
     })[],
   ) {
     await dbAdapter.execute(
@@ -657,12 +657,13 @@ module(basename(import.meta.filename), function (hooks) {
       'nothing of the conversion is left to undo',
     );
 
-    let putBack = {
-      ...CONVERSION,
-      files: [{ path: 'plant.gts', from: 'before', to: 'after' }],
-    };
     await markApplied([
-      putBack,
+      {
+        ...CONVERSION,
+        files: [
+          { path: 'plant.gts', from: 'before', to: 'after', putBack: true },
+        ],
+      },
       {
         at: CONVERSION.at,
         revision: 'later',
@@ -698,13 +699,12 @@ module(basename(import.meta.filename), function (hooks) {
       previousRevision: 'r8',
       files: [changed('plant.gts')],
       fields: [rewrote('plant.gts', 'title')],
-      reconverted: ['plant.gts'],
     };
     let first = {
       at: CONVERSION.at,
       revision: 'r2',
       previousRevision: 'r1',
-      files: [changed('plant.gts')],
+      files: [{ ...changed('plant.gts'), putBack: true as const }],
       fields: [rewrote('plant.gts', 'title'), rewrote('plant.gts', 'label')],
     };
     let conversion = async () => {
@@ -722,7 +722,7 @@ module(basename(import.meta.filename), function (hooks) {
     await markApplied([
       {
         ...first,
-        files: [changed('plant.gts'), changed('label.gts')],
+        files: [...first.files, changed('label.gts')],
         fields: [...first.fields, rewrote('label.gts', 'text')],
       },
       again,
