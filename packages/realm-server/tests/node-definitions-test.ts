@@ -217,8 +217,9 @@ module(basename(import.meta.filename), function (hooks) {
     sinon.restore();
     enableShadowIndex(false);
     // A publisher that has published keeps a loop running until it is
-    // destroyed, which would outlive this module.
-    await publisher.destroy();
+    // destroyed, which would outlive this module. There is none when the first
+    // test's realm setup failed.
+    await publisher?.destroy();
   });
 
   // Reads public realms, noting what is read and as whom.
