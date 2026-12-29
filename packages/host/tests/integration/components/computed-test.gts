@@ -897,7 +897,10 @@ module('Integration | computeds', function (hooks) {
         },
       });
       @field title = contains(StringField, {
-        computeVia: bxl(jq`"\(js_string(.label)): \(js_string(.total))"`),
+        // @js-compute-fixture: the test is about a read in the same turn as a write, and a formula keeps its value until the microtask ends
+        computeVia: function (this: Ledger) {
+          return `${this.label}: ${this.total}`;
+        },
       });
     }
 
