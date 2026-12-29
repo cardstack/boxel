@@ -45,6 +45,8 @@ Target size: at `m`, with the default tokens, the drawn track is 30×18 CSS px, 
 
 Direction: the thumb starts at the inline start and travels toward the inline end, so in a right-to-left row a checked switch ends at the left.
 
+Forced colors: the track draws a `ButtonText` edge and the thumb a system color. When on, the track is `Highlight` and the thumb `HighlightText`.
+
 Gaps:
 
 - **A bare Switch still has no name.** Without `@label`, a Field, a `<label for>` or `aria-label`, it is announced as "switch, off" with no indication of what it controls. This is the most likely real-world failure, because a Switch is visually self-evident and developers do not notice the omission.
@@ -54,11 +56,9 @@ Gaps:
 
 ## Theming
 
-Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) when off, `--primary` when on. Thumb: `--background`, with a 1px edge of `--foreground` at 12%. Pressed: `--shadow-inset`. Focus: `--ring`. Motion: `--pretui-dur-snap`, `--pretui-ease-snap`. Size: `--pretui-size-xs` through `--pretui-size-xl`, as on Button.
+Track: `--pretui-control-border` (falling back to `--input`, as Checkbox does) when off, `--primary` when on, both inside a 1px edge of `--muted-foreground` mixed 70% into `--background`. Thumb: `--background` with the same edge, on and off. In the default theme the edge keeps 3:1 against the page and a card, so the track still shows where `--input` or `--primary` is faint. It is softer than 3:1 against the track itself, in light and dark. A theme whose `--muted-foreground` is close to `--background` takes the edge below 3:1 on the page too. Pressed: `--shadow-inset`. Focus: `--ring`. Motion: `--pretui-dur-snap`, `--pretui-ease-snap`. Size: `--pretui-size-xs` through `--pretui-size-xl`, as on Button.
 
-A theme that sets `--primary` close in luminance to `--input` makes on and off indistinguishable for anyone not perceiving hue; the thumb position is the only other cue.
-
-Visual changes from the earlier Switch: the off track follows the theme's `--input` (it was always `--boxel-400`, because the `--line-strong` it read is defined nowhere), the thumb is `--background` (it was `--card`) with a thin edge, so it stays visible where it meets `--input` in dark mode, the thumb mirrors in right-to-left text, and in forced-colors mode the track draws a system-color edge and the thumb a system color.
+A theme that sets `--primary` close in luminance to `--input` leaves only the thumb's position to tell on from off.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
