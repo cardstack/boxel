@@ -208,6 +208,9 @@ const UNREACHABLE_RETRY_INTERVAL_MS = 10_000;
 const MAX_UNREACHABLE_RETRY_ATTEMPTS = 6;
 // How long logout waits for pending card saves before signing out anyway.
 const LOGOUT_SAVE_FLUSH_TIMEOUT_MS = 5_000;
+// How long an interrupted boot waits before booting again. Long enough for a
+// page that is being left to be gone by then.
+const INTERRUPTED_BOOT_RETRY_MS = 5_000;
 
 // Whether Get started's steps are open, and if so minimized.
 type GetStartedSteps = Pick<
@@ -1661,17 +1664,53 @@ export default class MatrixService extends Service {
     } = {},
   ) {
     let waiterToken = signInWaiter.beginAsync();
+    // Leaving the page aborts its requests, and their failures still reach the
+    // boot. Browsers may abort them before `pagehide`, so `beforeunload` is
+    // needed too.
+    let isLeavingPage = false;
+    let onLeave = () => (isLeavingPage = true);
+    window.addEventListener('beforeunload', onLeave);
+    window.addEventListener('pagehide', onLeave);
     try {
-      await this.boot(opts);
+      let outcome = await this.boot(opts, () => isLeavingPage);
+      while (outcome === 'interrupted') {
+        // Returning here would render the sign-in page, whose redirect
+        // replaces the navigation the user started. A page that stays, because
+        // the navigation was cancelled or the back/forward cache restored it,
+        // boots again.
+        await this.waitToBootAgain();
+        if (this.isDestroying || this.isDestroyed) {
+          return;
+        }
+        isLeavingPage = false;
+        this.teardownClient();
+        // From the stored session, which another tab may have ended meanwhile.
+        outcome = await this.boot(
+          { refreshRoutes: opts.refreshRoutes },
+          () => isLeavingPage,
+        );
+      }
     } finally {
+      window.removeEventListener('beforeunload', onLeave);
+      window.removeEventListener('pagehide', onLeave);
       signInWaiter.endAsync(waiterToken);
     }
   }
 
-  private async boot(opts: {
-    auth?: MatrixSDK.LoginResponse;
-    refreshRoutes?: true;
-  }) {
+  // Tests replace it, so they don't wait for real.
+  waitToBootAgain(): PromiseLike<void> {
+    return rawTimeout(INTERRUPTED_BOOT_RETRY_MS);
+  }
+
+  // Resolves to 'interrupted' when the boot failed in a way that says nothing
+  // about the session, which is then left as it was.
+  private async boot(
+    opts: {
+      auth?: MatrixSDK.LoginResponse;
+      refreshRoutes?: true;
+    },
+    isLeavingPage: () => boolean,
+  ): Promise<'interrupted' | void> {
     await this.ready;
 
     let { auth, refreshRoutes } = opts;
@@ -1705,12 +1744,6 @@ export default class MatrixService extends Service {
       // from the previous run, so a fresh attempt that fails before completing
       // would wrongly skip logout and leave revoked auth in storage.
       let loginCompletedThisRun = false;
-      // Leaving the page aborts its requests, and their failures still reach
-      // the catch below. They say nothing about the session, which the next
-      // page boots from.
-      let isLeavingPage = false;
-      let onPageHide = () => (isLeavingPage = true);
-      window.addEventListener('pagehide', onPageHide);
 
       try {
         let deviceId = this.client.getDeviceId();
@@ -2013,13 +2046,15 @@ export default class MatrixService extends Service {
         // already populated and resets postLoginCompleted, which would strand
         // the index route on the login form.
         if (!loginCompletedThisRun) {
-          if (isLeavingPage) {
-            return;
+          // The Matrix SDK's error for a request no server answered. It also
+          // covers a page left without a `beforeunload`, which not every
+          // mobile browser fires.
+          let isUnanswered = (e as Error)?.name === 'ConnectionError';
+          if (isLeavingPage() || isUnanswered) {
+            return 'interrupted';
           }
           await this.logout();
         }
-      } finally {
-        window.removeEventListener('pagehide', onPageHide);
       }
 
       let indexController = getOwner(this)!.lookup(

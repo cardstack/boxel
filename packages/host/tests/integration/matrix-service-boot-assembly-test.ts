@@ -597,7 +597,8 @@ module(
 );
 
 // Leaving a page while it boots aborts the boot's requests, and the page still
-// runs the handlers of their failures.
+// runs the handlers of their failures. A real browser leaving the page is
+// covered by `leave-while-booting.spec.ts` in packages/matrix.
 module('Integration | matrix-service | a boot that fails', function (hooks) {
   setupRenderingTest(hooks);
   setupLocalIndexing(hooks);
@@ -623,33 +624,98 @@ module('Integration | matrix-service | a boot that fails', function (hooks) {
     await (getService('matrix-service') as MatrixService).ready;
   });
 
-  function failBootReads(beforeFailure?: () => void) {
+  // Fails the reads of the first boot. The boots after it read as usual.
+  function failFirstBoot(failure: () => Error) {
     MockClient.prototype.getAccountDataFromServer = async () => {
-      beforeFailure?.();
-      throw new TypeError('Failed to fetch');
+      throw failure();
     };
+    let waits = 0;
+    let matrixService = getService('matrix-service') as MatrixService;
+    matrixService.waitToBootAgain = async () => {
+      waits++;
+      assertSessionStored(matrixService);
+      MockClient.prototype.getAccountDataFromServer = readAccountData;
+    };
+    return { matrixService, waits: () => waits };
   }
 
-  test('keeps the stored session when the page is being left', async function (assert) {
-    let matrixService = getService('matrix-service') as MatrixService;
-    failBootReads(() =>
-      window.dispatchEvent(new PageTransitionEvent('pagehide')),
-    );
-    await matrixService.start();
-
-    assert.false(matrixService.isLoggedIn, 'the boot did not complete');
-    assert.true(
+  function assertSessionStored(matrixService: MatrixService) {
+    QUnit.assert.true(
       matrixService.needsPostLoginRecovery,
       'the session is still stored for the next page to boot from',
     );
-  });
+  }
 
-  test('signs out when the page stays', async function (assert) {
-    let matrixService = getService('matrix-service') as MatrixService;
-    failBootReads();
+  // The Matrix SDK's error for a request that got no answer.
+  function connectionError() {
+    let error = new Error('fetch failed');
+    error.name = 'ConnectionError';
+    return error;
+  }
+
+  // Browsers can abort the requests before the page hears that it is left.
+  test('keeps the session when a request goes unanswered, and boots again', async function (assert) {
+    let { matrixService, waits } = failFirstBoot(connectionError);
     await matrixService.start();
 
+    assert.strictEqual(waits(), 1, 'the boot waited once');
+    assert.true(matrixService.isLoggedIn, 'the page that stayed is signed in');
+  });
+
+  test('keeps the session when any request fails while the page is being left', async function (assert) {
+    let { matrixService, waits } = failFirstBoot(() => {
+      window.dispatchEvent(new Event('beforeunload'));
+      return new TypeError('Failed to fetch');
+    });
+    await matrixService.start();
+
+    assert.strictEqual(waits(), 1, 'the boot waited once');
+    assert.true(matrixService.isLoggedIn, 'the page that stayed is signed in');
+  });
+
+  test('boots again on a page the back/forward cache restored', async function (assert) {
+    let { matrixService, waits } = failFirstBoot(() => {
+      window.dispatchEvent(
+        new PageTransitionEvent('pagehide', { persisted: true }),
+      );
+      window.dispatchEvent(
+        new PageTransitionEvent('pageshow', { persisted: true }),
+      );
+      return new TypeError('Failed to fetch');
+    });
+    await matrixService.start();
+
+    assert.strictEqual(waits(), 1, 'the boot waited once');
+    assert.true(matrixService.isLoggedIn, 'the restored page is signed in');
+  });
+
+  test('signs out when a server refuses the boot', async function (assert) {
+    let { matrixService, waits } = failFirstBoot(() => new Error('refused'));
+    await matrixService.start();
+
+    assert.strictEqual(waits(), 0, 'the boot did not wait');
     assert.false(matrixService.isLoggedIn, 'the boot did not complete');
+    assert.false(
+      matrixService.needsPostLoginRecovery,
+      'the stored session is gone',
+    );
+  });
+
+  test('signs out when a server refuses the boot that follows a cancelled leave', async function (assert) {
+    let { matrixService } = failFirstBoot(() => {
+      window.dispatchEvent(new Event('beforeunload'));
+      return new TypeError('Failed to fetch');
+    });
+    let waits = 0;
+    matrixService.waitToBootAgain = async () => {
+      waits++;
+      MockClient.prototype.getAccountDataFromServer = async () => {
+        throw new Error('refused');
+      };
+    };
+    await matrixService.start();
+
+    assert.strictEqual(waits, 1, 'the leave is forgotten after one wait');
     assert.false(
       matrixService.needsPostLoginRecovery,
       'the stored session is gone',
