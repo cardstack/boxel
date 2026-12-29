@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { RUNNER_MAP } from '../../scripts/runner-map.ts';
+import { generatedRunnerMap } from '../../scripts/build-plugin.ts';
 
 const SKILL_DIR = resolve(
   import.meta.dirname,
@@ -64,20 +65,13 @@ describe('the CLI call map', () => {
     expect(missing).toEqual([]);
   });
 
-  it('is regenerated after an entry changes', () => {
-    let map = readFileSync(
+  it('is regenerated after an entry changes', async () => {
+    let committed = readFileSync(
       resolve(SKILL_DIR, 'references/runner-map.md'),
       'utf8',
     );
-    for (let entry of RUNNER_MAP) {
-      expect(map).toContain(entry.differs.replace(/\|/g, '\\|'));
-      for (let call of entry.replaces) {
-        expect(map).toMatch(
-          new RegExp(
-            `\\| \`realm\\.${call.replace(/\./g, '\\.')}\`\\s*\\| \`boxel ${entry.command}\``,
-          ),
-        );
-      }
-    }
+    expect(committed, 'run `pnpm build:plugin` in packages/boxel-cli').toBe(
+      await generatedRunnerMap(),
+    );
   });
 });

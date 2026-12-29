@@ -40,7 +40,7 @@ export const RUNNER_MAP: RunnerMapEntry[] = [
     command: 'realm push',
     replaces: ['fs.writeText', 'fs.writeBytes', 'fs.replace', 'cards.update'],
     differs:
-      'Writes every changed file of a local checkout in one run, where a script writes one file a call. It uploads nothing when a file changed both locally and on the realm since the last pull, and exits 2 when some uploads failed, which the output lists. It prints no client request id: check its writes with `boxel realm wait-for-ready`, then `boxel realm indexing-errors` for the whole realm.',
+      "Writes every changed file of a local checkout in one run, where a script writes one file a call. It uploads nothing when a file changed both locally and on the realm since the last pull. In a directory that was never pulled, or with `--force`, it replaces the realm's copies without checking, so run `boxel realm pull` first. It exits 2 when some uploads failed, which the output lists. It prints no client request id: check its writes with `boxel realm wait-for-ready`, then `boxel realm indexing-errors` for the whole realm.",
   },
   {
     command: 'file delete',

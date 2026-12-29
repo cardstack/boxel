@@ -319,17 +319,26 @@ function runnerMap(program: Command): string {
 // is the file lint-staged leaves alone: a layout-only difference would
 // otherwise make every regeneration a diff that the pre-commit hook reformats
 // back into an empty commit. A second run changes nothing.
-async function writeFormatted(path: string, text: string): Promise<boolean> {
-  const next = await format(text, {
+async function formatted(path: string, text: string): Promise<string> {
+  return format(text, {
     // `editorconfig: true` matches the Prettier CLI that lint-staged runs,
     // which reads `.editorconfig` by default; the API does not.
     ...((await resolveConfig(path, { editorconfig: true })) ?? {}),
     filepath: path,
   });
+}
+
+async function writeFormatted(path: string, text: string): Promise<boolean> {
+  const next = await formatted(path, text);
   if (existsSync(path) && readFileSync(path, 'utf8') === next) return false;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, next);
   return true;
+}
+
+/** The call map exactly as `build:plugin` writes it. */
+export async function generatedRunnerMap(): Promise<string> {
+  return formatted(RUNNER_MAP_PATH, runnerMap(buildBoxelProgram('0.0.0')));
 }
 
 async function main(): Promise<void> {
@@ -357,4 +366,7 @@ async function main(): Promise<void> {
   );
 }
 
-await main();
+// Run only as a script, not when the call map's test imports this file.
+if (import.meta.main) {
+  await main();
+}
