@@ -181,6 +181,11 @@ export function markQueryFieldRead(): void {
   }
 }
 
+// Whether a computed field is being evaluated right now.
+export function isComputing(): boolean {
+  return computeFrames.length > 0;
+}
+
 // Whether `fieldName` on this instance was computed from a query-backed field.
 // Read in two roles: the two serializers consult it under `omitQueryFields` to
 // decide which computeds to drop, and `getter` / `computeWithTaintFrame` replay

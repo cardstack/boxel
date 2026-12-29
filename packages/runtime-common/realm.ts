@@ -1048,6 +1048,7 @@ import {
 import { isUserOfMatrixServer } from './matrix-server-name.ts';
 import { PACKAGES_FAKE_ORIGIN } from './package-shim-handler.ts';
 
+import { realmNameIn, UNNAMED_REALM } from './realm-name.ts';
 import RealmPermissionChecker from './realm-permission-checker.ts';
 import type {
   ResponseWithNodeStream,
@@ -28928,7 +28929,7 @@ export class Realm {
       this.getRealmMetadata(),
     ]);
     let realmInfo: RealmInfo = {
-      name: 'Unnamed Workspace',
+      name: UNNAMED_REALM,
       backgroundURL: null,
       iconURL: null,
       showAsCatalog: metadata.showAsCatalog,
@@ -28962,6 +28963,7 @@ export class Realm {
     let realmConfigCardId = rri(
       this.#virtualNetwork.unresolveURL(realmConfigCardURL.href),
     );
+    let nameIsFromFile = false;
     try {
       let cardFilePath: LocalPath = this.paths.local(
         this.paths.fileURL('realm.json'),
@@ -28975,10 +28977,12 @@ export class Realm {
           string,
           unknown
         >;
-        let cardInfo = (attrs.cardInfo ?? {}) as Record<string, unknown>;
-        if (typeof cardInfo.name === 'string') {
-          realmInfo.name = cardInfo.name;
-        }
+        // The file is authoritative for the name. A computed field that reads
+        // the name is indexed again in the pass a rename starts, before that
+        // pass commits the row of `realm.json`, so the row would give it the
+        // old name for good.
+        realmInfo.name = realmNameIn(cardDoc);
+        nameIsFromFile = true;
         if ('backgroundURL' in attrs) {
           realmInfo.backgroundURL =
             typeof attrs.backgroundURL === 'string'
@@ -29022,11 +29026,11 @@ export class Realm {
       this.#log.warn(`failed to read RealmConfig card from disk: ${e}`);
     }
 
-    // Final overlay from the indexed RealmConfig card. Wins over the file
-    // read above so that any post-indexing transformations (search-doc
-    // shape, etc.) take precedence in steady state. Uses instance() rather
-    // than cardDocument() to avoid recursing through attachRealmInfo →
-    // getRealmInfo → parseRealmInfo.
+    // Final overlay from the indexed RealmConfig card. Except for the name,
+    // it wins over the file read above so that any post-indexing
+    // transformations (search-doc shape, etc.) take precedence in steady
+    // state. Uses instance() rather than cardDocument() to avoid recursing
+    // through attachRealmInfo → getRealmInfo → parseRealmInfo.
     try {
       let indexEntry =
         await this.#realmIndexQueryEngine.instance(realmConfigCardURL);
@@ -29036,7 +29040,7 @@ export class Realm {
           unknown
         >;
         let cardInfo = (attrs.cardInfo ?? {}) as Record<string, unknown>;
-        if (typeof cardInfo.name === 'string') {
+        if (!nameIsFromFile && typeof cardInfo.name === 'string') {
           realmInfo.name = cardInfo.name;
         }
         if ('backgroundURL' in attrs) {

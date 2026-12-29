@@ -22,6 +22,7 @@ import type {
   DefinitionLookup,
   ExecuteOptions,
   Expression,
+  LooseCardResource,
   LooseSingleCardDocument,
   Query,
   Prerenderer,
@@ -3089,6 +3090,98 @@ module(basename(import.meta.filename), function () {
           realm.realmIndexUpdater.stats.instancesIndexed,
           1,
           'indexed updated instance',
+        );
+      });
+
+      test('renaming the realm indexes the cards that read its name, with the new one', async function (assert) {
+        let instance = (
+          name: string,
+          relationships: Record<string, { links: { self: string } }> = {},
+        ) =>
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: {},
+              relationships,
+              meta: { adoptsFrom: { module: './branch', name } },
+            },
+          });
+        let config = (name: string) =>
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { cardInfo: { name } },
+              meta: {
+                adoptsFrom: {
+                  module: '@cardstack/base/realm-config',
+                  name: 'RealmConfig',
+                },
+              },
+            },
+          });
+        await realm.writeMany(
+          new Map([
+            ['realm.json', config('Harbor')],
+            [
+              'branch.gts',
+              `
+              import { contains, field, linksTo, CardDef, StringField } from "@cardstack/base/card-api";
+              import { bxl } from "@cardstack/bxl";
+              export class Branch extends CardDef {
+                @field office = contains(StringField, { computeVia: bxl\`realmName() & " office"\` });
+              }
+              export class Tour extends CardDef {
+                @field stop = linksTo(() => Branch);
+                @field stopName = contains(StringField, { computeVia: bxl\`Stop.Office\` });
+                @field stopRealm = contains(StringField, { computeVia: bxl\`Stop | realmName()\` });
+              }
+              export class Plain extends CardDef {}
+            `,
+            ],
+            ['east.json', instance('Branch')],
+            [
+              'tour.json',
+              instance('Tour', { stop: { links: { self: './east' } } }),
+            ],
+            ['plain.json', instance('Plain')],
+          ]),
+        );
+        let rowOf = async (file: string) => {
+          let [row] = (await testDbAdapter.execute(
+            `SELECT pristine_doc, generation FROM boxel_index WHERE url = '${testRealm}${file}' AND type = 'instance'`,
+            {
+              coerceTypes: { pristine_doc: 'JSON' },
+            },
+          )) as unknown as {
+            pristine_doc: LooseCardResource;
+            generation: number;
+          }[];
+          return {
+            attributes: row.pristine_doc.attributes!,
+            generation: Number(row.generation),
+          };
+        };
+        assert.strictEqual(
+          (await rowOf('east.json')).attributes.office,
+          'Harbor office',
+        );
+        let plain = await rowOf('plain.json');
+
+        await realm.write('realm.json', config('Airport'));
+
+        assert.strictEqual(
+          (await rowOf('east.json')).attributes.office,
+          'Airport office',
+        );
+        let { stopName, stopRealm } = (await rowOf('tour.json')).attributes;
+        assert.deepEqual(
+          { stopName, stopRealm },
+          { stopName: 'Airport office', stopRealm: 'Airport' },
+        );
+        assert.strictEqual(
+          (await rowOf('plain.json')).generation,
+          plain.generation,
+          'a card that doesn’t read the name isn’t indexed again',
         );
       });
 
