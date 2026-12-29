@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { spawn } from 'node:child_process';
 import {
   appendFile,
+  chmod,
   cp,
   mkdir,
   mkdtemp,
@@ -2491,6 +2492,74 @@ module('recorder', (hooks) => {
       assert.deepEqual(snapshot.trailers.channel, ['system']);
       assert.strictEqual(subjectOf(second), 'Update README.md');
       assert.strictEqual((await authorOf(second.id)).name, CREATOR);
+    });
+
+    test('a sweep by a recorder that has not loaded a realm with a HEAD writes loose objects', async (assert) => {
+      await recordInitial(recorder());
+      let before = await objectFiles();
+      await onDisk('Author/fixed.json', '{"fixed":true}');
+      // A fresh recorder, as the daily sweep of a quiet realm gets: its job
+      // runs outside the queue, before the realm's HEAD is loaded.
+      let target = recorder();
+      assert.strictEqual(await target.runBackground(sweepJob), 'ran');
+      target.tick(past());
+      await target.settled();
+
+      let [, swept, ...rest] = await history();
+      assert.deepEqual(rest, []);
+      assert.strictEqual(subjectOf(swept), 'Unattributed external changes');
+      let after = await objectFiles();
+      assert.strictEqual(after.packs, before.packs, 'no pack is written');
+      assert.true(after.loose > before.loose, 'its objects are loose');
+    });
+
+    test("an initial snapshot's walk that fails after writing a file removes its pack", async (assert) => {
+      // The walk reads the realm's top-level files before its directories.
+      await onDisk('a.json', '{"a":1}');
+      await onDisk('dir/b.json', '{"b":1}');
+      await chmod(join(realmDir, 'dir', 'b.json'), 0o000);
+      try {
+        let target = recorder();
+        await assert.rejects(
+          target.runBackground({ ...sweepJob, kind: 'backfill' }),
+          /EACCES/,
+        );
+        assert.deepEqual(await objectFiles(), {
+          loose: 0,
+          packs: 0,
+          temporary: [],
+        });
+        assert.strictEqual(await readMain(gitDir), undefined);
+      } finally {
+        await chmod(join(realmDir, 'dir', 'b.json'), 0o644);
+      }
+    });
+
+    test("an initial snapshot whose pack can't be finished is dropped and asks for a sweep, without stalling the realm", async (assert) => {
+      await onDisk('a.json', '{"a":1}');
+      let target = recorder();
+      assert.strictEqual(
+        await target.runBackground({ ...sweepJob, kind: 'backfill' }),
+        'ran',
+      );
+      let [temporary] = (await objectFiles()).temporary;
+      await rm(join(gitDir, 'objects', 'pack', temporary));
+      target.tick(past());
+      await target.settled();
+
+      assert.deepEqual(fatals, []);
+      assert.strictEqual(await readMain(gitDir), undefined);
+      let [row] = await database.db.execute(
+        `SELECT status FROM realm_history_state WHERE realm_id = $1`,
+        { bind: [realm.id] },
+      );
+      assert.strictEqual(row.status, 'ok', 'the realm is not stalled');
+      assert.notStrictEqual((await sweepTimes()).sweepRequestedAt, null);
+      assert.deepEqual(await objectFiles(), {
+        loose: 0,
+        packs: 0,
+        temporary: [],
+      });
     });
 
     test("a recorder stopped between an initial snapshot's walk and its commit removes the snapshot's pack", async (assert) => {

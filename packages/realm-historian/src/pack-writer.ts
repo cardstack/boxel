@@ -14,9 +14,12 @@
 // one. Until then git sees no object of the pack, so the objects must not
 // be reachable from HEAD before `finish` returns.
 //
-// A pack that is never finished is removed by `discard`. One a crash leaves
-// is a `tmp_` file, which `git prune` removes once it is older than the
-// prune expiry (`maintenance.ts`).
+// A pack that is never finished is removed by `discard`. A crash leaves its
+// `tmp_` files, or a pack renamed without its index. Maintenance never runs
+// on a repo with no HEAD, which is the state such a crash leaves, so
+// `create` removes them once they are older than the prune expiry
+// (`maintenance.ts`), which keeps a pack another task may still be writing
+// during a lease handover.
 //
 // Between the end of a walk and its commit, `pause` closes the file until
 // the next write, so a sweep that is dropped without `discard` leaves a
@@ -24,7 +27,15 @@
 
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
+import {
+  mkdir,
+  open,
+  readdir,
+  rename,
+  stat,
+  unlink,
+  type FileHandle,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { crc32, deflate } from 'node:zlib';
@@ -35,6 +46,7 @@ import {
   type ObjectType,
   type WriteResult,
 } from './git-objects.ts';
+import { DEFAULT_PRUNE_EXPIRY_MS } from './maintenance.ts';
 
 const log = logger('realm-historian:pack-writer');
 const deflateAsync = promisify(deflate);
@@ -46,6 +58,12 @@ const FLUSH_BYTES = 1024 * 1024;
 // An index entry's offset is 31 bits; a larger one goes to the 64-bit table.
 const LARGE_OFFSET = 0x80000000;
 
+export interface PackWriterOptions {
+  // Offsets at or above this go to the index's 64-bit table, which git
+  // reads for any offset, so a test can cover the table without a 2 GB pack.
+  largeOffsetAt?: number;
+}
+
 interface PackedObject {
   offset: number;
   crc: number;
@@ -53,6 +71,8 @@ interface PackedObject {
 
 export class PackWriter extends ObjectStore {
   #temp: string;
+  #tempIndex: string;
+  #largeOffsetAt: number;
   #handle: FileHandle | undefined;
   #state: 'writing' | 'paused' | 'finishing' | 'finished' | 'discarded' =
     'writing';
@@ -66,16 +86,28 @@ export class PackWriter extends ObjectStore {
   #failure: unknown;
   #reopening: Promise<void> | undefined;
 
-  private constructor(gitDir: string, temp: string, handle: FileHandle) {
+  private constructor(
+    gitDir: string,
+    temp: string,
+    handle: FileHandle,
+    largeOffsetAt: number,
+  ) {
     super(gitDir);
     this.#temp = temp;
+    this.#tempIndex = temp.replace('tmp_pack_', 'tmp_idx_');
     this.#handle = handle;
+    this.#largeOffsetAt = largeOffsetAt;
   }
 
-  // Starts a pack in the repo's `objects/pack`.
-  static async create(gitDir: string): Promise<PackWriter> {
+  // Starts a pack in the repo's `objects/pack`, first removing what an
+  // earlier writer's crash left there.
+  static async create(
+    gitDir: string,
+    { largeOffsetAt = LARGE_OFFSET }: PackWriterOptions = {},
+  ): Promise<PackWriter> {
     let directory = join(gitDir, 'objects', 'pack');
     await mkdir(directory, { recursive: true });
+    await removeLeftovers(directory);
     let temp = join(
       directory,
       `tmp_pack_${process.pid}_${Math.random().toString(36).slice(2, 10)}`,
@@ -85,7 +117,7 @@ export class PackWriter extends ObjectStore {
       constants.O_RDWR | constants.O_CREAT | constants.O_EXCL,
       0o644,
     );
-    return new PackWriter(gitDir, temp, handle);
+    return new PackWriter(gitDir, temp, handle, largeOffsetAt);
   }
 
   override async write(
@@ -160,7 +192,7 @@ export class PackWriter extends ObjectStore {
     }
     let name = `pack-${checksum.toString('hex')}`;
     let directory = join(this.gitDir, 'objects', 'pack');
-    let index = this.#temp.replace('tmp_pack_', 'tmp_idx_');
+    let index = this.#tempIndex;
     let indexHandle = await open(index, 'wx', 0o444);
     try {
       await indexHandle.writeFile(this.#index(checksum));
@@ -197,11 +229,13 @@ export class PackWriter extends ObjectStore {
     let handle = this.#handle;
     this.#handle = undefined;
     await handle?.close().catch(() => {});
-    await unlink(this.#temp).catch((error) => {
-      if (error?.code !== 'ENOENT') {
-        log.warn(`couldn't remove ${this.#temp}: ${error?.message}`);
-      }
-    });
+    for (let path of [this.#temp, this.#tempIndex]) {
+      await unlink(path).catch((error) => {
+        if (error?.code !== 'ENOENT') {
+          log.warn(`couldn't remove ${path}: ${error?.message}`);
+        }
+      });
+    }
   }
 
   #assertOpen(): void {
@@ -283,7 +317,7 @@ export class PackWriter extends ObjectStore {
       Buffer.from(id, 'hex').copy(names, index * 32);
       counts[parseInt(id.slice(0, 2), 16)]++;
       crcs.writeUInt32BE(crc, index * 4);
-      if (offset < LARGE_OFFSET) {
+      if (offset < this.#largeOffsetAt) {
         offsets.writeUInt32BE(offset, index * 4);
       } else {
         offsets.writeUInt32BE((0x80000000 | large.length) >>> 0, index * 4);
@@ -307,6 +341,33 @@ export class PackWriter extends ObjectStore {
       packChecksum,
     ]);
     return Buffer.concat([body, createHash('sha256').update(body).digest()]);
+  }
+}
+
+// Removes, from a pack directory, the temporary files and the packs with no
+// index that are older than the prune expiry.
+async function removeLeftovers(directory: string): Promise<void> {
+  let names = await readdir(directory);
+  let indexed = new Set(
+    names
+      .filter((name) => name.endsWith('.idx'))
+      .map((name) => name.slice(0, -4)),
+  );
+  let before = Date.now() - DEFAULT_PRUNE_EXPIRY_MS;
+  for (let name of names) {
+    let leftover =
+      name.startsWith('tmp_pack_') ||
+      name.startsWith('tmp_idx_') ||
+      (/^pack-[0-9a-f]+\.pack$/.test(name) && !indexed.has(name.slice(0, -5)));
+    if (!leftover) {
+      continue;
+    }
+    let path = join(directory, name);
+    let stats = await stat(path).catch(() => undefined);
+    if (stats && stats.mtimeMs < before) {
+      log.warn(`removing ${path}, left by a pack writer that didn't finish`);
+      await unlink(path).catch(() => {});
+    }
   }
 }
 

@@ -195,8 +195,10 @@ A walk of a realm with no HEAD writes the initial snapshot as one pack
 then, and on a shared file system each loose object costs its own file,
 fsync and rename, and its first maintenance pass would read and delete them
 all again. The pack goes into `objects/pack` just before HEAD moves to the
-snapshot. A walk that is dropped removes its unfinished pack, and one a crash
-leaves is a `tmp_` file that `git prune` removes once it is an hour old.
+snapshot. A walk that is dropped removes its unfinished pack. Maintenance
+never runs on a repo with no HEAD, so the next snapshot removes the files a
+crash left there once they are an hour old. A snapshot whose pack can't be
+finished is dropped, and asks for a sweep, as a walk that fails does.
 
 At most two walks run at once in a task. A walk that fails doesn't stall the
 realm: a scan's sweep is moved past, an initial snapshot is skipped, and

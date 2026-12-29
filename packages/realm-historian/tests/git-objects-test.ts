@@ -1,7 +1,19 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { execFile, execFileSync } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, rm, stat, symlink } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -16,6 +28,7 @@ import {
   type TreeEntry,
 } from '../src/git-objects.ts';
 import { initRepo } from '../src/repo-format.ts';
+import { PackWriter } from '../src/pack-writer.ts';
 import { sleep } from './helpers.ts';
 
 const execFileAsync = promisify(execFile);
@@ -275,5 +288,129 @@ module('git objects', (hooks) => {
       'Author/jane.json\nAuthor/joe.json\nindex.json\n',
     );
     assert.strictEqual(await fsck(gitDir), '');
+  });
+});
+
+module('pack writer', (hooks) => {
+  let gitDir: string;
+
+  hooks.beforeEach(async () => {
+    gitDir = join(await mkdtemp(join(tmpdir(), 'realm-history-')), 'realm.git');
+    await initRepo(gitDir);
+  });
+
+  hooks.afterEach(async () => {
+    await rm(join(gitDir, '..'), { recursive: true, force: true });
+  });
+
+  test('a pack and its index are the ones git builds, with offsets in both tables', async (assert) => {
+    // Offsets from 300 on go to the 64-bit table, so both tables are used.
+    let pack = await PackWriter.create(gitDir, { largeOffsetAt: 300 });
+    let contents: Uint8Array[] = [
+      blobBody(''),
+      blobBody('a small file\n'),
+      // Each side of 2 KB, where an entry's length takes a third byte.
+      randomBytes(2047),
+      randomBytes(2048),
+      randomBytes(70_000),
+    ];
+    let tree = new TreeBuilder();
+    for (let [index, content] of contents.entries()) {
+      let { id } = await pack.writeBlob(content);
+      tree.set(`dir/${index}.bin`, { mode: BLOB_MODE, id });
+    }
+    let duplicate = await pack.writeBlob(contents[1]);
+    assert.false(
+      duplicate.written,
+      'an object already in the pack is not written again',
+    );
+    let root = await tree.write(pack);
+    let commit = await pack.writeCommit({
+      tree: root,
+      parents: [],
+      author: { name: 'a', email: 'a', timestamp: 1 },
+      committer: { name: 'c', email: 'c', timestamp: 2 },
+      message: 'Initial snapshot\n',
+    });
+    let name = await pack.finish();
+    let packDir = join(gitDir, 'objects', 'pack');
+    assert.deepEqual((await readdir(packDir)).sort(), [
+      `${name}.idx`,
+      `${name}.pack`,
+    ]);
+
+    // git's own index of the same pack, with the same 64-bit threshold:
+    // git moves an offset above its limit, the writer one at or above.
+    let rebuilt = join(gitDir, '..', 'rebuilt.idx');
+    execFileSync('git', [
+      `--git-dir=${gitDir}`,
+      'index-pack',
+      '--index-version=2,299',
+      '-o',
+      rebuilt,
+      join(packDir, `${name}.pack`),
+    ]);
+    assert.true(
+      Buffer.from(await readFile(rebuilt)).equals(
+        await readFile(join(packDir, `${name}.idx`)),
+      ),
+      'the index is byte for byte the one git builds',
+    );
+
+    execFileSync('git', [
+      `--git-dir=${gitDir}`,
+      'update-ref',
+      'refs/heads/main',
+      commit.id,
+    ]);
+    assert.strictEqual(await fsck(gitDir), '');
+    for (let [index, content] of contents.entries()) {
+      let { stdout } = await execFileAsync(
+        'git',
+        [`--git-dir=${gitDir}`, 'cat-file', 'blob', `main:dir/${index}.bin`],
+        { encoding: 'buffer', maxBuffer: 1024 * 1024 },
+      );
+      assert.true(
+        Buffer.from(content).equals(stdout),
+        `file ${index} reads back whole`,
+      );
+    }
+  });
+
+  test('a new pack removes what a crashed writer left, once it is past the prune expiry', async (assert) => {
+    let packDir = join(gitDir, 'objects', 'pack');
+    let hoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    let old = [
+      'tmp_pack_1_old',
+      'tmp_idx_1_old',
+      `pack-${'a'.repeat(64)}.pack`,
+    ];
+    for (let name of old) {
+      await writeFile(join(packDir, name), 'left behind');
+      await utimes(join(packDir, name), hoursAgo, hoursAgo);
+    }
+    // A pack another task is still writing, and an old pack git reads.
+    await writeFile(join(packDir, 'tmp_pack_2_young'), 'being written');
+    for (let extension of ['pack', 'idx']) {
+      let path = join(packDir, `pack-${'b'.repeat(64)}.${extension}`);
+      await writeFile(path, 'kept');
+      await utimes(path, hoursAgo, hoursAgo);
+    }
+
+    let pack = await PackWriter.create(gitDir);
+    let names = (await readdir(packDir)).filter(
+      (name) => !name.startsWith('tmp_pack_') || name === 'tmp_pack_2_young',
+    );
+    assert.deepEqual(names.sort(), [
+      `pack-${'b'.repeat(64)}.idx`,
+      `pack-${'b'.repeat(64)}.pack`,
+      'tmp_pack_2_young',
+    ]);
+    await pack.discard();
+    assert.deepEqual((await readdir(packDir)).sort(), [
+      `pack-${'b'.repeat(64)}.idx`,
+      `pack-${'b'.repeat(64)}.pack`,
+      'tmp_pack_2_young',
+    ]);
   });
 });

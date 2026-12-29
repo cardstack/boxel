@@ -1496,8 +1496,12 @@ export class Recorder implements ManagedRecorder {
       await this.#hook('walk');
       let started = performance.now();
       // A realm with no HEAD has every file to write, so its snapshot is
-      // written as one pack rather than a loose object per file.
-      pack = this.#head ? undefined : await PackWriter.create(this.#gitDir);
+      // written as one pack rather than a loose object per file. The repo
+      // decides, not `#head`: a sweep runs outside the queue, before the
+      // recorder has loaded the realm's HEAD.
+      pack = (await readMain(this.#gitDir))
+        ? undefined
+        : await PackWriter.create(this.#gitDir);
       let result = await walkRealm({
         directory: realm.directory,
         store: pack ?? this.#store,
@@ -1712,6 +1716,21 @@ export class Recorder implements ManagedRecorder {
     }
   }
 
+  // Writing or finishing a snapshot's pack failed. HEAD hasn't moved, so the
+  // walk is dropped and a sweep asked for, as after a walk that failed, and
+  // the cursor moves to `cursor`, as `#recordSweep` would have moved it.
+  async #packFailed(
+    pack: PackWriter,
+    error: unknown,
+    cursor: ReadPosition,
+  ): Promise<'committed'> {
+    await pack.discard();
+    this.#walkFailed(error, 'dropping the initial snapshot');
+    await this.#hook('cursor');
+    await this.#persist({ cursor, head: this.#head, requestSweep: true });
+    return 'committed';
+  }
+
   // HEAD moved before a scan's walk was recorded. Its pack may already be
   // finished, and a finished pack takes no more objects, so the scan walks
   // the realm again rather than record the walk on top of the new HEAD.
@@ -1777,7 +1796,15 @@ export class Recorder implements ManagedRecorder {
     }
     let started = performance.now();
     let store = walk.pack ?? this.#store;
-    let tree = await this.#tree.apply(store, changes);
+    let tree: HeadTree;
+    try {
+      tree = await this.#tree.apply(store, changes);
+    } catch (error) {
+      if (!walk.pack) {
+        throw error;
+      }
+      return await this.#packFailed(walk.pack, error, cursor);
+    }
     let net = netChanges(this.#tree, tree, changes.keys()).sort((a, b) =>
       a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
     );
@@ -1827,17 +1854,25 @@ export class Recorder implements ManagedRecorder {
     let author = scan
       ? authorIdentity(event!.author, new Date(scan.state.latestAt))
       : authorIdentity(SYSTEM_AUTHOR, new Date(walk.endedAt));
-    let commit = await this.#writeRevision(
-      tree,
-      author,
-      buildMessage(revisionMessage({ subject }), trailers),
-      store,
-    );
-    if (walk.pack) {
-      // Git sees none of the pack's objects until it is in place, so it goes
-      // in before HEAD can reach them.
-      let name = await walk.pack.finish();
-      log.info(`wrote the snapshot of ${realm.url} as ${name}`);
+    let commit: string;
+    try {
+      commit = await this.#writeRevision(
+        tree,
+        author,
+        buildMessage(revisionMessage({ subject }), trailers),
+        store,
+      );
+      if (walk.pack) {
+        // Git sees none of the pack's objects until it is in place, so it
+        // goes in before HEAD can reach them.
+        let name = await walk.pack.finish();
+        log.info(`wrote the snapshot of ${realm.url} as ${name}`);
+      }
+    } catch (error) {
+      if (!walk.pack) {
+        throw error;
+      }
+      return await this.#packFailed(walk.pack, error, cursor);
     }
     if (!(await this.#moveHead(commit))) {
       this.#regroup();
