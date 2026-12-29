@@ -597,7 +597,7 @@ SELECT state, skip_reason, translator_version, to_timestamp(dry_run_at / 1000) A
 
 No row means no dry run has finished for the realm. A row describes the realm's files as they were at `dry_run_at`. Published copies have rows of their own.
 
-**A `converted` field or state doesn't prove that values stay the same.** It says the translator found nothing it can't express. A formula can still give another value than the JavaScript did, mostly for an input the card leaves unset. The report lists the converted fields where no guard prevents that, with the `kind` of difference: `date`, `number`, `comparison` and `sort` for a wrong value that looks right, such as 0 (1970) for `new Date(this.due).getTime()`, and `text` for "null" in place of "undefined".
+**A `converted` field or state doesn't prove that values stay the same.** It says the translator found nothing it can't express. A formula can still give another value than the JavaScript did, mostly for an input the card leaves unset. The report lists the converted fields where no guard prevents that, with the `kind` of difference: `date`, `number`, `comparison` and `sort` for a wrong value that looks right, such as 0 (1970) for `new Date(this.due).getTime()`, `text` for "null" in place of "undefined", and `list`, `compound` and `boolean` for a field that is `null` in place of an empty list, a new instance of its type or `false`.
 
 ```sql
 SELECT d->>'module' AS module, d->>'definition' AS definition, f->>'field' AS field,
@@ -661,7 +661,7 @@ SELECT d->>'module' AS module, d->>'definition' AS definition, d->'because' AS b
  WHERE c.realm_url = '<realmURL>';
 ```
 
-These are the definitions the Node indexer will reject after the conversion, and those that need one it rejects: by extending it, by containing a value of it, or by linking to it. For a link, only the cards that have one stop. `because` lists the modules to change. A field left as `module-not-writable` isn't a cause, because Node translates it when it builds the definition. A report with no `stopsWorking` was stored before the codemod looked for it, or by a run that couldn't read the base realm.
+These are the definitions the Node indexer will reject after the conversion, and those that need one it rejects: by extending it, by containing a value of it, or by reading one through a link, in a formula or a searchable route. For a link, only the cards that have one stop. A link that is only stored stops nothing, unless its type extends a class the codemod can't follow. `because` lists the modules to change. A field left as `module-not-writable` isn't a cause, because Node translates it when it builds the definition. A report with no `stopsWorking` was stored before the codemod looked for it, or by a run that couldn't read the base realm.
 
 ### Why wasn't a definition converted?
 

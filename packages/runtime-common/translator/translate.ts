@@ -88,6 +88,11 @@ export type ComputeViaTranslation =
       // How the formula's value can differ from the JavaScript's when the
       // card's JSON omits something it reads, with one of each.
       differences: ValueDifference[];
+      // When the JavaScript can give the field `undefined`, which the formula
+      // gives as `null`. Absent when nothing that is followed does: a property
+      // read from anything but the card, such as `this.friends[0].config` or a
+      // shared function's argument, may still be `undefined`.
+      undefinedWhen?: UndefinedWhen;
       // Present when a `catch` returns something in place of which the formula
       // gives `null`.
       caught?: CaughtFallback;
@@ -113,6 +118,12 @@ export interface ValueDifference {
   // body's own code.
   module?: string;
 }
+
+// `true` when nothing says what decides it, such as a `find`. Otherwise the
+// paths of fields from the card, such as `friend.pets`, any one of which being
+// `undefined` makes the value so. A path is one that the code reads, whatever
+// its field's type, and a list field, say, never is `undefined`.
+export type UndefinedWhen = true | string[];
 
 // A constant whose value a translation was made with, so a later edit to it
 // doesn't reach the BXL. `name` is its binding in the module that declares it.
@@ -214,6 +225,13 @@ export type ArgumentPart = `${number}` | `${number}[]` | `${number}[][]`;
 // is.
 export type Omitted = true | ArgumentPart[];
 
+// A path of fields read from the card.
+type FieldPath = `.${string}`;
+
+// When a value is `undefined`: always possibly, or when what a helper was given
+// at an index is, or what the card has at a path.
+type Unset = true | (ArgumentPart | FieldPath)[];
+
 export interface HelperCall {
   helper: HelperFunction;
   span: Span;
@@ -249,7 +267,10 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
     binds: () => false,
     enclosing: () => alone,
   };
-  let { code, reasons, differences, fallbacks } = translateBody(source, alone);
+  let { code, reasons, differences, returned, fallbacks } = translateBody(
+    source,
+    alone,
+  );
   return reasons.length > 0
     ? { status: 'rejected', reasons: reasons.sort(inSourceOrder) }
     : {
@@ -258,8 +279,24 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
         helpers: {},
         constants: [],
         differences: distinctDifferences(differences),
+        ...undefinedResult(returned),
         ...caughtFallback(fallbacks),
       };
+}
+
+export function undefinedResult({
+  missing,
+  unset,
+}: Held): Pick<
+  ComputeViaTranslation & { status: 'translated' },
+  'undefinedWhen'
+> {
+  if (missing || unset === true) {
+    return { undefinedWhen: true };
+  }
+  return unset
+    ? { undefinedWhen: unset.map((path) => path.replace(/^\./, '')) }
+    : {};
 }
 
 export function caughtFallback(
@@ -461,6 +498,12 @@ export interface Held {
   // When it can be the `undefined` JavaScript gives for something the card's
   // JSON omits. Unlike `missing`, it doesn't stop the translation.
   omitted?: Omitted;
+  // When it can be `undefined` for any reason. A property read by its name from
+  // something other than the card says nothing here, since only its type can. It
+  // changes no translation.
+  unset?: Unset;
+  // Where the card has it, when it is a value read from there.
+  path?: FieldPath;
   // What is known of a list's items.
   items?: Held;
 }
@@ -494,7 +537,7 @@ type Scope = ReadonlyMap<string, Out>;
 const NULL: Out = { code: 'null', kind: 'value', cheap: true };
 // The `null` or `undefined` a body writes, where nothing else is possible.
 const NULL_VALUE: Out = { ...NULL, among: [null] };
-const UNDEFINED: Out = { ...NULL_VALUE, unassigned: true };
+const UNDEFINED: Out = { ...NULL_VALUE, unassigned: true, unset: true };
 
 // Goes before a `null` that the JavaScript wrote itself. A string's own NUL
 // is always escaped, and the only other one is in an `Exit`'s token, where a
@@ -1035,6 +1078,8 @@ class Translator {
   // Whether a value the function body being translated returns hides an
   // `undefined`.
   private returnsHidden = false;
+  // Whether that body can end without a value, or return `undefined` itself.
+  private endsUnset = false;
   // Inside a `try` block, the nodes where JavaScript may throw. At a read,
   // the translation gives `null` and goes on instead.
   private throwing: Set<t.Node> | undefined;
@@ -1272,9 +1317,17 @@ class Translator {
 
   // `out`, which can't be `undefined` when its path is `present`.
   private settled(out: Out, present = this.present): Out {
-    return out.omitted && present.has(this.pathKey(out))
-      ? { ...out, omitted: undefined }
+    return (out.omitted || out.unset) && present.has(this.pathKey(out))
+      ? { ...out, omitted: undefined, unset: undefined }
       : out;
+  }
+
+  // When a read or a call is skipped because its `?.`, or one before it, finds
+  // no `receiver`.
+  private skippedWhen(node: t.Node, receiver: Out): Unset | undefined {
+    return isOptional(node) && !this.isPresent(receiver)
+      ? (receiver.unset ?? true)
+      : undefined;
   }
 
   // Runs `translate`, whose result the translation leaves out.
@@ -1328,7 +1381,11 @@ class Translator {
       return memberOf(undefined, key);
     }
     this.card.variable ??= this.variable('card');
-    return memberOf(this.card.variable, key);
+    return {
+      ...memberOf(this.card.variable, key),
+      path: `.${key}`,
+      unset: [`.${key}`],
+    };
   }
 
   // Whether `node` is `this.constructor`, the card's class.
@@ -1396,7 +1453,7 @@ class Translator {
     this.returnsTo = 'alike';
     let code: string;
     if (fn.body.type !== 'BlockStatement') {
-      code = this.returnValue(fn.body, scope).code;
+      code = this.returns(this.returnValue(fn.body, scope));
     } else {
       this.topLevel = new Set(fn.body.body);
       code = this.statements(
@@ -1406,6 +1463,7 @@ class Translator {
         () => this.end().code,
       );
     }
+    this.returned = this.withEnd(this.returned);
     return checked(bound(this.constantBindings, code));
   }
 
@@ -1439,6 +1497,7 @@ class Translator {
       // A default takes the place of `undefined`.
       if (param.type !== 'AssignmentPattern') {
         values[index].omitted = [`${index}`];
+        values[index].unset = [`${index}`];
       }
       values[index].items = {
         omitted: [`${index}[]`],
@@ -1540,7 +1599,16 @@ class Translator {
     if (this.returnsTo === 'caller' && !this.discarding) {
       this.mayGiveUndefined = true;
     }
+    if (!this.empty && !this.discarding) {
+      this.endsUnset = true;
+    }
     return this.empty ?? NULL;
+  }
+
+  // What is known of what a body gives, with what ending without a value adds
+  // to `returned`.
+  private withEnd(returned: Held | undefined): Held | undefined {
+    return this.endsUnset ? { ...returned, unset: true } : returned;
   }
 
   // Translates an expression whose place treats `undefined` and `null` alike.
@@ -1665,7 +1733,8 @@ class Translator {
 
   private returns(out: Out): string {
     this.returnsHidden ||= hidesUndefined(out);
-    this.returned = this.returned ? either(this.returned, out) : heldOf(out);
+    let held = heldOf(isNonNull(out) ? { ...out, unset: undefined } : out);
+    this.returned = this.returned ? either(this.returned, held) : held;
     return out.code;
   }
 
@@ -1729,6 +1798,9 @@ class Translator {
       this.reject(statement, 'try-catch');
       return rest();
     }
+    if (canThrow && fallback.unset) {
+      this.endsUnset = true;
+    }
     if (canThrow && fallback.kind === 'string') {
       this.fallbacks.push(literalText(fallback.code));
     }
@@ -1760,7 +1832,7 @@ class Translator {
     let { argument } = last;
     return argument
       ? this.discard(() => this.returnValue(argument, inner))
-      : NULL;
+      : { ...NULL, unset: true };
   }
 
   // Translates a statement whose paths meet again at `next`, the statements
@@ -3106,10 +3178,13 @@ class Translator {
       this.throwsOnNull(node, base);
     }
     let value = this.property(base, key, node.property, node.optional);
-    // Unlike a field, only `?.` gives `undefined` for a length.
-    return key === 'length' && isOptional(node) && !this.isPresent(base)
-      ? { ...value, omitted: true }
-      : value;
+    let skipped = this.skippedWhen(node, base);
+    return {
+      ...value,
+      // Unlike a field, only `?.` gives `undefined` for a length.
+      ...(key === 'length' && skipped ? { omitted: true as const } : {}),
+      unset: anyWhen(skipped, value.unset),
+    };
   }
 
   // The property of a value that `node` names. JavaScript gives `undefined` for
@@ -3126,7 +3201,9 @@ class Translator {
         ...memberOf(value, key),
         ...item,
         // The list may end before the index.
-        ...(typeof key === 'number' ? { omitted: true } : {}),
+        ...(typeof key === 'number'
+          ? { omitted: true, unset: true, path: undefined }
+          : {}),
         missing: value.missing || item?.missing || !!item?.among,
       };
     }
@@ -3146,6 +3223,8 @@ class Translator {
       ...out,
       among: propertiesOf(value.among, key),
       omitted: undefined,
+      unset: undefined,
+      path: undefined,
       missing:
         value.missing ||
         value.among.some((held) =>
@@ -3590,6 +3669,7 @@ class Translator {
   ): Out {
     let params = parameters(helper.node);
     let given = new Map<ArgumentPart, Omitted>();
+    let unset = new Map<ArgumentPart, Unset>();
     params.forEach((_param, index) => {
       let arg = args[index]?.out;
       let whole = arg ? !isNonNull(arg) && arg.omitted : true;
@@ -3597,6 +3677,12 @@ class Translator {
       let inner = item && omittedWithin(item);
       if (whole) {
         given.set(`${index}`, whole);
+      }
+      if (!arg || !isNonNull(arg)) {
+        let when = arg ? unsetWhenTested(arg) : true;
+        if (when) {
+          unset.set(`${index}`, when);
+        }
       }
       if (item?.omitted) {
         given.set(`${index}[]`, item.omitted);
@@ -3657,7 +3743,7 @@ class Translator {
         ? call(helper.name, ...values)
         : ({ code: helper.name, kind: 'value', cheap: false } as const)),
       hidesUndefined: true,
-      ...heldByCaller(this.module.returnedBy(helper), given),
+      ...heldByCaller(this.module.returnedBy(helper), given, unset),
     };
   }
 
@@ -3767,6 +3853,7 @@ class Translator {
       fresh: gives === 'list' || gives === 'same',
       missing: receiver.missing,
       omitted: isOptional(node) && !this.isPresent(receiver) ? true : undefined,
+      unset: this.skippedWhen(node, receiver),
       items:
         gives === 'same'
           ? itemsOf(receiver)
@@ -3874,6 +3961,7 @@ class Translator {
       missing: receiver.missing || value.missing,
       omitted:
         isOptional(node) && !this.isPresent(receiver) ? true : value.omitted,
+      unset: anyWhen(this.skippedWhen(node, receiver), value.unset),
       items: value.items,
       chain: { ...chain, value },
     };
@@ -4015,6 +4103,8 @@ class Translator {
           // A constant's list may hold no match.
           missing: matched?.missing || !!matched?.among,
           omitted: true,
+          unset: true,
+          path: undefined,
         };
       case 'some':
         return decide('any');
@@ -4381,7 +4471,8 @@ class Translator {
       inner.set(fn.id.name, UNINITIALIZED);
     }
     let { thisIsCard, loop, inCallback, returnsHidden, returned } = this;
-    let { owner, state, departures, returnsTo, builds, empty } = this;
+    let { owner, state, departures, returnsTo, builds, empty, endsUnset } =
+      this;
     if (!end) {
       this.owner = {};
       this.loop = undefined;
@@ -4421,6 +4512,7 @@ class Translator {
     this.empty = undefined;
     this.returnsHidden = false;
     this.returned = undefined;
+    this.endsUnset = false;
     try {
       if (fn.body.type !== 'BlockStatement') {
         let body = end
@@ -4439,7 +4531,7 @@ class Translator {
         kind: 'value',
         cheap: false,
         hidesUndefined: this.returnsHidden,
-        ...(this.returned as Held | undefined),
+        ...this.withEnd(this.returned),
       };
     } finally {
       this.thisIsCard = thisIsCard;
@@ -4449,6 +4541,7 @@ class Translator {
       this.builds = builds;
       this.empty = empty;
       this.returned = returned;
+      this.endsUnset = endsUnset;
       if (!end) {
         this.owner = owner;
         this.loop = loop;
@@ -4718,12 +4811,13 @@ class Translator {
         right.unassigned || (logicalOperator === '&&' && left.unassigned),
       ...either(
         logicalOperator === '&&'
-          ? left
+          ? { ...left, unset: unsetWhenTested(left) }
           : {
               ...left,
               among: left.among?.filter((value) => value !== null),
               missing: false,
               omitted: undefined,
+              unset: undefined,
             },
         right,
       ),
@@ -4869,6 +4963,7 @@ function memberOf(base: Out | undefined, key: string | number): Out {
       ...call('js_index', base ?? literal('.'), keyOut(key)),
       hidesUndefined: base?.hidesUndefined,
       omitted: true,
+      unset: true,
     };
   }
   if (base && key === 'length') {
@@ -4886,22 +4981,27 @@ function memberOf(base: Out | undefined, key: string | number): Out {
     IDENTIFIER.test(key) && !JQ_LITERALS.has(key)
       ? `.${key}`
       : `.${stringLiteral(key)}`;
+  let path: FieldPath | undefined;
+  if (!base || base.path) {
+    path = `${base?.path ?? ''}.${key}`;
+  }
+  let held: Held = { omitted: true, path, unset: path && [path] };
   if (!base) {
-    return { code: suffix, kind: 'value', cheap: true, omitted: true };
+    return { code: suffix, kind: 'value', cheap: true, ...held };
   }
   if (/^[.$]/.test(base.code)) {
     return {
       code: `${base.code}${suffix}`,
       kind: 'value',
       cheap: true,
-      omitted: true,
+      ...held,
     };
   }
   return {
     code: `(${base.code})${suffix}`,
     kind: 'value',
     cheap: false,
-    omitted: true,
+    ...held,
   };
 }
 
@@ -5306,6 +5406,23 @@ function anyOmitted(...all: (Omitted | undefined)[]): Omitted | undefined {
   return parts.size > 0 ? [...parts].sort() : undefined;
 }
 
+// The same for `Held.unset`.
+function anyWhen(...all: (Unset | undefined)[]): Unset | undefined {
+  if (all.includes(true)) {
+    return true;
+  }
+  let parts = new Set(
+    all.flatMap((when) => (when === true ? [] : (when ?? []))),
+  );
+  return parts.size > 0 ? [...parts].sort() : undefined;
+}
+
+// When `out` is `undefined`, for code that asks whether it is. That the author
+// asks is taken to mean that it may be, where nothing else is known.
+function unsetWhenTested(out: Out): Unset | undefined {
+  return out.unset ?? (out.omitted ? true : undefined);
+}
+
 // When something in a list, or in a list it holds, is `undefined`.
 function omittedWithin(list: Held): Omitted | undefined {
   let items = itemsOf(list);
@@ -5313,8 +5430,8 @@ function omittedWithin(list: Held): Omitted | undefined {
 }
 
 // What is known of when `held` and its items are `undefined`, and nothing else.
-function omissionsOf({ omitted, items }: Held): Held {
-  return { omitted, items: items && omissionsOf(items) };
+function omissionsOf({ omitted, unset, items }: Held): Held {
+  return { omitted, unset, items: items && omissionsOf(items) };
 }
 
 // When a value in a helper is `undefined`, for a call that gives it `given`.
@@ -5327,15 +5444,26 @@ export function omittedGiven(
     : anyOmitted(...omitted.map((part) => given.get(part)));
 }
 
-// What is known of a value a helper gives, for a call that gives it `given`.
+// What is known of a value a helper gives, for a call that gives it `given`,
+// where the arguments are `undefined` when `argumentsUnset` says.
 function heldByCaller(
-  { items, omitted, ...held }: Held,
+  { items, omitted, unset, ...held }: Held,
   given: ReadonlyMap<ArgumentPart, Omitted>,
+  argumentsUnset: ReadonlyMap<ArgumentPart, Unset>,
 ): Held {
   return {
     ...held,
     omitted: omittedGiven(omitted, given),
-    items: items && heldByCaller(items, given),
+    // A helper can't read the card, so it holds no path.
+    unset:
+      unset === true
+        ? true
+        : anyWhen(
+            ...(unset ?? []).map((part) =>
+              argumentsUnset.get(part as ArgumentPart),
+            ),
+          ),
+    items: items && heldByCaller(items, given, argumentsUnset),
   };
 }
 
@@ -5393,8 +5521,8 @@ function isOptional(node: t.Node): boolean {
   );
 }
 
-function heldOf({ among, missing, omitted, items }: Held): Held {
-  return { among, missing, omitted, items };
+function heldOf({ among, missing, omitted, unset, path, items }: Held): Held {
+  return { among, missing, omitted, unset, path, items };
 }
 
 // What is known of a value that is one of two.
@@ -5404,6 +5532,8 @@ function either(a: Held, b: Held): Held {
     among: a.among && b.among && distinct([...a.among, ...b.among]),
     missing: a.missing || b.missing || undefined,
     omitted: anyOmitted(a.omitted, b.omitted),
+    unset: anyWhen(a.unset, b.unset),
+    path: a.path === b.path ? a.path : undefined,
     items: items || others ? either(items ?? {}, others ?? {}) : undefined,
   };
 }
