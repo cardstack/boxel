@@ -646,7 +646,7 @@ module('recorder', (hooks) => {
     });
   }
 
-  test('an edit replaced during every read with no newer event records the bytes on disk as unattributed once the maximum age passes', async (assert) => {
+  test('an edit replaced during every read with no newer event records the bytes on disk as unattributed once the maximum age passes, even when the path is then cached as missing', async (assert) => {
     let target = recorder();
     await recordInitial(target);
     let edit = await event({
@@ -660,7 +660,14 @@ module('recorder', (hooks) => {
     } finally {
       restore();
     }
-    await feed(target, [], T0 + maxAgeMs);
+    // By the time the group settles, the client has cached the path as
+    // missing.
+    restore = cachedAsMissing(join(realmDir, PATH));
+    try {
+      await feed(target, [], T0 + maxAgeMs);
+    } finally {
+      restore();
+    }
 
     assert.deepEqual(fatals, [], 'the realm does not stall');
     let revisions = await history();

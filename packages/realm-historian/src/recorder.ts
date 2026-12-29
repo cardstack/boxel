@@ -2031,7 +2031,9 @@ export class Recorder implements ManagedRecorder {
   async #readReplaced(
     change: CapturedChange,
   ): Promise<CapturedChange | undefined> {
-    let read = await readRealmFile(this.#options.realm.directory, change.path);
+    let read = await readRealmFile(this.#options.realm.directory, change.path, {
+      revalidateMissing: change.status !== 'D',
+    });
     if (read.status === 'replaced') {
       log.warn(
         `${change.path} of ${this.#options.realm.url} was replaced during each of ${STALE_READ_ATTEMPTS} reads again; leaving it as recorded`,
