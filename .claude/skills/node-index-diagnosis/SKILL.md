@@ -152,7 +152,7 @@ done
 
 - **The workers started.** Every new worker task logs `All workers have been started`, which comes after its shadow worker is ready, and the worker service's running count holds at its desired count for several minutes. `COMPLETED` alone doesn't show this: ECS can report it for tasks that exit later. **If a shadow-index worker can't start, turn the shadow off at once.** The worker manager then exits, which stops the task's indexing workers too. One cause is a missing `ICONS_URL`, which the worker's error names.
 - **The price is the same everywhere.** Every process logs `pricing check passed` with one new pricing version (`pricing`).
-- **Jobs run, and compare.** "Is the shadow on, and is anything running it?", below. Jobs must be `resolved`: `rejected` ones record no row verdicts, and `jobs.result` has the error. Verdicts of `node-producer-unavailable` mean `SHADOW_DEFINITIONS` isn't `true`.
+- **Jobs run, and compare.** "Is the shadow on, and is anything running it?", below. Jobs must be `resolved`, even if new rows appear: a `rejected` job records only the verdicts it reached before it failed, often none, and `jobs.result` has the error. Verdicts of `node-producer-unavailable` mean `SHADOW_DEFINITIONS` isn't `true`.
 - **Only the shadow lane runs them.** Shadow jobs have priority -1, and the workers that reserve them reserve nothing else. This must return no rows:
 
   ```sql
