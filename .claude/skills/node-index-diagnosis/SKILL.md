@@ -24,7 +24,8 @@ description: >-
   panels of the "Indexing speedup" Grafana dashboard. Answers: is the shadow on
   in this environment and is anything running it; why no shadow rows appear
   for a realm or a card; why shadow jobs pile up; how far behind the shadow
-  is; what verdicts and reasons a realm's cards get and what the browser cost
+  is; how to turn the shadow on or off in staging or production, what to check
+  first and after, and how to roll back; what verdicts and reasons a realm's cards get and what the browser cost
   per card is; why a card's rows mismatched and at which path; which formulas
   go over a time, memory or regex limit; why a definition mismatched the browser-built one, or was
   rejected, and where; which definitions have no verdict yet; where a realm
@@ -65,7 +66,94 @@ For staging and production, read `aws-access` first (the AWS session, the SSM po
 - **Isolation.** The job reads `boxel_index` and `realm_index_commits` and writes only `shadow_index` and, when definition builds are on, `shadow_definitions` and entries in `modules`: Node ones, and the tab ones the cache lacked or that a parity check rebuilt. Those tab entries are the ones every reader uses. A tab build that didn't finish (a timeout, a crash, a 502, 503 or 504) stores nothing, and no error is stored over a good entry, so a reader never gets an error that only the check caused, and one that another process's edit overtakes is discarded. A failed or timed-out job (`jobs.status = 'rejected'`) affects nothing but its own rows.
 - **Retention.** Each job deletes its realm's `shadow_index` rows older than 28 days. `shadow_definitions` has no such window: a definition keeps its latest verdict until it is checked again, and each job deletes its realm's verdicts on modules the realm no longer has. Deleting a realm deletes its rows in both tables and cancels its shadow jobs. A cancelled job that was recording verdicts at that moment can still commit a few rows for the deleted realm; nothing later deletes them, and they are harmless.
 
-Turning the shadow on in an environment takes both halves: `SHADOW_INDEX=true` on the workers, and at least one shadow-index worker. The staging and production start scripts pass `--shadowIndexCount` from `WORKER_SHADOW_INDEX_COUNT` (default 0), so set that in the task definition beside `SHADOW_INDEX`. The worker manager's startup log and readiness JSON (`shadowIndexWorkers`) report the count. **A shadow-index worker takes memory from the indexing workers in its task**: the worker manager divides the task's memory evenly across every worker it starts (`workerHeapLimitMb`), shadow workers included, so one shadow worker added to a task of two cuts each indexing worker's heap by about a third. Raise the task's memory with the count, keeping each worker's heap where it was (`prerender-sizing` has the arithmetic). Locally, `WORKER_SHADOW_INDEX_COUNT=1 SHADOW_INDEX=true mise run dev` does both.
+Locally, `WORKER_SHADOW_INDEX_COUNT=1 SHADOW_INDEX=true mise run dev` runs the shadow; add `SHADOW_DEFINITIONS=true` for it to compare anything.
+
+## Turn the shadow on or off in an environment
+
+Four Parameter Store values under `/<env>/boxel/` (`staging` or `production`) decide it. The services read them only at startup.
+
+| Parameter                       | Off     | On                    | What it does                                                                                                |
+| ------------------------------- | ------- | --------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `SHADOW_INDEX`                  | `false` | `true`                | Index passes enqueue shadow jobs                                                                            |
+| `SHADOW_DEFINITIONS`            | `false` | `true`                | Shadow-index workers run the Node indexer. Any value but exactly `true` is off                              |
+| `WORKER_SHADOW_INDEX_COUNT`     | `0`     | `1`                   | Shadow-index workers per worker task                                                                        |
+| `PRICING_WORKER_TASK_PROCESSES` | `N`     | `N` + the count above | Splits a worker task's cost among its workers. Left at `N`, automation runs are overcharged for worker time |
+
+**Never delete one of these parameters, even to turn the shadow off.** The task definitions name them, and a task whose definition names a missing parameter can't start. For the same reason, don't revert the infra change that created them.
+
+**Someone with write access to AWS makes the change.** The `boxel-claude-readonly` role can't read or write these parameters or redeploy a service, so an agent prepares the commands, and checks before and after. Turn it on in staging first, and in production only once the checks below hold in staging.
+
+### Check first
+
+1. **The deployed code can run it.** The database must have the columns the row comparison writes, which its release adds: `SELECT count(*) FROM information_schema.columns WHERE table_name = 'shadow_index' AND column_name IN ('definition', 'node_visit', 'failed_fields')` gives 3. The worker service's rollout must be `COMPLETED` on that release's image or a later one.
+2. **The task definition passes the settings in.** The three `SHADOW` names must be in the `secrets` of the worker's task definition.
+3. **The worker task has the memory.** The worker manager divides the task's memory evenly across every worker it starts (`workerHeapLimitMb`), shadow workers included, so an added worker shrinks every indexing worker's heap. One shadow worker beside five others was sized at 6144 MiB in staging and 12288 MiB in production. For more shadow workers, raise the memory in the infra repo's `configs/boxel-worker` first (`prerender-sizing` has the arithmetic).
+4. **No release is building or deploying**, and none is about to: staging deploys on every merge to `main`. A task definition that Terraform registered runs the image tagged `latest`, which a release pushes before it runs its migrations, so a forced deployment then can start new code too early.
+5. **There is traffic to compare with.** Note the "Shadow overhead" panel's numbers for the last few days, and how long renders wait for a prerender tab (`prerender-sizing`).
+
+```bash
+ENV=staging; PROFILE=claude-staging   # or production and claude-prod
+aws --profile $PROFILE ecs describe-services --cluster $ENV \
+  --services boxel-worker-$ENV boxel-realm-server-$ENV boxel-prerender-server-$ENV \
+  --query 'services[].[serviceName,taskDefinition,deployments[0].rolloutState]' --output text
+aws --profile $PROFILE ecs describe-task-definition --task-definition boxel-worker-$ENV \
+  --query 'taskDefinition.[memory,containerDefinitions[0].image,containerDefinitions[0].secrets[?contains(name,`SHADOW`)].name]'
+```
+
+### Turn it on
+
+Run with a profile that can write. Note the old value of `PRICING_WORKER_TASK_PROCESSES` before changing it: the last command raises it from 5 to 6, which is right only for an environment that starts five workers per task.
+
+```bash
+ENV=staging; PROFILE=<your write-capable profile>
+aws --profile $PROFILE ssm get-parameter --name /$ENV/boxel/PRICING_WORKER_TASK_PROCESSES \
+  --query Parameter.Value --output text
+put() { aws --profile $PROFILE ssm put-parameter --name "/$ENV/boxel/$1" --value "$2" --overwrite; }
+put SHADOW_INDEX true
+put SHADOW_DEFINITIONS true
+put WORKER_SHADOW_INDEX_COUNT 1
+put PRICING_WORKER_TASK_PROCESSES 6
+```
+
+Then redeploy the three services that read them. All three read the price:
+
+```bash
+for s in worker realm-server prerender-server; do
+  aws --profile $PROFILE ecs update-service --cluster $ENV --service boxel-$s-$ENV \
+    --force-new-deployment --query 'service.deployments[0].rolloutState' --output text
+done
+```
+
+### Check after
+
+- **The workers started.** Every service's rollout is `COMPLETED`, and the worker manager's startup log and readiness JSON (`shadowIndexWorkers`) report the count. A shadow-index worker that exits at boot naming `ICONS_URL` lacks that setting.
+- **The price is the same everywhere.** Every process logs `pricing check passed` with one new pricing version (`pricing`).
+- **Jobs run, and compare.** "Is the shadow on, and is anything running it?", below. Verdicts of `node-producer-unavailable` mean `SHADOW_DEFINITIONS` isn't `true`.
+- **Only the shadow lane runs them.** Shadow jobs have priority -1, and the workers that reserve them reserve nothing else. This must return no rows:
+
+  ```sql
+  SELECT r.worker_id, array_agg(DISTINCT j.job_type) AS job_types
+    FROM job_reservations r JOIN jobs j ON j.id = r.job_id
+   WHERE r.created_at > now() - interval '1 day'
+   GROUP BY r.worker_id
+  HAVING bool_or(j.job_type = 'shadow_index') AND bool_or(j.job_type <> 'shadow_index');
+  ```
+
+- **Indexing is no slower.** The "Shadow overhead" panel compares incremental passes with the shadow on and off, over a range that spans the switch.
+- **Renders wait no longer for a tab.** Shadow workers ask the prerender server for definitions the cache lacks. Those builds have the lowest priority, but each holds a tab while it runs, and `recommended_prerender_ecs_count` doesn't count them. Expect the most just after the switch, while few definitions have a verdict.
+
+### Turn it off
+
+This is the rollback. Put the values back, with `PRICING_WORKER_TASK_PROCESSES` at the value you noted, and redeploy the same three services:
+
+```bash
+put SHADOW_INDEX false
+put SHADOW_DEFINITIONS false
+put WORKER_SHADOW_INDEX_COUNT 0
+put PRICING_WORKER_TASK_PROCESSES 5
+```
+
+Jobs still pending stay `unfulfilled`, since nothing else claims them, and run when the shadow is next on. They slow nothing. The verdicts recorded so far stay.
 
 ## The `shadow_index` table
 
