@@ -14,6 +14,7 @@ const CHECKED_FILES = /\.(gts|ts)$/;
 const CHECK_TIMEOUT_MS = 30_000;
 
 const PROBLEMS_PRINTED = 20;
+const REASONS_PRINTED = 10;
 
 export interface UploadedDefinitions {
   /**
@@ -93,7 +94,11 @@ export function printUploadedDefinitions(
     definitionsNotChecked = [],
     importsNotChecked = [],
   }: UploadedDefinitions,
-  { realmUrl, localDir }: { realmUrl: string; localDir: string },
+  {
+    realmUrl,
+    localDir,
+    dryRun,
+  }: { realmUrl: string; localDir: string; dryRun?: boolean },
 ): void {
   if (problems.length > 0) {
     let files = new Set(problems.map(({ file }) => file));
@@ -116,8 +121,14 @@ export function printUploadedDefinitions(
     }
     console.warn('');
     if (problems.length > PROBLEMS_PRINTED) {
+      let realm = `--realm ${shellWord(realmUrl)}`;
+      // A dry run leaves the realm with its old copies, which `boxel lint`
+      // would list.
+      let next = dryRun
+        ? `List every problem in a file with: boxel file lint <path> ${realm} --file ${shellWord(path.join(localDir, '<path>'))}`
+        : `Once the files are uploaded, list every problem in the realm with: boxel lint ${realm}`;
       console.warn(
-        `${problems.length - PROBLEMS_PRINTED} more not shown. Once the files are uploaded, list every problem in the realm with: boxel lint --realm ${shellWord(realmUrl)}`,
+        `${problems.length - PROBLEMS_PRINTED} more not shown. ${next}`,
       );
     }
     let [file] = files;
@@ -130,31 +141,36 @@ export function printUploadedDefinitions(
       console.warn(note);
     }
   }
-  if (definitionsNotChecked.length > 0) {
-    console.warn(
-      oneLineNote(
-        "couldn't be checked before the upload",
-        definitionsNotChecked,
-      ),
-    );
-  }
-  if (importsNotChecked.length > 0) {
-    console.warn(
-      oneLineNote(
-        'were checked without the modules they import',
-        importsNotChecked,
-      ),
-    );
-  }
+  printReasons("couldn't be checked before the upload", definitionsNotChecked);
+  printReasons(
+    'were checked without the modules they import',
+    importsNotChecked,
+  );
 }
 
-// One line however many files it is about, since what a realm server answers a
-// failed request with can span several.
-function oneLineNote(
+// One line per reason, the reasons that cover most files first.
+function printReasons(
   outcome: string,
-  [{ file, reason }, ...others]: { file: string; reason: string }[],
-): string {
-  let files =
-    others.length > 0 ? `${file} and ${others.length} other file(s)` : file;
-  return `${FG_YELLOW}Note:${RESET} the card definitions in ${files} ${outcome}: ${reason.replace(/\s+/g, ' ').trim()}`;
+  files: { file: string; reason: string }[],
+): void {
+  let filesByReason = new Map<string, string[]>();
+  for (let { file, reason } of files) {
+    // What a realm server answers a failed request with can span several lines.
+    let line = reason.replace(/\s+/g, ' ').trim();
+    filesByReason.set(line, [...(filesByReason.get(line) ?? []), file]);
+  }
+  let reasons = [...filesByReason].sort(([, a], [, b]) => b.length - a.length);
+  for (let [reason, [file, ...others]] of reasons.slice(0, REASONS_PRINTED)) {
+    let named =
+      others.length > 0 ? `${file} and ${others.length} other file(s)` : file;
+    console.warn(
+      `${FG_YELLOW}Note:${RESET} the card definitions in ${named} ${outcome}: ${reason}`,
+    );
+  }
+  let rest = reasons.slice(REASONS_PRINTED).flatMap(([, named]) => named);
+  if (rest.length > 0) {
+    console.warn(
+      `${FG_YELLOW}Note:${RESET} the card definitions in ${rest.length} more file(s) ${outcome}, for other reasons`,
+    );
+  }
 }

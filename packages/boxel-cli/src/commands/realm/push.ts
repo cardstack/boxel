@@ -439,6 +439,7 @@ class RealmPusher extends RealmSyncBase {
       printUploadedDefinitions(this.definitions, {
         realmUrl: this.normalizedRealmUrl,
         localDir: this.options.localDir,
+        dryRun: this.options.dryRun,
       });
 
       console.log(`Uploading ${filesToUpload.size} file(s) via /_atomic...`);

@@ -51,8 +51,8 @@ Where a message appears depends on where the problem is and on what lint can fix
 
 `boxel realm push` checks the `.gts` and `.ts` files it is about to upload, and no others. It prints each problem on stderr at its line in the local file, then uploads as usual: a problem never stops a push or changes its exit code. `--dry-run` prints them too.
 
-- It prints the first 20 problems and the total. `boxel lint` lists the rest once the files are uploaded.
-- When some files can't be checked, or the check takes over 30 seconds, one line names the first of them and why, and the push goes on.
+- It prints the first 20 problems and the total. `boxel lint` lists the rest once the files are uploaded. After a dry run, `boxel file lint` lists those of one local file.
+- When some files can't be checked, or the check takes over 30 seconds, a line for each reason says how many files it covers and names the first, and the push goes on.
 - What a file imports is judged by the modules the realm holds before the push. When both files are in the push, lint the importing one again afterwards.
 - It says nothing when the rule is off or the realm server doesn't have the check.
 

@@ -166,6 +166,17 @@ describe('realm push → card definitions', () => {
     expect(result?.definitionProblems).toHaveLength(23);
   });
 
+  it('on a dry run, names a command that reads the local files for the rest', async () => {
+    writeLocal('a.gts', 'bad\n'.repeat(21));
+
+    let { stderr } = await runPush({ dryRun: true });
+
+    expect(stderr).toContain(
+      `1 more not shown. List every problem in a file with: boxel file lint <path> --realm ${ROOT} --file '${localDir}/<path>'`,
+    );
+    expect(stderr).not.toContain('boxel lint');
+  });
+
   it('asks once and prints nothing when the rule is off, or the realm server does not have the check', async () => {
     let ordinaryLint = { messages: [{ ...problem(1), code: undefined }] };
     for (let body of [{ stage: 'shadow' }, ordinaryLint]) {
@@ -208,6 +219,51 @@ describe('realm push → card definitions', () => {
       names,
     );
     expect([...realm.files.keys()].sort()).toEqual(names);
+  });
+
+  it('gives each reason files were not checked its own line, however many there are', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let unparseable = 11;
+    answerWith(({ file, signal }) => {
+      if (file.startsWith('broken')) {
+        return answer({
+          stage: 'browser-fallback',
+          messages: [
+            { ...problem(1), ruleId: null, message: `can't parse ${file}` },
+          ],
+        });
+      }
+      return new Promise((_, reject) => {
+        let abort = () => reject(signal!.reason);
+        if (signal!.aborted) {
+          abort();
+          return;
+        }
+        signal!.addEventListener('abort', abort);
+        vi.advanceTimersByTime(60_000);
+      });
+    });
+    for (let i = 0; i < unparseable; i++) {
+      writeLocal(`broken-${i + 10}.gts`, 'x\n');
+    }
+    for (let i = 0; i < 6; i++) {
+      writeLocal(`slow-${i}.gts`, 'x\n');
+    }
+
+    let { exitCode, stderr } = await runPush();
+
+    expect(exitCode).toBe(0);
+    let lines = stderr.split('\n');
+    expect(lines).toHaveLength(11);
+    expect(lines[0]).toBe(
+      "Note: the card definitions in slow-0.gts and 5 other file(s) couldn't be checked before the upload: the check took over 30 seconds",
+    );
+    expect(lines[1]).toBe(
+      "Note: the card definitions in broken-10.gts couldn't be checked before the upload: can't parse broken-10.gts",
+    );
+    expect(lines[10]).toBe(
+      "Note: the card definitions in 2 more file(s) couldn't be checked before the upload, for other reasons",
+    );
   });
 
   it('stops waiting for a slow check, prints what it found by then, and uploads', async () => {
