@@ -3,6 +3,7 @@ import GlimmerComponent from '@glimmer/component';
 
 import { CardDef, Component, contains, field } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
@@ -69,9 +70,7 @@ module('Integration | ai-assistant-panel | quick look', function (hooks) {
       static displayName = 'Person';
       @field firstName = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>

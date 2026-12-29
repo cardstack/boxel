@@ -1,5 +1,6 @@
 import { visit } from '@ember/test-helpers';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
@@ -117,19 +118,13 @@ module('Acceptance | prerender | html', function (hooks) {
       @field sitters = containsMany(PetSitter);
       @field cliques = containsMany(PetClique);
       @field cardTitle = contains(StringField, {
-        computeVia(this: Pet) {
-          return `${this.name}`;
-        },
+        computeVia: bxl(jq`"\(js_string(.name))"`),
       });
       @field friendName = contains(StringField, {
-        computeVia(this: Pet) {
-          return this.petFriend?.name;
-        },
+        computeVia: bxl(jq`.petFriend.name`),
       });
       @field friendOfFriend = linksTo(() => Pet, {
-        computeVia(this: Pet) {
-          return this.petFriend?.petFriend;
-        },
+        computeVia: bxl(jq`.petFriend.petFriend`),
       });
       static embedded = class Embedded extends Component<typeof Pet> {
         <template>
@@ -166,24 +161,17 @@ module('Acceptance | prerender | html', function (hooks) {
       @field pets = linksToMany(() => Pet);
       @field friends = linksToMany(() => Person);
       @field cardTitle = contains(StringField, {
-        computeVia(this: Person) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       @field numberOfPets = contains(StringField, {
-        computeVia(this: Person) {
-          return String(this.pets ? this.pets.length : 0);
-        },
+        computeVia: bxl(
+          jq`js_string(if js_truthy(.pets) then js_length(.pets) else 0 end)`,
+        ),
       });
       @field friendsOfFriend = linksToMany(() => Person, {
-        computeVia(this: Person) {
-          if (Array.isArray(this.friends) && this.friends.length > 0) {
-            // Per-slot access is `Card | undefined`: a not-loaded/broken first
-            // slot reads as `undefined`, so optional-chain before traversing.
-            return this.friends[0]?.friends;
-          }
-          return [];
-        },
+        // A first friend that isn't loaded, or whose link is broken, reads as
+        // null, and so do that friend's friends.
+        computeVia: bxl(jq`.friends[0].friends // []`),
       });
     }
 

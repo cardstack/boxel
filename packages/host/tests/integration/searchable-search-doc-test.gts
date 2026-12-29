@@ -16,6 +16,7 @@ import NumberField from '@cardstack/base/number';
 import { RouteJsonField } from '@cardstack/base/realm-config';
 import { searchDocFromFields } from '@cardstack/base/searchable';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -316,19 +317,13 @@ module('Integration | searchable search doc', function (hooks) {
         query: { filter: { eq: { name: 'Agent Smith' } } },
       });
       @field relatedCount = contains(NumberField, {
-        computeVia: function (this: ArticleQuery) {
-          return this.related.length;
-        },
+        computeVia: bxl(jq`js_length(.related)`),
       });
       @field relatedSummary = contains(StringField, {
-        computeVia: function (this: ArticleQuery) {
-          return `${this.relatedCount} related`;
-        },
+        computeVia: bxl(jq`"\(js_string(.relatedCount)) related"`),
       });
       @field shoutedTitle = contains(StringField, {
-        computeVia: function (this: ArticleQuery) {
-          return this.title.toUpperCase();
-        },
+        computeVia: bxl(jq`js_upper(.title)`),
       });
     }
 
@@ -345,6 +340,7 @@ module('Integration | searchable search doc', function (hooks) {
       static displayName = 'Boom';
       @field other = linksTo(Author);
       @field boom = contains(StringField, {
+        // @js-compute-fixture: it throws until `other` loads, and a formula reads null instead
         computeVia: function (this: any) {
           return this.other.name;
         },

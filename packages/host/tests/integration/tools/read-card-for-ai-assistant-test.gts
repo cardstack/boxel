@@ -54,14 +54,13 @@ module('Integration | tools | read-card-for-ai-assistant', function (hooks) {
             import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
             import StringField from "@cardstack/base/string";
             import NumberField from "@cardstack/base/number";
+            import { bxl, jq } from "@cardstack/bxl";
 
             export class Person extends CardDef {
               @field firstName = contains(StringField);
               @field hourlyRate = contains(NumberField);
               @field cardTitle = contains(StringField, {
-                computeVia: function (this: Person) {
-                  return this.firstName;
-                },
+                computeVia: bxl(jq\`.firstName\`),
               });
               static isolated = class Isolated extends Component<typeof this> {
                 <template>

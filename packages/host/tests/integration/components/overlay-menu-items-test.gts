@@ -7,6 +7,7 @@ import {
 } from '@ember/test-helpers';
 import GlimmerComponent from '@glimmer/component';
 
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
@@ -105,9 +106,7 @@ module('Integration | overlay-menu-items', function (hooks) {
       static displayName = 'Card With Custom Menu';
       @field title = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: CardWithCustomMenu) {
-          return this.title;
-        },
+        computeVia: bxl(jq`.title`),
       });
       [getMenuItems](params: GetMenuItemParams): MenuItemOptions[] {
         let menuItems = super[getMenuItems](params);
@@ -129,9 +128,7 @@ module('Integration | overlay-menu-items', function (hooks) {
       @field name = contains(StringField);
       @field linkedCard = linksTo(CardWithCustomMenu);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: ParentCard) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>
@@ -146,9 +143,7 @@ module('Integration | overlay-menu-items', function (hooks) {
       @field name = contains(StringField);
       @field markdown = linksTo(MarkdownDef);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: ParentWithFile) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static isolated = class Isolated extends Component<typeof this> {
         <template>

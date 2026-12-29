@@ -1,3 +1,4 @@
+import { bxl, jq } from '@cardstack/bxl';
 import { module, test } from 'qunit';
 
 import {
@@ -1411,9 +1412,7 @@ module('Unit | operation lowering', function (hooks) {
       static displayName = 'Report';
       @field title = contains(StringField);
       @field slug = contains(StringField, {
-        computeVia: function (this: Report) {
-          return this.title;
-        },
+        computeVia: bxl(jq`.title`),
       });
       @operation static rename = {
         base: 'transform',
@@ -1849,9 +1848,7 @@ module('Unit | operation lowering', function (hooks) {
       @field title = contains(StringField);
       @field events = containsMany(fixtures.Comment);
       @field slug = contains(StringField, {
-        computeVia: function (this: EventLog) {
-          return this.title;
-        },
+        computeVia: bxl(jq`.title`),
       });
       @operation static log: OperationsModule.OperationDeclaration = {
         base: 'appendContainsMany',

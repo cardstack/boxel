@@ -402,6 +402,7 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       @field due = contains(DateField);
       @field tags = containsMany(StringField);
       @field label = contains(StringField, {
+        // @js-compute-fixture: its text tells an undefined amount from a null one, which a formula reads alike
         computeVia: function (this: PriceField) {
           return `${this.amount} ${this.currency?.code}`;
         },
@@ -432,6 +433,7 @@ module('Integration | bxl expressions on real cards', function (hooks) {
     }
     class JsOrder extends Order {
       @field price = contains(PriceField, {
+        // @js-compute-fixture: the test compares the JavaScript with the formula in BxlOrder
         computeVia: function (this: JsOrder) {
           return new PriceField({
             amount: (this.amount ?? 0) * 2,
@@ -442,6 +444,7 @@ module('Integration | bxl expressions on real cards', function (hooks) {
         },
       });
       @field prices = containsMany(PriceField, {
+        // @js-compute-fixture: the test compares the JavaScript with the formula in BxlOrder
         computeVia: function (this: JsOrder) {
           return (this.amounts ?? []).map(
             (amount) => new PriceField({ amount }),
@@ -449,6 +452,7 @@ module('Integration | bxl expressions on real cards', function (hooks) {
         },
       });
       @field quote = contains(PriceField, {
+        // @js-compute-fixture: the test compares the JavaScript with the formula in BxlOrder
         computeVia: function (this: JsOrder) {
           if (this.amount == null) {
             return undefined;
@@ -457,6 +461,7 @@ module('Integration | bxl expressions on real cards', function (hooks) {
         },
       });
       @field quotes = containsMany(PriceField, {
+        // @js-compute-fixture: the test compares the JavaScript with the formula in BxlOrder
         computeVia: function (this: JsOrder) {
           if (this.amount == null) {
             return undefined;
@@ -465,6 +470,7 @@ module('Integration | bxl expressions on real cards', function (hooks) {
         },
       });
       @field vendorCost = contains(CostField, {
+        // @js-compute-fixture: the test compares the JavaScript with the formula in BxlOrder
         computeVia: function (this: JsOrder) {
           return new CostField({
             amount: this.vendor?.amount,

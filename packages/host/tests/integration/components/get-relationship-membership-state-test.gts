@@ -12,6 +12,7 @@ import {
   linksToMany,
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -391,9 +392,7 @@ module('Integration | getRelationshipMembershipState', function (hooks) {
         @field firstName = contains(StringField);
         @field pet = linksTo(Pet);
         @field petAlias = linksTo(Pet, {
-          computeVia: function (this: Person) {
-            return this.pet;
-          },
+          computeVia: bxl(jq`.pet`),
         });
       }
       tagTestModuleExports(`${testRealmURL}test-cards`, { Person, Pet });
@@ -418,9 +417,7 @@ module('Integration | getRelationshipMembershipState', function (hooks) {
         @field firstName = contains(StringField);
         @field pets = linksToMany(Pet);
         @field petsAlias = linksToMany(Pet, {
-          computeVia: function (this: Person) {
-            return this.pets;
-          },
+          computeVia: bxl(jq`.pets`),
         });
       }
       tagTestModuleExports(`${testRealmURL}test-cards`, { Person, Pet });
@@ -456,9 +453,7 @@ module('Integration | getRelationshipMembershipState', function (hooks) {
       class Person extends CardDef {
         @field firstName = contains(StringField);
         @field maybePet = linksTo(Pet, {
-          computeVia: function (this: Person) {
-            return undefined;
-          },
+          computeVia: bxl(jq`null`),
         });
       }
       tagTestModuleExports(`${testRealmURL}test-cards`, { Person, Pet });
@@ -671,9 +666,7 @@ module('Integration | getRelationshipMembershipState', function (hooks) {
         // A computed alias of the (broken) declared `pet`. The scan must report
         // the declared field only; computed fields are not scanned.
         @field petAlias = linksTo(Pet, {
-          computeVia: function (this: Person) {
-            return this.pet;
-          },
+          computeVia: bxl(jq`.pet`),
         });
       }
       tagTestModuleExports(`${testRealmURL}test-cards`, { Person, Pet });

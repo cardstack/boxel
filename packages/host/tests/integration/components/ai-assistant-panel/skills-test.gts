@@ -13,6 +13,7 @@ import {
 } from '@cardstack/base/card-api';
 import { CardsGrid } from '@cardstack/base/cards-grid';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 
 import { module, skip, test } from 'qunit';
@@ -109,9 +110,7 @@ module('Integration | ai-assistant-panel | skills', function (hooks) {
       static displayName = 'Pet';
       @field name = contains(StringField);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Pet) {
-          return this.name;
-        },
+        computeVia: bxl(jq`.name`),
       });
       static fitted = class Fitted extends Component<typeof this> {
         <template>
@@ -146,14 +145,10 @@ module('Integration | ai-assistant-panel | skills', function (hooks) {
       @field pet = linksTo(Pet);
       @field friends = linksToMany(Pet);
       @field firstLetterOfTheName = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName[0];
-        },
+        computeVia: bxl(jq`js_index(.firstName; 0)`),
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field address = contains(Address);
       static isolated = class Isolated extends Component<typeof this> {
