@@ -104,7 +104,7 @@ A converted definition has nothing left for the codemod to do. That doesn't prom
 A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The report lists the converted fields where that happens, in three sections:
 
 - **Fields that give a wrong value when an input is empty.** The formula gives a date, a number or an order that looks right, such as 1970 for `new Date(this.due)`. Guard every one before `--write`.
-- **Lists and compound values that become null when an input is empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list, or a new instance of a compound type such as `Money`. The formula gives `null`, and code that loops over the field or reads a property of it can fail. Guard every one before `--write`, as in `this.friend?.pets ?? []` or `this.friend?.price ?? new Money()`.
+- **Fields that become null when an input is empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list, a new instance of a compound type such as `Money`, or `false` for a `BooleanField`. The formula gives `null`. Code that loops over the field or reads a property of it can fail, and a search for `false` misses the card. Guard every one before `--write`, as in `this.friend?.pets ?? []`, `this.friend?.price ?? new Money()` or `this.friend?.active ?? false`.
 - **Fields that say "null" when an input is empty.** The text says "null" where it said "undefined". Guard the ones whose text people read.
 
 The report shows the guard for each kind. "Because of" a file means a shared function there converts the value, so guard it in that function or in the call. In the JSON the list is `differsWhenEmpty`, on each field.
@@ -116,12 +116,12 @@ A field whose code already handles the empty value, with `??`, a condition or an
 - a test of another name for the value, such as `const p = this.price; if (!p) { return 0; }` before a use of `this.price`;
 - a test held in a variable, such as `const has = !!this.price`;
 - a `case` of a `switch`;
-- a fallback inside a computed list or compound field that this field reads, such as `this.friendPets` whose own formula ends in `?? []`.
+- a fallback inside a computed field that this field reads, such as `this.friendPets` whose own formula ends in `?? []`.
 
-Two kinds of list and compound field can become `null` without being listed, so look for them yourself:
+Two kinds of list, compound or boolean field can become `null` without being listed, so look for them yourself:
 
 - a field that returns a property of something other than the card, such as `this.friends[0].config`, or `config` read inside a shared function that is given `this.friend`;
-- a compound field whose type comes from an import under "Imports that could not be read". Map that realm and run again.
+- a compound or boolean field whose type comes from an import under "Imports that could not be read". Map that realm and run again.
 
 The three sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
 

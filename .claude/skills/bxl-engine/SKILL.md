@@ -1249,10 +1249,10 @@ JavaScript's when the card's JSON omits something it reads. Each entry has a
 - `date`, `number`, `comparison` and `sort`: the formula makes 1970 or 0 of the
   value, where JavaScript has an invalid date or `NaN`.
 - `text`: the formula says "null" where JavaScript says "undefined".
-- `list` and `compound`: the field itself is `null` where the JavaScript gives
+- `list`, `compound` and `boolean`: the field itself is `null` where the JavaScript gives
   `undefined`, for which card-api gives the field its empty value: an empty list
-  for `containsMany` and `linksToMany`, and a new instance for a `contains` of a
-  compound type. These have no `module`.
+  for `containsMany` and `linksToMany`, a new instance for a `contains` of a
+  compound type, and `false` for a `BooleanField`. These have no `module`.
 
 The translator finds the first two groups (`differences` on its result) as it
 translates. It lists a field only when no guard rules the empty value out and
@@ -1278,8 +1278,8 @@ be empty and a list of them all would bury the few to fix:
 - **It doesn't follow a guard that depends on which items a list holds,** such as
   a `filter` on a property before a sum, so a few listed fields need no change.
 
-`list` and `compound` take two steps, because the translator doesn't know the
-types of the card's fields:
+The last group takes two steps, because the translator doesn't know the types of
+the card's fields:
 
 - **The translator says when the JavaScript gives `undefined`,** as
   `undefinedWhen` on its result: `true`, or the paths of the fields that decide
@@ -1287,8 +1287,8 @@ types of the card's fields:
   early return rules `undefined` out. In a body that builds its values with
   `new`, a path that returns nothing doesn't count, because there the formula
   gives the empty value itself.
-- **`codemod/emptied-field.ts` reads the types.** It lists the field when it is a
-  list or compound and a path ends in a field that can be empty: a link, a
+- **`codemod/emptied-field.ts` reads the types.** It lists the field when it has
+  an empty value and a path ends in a field that can be empty: a link, a
   primitive other than a boolean, or a computed field, since a formula can give
   `null` whatever its type. So `return this.pets` of a stored list isn't listed.
   A path it can't follow counts as one that can be empty. A `contains` whose type

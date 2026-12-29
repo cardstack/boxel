@@ -477,7 +477,7 @@ SELECT state, skip_reason, translator_version, to_timestamp(dry_run_at / 1000) A
 
 No row means no dry run has finished for the realm. A row describes the realm's files as they were at `dry_run_at`. Published copies have rows of their own.
 
-**A `converted` field or state doesn't prove that values stay the same.** It says the translator found nothing it can't express. A formula can still give another value than the JavaScript did, mostly for an input the card leaves unset. The report lists the converted fields where no guard prevents that, with the `kind` of difference: `date`, `number`, `comparison` and `sort` for a wrong value that looks right, such as 0 (1970) for `new Date(this.due).getTime()`, `text` for "null" in place of "undefined", and `list` and `compound` for a field that is `null` in place of an empty list or a new instance of its type.
+**A `converted` field or state doesn't prove that values stay the same.** It says the translator found nothing it can't express. A formula can still give another value than the JavaScript did, mostly for an input the card leaves unset. The report lists the converted fields where no guard prevents that, with the `kind` of difference: `date`, `number`, `comparison` and `sort` for a wrong value that looks right, such as 0 (1970) for `new Date(this.due).getTime()`, `text` for "null" in place of "undefined", and `list`, `compound` and `boolean` for a field that is `null` in place of an empty list, a new instance of its type or `false`.
 
 ```sql
 SELECT d->>'module' AS module, d->>'definition' AS definition, f->>'field' AS field,

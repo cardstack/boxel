@@ -8,9 +8,9 @@ import type { FieldIR, ModuleIR } from '../module-ir/types.ts';
 import type { UndefinedWhen } from '../translator/translate.ts';
 
 // Which empty value card-api gives a computed field that has one when its
-// JavaScript returns `undefined`: an empty list, or a new instance of a
-// compound type.
-export type EmptiedKind = 'list' | 'compound';
+// JavaScript returns `undefined`: an empty list, a new instance of a compound
+// type, or `false` for a boolean, the one primitive type with an empty value.
+export type EmptiedKind = 'list' | 'compound' | 'boolean';
 
 // Whether a computed field of `node` goes from its empty value to `null` once
 // it is a formula, since a formula has only `null` for `undefined`.
@@ -63,6 +63,13 @@ async function emptyValueOf(
       return 'compound';
     }
     if (
+      target?.kind === 'class' &&
+      target.cls.local === 'BooleanField' &&
+      inBaseRealm(target.ir)
+    ) {
+      return 'boolean';
+    }
+    if (
       target?.kind !== 'class' ||
       target.cls.primitive ||
       seen.has(target.cls)
@@ -77,8 +84,8 @@ async function emptyValueOf(
 }
 
 // Whether the last field of a path may be `undefined` or `null` on a card that
-// has the ones before it: a link, a primitive value other than a boolean, or a
-// computed field, whose formula may give `null` whatever its type.
+// has the ones before it: a link, a value whose type has no empty value of its
+// own, or a computed field, whose formula may give `null` whatever its type.
 async function mayBeEmpty(
   graph: ClassGraph,
   node: ClassNode,
@@ -93,28 +100,13 @@ async function mayBeEmpty(
     if (rest.length === 0) {
       return (
         field.options.computeVia !== undefined ||
-        ((await emptyValueOf(graph, field, ir)) === undefined &&
-          !(await isBoolean(graph, field, ir)))
+        (await emptyValueOf(graph, field, ir)) === undefined
       );
     }
     let type = await typeOf(graph, field, ir);
     return type ? await mayBeEmpty(graph, type, rest) : true;
   }
   return true;
-}
-
-// card-api gives an unset boolean `false`.
-async function isBoolean(
-  graph: ClassGraph,
-  field: FieldIR,
-  ir: ModuleIR,
-): Promise<boolean> {
-  let type =
-    field.call === 'contains' ? await typeOf(graph, field, ir) : undefined;
-  let lineage = type && (await found(graph.lineage(type)));
-  return !!lineage?.classes.some(
-    ({ ir, cls }) => cls.local === 'BooleanField' && inBaseRealm(ir),
-  );
 }
 
 async function typeOf(

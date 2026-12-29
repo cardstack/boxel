@@ -837,7 +837,7 @@ export class Card extends CardDef {
     assert.false(/total|year|guarded/.test(nulls), nulls);
   });
 
-  test('lists the converted lists and compound fields that become null when an input is empty', async function (assert) {
+  test('lists the converted fields that go from an empty value to null when an input is empty', async function (assert) {
     let { report } = await convertWithBase({
       [`${REALM}person.gts`]: `import { CardDef, contains, containsMany, field, linksTo, linksToMany } from '@cardstack/base/card-api';
 import BooleanField from '@cardstack/base/boolean';
@@ -864,10 +864,13 @@ export class Person extends CardDef {
   });
   @field words = containsMany(StringField, { computeVia() { return this.note?.split(' '); } });
 
+  @field friendActive = contains(BooleanField, { computeVia() { return this.friend?.active; } });
   @field petNames = containsMany(StringField, {
     computeVia() { return this.formulaPets?.map((pet) => pet.id); },
   });
 
+  @field activeOrNot = contains(BooleanField, { computeVia() { return this.friend?.active ?? false; } });
+  @field sameActive = contains(BooleanField, { computeVia() { return this.active; } });
   @field activePets = linksToMany(Pet, { computeVia() { return this.active && this.pets; } });
   @field unreadType = contains(Gone, { computeVia() { return this.friend?.price; } });
   @field petsOrNone = linksToMany(Pet, { computeVia() { return this.friend?.pets ?? []; } });
@@ -910,6 +913,7 @@ export class Money extends FieldDef {
         ['friendPrice', [{ kind: 'compound' }]],
         ['returnsFirst', [{ kind: 'list' }]],
         ['words', [{ kind: 'list' }]],
+        ['friendActive', [{ kind: 'boolean' }]],
         ['petNames', [{ kind: 'list' }]],
       ],
     );
@@ -925,9 +929,9 @@ export class Money extends FieldDef {
       'the type that hides whether a field is compound is reported',
     );
     let section = sectionsOf(realmReportMarkdown(report)).get(
-      'Lists and compound values that become null when an input is empty',
+      'Fields that become null when an input is empty',
     )!;
-    let [, compounds, lists] = section.split('### ');
+    let [, booleans, compounds, lists] = section.split('### ');
     let listed = (part: string) =>
       [...part.matchAll(/^- `Person\.(\w+)` in `person\.gts`$/gm)].map(
         ([, field]) => field,
@@ -942,6 +946,8 @@ export class Money extends FieldDef {
     ]);
     assert.true(compounds.includes('?? new Money()'), compounds);
     assert.deepEqual(listed(compounds), ['friendPrice']);
+    assert.true(booleans.includes('?? false'), booleans);
+    assert.deepEqual(listed(booleans), ['friendActive']);
   });
 
   test('comments a field whose class the class expression around it hides', async function (assert) {

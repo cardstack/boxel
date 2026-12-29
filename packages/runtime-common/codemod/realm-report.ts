@@ -41,7 +41,7 @@ export interface FieldReport {
 }
 
 // The field's own value is `null` where the JavaScript left the field its empty
-// value, an empty list or a new instance of its compound type.
+// value: an empty list, a new instance of its compound type, or `false`.
 export interface BecomesNull {
   kind: EmptiedKind;
   module?: undefined;
@@ -124,7 +124,7 @@ export interface RealmReport {
   // Imports the codemod followed to a realm's module that can't be read. A
   // field that calls something from one is left, as if it came from a package.
   // A `contains` whose type leads to one is missing from `differsWhenEmpty` if
-  // the type is compound.
+  // the type is compound or a boolean.
   unreadImports: ({ module: string; specifier: string } & Unread)[];
   // Every file the conversion read, those of other realms included. One read
   // only for `stopsWorking` isn't here.
@@ -166,6 +166,7 @@ const WRONG_VALUE_TITLES: Record<Exclude<DifferenceKind, 'text'>, string> = {
 const BECOMES_NULL_TITLES: Record<EmptiedKind, string> = {
   list: 'Lists',
   compound: 'Compound values',
+  boolean: 'Booleans',
 };
 
 // What each kind of difference gives, and how to guard against it.
@@ -180,6 +181,8 @@ const DIFFERENCE_MESSAGES: Record<DifferenceKind | EmptiedKind, string> = {
   list: 'The JavaScript gives an empty list. Write `this.friend?.pets ?? []`, and `return [];` in place of a bare `return;`.',
   compound:
     "The JavaScript gives a new instance of the field's type. Write `this.friend?.price ?? new Money()`, with the field's own type, and `return new Money();` in place of a bare `return;`.",
+  boolean:
+    'The JavaScript gives `false`. Write `this.friend?.active ?? false`, and `return false;` in place of a bare `return;`.',
 };
 
 function isWaiting(code: ReportedCode): code is WaitingCode {
@@ -318,8 +321,8 @@ export function realmReportMarkdown(report: RealmReport): string {
         byKind(WRONG_VALUE_TITLES),
       ),
       ...section(
-        'Lists and compound values that become null when an input is empty',
-        'When a card leaves the value out, the JavaScript returns `undefined` and the field keeps its empty value. These formulas make the field `null`, and a template or another field that loops over it, or reads a property of it, can then fail. Give the empty value a fallback in the JavaScript and run the codemod again.',
+        'Fields that become null when an input is empty',
+        'When a card leaves the value out, the JavaScript returns `undefined` and the field keeps its empty value. These formulas make the field `null`, and a template or another field that loops over it, or reads a property of it, can then fail. A search for `false` no longer finds the card. Give the empty value a fallback in the JavaScript and run the codemod again.',
         byKind(BECOMES_NULL_TITLES),
       ),
       ...section(
