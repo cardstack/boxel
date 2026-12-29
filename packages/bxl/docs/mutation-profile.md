@@ -462,7 +462,7 @@ source before AST validation and planning:
 ```
 
 ```bxl
-(.lineItems[] | select(.sku == "COPY-03") | .quantity) |= . + 1;
+(.lineItems[] | select(.sku == "COPY-03") | .quantity) += 1;
 ```
 
 This solidification must be mutation-aware. In ordinary derive expressions a
@@ -478,7 +478,8 @@ in the prepared AST even after displaying a jq-shaped solidification; ordinary
 At the top level of the mutation profile, `Label = expression;` is an
 assignment statement. Inside predicates, assertions, and value expressions,
 readable `=` retains its established comparison meaning. Readable `+=`, `-=`,
-`*=`, and `/=` normalize to canonical `|=` expressions. They are permitted for
+`*=`, and `/=` keep their operator in canonical source, with the right side
+read against the whole document as in jq. They are permitted for
 schema-compatible scalar values, but not as a way to replace collection or
 relationship fields wholesale.
 
@@ -662,25 +663,26 @@ arguments. The mutation AST may retain profile information such as a
 filter-all location that ordinary value-mode jq would collapse into an array.
 Statement-terminating semicolons are framed outside the expression parser.
 
-| Statement                                         | Meaning                                                                         | Cardinality                                               |
-| ------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `location = expression`                           | Set/upsert a schema-permitted location.                                         | exactly one, or every match selected with `[* predicate]` |
-| `location \|= expression`                         | Transform an existing value. Readable `+=`, `-=`, `*=`, and `/=` use this form. | exactly one, or every match selected with `[* predicate]` |
-| `replace(location, expression)`                   | Replace an existing value.                                                      | exactly one target                                        |
-| `copy_value_to(source, destination)`              | Deep-copy one loaded value to another writable field.                           | one source, one destination                               |
-| `del(location)`                                   | Delete an existing member or item.                                              | exactly one, or every match selected with `[* predicate]` |
-| `prepend(collection, expression)`                 | Insert at array start.                                                          | one collection, one value                                 |
-| `append(collection, expression)`                  | Insert at array end.                                                            | one collection, one value                                 |
-| `insert_at(collection, index, expression)`        | Insert at a zero-based index.                                                   | one collection, one value                                 |
-| `insert_item_before(value, anchor)`               | Insert a value before a stable array item.                                      | exactly one anchor                                        |
-| `insert_item_after(value, anchor)`                | Insert a value after a stable array item.                                       | exactly one anchor                                        |
-| `move_item_before(item, anchor)`                  | Move an item immediately before an anchor.                                      | exactly one item, exactly one anchor                      |
-| `move_item_after(item, anchor)`                   | Move an item immediately after an anchor.                                       | exactly one item, exactly one anchor                      |
-| `move_item_to_start(item, collection)`            | Move an item to array start.                                                    | exactly one item, one collection                          |
-| `move_item_to_end(item, collection)`              | Move an item to array end.                                                      | exactly one item, one collection                          |
-| `reorder_by(collection, key, order)`              | Apply an exact key permutation.                                                 | one collection                                            |
-| `assert(expression, message)`                     | Add a no-write precondition.                                                    | exactly one Boolean                                       |
-| `assert(expression, message, { snapshot: true })` | The same precondition, accepting a stale or missing overlay answer.             | exactly one Boolean                                       |
+| Statement                                         | Meaning                                                               | Cardinality                                               |
+| ------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------- |
+| `location = expression`                           | Set/upsert a schema-permitted location.                               | exactly one, or every match selected with `[* predicate]` |
+| `location \|= expression`                         | Transform an existing value, read from the location.                  | exactly one, or every match selected with `[* predicate]` |
+| `location += expression` (and `-=`, `*=`, `/=`)   | Combine the existing value with an expression read from the document. | exactly one, or every match selected with `[* predicate]` |
+| `replace(location, expression)`                   | Replace an existing value.                                            | exactly one target                                        |
+| `copy_value_to(source, destination)`              | Deep-copy one loaded value to another writable field.                 | one source, one destination                               |
+| `del(location)`                                   | Delete an existing member or item.                                    | exactly one, or every match selected with `[* predicate]` |
+| `prepend(collection, expression)`                 | Insert at array start.                                                | one collection, one value                                 |
+| `append(collection, expression)`                  | Insert at array end.                                                  | one collection, one value                                 |
+| `insert_at(collection, index, expression)`        | Insert at a zero-based index.                                         | one collection, one value                                 |
+| `insert_item_before(value, anchor)`               | Insert a value before a stable array item.                            | exactly one anchor                                        |
+| `insert_item_after(value, anchor)`                | Insert a value after a stable array item.                             | exactly one anchor                                        |
+| `move_item_before(item, anchor)`                  | Move an item immediately before an anchor.                            | exactly one item, exactly one anchor                      |
+| `move_item_after(item, anchor)`                   | Move an item immediately after an anchor.                             | exactly one item, exactly one anchor                      |
+| `move_item_to_start(item, collection)`            | Move an item to array start.                                          | exactly one item, one collection                          |
+| `move_item_to_end(item, collection)`              | Move an item to array end.                                            | exactly one item, one collection                          |
+| `reorder_by(collection, key, order)`              | Apply an exact key permutation.                                       | one collection                                            |
+| `assert(expression, message)`                     | Add a no-write precondition.                                          | exactly one Boolean                                       |
+| `assert(expression, message, { snapshot: true })` | The same precondition, accepting a stale or missing overlay answer.   | exactly one Boolean                                       |
 
 The strict single-target default is deliberate. jq's implicit multi-location
 assignment is concise but dangerous for generated DML. Bulk intent must be
@@ -1328,9 +1330,8 @@ ordinary JSON construction. Version 1 forbids:
 - writes outside the target snapshot;
 - writes to a Card root (a Field root may be replaced explicitly).
 
-Canonical mutation source uses only `=` and `|=` assignment operators.
-Readable mutation source may use the scalar compound-assignment sugar defined
-above; solidification normalizes it to `|=` before profile validation. A
+Canonical mutation source uses `=`, `|=`, and the scalar compound-assignment
+operators defined above, which it keeps as written. A
 compound operator over a collection or relationship field is rejected so it
 cannot disguise whole-collection replacement.
 

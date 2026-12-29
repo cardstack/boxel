@@ -38,6 +38,7 @@ import {
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import {
   prerenderedHtmlRowFor,
   settlePrerenderHtmlJobs,
@@ -432,6 +433,8 @@ module(basename(import.meta.filename), function () {
         virtualNetwork = args.virtualNetwork;
       },
     });
+
+    testRowParity(() => ({ realm, dbAdapter }));
 
     // Nested so the extra workers start after the realm fixture and stop
     // before it is torn down.

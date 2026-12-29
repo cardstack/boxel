@@ -45,7 +45,9 @@ A profile must be active. If `boxel profile list` shows none, the user has to ru
 
 `push`, `pull`, `sync`, `watch start` and `ingest-card` still write a local checkpoint to `.boxel-history/` and print a deprecation notice the first time: local checkpoints are going away. The realm's own history (`/boxel-cli:realm-history`) replaces them, but it can't hold work that was never pushed.
 
-`push` and `pull` have their own `--delete` and `--dry-run` flags but no `--prefer-*` flags (they're one-directional). When in doubt, dry-run first.
+`push` and `pull` have their own `--delete` and `--dry-run` flags. `pull` also takes `--prefer-local` and `--prefer-remote` (below); `push` takes `--force`. When in doubt, dry-run first.
+
+`pull` protects local edits too. Before writing anything, it compares each local file it would overwrite, or delete under `--delete`, with the sync manifest. When any changed since the last `pull`, `push`, `sync` or `watch`, or the manifest never recorded it, pull writes nothing, lists the files and exits 1 (`--dry-run` lists them without failing). Reconcile with `boxel realm sync …`, or rerun the pull with `--prefer-local` to keep those files and pull the rest, or `--prefer-remote` to overwrite them. Either flag first commits the local files to `.boxel-history` and prints the command that restores one. A directory with no manifest has no record to compare against, so pull overwrites its files.
 
 `watch` protects local edits without a flag: by default any file whose local hash differs from the sync manifest is skipped (with a yellow `⚠ skipped …` line) instead of overwritten. The warning re-fires on every poll until the user reconciles via `boxel realm sync …` (e.g. `--prefer-newest`) or reruns watch with `--overwrite-local` to accept the remote.
 
@@ -175,6 +177,8 @@ Pull files from a Boxel realm to a local directory
 
 - `--delete` — Delete local files that do not exist in the realm
 - `--dry-run` — Show what would be done without making changes
+- `--prefer-local` — Keep local files that changed since the last sync and pull the rest
+- `--prefer-remote` — Overwrite local files that changed since the last sync (checkpointed in .boxel-history first)
 - `--no-claude-skills` — Skip mirroring the realm's skills/ directory into the checkout's .claude/skills/ (env: BOXEL_DISABLE_CLAUDE_SKILLS_SYNC=1)
 - `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
 

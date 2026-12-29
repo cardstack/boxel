@@ -37,6 +37,7 @@ import {
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 
 // One writer saves a module while the index pass for their earlier save — of
 // that module, or of another module the same cards read — is running. The running pass hands its
@@ -373,6 +374,8 @@ module(basename(import.meta.filename), function () {
         virtualNetwork = args.virtualNetwork;
       },
     });
+
+    testRowParity(() => ({ realm, dbAdapter }));
 
     // A second worker, so the render job the held pass spawns and the queued
     // pass don't wait on each other for a worker.

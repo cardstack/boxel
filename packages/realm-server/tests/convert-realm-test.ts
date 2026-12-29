@@ -8,6 +8,7 @@ import {
 } from '@cardstack/runtime-common/codemod/convert-realm';
 import { realmReportMarkdown } from '@cardstack/runtime-common/codemod/realm-report';
 import { trimExecutableExtension } from '@cardstack/runtime-common';
+import { repoModule } from './helpers/definition-resolver.ts';
 
 const REALM = 'https://realm.example/garden/';
 const SHARED = '@cardstack/catalog/';
@@ -17,7 +18,11 @@ type Files = Record<string, string>;
 // Converts the `REALM` files of `files`, which are given by URL. Each lookup
 // takes its own time, so the modules arrive in no fixed order.
 async function convert(files: Files, options: Partial<RealmToConvert> = {}) {
-  return await convertRealm({
+  return await convertRealm({ ...realmsOf(files), ...options });
+}
+
+function realmsOf(files: Files): RealmToConvert {
+  return {
     realm: REALM,
     modules: Object.keys(files).filter((url) => url.startsWith(REALM)),
     async lookupModule(identifier) {
@@ -32,8 +37,7 @@ async function convert(files: Files, options: Partial<RealmToConvert> = {}) {
       }
       return realm ? 'missing' : 'non-realm';
     },
-    ...options,
-  });
+  };
 }
 
 function withChanges(
@@ -888,6 +892,102 @@ export const Local = class Money extends CardDef {
     assert.true(elsewhere.includes('- `Price.shown` in `price.gts`'));
     assert.true(
       sections.get('Files left alone')!.includes('- `broken.gts`: syntax'),
+    );
+  });
+
+  test('lists the definitions Node rejects, and those that need one it does', async function (assert) {
+    let files: Files = {
+      [`${REALM}plant.gts`]: `${IMPORTS}import { now, money } from '@cardstack/catalog/shared';
+import { linksTo } from '@cardstack/base/card-api';
+import { Gone } from './gone';
+
+export class Seed extends FieldDef {
+  @field made = contains(StringField, { computeVia() { return Date.now(); } });
+}
+export class Plant extends CardDef {
+  @field age = contains(StringField, { computeVia() { return Date.now(); } });
+}
+export class Fern extends Plant {
+  @field copy = contains(StringField, { computeVia() { return this.id; } });
+}
+export class Moss extends Plant {}
+export class Stone extends Plant {
+  @field age = contains(StringField);
+}
+export class Packet extends CardDef {
+  @field seed = contains(Seed);
+}
+export class Label extends CardDef {
+  @field plant = linksTo(Plant);
+}
+export class Shelf extends CardDef {
+  @field packet = linksTo(Packet);
+}
+export class Shop extends CardDef {
+  @field packet = linksTo(Packet, { searchable: true });
+}
+export class Till extends CardDef {
+  @field packet = linksTo(Packet);
+  @field name = contains(StringField, { computeVia() { return this.packet?.cardTitle; } });
+}
+export class Lost extends Gone {
+  @field name = contains(StringField);
+}
+export class Command extends Gone {
+  run() {}
+}
+export class Clock extends CardDef {
+  @field time = contains(StringField, { computeVia() { return now(); } });
+}
+export class Price extends CardDef {
+  @field shown = contains(StringField, { computeVia() { return money(this.id); } });
+}
+`,
+      [`${SHARED}shared.ts`]: `export const now = () => Date.now();
+export const money = (n: string) => n ?? '0';
+`,
+    };
+    let { lookupModule } = realmsOf(files);
+
+    let { report } = await convert(files, {
+      async lookupModule(identifier) {
+        if (!identifier.startsWith('@cardstack/base/')) {
+          return await lookupModule(identifier);
+        }
+        let found = await repoModule(trimExecutableExtension(identifier));
+        return found === 'missing'
+          ? found
+          : {
+              moduleURL: found.ir.moduleURL,
+              realm: '@cardstack/base/',
+              source: found.source,
+            };
+      },
+    });
+
+    let own = { module: `${REALM}plant.gts`, realm: REALM };
+    assert.deepEqual(
+      report.stopsWorking?.map(({ definition, because }) => [
+        definition,
+        because,
+      ]),
+      [
+        ['Seed', [own]],
+        ['Plant', [own]],
+        ['Fern', [own]],
+        ['Moss', [own]],
+        ['Packet', [own]],
+        ['Label', [own]],
+        ['Shop', [own]],
+        ['Till', [own]],
+        ['Lost', [{ module: `${REALM}gone`, realm: REALM }]],
+        ['Clock', [{ module: `${SHARED}shared.ts`, realm: SHARED }]],
+      ],
+    );
+    assert.deepEqual(
+      report.files.map(({ module }) => module),
+      [`${SHARED}shared.ts`, `${REALM}plant.gts`],
+      'the base realm is not part of the conversion',
     );
   });
 });

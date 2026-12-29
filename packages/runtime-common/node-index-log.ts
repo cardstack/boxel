@@ -5,11 +5,14 @@
 // carry URLs, counts, reason codes and timings, never field values.
 //
 // Stage 1 emits one event per `shadow_index` job that succeeds
-// (`shadow-job`), and one per definition a job checks (`definition-verdict`).
+// (`shadow-job`), one per file it checks whose rows don't match or whose
+// formulas failed (`row-verdict`), and one per definition it checks
+// (`definition-verdict`).
 // Each codemod dry run that stores its outcome emits one too
 // (`codemod-dry-run`).
 // The `node-index-diagnosis` skill reads this channel.
 import { logger } from './log.ts';
+import type { IndexResultVerdict } from './index-runner/compare-index-results.ts';
 import type { DefinitionCheck } from './node-definitions/compare-definitions.ts';
 import type { Translation } from './definition-resolver/types.ts';
 import type { RealmReport } from './codemod/realm-report.ts';
@@ -27,9 +30,22 @@ export interface ShadowJobEvent {
   // URLs the job was given, and how many it recorded a verdict for.
   urls: number;
   recorded: number;
-  // How many of the recorded verdicts were `rejected`, and why.
+  // How many of the recorded verdicts were `rejected`. `reason` is present when
+  // all were, because the process runs no Node indexer, and the counts up to
+  // `rowsMs` when it runs one.
   rejected: number;
-  reason: string;
+  reason?: string;
+  matches?: number;
+  mismatches?: number;
+  superseded?: number;
+  timeouts?: number;
+  // URLs that couldn't be checked for a reason that says nothing about them,
+  // and so have no verdict.
+  failedChecks?: number;
+  // Formulas that went over a time, memory or regex limit.
+  overBudgetFormulas?: number;
+  // How long the visits and comparisons took.
+  rowsMs?: number;
   // The index passes the job waited on, and how many of them it stopped
   // waiting on without seeing them commit.
   spawningPasses: number;
@@ -56,6 +72,25 @@ export interface ShadowJobEvent {
   definitionRejections?: number;
   definitionsUnchecked?: number;
   parityMs?: number;
+}
+
+export interface RowVerdictEvent {
+  event: 'row-verdict';
+  realmURL: string;
+  jobId: number;
+  url: string;
+  verdict: IndexResultVerdict;
+  reason: string | null;
+  // The definition that fails definition parity, or the card's own type.
+  definition: string | null;
+  // The first differences, each where the rows differ and its
+  // allowed-difference code, and how many there are in all.
+  differences: string[];
+  differenceCount: number;
+  // The first fields whose formulas failed, each with the limit it went over.
+  failedFields: string[];
+  browserCostMs?: number;
+  nodeCostMs?: number;
 }
 
 export interface DefinitionVerdictEvent {
@@ -104,6 +139,7 @@ export interface CodemodDryRunEvent {
 
 export type NodeIndexEvent =
   | ShadowJobEvent
+  | RowVerdictEvent
   | DefinitionVerdictEvent
   | CodemodDryRunEvent;
 

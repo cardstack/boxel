@@ -29,6 +29,7 @@ import {
 import { lowerOperationDeclarations } from '../card-operations/index.ts';
 import { computeContentHash } from '../content-hash.ts';
 import { moduleFrom, type CodeRef } from '../code-ref.ts';
+import type { DefinitionCacheEntries } from '../definition-lookup.ts';
 import { resolveDefinition } from '../definition-resolver/resolve.ts';
 import type {
   LowerOperations,
@@ -553,6 +554,22 @@ export class NodeDefinitions {
     return realm && dep && entry
       ? { realmURL: realm.realmURL, moduleURL: dep, entry }
       : undefined;
+  }
+
+  // The entries modules of a realm have in the cache, by module. It builds none.
+  async cachedEntries(
+    moduleURLs: string[],
+    realmURL: string,
+  ): Promise<DefinitionCacheEntries> {
+    let realm = await this.#modules.owningRealm(realmURL);
+    return realm
+      ? await this.lookup.getCachedDefinitionsBatch({
+          moduleUrls: moduleURLs,
+          cacheScope: realm.cacheScope,
+          authUserId: realm.cacheUserId,
+          resolvedRealmURL: realmURL,
+        })
+      : {};
   }
 
   // What an index visit reads definitions and modules through, as `userId`: a
