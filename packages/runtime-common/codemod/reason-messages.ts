@@ -19,6 +19,7 @@ export type ReasonCode =
   | TranslatorReasonCode
   | 'import-cycle'
   | 'class-name-hidden'
+  | 'reads-getter'
   | 'table-changed';
 
 const REFERENCE =
@@ -134,6 +135,8 @@ const TRANSLATOR_MESSAGES: Record<
     "This computed field calls a function from a module that imports this one, directly or through others. As a BXL helper it might not exist yet when this class is defined. Move the function to a module that doesn't import this one, or write the value here as a BXL formula.",
   'class-name-hidden':
     'This computed field builds a value of a class that has the same name as the class expression around the field, so a formula here would name the wrong one. Rename the class expression.',
+  'reads-getter':
+    "This code reads a getter, a method or a property that isn't a field, on this card or on one it reaches. A formula reads only fields, so it would get null there. Make it a computed field with a formula of its own, or write what it gives into this one.",
   'table-changed':
     'This code changes a list or object that a computed field reads, or uses it in a way that could, such as returning it, or passing it to a function or a template. A formula would hold a copy that misses the change, so the field is still JavaScript. Only read the list or object here, or write the field as a BXL formula.',
   'missing-argument':

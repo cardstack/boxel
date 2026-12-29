@@ -8,6 +8,7 @@ import {
 } from '../definition-resolver/definition-markers.ts';
 import {
   cardDefRef,
+  ClassGraph,
   inBaseRealm,
   realmModule,
   type ClassNode,
@@ -27,6 +28,7 @@ import {
   type ModuleReason,
 } from './comment-module.ts';
 import { convertModules, type ModuleConversion } from './convert-module.ts';
+import { MemberReads } from './member-read.ts';
 import type { ReasonCode } from './reason-messages.ts';
 import {
   byKey,
@@ -134,6 +136,15 @@ export async function convertRealm({
         let other = modules.at(url).realm;
         return other !== realm && canWriteRealm(other);
       },
+      new MemberReads(
+        new ClassGraph(
+          {
+            lookupModule: (identifier) => modules.typeSource(identifier),
+            lookupIconModuleIR: async () => 'missing',
+          },
+          ...sources,
+        ),
+      ),
     );
     let earlier = [...rewritten];
     for (let { moduleURL, source, converted, needs: added } of conversions) {
@@ -194,7 +205,11 @@ export async function convertRealm({
         continue;
       }
       let places = [moduleURL];
-      if (field.why === 'import-cycle' || field.why === 'class-name-hidden') {
+      if (
+        field.why === 'import-cycle' ||
+        field.why === 'class-name-hidden' ||
+        field.why === 'reads-getter'
+      ) {
         comment(moduleURL, field.why, field.span);
       } else if (field.why === 'module-not-writable') {
         field.functions.forEach(needsHelper);
@@ -551,10 +566,19 @@ interface ReadFile {
 
 type Lookup = ReadModule | Unread | 'non-realm';
 
+function sourceOf(found: Lookup): ModuleSource | 'missing' | 'non-realm' {
+  if (found instanceof ReadModule) {
+    return found.current;
+  }
+  return found === 'non-realm' ? found : 'missing';
+}
+
 // The modules the codemod reads, each of them once.
 class ModuleReader {
   #lookupModule: RealmToConvert['lookupModule'];
-  #lookups = new Map<string, Promise<Lookup>>();
+  #lookups = new Map<string, Promise<{ url?: string; found: Lookup }>>();
+  // The files that anything but `typeSource` looked up.
+  #used = new Set<string>();
   #reading = new Map<string, Promise<ReadModule | Unread>>();
   #files = new Map<string, ReadFile>();
   // By module and specifier.
@@ -564,22 +588,30 @@ class ModuleReader {
     this.#lookupModule = lookupModule;
   }
 
-  lookup(identifier: string): Promise<Lookup> {
+  async lookup(identifier: string): Promise<Lookup> {
+    let { url, found } = await this.#lookup(identifier);
+    if (url !== undefined) {
+      this.#used.add(url);
+    }
+    return found;
+  }
+
+  #lookup(identifier: string): Promise<{ url?: string; found: Lookup }> {
     let lookup = this.#lookups.get(identifier);
     if (!lookup) {
-      lookup = this.#lookup(identifier);
+      lookup = this.#read(identifier);
       this.#lookups.set(identifier, lookup);
     }
     return lookup;
   }
 
-  async #lookup(identifier: string): Promise<Lookup> {
+  async #read(identifier: string): Promise<{ url?: string; found: Lookup }> {
     let found = await this.#lookupModule(identifier);
     if (found === 'missing' || found === 'unmapped') {
-      return { why: found };
+      return { found: { why: found } };
     }
     if (found === 'non-realm') {
-      return found;
+      return { found };
     }
     // An import names a module without its extension.
     let reading = this.#reading.get(found.moduleURL);
@@ -587,7 +619,7 @@ class ModuleReader {
       reading = this.#readModule(found);
       this.#reading.set(found.moduleURL, reading);
     }
-    return await reading;
+    return { url: found.moduleURL, found: await reading };
   }
 
   async #readModule({
@@ -644,11 +676,15 @@ class ModuleReader {
   async source(
     identifier: string,
   ): Promise<ModuleSource | 'missing' | 'non-realm'> {
-    let found = await this.lookup(identifier);
-    if (found instanceof ReadModule) {
-      return found.current;
-    }
-    return found === 'non-realm' ? found : 'missing';
+    return sourceOf(await this.lookup(identifier));
+  }
+
+  // As `source`, for a module read only to learn what its classes declare,
+  // which isn't one of the conversion's `files`.
+  async typeSource(
+    identifier: string,
+  ): Promise<ModuleSource | 'missing' | 'non-realm'> {
+    return sourceOf((await this.#lookup(identifier)).found);
   }
 
   // A module read so far.
@@ -657,7 +693,10 @@ class ModuleReader {
   }
 
   files(): ReadFile[] {
-    return [...this.#files].sort(byKey).map(([, file]) => file);
+    return [...this.#files]
+      .filter(([url]) => this.#used.has(url))
+      .sort(byKey)
+      .map(([, file]) => file);
   }
 
   unreadImports() {

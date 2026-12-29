@@ -63,7 +63,7 @@ export const TRANSLATOR_REASONS = {
   'callback-reference':
     'A list method such as `map` or `find` is passed a function that is neither written inline nor a helper the translator can read.',
   comparator:
-    '`sort` is given a comparator other than a plain comparison of the same thing from each element: `a.n - b.n`, `a.name.localeCompare(b.name)`, or `<` and `>` giving a negative number, a positive one and `0`, joined with `||`.',
+    '`sort` is given a comparator other than a plain comparison of the same thing from each element: `a.n - b.n`, `a.name.localeCompare(b.name)`, or `<` and `>` giving a negative number, a positive one and `0`, joined with `||`. Each side can be a variable the comparator declares first.',
   'reduce-without-initial-value':
     '`reduce` is called without an initial value, so JavaScript throws on an empty list.',
   'nullable-separator':

@@ -209,6 +209,10 @@ is `a.n > b.n ? 1 : -1`, whose order for equal elements depends on the
 engine's algorithm. A comparator that is a helper is read the same way, and
 the formula holds its keys rather than a call to it.
 
+A comparator can name its keys, or its result, in variables it declares first,
+as in `let at = a.n ?? 0; let bt = b.n ?? 0; return bt - at;`. One it declares
+and doesn't use, or uses inside a larger expression, leaves it a `comparator`.
+
 ### `===` between two values
 
 JavaScript compares two objects by identity, which a BXL value doesn't have, so
@@ -395,7 +399,9 @@ await translator.translateComputeVia(source, { ir, source: moduleSource });
 `HelperTranslator` also finds the constants a body or a helper reads, in the
 same modules and through the same imports as helpers. A constant is a binding
 at the top level of a module that is never assigned again and holds a literal,
-or an array or object of literals, nested to any depth.
+or an array or object of literals, nested to any depth. `+`, `-`, `*`, `/` and
+`%` on literal numbers count as a literal when the result is finite, so
+`const DAY_MS = 24 * 60 * 60 * 1000;` is written as `86400000`.
 
 | JavaScript                                                                      | BXL                                                                                                                           |
 | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |

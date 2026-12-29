@@ -10,7 +10,7 @@ import { messageFor, type ReasonCode } from './reason-messages.ts';
 // cause, so there is no comment to leave for its author.
 type WaitingCode = Exclude<
   LeftField['why'],
-  'rejected' | 'import-cycle' | 'class-name-hidden'
+  'rejected' | 'import-cycle' | 'class-name-hidden' | 'reads-getter'
 >;
 
 export type ReportedCode = ReasonCode | WaitingCode;
@@ -116,7 +116,7 @@ export interface RealmReport {
   // field that calls something from one is left, as if it came from a package.
   unreadImports: ({ module: string; specifier: string } & Unread)[];
   // Every file the conversion read, those of other realms included. One read
-  // only for `stopsWorking` isn't here.
+  // only for `stopsWorking`, or for the types of what a field reads, isn't here.
   files: {
     module: string;
     realm: string;

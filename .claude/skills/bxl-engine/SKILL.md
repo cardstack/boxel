@@ -1099,7 +1099,8 @@ it writes is what the shadow measured. It reads and writes no files.
   `module-not-writable`, for a field that needs a helper added to a module
   `canWrite` is false for, with the functions that need one; `import-cycle`;
   `class-name-hidden`, for a compound value whose class has the name of a class
-  expression around the field, so the formula can't name it; `read-back-failed`;
+  expression around the field, so the formula can't name it; `reads-getter`;
+  `read-back-failed`;
   `module-unchanged`; or `helpers-unwritten`, for a field whose helper's module
   failed its read-back.
 - **`import-cycle` is a field whose helper's module imports the card's module
@@ -1107,6 +1108,15 @@ it writes is what the shadow measured. It reads and writes no files.
   so the cycle did no harm, but when the helper's module loads first the card's
   class runs before the BXL helper exists and the module throws. Move the
   function to a module that doesn't import the card, and it converts.
+- **`reads-getter` is a field whose formula would read a class member that isn't
+  a field:** a getter, a method or a plain property. JavaScript reads it off the
+  card, and a formula sees only fields, so it would give `null` with no error.
+  `MemberReads` (`codemod/member-read.ts`) follows each path the formula reads
+  through the declared types: the card's own members, its parents', and those
+  of what it links to or contains. A name nothing declares isn't one, since a
+  subtype may have a field by that name, and nor is a `static`, a setter or a
+  `declare`. The modules it reads only for their types aren't in the report's
+  `files`.
 - **It reads its output back.** The result is parsed again, and each converted
   field, with its `{ as }` class, and each added helper must be exactly what
   the translator gave. If one
@@ -1133,13 +1143,14 @@ helper or other top-level statement that holds each one.
   markers and `convertModules`' `left`, after converting. Their spans are offsets into
   the source it passes. A reason in another module goes to that module's call,
   so a card rejected only for a helper elsewhere gets no comment. A field left
-  with `import-cycle` or `class-name-hidden` gives a reason of that name at its
-  own span, because only the card's author can move the function or rename the
-  class expression.
+  with `import-cycle`, `class-name-hidden` or `reads-getter` gives a reason of
+  that name at its own span, because only the card's author can move the
+  function, rename the class expression or make the getter a field.
 - **`reason-messages.ts` holds one message for each code** the parser, the
   resolver and the translator give, and for `import-cycle`,
-  `class-name-hidden` and `table-changed`, with the link to its entry in
-  `docs/card-definition-syntax.md`. Those three and a code only the translator
+  `class-name-hidden`, `reads-getter` and `table-changed`, with the link to its
+  entry in `docs/card-definition-syntax.md`. Those four and a code only the
+  translator
   gives link to `js-compute`.
 - **A comment is a block that starts with `@boxel-codemod`.** Each run removes
   every one and writes those its reasons call for, so none is stale or

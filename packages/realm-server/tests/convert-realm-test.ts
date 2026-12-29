@@ -848,6 +848,81 @@ export const Local = class Money extends CardDef {
     );
   });
 
+  test("leaves a field that reads a member that isn't a field", async function (assert) {
+    let { files, report } = await convert({
+      [`${REALM}part.gts`]: `import { CardDef, FieldDef, contains, field } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+export class Price extends FieldDef {
+  @field amount = contains(StringField);
+  get shown() { return '$' + this.amount; }
+}
+export class Part extends CardDef {
+  @field name = contains(StringField);
+  @field price = contains(Price);
+  get label(): string { return 'Part'; }
+}
+`,
+      [`${REALM}kit.gts`]: `import { CardDef, contains, field, linksTo, linksToMany } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+import { Part } from './part';
+const labelOf = (part: Part) => part.label;
+export class Kit extends Part {
+  static size = 1;
+  declare owner: string;
+  color = 'red';
+  @field main = linksTo(() => Part);
+  @field parts = linksToMany(() => Part);
+  @field own = contains(StringField, { computeVia() { return this.badge; } });
+  @field inherited = contains(StringField, { computeVia() { return this.label + ' kit'; } });
+  @field property = contains(StringField, { computeVia() { return this.color; } });
+  @field linked = contains(StringField, { computeVia() { return this.main?.price?.shown; } });
+  @field listed = contains(StringField, { computeVia() { return this.parts.map((p) => p.label).join(); } });
+  @field helped = contains(StringField, { computeVia() { return labelOf(this.main); } });
+  @field plain = contains(StringField, { computeVia() { return this.main?.price?.amount; } });
+  @field length = contains(StringField, { computeVia() { return this.name.length; } });
+  @field undeclared = contains(StringField, { computeVia() { return this.main?.weight; } });
+  @field statics = contains(StringField, { computeVia() { return this.size ?? this.owner ?? this.tint; } });
+  get badge() { return 'kit'; }
+  set tint(value: string) {}
+}
+export class BigKit extends Kit {
+  @field label = contains(StringField);
+  @field big = contains(StringField, { computeVia() { return this.label; } });
+  @field bigOwn = contains(StringField, { computeVia() { return this.badge; } });
+}
+`,
+    });
+    let outcomes = Object.fromEntries(
+      report.definitions.flatMap(({ fields }) =>
+        fields.map(({ field, outcome, reasons }) => [
+          field,
+          outcome === 'left' ? reasons.map(({ code }) => code) : outcome,
+        ]),
+      ),
+    );
+    let left = ['reads-getter'];
+    assert.deepEqual(outcomes, {
+      // No base realm is read here, so what a link is to isn't known to be one.
+      main: ['non-realm-definition'],
+      parts: ['non-realm-definition'],
+      own: left,
+      inherited: left,
+      property: left,
+      linked: left,
+      listed: left,
+      helped: left,
+      plain: 'converted',
+      length: 'converted',
+      undeclared: 'converted',
+      statics: 'converted',
+      big: 'converted',
+      bigOwn: left,
+    });
+    let kit = files.find(({ moduleURL }) => moduleURL === `${REALM}kit.gts`)!;
+    assert.strictEqual(kit.source.split('reads-getter: ').length - 1, 7);
+    assert.true(realmReportMarkdown(report).includes('### reads-getter\n'));
+  });
+
   test('replaces the comments of an earlier run', async function (assert) {
     let first = await convert(GARDEN);
     let files = withChanges(GARDEN, first);

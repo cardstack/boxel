@@ -1,18 +1,27 @@
 import type { NodePath, Scope } from '@babel/traverse';
 import type * as t from '@babel/types';
+import { analyzeBxlFormula } from '@cardstack/bxl';
 import { isEqual, uniqBy } from 'lodash-es';
 
 import { parseModuleIR, parseProgram } from '../module-ir/parse.ts';
 import { spanOf, unwrap } from '../module-ir/syntax.ts';
-import type { FieldIR, ModuleIR, Ref, Span } from '../module-ir/types.ts';
+import type {
+  ClassIR,
+  FieldIR,
+  ModuleIR,
+  Ref,
+  Span,
+} from '../module-ir/types.ts';
 import { isInTemplate, setTemplateNames } from '../translator/constants.ts';
 import type { HelperTranslator, ModuleSource } from '../translator/helpers.ts';
 import type {
+  ComputeViaTranslation,
   ConstantRead,
   TranslatedHelper,
   TranslatorReason,
   ValueDifference,
 } from '../translator/translate.ts';
+import type { MemberReads } from './member-read.ts';
 
 export interface ComputedFieldAt {
   // The class's name in the module, `ClassIR.local`.
@@ -46,6 +55,9 @@ export type LeftField = ComputedFieldAt &
     // A class expression around the field has the name of the class that the
     // formula takes as `{ as }`, so the field can't name that class.
     | { why: 'class-name-hidden' }
+    // The JavaScript reads a getter, a method or another member that isn't a
+    // field, which a formula can't.
+    | { why: 'reads-getter' }
     // These modules declare helpers the formula needs, and loading one of them
     // loads this module. A JavaScript helper is there by the time a card calls
     // it, but `bxl.with` takes a BXL one while the class is being defined,
@@ -104,8 +116,9 @@ export interface ModuleConversion {
 // Each result is parsed again, and a module is left as it was unless every
 // converted field and added helper reads back as exactly the translator's.
 //
-// `translator` keeps the modules it reads, so converting the result again
-// takes a new one.
+// `translator` and `memberReads` keep the modules they read, so converting the
+// result again takes new ones. Without `memberReads`, a field that reads a
+// getter is converted to a formula that reads `null` there.
 export async function convertModules(
   modules: ModuleSource[],
   translator: Pick<
@@ -114,6 +127,7 @@ export async function convertModules(
   >,
   realmOf: (moduleURL: string) => string,
   canWrite: (moduleURL: string) => boolean,
+  memberReads?: Pick<MemberReads, 'readsMember'>,
 ): Promise<ModuleConversion[]> {
   let sources = new Map(modules.map((module) => [module.ir.moduleURL, module]));
   let given = new Set(sources.keys());
@@ -124,7 +138,7 @@ export async function convertModules(
   for (let module of modules) {
     let { ir, source } = module;
     let url = ir.moduleURL;
-    for (let { at, fieldIR } of javaScriptFields(ir)) {
+    for (let { at, cls, fieldIR } of javaScriptFields(ir)) {
       let { span } = at;
       let result = await translator.translateComputeVia(
         source.slice(span.start, span.end),
@@ -136,6 +150,13 @@ export async function convertModules(
           reason.at ? reason : { ...reason, span: shift(reason.span, span) },
         );
         leave(url, { ...at, why: 'rejected', reasons });
+        continue;
+      }
+      if (
+        memberReads &&
+        (await memberReads.readsMember({ ir, cls }, pathsRead(result)))
+      ) {
+        leave(url, { ...at, why: 'reads-getter' });
         continue;
       }
       let helpers = Object.values(result.helpers);
@@ -288,7 +309,7 @@ interface Rewritten {
 
 function* javaScriptFields(
   ir: ModuleIR,
-): Generator<{ at: ComputedFieldAt; fieldIR: FieldIR }> {
+): Generator<{ at: ComputedFieldAt; cls: ClassIR; fieldIR: FieldIR }> {
   for (let cls of ir.classes) {
     for (let fieldIR of cls.fields) {
       let { name: field, options } = fieldIR;
@@ -299,10 +320,19 @@ function* javaScriptFields(
         computeVia.reason === 'js-compute'
       ) {
         let at = { definition: cls.local, field, span: computeVia.span };
-        yield { at, fieldIR };
+        yield { at, cls, fieldIR };
       }
     }
   }
+}
+
+// Every path the formula reads from the card, through its helpers' parameters
+// too.
+function pathsRead({
+  formula: { mode, source },
+  helpers,
+}: Extract<ComputeViaTranslation, { status: 'translated' }>): string[] {
+  return analyzeBxlFormula({ mode, source, with: helpers }).reads;
 }
 
 // The modules that declare the helpers.
