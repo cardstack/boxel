@@ -8,6 +8,9 @@ scope:
   - packages/runtime-common/node-indexer/search-doc.ts
   - packages/runtime-common/node-indexer/computed-fields.ts
   - packages/runtime-common/node-indexer/base-computeds.ts
+  - packages/runtime-common/index-runner.ts
+  - packages/runtime-common/index-runner/**
+  - packages/runtime-common/tasks/shadow-index.ts
 ---
 
 # 076. Route a definition to Node only when everything its cards reach is trusted
@@ -50,7 +53,9 @@ MUST NOT be asked for.
 ### 1.4. A route is computed, not stored
 
 A route MUST NOT be stored in a definition's `modules` entry or beside its
-verdict. An index pass SHOULD use one `DefinitionRoutes` for all its cards.
+verdict. An index pass SHOULD use one `DefinitionRoutes` for all its cards. A
+cache that outlives a pass MUST NOT return a route once the definition or the
+trust of anything it counts has changed.
 
 ### 1.5. A browser route names its cause
 
@@ -64,6 +69,17 @@ definition alone.
 A change to what the Node indexer reads of a card or of a linked card MUST
 make the same change to the walk. An implementation of a base realm computed
 field MUST list the paths it reads in `base-computeds.ts`.
+
+### 1.7. What acting on a route requires
+
+Code MUST NOT choose an indexer by a route while the walk leaves out anything
+§1.2 counts.
+
+Once code does, and for as long as the browser indexes any cards, some of the
+cards indexed in Node MUST still have their rows compared with the browser's. A
+row that differs while its definition routes to Node MUST be treated as a
+possible fault in the walk, as well as in the indexer, and its definition MUST
+be able to go back to the browser.
 
 ## 2. Rationale
 
@@ -80,7 +96,14 @@ in the browser for a reason of its own, which changes nothing it reads.
 
 A verdict comes after the entry it is about, and one verdict can change the
 route of every definition that reaches it, across realms. A stored route would
-need all of those found and rewritten with each verdict.
+need all of those found and rewritten with each verdict. The price is that a
+pass over one card pays for that card's whole walk, which a cache in memory can
+save under §1.4.
+
+A wrong definition shows up in its verdict, and the routes that count it change
+with it. An edge the walk misses does not: every verdict still says `match`,
+and the route stays `node`. Only comparing rows finds it, which is why that
+can't stop when a definition moves to Node.
 
 ## 3. Considered options
 
