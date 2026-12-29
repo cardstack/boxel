@@ -38,7 +38,52 @@ import {
 } from '@cardstack/mcp-server/src/realm-access';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import { execute } from '../realm-procedures/server.ts';
+import { clear } from '../realm-procedures/clear.ts';
+import type { Target } from '../realm-procedures/clearance.ts';
 import type { ServerProcedure } from '../realm-procedures/procedure.ts';
+import { deleteRealm } from '../realm-procedures/procedures/delete-realm.ts';
+import {
+  archiveRealm,
+  unarchiveRealm,
+} from '../realm-procedures/procedures/archive-realm.ts';
+import {
+  publishRealm,
+  publishRealmOverride,
+} from '../realm-procedures/procedures/publish-realm.ts';
+import { unpublishRealm } from '../realm-procedures/procedures/unpublish-realm.ts';
+import { readPublishProgress } from '../realm-procedures/procedures/publish-progress.ts';
+import {
+  checkHostURLHomePage,
+  listHostURLs,
+  mountHostURL,
+  unmountHostURL,
+  updateHostURL,
+} from '../realm-procedures/procedures/host-urls.ts';
+import {
+  claimBoxelDomain,
+  releaseClaimedBoxelDomain,
+} from '../realm-procedures/procedures/boxel-domains.ts';
+import {
+  registerBot,
+  unregisterBot,
+} from '../realm-procedures/procedures/bot-registrations.ts';
+import {
+  addBotCommand,
+  deleteBotCommand,
+} from '../realm-procedures/procedures/bot-commands.ts';
+import {
+  addWebhookCommand,
+  deleteWebhookCommand,
+} from '../realm-procedures/procedures/webhook-commands.ts';
+import {
+  createIncomingWebhook,
+  deleteIncomingWebhook,
+  rotateIncomingWebhookSecret,
+} from '../realm-procedures/procedures/incoming-webhooks.ts';
+import { mintRealmSessions } from '../realm-procedures/procedures/mint-realm-sessions.ts';
+import { runCommand } from '../realm-procedures/procedures/run-command.ts';
+import { downloadRealm } from '../realm-procedures/procedures/download-realm.ts';
+import { requestForward } from '../realm-procedures/procedures/request-forward.ts';
 import {
   addSystemKey,
   deleteSystemKey,
@@ -61,6 +106,7 @@ import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
 import {
   MCP_RESOURCE_PATH,
+  boxelApiResource,
   buildRegistry,
   type OAuthResource,
 } from '../lib/oauth-provider/registry.ts';
@@ -97,14 +143,16 @@ import { clearedDepsFor, inProcessHostFor } from './helpers/workspace-list.ts';
 // permission allow, and loses it on the next call once either is taken away.
 // A read-only connection writes nothing, a connection changes no realm's
 // policy, and none reaches the platform's system keys and data keys or a
-// realm's permissions through the procedures that serve them. A user's own
-// keys, their grants and bindings, sharing, publishing, archiving, realm
-// deletion and commands are kept from a connection by the connector alone:
-// it has no call for them, and an `/mcp` token is refused on every route
-// outside `/mcp`. Clear admits a `boxel:write` OAuth caller who administers a
-// realm to archive, delete or publish it, as it does a Boxel API token, so
-// the pinned list of the connector's calls is what fences them off. The
-// policy gate's counters show when the policy was asked.
+// realm's permissions through the procedures that serve them. Clear refuses
+// a `boxel:write` connection whose user administers a realm every procedure
+// that deletes, archives or publishes it, manages its host URLs, claims a
+// domain, changes the user's bots, commands or incoming webhooks, mints
+// realm sessions, runs a command, downloads the realm or forwards a request
+// that spends credits, while it admits the same user's Boxel API token to
+// each. A user's own keys, their grants and bindings, and sharing are kept
+// from a connection by the connector too: it has no call for them, and an
+// `/mcp` token is refused on every route outside `/mcp`. The policy gate's
+// counters show when the policy was asked.
 //
 // The rest of `/mcp`'s refusals are proven beside the code they refuse in:
 // - a token refused at `/mcp` itself is `oauth-provider-mcp-test.ts`'s, and
@@ -924,6 +972,72 @@ module(basename(import.meta.filename), function (hooks) {
             `${kind}, ${name}: no ceiling reaches administer`,
           );
         }
+      }
+    });
+
+    // Asked of Clear alone, so the Boxel API token's admission runs no work:
+    // its clearance is what shows the refusal is the connector's.
+    test("no procedure that administers a realm or the caller's account, mints a session, runs a command, downloads a realm or spends credits admits a boxel:write connection, though its user administers the realm, while the user's Boxel API token is admitted", async function (assert) {
+      let { caller } = seam(APP_USER, ['boxel:read', 'boxel:write']);
+      let boxelApi = requesterFromOAuthCaller(
+        caller.oauthCaller,
+        boxelApiResource(buildRegistry(ORIGIN), ORIGIN),
+      );
+      let host = clearedDepsFor(dbAdapter, `${ORIGIN}/`);
+      let owned: Target = {
+        kind: 'realm',
+        realm: realmURLOf('owned'),
+        registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
+      };
+      let clearedAs = (outcome: unknown) =>
+        isRefusal(outcome)
+          ? `${outcome.kind} ${outcome.reason.code}: ${outcome.message}`
+          : 'admitted';
+
+      for (let procedure of [
+        deleteRealm,
+        archiveRealm,
+        unarchiveRealm,
+        publishRealm,
+        unpublishRealm,
+        publishRealmOverride,
+        readPublishProgress,
+        listHostURLs,
+        checkHostURLHomePage,
+        mountHostURL,
+        updateHostURL,
+        unmountHostURL,
+        claimBoxelDomain,
+        releaseClaimedBoxelDomain,
+        registerBot,
+        unregisterBot,
+        addBotCommand,
+        deleteBotCommand,
+        addWebhookCommand,
+        deleteWebhookCommand,
+        createIncomingWebhook,
+        deleteIncomingWebhook,
+        rotateIncomingWebhookSecret,
+        mintRealmSessions,
+        runCommand,
+        downloadRealm,
+        requestForward,
+      ] as ServerProcedure<any, any, any, any>[]) {
+        let { descriptor } = procedure;
+        let target: Target =
+          descriptor.target === 'realm' ? owned : { kind: 'caller' };
+        assert.strictEqual(
+          clearedAs(
+            await clear(caller.requester, descriptor, target, 'mcp', host),
+          ),
+          'final forbidden: this can’t be done through /mcp',
+          `${descriptor.name}: refused to the connector`,
+        );
+        assert.strictEqual(
+          clearedAs(await clear(boxelApi, descriptor, target, 'http', host)),
+          'admitted',
+          `${descriptor.name}: admitted to a Boxel API token`,
+        );
       }
     });
 

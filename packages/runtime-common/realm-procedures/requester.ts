@@ -129,6 +129,10 @@ export interface UserRequester {
     // The resource a tab token names, where it isn't the realm's own: its
     // route map is the one the caller meets.
     resource?: string;
+    // The token is for `/mcp`, the connector's resource. The realm server's
+    // Clear refuses such a caller every call whose posture keeps it from the
+    // connector, whatever its scopes (ADR 056 §1.5).
+    connector?: true;
   };
   // The `secure_sessions` row a realm-server session signed in on the secure
   // origin names (ADR 005 §1.2). Set only from a session token that carries

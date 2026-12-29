@@ -50,11 +50,13 @@ export interface WebhookCommand {
 
 type Host = Pick<RealmServerDeps, 'dbAdapter'>;
 
+// Adding and deleting a command change the caller's account, which the
+// connector never does.
 export const addWebhookCommandDescriptor = {
   name: 'addWebhookCommand',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 export const listWebhookCommandsDescriptor = {
@@ -68,7 +70,7 @@ export const deleteWebhookCommandDescriptor = {
   name: 'deleteWebhookCommand',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 export const addWebhookCommand: ServerProcedure<

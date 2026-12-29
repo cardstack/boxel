@@ -21,6 +21,7 @@
 //    person it acts as kept their sessions, its row says it is running,
 //    owned by the token's attempt, as the token's person, and that person
 //    is a direct writer of its realm (ADR 026 §1.5). For a user, a
+//    connector caller on a route it may never call, a
 //    credential with a ceiling on a route that runs the caller's code in a
 //    render, a credential bound to one realm, a read-only session asked for
 //    more, and on a route for the user's own session, anything else.
@@ -533,6 +534,21 @@ function credentialRefusal(
   posture: ServerPosture,
 ): Refusal | undefined {
   let { via, limits } = requester;
+  // The connector reaches no call its posture keeps from it: one that
+  // administers a realm or the caller's account, mints a credential, runs a
+  // command, or spends what its scopes don't cover (ADR 056 §1.5). A Boxel
+  // API token goes on to be judged by its ceiling and the target.
+  if (
+    requester.oauth?.connector &&
+    (posture.asAdministrator || posture.refusesConnector)
+  ) {
+    return refusal(
+      requester,
+      'final',
+      { code: 'forbidden' },
+      'this can’t be done through /mcp',
+    );
+  }
   // Code the caller chose may run in a render only under a tab token, which
   // holds it to the grant (ADR 021 §1.5). A route with no tab-token path
   // refuses every credential with a ceiling, before the ceiling is asked:

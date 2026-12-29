@@ -153,7 +153,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     return { code: outcome.reason.code, message: outcome.message };
   }
 
-  test('each procedure asks a user about nothing but the caller, at read to list and at write otherwise', function (assert) {
+  test('each procedure asks a user about nothing but the caller, at read to list and at write otherwise, refusing the connector a write', function (assert) {
     let declared = Object.fromEntries(
       Object.entries(PROCEDURES).map(([name, { descriptor }]) => [
         name,
@@ -172,7 +172,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           name,
           name.startsWith('list') ? 'read' : 'write',
           'caller',
-          { callers: 'user' },
+          name.startsWith('list')
+            ? { callers: 'user' }
+            : { callers: 'user', refusesConnector: true },
         ],
       ]),
     );

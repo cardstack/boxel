@@ -484,13 +484,14 @@ export const publishRealmDescriptor = {
 } as const satisfies ServerDescriptor<'user'>;
 
 // The call names a source realm with a domain override, whose writers may
-// publish it to that domain.
+// publish it to that domain. Publishing is never the connector's.
 export const publishRealmOverrideDescriptor = {
   name: 'publishRealmOverride',
   level: 'write',
   target: 'realm',
   posture: {
     callers: 'user',
+    refusesConnector: true,
     messages: { forbidden: (caller) => publishForbidden(caller) },
   },
 } as const satisfies ServerDescriptor<'user'>;

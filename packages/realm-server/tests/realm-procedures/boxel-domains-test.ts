@@ -95,7 +95,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
   }
 
-  test('each is cleared for any signed-in user, about nothing but the caller', async function (assert) {
+  test('each is cleared for any signed-in user, about nothing but the caller, and a change refuses the connector', async function (assert) {
     for (let [procedure, level] of [
       [checkBoxelDomainAvailability, 'read'],
       [readClaimedBoxelDomain, 'read'],
@@ -107,7 +107,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(descriptor.target, 'caller', descriptor.name);
       assert.deepEqual(
         descriptor.posture,
-        { callers: 'user' },
+        level === 'write'
+          ? { callers: 'user', refusesConnector: true }
+          : { callers: 'user' },
         descriptor.name,
       );
     }
