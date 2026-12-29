@@ -45,8 +45,7 @@
       "probe/layers.css",
       "probe/probe.css",
       "probe/probe.html",
-      "probe/probe.js",
-      "probe/rolldown-runtime.js"
+      "probe/probe.js"
     ]
   },
   "files": {
@@ -204,19 +203,15 @@
       ]
     },
     "probe/probe.css": {
-      "bytes": 3753,
+      "bytes": 4068,
       "sources": [
         {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/accordion/749b3ba4ba.css"
-        },
-        {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/accordion/item/79d7ef0833.css"
+          "package": "@cardstack/pretui@0.0.0",
+          "module": "components/61b4d1b6a4.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/ebd676688b.css"
+          "module": "components/75f15e8f39.css"
         },
         {
           "package": "@cardstack/secure-origin",
@@ -225,10 +220,10 @@
       ]
     },
     "probe/probe.html": {
-      "bytes": 1154
+      "bytes": 1025
     },
     "probe/probe.js": {
-      "bytes": 253289,
+      "bytes": 254353,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -243,34 +238,10 @@
           "size": 1069
         },
         {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/accordion/index.gts",
-          "sha256": "9db20a329feaaf6a1b31060f5b7bfe3710014fdef16c3e765a9a2a8faafbdfb8",
-          "size": 642
-        },
-        {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/accordion/item/index.gts",
-          "sha256": "7a9aa88ce7d33eb8f5ad9b4e87690069219abf4d47b9d990c94c46ec5c6d0575",
-          "size": 1939
-        },
-        {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/helpers/cn.ts",
-          "sha256": "ba62889c8f67906e327d7e799be6d686342d871ead5bb95b730948f41c210776",
-          "size": 327
-        },
-        {
-          "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/helpers/optional.ts",
-          "sha256": "a2cad5e8c50c377a02a0be99ce0d2a8c405dffbbd9ed4c5939d640b5ddc99974",
-          "size": 127
-        },
-        {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/accordion.gts",
-          "sha256": "3e8b3a90eef32915dbad19964f83f8954cfd2c32273614958ef168b5a550d656",
-          "size": 701
+          "sha256": "1211b96f5edfa399aa3644fd16f927894474363483f11dcf2159a1df60515aaa",
+          "size": 2783
         },
         {
           "package": "@cardstack/secure-origin",
@@ -286,9 +257,9 @@
           "size": 1165
         },
         {
-          "package": "classnames@2.5.1",
-          "module": "index.js",
-          "size": 1417
+          "package": "@glimmer/component@2.1.1",
+          "module": "dist/index.js",
+          "size": 2375
         },
         {
           "package": "ember-source@6.10.1",
@@ -373,7 +344,7 @@
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/@ember/-internals/views/lib/views/states.js",
-          "size": 1327
+          "size": 1331
         },
         {
           "package": "ember-source@6.10.1",
@@ -578,7 +549,7 @@
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/@glimmer/manager/index.js",
-          "size": 9093
+          "size": 11899
         },
         {
           "package": "ember-source@6.10.1",
@@ -683,12 +654,17 @@
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/shared-chunks/index-DaCZcoCY.js",
-          "size": 61650
+          "size": 61662
         },
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/shared-chunks/is_proxy-DxRbm8wn.js",
           "size": 455
+        },
+        {
+          "package": "ember-source@6.10.1",
+          "module": "dist/packages/shared-chunks/managers-CbMgnSoo.js",
+          "size": 336
         },
         {
           "package": "ember-source@6.10.1",
@@ -734,16 +710,6 @@
           "package": "ember-source@6.10.1",
           "module": "dist/packages/shared-chunks/unrecognized-url-error-Csk7hcJF.js",
           "size": 8923
-        }
-      ]
-    },
-    "probe/rolldown-runtime.js": {
-      "bytes": 568,
-      "modules": [
-        {
-          "package": "(bundler)",
-          "module": "rolldown/runtime.js",
-          "size": 1124
         }
       ]
     },

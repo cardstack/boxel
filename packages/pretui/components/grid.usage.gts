@@ -2,16 +2,10 @@
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { FreestyleUsage } from './freestyle-usage';
-import { Grid } from './grid';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import type { FittedFormatId } from '@cardstack/boxel-ui/helpers';
+import { Grid, type FittedFormatId } from './grid';
 
 // ── Grid ← grid-container/usage.gts ──────────────────────────────────────
-// Dropped knobs: @tag (wrapper renders boxel's default div — same
-// narrowing as Pretui Panel's fixed section) and the itemless
-// free-content mode (@items is required in the wrap; use plain CSS grid
-// for custom content). The upstream size list is the full fitted-format
-// table; a representative subset keeps the knob readable.
+// The sizes offered are a representative subset of the fitted formats.
 const GRID_ITEMS = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot'];
 
 const GRID_SIZES = [
@@ -53,7 +47,7 @@ class GridUsage extends Component {
   <template>
     <FreestyleUsage
       @name='Grid'
-      @description="Collection layout over the fitted-format spec table: an auto-fill CSS grid whose column width and row height come from @size, with a one-column list mode. Wraps boxel-ui's GridContainer; each item arrives with a curried cell container that clamps the tile to the format's dimensions."
+      @description="Collection layout over the fitted-format spec table: an auto-fill CSS grid whose column width and row height come from @size, with a one-column list mode. Each item arrives with a curried cell container that clamps the tile to the format's dimensions."
       @source={{this.usage}}
     >
       <:example>
@@ -112,29 +106,24 @@ class GridUsage extends Component {
         height: 100%;
         display: grid;
         align-content: start;
-        gap: 2px;
-        padding: var(--space-4, 11px);
-        background: var(--card);
-        border-radius: var(--radius-surface, 10px);
-        box-shadow: var(
-          --pretui-shadow-card,
-          0 0 0 1px var(--border)
-        );
+        gap: 0.125rem;
+        padding: var(--boxel-sp-sm);
+        background-color: var(--card);
+        color: var(--card-foreground);
+        border-radius: var(--boxel-border-radius);
+        border: 1px solid var(--border);
         overflow: hidden;
       }
       .grid-demo-eyebrow {
         font-family: var(--font-mono);
-        font-size: var(--text-ui-xs, 11px);
-        font-weight: 500;
-        letter-spacing: var(--track-eyebrow, 0.08em);
-        text-transform: uppercase;
+        font-size: var(--boxel-caption-font-size);
+        font-weight: var(--boxel-caption-font-weight);
         color: var(--muted-foreground);
       }
       .grid-demo-title {
         margin: 0;
-        font-size: var(--text-ui-md, 12.5px);
+        font-size: var(--boxel-body-font-size);
         font-weight: 600;
-        color: var(--foreground);
       }
     </style>
   </template>

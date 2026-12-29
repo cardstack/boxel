@@ -1,16 +1,9 @@
-// Pretui — Accordion unit tests. The wrapper is three lines (hook,
-// ...attributes, @displayContainer pass-through, {{yield A}}); every ARIA
-// attribute asserted in the first test is emitted by boxel-ui's AccordionItem.
-// It is kept here deliberately as a downstream integration guard, since
-// boxel-ui's own suite covers aria-expanded and aria-hidden but not region,
-// labelledby, controls or inert.
+// Pretui — Accordion unit tests.
 //
 // Run with `boxel test`; deployment leaves `*.test.gts` off the realm.
-// No assertion touches a computed style: the component's own `<style scoped>`
-// is inert in this harness (the scoped-css attribute is stamped, the rules
-// are not applied).
 import { module, test } from 'qunit';
 import { render, click } from '@ember/test-helpers';
+import { on } from '@ember/modifier';
 import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Accordion } from './accordion';
@@ -25,7 +18,7 @@ function triggers(): HTMLButtonElement[] {
 module('Pretui | components/accordion', function (hooks) {
   setupCardTest(hooks);
 
-  test('integration guard over boxel-ui: the yielded Item exposes open state as aria-expanded, a labelled region, and inert', async function (assert) {
+  test('an item exposes its open state as aria-expanded, a labelled region, and inert', async function (assert) {
     class State {
       @tracked open = 'a';
     }
@@ -62,13 +55,77 @@ module('Pretui | components/accordion', function (hooks) {
     assert.deepEqual(triggers().map((t) => t.getAttribute('aria-expanded')), ['false', 'true'], 'the caller owns which item is open');
   });
 
-  test('the wrapper forwards @displayContainer and ...attributes', async function (assert) {
-    const noop = () => {};
-    await render(<template><Accordion @displayContainer={{true}} data-test-extra='1' as |A|><A.Item @id='x' @isOpen={{false}} @onClick={{noop}}><:title>x</:title><:content>y</:content></A.Item></Accordion></template>);
-    assert.strictEqual(root().dataset['testExtra'], '1', '...attributes land on the wrapper root');
-    assert.ok(root().querySelector('.boxel-accordion.boxel-accordion-container'));
-    await render(<template><Accordion as |A|><A.Item @id='x' @isOpen={{false}} @onClick={{noop}}><:title>x</:title><:content>y</:content></A.Item></Accordion></template>);
-    assert.ok(root().querySelector('.boxel-accordion'));
-    assert.strictEqual(root().querySelector('.boxel-accordion-container'), null);
+  test('...attributes land on the accordion and on each item', async function (assert) {
+    await render(
+      <template>
+        <Accordion data-test-extra='1' as |A|>
+          <A.Item @id='x' @isOpen={{false}} data-test-item-extra='2'>
+            <:title>x</:title>
+            <:content>y</:content>
+          </A.Item>
+        </Accordion>
+      </template>,
+    );
+    assert.strictEqual(root().dataset['testExtra'], '1');
+    assert.strictEqual(root().querySelector<HTMLElement>('[data-test-pretui-accordion-item]')?.dataset['testItemExtra'], '2');
+  });
+
+  test('a trigger inside a form does not submit it, and an item needs no @onClick', async function (assert) {
+    let submits = 0;
+    const onSubmit = (event: Event) => {
+      event.preventDefault();
+      submits++;
+    };
+    await render(
+      <template>
+        <form {{on 'submit' onSubmit}}>
+          <Accordion as |A|>
+            <A.Item @id='x' @isOpen={{false}}><:title>x</:title><:content>y</:content></A.Item>
+          </Accordion>
+        </form>
+      </template>,
+    );
+    await click(triggers()[0] as HTMLElement);
+    assert.strictEqual(submits, 0);
+  });
+
+  test('a disabled item does not report a click', async function (assert) {
+    let clicks = 0;
+    const onClick = () => clicks++;
+    await render(
+      <template>
+        <Accordion as |A|>
+          <A.Item @id='x' @isOpen={{false}} @disabled={{true}} @onClick={{onClick}}><:title>x</:title><:content>y</:content></A.Item>
+        </Accordion>
+      </template>,
+    );
+    assert.true(triggers()[0]?.disabled);
+    triggers()[0]?.click();
+    assert.strictEqual(clicks, 0);
+  });
+
+  test('titles are level 3 headings until @headingLevel says otherwise', async function (assert) {
+    const levels = () =>
+      triggers().map((t) => {
+        let heading = t.closest('h1, h2, h3, h4, h5, h6, [role="heading"]');
+        return heading?.getAttribute('aria-level') ?? heading?.tagName;
+      });
+    await render(
+      <template>
+        <Accordion as |A|>
+          <A.Item @id='x' @isOpen={{false}}><:title>x</:title><:content>y</:content></A.Item>
+        </Accordion>
+      </template>,
+    );
+    assert.deepEqual(levels(), ['H3']);
+    await render(
+      <template>
+        <Accordion @headingLevel={{2}} as |A|>
+          <A.Item @id='x' @isOpen={{false}}><:title>x</:title><:content>y</:content></A.Item>
+          <A.Item @id='z' @isOpen={{false}} @headingLevel={{4}}><:title>z</:title><:content>y</:content></A.Item>
+        </Accordion>
+      </template>,
+    );
+    assert.deepEqual(levels(), ['2', '4'], 'an item can set its own');
   });
 });
