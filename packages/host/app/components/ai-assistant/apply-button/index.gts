@@ -1,6 +1,6 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
-import { eq } from '@cardstack/pretui/helpers';
+import { eq, or } from '@cardstack/pretui/helpers';
 
 import { BoxelButton, CircleSpinner } from '@cardstack/boxel-ui/components';
 import { cn } from '@cardstack/boxel-ui/helpers';
@@ -55,10 +55,8 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
       <CheckMark width='16' height='16' />
     {{else if (eq @state 'applied-with-error')}}
       <WarningTriangleFilled width='20' height='20' />
-    {{else if (eq @state 'failed')}}
+    {{else if (or (eq @state 'failed') (eq @state 'invalid'))}}
       <Exclamation width='16' height='16' />
-    {{else if (eq @state 'invalid')}}
-      <WarningTriangleFilled width='20' height='20' />
     {{else if (eq @state 'canceled')}}
       <IconX width='10' height='10' />
     {{else if (eq @state 'preparing')}}
@@ -224,11 +222,12 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
       width: 10px;
       height: 10px;
     }
-    .state-indicator.compact:is(.invalid, .applied-with-error) svg {
+    .state-indicator.compact.applied-with-error svg {
       width: 1rem;
       height: 1rem;
     }
-    .state-indicator.failed {
+    .state-indicator.failed,
+    .state-indicator.invalid {
       --icon-color: var(--boxel-light);
       background-color: var(--boxel-error-400);
       border-color: var(--boxel-error-400);
@@ -238,7 +237,6 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
       background-color: var(--boxel-450);
       border-color: var(--boxel-450);
     }
-    .state-indicator.invalid,
     .state-indicator.applied-with-error {
       --icon-background-color: var(--boxel-warning-200);
       /* the triangle is its own shape, so no disc behind it */

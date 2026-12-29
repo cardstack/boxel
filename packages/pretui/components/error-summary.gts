@@ -4,7 +4,7 @@ import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { guidFor } from '@ember/object/internals';
 import { modifier } from 'ember-modifier';
-import { iconFor } from '../icon-registry';
+import { ErrorCircle } from '../internal/error-circle';
 import { FormContext, isBlocking, normalizeSeverity, sortIssues } from '../internal/forms-core';
 import type { FormIssue, FormSeverity } from '../internal/forms-core';
 
@@ -130,11 +130,6 @@ export class ErrorSummary extends Component<ErrorSummarySignature> {
   get role(): string | undefined {
     return this.args.announce ? 'alert' : undefined;
   }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- icons are
-  // resolved dynamically from the registry, which is any-typed by design
-  get glyph(): any {
-    return iconFor('circle-alert');
-  }
 
   claimFocus = modifier((el: HTMLElement) => {
     if (this.args.form?.takeSummaryFocus()) {
@@ -158,16 +153,12 @@ export class ErrorSummary extends Component<ErrorSummarySignature> {
         ...attributes
       >
         <div class='pretui-error-summary-head'>
-          {{#let this.glyph as |Glyph|}}
-            {{#if Glyph}}
-              <Glyph
-                class='pretui-error-summary-glyph'
-                width='15'
-                height='15'
-                role='presentation'
-              />
-            {{/if}}
-          {{/let}}
+          <ErrorCircle
+            class='pretui-error-summary-glyph'
+            width='15'
+            height='15'
+            role='presentation'
+          />
           <div
             class='pretui-error-summary-title'
             role='heading'
@@ -236,17 +227,10 @@ export class ErrorSummary extends Component<ErrorSummarySignature> {
           align-items: center;
           gap: 7px;
           min-width: 0;
-          /* the glyph shares the title's color: the hue alone is too dark on
-             the dark theme's tint */
-          color: color-mix(
-            in oklch,
-            var(--foreground) 45%,
-            var(--pretui-issue-hue)
-          );
+          color: var(--destructive-ink);
         }
         .pretui-error-summary-glyph {
           flex: none;
-          --icon-color: currentColor;
         }
         .pretui-error-summary-title {
           font-size: var(--text-ui-md, 12.5px);
@@ -264,22 +248,16 @@ export class ErrorSummary extends Component<ErrorSummarySignature> {
           gap: 3px;
         }
         .pretui-error-summary-row {
-          --pretui-issue-hue: var(--pretui-issue-error, var(--destructive));
           font-size: var(--text-ui-sm, 11.5px);
           line-height: 17px;
-          color: color-mix(
-            in oklch,
-            var(--foreground) 22%,
-            var(--pretui-issue-hue)
-          );
+          color: var(--destructive-ink);
           list-style: disc;
         }
         .pretui-error-summary-row[data-severity='warning'] {
-          --pretui-issue-hue: var(--pretui-issue-warning, var(--warning, var(--boxel-warning)));
           color: var(--warning-ink);
         }
         .pretui-error-summary-row[data-severity='info'] {
-          --pretui-issue-hue: var(--pretui-issue-info, var(--pretui-info, var(--boxel-blue)));
+          color: var(--info-ink);
         }
         .pretui-error-summary-link {
           padding: 0;
