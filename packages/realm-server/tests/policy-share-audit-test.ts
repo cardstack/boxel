@@ -6,6 +6,7 @@ import type { SuperTest, Test } from 'supertest';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import {
+  getOrCreateUser,
   POLICY_AUDIT_CONFIRMATION_HEADER,
   POLICY_OPENS_SHARES_CODE,
   rri,
@@ -55,6 +56,15 @@ import {
   mintKeyWriteTicket,
   type KeyWriteAction,
 } from '../lib/user-keys.ts';
+import { READ_CARD_TOOL_NAME } from '@cardstack/mcp-server/src/tools/read-card';
+import { UPDATE_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/update-cards';
+import {
+  MCP_RESOURCE_PATH,
+  boxelApiResource,
+  buildRegistry,
+} from '../lib/oauth-provider/registry.ts';
+import { mintOAuthToken } from './helpers/oauth-provider-flow.ts';
+import { testOAuthProviderConfig } from './helpers/oauth-provider.ts';
 
 // ============================================================================
 // A policy change that opens shared keys to people who aren't signed in is
@@ -65,9 +75,13 @@ import {
 // would open either operation to visitors — of the policy card, or of the
 // team realm's `realm.json` pointing at another card — is refused with the
 // list of shares it opens, and saved once it carries that list's
-// confirmation. Each listed share's owner then has a notice.
+// confirmation. Each listed share's owner then has a notice. An OAuth app's
+// write is audited the same way: a Boxel API token's save lands once it
+// carries the confirmation, and an `/mcp` connection, which has no way to send
+// one, is refused.
 // ============================================================================
 
+const ORIGIN = 'http://127.0.0.1:4444';
 const TEAM = 'http://127.0.0.1:4444/policy-share-audit-team/';
 const ORG = 'http://127.0.0.1:4444/policy-share-audit-org/';
 const TEAM_POLICY = `${ORG}policies/team`;
@@ -206,6 +220,8 @@ module(basename(import.meta.filename), function (hooks) {
       publisher,
       runner,
       matrixURL,
+      clientAddress: { trustedProxyHops: 0, infraAddresses: [] },
+      oauthProvider: testOAuthProviderConfig(),
     });
     server = result.testRealmHttpServer;
     request = supertest(server);
@@ -529,6 +545,92 @@ module(basename(import.meta.filename), function (hooks) {
       ],
       'the owner of a key that doesn’t is told the realm wants visitors to use it',
     );
+  });
+
+  // An OAuth access token for `user`, as the provider stores one, for the
+  // resource at `resource`.
+  async function oauthToken(user: string, resource: string) {
+    let {
+      user: { id: userId },
+    } = await getOrCreateUser(dbAdapter, user);
+    return (await mintOAuthToken(dbAdapter, { userId, resource })).token;
+  }
+
+  test('a Boxel API token’s save is audited, and lands once it carries the confirmation', async function (assert) {
+    await shareBoth();
+    let token = await oauthToken(
+      ORG_ADMIN,
+      boxelApiResource(buildRegistry(ORIGIN), ORIGIN).id,
+    );
+    let opened = policy(['forecast', 'alerts']);
+    let save = (confirmation?: string) => {
+      let req = request
+        .post(`${new URL(ORG).pathname}policies/team.json`)
+        .set('Host', new URL(ORIGIN).host)
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', `Bearer ${token}`);
+      if (confirmation) {
+        req = req.set(POLICY_AUDIT_CONFIRMATION_HEADER, confirmation);
+      }
+      return req.send(opened);
+    };
+    let refused = await save();
+    assert.strictEqual(refused.status, 409, refused.text);
+    let audit = auditOf(refused);
+    assert.ok(audit, 'the refusal carries the audit');
+    assert.strictEqual(
+      await stored(org, 'policies/team.json'),
+      policy(),
+      'nothing is written',
+    );
+    let saved = await save(audit!.confirmation);
+    assert.strictEqual(saved.status, 204, saved.text);
+    assert.strictEqual(await stored(org, 'policies/team.json'), opened);
+  });
+
+  test('an /mcp connection’s save that opens shares is refused, since it has no way to confirm', async function (assert) {
+    await shareBoth();
+    let token = await oauthToken(ORG_ADMIN, `${ORIGIN}${MCP_RESOURCE_PATH}`);
+    let callTool = (name: string, args: Record<string, unknown>) =>
+      request
+        .post(MCP_RESOURCE_PATH)
+        .set('Host', new URL(ORIGIN).host)
+        .set('Accept', 'application/json, text/event-stream')
+        .set('Content-Type', 'application/json')
+        .set('MCP-Protocol-Version', '2025-06-18')
+        .set('Authorization', `Bearer ${token}`)
+        .send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name, arguments: args },
+          }),
+        );
+    let read = await callTool(READ_CARD_TOOL_NAME, { url: TEAM_POLICY });
+    let { contentVersion } = read.body.result.structuredContent;
+    let response = await callTool(UPDATE_CARDS_TOOL_NAME, {
+      workspace: ORG,
+      updates: [
+        {
+          path: 'policies/team',
+          attributes: JSON.parse(policy(['forecast', 'alerts'])).data
+            .attributes,
+          contentVersion,
+        },
+      ],
+    });
+    assert.strictEqual(response.status, 200, response.text);
+    assert.true(
+      response.body.result.isError,
+      JSON.stringify(response.body.result.structuredContent),
+    );
+    assert.strictEqual(
+      await stored(org, 'policies/team.json'),
+      policy(),
+      'nothing is written',
+    );
+    assert.deepEqual(await notices(OWNER), [], 'and nobody is told');
   });
 
   test('a confirmation confirms only the list it was given', async function (assert) {

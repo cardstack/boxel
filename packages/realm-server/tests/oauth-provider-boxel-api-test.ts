@@ -602,7 +602,12 @@ module(basename(import.meta.filename), function (hooks) {
       try {
         // Each goes as a source write, as boxel-cli sends files. The card is
         // built from the base CardDef, so its write waits on no definition
-        // the module's write has yet to build.
+        // the module's write has yet to build. This realm's cards can't be
+        // indexed, and a policy compiles from its card's index row, so this
+        // proves the writes are admitted, not that a grant they add takes
+        // effect; `mcp-refusals-test.ts` proves that ("a grant the realm's
+        // owner adds through a boxel:write connection admits its user on the
+        // next call").
         let writes: [string, string][] = [
           ['/open-policy.gts', policyModule],
           [

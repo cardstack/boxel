@@ -121,6 +121,7 @@ import {
   setupDB,
   setupTestDatabaseTemplate,
   testPort,
+  waitUntil,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import {
@@ -912,6 +913,142 @@ module(basename(import.meta.filename), function (hooks) {
           await realm.write('realm.json', configBefore);
         }
       }
+    });
+
+    test("a grant the realm's owner adds through a boxel:write connection admits its user on the next call", async function (assert) {
+      let owner = await tokenFor(OWNER, 'boxel:read boxel:write');
+      let stranger = await tokenFor(STRANGER, 'boxel:read');
+      let workspace = realmURLOf('policy');
+      let realm = started!.realms.policy;
+      let policyBefore = await realm.operationCore.readFileAsText(
+        'policies/realm.json',
+      );
+      try {
+        let before = await readCard(stranger.token, 'policy');
+        assert.true(before.isError, 'the policy grants the stranger nothing');
+
+        let read = await callTool(owner.token, READ_CARD_TOOL_NAME, {
+          url: `${workspace}policies/realm`,
+        });
+        let { contentVersion, attributes } = read.body.result.structuredContent;
+        let [rule] = attributes.rules;
+        let response = await callTool(owner.token, UPDATE_CARDS_TOOL_NAME, {
+          workspace,
+          updates: [
+            {
+              path: 'policies/realm',
+              attributes: {
+                rules: [
+                  {
+                    targetType: rule.targetType,
+                    grants: [
+                      ...rule.grants,
+                      {
+                        operation: 'read',
+                        where: `actor() == "${STRANGER}"`,
+                      },
+                    ],
+                  },
+                ],
+              },
+              contentVersion,
+            },
+          ],
+        });
+        assert.notOk(
+          (response.body.result as ToolAnswer).isError,
+          JSON.stringify(response.body.result?.structuredContent),
+        );
+
+        // The compiled policy follows the policy card's index, which the
+        // update moves.
+        let after = await waitUntil(
+          async () => {
+            let answer = await readCard(stranger.token, 'policy');
+            return answer.isError ? undefined : answer;
+          },
+          {
+            timeout: 30000,
+            timeoutMessage: 'the stranger is never admitted',
+          },
+        );
+        assert.strictEqual(
+          after?.structuredContent?.attributes?.firstName,
+          'Mango',
+          'the stranger reads the card the new grant opens',
+        );
+      } finally {
+        if (policyBefore !== undefined) {
+          await realm.write('policies/realm.json', policyBefore);
+        }
+      }
+    });
+
+    test('a boxel:write connection of a user whom only the policy lets write changes neither the policy card nor realm.json (ADR 024 §1.3)', async function (assert) {
+      let owner = await tokenFor(OWNER, 'boxel:read boxel:write');
+      let { token } = await tokenFor(APP_USER, 'boxel:read boxel:write');
+      let workspace = realmURLOf('policy');
+      let realm = started!.realms.policy;
+      let policyBefore = await realm.operationCore.readFileAsText(
+        'policies/realm.json',
+      );
+      let configBefore = await realm.operationCore.readFileAsText('realm.json');
+
+      // The versions a write sends back, as the owner reads them, since the
+      // app's user may read neither file.
+      let read = await callTool(owner.token, READ_CARD_TOOL_NAME, {
+        url: `${workspace}policies/realm`,
+      });
+      let { contentVersion } = read.body.result.structuredContent;
+      let fetched = await callTool(owner.token, FETCH_TOOL_NAME, {
+        id: `${workspace}realm.json`,
+      });
+      let configEtag = fetched.body.result.structuredContent.metadata.etag;
+
+      let writes: [string, string, Record<string, unknown>][] = [
+        [
+          'an update of the policy card',
+          UPDATE_CARDS_TOOL_NAME,
+          {
+            workspace,
+            updates: [
+              {
+                path: 'policies/realm',
+                attributes: { rules: [] },
+                contentVersion,
+              },
+            ],
+          },
+        ],
+        [
+          "an edit of realm.json's policy",
+          EDIT_FILE_TOOL_NAME,
+          {
+            workspace,
+            path: 'realm.json',
+            etag: configEtag,
+            edits: [{ oldText: '"policy"', newText: '"formerPolicy"' }],
+          },
+        ],
+      ];
+      for (let [label, name, args] of writes) {
+        let response = await callTool(token, name, args);
+        let answer = response.body.result as ToolAnswer;
+        assert.true(
+          answer.isError,
+          `${label} is refused: ${JSON.stringify(answer.structuredContent)}`,
+        );
+      }
+      assert.strictEqual(
+        await realm.operationCore.readFileAsText('policies/realm.json'),
+        policyBefore,
+        'the policy card is unchanged',
+      );
+      assert.strictEqual(
+        await realm.operationCore.readFileAsText('realm.json'),
+        configBefore,
+        'realm.json is unchanged',
+      );
     });
   });
 
