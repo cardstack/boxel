@@ -101,9 +101,10 @@ A converted definition has nothing left for the codemod to do. That doesn't prom
 
 ### Guard what can be empty
 
-A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The report lists the converted fields where that happens, in two sections:
+A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The report lists the converted fields where that happens, in three sections:
 
 - **Fields that give a wrong value when an input is empty.** The formula gives a date, a number or an order that looks right, such as 1970 for `new Date(this.due)`. Guard every one before `--write`.
+- **Lists and compound values that become null when an input is empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list, or a new instance of a compound type such as `Money`. The formula gives `null`, and code that loops over the field or reads a property of it can fail. Guard every one before `--write`, as in `this.friend?.pets ?? []` or `this.friend?.price ?? new Money()`.
 - **Fields that say "null" when an input is empty.** The text says "null" where it said "undefined". Guard the ones whose text people read.
 
 The report shows the guard for each kind. "Because of" a file means a shared function there converts the value, so guard it in that function or in the call. In the JSON the list is `differsWhenEmpty`, on each field.
@@ -116,13 +117,7 @@ A field whose code already handles the empty value, with `??`, a condition or an
 - a test held in a variable, such as `const has = !!this.price`;
 - a `case` of a `switch`.
 
-**The report doesn't list a computed list or compound field that can be empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list for `containsMany` and `linksToMany`, and a new instance for a `contains` of a compound type such as `Money`. The formula gives `null`, and code that then loops over the field or reads a property of it fails. Look for these yourself, and guard each one whose source can be empty:
-
-- `this.friend?.pets ?? []` for a list;
-- `this.friend?.price ?? new Money()` for a compound field;
-- `return [];` or `return new Money();` in place of a bare `return;`, which gives `undefined` too.
-
-The two sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
+The three sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
 
 A guard also changes what the field gives today for an empty value, so pick the value its readers should see, and list the guarded fields in the pull request. Then do the dry run again.
 
