@@ -16,6 +16,7 @@ import {
   enqueueCodemodDryRuns,
   type CodemodDryRunArgs,
 } from '../jobs/codemod-dry-run.ts';
+import { limiter } from '../limiter.ts';
 import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
 import { heartbeatJob, throwIfJobReleased } from '../queue.ts';
@@ -228,30 +229,6 @@ async function dryRun(
       }),
   });
   return { skipReason: null, report };
-}
-
-// Runs at most `max` of the functions it is given at once, in the order given.
-function limiter(max: number) {
-  let running = 0;
-  let waiting: (() => void)[] = [];
-  return async function <T>(run: () => Promise<T>): Promise<T> {
-    if (running >= max) {
-      // Whoever ends hands its place over, so `running` stays as it is.
-      await new Promise<void>((resolve) => waiting.push(resolve));
-    } else {
-      running++;
-    }
-    try {
-      return await run();
-    } finally {
-      let next = waiting.shift();
-      if (next) {
-        next();
-      } else {
-        running--;
-      }
-    }
-  };
 }
 
 function stateOf(

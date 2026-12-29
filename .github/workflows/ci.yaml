@@ -270,6 +270,9 @@ jobs:
               # (`lib/mcp-docs.ts`).
               - '.claude-plugin/marketplace.json'
               - 'packages/boxel-cli/scripts/boxel-skills.mts'
+              # `scripts/codemod-bxl.ts` signs in to a local realm server with
+              # the CLI's profile.
+              - 'packages/boxel-cli/src/lib/profile-manager.ts'
               - 'packages/postgres/**'
               - 'packages/pretui/**'
               - 'packages/realm-historian/**'

@@ -1,10 +1,11 @@
 ---
 name: bxl-codemod
 description: >-
-  Convert the JavaScript `computeVia` fields of a realm whose files are on this
-  machine to BXL formulas with `mise run codemod:bxl`: a realm checked into a
-  repo, such as `packages/experiments-realm` or a boxel-catalog checkout, or a
-  workspace synced with the Boxel CLI. Covers finding the realms to convert, the
+  Convert the JavaScript `computeVia` fields of a realm on this machine to BXL
+  formulas with `mise run codemod:bxl`: a realm checked into a repo, such as
+  `packages/experiments-realm` or a boxel-catalog checkout, a workspace synced
+  with the Boxel CLI, or, by its URL, a realm the local dev stack serves that
+  is in no checkout. Covers finding the realms to convert, the
   dry run and its report, mapping the other realms the modules import
   (`--map`), guarding fields whose value would change when an input is empty,
   writing the result (`--write`, `--allow-dirty`), what to do about
@@ -20,7 +21,12 @@ description: >-
 
 **Rollout stage:** this skill applies to stages 1 (shadow) and 2 (Node with browser fallback) of the Indexing Speed Up rollout. The browser runs both JavaScript and BXL computed fields in both, so a partly converted realm works. [`docs/card-definition-syntax.md`](../../../docs/card-definition-syntax.md#which-rollout-stage-this-describes) says which stage is current and what a field left in JavaScript means in each. In stage 3, cards that use one become error rows.
 
-`mise run codemod:bxl` rewrites each JavaScript `computeVia` it can translate as a formula in place, adds BXL versions of the shared functions those fields call, and comments what it can't convert. It reads files on this machine and needs no running stack. It never calls a realm server: a deployed realm is converted by the platform, not from here.
+`mise run codemod:bxl` rewrites each JavaScript `computeVia` it can translate as a formula in place, adds BXL versions of the shared functions those fields call, and comments what it can't convert. Give it one of two things:
+
+- **A directory** on this machine. It needs no running stack.
+- **The URL of a realm that a realm server on this machine serves**, for a dev-stack realm that isn't in a checkout. It reads and writes the realm through its API.
+
+It refuses the URL of a deployed realm. The platform converts those, not this task.
 
 ## 1. Find the realm
 
@@ -29,12 +35,25 @@ A realm's root is a directory with a `realm.json`, or the `.boxel-sync.json` the
 ```sh
 git ls-files '*realm.json'                     # realms checked into this repo
 grep -rl --include='*.gts' computeVia <directory>
+BOXEL_PROFILE=<id> boxel realm list            # realms a local stack serves
 ```
 
 - **Leave `packages/base` as it is.** It is platform code, not a realm to convert.
 - **Leave a card that exists to show or test a JavaScript `computeVia`.** The task has no option to skip a file, so restore it after writing, and say so in the pull request.
 - **The task reads files, not cards written as strings inside test files.**
 - **boxel-catalog is its own repo.** Convert a checkout of it in a pull request there, after loading `catalog-pairing`. `packages/catalog/contents` is a clone that boxel's git ignores.
+
+### A realm the dev stack serves
+
+Use the URL only for a realm that is in no directory you keep, such as a workspace you made in the local app. When the realm is served from a checkout, as `https://localhost:4201/experiments/` is, convert the directory instead: git can then undo the change.
+
+```sh
+mise run codemod:bxl -- https://localhost:4201/<user>/<realm>/ --profile <id>
+```
+
+- **It signs in with the Boxel CLI's profile:** the one `--profile` or `BOXEL_PROFILE` names, or else the active one. The profile must be for the realm server that serves the realm. `boxel profile list` shows the profiles you have, and `boxel profile add` makes one. The task never asks for a token or prints one.
+- **The user needs `write` on the realm** for `--write`, and `read` for a dry run.
+- **Give the realm's root,** not a directory in it.
 
 ### A synced workspace
 
@@ -59,6 +78,8 @@ Nothing is written without `--write`. The report goes to stdout, as Markdown or 
 - **A directory inside a realm** converts only the modules in it, as part of that realm. The rest of the realm is read and never changed. A directory in no realm is refused.
 - **Left alone:** files that `.gitignore` or `.boxelignore` ignore, `node_modules`, directories whose name starts with a dot, symbolic links, and a realm nested in the directory, which stderr names. Convert that one by itself.
 
+With a realm's URL, the modules are the ones the realm lists, which leaves out what its `.gitignore` and `.boxelignore` ignore.
+
 ### Map the other realms
 
 A field that calls a function from another realm can be judged only when the codemod can read that realm. The base, openrouter and Pret UI realms are read from this repo. Give a directory for each other one, by the realm's prefix or URL as the imports spell it:
@@ -75,6 +96,8 @@ mise run codemod:bxl -- ../boxel-catalog --map @cardstack/catalog/=../boxel-cata
 ```
 
 A synced workspace's own address comes from its `.boxel-sync.json`. With neither, the report calls the realm `https://realm.invalid/<directory>/`, which affects nothing else.
+
+With a realm's URL, a realm you don't map is read from the same machine's realm servers when the profile's user can read it, so most need no `--map`.
 
 Mapped realms are only read. Use a checkout at the revision the realm runs against: the codemod trusts what it finds there.
 
@@ -125,6 +148,16 @@ mise run codemod:bxl -- packages/experiments-realm --write
 A synced workspace often has no commit to go back to. Copy the directory before you write. Outside a git checkout nothing is checked, and in a directory a checkout ignores you need `--allow-dirty`.
 
 The codemod doesn't format what it writes. Run Prettier on the changed files, and then the codemod again: it should say "Nothing to change".
+
+### Writing to a realm by its URL
+
+`--write` sends every changed file in one request, so the realm's history has one revision to undo and the realm indexes once. `--allow-dirty` doesn't apply.
+
+**Keep a copy first,** with `boxel realm pull <realm URL> <directory>`: a local stack may not record history.
+
+**A file that changed after the codemod read it is left alone,** and named on stderr as "Left alone". Files that need a change to it keep their JavaScript too. Run the task again to convert them. The check comes just before the write, so an edit that lands in the moment between the two is overwritten: don't convert a realm while someone is saving to it.
+
+To handle the comments and lint the result, pull the realm and work on the files as a synced workspace.
 
 ## 5. Handle each comment
 
