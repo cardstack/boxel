@@ -453,5 +453,55 @@ export class Person extends CardDef {
       assert.strictEqual(response.status, 200, 'the later change is indexed');
       assert.strictEqual(response.body.data.attributes.firstName, 'Mango');
     });
+
+    test('a change that fails to index in a realm that still exists is logged and the next change is indexed', async function (assert) {
+      let realmDir = join(dir.name, 'realm_server_1', 'test');
+      let unhandled: unknown[] = [];
+      let onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+      // The realm keeps its permissions; only the first change's indexing
+      // fails.
+      let ownerLookup = testRealm.getRealmOwnerUserId;
+      let failed = false;
+      testRealm.getRealmOwnerUserId = async function (this: Realm) {
+        if (!failed) {
+          failed = true;
+          throw new Error('indexing failed');
+        }
+        return await ownerLookup.call(this);
+      };
+      try {
+        writeJSONSync(join(realmDir, 'pear.json'), {
+          data: {
+            attributes: { firstName: 'Pear' },
+            meta: { adoptsFrom: { module: './person', name: 'Person' } },
+          },
+        });
+        await waitUntil(async () => failed, {
+          timeout: 20_000,
+          timeoutMessage: 'the first change never reached indexing',
+        });
+        await testRealm.flushUpdateEvents();
+        assert.deepEqual(unhandled, [], 'no unhandled rejection');
+      } finally {
+        testRealm.getRealmOwnerUserId = ownerLookup;
+        process.off('unhandledRejection', onUnhandled);
+      }
+
+      realmEventTimestampStart = Date.now();
+      writeJSONSync(join(realmDir, 'mango.json'), {
+        data: {
+          attributes: { firstName: 'Mango' },
+          meta: { adoptsFrom: { module: './person', name: 'Person' } },
+        },
+      });
+      await waitForFileChange('added', 'mango.json');
+      await testRealm.flushUpdateEvents();
+      let response = await request
+        .get('/mango')
+        .set('Accept', 'application/vnd.card+json');
+      assert.strictEqual(response.status, 200, 'the later change is indexed');
+      assert.strictEqual(response.body.data.attributes.firstName, 'Mango');
+    });
   });
 });
