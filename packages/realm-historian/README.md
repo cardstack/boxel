@@ -190,6 +190,14 @@ UPDATE realm_history_state SET sweep_requested_at = now()
 WHERE realm_id = '<realm id>';
 ```
 
+A walk of a realm with no HEAD writes the initial snapshot as one pack
+(`src/pack-writer.ts`) instead of a loose object per file. Every file is new
+then, and on a shared file system each loose object costs its own file,
+fsync and rename, and its first maintenance pass would read and delete them
+all again. The pack goes into `objects/pack` just before HEAD moves to the
+snapshot. A walk that is dropped removes its unfinished pack, and one a crash
+leaves is a `tmp_` file that `git prune` removes once it is an hour old.
+
 At most two walks run at once in a task. A walk that fails doesn't stall the
 realm: a scan's sweep is moved past, an initial snapshot is skipped, and
 either one sets `sweep_requested_at` for the daily sweep's schedule to pick
@@ -329,8 +337,9 @@ unless the kind stalls the realm on failure.
 
 ## Maintenance
 
-The recorder writes every object loose, and captures every write, including
-intermediate states that no revision keeps. `src/maintenance.ts` keeps each
+The recorder writes every object loose, except an initial snapshot's, which
+it writes as one pack, and captures every write, including intermediate
+states that no revision keeps. `src/maintenance.ts` keeps each
 repo small and fast to read, as two kinds of background work:
 
 - `maintain` runs a pass once a realm has committed nothing for 5 minutes

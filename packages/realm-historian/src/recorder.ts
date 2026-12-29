@@ -114,7 +114,9 @@
 // since a full queue holds up every realm the task records; either way the
 // job counts as not having run. A job in the queue is skipped the same way
 // while a sweep is under way: the sweep's objects are loose and no revision
-// reaches them until it commits, so maintenance would prune them. A job can
+// reaches them until it commits, so maintenance would prune them. An initial
+// snapshot's walk writes its objects to a pack instead (`pack-writer.ts`),
+// which goes into the repo just before HEAD moves to the snapshot. A job can
 // run outside the queue instead (`BackgroundJob.outsideQueue`): it runs
 // whether or not the realm has events in hand, and reaches the queue only
 // through a sweep it asks for.
@@ -141,6 +143,7 @@ import {
   type Identity,
 } from './git-objects.ts';
 import { EMPTY_TREE_ID, HeadTree, type FileEntry } from './head-tree.ts';
+import { PackWriter } from './pack-writer.ts';
 import {
   closedByClock,
   decide,
@@ -410,6 +413,9 @@ interface Walk extends WalkResult {
   since: ReadPosition;
   startedAt: number;
   endedAt: number;
+  // The pack an initial snapshot's walk wrote its objects to, which its
+  // revision's trees and commit go to as well.
+  pack?: PackWriter;
 }
 
 // A sweep under way: walking, or waiting to commit.
@@ -794,6 +800,8 @@ export class Recorder implements ManagedRecorder {
     this.#captured = [];
     this.#closed = [];
     this.#open = undefined;
+    this.#abandon(this.#scanSweep);
+    this.#abandon(this.#sweep);
     this.#scanSweep = undefined;
     this.#sweep = undefined;
     this.#outsideAbort.abort();
@@ -1166,6 +1174,7 @@ export class Recorder implements ManagedRecorder {
       comparePositions(this.#scanSweep.scan, this.#cursor) <= 0
     ) {
       // Another writer recorded the scan.
+      this.#abandon(this.#scanSweep);
       this.#scanSweep = undefined;
     }
     this.#open = undefined;
@@ -1486,14 +1495,24 @@ export class Recorder implements ManagedRecorder {
       await initRepo(this.#gitDir);
       await this.#hook('walk');
       let started = performance.now();
-      let result = await walkRealm({
-        directory: realm.directory,
-        store: this.#store,
-        recorded,
-        sizeOnlyAboveBytes: this.#sizeOnlyAbove,
-        sizeOnlyThresholdBytes: this.#sizeOnlyThreshold,
-        signal,
-      });
+      // A realm with no HEAD has every file to write, so its snapshot is
+      // written as one pack rather than a loose object per file.
+      let pack = this.#head ? undefined : await PackWriter.create(this.#gitDir);
+      let result: WalkResult;
+      try {
+        result = await walkRealm({
+          directory: realm.directory,
+          store: pack ?? this.#store,
+          recorded,
+          sizeOnlyAboveBytes: this.#sizeOnlyAbove,
+          sizeOnlyThresholdBytes: this.#sizeOnlyThreshold,
+          signal,
+        });
+        await pack?.pause();
+      } catch (error) {
+        await pack?.discard();
+        throw error;
+      }
       let [{ now }] = await this.#query(
         `SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
         [],
@@ -1524,6 +1543,7 @@ export class Recorder implements ManagedRecorder {
         since,
         startedAt: Number(state.now),
         endedAt: Number(now),
+        ...(pack ? { pack } : {}),
       };
     } finally {
       release();
@@ -1592,6 +1612,7 @@ export class Recorder implements ManagedRecorder {
       // Nothing to record, and nothing for the HEAD check to change. A
       // background sweep records when it ran; an initial snapshot leaves the
       // realm's first revision to go first, and the daily sweep to follow.
+      this.#abandon(pending);
       this.#sweep = undefined;
       this.#snapshotTried = true;
       if (pending.forJob) {
@@ -1623,6 +1644,7 @@ export class Recorder implements ManagedRecorder {
       // Another writer moved HEAD, which makes the walk stale.
       log.info(`dropped a sweep of ${realm.url}: another writer moved HEAD`);
     }
+    this.#abandon(pending);
     if (this.#sweep === pending) {
       this.#sweep = undefined;
     }
@@ -1637,6 +1659,7 @@ export class Recorder implements ManagedRecorder {
     let [scan] = group.events;
     let pending = this.#scanSweep;
     if (!pending?.scan || comparePositions(pending.scan, scan.position) !== 0) {
+      this.#abandon(pending);
       this.#scanSweep = this.#startWalk({
         scan: scan.position,
         forJob: false,
@@ -1663,6 +1686,7 @@ export class Recorder implements ManagedRecorder {
     }
     await this.#hook('commit');
     if (await this.#syncWithRepo()) {
+      this.#dropPackedWalk(pending);
       this.#regroup();
       return 'regrouped';
     }
@@ -1672,6 +1696,7 @@ export class Recorder implements ManagedRecorder {
         cursor: scan.position,
       })) === 'regrouped'
     ) {
+      this.#dropPackedWalk(pending);
       return 'regrouped';
     }
     if (this.#scanSweep === pending) {
@@ -1680,6 +1705,24 @@ export class Recorder implements ManagedRecorder {
     this.#finish(group);
     log.debug(`recorded the scan event ${scan.event.seq} of ${realm.url}`);
     return 'committed';
+  }
+
+  // Removes the unfinished pack of a sweep that won't be recorded.
+  #abandon(pending: PendingSweep | undefined): void {
+    let pack = pending?.walk?.pack;
+    if (pack) {
+      this.#track(pack.discard());
+    }
+  }
+
+  // HEAD moved before a scan's walk was recorded. A walk written as a pack
+  // is recorded only as a realm's first revision, and its pack may already
+  // be finished, so the scan walks the realm again.
+  #dropPackedWalk(pending: PendingSweep): void {
+    if (pending.walk?.pack && this.#scanSweep === pending) {
+      this.#abandon(pending);
+      this.#scanSweep = undefined;
+    }
   }
 
   // A walk failed. A failure that ends the task does; otherwise the caller
@@ -1736,13 +1779,15 @@ export class Recorder implements ManagedRecorder {
       }
     }
     let started = performance.now();
-    let tree = await this.#tree.apply(this.#store, changes);
+    let store = walk.pack ?? this.#store;
+    let tree = await this.#tree.apply(store, changes);
     let net = netChanges(this.#tree, tree, changes.keys()).sort((a, b) =>
       a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
     );
     let kept = leftOut > 0 ? `, ${leftOut} left to later events` : '';
     let lastSweptAt = walk.startedAt;
     if (net.length === 0) {
+      await walk.pack?.discard();
       await this.#hook('cursor');
       await this.#persist({
         cursor,
@@ -1789,7 +1834,14 @@ export class Recorder implements ManagedRecorder {
       tree,
       author,
       buildMessage(revisionMessage({ subject }), trailers),
+      store,
     );
+    if (walk.pack) {
+      // Git sees none of the pack's objects until it is in place, so it goes
+      // in before HEAD can reach them.
+      let name = await walk.pack.finish();
+      log.info(`wrote the snapshot of ${realm.url} as ${name}`);
+    }
     if (!(await this.#moveHead(commit))) {
       this.#regroup();
       return 'regrouped';
@@ -2192,11 +2244,12 @@ export class Recorder implements ManagedRecorder {
     tree: HeadTree,
     author: Identity,
     message: string,
+    store: ObjectStore = this.#store,
   ): Promise<string> {
     if (tree.root === EMPTY_TREE_ID) {
-      await this.#store.writeTree([]);
+      await store.writeTree([]);
     }
-    let { id } = await this.#store.writeCommit({
+    let { id } = await store.writeCommit({
       tree: tree.root,
       parents: this.#head ? [this.#head] : [],
       author,

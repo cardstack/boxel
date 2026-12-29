@@ -128,9 +128,32 @@ module('recorder', (hooks) => {
         '',
         `${repo} passes git fsck --strict`,
       );
+      assert.deepEqual(
+        (await objectFiles(join(historyRoot, repo))).temporary,
+        [],
+        `a stopped recorder leaves no unfinished pack in ${repo}`,
+      );
     }
     await rm(root, { recursive: true, force: true });
   });
+
+  // How many loose objects and packs the repo holds, and the temporary
+  // files of packs not yet finished.
+  async function objectFiles(repo = gitDir) {
+    let objects = join(repo, 'objects');
+    let loose = 0;
+    for (let name of await readdir(objects)) {
+      if (/^[0-9a-f]{2}$/.test(name)) {
+        loose += (await readdir(join(objects, name))).length;
+      }
+    }
+    let pack = await readdir(join(objects, 'pack'));
+    return {
+      loose,
+      packs: pack.filter((name) => name.endsWith('.pack')).length,
+      temporary: pack.filter((name) => name.startsWith('tmp_')),
+    };
+  }
 
   async function holdLease(holder: string): Promise<void> {
     await database.db.execute(
@@ -2212,6 +2235,11 @@ module('recorder', (hooks) => {
         occurredAt: at(0),
       });
       await feed(target, [scan], past());
+      assert.deepEqual(
+        await objectFiles(),
+        { loose: 0, packs: 1, temporary: [] },
+        'the snapshot is written as one pack',
+      );
       let edit = await event({
         author: CREATOR,
         changes: [await put('README.md', '# Hello, world')],
@@ -2293,6 +2321,16 @@ module('recorder', (hooks) => {
       assert.strictEqual(subjectOf(snapshot), 'Initial snapshot');
       assert.strictEqual((await authorOf(snapshot.id)).name, 'boxel-system');
       assert.deepEqual(snapshot.changedPaths, ['a.json', 'dir/b.json']);
+      assert.deepEqual(
+        await objectFiles(),
+        { loose: 0, packs: 1, temporary: [] },
+        'the snapshot is written as one pack',
+      );
+      assert.strictEqual(
+        /^in-pack: (\d+)$/m.exec(await git(gitDir, 'count-objects', '-v'))?.[1],
+        '5',
+        'the pack holds the two files, both trees and the commit',
+      );
       assert.deepEqual(await state(), { cursorSeq: 0, head: snapshot.id });
       assert.deepEqual(Object.keys(await pathState()), [
         'a.json',

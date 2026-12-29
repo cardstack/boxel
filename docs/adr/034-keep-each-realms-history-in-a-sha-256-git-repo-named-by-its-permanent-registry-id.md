@@ -98,16 +98,17 @@ Code outside `@cardstack/realm-historian` MUST NOT write to a history repo. It
 MUST read one only through the package's `GitRealmHistoryReader`, which
 implements `RealmHistoryReader` from `packages/runtime-common/realm-history.ts`
 and runs in the realm server. The package MUST write each revision's objects
-itself, as loose objects in git's format. Each object MUST be durable before
-`refs/heads/main` reaches it: written to a temporary file, fsynced, and renamed
-into place. The package uses the `git` executable for ref updates, reads and
+itself, in git's format: a realm's initial snapshot as one pack with its
+index, and every other revision as loose objects. Each object MUST be durable
+before `refs/heads/main` reaches it: written to a temporary file, fsynced, and
+renamed into place, a pack before its index. The package uses the `git` executable for ref updates, reads and
 maintenance. A process that runs those commands MUST check when it starts that
 its `git` supports the SHA-256 object format. Without that support, it MUST NOT
 read or write history. Maintenance MUST NOT remove an object that
 `refs/heads/main` reaches. The package's tests MUST run `git fsck --strict`
 over every repo they produce. Measurement on EFS may call for one pack per
-commit in place of loose objects, which would change this section under ADR
-001 §1.6.
+commit in place of loose objects for every revision, which would change this
+section under ADR 001 §1.6.
 
 ## 2. Rationale
 
@@ -197,6 +198,15 @@ repos hold only paths relative to the realm, so they store no identifier that
 ADR 002 governs. The history operations accept card IDs, and they follow
 ADR 002 §1.2 and §1.3 when they turn those IDs into paths.
 
+An initial snapshot writes every file of a realm at once, and on EFS each
+loose object costs its own file, fsync and rename. In a December 2026 staging
+backfill, a realm of about 107,000 small files (85 MB) became as many loose
+objects, taking 445 MB on EFS. Its first maintenance pass then spent 18
+minutes packing them into 29 MB and deleting them, and the realm recorded
+nothing meanwhile. A pack is one file and its index, however many files the
+realm holds. Every later revision changes a few files, where a loose object
+each costs little, and maintenance packs them.
+
 ## 3. Considered options
 
 - **One SHA-256 repo per realm, named by registry id (chosen).**
@@ -246,6 +256,13 @@ ADR 002 §1.2 and §1.3 when they turn those IDs into paths.
   readable takes a checkpoint per commit, which is one pack per commit anyway.
   It also needs a process per realm, and puts git, not realm-historian, in
   control of fsync and ref updates.
+- **Writing an initial snapshot's pack through git**, with
+  `git index-pack --stdin` or a one-shot `git fast-import`. Git, not
+  realm-historian, would decide how the pack is made durable, as with the
+  long-lived `git fast-import` below. A pack's header holds its object count,
+  so `index-pack` could start only once the walk had staged every object
+  elsewhere. realm-historian writes the pack and its index itself, and its
+  tests check both with git.
 - **Writing objects with Rust and gix.** A commit's cost is EFS round trips,
   not hashing or compression, which Node already does natively. It would also
   add a second language outside ADR 018.
