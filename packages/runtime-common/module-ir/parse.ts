@@ -65,6 +65,14 @@ function hasTemplates(source: string): boolean {
 
 class TooDeep extends Error {}
 
+const TOO_DEEP_MESSAGE = `the module nests more than ${MAX_MODULE_NESTING} levels deep`;
+
+// Whether `ir` is of a module nested past `MAX_MODULE_NESTING`, which may be
+// valid code that only the limit keeps from being read.
+export function isNestedTooDeeply(ir: ModuleIR): boolean {
+  return ir.parseError?.message === TOO_DEEP_MESSAGE;
+}
+
 function isStackOverflow(error: unknown): boolean {
   return (
     error instanceof RangeError &&
@@ -93,10 +101,7 @@ export function parseModuleIRSync(moduleURL: string, source: string): ModuleIR {
     // limit, so a module past it gets the same parse error on any thread.
     let parseError =
       error instanceof TooDeep || isStackOverflow(error)
-        ? {
-            message: `the module nests more than ${MAX_MODULE_NESTING} levels deep`,
-            span: { start: 0, end: 0 },
-          }
+        ? { message: TOO_DEEP_MESSAGE, span: { start: 0, end: 0 } }
         : parseErrorOf(error, source);
     if (!parseError) {
       // Not a syntax error: the result would depend on the machine rather
