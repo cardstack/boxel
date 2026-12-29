@@ -2385,6 +2385,7 @@ A rising lag with flat render times (Σ `prerendered_html.diagnostics.totalElaps
 **Where it is stored.**
 
 - **`modules.indexer_version`**, beside `modules.builder`. A `builder = 'tab'` row (built by rendering the module in a prerender tab) always has `''`. A `builder = 'node'` row carries the version of the code that built it. A process reads only entries of its own version, so after a deploy that changes the version each module gets a new entry on its next build (see "Entries the Node builder wrote" below).
+- **`shadow_index.indexer_version`**, the version whose rows a shadow job compared with the browser's. The `node-index-diagnosis` skill says why a card's rows mismatched and at which path.
 - **`boxel_index`** has no such column yet. From stage 2, Node-built rows are planned to carry it in place of `host_shell_generation`.
 
 ```sql
