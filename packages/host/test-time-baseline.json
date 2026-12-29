@@ -1,15 +1,6 @@
 {
   "main": [
     {
-      "run": 51160562867,
-      "at": "2026-12-22T20:21:53Z",
-      "minutes": 184.3,
-      "slowestShard": 14.5,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
       "run": 51182861399,
       "at": "2026-12-22T22:09:56Z",
       "minutes": 179.9,
@@ -359,36 +350,18 @@
       "shards": 16,
       "runsOn": true,
       "indexCache": false
+    },
+    {
+      "run": 52507100961,
+      "at": "2026-12-29T11:05:24Z",
+      "minutes": 186.5,
+      "slowestShard": 14.6,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
     }
   ],
   "pullRequest": [
-    {
-      "run": 51623566151,
-      "at": "2026-12-24T16:20:26Z",
-      "minutes": 251.4,
-      "slowestShard": 19.9,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
-      "run": 51623639833,
-      "at": "2026-12-24T16:20:53Z",
-      "minutes": 205.2,
-      "slowestShard": 15.1,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": true
-    },
-    {
-      "run": 51624449382,
-      "at": "2026-12-24T16:25:45Z",
-      "minutes": 210.3,
-      "slowestShard": 15.2,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
     {
       "run": 51627294864,
       "at": "2026-12-24T16:43:08Z",
@@ -3021,6 +2994,33 @@
       "shards": 16,
       "runsOn": true,
       "indexCache": true
+    },
+    {
+      "run": 52485854787,
+      "at": "2026-12-29T08:54:36Z",
+      "minutes": 258.7,
+      "slowestShard": 20.6,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
+    },
+    {
+      "run": 52489110623,
+      "at": "2026-12-29T09:15:06Z",
+      "minutes": 249.8,
+      "slowestShard": 18.4,
+      "shards": 16,
+      "runsOn": false,
+      "indexCache": true
+    },
+    {
+      "run": 52490324026,
+      "at": "2026-12-29T09:22:32Z",
+      "minutes": 258.9,
+      "slowestShard": 21.1,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
     }
   ]
 }
