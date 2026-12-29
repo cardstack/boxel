@@ -753,7 +753,7 @@ const tests = Object.freeze({
       let requestContext = context();
       // The realm's own error: the `CardError` the routes threw, with what it
       // says beside its message.
-      let detail = 'An app connected with OAuth may not change the policy';
+      let detail = 'This caller may not write realm-policy.json';
       let thrown = new CardError(detail, { status: 403, title: 'Forbidden' });
       thrown.meta = { path: 'realm-policy.json' };
       assert.deepEqual(

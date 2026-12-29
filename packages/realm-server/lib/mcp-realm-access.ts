@@ -444,10 +444,8 @@ export function inProcessRealmAccess(
     // workspace the call names: the batch reaches the procedure as the
     // route's body carries it, so a batch the route would refuse is refused
     // here, all or nothing. It never waits for its index pass; a tool reads
-    // how indexing went separately (`indexingErrors`). An `/mcp` caller is
-    // always a signed-in OAuth caller, so the write is held to the
-    // policy-change guard (ADR 021 §1.6), and no confirmation or history
-    // header goes with it.
+    // how indexing went separately (`indexingErrors`). No confirmation or
+    // history header goes with it.
     atomicWrite: ({ realm, operations, writeId }, caller) =>
       runInRealm(host, realm, atomicWrite, caller, {
         input: ({ url }) => ({
@@ -526,9 +524,7 @@ export function inProcessRealmAccess(
     // Through the realm's own `execute`, as the card+source and octet-stream
     // writes are served, so the tool and the route write alike and refuse
     // alike for one user (ADR 057 §1.1). The realm holds the bytes to its
-    // own size limit for the file's kind, and an OAuth caller's write
-    // that would change what a realm's policy admits is refused `forbidden`
-    // (ADR 021 §1.6). `ifMatch` reaches the write as the route's `If-Match`
+    // own size limit for the file's kind. `ifMatch` reaches the write as the route's `If-Match`
     // does. The answer is where the file now is (where the card's type
     // declares its own `create`, where that minted the card), the version
     // the realm recorded for the bytes it holds, the one `readFile` reports.
@@ -615,9 +611,8 @@ export function inProcessRealmAccess(
     // `DELETE`s are served, so the tool and the route remove alike and refuse
     // alike for one user (ADR 057 §1.1). `ifMatch` reaches the removal as the
     // route's `If-Match` does: a card's validator (`readCard`'s `etag`) for a
-    // card, a file's version (`readFile`'s `version`) for a file. An OAuth
-    // caller's removal of what decides a realm's policy is refused
-    // `forbidden` (ADR 021 §1.6). A card's removal waits for its own index
+    // card, a file's version (`readFile`'s `version`) for a file. A card's
+    // removal waits for its own index
     // pass within the route's bound; a file's doesn't wait, and answers the
     // URL of the file it removed. Each carries the
     // connector's writeId as its client request id, the one `indexingErrors`
@@ -651,10 +646,8 @@ export function inProcessRealmAccess(
     // and refuses an entry that writes, and a write batch is cleared at
     // write, as the route's `QUERY` and `POST` are. The batch waits for its
     // own indexing within the route's bound, never skipping it, so an entry
-    // answers whether its indexing landed in time (`meta.indexPending`). An
-    // OAuth caller's write that would change what a realm's policy admits is
-    // refused `forbidden` (ADR 021 §1.6), and so is a batch holding a
-    // `callApi`. The batch carries the connector's writeId as its client
+    // answers whether its indexing landed in time (`meta.indexPending`). A
+    // batch holding a `callApi` is refused `forbidden`. The batch carries the connector's writeId as its client
     // request id, the one `indexingErrors` takes as `touchedBy`. A write
     // entry's `data.id` is answered as a URL: a realm registered under a
     // prefix answers its ids in prefix form (`@cardstack/catalog/…`), which

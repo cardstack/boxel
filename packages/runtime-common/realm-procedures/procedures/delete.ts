@@ -9,9 +9,8 @@
 // the realm ACL declined, applies an archived realm's seal once the gate has
 // decided, checks `If-Match` under the removal's own write lock, carries out
 // the `delete` the card's type declares where it declares one (such as a soft
-// delete), refuses an OAuth caller's removal of what decides a realm's policy
-// (ADR 021 §1.6), and commits it, staged in the run's overlay for an
-// automation run (ADR 027 §1.2). A card's removal waits for its own index
+// delete), and commits it, staged in the run's overlay for an automation run
+// (ADR 027 §1.2). A card's removal waits for its own index
 // pass only as long as the realm's bound allows; a file's doesn't wait. A
 // refusal it meets comes back as a `Refusal`, a card removal's own as
 // `card-write-refused` and a file removal's as `file-write-refused`; a

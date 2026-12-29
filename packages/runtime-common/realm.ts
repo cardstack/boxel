@@ -25,7 +25,6 @@ import {
   type AnonymousRateLimiter,
 } from './anonymous-rate-limiter.ts';
 import { resolveRangeHeader } from './http-range.ts';
-import { isPlainObject } from './is-plain-object.ts';
 import {
   awaitRealmIndexSettled,
   awaitWritesIndexed,
@@ -8523,169 +8522,6 @@ export class Realm {
     return audited.audit;
   }
 
-  // What an OAuth caller's commit would change about what a realm's policy
-  // admits, named for a person, or undefined when it changes nothing of that
-  // (ADR 021 §1.6): `realm.json`'s `policy`, `config` or type (its name, icon
-  // and the rest stay the caller's to edit, unless its type is a RealmConfig
-  // subclass, which may compute `config` from them), the card the policy pointer
-  // names, or any RealmPolicy card, as written or as the realm stores it,
-  // since a policy card here may govern another realm. Removing `realm.json`
-  // or such a card changes it too. A file only appended to is judged by its
-  // path alone.
-  async #oauthPolicyChange(
-    writes: Map<LocalPath, WriteContent>,
-    appended: LocalPath[],
-    deletes: LocalPath[],
-  ): Promise<string | undefined> {
-    for (let path of [...appended, ...deletes]) {
-      if (path === 'realm.json') {
-        return 'realm.json';
-      }
-      if (await this.#isPolicyCardPath(path)) {
-        return 'a policy card';
-      }
-    }
-    for (let [path, content] of writes) {
-      if (path === 'realm.json') {
-        if (await this.#changesRealmPolicySettings(content)) {
-          return "realm.json's policy or config";
-        }
-        continue;
-      }
-      if (!path.endsWith('.json')) {
-        continue;
-      }
-      if (
-        (await this.#isPolicyCardPath(path)) ||
-        (await this.#writesPolicyCard(
-          path,
-          await this.#writeContentText(content),
-        ))
-      ) {
-        return 'a policy card';
-      }
-    }
-    return undefined;
-  }
-
-  // Whether the card stored at `path` is the one the realm's policy pointer
-  // names, or a RealmPolicy card.
-  async #isPolicyCardPath(path: LocalPath): Promise<boolean> {
-    if (!path.endsWith('.json')) {
-      return false;
-    }
-    let policy = await this.getRealmPolicy();
-    if (policy) {
-      let cardURL = this.paths.fileURL(path.slice(0, -'.json'.length)).href;
-      try {
-        if (
-          new URL(this.#virtualNetwork.toURL(policy.card).href, this.url)
-            .href === cardURL
-        ) {
-          return true;
-        }
-      } catch {
-        // A pointer that names nothing protects no path.
-      }
-    }
-    let stored = (await this.readFileAsText(path))?.content;
-    return stored !== undefined && (await this.#writesPolicyCard(path, stored));
-  }
-
-  // Whether writing `content` as `realm.json` changes what the realm reads as
-  // its policy pointer or its config from what the realm stores. The file is
-  // a RealmConfig card document, so both are read from `data.attributes`. Its
-  // type (`data.meta.adoptsFrom`) counts too, since the indexed instance's
-  // `config` wins over the file's. A RealmConfig subclass can compute that
-  // `config` from any of the card's fields, so while the file names a type
-  // other than the base RealmConfig, any change to it counts. Content that
-  // isn't a JSON object changes them, since the realm would no longer read
-  // any of them.
-  async #changesRealmPolicySettings(content: WriteContent): Promise<boolean> {
-    type Settings = {
-      document: unknown;
-      policy: unknown;
-      config: unknown;
-      adoptsFrom: unknown;
-    };
-    let none: Settings = {
-      document: undefined,
-      policy: undefined,
-      config: undefined,
-      adoptsFrom: undefined,
-    };
-    let settingsOf = (text: string | undefined): Settings => {
-      if (text === undefined) {
-        return none;
-      }
-      let parsed: unknown = JSON.parse(text);
-      if (!isPlainObject(parsed)) {
-        throw new Error('realm.json is not a JSON object');
-      }
-      let member = (value: unknown): Record<string, unknown> =>
-        isPlainObject(value) ? value : {};
-      let data = member(parsed.data);
-      let attributes = member(data.attributes);
-      let meta = member(data.meta);
-      return {
-        document: parsed,
-        policy: attributes.policy,
-        config: attributes.config,
-        adoptsFrom: meta.adoptsFrom,
-      };
-    };
-    let nextText: string;
-    let next: Settings;
-    try {
-      nextText = await this.#writeContentText(content);
-      next = settingsOf(nextText);
-    } catch {
-      return true;
-    }
-    let currentText = (await this.readFileAsText('realm.json'))?.content;
-    let current: Settings;
-    try {
-      current = settingsOf(currentText);
-    } catch {
-      // A stored realm.json the realm can't read carries no policy, config or
-      // type to keep, so only a write that adds none of them leaves them as
-      // they are.
-      current = none;
-    }
-    if (
-      canonicalJSON(next.policy) !== canonicalJSON(current.policy) ||
-      canonicalJSON(next.config) !== canonicalJSON(current.config) ||
-      canonicalJSON(next.adoptsFrom) !== canonicalJSON(current.adoptsFrom)
-    ) {
-      return true;
-    }
-    return (
-      !this.#adoptsBaseRealmConfig(nextText) &&
-      canonicalJSON(next.document) !== canonicalJSON(current.document)
-    );
-  }
-
-  // Whether `realm.json`'s content names the base RealmConfig as its type,
-  // whose `config` is the file's own rather than computed.
-  #adoptsBaseRealmConfig(content: string): boolean {
-    let codeRef = this.#adoptedCodeRef('realm.json', content);
-    if (!codeRef) {
-      return false;
-    }
-    try {
-      return (
-        internalKeyFor(codeRef, undefined, this.#virtualNetwork) ===
-        internalKeyFor(
-          { module: rri('@cardstack/base/realm-config'), name: 'RealmConfig' },
-          undefined,
-          this.#virtualNetwork,
-        )
-      );
-    } catch {
-      return false;
-    }
-  }
-
   async #auditedContentOf(
     files: Map<LocalPath, WriteContent>,
     path: LocalPath,
@@ -8908,21 +8744,6 @@ export class Realm {
       // left to wait for here is a pass that registered after their last
       // re-check, not the bulk of a long pass.
       stageCursor?.mark('drain');
-    }
-    // An OAuth caller's commit is refused whole, before any byte is written,
-    // if it would change what a realm's policy admits (ADR 021 §1.6).
-    if (options?.policyAudit?.oauthCaller) {
-      let refusal = await this.#oauthPolicyChange(
-        files,
-        [...appends.keys()],
-        deletes,
-      );
-      if (refusal) {
-        throw new CardError(
-          `An app connected with OAuth may not change ${refusal}`,
-          { status: 403, title: 'Forbidden' },
-        );
-      }
     }
     // Audited once the drain has settled what the realm resolves against and
     // before any byte is written, so a refusal leaves the realm as it was.
@@ -10476,7 +10297,6 @@ export class Realm {
               policyAudit: policyAuditOptions(
                 call.policyAuditConfirmation,
                 requestContext.authenticatedUser,
-                { oauthCaller: Boolean(requestContext.oauthCaller) },
               ),
             });
           } catch (e: any) {
@@ -10618,7 +10438,6 @@ export class Realm {
             policyAudit: policyAuditOptions(
               call.policyAuditConfirmation,
               requestContext.authenticatedUser,
-              { oauthCaller: Boolean(requestContext.oauthCaller) },
             ),
             broadcastRealmEvents: call.broadcastRealmEvents,
             // A run's overlay is never indexed, so there is nothing to wait for.
@@ -12573,7 +12392,6 @@ export class Realm {
       policyAudit: policyAuditOptions(
         call.policyAuditConfirmation,
         requestContext.authenticatedUser,
-        { oauthCaller: Boolean(requestContext.oauthCaller) },
       ),
     };
   }
@@ -20466,12 +20284,11 @@ export class Realm {
           history: call.writeContext,
           waitForIndex: false,
           broadcastRealmEvents: !call.realmEventsSuppressed,
-          // An OAuth caller's write that would change what a realm's policy
-          // admits is refused whole (ADR 021 §1.6).
+          // Audited for the shares a policy it puts in force opens
+          // (`#auditPolicyWrite`).
           policyAudit: policyAuditOptions(
             call.policyAuditConfirmation,
             requestContext.authenticatedUser,
-            { oauthCaller: Boolean(requestContext.oauthCaller) },
           ),
           beforeCommit: () => admission.locked(),
           ...(precondition ? { precondition } : {}),
@@ -21015,19 +20832,6 @@ export class Realm {
     let declined = this.#coarseDeclined(requestContext) !== 'none';
     if (!handle && !declined) {
       return missing();
-    }
-    // An OAuth caller may not remove what decides a realm's policy (ADR 021
-    // §1.6).
-    if (requestContext.oauthCaller && handle) {
-      let refusal = await this.#oauthPolicyChange(new Map(), [], [handle.path]);
-      if (refusal) {
-        return fileWriteRefused(clearance, {
-          as: 'error',
-          status: 403,
-          title: 'Forbidden',
-          detail: `An app connected with OAuth may not change ${refusal}`,
-        });
-      }
     }
     let options = {
       waitForIndex: false,
@@ -22026,7 +21830,6 @@ export class Realm {
             policyAudit: policyAuditOptions(
               call.policyAuditConfirmation,
               requestContext.authenticatedUser,
-              { oauthCaller: Boolean(requestContext.oauthCaller) },
             ),
             ...(requestContext.authenticatedUser
               ? { actor: requestContext.authenticatedUser }
@@ -22584,7 +22387,6 @@ export class Realm {
             policyAudit: policyAuditOptions(
               call.policyAuditConfirmation,
               requestContext.authenticatedUser,
-              { oauthCaller: Boolean(requestContext.oauthCaller) },
             ),
             ...(requestContext.authenticatedUser
               ? { actor: requestContext.authenticatedUser }
@@ -26181,29 +25983,15 @@ export class Realm {
           ...(requestContext.authenticatedUser
             ? { actor: requestContext.authenticatedUser }
             : {}),
-          // An OAuth caller's removal is held to what it may not change
-          // (ADR 021 §1.6). A removal writes no bytes, so nothing is audited
-          // for the shares it opens.
-          ...(requestContext.oauthCaller
-            ? {
-                policyAudit: policyAuditOptions(
-                  call.policyAuditConfirmation,
-                  requestContext.authenticatedUser,
-                  { oauthCaller: true },
-                ),
-              }
-            : {}),
           ...(precondition ? { precondition } : {}),
         },
       );
     } catch (err: unknown) {
       let seen = await admission.seenBy(err);
-      // The commit's own refusal of what the caller may not change, such as
-      // an OAuth caller's removal of a policy card (ADR 021 §1.6), which the
-      // route answered as a handler's thrown `CardError`. None of these
-      // carries `meta`: the one that does (the policy-share audit's) is
-      // never reached, since an OAuth caller's policy change is refused
-      // first.
+      // The commit's own refusal, which the route answered as a handler's
+      // thrown `CardError`. None of these carries `meta`: the one that does
+      // (the policy-share audit's) never runs for a removal, which writes no
+      // bytes.
       if (seen instanceof CardError && seen.status < 500) {
         let refused = cardWriteRefused(clearance, {
           status: seen.status,
@@ -30131,25 +29919,4 @@ async function* lazyIterable(
   pending: Promise<AsyncIterable<Uint8Array>>,
 ): AsyncIterable<Uint8Array> {
   yield* await pending;
-}
-
-// A JSON value written with its object keys sorted, so two values that differ
-// only in key order compare as equal. `undefined` stands for a key that is
-// absent.
-function canonicalJSON(value: unknown): string {
-  if (value === undefined) {
-    return 'undefined';
-  }
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(canonicalJSON).join(',')}]`;
-  }
-  let entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, member]) => member !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries
-    .map(([key, member]) => `${JSON.stringify(key)}:${canonicalJSON(member)}`)
-    .join(',')}}`;
 }

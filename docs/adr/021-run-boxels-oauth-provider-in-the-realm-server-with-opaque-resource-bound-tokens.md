@@ -312,13 +312,14 @@ system key the caller never sees is not key management. A call already sent
 upstream when its grant ends MUST be let finish and charged to the grant's
 user, since the AI provider charges for it either way.
 
-An OAuth token MUST NOT change what a realm's policy admits (ADR 006 §1.3): a
-write that changes `realm.json`'s `policy`, `config` or type, any change to a
-`realm.json` whose type is a RealmConfig subclass (which may compute `config`
-from any field), or a write to the `RealmPolicy` card `policy` names, MUST be
-refused. A policy grant that reads the card it
-guards gives that part of the decision to anyone who can write the card, OAuth
-tokens included.
+An OAuth token MAY change what a realm's policy admits (ADR 006 §1.3), as its
+user may: the realm MUST judge its writes to `realm.json`, to the
+`RealmPolicy` card `policy` names and to the modules that card is built from
+as it judges the same user's writes, and MUST NOT refuse one for changing the
+policy. Consent MUST say, on each scope that writes, that changing a
+workspace's policy can let other people in. A policy grant that reads the card
+it guards gives that part of the decision to anyone who can write the card,
+OAuth tokens included.
 
 A named query's unshareable formats MUST be withheld from an OAuth caller's
 search, whatever it says about being a render.
@@ -475,9 +476,14 @@ whose pages users write, so a flow started there would set its cookies on a
 host a user controls. Clients compare the issuer and resource identifiers as
 strings, and grants hold them, so their form is fixed here.
 
-An outside app acts on content the user didn't write, so widening who can
-reach a realm stays with the user in Boxel itself, whether by its permissions
-or by its policy.
+An outside app acts on content the user didn't write, so changing a realm's
+permissions stays with the user in Boxel itself. A realm's policy is a card in
+the realm, built from modules in realms the user can write, and an app that
+may write them may change it as the user may. Refusing that would need the
+realm to refuse an app's write to any module a policy imports, and to render
+policy cards apart from every other card, while boxel-cli, which pushes a
+realm's policy with the rest of its files, would still have to change it.
+Consent says instead that changing a policy can let other people in.
 
 Reading and changing workspaces costs the user nothing, and spending AI
 credits costs them money, so consent names spending on a line of its own and
@@ -752,6 +758,12 @@ it, and the provider warns before it does.
   refresh, such as an AI SDK with a fixed `Authorization` header.** A longer
   lifetime breaks §1.9, and a session is an exchange (§1.5). Such a client
   calls through a local forwarder of the app, which refreshes.
+- **Refusing an OAuth token's change to a realm's policy.** The realm refused
+  an OAuth caller's change to `realm.json`'s policy and config and to the
+  policy card, but an app could still rewrite the module the card is built
+  from. Closing that needed a refusal of every app write to a module a policy
+  imports and a fresh tab for each policy render, and boxel-cli, which pushes
+  a realm's policy with its other files, still needed to change it.
 
 ## 4. Sources
 
