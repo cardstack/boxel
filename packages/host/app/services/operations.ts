@@ -112,13 +112,6 @@ export default class OperationsService
     });
   }
 
-  // The realm a class-scoped create lands in when the caller names none. The
-  // same realm a card created through the store lands in, so a card minted by
-  // an operation and one minted by the store end up in the same place.
-  defaultWritableRealm(): string | undefined {
-    return this.realm.defaultWritableRealm?.path;
-  }
-
   // What a saved search needs from this session.
   //
   // The resource is the host's one live search: it issues the wire query

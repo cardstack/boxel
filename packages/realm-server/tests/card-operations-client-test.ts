@@ -286,7 +286,6 @@ function searchOf(
 // core reads a result for every entry it sent.
 function harness(opts?: {
   answer?: OperationsAnswer;
-  defaultRealm?: string;
   subjects?: Record<string, OperationsSubject>;
   actor?: string | null;
   realm?: string;
@@ -308,9 +307,6 @@ function harness(opts?: {
     async send(realmURL, method, envelope, sendOpts) {
       sent.push({ realmURL, method, envelope, opts: sendOpts });
       return opts?.answer ?? { 'atomic:results': [] };
-    },
-    defaultWritableRealm() {
-      return opts?.defaultRealm;
     },
     ...(opts?.noSearch ? {} : { search: searchOf(searched, opts, session) }),
   };
@@ -571,12 +567,11 @@ module(basename(import.meta.filename), function () {
     test('a class-scoped create describes the card to mint', async function (assert) {
       let { sent, env } = harness({
         answer: writeAnswer(`${REALM}Activity/1`),
-        defaultRealm: REALM,
       });
       let bucket = buildOperations(activityType(), env);
-      await (bucket.create as (payload: unknown) => Promise<unknown>)({
-        headline: 'Lab safety',
-      });
+      await (
+        bucket.create as (payload: unknown, opts: unknown) => Promise<unknown>
+      )({ headline: 'Lab safety' }, { realm: REALM });
 
       assert.deepEqual(
         entries(sent[0]),
@@ -595,19 +590,21 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(
         sent[0].realmURL,
         REALM,
-        'and it lands in the realm the session writes to when the caller names none',
+        'and it lands in the realm the caller named',
       );
     });
 
     test('a declared create names the type whose operations it invokes', async function (assert) {
       let { sent, env } = harness({
         answer: writeAnswer(`${REALM}Activity/1`),
-        defaultRealm: REALM,
       });
       let bucket = buildOperations(reportType(), env);
-      await (bucket.createActivity as (payload: unknown) => Promise<unknown>)({
-        headline: 'Named',
-      });
+      await (
+        bucket.createActivity as (
+          payload: unknown,
+          opts: unknown,
+        ) => Promise<unknown>
+      )({ headline: 'Named' }, { realm: REALM });
 
       // What a named create mints is its declaration's; the type it names here
       // is the one whose operations are being invoked, which is how the realm
@@ -633,14 +630,15 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(sent.length, 0);
     });
 
-    test('a class-scoped call with no realm to run in says so', async function (assert) {
-      let { env } = harness();
+    test('a class-scoped call that names no realm is refused before any request', async function (assert) {
+      let { sent, env } = harness();
       let bucket = buildOperations(activityType(), env);
       await assert.rejects(
         (bucket.create as (payload: unknown) => Promise<unknown>)({}),
-        /could not find a writable realm/,
-        'a type names no realm, so one has to be named or defaulted',
+        /needs to be told which realm to run in/,
+        'a type names no realm, and there is no default, so the caller names one',
       );
+      assert.strictEqual(sent.length, 0, 'and nothing was sent');
     });
   });
 

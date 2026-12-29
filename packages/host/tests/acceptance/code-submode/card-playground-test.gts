@@ -1623,7 +1623,7 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         assert.strictEqual(json.data.attributes?.firstName, newFirstName);
       });
       await fillIn(
-        '[data-test-field="firstName"] [data-test-boxel-input]',
+        '[data-test-field="firstName"] [data-test-string-input]',
         newFirstName,
       );
     });

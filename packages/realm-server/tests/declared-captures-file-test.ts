@@ -12,7 +12,9 @@ import {
   type CaptureManifest,
 } from '@cardstack/runtime-common';
 import type { DBAdapter, Realm } from '@cardstack/runtime-common';
+import type { PgAdapter } from '@cardstack/postgres';
 import { setupPermissionedRealmCached } from './helpers/index.ts';
+import { testRowParity } from './helpers/row-parity.ts';
 import { FakeMediaCacheAdapter } from './helpers/fake-media-cache-adapter.ts';
 import {
   maxPrerenderHtmlJobId,
@@ -197,6 +199,18 @@ module(basename(import.meta.filename), function (hooks) {
     onRealmSetup({ dbAdapter, testRealm: r }) {
       testDbAdapter = dbAdapter;
       realm = r;
+    },
+  });
+
+  testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }), {
+    knownGaps: {
+      'sample.mismatch': {
+        why: 'the extension’s type is one of the realm’s own, as only tests have, and Node leaves out what its templates import',
+        differences: ['component', 'template-factory'].map(
+          (name) =>
+            `file row deps (whole column) https://packages/@ember/${name}, only in the browser`,
+        ),
+      },
     },
   });
 

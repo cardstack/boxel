@@ -3,71 +3,26 @@ const { module, test } = QUnit;
 import { writeFileSync } from 'fs';
 import { basename, join } from 'path';
 
-import {
-  baseRealm,
-  getReader,
-  IndexWriter,
-  insertPermissions,
-  RealmPaths,
-  rri,
-  type InstanceEntry,
-  type InstanceErrorIndexEntry,
-  type JobInfo,
-  type LooseCardResource,
-  type Reader,
-  type Realm,
-  type RealmInfo,
-  type VirtualNetwork,
+import type {
+  InstanceEntry,
+  InstanceErrorIndexEntry,
+  JobInfo,
+  LooseCardResource,
+  Realm,
+  VirtualNetwork,
 } from '@cardstack/runtime-common';
-import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-resolver/types';
-import {
-  assertRowParity,
-  type RowParityOptions,
-} from '@cardstack/runtime-common/helpers/row-parity';
 import { performCardIndexing } from '@cardstack/runtime-common/index-runner/card-indexer';
-import {
-  describeDifference,
-  type AllowedDifferenceCode,
-} from '@cardstack/runtime-common/index-runner/compare-index-results';
+import type { AllowedDifferenceCode } from '@cardstack/runtime-common/index-runner/compare-index-results';
 import { IndexRunnerDependencyManager } from '@cardstack/runtime-common/index-runner/dependency-resolver';
-import {
-  BrowserIndexVisitProducer,
-  type IndexVisitInput,
-  type IndexVisitProducer,
-} from '@cardstack/runtime-common/index-runner/index-visit-producer';
-import {
-  withLinkedCardSnapshot,
-  type LinkedCardReader,
-} from '@cardstack/runtime-common/index-runner/linked-card-reader';
-import {
-  produceIndexVisit,
-  readFileForIndexing,
-  type IndexVisitRenderResult,
-} from '@cardstack/runtime-common/index-runner/visit-file';
-import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
-import {
-  ModuleGraph,
-  staticImportGraph,
-  type CardSource,
-} from '@cardstack/runtime-common/node-indexer/index-deps';
-import {
-  NodeIndexVisitProducer,
-  type NodeIndexVisitOutput,
-  type VisitDefinitions,
-} from '@cardstack/runtime-common/node-indexer/index-visit';
+import type { LinkedCardReader } from '@cardstack/runtime-common/index-runner/linked-card-reader';
+import type { IndexVisitRenderResult } from '@cardstack/runtime-common/index-runner/visit-file';
 import type { PgAdapter } from '@cardstack/postgres';
-import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
-import {
-  getTestPrerenderer,
-  setupPermissionedRealmCached,
-  testCreatePrerenderAuth,
-  testPort,
-} from './helpers/index.ts';
+import { setupPermissionedRealmCached, testPort } from './helpers/index.ts';
+import { IndexVisits } from './helpers/index-visits.ts';
+import { testRowParity, type KnownGap } from './helpers/row-parity.ts';
 
 const REALM = `http://127.0.0.1:${testPort(4463)}/node-visit/`;
 const OWNER = '@node-test_realm:localhost';
-const VERSION = 'test-version';
-const ICONS_URL = process.env.ICONS_URL ?? 'http://localhost:4206';
 
 const MODULES: Record<string, string> = {
   'person.gts': `
@@ -207,22 +162,6 @@ export class ReachesBroken extends CardDef {
 `,
 };
 
-// The modules that decide what a card's row holds. The rest are only rendered.
-const SCHEMA_MODULES = [
-  ...Object.keys(MODULES)
-    .filter((name) => name !== 'avatar.gts')
-    .map((name) => REALM + name.replace(/\.g?ts$/, '')),
-  // The base modules that declare the types the cards' fields have.
-  '@cardstack/base/card-api',
-  '@cardstack/base/file-api',
-  '@cardstack/base/number',
-  '@cardstack/base/string',
-];
-// A card whose type its module doesn't export depends on that module alone.
-const SCHEMA_MODULES_OF: Record<string, string[]> = {
-  'broken/missing-export.json': [`${REALM}person`],
-};
-
 function card(
   module: string,
   name: string,
@@ -358,41 +297,42 @@ const EXPECTED_CODES: Record<string, AllowedDifferenceCode[]> = {
   'badges/nameless.json': ['fallback-null'],
 };
 
-// What the Node producer is known to get differently from the browser, by
-// file, as the comparison describes each difference. An entry whose
-// differences go away fails the test, so that it is taken out of the list.
-const KNOWN_GAPS: Record<string, { why: string; differences: string[] }> = {
+const KNOWN_GAPS: Record<string, KnownGap> = {
   'broken/reaches.json': {
     why: 'the tab stops at the module that does not parse, before it records what the others import; the Node dep only re-indexes the card more often',
-    differences: ['deps (whole column) @cardstack/base/card-api'],
+    differences: ['deps (whole column) @cardstack/base/card-api, only in Node'],
   },
   'faulty/failing.json': {
     why: 'a formula that fails is `null` in Node, which names the field in `failedFields`, and fails the whole card in the browser',
-    differences: ['error_doc (whole column)'],
+    differences: [
+      'error_doc (whole column), browser: instance-error 500, Node: none',
+    ],
   },
   'files/tone.flac': {
     why: 'only the browser’s audio decoder gives a FLAC’s waveform, so the producer reports the extract as one it can’t make',
     differences: [
-      'search_doc waveform',
-      'pristine_doc attributes.waveform',
-    ].flatMap((waveform) =>
-      [
-        'algorithm',
-        'barCount',
-        'barsJson',
-        'channelCount',
-        'decodeError',
-        'decodeStatus',
-        'durationSeconds',
-        'peakAmplitude',
-        'rmsAmplitude',
-        'sampleRateHz',
-      ].map((path) => `file row ${waveform}.${path}`),
-    ),
+      'file extract refused: audio-waveform',
+      ...['search_doc waveform', 'pristine_doc attributes.waveform'].flatMap(
+        (waveform) =>
+          [
+            'algorithm',
+            'barCount',
+            'barsJson',
+            'channelCount',
+            'decodeError',
+            'decodeStatus',
+            'durationSeconds',
+            'peakAmplitude',
+            'rmsAmplitude',
+            'sampleRateHz',
+          ].map((path) => `file row ${waveform}.${path}`),
+      ),
+    ],
   },
   'files/tooled-skill.md': {
     why: 'a tool’s definition takes running its module, so the producer reports the extract as one it can’t make',
     differences: [
+      'file extract refused: skill-tool-definitions',
       'file row diagnostics toolSchemaErrors',
       ...[
         '@cardstack/base/big-integer',
@@ -404,24 +344,18 @@ const KNOWN_GAPS: Record<string, { why: string; differences: string[] }> = {
         '@cardstack/base/number',
         '@cardstack/base/string',
         `${REALM}files/no-such-tool`,
-      ].map((dep) => `file row deps (whole column) ${dep}`),
+      ].map(
+        (dep) => `file row deps (whole column) ${dep}, only in the browser`,
+      ),
     ],
   },
-};
-
-// The files whose extract Node can't make in full, with why.
-const FILE_REJECTIONS: Record<string, string[]> = {
-  'files/tooled-skill.md': ['skill-tool-definitions'],
-  'files/tone.flac': ['audio-waveform'],
 };
 
 module(basename(import.meta.filename), function (hooks) {
   let dbAdapter: PgAdapter;
   let virtualNetwork: VirtualNetwork;
   let realm: Realm;
-  let realmInfo: RealmInfo;
-  let reader: Reader;
-  let nodeDefinitions: NodeDefinitions;
+  let visits: IndexVisits;
 
   setupPermissionedRealmCached(hooks, {
     realmURL: new URL(REALM),
@@ -448,22 +382,26 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   hooks.beforeEach(async function () {
-    // A deployed realm server's database lists the base realm. The test
-    // stack's base realm is in another database.
-    await insertPermissions(dbAdapter, new URL(baseRealm.url), {
-      '*': ['read'],
-      '@base_realm:localhost': ['read', 'realm-owner'],
-    });
-    realmInfo = await realm.getRealmInfo();
-    reader = getReader(virtualNetwork.fetch, REALM);
-    nodeDefinitions = new NodeDefinitions({
-      dbAdapter,
-      virtualNetwork,
-      matrixServerName: 'localhost',
-      indexerVersion: VERSION,
-      lookupIconModuleIR: lookupPlatformIconModuleIR,
-      getAuthedFetch: async () => virtualNetwork.fetch,
-    });
+    visits = await IndexVisits.of({ realm, dbAdapter });
+  });
+
+  testRowParity(() => ({ realm, dbAdapter }), {
+    files: [
+      ...Object.keys(MODULES),
+      ...Object.keys(FILES),
+      ...Object.keys(BINARY_FILES),
+      ...Object.keys(CARDS),
+      ...Object.keys(BROKEN_CARDS),
+    ],
+    knownGaps: KNOWN_GAPS,
+    expectedCodes: EXPECTED_CODES,
+    // Only templates use the avatar, and the type a linked file gets from its
+    // extension. A card whose type its module doesn't export depends on that
+    // module alone.
+    isRenderEdgeOnly: (file, dep) =>
+      dep === `${REALM}avatar` ||
+      dep === '@cardstack/base/text-file-def' ||
+      (file === 'broken/missing-export.json' && dep !== `${REALM}person`),
   });
 
   const jobInfo: JobInfo = {
@@ -474,234 +412,6 @@ module(basename(import.meta.filename), function (hooks) {
     concurrencyGroup: null,
     laneFamily: null,
   };
-
-  function nodeProducer(
-    definitions: VisitDefinitions = nodeDefinitions.definitionsFor(OWNER),
-  ): NodeIndexVisitProducer {
-    return new NodeIndexVisitProducer({
-      version: VERSION,
-      definitions,
-      realmInfo: { ...realmInfo },
-      unresolveURL: (url) => virtualNetwork.unresolveURL(url),
-      resolveURL: (reference, base) =>
-        virtualNetwork.resolveURL(reference, base),
-      iconsURL: ICONS_URL,
-    });
-  }
-
-  async function browserProducer(): Promise<IndexVisitProducer> {
-    let prerenderer = await getTestPrerenderer();
-    return new BrowserIndexVisitProducer({
-      realmURL: new URL(REALM),
-      batch: () => ({
-        loaderEpoch: 'node-index-visit-producer-test',
-        splitPrerenderHtml: true,
-        prerenderDefaultIndex: false,
-      }),
-      prerenderer,
-      auth: () =>
-        testCreatePrerenderAuth(OWNER, {
-          [REALM]: ['read', 'write', 'realm-owner'],
-        }),
-      batchId: 'node-index-visit-producer-test',
-      renderScopeRound: () => 0,
-      consumeClearCacheForRender: () => false,
-      consumeResetStoreForRender: () => true,
-      logDebug() {},
-      logWarn() {},
-    });
-  }
-
-  // Reads the realm's committed index, as the visits of one pass do.
-  async function withLinks<T>(
-    fn: (links: LinkedCardReader) => Promise<T>,
-  ): Promise<T> {
-    return await withLinkedCardSnapshot(
-      {
-        dbAdapter,
-        virtualNetwork,
-        realmURL: new URL(REALM),
-        realmUserId: OWNER,
-        fetch: virtualNetwork.fetch,
-      },
-      async ({ links }) => await fn(links),
-    );
-  }
-
-  // Visits a file as an index pass does, up to the writes.
-  async function visit(
-    producer: IndexVisitProducer,
-    file: string,
-    given: Partial<Pick<IndexVisitInput, 'links' | 'openFile'>> = {},
-  ): Promise<IndexVisitRenderResult> {
-    let url = new URL(REALM + file);
-    let batch = await new IndexWriter(dbAdapter).createBatch(
-      new URL(REALM),
-      virtualNetwork,
-      jobInfo,
-    );
-    let claimedAt = Date.now();
-    let fileRead = await readFileForIndexing({
-      url,
-      realmURL: new URL(REALM),
-      ignoreMap: new Map(),
-      realmPaths: new RealmPaths(new URL(REALM)),
-      reader,
-      batch,
-      jobInfo,
-      logDebug() {},
-      logInfo() {},
-      logWarn() {},
-    });
-    if (!fileRead || 'resumeRereads' in fileRead) {
-      throw new Error(`${file} was not read`);
-    }
-    return await produceIndexVisit({
-      producer: {
-        kind: producer.kind,
-        version: producer.version,
-        produce: (input) => producer.produce({ ...input, ...given }),
-      },
-      url,
-      realmURL: new URL(REALM),
-      fileRead,
-      claimedAt,
-      reader,
-      definitions: nodeDefinitions.lookup,
-      jobInfo,
-      priority: 0,
-      logWarn() {},
-    });
-  }
-
-  const visitInNode = async (
-    producer: NodeIndexVisitProducer,
-    file: string,
-    links: LinkedCardReader,
-    openFile?: IndexVisitInput['openFile'],
-  ) =>
-    (await visit(producer, file, {
-      links,
-      ...(openFile ? { openFile } : {}),
-    })) as IndexVisitRenderResult & NodeIndexVisitOutput;
-
-  async function parityOptions(): Promise<
-    Omit<RowParityOptions, 'isSchemaModule'>
-  > {
-    let definitions = nodeDefinitions.definitionsFor(OWNER);
-    let sources = Object.entries({ ...CARDS, ...BROKEN_CARDS }).map(
-      ([file, { data }]): CardSource => ({
-        id: rri(REALM + file.replace(/\.json$/, '')),
-        resource: data,
-        async lookupDefinition(codeRef): Promise<ResolvedDefinition> {
-          let read = await definitions.lookup(codeRef);
-          if ('error' in read) {
-            throw new Error(read.error.message);
-          }
-          return read.definition;
-        },
-      }),
-    );
-    let graph = new ModuleGraph({
-      lookupModule: definitions.lookupModule,
-      lookupIconModuleIR: definitions.lookupIconModuleIR,
-      iconsURL: ICONS_URL,
-    });
-    return {
-      staticImportGraph: await staticImportGraph(
-        sources,
-        Object.keys(FILES).map((file) => REALM + file),
-        graph,
-      ),
-      isModule: (dep) => !/\.(json|txt)$/.test(dep),
-      unresolveURL: (url) => virtualNetwork.unresolveURL(url),
-    };
-  }
-
-  test('agrees with the browser producer on every file of a realm', async function (assert) {
-    assert.timeout(300_000);
-    let files = [
-      ...Object.keys(MODULES),
-      ...Object.keys(FILES),
-      ...Object.keys(BINARY_FILES),
-      ...Object.keys(CARDS),
-      ...Object.keys(BROKEN_CARDS),
-    ];
-    let browser = await browserProducer();
-    let options = await parityOptions();
-    let browserVisits = new Map<string, IndexVisitRenderResult>();
-    for (let file of files) {
-      browserVisits.set(file, await visit(browser, file));
-    }
-    await withLinks(async (links) => {
-      // One producer visits them all, so that what it keeps from one visit to
-      // the next is compared too.
-      let producer = nodeProducer();
-      for (let file of files) {
-        let node = await visitInNode(producer, file, links);
-        let gap = KNOWN_GAPS[file];
-        let { verdict, differences } = assertRowParity(
-          gap
-            ? ({ pushResult() {} } as unknown as Assert)
-            : ({
-                pushResult: (result: Parameters<Assert['pushResult']>[0]) =>
-                  assert.pushResult({
-                    ...result,
-                    message: `${file}: ${result.message}`,
-                  }),
-              } as unknown as Assert),
-          browserVisits.get(file)!,
-          node,
-          {
-            ...options,
-            isSchemaModule: (dep) =>
-              (SCHEMA_MODULES_OF[file] ?? SCHEMA_MODULES).includes(dep),
-            expectedCodes: [
-              'narrower-index-edge',
-              ...(EXPECTED_CODES[file] ?? []),
-            ],
-          },
-        );
-        let reported = differences
-          .filter(({ code }) => !code)
-          .map(describeDifference);
-        let expected = gap?.differences ?? [];
-        let expectedCodes = EXPECTED_CODES[file] ?? [];
-        assert.deepEqual(
-          reported,
-          expected,
-          `${file}: ${gap ? gap.why : 'no unexplained differences'}`,
-        );
-        if (gap) {
-          assert.strictEqual(verdict, 'mismatch', `${file}: is still a gap`);
-          let codes = new Set(differences.map(({ code }) => code));
-          codes.delete(undefined);
-          codes.delete('narrower-index-edge');
-          assert.deepEqual(
-            [...codes],
-            expectedCodes,
-            `${file}: has no allowed difference beside those expected`,
-          );
-        }
-        for (let code of expectedCodes) {
-          assert.true(
-            differences.some((difference) => difference.code === code),
-            `${file}: has a ${code} difference`,
-          );
-        }
-        let { supersededReads = [], failedReads = [], fileRejected } = node;
-        assert.deepEqual(supersededReads, [], file);
-        assert.deepEqual(failedReads, [], file);
-        let fileReasons = fileRejected?.reasons ?? [];
-        let expectedReasons = FILE_REJECTIONS[file] ?? [];
-        assert.deepEqual(
-          fileReasons,
-          expectedReasons,
-          `${file}: whether its extract is one Node can’t make`,
-        );
-      }
-    });
-  });
 
   // The entry the worker would write for a card's result.
   async function entryFor(
@@ -725,7 +435,7 @@ module(basename(import.meta.filename), function (hooks) {
         realmURL: new URL(REALM),
         virtualNetwork,
         readDefinitionCacheEntries: async (moduleUrls) =>
-          await nodeDefinitions.lookup.getCachedDefinitionsBatch({
+          await visits.definitions.lookup.getCachedDefinitionsBatch({
             moduleUrls,
             cacheScope: 'public',
             authUserId: '',
@@ -745,13 +455,13 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   test('a card whose definition can’t be built has an error that names the broken module', async function (assert) {
-    await withLinks(async (links) => {
-      let producer = nodeProducer();
+    await visits.withLinks(async (links) => {
+      let producer = visits.nodeProducer();
       for (let [file, module] of [
         ['broken/unparsable.json', 'unparsable'],
         ['broken/reaches.json', 'unparsable'],
       ]) {
-        let result = await visitInNode(producer, file, links);
+        let result = await visits.visitInNode(producer, file, links);
         assert.strictEqual(result.card?.error?.type, 'instance-error', file);
         assert.strictEqual(result.rejected, undefined, file);
         assert.strictEqual(result.fileExtract?.status, 'ready', file);
@@ -765,7 +475,7 @@ module(basename(import.meta.filename), function (hooks) {
           `${file}: ${JSON.stringify(entry.error.deps)}`,
         );
         let { error } = (
-          await nodeDefinitions.lookup.getCachedDefinitionsBatch({
+          await visits.definitions.lookup.getCachedDefinitionsBatch({
             moduleUrls: [REALM + module],
             cacheScope: 'public',
             authUserId: '',
@@ -783,8 +493,12 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a definition the Node indexer can’t compute is a rejection, with why', async function (assert) {
-    await withLinks(async (links) => {
-      let result = await visitInNode(nodeProducer(), 'clocks/now.json', links);
+    await visits.withLinks(async (links) => {
+      let result = await visits.visitInNode(
+        visits.nodeProducer(),
+        'clocks/now.json',
+        links,
+      );
       assert.true((result.rejected?.reasons.length ?? 0) > 0);
       assert.strictEqual(result.card?.error?.type, 'instance-error');
     });
@@ -792,12 +506,12 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('an error’s deps don’t depend on the cards visited before', async function (assert) {
     let depsAfter = async (...before: string[]) =>
-      await withLinks(async (links) => {
-        let producer = nodeProducer();
+      await visits.withLinks(async (links) => {
+        let producer = visits.nodeProducer();
         for (let file of before) {
-          await visitInNode(producer, file, links);
+          await visits.visitInNode(producer, file, links);
         }
-        let { card, rejected } = await visitInNode(
+        let { card, rejected } = await visits.visitInNode(
           producer,
           'watches/one.json',
           links,
@@ -814,12 +528,15 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('the definitions a visit names don’t depend on the cards visited before', async function (assert) {
-    await withLinks(async (links) => {
-      let namedBy = async (producer: NodeIndexVisitProducer, file: string) =>
-        (await visitInNode(producer, file, links)).definitions
+    await visits.withLinks(async (links) => {
+      let namedBy = async (
+        producer: ReturnType<typeof visits.nodeProducer>,
+        file: string,
+      ) =>
+        (await visits.visitInNode(producer, file, links)).definitions
           .map(({ module, name }) => `${module}/${name}`)
           .sort();
-      let shared = nodeProducer();
+      let shared = visits.nodeProducer();
       let files = [...Object.keys(CARDS), 'watches/badge.json'];
       for (let file of files) {
         await namedBy(shared, file);
@@ -827,7 +544,7 @@ module(basename(import.meta.filename), function (hooks) {
       for (let file of files) {
         assert.deepEqual(
           await namedBy(shared, file),
-          await namedBy(nodeProducer(), file),
+          await namedBy(visits.nodeProducer(), file),
           file,
         );
       }
@@ -841,9 +558,9 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('names the fields whose formulas failed', async function (assert) {
-    await withLinks(async (links) => {
-      let { card, failedFields } = await visitInNode(
-        nodeProducer(),
+    await visits.withLinks(async (links) => {
+      let { card, failedFields } = await visits.visitInNode(
+        visits.nodeProducer(),
         'faulty/failing.json',
         links,
       );
@@ -859,22 +576,22 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a formula that runs out of time leaves the card without a result', async function (assert) {
-    await withLinks(async (links) => {
-      let producer = nodeProducer();
+    await visits.withLinks(async (links) => {
+      let producer = visits.nodeProducer();
       // The clock a formula's time limit reads, as a stalled process sees it.
       let { now } = Date;
       let time = now();
       Date.now = () => (time += 100);
-      let result: Awaited<ReturnType<typeof visitInNode>>;
+      let result: Awaited<ReturnType<typeof visits.visitInNode>>;
       try {
-        result = await visitInNode(producer, 'faulty/slow.json', links);
+        result = await visits.visitInNode(producer, 'faulty/slow.json', links);
       } finally {
         Date.now = now;
       }
       assert.true(/runtime limit/.test(result.timedOut?.message ?? ''));
       assert.strictEqual(result.card, undefined);
       assert.strictEqual(result.fileExtract?.status, 'ready');
-      let next = await visitInNode(producer, 'people/ann.json', links);
+      let next = await visits.visitInNode(producer, 'people/ann.json', links);
       assert.strictEqual(next.timedOut, undefined);
       assert.ok(next.card?.serialized, 'the next visit is unaffected');
     });
@@ -882,13 +599,10 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a file that can’t be read to its end fails the visit', async function (assert) {
     let png = Buffer.from(BINARY_FILES['files/dot.png'], 'base64');
-    await withLinks(async (links) => {
+    await visits.withLinks(async (links) => {
       await assert.rejects(
-        visitInNode(
-          nodeProducer(),
-          'files/dot.png',
-          links,
-          async () =>
+        visits.visitInNode(visits.nodeProducer(), 'files/dot.png', links, {
+          openFile: async () =>
             new ReadableStream<Uint8Array>(
               {
                 start: (controller) =>
@@ -899,7 +613,7 @@ module(basename(import.meta.filename), function (hooks) {
               },
               { highWaterMark: 0 },
             ),
-        ),
+        }),
         /the connection was reset/,
       );
     });
@@ -932,28 +646,32 @@ module(basename(import.meta.filename), function (hooks) {
   // Each fails once, so that a visit which took the failure for the card's own
   // would go on to write its error.
   test('a linked-card read that throws fails the visit, and not the next one', async function (assert) {
-    await withLinks(async (links) => {
-      let producer = nodeProducer();
+    await visits.withLinks(async (links) => {
+      let producer = visits.nodeProducer();
       let failing = answeringOnce(links, `${REALM}people/bob`, async () => {
         throw new Error('the database went away');
       });
       await assert.rejects(
-        visitInNode(producer, 'orders/linked.json', failing),
+        visits.visitInNode(producer, 'orders/linked.json', failing),
         /the database went away/,
       );
-      let { card } = await visitInNode(producer, 'orders/linked.json', failing);
+      let { card } = await visits.visitInNode(
+        producer,
+        'orders/linked.json',
+        failing,
+      );
       assert.strictEqual(card?.error, undefined);
       assert.strictEqual(card?.serialized?.data.attributes?.sellerNick, 'Bob');
     });
   });
 
   test('a definition lookup that throws fails the visit, and not the next one', async function (assert) {
-    await withLinks(async (links) => {
+    await visits.withLinks(async (links) => {
       // The card's own type, and one that only its links have.
       for (let name of ['Order', 'Person']) {
-        let definitions = nodeDefinitions.definitionsFor(OWNER);
+        let definitions = visits.definitions.definitionsFor(OWNER);
         let failed = false;
-        let producer = nodeProducer({
+        let producer = visits.nodeProducer({
           ...definitions,
           async lookup(codeRef) {
             if ('name' in codeRef && codeRef.name === name && !failed) {
@@ -964,11 +682,15 @@ module(basename(import.meta.filename), function (hooks) {
           },
         });
         await assert.rejects(
-          visitInNode(producer, 'orders/linked.json', links),
+          visits.visitInNode(producer, 'orders/linked.json', links),
           /the database went away/,
           name,
         );
-        let { card } = await visitInNode(producer, 'orders/linked.json', links);
+        let { card } = await visits.visitInNode(
+          producer,
+          'orders/linked.json',
+          links,
+        );
         assert.strictEqual(card?.error, undefined, name);
         assert.strictEqual(
           card?.serialized?.data.attributes?.sellerNick,
@@ -980,9 +702,9 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a linked card whose realm doesn’t answer is a broken link that the result names', async function (assert) {
-    await withLinks(async (links) => {
-      let { card, diagnostics, failedReads } = await visitInNode(
-        nodeProducer(),
+    await visits.withLinks(async (links) => {
+      let { card, diagnostics, failedReads } = await visits.visitInNode(
+        visits.nodeProducer(),
         'orders/linked.json',
         answeringOnce(links, `${REALM}people/bob`, async () => ({
           status: 'error',
@@ -1005,23 +727,24 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('refuses to read linked cards from a second snapshot', async function (assert) {
-    let producer = nodeProducer();
-    await withLinks(async (links) => {
-      await visitInNode(producer, 'people/ann.json', links);
+    let producer = visits.nodeProducer();
+    await visits.withLinks(async (links) => {
+      await visits.visitInNode(producer, 'people/ann.json', links);
     });
-    await withLinks(async (links) => {
+    await visits.withLinks(async (links) => {
       await assert.rejects(
-        visitInNode(producer, 'people/bob.json', links),
+        visits.visitInNode(producer, 'people/bob.json', links),
         /through one reader/,
       );
     });
   });
 
   test('a visit says where its time went', async function (assert) {
-    await withLinks(async (links) => {
-      let producer = nodeProducer();
-      let first = (await visitInNode(producer, 'orders/linked.json', links))
-        .diagnostics!.nodeVisit!;
+    await visits.withLinks(async (links) => {
+      let producer = visits.nodeProducer();
+      let first = (
+        await visits.visitInNode(producer, 'orders/linked.json', links)
+      ).diagnostics!.nodeVisit!;
       assert.true(first.definitionMisses > 0, 'builds the definitions');
       assert.true(first.evaluations > 0, 'evaluates formulas');
       // Ann, her city, Bob, his city and the receipt.
@@ -1044,15 +767,21 @@ module(basename(import.meta.filename), function (hooks) {
       );
 
       // A pass builds a definition and reads a linked card once.
-      let second = (await visitInNode(producer, 'orders/linked.json', links))
-        .diagnostics!.nodeVisit!;
+      let second = (
+        await visits.visitInNode(producer, 'orders/linked.json', links)
+      ).diagnostics!.nodeVisit!;
       assert.strictEqual(second.definitionMisses, 0);
       assert.true(second.definitionHits > 0);
       assert.strictEqual(second.linkLoads, 0);
 
       // A producer made later finds the definitions in the cache.
-      let later = (await visitInNode(nodeProducer(), 'people/ann.json', links))
-        .diagnostics!.nodeVisit!;
+      let later = (
+        await visits.visitInNode(
+          visits.nodeProducer(),
+          'people/ann.json',
+          links,
+        )
+      ).diagnostics!.nodeVisit!;
       assert.strictEqual(later.definitionMisses, 0);
       assert.true(later.definitionHits > 0);
     });
