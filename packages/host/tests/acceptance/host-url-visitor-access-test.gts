@@ -8,18 +8,22 @@ import { realmPolicyRef } from '@cardstack/runtime-common';
 import { realmConfigCardJSON, testRealmURL } from '../helpers';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
 import {
-  LINKED_RULES,
+  rulesFor,
   SPACE_URL,
   VIEWABLE,
   type FakeHostURLs,
 } from '../helpers/fake-host-urls';
 import { openManager, setupHostURLManager } from '../helpers/host-url-manager';
 
-// The Host URLs dialog's choice of what visitors who aren't signed in can see.
-// The realm server's report of what each choice opens is faked
-// (`FakeHostURLs`), and the policy rules the dialog writes are written to the
-// test realm itself.
-// Reads a file of the test realm as the dialog wrote it.
+// The wizard that puts a workspace on the web, up to the address: how it
+// works, and which cards visitors who aren't signed in can see. The realm
+// server's answers and the AI model's are faked (`FakeHostURLs`), and the
+// policy rules the wizard writes are written to the test realm itself.
+
+const HOME = `${testRealmURL}index`;
+const PERSON = `${testRealmURL}Person/1`;
+
+// Reads a file of the test realm as the wizard wrote it.
 async function readRealmJSON(path: string) {
   let { status, content } = await getService('card-service').getSource(
     new URL(path, testRealmURL),
@@ -27,12 +31,22 @@ async function readRealmJSON(path: string) {
   return status === 200 ? JSON.parse(content) : undefined;
 }
 
-// Rules written by hand, which the dialog leaves alone. One carries a rate
-// limit. The other has exactly the form of a rule the dialog writes, but not
+async function openAccessStep() {
+  await openManager();
+  await click('[data-test-wizard-next]');
+  await waitFor('[data-test-visitor-access]');
+}
+
+async function openGroup(key: string) {
+  await click(`[data-test-visitor-group="${key}"] button`);
+}
+
+// Rules written by hand, which the wizard leaves alone. One carries a rate
+// limit. The other has exactly the form of a rule the wizard writes, but not
 // its mark.
 const PLAIN_RULE = {
   targetType: { module: `${testRealmURL}person`, name: 'Person' },
-  paths: ['Drafts/'],
+  paths: ['Notes/'],
   grants: [{ operation: 'read', where: 'actor() == "anonymous"' }],
 };
 const HAND_WRITTEN_RULE = {
@@ -57,54 +71,84 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
   let fake: FakeHostURLs;
   hooks.beforeEach(function () {
     fake = state.fake;
+    fake.publicIds = [];
   });
 
-  test('recommends the home card and the cards it leads to, and shows what each choice opens before it is saved', async function (assert) {
+  test('a private workspace starts at how it works, and asks for a choice before the address', async function (assert) {
     await openManager();
-    await waitFor('[data-test-visitor-access-current]');
+    assert
+      .dom('[data-test-host-url-manager]')
+      .containsText('Put Test Workspace B on the web');
+    assert.dom('[data-test-host-url-how-it-works]').exists();
+    assert.dom('[data-test-wizard-back]').doesNotExist();
+
+    await click('[data-test-wizard-next]');
     assert
       .dom('[data-test-visitor-access-current]')
-      .hasAttribute('data-test-visitor-access-current', 'private');
+      .containsText('Right now Test Workspace B is private.');
+    await click('[data-test-wizard-next]');
     assert
-      .dom('[data-test-pretui-radio-option="linked"] input')
-      .isChecked('the recommended choice is selected');
-    assert
-      .dom('[data-test-visitor-access-opened-count]')
-      .containsText('Visitors will see 2 cards.');
-    assert
-      .dom(`[data-test-visitor-access-opened-card="${testRealmURL}Person/1"]`)
-      .containsText('A (Person/1)');
-    assert
-      .dom(`[data-test-visitor-access-private-card="${testRealmURL}Drafts/1"]`)
-      .exists();
-    assert.dom('[data-test-visitor-access-refused-links]').doesNotExist();
-    assert.dom('[data-test-visitor-access-unjudged]').doesNotExist();
-    assert
-      .dom('[data-test-pretui-radio-option="home"]')
-      .doesNotExist('opening only the home card is not offered');
+      .dom('[data-test-pretui-wizard-refusal]')
+      .containsText('Choose which cards visitors can see to go on.');
+    assert.dom('[data-test-host-url-address-step]').doesNotExist();
+    assert.deepEqual(fake.modelRequests, [], 'nothing is sent unasked');
+  });
 
-    await click('[data-test-pretui-radio-option="everyone"] input');
-    assert.dom('[data-test-visitor-access-preview]').doesNotExist();
-    assert.dom('[data-test-visitor-access-everyone-warning]').exists();
+  test('the AI model’s choice is reviewed, then saved as rules that name exactly those cards', async function (assert) {
+    await openAccessStep();
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-visitor-access-review="suggested"]');
 
+    let sent = JSON.parse(fake.modelRequests[0].messages[1].content);
+    assert.deepEqual(
+      sent.cards,
+      [
+        {
+          number: 1,
+          type: 'Person',
+          folder: 'Person/',
+          title: 'A',
+          reachedBy: 'link',
+          text: 'Makes candles',
+        },
+        {
+          number: 2,
+          type: 'Person',
+          folder: 'Person/',
+          title: 'Supplier',
+          reachedBy: 'link',
+          text: 'Internal contact',
+        },
+      ],
+      'the model gets only the cards the site leads to',
+    );
+
+    assert
+      .dom('[data-test-visitor-side="public"]')
+      .containsText('Anyone can see 2 cards');
+    assert
+      .dom('[data-test-visitor-side="hidden"]')
+      .containsText('Only you and your team: 2 cards');
+    await openGroup('public:Person');
+    assert.dom('[data-test-visitor-card="Person/1"]').containsText('A');
     assert.strictEqual(
       await readRealmJSON('policy.json'),
       undefined,
-      'nothing is written before Save',
+      'nothing is written before the user saves',
     );
-    assert.deepEqual(fake.calls, []);
-  });
+    await click('[data-test-wizard-next]');
+    assert
+      .dom('[data-test-pretui-wizard-refusal]')
+      .containsText('Make the cards public to go on.');
 
-  test('saving the recommended choice creates a policy card with its rules, points the realm at it, and checks the home page again', async function (assert) {
-    await openManager();
-    await waitFor('[data-test-visitor-access-current]');
-    let checksBefore = fake.homePageChecks;
-
+    assert
+      .dom('[data-test-visitor-access-save]')
+      .hasText('Make 2 cards public');
     await click('[data-test-visitor-access-save]');
-    await waitFor('[data-test-visitor-access-current="linked"]');
+    await waitFor('[data-test-visitor-access-saved]');
 
     let policy = await readRealmJSON('policy.json');
-    assert.deepEqual(policy.data.attributes.rules, LINKED_RULES);
+    assert.deepEqual(policy.data.attributes.rules, rulesFor([HOME, PERSON]));
     assert.deepEqual(policy.data.meta.adoptsFrom, realmPolicyRef);
     let realmConfig = await readRealmJSON('realm.json');
     assert.strictEqual(
@@ -116,20 +160,159 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       'Test Workspace B',
       'the rest of the realm settings are kept',
     );
-    assert.true(fake.homePageChecks > checksBefore);
-    assert.dom('[data-test-visitor-access-make-private]').exists();
+
+    await click('[data-test-wizard-next]');
+    assert.dom('[data-test-host-url-address-step]').exists();
+    await click('[data-test-mount="boxel-space"]');
+    await waitFor(`[data-test-host-url="${SPACE_URL}"]`);
+    assert.dom('[data-test-host-url-wizard]').doesNotExist();
   });
 
-  test('after the save, Mount is enabled once the realm takes in the new policy', async function (assert) {
+  test('numbers the AI model made up are ignored', async function (assert) {
+    fake.modelAnswer = JSON.stringify({ public: [0, 2, 99] });
+    await openAccessStep();
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-visitor-access-review="suggested"]');
+    assert
+      .dom('[data-test-visitor-side="public"]')
+      .containsText('Anyone can see 2 cards');
+    await openGroup('public:Person');
+    assert.dom('[data-test-visitor-card="Person/2"]').containsText('Supplier');
+  });
+
+  test('cards can be moved before the save, and a later save replaces the wizard’s rules', async function (assert) {
+    await openAccessStep();
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-visitor-access-review]');
+
+    await openGroup('hidden:Person');
+    await click('[data-test-show-card="Drafts/1"]');
+    assert
+      .dom('[data-test-visitor-group="hidden:Person"] button')
+      .isFocused('focus stays in the group the card left');
+    await openGroup('public:Person');
+    await click('[data-test-hide-card="Person/1"]');
+    await openGroup('public:Home page');
+    assert
+      .dom('[data-test-visitor-card="index"] button')
+      .doesNotExist('the home page can’t be hidden');
+
+    await click('[data-test-visitor-access-save]');
+    await waitFor('[data-test-visitor-access-saved]');
+    assert.deepEqual(
+      (await readRealmJSON('policy.json')).data.attributes.rules,
+      rulesFor([`${testRealmURL}Drafts/1`]),
+    );
+
+    await openGroup('public:Person');
+    await click('[data-test-hide-card="Drafts/1"]');
+    assert.dom('[data-test-visitor-access-saved]').doesNotExist();
+    await click('[data-test-visitor-access-save]');
+    await waitFor('[data-test-visitor-access-saved]');
+    assert.deepEqual(
+      (await readRealmJSON('policy.json')).data.attributes.rules,
+      rulesFor([]),
+    );
+  });
+
+  test('without enough credits, says so, and the basic setup makes only the home page public', async function (assert) {
+    fake.modelAnswer = new Error(
+      'Request forward failed: 403 - {"errors":["You need a minimum of 10 credits to continue. Please upgrade to a larger plan, or top up your account."]}',
+    );
+    await openAccessStep();
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-suggestion-error]');
+    assert
+      .dom('[data-test-suggestion-error]')
+      .containsText('You don’t have enough credits for this.');
+    assert.dom('[data-test-visitor-access-review]').doesNotExist();
+
+    await click('[data-test-basic-setup]');
+    assert
+      .dom('[data-test-visitor-access-review="basic"]')
+      .containsText('Only your home page.');
+    assert.dom('[data-test-visitor-access-save]').hasText('Make 1 card public');
+    await click('[data-test-visitor-access-save]');
+    await waitFor('[data-test-visitor-access-saved]');
+    assert.deepEqual(
+      (await readRealmJSON('policy.json')).data.attributes.rules,
+      rulesFor([]),
+    );
+  });
+
+  test('an answer that isn’t in the asked form changes nothing, and can be asked for again', async function (assert) {
+    fake.modelAnswer = 'Sure! Show everything.';
+    await openAccessStep();
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-suggestion-error]');
+    assert
+      .dom('[data-test-suggestion-error]')
+      .containsText('The AI model gave an answer we can’t use.');
+    assert.strictEqual(await readRealmJSON('policy.json'), undefined);
+
+    fake.modelAnswer = JSON.stringify({ public: [1] });
+    await click('[data-test-suggest-again]');
+    await waitFor('[data-test-visitor-access-review="suggested"]');
+    assert.dom('[data-test-suggestion-error]').doesNotExist();
+  });
+
+  test('shows why a choice could not be saved, and writes nothing', async function (assert) {
+    fake.refusal = 'Person/1 can’t be shown exactly as chosen';
+    await openAccessStep();
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-visitor-access-review]');
+    await click('[data-test-visitor-access-save]');
+    await waitFor('[data-test-visitor-access-save-error]');
+    assert
+      .dom('[data-test-visitor-access-save-error]')
+      .containsText(fake.refusal);
+    assert.strictEqual(await readRealmJSON('policy.json'), undefined);
+    assert.dom('[data-test-visitor-access-saved]').doesNotExist();
+  });
+
+  test('closing keeps a saved choice, and drops an unsaved one', async function (assert) {
+    let reopen = async () => {
+      await click('[data-test-host-url-manager] [data-test-close-modal]');
+      await click('[data-test-publish-realm-button]');
+      await waitFor('[data-test-host-url-wizard]');
+    };
+    await openAccessStep();
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-visitor-access-review]');
+    await reopen();
+    assert
+      .dom('[data-test-host-url-how-it-works]')
+      .exists('nothing was saved, so the wizard starts again');
+
+    await click('[data-test-wizard-next]');
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-visitor-access-review]');
+    await click('[data-test-visitor-access-save]');
+    await waitFor('[data-test-visitor-access-saved]');
+    await reopen();
+    assert
+      .dom('[data-test-host-url-address-step]')
+      .exists('only the address is left to choose');
+
+    await click('[data-test-wizard-back]');
+    assert
+      .dom('[data-test-visitor-access-review="saved"]')
+      .containsText('This is what visitors can see now.');
+    assert
+      .dom('[data-test-visitor-side="public"]')
+      .containsText('Anyone can see 2 cards');
+  });
+
+  test('after the save, the address step opens once the realm takes in the new policy', async function (assert) {
+    // The home page check keeps answering for the old rules for two checks
+    // after the save, as it does while the realm indexes the policy card.
+    let checksAtSave: number | undefined;
     let notViewable = {
       ...VIEWABLE,
       homeCardReadable: false,
       homeCardStatus: 401,
       anonymousCanView: false,
     };
-    // The home page check keeps answering for the old rules for two checks
-    // after the save, as it does while the realm indexes the policy card.
-    let checksAtSave: number | undefined;
     Object.defineProperty(fake, 'homePage', {
       configurable: true,
       get: () =>
@@ -138,84 +321,88 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
           : notViewable,
     });
 
-    await openManager();
-    await waitFor('[data-test-visitor-access-current]');
-    assert.dom('[data-test-home-page-not-viewable]').exists();
-    assert.dom('[data-test-mount="boxel-space"]').isDisabled();
-
+    await openAccessStep();
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-visitor-access-review]');
     checksAtSave = fake.homePageChecks;
     await click('[data-test-visitor-access-save]');
-    await waitFor('[data-test-home-page-viewable]');
+    await waitFor('[data-test-visitor-access-saved]');
 
     assert.dom('[data-test-home-page-not-viewable]').doesNotExist();
-    assert.dom('[data-test-mount="boxel-space"]').isNotDisabled();
+    await click('[data-test-wizard-next]');
+    assert.dom('[data-test-host-url-address-step]').exists();
   });
 
-  test('the preview names linked cards left out for visitors, and rules it can not judge', async function (assert) {
-    let { preview } = fake.visitorAccessOptions.linked!;
-    preview.refusedLinks = [
-      { from: `${testRealmURL}Person/1`, to: `${testRealmURL}Drafts/1` },
-    ];
-    preview.unjudgedGrants = 1;
-    await openManager();
-    await waitFor('[data-test-visitor-access-preview]');
-
-    assert
-      .dom(`[data-test-visitor-access-refused-link="${testRealmURL}Drafts/1"]`)
-      .containsText('Person/1 → Drafts/1');
-    assert
-      .dom('[data-test-visitor-access-refused-links]')
-      .containsText('Visitors may not read these linked cards');
-    assert
-      .dom('[data-test-visitor-access-unjudged]')
-      .containsText('Other rules in this workspace’s policy may also let');
-  });
-
-  test('switching from every card to the recommended choice writes its rules, then stops everyone reading the realm', async function (assert) {
+  test('a workspace everyone can read says so, and a saved choice stops that after its rules are written', async function (assert) {
     fake.everyoneCanRead = true;
-    await openManager();
-    await waitFor('[data-test-visitor-access-current="everyone"]');
+    await openAccessStep();
     assert
-      .dom('[data-test-pretui-radio-option="everyone"] input')
-      .isChecked('what is open now is selected');
-    assert.dom('[data-test-visitor-access-save]').isDisabled();
+      .dom('[data-test-visitor-access-current]')
+      .containsText('Right now anyone can see every card in Test Workspace B.');
 
-    await click('[data-test-pretui-radio-option="linked"] input');
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-visitor-access-review]');
     await click('[data-test-visitor-access-save]');
-    await waitFor('[data-test-visitor-access-current="linked"]');
-
-    let policy = await readRealmJSON('policy.json');
-    assert.deepEqual(policy.data.attributes.rules, LINKED_RULES);
-    assert.deepEqual(fake.calls, ['everyone can not read']);
+    await waitFor('[data-test-visitor-access-saved]');
+    assert.deepEqual(fake.calls, [
+      'propose Person/1,index',
+      'everyone can not read',
+    ]);
+    assert.deepEqual(
+      (await readRealmJSON('policy.json')).data.attributes.rules,
+      rulesFor([PERSON]),
+    );
   });
 
-  test('the custom choice explains policy rules and saves nothing', async function (assert) {
-    await openManager();
-    await waitFor('[data-test-visitor-access-current]');
-
-    await click('[data-test-pretui-radio-option="custom"] input');
-    assert.dom('[data-test-visitor-access-preview]').doesNotExist();
-    assert.dom('[data-test-visitor-access-save]').doesNotExist();
+  test('a card another rule makes public is listed as public and can’t be hidden', async function (assert) {
+    fake.cards = fake.cards.map((card) =>
+      card.id === `${testRealmURL}Drafts/1`
+        ? { ...card, openedByOtherRule: true }
+        : card,
+    );
+    fake.modelAnswer = JSON.stringify({ public: [] });
+    await openAccessStep();
+    await click('[data-test-suggest-public-cards]');
+    await waitFor('[data-test-visitor-access-review]');
+    await openGroup('public:Person');
     assert
-      .dom('[data-test-visitor-access-custom]')
-      .containsText('This workspace has no policy card yet');
-    assert.dom('[data-test-visitor-access-open-policy]').doesNotExist();
-    assert.strictEqual(await readRealmJSON('policy.json'), undefined);
-    assert.deepEqual(fake.calls, []);
+      .dom('[data-test-visitor-card="Drafts/1"]')
+      .containsText('Public by another rule');
+    assert.dom('[data-test-hide-card="Drafts/1"]').doesNotExist();
+
+    await click('[data-test-visitor-access-save]');
+    await waitFor('[data-test-visitor-access-saved]');
+    assert.deepEqual(
+      fake.calls,
+      ['propose index'],
+      'the wizard writes no rule of its own for it',
+    );
   });
 
-  test('a realm whose policy card is in another realm can only be opened whole', async function (assert) {
+  test('a policy card in another realm is not changed', async function (assert) {
     fake.policyCardOverride = 'http://elsewhere.test/org/policies/shared';
-    await openManager();
-    await waitFor('[data-test-visitor-access-foreign-policy]');
+    await openAccessStep();
     assert
       .dom('[data-test-visitor-access-foreign-policy]')
       .containsText('http://elsewhere.test/org/policies/shared');
-    assert.dom('[data-test-pretui-radio-option="linked"] input').isDisabled();
-    assert.dom('[data-test-pretui-radio-option="everyone"] input').isChecked();
+    assert.dom('[data-test-suggest-public-cards]').doesNotExist();
+  });
+
+  test('when the realm’s root redirects, says so and goes no further', async function (assert) {
+    fake.homePage = {
+      ...VIEWABLE,
+      anonymousCanView: false,
+      redirectTo: 'https://example.test/elsewhere',
+    };
+    await openAccessStep();
     assert
-      .dom('[data-test-pretui-radio-option="custom"] input')
-      .isNotDisabled('the policy card can still be changed by hand');
+      .dom('[data-test-home-page-not-viewable]')
+      .containsText('https://example.test/elsewhere');
+    assert
+      .dom('[data-test-suggest-public-cards]')
+      .doesNotExist('public cards would not stop the redirect');
+    await click('[data-test-wizard-next]');
+    assert.dom('[data-test-host-url-address-step]').doesNotExist();
   });
 });
 
@@ -223,7 +410,7 @@ module(
   'Acceptance | host URL manager | visitor access with a policy',
   function (hooks) {
     // A policy card in the realm that holds two rules written by hand and the
-    // rules the dialog wrote for "the home card and the cards it leads to".
+    // wizard's rule for the home page alone.
     let state = setupHostURLManager(
       hooks,
       realmConfigCardJSON({
@@ -235,7 +422,7 @@ module(
           data: {
             type: 'card',
             attributes: {
-              rules: [HAND_WRITTEN_RULE, PLAIN_RULE, ...LINKED_RULES],
+              rules: [HAND_WRITTEN_RULE, PLAIN_RULE, ...rulesFor([])],
             },
             meta: { adoptsFrom: realmPolicyRef },
           },
@@ -243,102 +430,28 @@ module(
       },
     );
     setupCatalogTestSubset(hooks);
-    let fake: FakeHostURLs;
     hooks.beforeEach(function () {
-      fake = state.fake;
+      state.fake.publicIds = [];
     });
 
-    test('finds the rules it wrote, and "Make private again" removes only those', async function (assert) {
+    test('a save replaces the rules the wizard wrote and keeps the others, even one of the same form', async function (assert) {
       await openManager();
-      await waitFor('[data-test-visitor-access-current="linked"]');
+      assert.dom('[data-test-host-url-address-step]').exists();
+      await click('[data-test-wizard-back]');
+      await openGroup('hidden:Person');
+      await click('[data-test-show-card="Person/1"]');
+      await click('[data-test-visitor-access-save]');
+      await waitFor('[data-test-visitor-access-saved]');
 
-      await click('[data-test-visitor-access-make-private]');
-      await waitFor('[data-test-visitor-access-current="policy"]');
-
-      let policy = await readRealmJSON('access/policy.json');
       assert.deepEqual(
-        policy.data.attributes.rules,
-        [HAND_WRITTEN_RULE, PLAIN_RULE],
-        'the rules written by hand are kept, even one of the dialog’s form',
+        (await readRealmJSON('access/policy.json')).data.attributes.rules,
+        [HAND_WRITTEN_RULE, PLAIN_RULE, ...rulesFor([PERSON])],
       );
       assert.strictEqual(
         await readRealmJSON('policy.json'),
         undefined,
         'no second policy card is made',
       );
-      assert.deepEqual(fake.calls, []);
-      assert.dom('[data-test-visitor-access-make-private]').doesNotExist();
-      assert
-        .dom('[data-test-pretui-radio-option="custom"] input')
-        .isChecked('only rules written by hand are a custom setup');
-      assert
-        .dom('[data-test-visitor-access-open-policy]')
-        .hasText('Open access/policy.json');
-    });
-
-    test('"Make private again" asks first while the workspace is mounted', async function (assert) {
-      fake.hostURLs = [
-        { id: 'a', url: SPACE_URL, kind: 'boxel-space', isCanonical: true },
-      ];
-      await openManager();
-      await waitFor('[data-test-visitor-access-current="linked"]');
-
-      await click('[data-test-visitor-access-make-private]');
-      assert
-        .dom('[data-test-visitor-access-confirm-private]')
-        .containsText('can’t open any page of this workspace’s sites');
-      await click('[data-test-visitor-access-cancel-private]');
-      assert.dom('[data-test-visitor-access-confirm-private]').doesNotExist();
-      assert.deepEqual(
-        (await readRealmJSON('access/policy.json')).data.attributes.rules,
-        [HAND_WRITTEN_RULE, PLAIN_RULE, ...LINKED_RULES],
-        'nothing changes until the user confirms',
-      );
-
-      await click('[data-test-visitor-access-make-private]');
-      await click('[data-test-visitor-access-confirm-private-button]');
-      await waitFor('[data-test-visitor-access-current="policy"]');
-      assert.deepEqual(
-        (await readRealmJSON('access/policy.json')).data.attributes.rules,
-        [HAND_WRITTEN_RULE, PLAIN_RULE],
-      );
-    });
-
-    test('the custom choice opens the policy card in code mode', async function (assert) {
-      await openManager();
-      await waitFor('[data-test-visitor-access-current="linked"]');
-
-      await click('[data-test-pretui-radio-option="custom"] input');
-      await click('[data-test-visitor-access-open-policy]');
-
-      assert.dom('[data-test-host-url-manager]').doesNotExist();
-      let { state } = getService('operator-mode-state-service');
-      assert.strictEqual(state.submode, 'code');
-      assert.strictEqual(
-        String(state.codePath),
-        `${testRealmURL}access/policy.json`,
-      );
-    });
-
-    test('saving again after the realm changes replaces the rules it wrote and keeps the others', async function (assert) {
-      let changed = LINKED_RULES.map((rule) =>
-        rule.grants[0].operation === 'read'
-          ? { ...rule, paths: [...rule.paths, 'People/'] }
-          : rule,
-      );
-      fake.visitorAccessOptions.linked!.rules = changed;
-      await openManager();
-      await waitFor('[data-test-visitor-access-current="outdated"]');
-
-      await click('[data-test-visitor-access-save]');
-      await waitFor('[data-test-visitor-access-current="linked"]');
-
-      let policy = await readRealmJSON('access/policy.json');
-      assert.deepEqual(policy.data.attributes.rules, [
-        HAND_WRITTEN_RULE,
-        PLAIN_RULE,
-        ...changed,
-      ]);
     });
   },
 );

@@ -1,0 +1,182 @@
+import { concat, fn } from '@ember/helper';
+import { on } from '@ember/modifier';
+import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+
+import { Alert } from '@cardstack/pretui/components/alert';
+import { Button } from '@cardstack/pretui/components/button';
+import { Link } from '@cardstack/pretui/components/typography';
+import { task } from 'ember-concurrency';
+
+import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
+import { displayURL } from '@cardstack/host/utils/host-urls';
+
+// The sites a workspace published with v1, each with one action: Remove, once
+// the user confirms it.
+
+interface Signature {
+  Args: {
+    urls: string[];
+    remove: (url: string) => Promise<void>;
+  };
+}
+
+export default class HostURLLegacySites extends Component<Signature> {
+  // The site whose removal waits for the user to confirm it.
+  @tracked private confirming: string | undefined;
+  // The last removal that failed.
+  @tracked private failure: { url: string; message: string } | undefined;
+
+  private isConfirming = (url: string) => this.confirming === url;
+
+  private errorFor = (url: string) =>
+    this.failure?.url === url ? this.failure.message : undefined;
+
+  private ask = (url: string) => {
+    this.confirming = url;
+  };
+
+  private cancel = () => {
+    this.confirming = undefined;
+  };
+
+  private confirm = (url: string) => {
+    this.removeTask.perform(url);
+  };
+
+  private removeTask = task(async (url: string) => {
+    this.failure = undefined;
+    try {
+      await this.args.remove(url);
+    } catch (error) {
+      this.failure = {
+        url,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      this.confirming = undefined;
+    }
+  });
+
+  <template>
+    <section class='section' aria-labelledby='host-urls-v1'>
+      <h3 id='host-urls-v1' class='section-title'>Legacy published workspaces</h3>
+      <p class='muted'>
+        These are separate copies at their own addresses. They don’t show
+        changes to this workspace.
+      </p>
+      <ul class='rows'>
+        {{#each @urls key='@identity' as |url|}}
+          <li class='row' data-test-v1-site={{url}}>
+            <Link
+              class='url'
+              @href={{url}}
+              @external={{true}}
+              @variant='quiet'
+            >{{displayURL url}}</Link>
+            <Button
+              @appearance='outlined'
+              @size='sm'
+              @disabled={{this.removeTask.isRunning}}
+              {{on 'click' (fn this.ask url)}}
+              data-test-remove-v1-site={{url}}
+            >Remove</Button>
+            {{#let (this.errorFor url) as |error|}}
+              {{#if error}}
+                <p
+                  class='row-error'
+                  role='alert'
+                  data-test-v1-site-error={{url}}
+                >{{error}}</p>
+              {{/if}}
+            {{/let}}
+            {{#if (this.isConfirming url)}}
+              <Alert
+                class='confirm'
+                @tone='warning'
+                @title='Remove this site?'
+                role='group'
+                aria-label={{concat 'Remove ' (displayURL url)}}
+                tabindex='-1'
+                {{focusOnInsert}}
+                data-test-confirm-remove-v1-site={{url}}
+              >
+                <:default>
+                  The copy at
+                  {{displayURL url}}
+                  and any edits made in it are deleted, and the address stops
+                  serving it.
+                </:default>
+                <:action>
+                  <Button
+                    @appearance='plain'
+                    @size='sm'
+                    @disabled={{this.removeTask.isRunning}}
+                    {{on 'click' this.cancel}}
+                    data-test-cancel-remove-v1-site
+                  >Cancel</Button>
+                  <Button
+                    @tone='danger'
+                    @appearance='accent'
+                    @size='sm'
+                    @busy={{this.removeTask.isRunning}}
+                    {{on 'click' (fn this.confirm url)}}
+                    data-test-confirm-remove-v1-site-button
+                  >Remove</Button>
+                </:action>
+              </Alert>
+            {{/if}}
+          </li>
+        {{/each}}
+      </ul>
+    </section>
+
+    <style scoped>
+      .section {
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-xs);
+      }
+      .section-title {
+        font-size: var(--boxel-font-size);
+        font-weight: 600;
+        line-height: var(--boxel-line-height);
+      }
+      .muted {
+        color: var(--muted-foreground);
+        font-size: var(--boxel-font-size-sm);
+        line-height: var(--boxel-line-height-sm);
+      }
+      .rows {
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-xs);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: var(--boxel-sp-xs) var(--boxel-sp);
+        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
+        border: 1px solid var(--border);
+        border-radius: var(--boxel-border-radius);
+      }
+      .url {
+        --pretui-link-ink: var(--foreground);
+        overflow-wrap: break-word;
+      }
+      .confirm,
+      .row-error {
+        grid-column: 1 / -1;
+      }
+      .row-error {
+        color: var(--destructive-ink);
+        font-size: var(--boxel-font-size-sm);
+        line-height: var(--boxel-line-height-sm);
+      }
+    </style>
+  </template>
+}

@@ -1,4 +1,3 @@
-import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { concat, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
@@ -10,27 +9,31 @@ import { tracked } from '@glimmer/tracking';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
-import { Input as PretInput } from '@cardstack/pretui/components/input';
 import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { ToastStore, Toaster } from '@cardstack/pretui/components/toaster';
 import { Tooltip } from '@cardstack/pretui/components/tooltip';
 import { Link } from '@cardstack/pretui/components/typography';
+import { not } from '@cardstack/pretui/helpers';
 import { restartableTask, task, timeout } from 'ember-concurrency';
-import perform from 'ember-concurrency/helpers/perform';
-import { modifier } from 'ember-modifier';
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
 import { getPublishedRealmDomainOverrides } from '@cardstack/runtime-common/constants';
 import type {
   HostURL,
   HostURLHomePage,
-  HostURLKind,
+  LegacySite,
 } from '@cardstack/runtime-common/realm-operations';
 
 import ModalContainer from '@cardstack/host/components/modal-container';
 import DanglingRoutingWarning from '@cardstack/host/components/operator-mode/dangling-routing-warning';
-import HostURLVisitorAccess from '@cardstack/host/components/operator-mode/host-url-visitor-access';
+import HostURLHomePageProblem from '@cardstack/host/components/operator-mode/host-url-home-page-problem';
+import HostURLLegacySites from '@cardstack/host/components/operator-mode/host-url-legacy-sites';
+import HostURLMountTargets, {
+  type MountTarget,
+} from '@cardstack/host/components/operator-mode/host-url-mount-targets';
+import HostURLWizard from '@cardstack/host/components/operator-mode/host-url-wizard';
 import config from '@cardstack/host/config/environment';
+import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
 
 import type HostURLService from '@cardstack/host/services/host-url-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
@@ -42,7 +45,7 @@ import {
   findDanglingRoutingRules,
   type DanglingRoutingRule,
 } from '@cardstack/host/utils/dangling-routing-rules';
-import { hostAndPath } from '@cardstack/host/utils/host-urls';
+import { displayURL, hostAndPath } from '@cardstack/host/utils/host-urls';
 
 import type * as CardAPI from '@cardstack/base/card-api';
 
@@ -51,18 +54,21 @@ import type * as CardAPI from '@cardstack/base/card-api';
 const HOME_PAGE_RECHECK_INTERVAL_MS = 500;
 const HOME_PAGE_RECHECK_ATTEMPTS = 20;
 
-// Host Mode v2's publish dialog. It lists the addresses a realm is mounted at
-// (its host URLs), mounts it at more, marks one canonical and unmounts them
-// (ADR 033). A host URL serves the realm live, so there is nothing to publish
-// and no progress to show. Sites published with v1 are frozen copies: the
-// dialog lists them with one action, Remove.
+// Host Mode v2's publish dialog, for the addresses a realm is mounted at (its
+// host URLs, ADR 033). A realm with none gets a wizard that puts it on the web
+// (`HostURLWizard`). A realm with one gets the manager: it lists the host
+// URLs, mounts the realm at more, marks one canonical and unmounts them. A
+// host URL serves the realm live, so there is nothing to publish and no
+// progress to show. Sites published with v1 are copies: the dialog lists them
+// with one action, Remove, and offers to take over their address.
 
 interface ContentArgs {
   realmURL: string;
+  // Shown in the dialog, so the user can see which realm it changes.
+  realmName: string;
   // The realm's sites published with v1.
   v1SiteURLs: string[];
   removeV1Site: (url: string) => Promise<void>;
-  onClose: () => void;
 }
 
 interface Signature {
@@ -70,33 +76,13 @@ interface Signature {
   Args: ContentArgs & {
     isOpen: boolean;
     onClose: () => void;
-    // Shown in the dialog, so the user can see which realm it changes.
-    realmName: string;
   };
-}
-
-// A host URL as the manager shows it: without its scheme. Its link still goes
-// to the full URL.
-function displayURL(url: string): string {
-  return url.replace(/^https?:\/\//, '');
 }
 
 const CANONICAL_EXPLANATION =
   'The main address of this workspace. Search engines, link previews and the sitemap use it, whichever address a visitor opens.';
 const MAKE_CANONICAL_EXPLANATION =
   'Make this the main address of this workspace. Search engines, link previews and the sitemap will use it.';
-
-// Moves focus to a confirmation when it opens, so a keyboard or screen
-// reader user is taken to the choice that waits there.
-const focusOnInsert = modifier((element: HTMLElement) => {
-  element.focus();
-});
-
-interface MountTarget {
-  kind: HostURLKind;
-  label: string;
-  url: string;
-}
 
 // The dialog's content. The modal renders it only while the dialog is open,
 // so each opening loads the host URLs and the home page check again. The
@@ -113,7 +99,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   @tracked private danglingRules: DanglingRoutingRule[] = [];
   @tracked private homePage: HostURLHomePage | undefined;
   @tracked private claimedDomain: ClaimedDomain | null = null;
-  @tracked private siteName = '';
   @tracked private loadError: string | undefined;
   // The reason the last change was refused, keyed by the URL it was for.
   @tracked private errors = new Map<string, string>();
@@ -125,8 +110,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   // The new canonical host URL the user picked, when the canonical one is
   // unmounted and more than one other remains.
   @tracked private newCanonicalId: string | undefined;
-  // The v1 site whose removal waits for the user to confirm it.
-  @tracked private removingV1Site: string | undefined;
+  // Whether the realm had no host URL when the last mount started. The mount
+  // then replaces the wizard, and the button that had focus, with the list of
+  // host URLs, which takes the focus.
+  @tracked private mountedFromWizard = false;
   private toasts = new ToastStore();
 
   constructor(owner: Owner, args: ContentArgs) {
@@ -177,20 +164,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     return this.homePage?.anonymousCanView ?? false;
   }
 
-  // Whether the user can choose what visitors who aren't signed in can see. A
-  // root that redirects serves no home page, so there is nothing to open.
-  private get canChooseVisitorAccess() {
-    return (
-      !this.homePage?.redirectTo && this.realm.canWrite(this.args.realmURL)
-    );
-  }
-
   private get hostURLs(): HostURL[] {
     return this.hostUrlService.hostURLsFor(this.args.realmURL);
-  }
-
-  private get hasHostURLs(): boolean {
-    return this.hostURLs.length > 0;
   }
 
   // The Boxel Space URL the realm can be mounted at, in its owner's Space.
@@ -207,6 +182,26 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
       config.publishedRealmDomainOverrides,
     )[ensureTrailingSlash(this.args.realmURL)];
     return domain ? `https://${domain}/` : undefined;
+  }
+
+  private get legacySites(): LegacySite[] {
+    return this.hostUrlService.stateFor(this.args.realmURL)?.legacySites ?? [];
+  }
+
+  private legacySiteAt(url: string): LegacySite | undefined {
+    let address = hostAndPath(url);
+    return this.legacySites.find((site) => hostAndPath(site.url) === address);
+  }
+
+  // The v1 sites to list with a Remove button: all but those whose address
+  // the mount form offers to take over.
+  private get removableV1Sites(): string[] {
+    let offered = this.mountTargets
+      .filter(({ legacySite }) => legacySite?.canTakeOver)
+      .map(({ url }) => hostAndPath(url));
+    return this.args.v1SiteURLs.filter(
+      (url) => !offered.includes(hostAndPath(url)),
+    );
   }
 
   // The addresses the realm can be mounted at, and isn't yet.
@@ -233,7 +228,12 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         url: this.customDomainURL,
       });
     }
-    return targets.filter(({ url }) => !this.isMounted(url));
+    return targets
+      .filter(({ url }) => !this.isMounted(url))
+      .map((target) => ({
+        ...target,
+        legacySite: this.legacySiteAt(target.url),
+      }));
   }
 
   private get hasMountTargets() {
@@ -242,10 +242,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   private get showsSiteNameClaim() {
     return !this.claimedDomain;
-  }
-
-  private get siteNameURL() {
-    return `https://${this.siteName.trim()}.${this.siteDomain}/`;
   }
 
   private isMounted(url: string) {
@@ -289,9 +285,39 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   private mountTask = task(async (url: string) => {
     this.setError(url, undefined);
+    this.mountedFromWizard = this.hostURLs.length === 0;
     await this.changing(url, async () => {
       try {
         await this.hostUrlService.mount(this.args.realmURL, url);
+        this.toasts.show({
+          title: `${displayURL(url)} now serves ${this.args.realmName}`,
+          tone: 'success',
+        });
+      } catch (error) {
+        this.setError(url, error);
+      }
+    });
+  });
+
+  // Serves the realm at the address of a site it published with v1, and
+  // deletes that copy. The address keeps working meanwhile.
+  private takeOverTask = task(async ({ url, legacySite }: MountTarget) => {
+    if (!legacySite) {
+      return;
+    }
+    this.setError(url, undefined);
+    this.mountedFromWizard = this.hostURLs.length === 0;
+    await this.changing(url, async () => {
+      try {
+        await this.hostUrlService.takeOverLegacyAddress(
+          this.args.realmURL,
+          legacySite.url,
+        );
+        this.toasts.show({
+          title: `${displayURL(url)} now serves ${this.args.realmName}`,
+          message: 'The legacy workspace is deleted.',
+          tone: 'success',
+        });
       } catch (error) {
         this.setError(url, error);
       }
@@ -299,8 +325,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   });
 
   // Claims the site name, then mounts the realm there.
-  private claimSiteNameTask = task(async () => {
-    let url = this.siteNameURL;
+  private claimSiteNameTask = task(async (url: string) => {
     this.setError(url, undefined);
     let claimed = false;
     await this.changing(url, async () => {
@@ -314,7 +339,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         this.claimedDomain = await this.realmServer.fetchBoxelClaimedDomain(
           this.args.realmURL,
         );
-        this.siteName = '';
         claimed = true;
       } catch (error) {
         this.setError(url, error);
@@ -386,7 +410,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   @action
   private askToUnmount(hostURL: HostURL) {
-    this.removingV1Site = undefined;
     this.unmounting = hostURL;
     this.newCanonicalId = undefined;
   }
@@ -450,6 +473,12 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
             : `It took over from ${displayURL(hostURL.url)}, which was not unmounted.`,
           tone: unmounted ? 'success' : 'warning',
         });
+      } else if (unmounted && this.hostURLs.length === 0) {
+        this.toasts.show({
+          title: `${displayURL(hostURL.url)} was unmounted`,
+          message: `${this.args.realmName} is no longer on the web.`,
+          tone: 'success',
+        });
       }
     },
   );
@@ -476,64 +505,20 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     }
   }
 
-  // ── Removing a v1 site, after the user confirms it ──
-
-  private isConfirmingRemoval = (url: string) => this.removingV1Site === url;
-
-  @action
-  private askToRemoveV1Site(url: string) {
-    this.cancelUnmount();
-    this.removingV1Site = url;
-  }
-
-  @action
-  private cancelRemoveV1Site() {
-    this.removingV1Site = undefined;
-  }
-
-  @action
-  private confirmRemoveV1Site() {
-    let url = this.removingV1Site;
-    if (url) {
-      this.removeV1SiteTask.perform(url);
-    }
-  }
-
-  private removeV1SiteTask = task(async (url: string) => {
-    this.setError(url, undefined);
-    await this.changing(url, async () => {
-      try {
-        await this.args.removeV1Site(url);
-      } catch (error) {
-        this.setError(url, error);
-      } finally {
-        this.removingV1Site = undefined;
+  // Runs the home page check again after the wizard made it public. A saved
+  // policy takes effect only once the realm has indexed it, so the first check
+  // can still answer for the old rules, and the check runs again for a short
+  // while until visitors can view the page.
+  private recheckHomePage = async () => {
+    for (let attempt = 0; ; attempt++) {
+      this.homePage = await this.realmServer.checkHomePage(this.args.realmURL);
+      if (
+        this.homePage.anonymousCanView ||
+        attempt >= HOME_PAGE_RECHECK_ATTEMPTS
+      ) {
+        return;
       }
-    });
-  });
-
-  // Runs the home page check again, after the visitor access section changed
-  // what visitors can see. A saved policy takes effect only once the realm
-  // has indexed it, so the first check can still answer for the old rules.
-  // When the section says what the saved choice should do, the check runs
-  // again for a short while until it agrees.
-  private recheckHomePage = async (opensHomePage?: boolean) => {
-    try {
-      for (let attempt = 0; ; attempt++) {
-        this.homePage = await this.realmServer.checkHomePage(
-          this.args.realmURL,
-        );
-        if (
-          opensHomePage === undefined ||
-          this.homePage.anonymousCanView === opensHomePage ||
-          attempt >= HOME_PAGE_RECHECK_ATTEMPTS
-        ) {
-          return;
-        }
-        await timeout(HOME_PAGE_RECHECK_INTERVAL_MS);
-      }
-    } catch (error) {
-      this.loadError = messageOf(error);
+      await timeout(HOME_PAGE_RECHECK_INTERVAL_MS);
     }
   };
 
@@ -553,18 +538,18 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   }
 
   @action
-  private updateSiteName(value: string) {
-    this.siteName = value;
+  private claimSiteName(url: string) {
+    this.claimSiteNameTask.perform(url);
   }
 
-  private get isMountDisabled() {
-    return !this.canMount || this.pendingURL !== undefined;
+  @action
+  private takeOver(target: MountTarget) {
+    this.takeOverTask.perform(target);
   }
 
-  private get isClaimDisabled() {
-    return (
-      !this.canMount || !this.siteName.trim() || this.pendingURL !== undefined
-    );
+  private get exampleAddress() {
+    let [target] = this.mountTargets;
+    return target ? displayURL(target.url) : undefined;
   }
 
   <template>
@@ -588,10 +573,21 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         </:action>
       </Alert>
     {{else}}
-      <DanglingRoutingWarning @rules={{this.danglingRules}} />
-      <section class='section' aria-labelledby='host-urls-mounted'>
-        <h3 id='host-urls-mounted' class='section-title'>Mounted at</h3>
-        {{#if this.hostURLs.length}}
+      {{#if this.hostURLs.length}}
+        <DanglingRoutingWarning @rules={{this.danglingRules}} />
+        {{#if this.homePage}}
+          {{#unless this.canMount}}
+            <HostURLHomePageProblem @homePage={{this.homePage}} />
+          {{/unless}}
+        {{/if}}
+        <section
+          class='section'
+          aria-labelledby='host-urls-mounted'
+          tabindex='-1'
+          {{(if this.mountedFromWizard focusOnInsert)}}
+          data-test-mounted-at
+        >
+          <h3 id='host-urls-mounted' class='section-title'>Mounted at</h3>
           <p class='muted' data-test-canonical-note>
             The canonical host URL is the workspace’s main address. Search
             engines, link previews and the sitemap use it, whichever address a
@@ -716,223 +712,60 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
               </li>
             {{/each}}
           </ul>
-        {{else}}
-          <p class='muted' data-test-no-host-urls>
-            This workspace is not mounted at a host URL yet.
-          </p>
+        </section>
+        {{#if this.hasMountTargets}}
+          <section class='section' aria-labelledby='host-urls-add'>
+            <h3 id='host-urls-add' class='section-title'>Add another address</h3>
+            <HostURLMountTargets
+              @realmName={{@realmName}}
+              @targets={{this.mountTargets}}
+              @offersSiteName={{this.showsSiteNameClaim}}
+              @siteDomain={{this.siteDomain}}
+              @isDisabled={{not this.canMount}}
+              @pendingURL={{this.pendingURL}}
+              @errorFor={{this.errorFor}}
+              @onMount={{this.mount}}
+              @onClaim={{this.claimSiteName}}
+              @onTakeOver={{this.takeOver}}
+            />
+          </section>
         {{/if}}
-      </section>
-
-      <section class='section' aria-labelledby='host-urls-home-page'>
-        <h3 id='host-urls-home-page' class='section-title'>Who can see it</h3>
-        {{#if this.homePage}}
-          {{#if this.homePage.anonymousCanView}}
-            <p data-test-home-page-viewable>
-              Visitors who are not signed in can view the home page.
-            </p>
-          {{else}}
-            <Alert
-              @tone='warning'
-              @title='The workspace can’t be mounted yet'
-              data-test-home-page-not-viewable
-            >
-              {{#if this.homePage.redirectTo}}
-                Its home page redirects to
-                {{this.homePage.redirectTo}}, so there is no home page to show.
-              {{else}}
-                Visitors who are not signed in can’t view its home page.
-                {{#unless this.homePage.homeCardReadable}}
-                  They can’t read the home card,
-                  {{this.homePage.homeCardId}}.
-                {{/unless}}
-                {{#if this.homePage.unloadableModules.length}}
-                  They can’t load this code, which needs a
-                  <code>readSource</code>
-                  grant:
-                  <ul class='modules' data-test-unloadable-modules>
-                    {{#each this.homePage.unloadableModules as |module|}}
-                      <li><code>{{module.url}}</code></li>
-                    {{/each}}
-                  </ul>
-                {{/if}}
-              {{/if}}
-            </Alert>
-          {{/if}}
-        {{/if}}
-        {{#if this.canChooseVisitorAccess}}
-          <HostURLVisitorAccess
-            @realmURL={{@realmURL}}
-            @mounted={{this.hasHostURLs}}
-            @onChange={{this.recheckHomePage}}
-            @onLeave={{@onClose}}
+        {{#if this.removableV1Sites.length}}
+          <HostURLLegacySites
+            @urls={{this.removableV1Sites}}
+            @remove={{@removeV1Site}}
           />
         {{/if}}
-        <p class='muted' data-test-visibility-note>
-          Visitors who are not signed in can read the cards and run the actions
-          that this workspace’s permissions and policy open to everyone. A page
-          they may read is served as the workspace’s owner rendered it, so it
-          can include content from other workspaces that the owner can read and
-          visitors can’t.
-        </p>
-      </section>
-
-      {{#if this.hasMountTargets}}
-        <section
-          class='section'
-          aria-labelledby='host-urls-add'
-          data-test-mount-targets
+      {{else}}
+        <HostURLWizard
+          @realmURL={{@realmURL}}
+          @realmName={{@realmName}}
+          @homePage={{this.homePage}}
+          @exampleAddress={{this.exampleAddress}}
+          @recheckHomePage={{this.recheckHomePage}}
         >
-          <h3 id='host-urls-add' class='section-title'>Mount at</h3>
-          <ul class='rows'>
-            {{#each this.mountTargets as |target|}}
-              <li class='row' data-test-mount-target={{target.kind}}>
-                <div class='row-main'>
-                  <span class='target-label'>{{target.label}}</span>
-                  <span class='url'>{{displayURL target.url}}</span>
-                </div>
-                <div class='row-actions'>
-                  <Button
-                    @tone='primary'
-                    @appearance='accent'
-                    @size='sm'
-                    @disabled={{this.isMountDisabled}}
-                    @busy={{this.isPending target.url}}
-                    {{on 'click' (fn this.mount target.url)}}
-                    data-test-mount={{target.kind}}
-                  >Mount</Button>
-                </div>
-                {{#let (this.errorFor target.url) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-mount-error={{target.kind}}
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-              </li>
-            {{/each}}
-            {{#if this.showsSiteNameClaim}}
-              <li class='row' data-test-mount-target='site-name-claim'>
-                <div class='row-main'>
-                  <label class='target-label' for='host-url-site-name'>Site name</label>
-                  <div class='site-name'>
-                    <PretInput
-                      @controlId='host-url-site-name'
-                      @value={{this.siteName}}
-                      placeholder='your-site'
-                      @onInput={{this.updateSiteName}}
-                      data-test-site-name-input
-                    />
-                    <span class='muted'>.{{this.siteDomain}}</span>
-                  </div>
-                </div>
-                <div class='row-actions'>
-                  <Button
-                    @tone='primary'
-                    @appearance='accent'
-                    @size='sm'
-                    @disabled={{this.isClaimDisabled}}
-                    @busy={{this.claimSiteNameTask.isRunning}}
-                    {{on 'click' (perform this.claimSiteNameTask)}}
-                    data-test-claim-site-name
-                  >Claim and mount</Button>
-                </div>
-                {{#let (this.errorFor this.siteNameURL) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-mount-error='site-name-claim'
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-              </li>
+          <:address>
+            <DanglingRoutingWarning @rules={{this.danglingRules}} />
+            <HostURLMountTargets
+              @realmName={{@realmName}}
+              @targets={{this.mountTargets}}
+              @offersSiteName={{this.showsSiteNameClaim}}
+              @siteDomain={{this.siteDomain}}
+              @isDisabled={{not this.canMount}}
+              @pendingURL={{this.pendingURL}}
+              @errorFor={{this.errorFor}}
+              @onMount={{this.mount}}
+              @onClaim={{this.claimSiteName}}
+              @onTakeOver={{this.takeOver}}
+            />
+            {{#if this.removableV1Sites.length}}
+              <HostURLLegacySites
+                @urls={{this.removableV1Sites}}
+                @remove={{@removeV1Site}}
+              />
             {{/if}}
-          </ul>
-        </section>
-      {{/if}}
-
-      {{#if @v1SiteURLs.length}}
-        <section class='section' aria-labelledby='host-urls-v1'>
-          <h3 id='host-urls-v1' class='section-title'>Published with the old
-            publishing</h3>
-          <p class='muted'>
-            These sites are frozen copies. They don’t show changes to the
-            workspace.
-          </p>
-          <ul class='rows'>
-            {{#each @v1SiteURLs as |url|}}
-              <li class='row' data-test-v1-site={{url}}>
-                <div class='row-main'>
-                  <Link
-                    class='url'
-                    @href={{url}}
-                    @external={{true}}
-                    @variant='quiet'
-                  >{{displayURL url}}</Link>
-                </div>
-                <div class='row-actions'>
-                  <Button
-                    @tone='neutral'
-                    @appearance='outlined'
-                    @size='sm'
-                    @busy={{this.isPending url}}
-                    @disabled={{this.waitsForOther url}}
-                    {{on 'click' (fn this.askToRemoveV1Site url)}}
-                    data-test-remove-v1-site={{url}}
-                  >Remove</Button>
-                </div>
-                {{#let (this.errorFor url) as |error|}}
-                  {{#if error}}
-                    <p
-                      class='row-error'
-                      role='alert'
-                      data-test-v1-site-error={{url}}
-                    >{{error}}</p>
-                  {{/if}}
-                {{/let}}
-                {{#if (this.isConfirmingRemoval url)}}
-                  <Alert
-                    class='confirm'
-                    @tone='warning'
-                    @title='Remove this site?'
-                    role='group'
-                    aria-label={{concat 'Remove ' (displayURL url)}}
-                    tabindex='-1'
-                    {{focusOnInsert}}
-                    data-test-confirm-remove-v1-site={{url}}
-                  >
-                    <:default>
-                      <p class='confirm-text'>
-                        The copy published at
-                        {{displayURL url}}
-                        is deleted, and the address stops serving it.
-                      </p>
-                    </:default>
-                    <:action>
-                      <Button
-                        @tone='neutral'
-                        @appearance='plain'
-                        @size='sm'
-                        {{on 'click' this.cancelRemoveV1Site}}
-                        data-test-cancel-remove-v1-site
-                      >Cancel</Button>
-                      <Button
-                        @tone='danger'
-                        @appearance='accent'
-                        @size='sm'
-                        @busy={{this.isPending url}}
-                        {{on 'click' this.confirmRemoveV1Site}}
-                        data-test-confirm-remove-v1-site-button
-                      >Remove</Button>
-                    </:action>
-                  </Alert>
-                {{/if}}
-              </li>
-            {{/each}}
-          </ul>
-        </section>
+          </:address>
+        </HostURLWizard>
       {{/if}}
     {{/if}}
     <Toaster @store={{this.toasts}} data-test-host-url-toaster />
@@ -948,6 +781,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         flex-direction: column;
         gap: var(--boxel-sp-xs);
         margin-bottom: var(--boxel-sp-lg);
+      }
+      /* It takes focus only from code, after a mount. */
+      .section:focus {
+        outline: none;
       }
       .section-title {
         font-size: var(--boxel-font-size);
@@ -993,21 +830,6 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         --pretui-link-ink: var(--foreground);
         overflow-wrap: anywhere;
       }
-      .target-label {
-        font-weight: 600;
-      }
-      .site-name {
-        display: flex;
-        align-items: center;
-        gap: var(--boxel-sp-xxs);
-      }
-      .modules {
-        margin: var(--boxel-sp-xxs) 0 0;
-        padding-inline-start: var(--boxel-sp);
-      }
-      .modules code {
-        overflow-wrap: break-word;
-      }
       .explain {
         --pretui-tooltip-measure: 20rem;
       }
@@ -1022,60 +844,96 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
   </template>
 }
 
-const HostURLManager: TemplateOnlyComponent<Signature> = <template>
-  <ModalContainer
-    class='host-url-manager'
-    @cardContainerClass='host-url-manager-box'
-    @title='Host URLs'
-    @size='medium'
-    @isOpen={{@isOpen}}
-    @onClose={{@onClose}}
-    data-test-host-url-manager
-    ...attributes
-  >
-    <:header>
-      <p class='subtitle' data-test-host-url-manager-realm>
-        The addresses
-        <strong class='realm-name'>{{@realmName}}</strong>
-        is served at. Each one shows the workspace live: a change in the
-        workspace shows on its pages at once.
-      </p>
-    </:header>
-    <:content>
-      <HostURLs
-        @realmURL={{@realmURL}}
-        @v1SiteURLs={{@v1SiteURLs}}
-        @removeV1Site={{@removeV1Site}}
-        @onClose={{@onClose}}
-      />
-    </:content>
-  </ModalContainer>
+export default class HostURLManager extends Component<Signature> {
+  @service declare private hostUrlService: HostURLService;
+  @service declare private realm: RealmService;
 
-  <style scoped>
-    /* The dialog is as tall as its content, and scrolls its content when
+  // Whether the dialog shows the wizard: the realm's host URLs were read, and
+  // it has none.
+  private get showsWizard() {
+    let state = this.hostUrlService.stateFor(this.args.realmURL);
+    return Boolean(state && !state.loadError && state.hostURLs.length === 0);
+  }
+
+  private get title() {
+    return this.showsWizard
+      ? `Put ${this.args.realmName} on the web`
+      : 'Host URLs';
+  }
+
+  private get everyoneCanRead() {
+    return this.realm.info(this.args.realmURL).isPublic;
+  }
+
+  <template>
+    <ModalContainer
+      class='host-url-manager'
+      @cardContainerClass='host-url-manager-box'
+      @title={{this.title}}
+      @size='medium'
+      @isOpen={{@isOpen}}
+      @onClose={{@onClose}}
+      data-test-host-url-manager
+      ...attributes
+    >
+      <:header>
+        {{#unless this.showsWizard}}
+          <p class='subtitle' data-test-host-url-manager-realm>
+            The addresses
+            <strong class='realm-name'>{{@realmName}}</strong>
+            is served at. Each one shows the workspace live: a change to a
+            public card shows on its pages at once.
+            {{#if this.everyoneCanRead}}
+              Every card in the workspace is public, including new ones.
+            {{else}}
+              A new card stays hidden until it’s made public.
+            {{/if}}
+          </p>
+        {{/unless}}
+      </:header>
+      <:content>
+        <HostURLs
+          @realmURL={{@realmURL}}
+          @realmName={{@realmName}}
+          @v1SiteURLs={{@v1SiteURLs}}
+          @removeV1Site={{@removeV1Site}}
+        />
+      </:content>
+    </ModalContainer>
+
+    <style scoped>
+      /* The dialog is as tall as its content, and scrolls its content when
        that is taller than the window. Operator mode makes the modal's inner
        wrapper a block, so the wrapper is made a flex box again to centre the
        dialog, as the other dialogs sized to their content do. */
-    .host-url-manager > :deep(.boxel-modal__inner) {
-      display: flex;
-    }
-    :deep(.host-url-manager-box) {
-      height: auto;
-      max-height: 100%;
-    }
-    .realm-name {
-      color: var(--foreground);
-      font-weight: 600;
-    }
-    .subtitle {
-      color: var(--muted-foreground);
-      font-size: var(--boxel-font-size-sm);
-      line-height: var(--boxel-line-height-sm);
-    }
-  </style>
-</template>;
-
-export default HostURLManager;
+      .host-url-manager > :deep(.boxel-modal__inner) {
+        display: flex;
+      }
+      :deep(.host-url-manager-box) {
+        height: auto;
+        max-height: 100%;
+      }
+      /* The title names the workspace, so a long one wraps instead of being cut
+         off, and leaves room for the close button. The shared header takes no
+         argument or property for either, so its title is reached with
+         :deep(). */
+      :deep(.host-url-manager-box > .dialog-box__header > .boxel-ellipsize) {
+        padding-inline-end: var(--boxel-sp-lg);
+        overflow-wrap: break-word;
+        white-space: normal;
+      }
+      .realm-name {
+        color: var(--foreground);
+        font-weight: 600;
+      }
+      .subtitle {
+        color: var(--muted-foreground);
+        font-size: var(--boxel-font-size-sm);
+        line-height: var(--boxel-line-height-sm);
+      }
+    </style>
+  </template>
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

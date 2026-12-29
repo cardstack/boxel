@@ -270,6 +270,9 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
         realmURL: this.realmURL,
         publishedRealmURLs,
         force: true,
+        // The modal has no step to agree to losing edits made to the
+        // published copy, so it replaces them without asking.
+        overwriteEdits: true,
       });
 
       const errors = new Map<string, string>();
