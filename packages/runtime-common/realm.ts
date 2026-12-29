@@ -644,6 +644,7 @@ import {
   oauthRequester,
   refusalOf,
   refusalOfThrown,
+  refusalOfWork,
   requesterOf,
   sealRefusal,
   runRequester,
@@ -5271,7 +5272,8 @@ export class Realm {
   // What the realm's procedures read of it (`#hostForProcedures`).
   #procedureHost: RealmProcedureHost;
   // What each procedure call's line says of it: every call is about this
-  // realm, and its clearance says how Clear admitted it. A caller the ACL
+  // realm, its clearance says how Clear admitted it, and a refusal class the
+  // work throws is the refusal `#execute` answers. A caller the ACL
   // declined runs only where the realm's policy may admit them; one who
   // isn't signed in carries the caller the policy admitted.
   #procedureCallFacts: ProcedureCallFacts<Clearance, RealmTarget> = {
@@ -5282,6 +5284,8 @@ export class Realm {
         : typeof clearance.coarse === 'object'
           ? 'policy'
           : 'allowed',
+    // As `#execute` answers it.
+    refusalOfThrown: refusalOfWork,
   };
   // When the card+json read of each request began, for its serve-time line
   // (see `#cardReadInput`).

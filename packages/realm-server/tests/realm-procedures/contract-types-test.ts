@@ -187,9 +187,15 @@ const greet: ToyProcedure<Greet, string> = defineProcedure(GREET, greeting);
 const TOY_HOST: ToyHost = { greeting: 'hello' };
 
 // What a toy call's line says of it: its target's realm, admitted outright.
+// A refusal class a toy procedure's work throws, which the toy server
+// answers as the refusal it is.
+class ToyRefused extends Error {}
+
 const TOY_FACTS: ProcedureCallFacts<ToyClearance, ToyTarget> = {
   realm: (target) => target.realm,
   admittedAs: () => 'allowed',
+  refusalOfThrown: (_clearance, error) =>
+    error instanceof ToyRefused ? refusal(error.message) : undefined,
 };
 
 function refusal(message: string): Refusal {
@@ -642,6 +648,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           toyClear(emptyLog()),
           noLimits,
           defineProcedure(GREET, async () => {
+            throw new ToyRefused('thrown, not returned');
+          }),
+        );
+        await run(
+          toyClear(emptyLog()),
+          noLimits,
+          defineProcedure(GREET, async () => {
             throw new Error('the work failed');
           }),
         );
@@ -689,6 +702,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
               gate: 'none',
             },
             { outcome: 'failed', clearance: 'failed', gate: 'none' },
+            {
+              outcome: 'refused',
+              refusedBy: 'work',
+              refusal: 'forbidden',
+              clearance: 'allowed',
+              gate: 'none',
+            },
             { outcome: 'failed', clearance: 'allowed', gate: 'none' },
           ] as Partial<ProcedureCallEvent>[]
         ).map((line) => ({

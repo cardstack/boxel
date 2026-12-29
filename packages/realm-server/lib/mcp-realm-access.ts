@@ -23,7 +23,10 @@
 // error's text, which can carry a Matrix ID (ADR 054 §1.3).
 
 import { randomUUID } from 'node:crypto';
-import { withCallId } from '@cardstack/runtime-common/realm-procedures/call-telemetry';
+import {
+  currentCallId,
+  withCallId,
+} from '@cardstack/runtime-common/realm-procedures/call-telemetry';
 import {
   logger,
   param,
@@ -439,10 +442,12 @@ export function inProcessRealmAccess(
     // the realm recorded for the bytes it holds, the one `readFile` reports,
     // and the writeId the write carried as its client request id, the one
     // `indexingErrors` takes as `touchedBy` to report on this write's
-    // indexing. The write's lines share the writeId (`withCallId`), so its
-    // procedure line and the gate's records join the tool call's line by it.
+    // indexing. A write made for a tool call takes the call's id as its
+    // writeId, so its procedure line, the gate's records and the tool call's
+    // line share one id whether the write lands or is refused; one made
+    // outside a call gets an id of its own, which its lines share.
     writeSource: (input, caller) => {
-      let writeId = randomUUID();
+      let writeId = currentCallId() ?? randomUUID();
       return withCallId(writeId, () =>
         runInRealm(host, input.url, writeSource, caller, {
           input: ({ url }) =>
@@ -457,7 +462,7 @@ export function inProcessRealmAccess(
       );
     },
     writeBinary: (input, caller) => {
-      let writeId = randomUUID();
+      let writeId = currentCallId() ?? randomUUID();
       return withCallId(writeId, () =>
         runInRealm(host, input.url, writeBinary, caller, {
           input: ({ url }) =>

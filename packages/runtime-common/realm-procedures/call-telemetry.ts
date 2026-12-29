@@ -14,7 +14,9 @@
 // and this line read it where they are written, however deep in the work,
 // and one tool call's lines on `boxel:mcp`, `boxel:procedures` and
 // `boxel:operations` share it. A call with no id, which is every call that
-// didn't come through `/mcp`, records none.
+// didn't come through `/mcp`, records none. Work a call starts and leaves
+// running, such as a timer, keeps the call's id, and the gate decisions it
+// makes after the call's line is written are on no line.
 //
 // The context needs storage that follows a call across `await`. Node's
 // `AsyncLocalStorage` does, and the realm server installs it
@@ -113,11 +115,14 @@ export function noteGateDecision(outcome: GateOutcome, ms: number): void {
 export type AdmittedAs = 'allowed' | 'policy' | 'anonymous';
 
 // What a server tells `executeProcedure` about a call for its line: the
-// realm the call is about, read from its target, and how its clearance
-// admitted it.
+// realm the call is about, read from its target, how its clearance admitted
+// it, and, where the server answers a refusal class the work throws as the
+// refusal it is, that refusal, so the line reports the work's refusal rather
+// than a failure.
 export interface ProcedureCallFacts<C, T> {
   realm(target: T): string | null;
   admittedAs(clearance: C): AdmittedAs;
+  refusalOfThrown?(clearance: C, error: unknown): Refusal | undefined;
 }
 
 export const PROCEDURES_CHANNEL = 'boxel:procedures';
@@ -137,7 +142,7 @@ export interface ProcedureCallEvent {
   refusedBy?: 'clear' | 'limits' | 'input' | 'work';
   // Clear's decision: how it admitted the call, its refusal's code, or
   // `failed` where it threw.
-  clearance: AdmittedAs | 'failed' | string;
+  clearance: string;
   clearanceMs: number;
   // The gate's decision while the work ran (`none` where the gate decided
   // nothing: a caller the access list allowed, or a call refused before the

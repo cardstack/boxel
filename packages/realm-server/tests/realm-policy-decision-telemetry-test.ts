@@ -1022,9 +1022,9 @@ module(basename(import.meta.filename), function (hooks) {
           transport: 'mcp',
           outcome: 'answered',
           clearance: 'policy',
-          gate: 'none',
+          gate: 'allow',
         },
-        'a search of a realm the teacher reaches only through its policy',
+        'a search of a realm the teacher reaches only through its policy, which the policy scoped',
       );
 
       let scoped = searches.filter(({ realmURL }) => realmURL === EDUCATION);
@@ -1080,8 +1080,23 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test('a refusal through /mcp is logged as the same route logs it', async function (assert) {
-      let read = await connectorRead(TEACHER, ROOM_3, 'call-room-3');
+      let read: Awaited<ReturnType<typeof connectorRead>> | undefined;
+      let realmLines = await logLinesDuring(['realm'], async () => {
+        read = await connectorRead(TEACHER, ROOM_3, 'call-room-3');
+      });
       assert.true(isRealmRefusal(read), JSON.stringify(read));
+      let clearLines = realmLines.map(({ message }) => message);
+      assert.true(
+        clearLines.some(
+          (line) =>
+            line.includes('MCP ') && line.includes('(call call-room-3)'),
+        ),
+        `Clear's lines name the call: ${clearLines.join(' | ')}`,
+      );
+      assert.false(
+        clearLines.some((line) => line.includes('accept:')),
+        'and no media type, which a call through /mcp has none of',
+      );
       let [connector] = procedureCalls;
       procedureCalls.length = 0;
       let response = await getCard(ROOM_3, AUTH.teacher());

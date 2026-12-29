@@ -354,9 +354,18 @@ export async function executeProcedure<
         return input;
       }
       let clearance = cleared;
-      let result = await work(input, clearance, host, {
-        take: async (bucket) => await limits.take?.(bucket, clearance),
-      });
+      let result: O | Refusal;
+      try {
+        result = await work(input, clearance, host, {
+          take: async (bucket) => await limits.take?.(bucket, clearance),
+        });
+      } catch (e) {
+        let thrown = facts.refusalOfThrown?.(clearance, e);
+        if (thrown) {
+          recorder.refused(thrown, 'work');
+        }
+        throw e;
+      }
       if (isRefusal(result)) {
         recorder.refused(result, 'work');
         return result;

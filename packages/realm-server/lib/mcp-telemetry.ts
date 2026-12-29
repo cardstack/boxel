@@ -38,8 +38,8 @@ export interface RealmServerMcpCaller extends McpCaller {
 
 export interface McpToolCallEvent extends McpToolCallRecord {
   event: 'tool-call';
-  // The id the procedure lines and the gate's records of a call that wrote
-  // nothing share. A write's share its `writeId`.
+  // The id the call's procedure lines and the gate's records share. A write
+  // the call makes takes it as its `writeId`.
   callId: string;
   client: string;
   user: Pseudonym;
