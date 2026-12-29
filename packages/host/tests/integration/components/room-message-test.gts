@@ -1324,26 +1324,35 @@ module('Integration | Component | RoomMessage', function (hooks) {
       );
     }
 
-    let testScenario = await setupTestScenario({
-      isStreaming: false,
-      minutesAgoForCreated: 1,
-      minutesAgoForUpdated: 1,
-      messageContent: body,
-    });
-    (testScenario as any).messages = [personMessage];
-    await renderRoomMessageComponent(testScenario);
+    // A person's message renders its bodyHTML; a bot reply renders its body
+    // through MarkdownStream. Each is what a reader clicks.
+    for (let message of [botMessage, personMessage]) {
+      let testScenario = await setupTestScenario({
+        isStreaming: false,
+        minutesAgoForCreated: 1,
+        minutesAgoForUpdated: 1,
+        messageContent: body,
+      });
+      (testScenario as any).messages = [message];
+      await renderRoomMessageComponent(testScenario);
 
-    let link = '[data-test-ai-message-content] a:not([href^="https:"])';
-    assert.dom(link).hasText('click me');
-    assert.dom(link).doesNotHaveAttribute('href');
-    await click(link);
-    // a javascript: URL runs as a navigation task after the click, not
-    // during it, so give it a turn of the event loop before checking
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.strictEqual(
-      (window as any).__javascriptLinkRan,
-      undefined,
-      'clicking the link ran no script',
-    );
+      let link = '[data-test-ai-message-content] a:not([href^="https:"])';
+      assert.dom(link).hasText('click me');
+      assert
+        .dom(link)
+        .doesNotHaveAttribute(
+          'href',
+          `${message.author.name}'s rendered link has no URL`,
+        );
+      await click(link);
+      // a javascript: URL runs as a navigation task after the click, not
+      // during it, so give it a turn of the event loop before checking
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.strictEqual(
+        (window as any).__javascriptLinkRan,
+        undefined,
+        `clicking the link in ${message.author.name}'s message ran no script`,
+      );
+    }
   });
 });
