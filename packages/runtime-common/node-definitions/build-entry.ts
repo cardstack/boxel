@@ -49,18 +49,33 @@ export async function findModuleSource(
   return undefined;
 }
 
+// Parses a module's authored source into its IR.
+export type ModuleParser = (
+  moduleURL: string,
+  source: string,
+) => Promise<ModuleIR>;
+
+// Reads a module a resolve reaches. A resolve on a thread passes the parser
+// that parses on that thread, for a module whose IR isn't cached: the thread
+// is waiting for the answer, so it must not wait for a thread of its pool.
+export type ModuleLookup = (
+  identifier: Parameters<ResolverContext['lookupModule']>[0],
+  parseModule?: ModuleParser,
+) => ReturnType<ResolverContext['lookupModule']>;
+
 // Resolves a module's definitions, reading the modules it reaches through
 // `lookupModule`: `resolveModuleDefinitions`, with the platform's icons and
 // operation lowering, in-process or on a thread (ADR 074 §1.6).
 export type ModuleResolver = (
   module: ModuleSource,
-  lookupModule: ResolverContext['lookupModule'],
+  lookupModule: ModuleLookup,
 ) => Promise<ResolvedModule>;
 
 export interface BuildEntryContext {
   // The module's IR and authored source, or why there is none.
   readModule(
     identifier: RealmResourceIdentifier,
+    parseModule?: ModuleParser,
   ): Promise<ModuleSource | 'missing' | 'non-realm'>;
   // A module's URL without its extension, spelled as the definition cache
   // records a dep. Undefined for one in a realm this server doesn't know.
@@ -120,12 +135,12 @@ export async function buildDefinitionEntry(
     return errorEntry('it does not exist', 404, [self]);
   }
   reached.set(self, module.ir);
-  let resolved = await resolveModule(module, async (imported) => {
+  let resolved = await resolveModule(module, async (imported, parseModule) => {
     let dep = depFor(imported);
     if (dep === undefined) {
       return 'non-realm';
     }
-    let found = await readModule(imported);
+    let found = await readModule(imported, parseModule);
     if (found !== 'non-realm') {
       reached.set(dep, found === 'missing' ? found : found.ir);
     }

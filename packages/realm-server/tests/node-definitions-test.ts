@@ -25,6 +25,7 @@ import {
   shadowIndexConcurrencyGroup,
 } from '@cardstack/runtime-common/jobs/shadow-index';
 import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-resolver/types';
+import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
 import { definitionTrust } from '@cardstack/runtime-common/node-definitions/definition-trust';
@@ -539,31 +540,37 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  // A card whose computed field calls a function of another module, served
+  // beside the clinic's files.
+  const billSources: Record<string, string> = {
+    [`${clinic}fees.ts`]: `
+      export const withFee = (amount: number) => amount + 5;
+    `,
+    [`${clinic}bill.gts`]: `
+      import { contains, field, CardDef } from "@cardstack/base/card-api";
+      import NumberField from "@cardstack/base/number";
+      import { withFee } from "./fees";
+      export class Bill extends CardDef {
+        @field price = contains(NumberField);
+        @field total = contains(NumberField, {
+          computeVia: function (this: Bill) {
+            return withFee(this.price);
+          },
+        });
+      }
+    `,
+  };
+
+  function serveBill(url: string) {
+    return billSources[url]
+      ? new Response(billSources[url], {
+          headers: { 'content-type': 'application/vnd.card+source' },
+        })
+      : undefined;
+  }
+
   test('builds the same entries, errors included, when it parses and resolves on worker threads', async function (assert) {
-    let sources: Record<string, string> = {
-      [`${clinic}fees.ts`]: `
-        export const withFee = (amount: number) => amount + 5;
-      `,
-      [`${clinic}bill.gts`]: `
-        import { contains, field, CardDef } from "@cardstack/base/card-api";
-        import NumberField from "@cardstack/base/number";
-        import { withFee } from "./fees";
-        export class Bill extends CardDef {
-          @field price = contains(NumberField);
-          @field total = contains(NumberField, {
-            computeVia: function (this: Bill) {
-              return withFee(this.price);
-            },
-          });
-        }
-      `,
-    };
-    onFetch = async (url) =>
-      sources[url]
-        ? new Response(sources[url], {
-            headers: { 'content-type': 'application/vnd.card+source' },
-          })
-        : undefined;
+    onFetch = async (url) => serveBill(url);
     let modules = [
       `${clinic}person.gts`,
       `${clinic}visit.gts`,
@@ -595,6 +602,50 @@ module(basename(import.meta.filename), function (hooks) {
         pool.takeStats().threadFailures,
         0,
         'with no thread lost',
+      );
+    } finally {
+      await pool.close();
+    }
+  });
+
+  test('a resolve on a thread does not wait for a parse queued behind it', async function (assert) {
+    let pool = new NodeDefinitionPool({ threads: 1, timeLimitMs: 10_000 });
+    let definitions = makeNodeDefinitions(VERSION, pool);
+    let feesReads = 0;
+    let queuedRead: Promise<unknown> | undefined;
+    onFetch = async (url) => {
+      if (url === `${clinic}fees.ts` && feesReads++ === 0) {
+        // The resolve of bill.gts, holding the only thread, has asked for
+        // fees.ts. Before it is answered, an index visit reads fees.ts too,
+        // and its parse waits in the queue for that thread.
+        queuedRead = definitions
+          .definitionsFor(clinicOwner)
+          .lookupModule(rri(`${clinic}fees.ts`));
+        let deadline = Date.now() + 5_000;
+        while (pool.stats().queued === 0 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
+      return serveBill(url);
+    };
+    try {
+      let built = await definitions.build([`${clinic}bill.gts`]);
+      assert.strictEqual(feesReads, 2, 'both read fees.ts');
+      assert.strictEqual(
+        built.modules[0],
+        `${clinic}bill.gts`,
+        'bill.gts is built',
+      );
+      assert.strictEqual(built.errors, 0, 'with no error');
+      assert.strictEqual(built.failed, 0, 'and nothing left unbuilt');
+      assert.ok(
+        ((await queuedRead) as ModuleSource).ir.exports,
+        'the queued parse completes too',
+      );
+      assert.strictEqual(
+        pool.takeStats().threadFailures,
+        0,
+        'and no thread was stopped for running past its limit',
       );
     } finally {
       await pool.close();

@@ -13,21 +13,23 @@
 // one that runs out of its `heapLimitMb`, and one whose job runs past
 // `timeLimitMs`, which the pool terminates: a job that never ends would
 // otherwise keep its thread for the life of the process, while the health
-// check still passes.
+// check still passes. A job's time starts once its thread has loaded its code,
+// which takes a second or two, so the limit measures the work. A thread that
+// hasn't loaded within the limit is stopped as well.
 //
 // A job may call back to the main thread while it runs, for something only
-// the main thread can do, such as reading a file from a realm (`onCall`). A
-// job the main thread starts while it answers such a call runs on the thread
-// that made the call, beside the job waiting there for the answer, rather than
-// in the queue. So a job that needs other work done before it can go on, such
-// as a resolve that needs a module parsed, never waits for a thread that
-// another such job holds.
+// the main thread can do, such as reading a file from a realm (`onCall`). The
+// answer can start jobs on the thread that made the call (`runHere`), beside
+// the job waiting there for it, rather than in the queue. So a job that needs
+// other work done before it can go on, such as a resolve that needs a module
+// parsed, never waits for a thread that another such job holds. An answer
+// must not wait for a job in the queue: every thread could be held by a job
+// waiting for such an answer.
 //
 // Nothing here touches the database, so neither a job waiting for a thread nor
 // one running on it holds a database connection (ADR 074 §1.3). A main-thread
 // answer to a call takes and returns connections as any request does.
 
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { Worker } from 'node:worker_threads';
 
 import { logger } from '@cardstack/runtime-common';
@@ -67,9 +69,15 @@ export interface ThreadJob {
   label: string;
   // Called when the job gets its thread.
   onStart?: () => void;
-  // Answers a call the thread makes while it runs the job.
-  onCall?: (call: unknown) => Promise<unknown>;
+  // Answers a call the thread makes while it runs the job. `runHere` runs
+  // another job on that thread.
+  onCall?: (call: unknown, runHere: RunHere) => Promise<unknown>;
 }
+
+export type RunHere = <Result>(
+  request: unknown,
+  job: ThreadJob,
+) => Promise<Result>;
 
 // What a pool calls its threads in errors and logs.
 export interface ThreadPoolNames {
@@ -92,6 +100,9 @@ interface Job extends ThreadJob {
 interface Thread {
   worker: Worker;
   jobs: Map<number, Job>;
+  // Whether it has loaded its code.
+  ready: boolean;
+  startTimer?: ReturnType<typeof setTimeout>;
   idleTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -108,8 +119,6 @@ export class ThreadPool {
   #nextId = 0;
   #closed = false;
   #window = { queuedMax: 0, waitMsMax: 0, threadFailures: 0 };
-  // The thread whose call the main thread is answering.
-  #answering = new AsyncLocalStorage<Thread>();
 
   // `entry` is the thread's module, which serves jobs with `serveJobs`.
   constructor(
@@ -135,23 +144,7 @@ export class ThreadPool {
   }
 
   run<Result>(request: unknown, job: ThreadJob): Promise<Result> {
-    if (this.#closed) {
-      return Promise.reject(new Error(`the ${this.#names.pool} is closed`));
-    }
-    return new Promise<Result>((resolve, reject) => {
-      let queued: Job = {
-        ...job,
-        id: this.#nextId++,
-        request,
-        resolve: resolve as (result: unknown) => void,
-        reject,
-        queuedAt: performance.now(),
-      };
-      let caller = this.#answering.getStore();
-      if (caller && this.#threads.has(caller)) {
-        this.#start(caller, queued);
-        return;
-      }
+    return this.#run(request, job, (queued) => {
       this.#queue.push(queued);
       this.#dispatch();
       this.#window.queuedMax = Math.max(
@@ -159,6 +152,26 @@ export class ThreadPool {
         this.#queue.length,
       );
     });
+  }
+
+  #run<Result>(
+    request: unknown,
+    job: ThreadJob,
+    place: (job: Job) => void,
+  ): Promise<Result> {
+    if (this.#closed) {
+      return Promise.reject(new Error(`the ${this.#names.pool} is closed`));
+    }
+    return new Promise<Result>((resolve, reject) =>
+      place({
+        ...job,
+        id: this.#nextId++,
+        request,
+        resolve: resolve as (result: unknown) => void,
+        reject,
+        queuedAt: performance.now(),
+      }),
+    );
   }
 
   stats(): ThreadPoolStats {
@@ -196,6 +209,7 @@ export class ThreadPool {
       job.reject(error);
     }
     for (let thread of threads) {
+      clearTimeout(thread.startTimer);
       clearTimeout(thread.idleTimer);
       for (let job of thread.jobs.values()) {
         clearTimeout(job.timer);
@@ -228,12 +242,18 @@ export class ThreadPool {
     clearTimeout(thread.idleTimer);
     thread.jobs.set(job.id, job);
     job.onStart?.();
-    job.timer = setTimeout(() => this.#timeOut(thread, job), this.timeLimitMs);
-    job.timer.unref();
+    if (thread.ready) {
+      this.#startClock(thread, job);
+    }
     // A busy thread holds the process open, or a caller awaiting its result
     // could see the process exit under it; an idle one must not.
     thread.worker.ref();
     this.#post(thread, { id: job.id, request: job.request });
+  }
+
+  #startClock(thread: Thread, job: Job) {
+    job.timer = setTimeout(() => this.#timeOut(thread, job), this.timeLimitMs);
+    job.timer.unref();
   }
 
   #post(thread: Thread, message: ToThread) {
@@ -245,8 +265,20 @@ export class ThreadPool {
       resourceLimits: { maxOldGenerationSizeMb: this.heapLimitMb },
     });
     worker.unref();
-    let thread: Thread = { worker, jobs: new Map() };
+    let thread: Thread = { worker, jobs: new Map(), ready: false };
     this.#threads.add(thread);
+    thread.startTimer = setTimeout(() => {
+      this.#die(
+        thread,
+        new Error(
+          `the ${this.#names.thread} did not start within ${
+            this.timeLimitMs / 1000
+          } s`,
+        ),
+      );
+      void worker.terminate();
+    }, this.timeLimitMs);
+    thread.startTimer.unref();
     worker.on('message', (message: FromThread) =>
       this.#receive(thread, message),
     );
@@ -277,6 +309,14 @@ export class ThreadPool {
   }
 
   #receive(thread: Thread, message: FromThread) {
+    if ('ready' in message) {
+      clearTimeout(thread.startTimer);
+      thread.ready = true;
+      for (let job of thread.jobs.values()) {
+        this.#startClock(thread, job);
+      }
+      return;
+    }
     let job = thread.jobs.get(message.id);
     if (!job) {
       return;
@@ -306,7 +346,19 @@ export class ThreadPool {
       if (!job.onCall) {
         throw new Error(`${job.label} made a call nothing answers`);
       }
-      let answer = await this.#answering.run(thread, () => job.onCall!(call));
+      let answer = await job.onCall(call, (request, next) =>
+        this.#run(request, next, (here) => {
+          if (this.#threads.has(thread)) {
+            this.#start(thread, here);
+          } else {
+            here.reject(
+              new Error(
+                `${next.label} could not start: its ${this.#names.thread} had stopped`,
+              ),
+            );
+          }
+        }),
+      );
       reply = { id: job.id, callId, reply: answer };
     } catch (e) {
       reply = { id: job.id, callId, error: serializeError(e) };
@@ -345,6 +397,7 @@ export class ThreadPool {
     if (!this.#threads.delete(thread)) {
       return;
     }
+    clearTimeout(thread.startTimer);
     clearTimeout(thread.idleTimer);
     let jobs = [...thread.jobs.values()];
     thread.jobs.clear();

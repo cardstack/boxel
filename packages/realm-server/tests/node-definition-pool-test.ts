@@ -9,10 +9,10 @@ import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-r
 import type {
   LowerOperations,
   ResolvedModule,
-  ResolverContext,
 } from '@cardstack/runtime-common/definition-resolver/types';
 import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
 import type { ModuleIR } from '@cardstack/runtime-common/module-ir/types';
+import type { ModuleLookup } from '@cardstack/runtime-common/node-definitions/build-entry';
 import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
 
 import { NodeDefinitionPool } from '../lib/node-definition-pool.ts';
@@ -109,11 +109,11 @@ function sourceOf(identifier: string): string | undefined {
 }
 
 // Reads modules as `RealmModules` does, with its IR cache in front of
-// `parse`, and counts the parses.
+// `parse` or the parser a lookup is given, and counts the parses.
 function reader(parse: (url: string, source: string) => Promise<ModuleIR>) {
   let irs = new Map<string, Promise<ModuleSource>>();
   let parsed: string[] = [];
-  let lookupModule: ResolverContext['lookupModule'] = async (identifier) => {
+  let lookupModule: ModuleLookup = async (identifier, parseHere) => {
     if (
       !identifier.startsWith(realmURL) &&
       !identifier.startsWith('@cardstack/')
@@ -127,7 +127,10 @@ function reader(parse: (url: string, source: string) => Promise<ModuleIR>) {
     let pending = irs.get(identifier);
     if (!pending) {
       parsed.push(identifier);
-      pending = parse(identifier, source).then((ir) => ({ ir, source }));
+      pending = (parseHere ?? parse)(identifier, source).then((ir) => ({
+        ir,
+        source,
+      }));
       irs.set(identifier, pending);
     }
     return await pending;
@@ -135,10 +138,7 @@ function reader(parse: (url: string, source: string) => Promise<ModuleIR>) {
   return { lookupModule, parsed };
 }
 
-function resolveInProcess(
-  module: ModuleSource,
-  lookupModule: ResolverContext['lookupModule'],
-) {
+function resolveInProcess(module: ModuleSource, lookupModule: ModuleLookup) {
   return resolveModuleDefinitions(module, {
     lookupModule,
     lookupIconModuleIR: lookupPlatformIconModuleIR,
@@ -221,16 +221,24 @@ module(basename(import.meta.filename), function () {
   });
 
   test('a parse that runs past its limit stops its thread, and fails only itself', async function (assert) {
-    // A new thread takes about two seconds to load its code, which the limit
-    // counts, and a parse of the larger bundle about seven.
-    let pool = new NodeDefinitionPool({ threads: 2, timeLimitMs: 3_500 });
+    // The limit starts once a thread has loaded its code, and a parse of the
+    // larger bundle takes 1.7 s on a laptop and about seven on a small
+    // cloud machine.
+    let pool = new NodeDefinitionPool({ threads: 2, timeLimitMs: 750 });
     try {
+      // Both threads start before the slow parse, so that the limit is the
+      // same whichever thread a job gets.
+      await Promise.all([
+        pool.parseModule(`${realmURL}address.gts`, files['address.gts']),
+        pool.parseModule(`${realmURL}fees.ts`, files['fees.ts']),
+      ]);
+      assert.strictEqual(pool.stats().threads, 2, 'two threads have started');
       let slow = pool.parseModule(`${realmURL}bundle.js`, bundleSource(30_000));
       let next = pool.parseModule(`${realmURL}fees.ts`, files['fees.ts']);
       await assert.rejects(
         slow,
         new RegExp(
-          `parsing ${realmURL}bundle\\.js took longer than 3\\.5 s, so its definition thread was stopped`,
+          `parsing ${realmURL}bundle\\.js took longer than 0\\.75 s, so its definition thread was stopped`,
         ),
         'the parse rejects, naming the module',
       );

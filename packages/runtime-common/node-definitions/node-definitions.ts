@@ -52,8 +52,11 @@ import {
   buildDefinitionEntry,
   failureStatus,
   findModuleSource,
+  type ModuleParser,
   type ModuleResolver,
 } from './build-entry.ts';
+
+export type { ModuleParser };
 
 const log = logger('node-definitions');
 
@@ -84,12 +87,6 @@ interface Realms {
   access: Map<string, Promise<boolean>>;
 }
 
-// Parses a module's authored source into its IR.
-export type ModuleParser = (
-  moduleURL: string,
-  source: string,
-) => Promise<ModuleIR>;
-
 type RealmModulesArgs = Pick<
   TaskArgs,
   'dbAdapter' | 'virtualNetwork' | 'matrixServerName' | 'getAuthedFetch'
@@ -118,13 +115,18 @@ interface NodeDefinitionsArgs extends RealmModulesArgs {
 // learn its hash. Its readers, the Node builder and the lint that looks up what
 // a module's definitions import, each keep their own, so it is not stored in
 // the `modules` table. The cache sits in front of `parseModule`, so a module
-// parsed on a thread is parsed once too.
+// parsed on a thread is parsed once too, except when a resolve on a thread
+// reaches a module whose parse hasn't finished: that parse may be waiting for
+// the thread the resolve holds, so the module is parsed again on the
+// resolve's thread.
 export class RealmModules {
   #args: RealmModulesArgs;
   // The latest read of the realms, which may still be under way.
   #realms: { readAt: number; read: Promise<Realms> } | undefined;
   #runStartedAt = 0;
   #irs = new Map<string, Promise<ModuleIR>>();
+  // The IRs in `#irs` whose parse has finished.
+  #parsed = new WeakSet<Promise<ModuleIR>>();
   #maxCachedIRs: number;
   #parseModule: ModuleParser;
 
@@ -207,17 +209,21 @@ export class RealmModules {
   }
 
   // The IR and source of a module that a build or a lint running as `userId`
-  // reaches.
+  // reaches. `parseModule`, when given, parses one whose IR isn't cached in
+  // place of the parser this was made with.
   async read(
     identifier: RealmResourceIdentifier,
     userId: string,
-    signal?: AbortSignal,
+    {
+      signal,
+      parseModule,
+    }: { signal?: AbortSignal; parseModule?: ModuleParser } = {},
   ): Promise<ModuleSource | 'missing' | 'non-realm'> {
     let found = await this.readSource(identifier, userId, signal);
     return typeof found === 'string'
       ? found
       : {
-          ir: await this.#parse(found.url, found.source),
+          ir: await this.#parse(found.url, found.source, parseModule),
           source: found.source,
         };
   }
@@ -297,13 +303,26 @@ export class RealmModules {
     return file ?? { status };
   }
 
-  async #parse(url: string, source: string): Promise<ModuleIR> {
+  async #parse(
+    url: string,
+    source: string,
+    parseModule?: ModuleParser,
+  ): Promise<ModuleIR> {
     let identifier = this.#args.virtualNetwork.unresolveURL(url);
     let key = `${computeContentHash(source)} ${identifier}`;
     let cached = this.#irs.get(key);
+    if (cached && parseModule && !this.#parsed.has(cached)) {
+      cached = undefined;
+    }
     // Moved to the end, so that the first key is the least recently used.
     this.#irs.delete(key);
-    let ir = cached ?? this.#parseModule(identifier, source);
+    let ir = cached ?? (parseModule ?? this.#parseModule)(identifier, source);
+    if (!cached) {
+      ir.then(
+        () => this.#parsed.add(ir),
+        () => {},
+      );
+    }
     this.#irs.set(key, ir);
     if (this.#irs.size > this.#maxCachedIRs) {
       this.#irs.delete(this.#irs.keys().next().value!);
@@ -432,10 +451,10 @@ class NodeDefinitionBuilder implements DefinitionBuilder {
     // served there.
     let identifier = this.#virtualNetwork.unresolveURL(moduleURL);
     let entry = await buildDefinitionEntry(moduleURL, identifier, {
-      readModule: (module) =>
+      readModule: (module, parseModule) =>
         module === identifier && !hasExecutableExtension(module)
           ? Promise.resolve('missing')
-          : this.#modules.read(module, userId),
+          : this.#modules.read(module, userId, { parseModule }),
       depFor: (module) => this.#modules.depFor(module),
       keyFor: (ref) => internalKeyFor(ref, undefined, this.#virtualNetwork),
       isPlatformModule,

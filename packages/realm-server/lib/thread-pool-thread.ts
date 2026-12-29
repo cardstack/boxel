@@ -1,7 +1,9 @@
 // The thread's side of a `ThreadPool` (`thread-pool.ts`). A thread's module
 // calls `serveJobs` with what it does with a request.
 //
-// The pool sends `{ id, request }` and gets back `{ id, result }`, or
+// A thread posts `{ ready: true }` once it has loaded its code, which starts
+// the clock on its jobs. The pool sends `{ id, request }` and gets back
+// `{ id, result }`, or
 // `{ id, error }` when the work threw. While it works, a job may send
 // `{ id, callId, call }`, which the main thread answers with
 // `{ id, callId, reply }` or `{ id, callId, error }`. A thread can hold a job
@@ -20,6 +22,7 @@ export type ToThread =
   | { id: number; callId: number; error: SerializedError };
 
 export type FromThread =
+  | { ready: true }
   | { id: number; result: unknown }
   | { id: number; error: SerializedError }
   | { id: number; callId: number; call: unknown };
@@ -68,6 +71,7 @@ export function serveJobs<Request>(
       port.postMessage({ id, error: serializeError(e) } satisfies FromThread);
     }
   });
+  port.postMessage({ ready: true } satisfies FromThread);
 }
 
 export function serializeError(e: unknown): SerializedError {

@@ -473,7 +473,7 @@ SELECT reason.key AS code, sum(reason.value::int) AS definitions, count(*) AS re
 
 ## Is the realm server's definition pool saturated?
 
-When the realm server builds a Node definition, it parses each module into its IR, and resolves the module's definitions, on a pool of worker threads rather than its main thread (ADR 074), so one large module can't stall every request. A resolve parses too: formulas, and the JavaScript the translator reads. The pool is apart from the module compile pool, two threads by default (`NODE_DEFINITION_POOL_DEFAULT_THREADS` in `packages/realm-server/lib/node-definition-pool.ts`), each with a 2048 MB heap, a 120 s limit per job, and an exit after 120 s idle. Workers, the shadow job's among them, parse and resolve in-process and never use it. **Until the realm server reads Node definitions, nothing uses the pool**: its threads never start and its fields read 0.
+When the realm server builds a Node definition, it parses each module into its IR, and resolves the module's definitions, on a pool of worker threads rather than its main thread (ADR 074), so one large module can't stall every request. A resolve parses too: formulas, and the JavaScript the translator reads. The pool is apart from the module compile pool, two threads by default (`NODE_DEFINITION_POOL_DEFAULT_THREADS` in `packages/realm-server/lib/node-definition-pool.ts`), each with a 2048 MB heap, a 120 s limit per job counted from when its thread has loaded its code, and an exit after 120 s idle. Workers, the shadow job's among them, parse and resolve in-process and never use it. **Until the realm server reads Node definitions, nothing uses the pool**: its threads never start and its fields read 0.
 
 The realm server's `realm:health` line, every 5 s on `service="realm-server"`, reports the pool:
 
@@ -485,7 +485,7 @@ The realm server's `realm:health` line, every 5 s on `service="realm-server"`, r
 | `definitionWaitMsMax`      | The longest any job that got a thread since the last line had waited for it                      |
 | `definitionThreadFailures` | Jobs failed since the last line because their thread died, ran out of heap or ran past the limit |
 
-A resolve that needs a module parsed parses it on its own thread, beside the resolve waiting for it, so that parse never queues and never shows as a busy thread of its own.
+A resolve that needs a module parsed parses it on its own thread, beside the resolve waiting for it, so that parse never queues and never shows as a busy thread of its own. That holds even when another build's parse of the same module is already queued: the resolve parses it again rather than wait for a thread it may be holding.
 
 **The pool is saturated** when lines in a row show every thread busy (`definitionThreads=2/2`), `definitionQueued` above 0 and `definitionWaitMsMax` climbing: builds arrive faster than the threads clear them, and each waits longer for a thread than the one before. A single line with a queue is a burst, such as the first requests after a deploy finding the cache empty. A resolve holds its thread while the main thread reads the modules it reaches from their realms, so before blaming the pool, read the same lines' `eventLoopLagMs` and `db*` fields: busy threads with high `dbWaiting` or lag are waiting on reads, and more threads wouldn't help. The pool's size is a constant; each added thread can take another 2 GB.
 
@@ -502,7 +502,7 @@ max by (instance) (max_over_time({service="realm-server", env="$env"}
   | unwrap waitMs [5m]))
 ```
 
-Each job a thread failed logs a warning on the `node-definitions` channel naming the module: `definition thread failed: parsing <url> took longer than 120 s, so its definition thread was stopped`, `… ran out of its definition thread's 2048 MB heap limit`, or `the definition thread exited with code <n>`. The job fails as a module that couldn't be read does, and the next job starts a new thread. A file within the realm's 5 MB limit parses within the 2048 MB heap. A thread that does reach its limit can, now and then, take the whole process down with V8's `FATAL ERROR: Reached heap limit` instead of failing only its job, so a realm server that restarted right after such a warning likely died of it.
+Each job a thread failed logs a warning on the `node-definitions` channel naming the module: `definition thread failed: parsing <url> took longer than 120 s, so its definition thread was stopped`, `… ran out of its definition thread's 2048 MB heap limit`, `the definition thread exited with code <n>`, or `the definition thread did not start within 120 s`. The job fails as a module that couldn't be read does, and the next job starts a new thread. A file within the realm's 5 MB limit parses within the 2048 MB heap. A thread that does reach its limit can, now and then, take the whole process down with V8's `FATAL ERROR: Reached heap limit` instead of failing only its job, so a realm server that restarted right after such a warning likely died of it.
 
 ## The `boxel:node-index` log channel
 

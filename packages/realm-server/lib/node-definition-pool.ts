@@ -11,7 +11,9 @@
 // `parseModule`, so a module is parsed once. A resolve asks the main thread
 // for each module it reaches, which reads it as `RealmModules` does, and
 // parses one the cache lacks on the thread that asked, beside the waiting
-// resolve (`thread-pool.ts`). A resolve reads the platform's icons itself.
+// resolve (`runHere` in `thread-pool.ts`): with every thread held by a
+// resolve, a parse in the queue would never start. A resolve reads the
+// platform's icons itself.
 //
 // `thread-pool.ts` says how threads start, queue, fail and exit. Timeouts and
 // deaths are logged on `node-definitions`, and `takeStats` gives the health
@@ -20,8 +22,10 @@
 import type { ResolverContext } from '@cardstack/runtime-common/definition-resolver/types';
 import type { ResolvedModule } from '@cardstack/runtime-common/definition-resolver/types';
 import type { ModuleIR } from '@cardstack/runtime-common/module-ir/types';
-import type { ModuleResolver } from '@cardstack/runtime-common/node-definitions/build-entry';
-import type { ModuleParser } from '@cardstack/runtime-common/node-definitions/node-definitions';
+import type {
+  ModuleParser,
+  ModuleResolver,
+} from '@cardstack/runtime-common/node-definitions/build-entry';
 
 import type {
   LookupModuleCall,
@@ -60,22 +64,32 @@ export class NodeDefinitionPool extends ThreadPool {
   }
 
   parseModule: ModuleParser = (moduleURL, source) =>
-    this.run<ModuleIR>(
-      { parse: { moduleURL, source } } satisfies NodeDefinitionRequest,
-      { label: `parsing ${moduleURL}` },
-    );
+    this.run<ModuleIR>(parseRequest(moduleURL, source), {
+      label: `parsing ${moduleURL}`,
+    });
 
   resolveModule: ModuleResolver = (module, lookupModule) =>
     this.run<ResolvedModule>(
       { resolve: { module } } satisfies NodeDefinitionRequest,
       {
         label: `resolving ${module.ir.moduleURL}`,
-        onCall: (call) =>
+        onCall: (call, runHere) =>
           lookupModule(
             (call as LookupModuleCall).lookupModule as Parameters<
               ResolverContext['lookupModule']
             >[0],
+            (moduleURL, source) =>
+              runHere<ModuleIR>(parseRequest(moduleURL, source), {
+                label: `parsing ${moduleURL}`,
+              }),
           ),
       },
     );
+}
+
+function parseRequest(
+  moduleURL: string,
+  source: string,
+): NodeDefinitionRequest {
+  return { parse: { moduleURL, source } };
 }
