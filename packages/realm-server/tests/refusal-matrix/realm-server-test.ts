@@ -100,6 +100,15 @@ const SERVER_PROBES: ServerProbe[] = [
     body: 'not json',
   },
   {
+    // A declared procedure no OAuth scope maps: Clear admits a user's own
+    // session at read, and the route answers a session for each realm.
+    label: 'POST /_realm-auth (read, no OAuth scope maps it)',
+    lands: 'POST /_realm-auth',
+    method: 'POST',
+    path: '/_realm-auth?include-public=false',
+    accept: SupportedMimeType.JSON,
+  },
+  {
     label: 'GET /_archived-realms (read)',
     lands: 'GET /_archived-realms',
     method: 'GET',
@@ -147,18 +156,6 @@ const SERVER_PROBES: ServerProbe[] = [
     lands: 'POST /_user',
     method: 'POST',
     path: '/_user',
-    accept: SupportedMimeType.JSONAPI,
-    contentType: SupportedMimeType.JSON,
-    body: 'not json',
-  },
-  // The sample of the routes a user's own token reaches behind
-  // `jwtMiddleware` alone, with a write scope over OAuth. A body that is no
-  // JSON is refused before any command runs.
-  {
-    label: 'POST /_run-command (write)',
-    lands: 'POST /_run-command',
-    method: 'POST',
-    path: '/_run-command',
     accept: SupportedMimeType.JSONAPI,
     contentType: SupportedMimeType.JSON,
     body: 'not json',
@@ -750,6 +747,7 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
     let { realmServer } = matrix.current();
     for (let [method, path, level] of [
       ['POST', '/_create-realm', 'write'],
+      ['POST', '/_run-command', 'write'],
       ['GET', '/_user', 'read'],
       ['POST', '/_user', 'write'],
       ['GET', '/_user-display-name', 'read'],
