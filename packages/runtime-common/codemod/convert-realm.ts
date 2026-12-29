@@ -6,14 +6,20 @@ import {
   definitionProblems,
   type FormulaProblem,
 } from '../definition-resolver/definition-markers.ts';
-import { realmModule } from '../definition-resolver/class-graph.ts';
+import {
+  cardDefRef,
+  inBaseRealm,
+  realmModule,
+  type ClassNode,
+} from '../definition-resolver/class-graph.ts';
 import {
   importedTargets,
   type ImportedTargets,
 } from '../definition-resolver/imported-targets.ts';
 import { contains } from '../definition-resolver/reasons.ts';
+import { DefinitionInspector } from '../definition-resolver/resolve.ts';
 import { parseModuleIR } from '../module-ir/parse.ts';
-import type { ModuleIR, Span } from '../module-ir/types.ts';
+import type { ClassIR, ModuleIR, Span } from '../module-ir/types.ts';
 import { HelperTranslator, type ModuleSource } from '../translator/helpers.ts';
 import {
   CODEMOD_MARKER,
@@ -240,6 +246,12 @@ export async function convertRealm({
   let reports = [...own].flatMap(([url, { current }]) =>
     definitions.inOrderOf(current.ir, url, (module) => own.has(module)),
   );
+  // After `files`, which leaves out what only this reads.
+  let stopsWorking = await definitionsThatStop(
+    realm,
+    [...own.values()],
+    modules,
+  );
   return {
     files: files.flatMap(({ module }) =>
       module?.isChanged
@@ -256,6 +268,7 @@ export async function convertRealm({
       realm,
       summary: summaryOf(reports),
       definitions: reports,
+      ...(stopsWorking ? { stopsWorking } : {}),
       outsideDefinitions,
       skipped,
       convertFirst: [...convertFirst].sort(byKey).map(([realm, inRealm]) => ({
@@ -278,6 +291,77 @@ export async function convertRealm({
       })),
     },
   };
+}
+
+// See `RealmReport.stopsWorking`. A base realm's type that a field holds is
+// never followed: if Node can't read one, that is the platform's to change.
+async function definitionsThatStop(
+  realm: string,
+  own: ReadModule[],
+  modules: ModuleReader,
+): Promise<RealmReport['stopsWorking']> {
+  if (typeof (await modules.source(cardDefRef.module)) === 'string') {
+    return undefined;
+  }
+  let inspector = new DefinitionInspector(
+    own.map(({ current }) => current),
+    (identifier) => modules.source(identifier),
+  );
+  let inspected = new Map<ClassIR, ReturnType<typeof inspector.needsOf>>();
+  let needsOf = (node: ClassNode) => {
+    let needs = inspected.get(node.cls);
+    if (!needs) {
+      needs = inspector.needsOf(node);
+      inspected.set(node.cls, needs);
+    }
+    return needs;
+  };
+  let stopping: NonNullable<RealmReport['stopsWorking']> = [];
+  for (let { url, current } of own) {
+    let { ir } = current;
+    for (let cls of ir.classes) {
+      if (
+        ir.classes.some((c) => c !== cls && contains(c.span, cls.span)) ||
+        !(await needsOf({ ir, cls }))
+      ) {
+        continue;
+      }
+      let whole = new Map([[cls, { ir, cls }]]);
+      let read = new Map(whole);
+      let because = new Map<string, string | null>();
+      // A map's iterator goes on to what is added while it runs.
+      for (let node of whole.values()) {
+        for (let type of (await needsOf(node))?.types ?? []) {
+          if (!inBaseRealm(type.node.ir)) {
+            read.set(type.node.cls, type.node);
+            if (type.whole) {
+              whole.set(type.node.cls, type.node);
+            }
+          }
+        }
+      }
+      for (let node of read.values()) {
+        for (let { module } of (await needsOf(node))?.rejectedFor ?? []) {
+          let found = await modules.lookup(module);
+          if (found instanceof ReadModule) {
+            because.set(found.url, found.realm);
+          } else {
+            because.set(module, module.startsWith(realm) ? realm : null);
+          }
+        }
+      }
+      if (because.size > 0) {
+        stopping.push({
+          module: url,
+          definition: cls.local,
+          because: [...because]
+            .sort(byKey)
+            .map(([module, realm]) => ({ module, realm })),
+        });
+      }
+    }
+  }
+  return stopping;
 }
 
 // The module's markers and rejected names, but for the JavaScript bodies,
