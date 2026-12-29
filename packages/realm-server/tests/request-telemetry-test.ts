@@ -1,9 +1,11 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import * as Sentry from '@sentry/node';
+import { execFile } from 'node:child_process';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { basename } from 'path';
+import { promisify } from 'node:util';
+import { basename, join } from 'path';
 import Koa from 'koa';
 import { WORKER_REQUEST_SIGNATURE_HEADER } from '@cardstack/runtime-common/worker-request';
 import { DELEGATED_USER_REALM_SESSION_SIGNATURE_HEADER } from '@cardstack/runtime-common/user-delegated-realm-server-session';
@@ -21,7 +23,71 @@ import {
 } from './helpers/sentry-capture.ts';
 import { logLinesDuring, withLogDefinition } from './helpers/log-capture.ts';
 
+const execFileAsync = promisify(execFile);
+
+// Loads what a deployed process loads at startup, in its order, then reports
+// an error during a request and prints the events Sentry would send.
+const REPORT_AN_ERROR_AS_DEPLOYED = `
+  await import('./instrument.ts');
+  await import('@cardstack/postgres');
+  let Sentry = await import('@sentry/node');
+  let { createRequire } = await import('node:module');
+  let http = createRequire(process.cwd() + '/')('http');
+  let events = [];
+  Sentry.getClient().getTransport().send = async ([, items]) => {
+    for (let [header, payload] of items) {
+      if (header.type === 'event') events.push(payload);
+    }
+    return {};
+  };
+  let server = http.createServer((_req, res) => {
+    Sentry.captureException(new Error('handler failed'));
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await fetch('http://127.0.0.1:' + server.address().port + '/test/card', {
+    headers: {
+      authorization: 'Bearer session-token-91b7c2',
+      cookie: 'session=cookie-marker-5fa0e8',
+      'x-boxel-client-request-id': 'request-id-kept',
+    },
+  });
+  await Sentry.flush(5000);
+  console.log('EVENTS ' + JSON.stringify(events));
+  process.exit(0);
+`;
+
 module(basename(import.meta.filename), function () {
+  // Sentry starts once per process, from the environment, so this needs a
+  // process of its own.
+  test('a process that also loads @cardstack/postgres keeps credentials out of its events', async function (assert) {
+    let { stdout } = await execFileAsync(
+      process.execPath,
+      ['--input-type=module', '--eval', REPORT_AN_ERROR_AS_DEPLOYED],
+      {
+        cwd: join(import.meta.dirname, '..'),
+        env: {
+          ...process.env,
+          REALM_SENTRY_DSN: 'https://public@sentry.example.invalid/1',
+        },
+      },
+    );
+    let events =
+      stdout.split('\n').find((line) => line.startsWith('EVENTS ')) ?? '';
+    assert.true(
+      events.includes('request-id-kept'),
+      'the event carries the request',
+    );
+    assert.false(
+      events.includes('session-token-91b7c2'),
+      'the Authorization header is not in the event',
+    );
+    assert.false(
+      events.includes('cookie-marker-5fa0e8'),
+      'the cookie is not in the event',
+    );
+  });
+
   module('an event raised during an ordinary request', function (hooks) {
     let sentry: SentryCapture | undefined;
     let server: http.Server | undefined;
