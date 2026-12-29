@@ -870,6 +870,18 @@ module(basename(import.meta.filename), function () {
       assert.true(await isPublished(unlistedURL), 'the copy stays');
     });
 
+    test('a legacy address at a site name another user claimed is listed as one the realm can’t take over', async function (assert) {
+      let siteURL = 'http://theirshop.localhost/';
+      await publishLegacyCopy(siteURL);
+      await claimSiteName(READER, 'theirshop.localhost');
+
+      assert.deepEqual((await list()).body.meta.legacySites, [
+        { url: siteURL, canTakeOver: false },
+      ]);
+      assert.strictEqual((await takeOver(siteURL)).status, 422);
+      assert.true(await isPublished(siteURL), 'the copy stays');
+    });
+
     test('a takeover that stopped after storing the host URL is finished by taking over again, and can’t be unmounted while the copy is there', async function (assert) {
       await publishLegacyCopy(SPACE_URL);
       let [{ id }] = (await query(dbAdapter, [
@@ -1112,6 +1124,17 @@ module(basename(import.meta.filename), function () {
           403,
           'mount: 403',
         );
+      });
+
+      test('a legacy address is taken over with an administrator’s boxel:write token, and not with a boxel:read one', async function (assert) {
+        await publishLegacyCopy(SPACE_URL);
+        let readOnly = await oauthCaller(OWNER, 'boxel:read');
+        assert.strictEqual((await takeOver(SPACE_URL, readOnly)).status, 403);
+        assert.true(await isPublished(SPACE_URL), 'the copy stays');
+
+        let writer = await oauthCaller(OWNER);
+        assert.strictEqual((await takeOver(SPACE_URL, writer)).status, 201);
+        assert.false(await isPublished(SPACE_URL), 'the copy is deleted');
       });
     });
   });

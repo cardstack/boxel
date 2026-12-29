@@ -232,6 +232,43 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(savedByAdded.status, 201, savedByAdded.text);
     });
 
+    test('someone who stops administering the source can no longer save to the copy, and its first publisher still can', async function (assert) {
+      let published = await publish();
+      assert.strictEqual(published.status, 202, published.text);
+      await setSourcePermissions({ [stranger]: ['read', 'write'] });
+      for (let user of [administrator, stranger, publisher]) {
+        assert.strictEqual((await editableCopies(user)).length, 1, user);
+      }
+
+      await setSourcePermissions({
+        [administrator]: ['read'],
+        [stranger]: [],
+        [publisher]: ['read'],
+      });
+      assert.deepEqual(await copyWriters(), [publisher]);
+      for (let user of [administrator, stranger]) {
+        assert.deepEqual(await editableCopies(user), [], user);
+      }
+      assert.strictEqual((await editableCopies(publisher)).length, 1);
+    });
+
+    test('a publish to an address where the realm itself is served is refused, and makes no copy', async function (assert) {
+      await dbAdapter.execute(
+        `WITH realm AS (
+           INSERT INTO realm_registry (url, kind, disk_id, owner_username)
+           VALUES ($1, 'source', 'test', 'publisher') RETURNING id
+         )
+         INSERT INTO realm_host_urls (realm_id, kind, host, path_prefix, is_canonical, created_by)
+         SELECT id, 'boxel-space', 'publisher.localhost:4445', '/test/', true, $2
+         FROM realm`,
+        { bind: [sourceRealmURL, publisher] },
+      );
+      let refused = await publish();
+      assert.strictEqual(refused.status, 422, refused.text);
+      assert.true(refused.text.includes(copyURL), refused.text);
+      assert.deepEqual(await copyPermissions(), []);
+    });
+
     test('someone who only reads the source, and someone with no access to it, are listed nothing and can’t save to the copy', async function (assert) {
       let published = await publish();
       assert.strictEqual(published.status, 202, published.text);

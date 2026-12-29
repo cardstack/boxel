@@ -176,13 +176,14 @@ export async function publishRealm(
       output = await publish(false);
     }
   } catch (err) {
-    // The server returns 400/409 when an existing publication conflicts;
-    // unpublish the target and retry once before giving up. A copy with edits
-    // is a 409 too, but unpublishing it would delete them.
+    // The server returns 409 when an existing publication conflicts; unpublish
+    // the target and retry once before giving up. A copy with edits is a 409
+    // too, but unpublishing it would delete them. Any other refusal is about
+    // the request, which removing the copy doesn't change, so the copy stays.
     if (
       err instanceof RealmOperationError &&
       !(err instanceof PublishedCopyEditedError) &&
-      (err.status === 400 || err.status === 409) &&
+      err.status === 409 &&
       options.republish !== false
     ) {
       // Progress, not payload: route to stderr via cliLog.info so it never

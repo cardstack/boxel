@@ -39,6 +39,7 @@ import {
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { getUnlistedSlug } from '../../lib/unlisted-realm-path.ts';
+import { isServedAtHostURL } from '../../lib/realm-host-urls.ts';
 import {
   domainHostOf,
   isOnDomain,
@@ -84,6 +85,16 @@ const log = logger('handle-publish');
 export class PublishedRealmURLTakenError extends Error {
   constructor(publishedRealmURL: string) {
     super(`${publishedRealmURL} is already published from another realm`);
+  }
+}
+
+// The published URL is a host URL, where a realm itself is served (ADR 033
+// §1.2), so a copy there would never be seen.
+export class PublishedRealmAtHostURLError extends Error {
+  constructor(publishedRealmURL: string) {
+    super(
+      `${publishedRealmURL} is a workspace's host URL, which shows the workspace live, so there is nothing to publish there`,
+    );
   }
 }
 
@@ -281,7 +292,8 @@ async function ensureRealmIndexBoilerplateOptIn(
 // modules. A published realm keeps only that policy's grants on a `callApi`
 // whose every credential slot takes a key shared with the realm
 // (`sharedKeyCallsOnly`), which send a request outside the realm and write
-// nothing in it; so the copy still admits no write by any caller. A pointer to
+// nothing in it; so the policy admits no write by any caller, and a copy's
+// editors write it by their own permission rows (ADR 033 §1.10). A pointer to
 // a card in any other realm is removed, and the published realm answers on its
 // ACL alone. Either way the file is rewritten before the copy is swapped in,
 // so the file a mounted published realm reads after the swap never names the
@@ -749,6 +761,11 @@ async function publish(
   // /<publishedRealmURL>/_readiness-check to learn when it's ready.
   let { lastPublishedAt, publishedRealmId, isNewRealm, renderEveryCard } =
     await dbAdapter.withWriteLock(publishedRealmURL, async () => {
+      // Checked inside the write lock, which a takeover of the address takes to
+      // delete the copy, so a publish that waited for one sees its host URL.
+      if (await isServedAtHostURL(dbAdapter, new URL(publishedRealmURL))) {
+        throw new PublishedRealmAtHostURLError(publishedRealmURL);
+      }
       let existingRows = (await query(dbAdapter, [
         `SELECT disk_id, owner_username, source_url, last_published_at, updated_at FROM realm_registry WHERE kind = 'published' AND url =`,
         param(publishedRealmURL),

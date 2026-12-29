@@ -20,6 +20,7 @@ import {
   requesterOfRequest,
   sendResponseForError,
   sendResponseForSystemError,
+  sendResponseForUnprocessableEntity,
   setContextResponse,
 } from '../middleware/index.ts';
 import {
@@ -33,6 +34,7 @@ import {
   maybeApplyPublishedRealmOverride,
   publishRealm,
   publishRealmOverride,
+  PublishedRealmAtHostURLError,
   PublishedRealmEditedError,
   PublishedRealmURLTakenError,
   type PublishedRealm,
@@ -260,6 +262,12 @@ export default function handlePublishRealm(
   return answeringFailures(dispatch, async (ctxt, error: any) => {
     if (error instanceof PublishedRealmURLTakenError) {
       await sendResponseForError(ctxt, 409, 'Conflict', error.message);
+      return;
+    }
+    // Not a 409, which a client may answer by removing the copy and
+    // publishing again.
+    if (error instanceof PublishedRealmAtHostURLError) {
+      await sendResponseForUnprocessableEntity(ctxt, error.message);
       return;
     }
     if (error instanceof PublishedRealmEditedError) {

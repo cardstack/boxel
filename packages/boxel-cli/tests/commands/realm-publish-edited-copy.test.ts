@@ -17,6 +17,8 @@ const SOURCE = 'http://localhost:4201/source/';
 const PUBLISHED = 'http://published.localhost:4201/';
 
 let calls: { path: string; body: Record<string, unknown> }[] = [];
+// The status the server refuses every publish with, before it looks for edits.
+let refusal: number | undefined;
 
 const profileManager = {
   getActiveProfile: () => ({
@@ -26,6 +28,9 @@ const profileManager = {
   authedRealmServerFetch: async (url: string, init?: RequestInit) => {
     let body = JSON.parse(String(init?.body));
     calls.push({ path: new URL(url).pathname, body });
+    if (refusal) {
+      return new Response('{"errors":[]}', { status: refusal });
+    }
     if (body.refuseIfEdited) {
       return new Response(
         JSON.stringify({
@@ -64,11 +69,20 @@ function publish(options: PublishOptions) {
 describe('publishing over an edited copy', () => {
   beforeEach(() => {
     calls = [];
+    refusal = undefined;
   });
 
   it('is refused without a confirmation, and never unpublishes the copy', async () => {
     await expect(publish({})).rejects.toThrow(PublishedCopyEditedError);
     expect(calls.map(({ path }) => path)).toEqual(['/_publish-realm']);
+  });
+
+  it('never unpublishes the copy when the server refuses the request itself', async () => {
+    for (refusal of [400, 422]) {
+      calls = [];
+      await expect(publish({})).rejects.toThrow();
+      expect(calls.map(({ path }) => path)).toEqual(['/_publish-realm']);
+    }
   });
 
   it('is refused when the confirmation declines', async () => {

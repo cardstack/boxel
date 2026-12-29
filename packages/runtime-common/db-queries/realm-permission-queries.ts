@@ -50,6 +50,28 @@ async function insertPermission(
       valueExpressions,
     ),
   );
+  if (!write) {
+    await removeCopyEditor(dbAdapter, realmURL, username);
+  }
+}
+
+// Takes `write` on a realm's published copies from a user who can no longer
+// write the realm: `admitPublishedRealmEditor` gave it to them as one of the
+// realm's administrators. The copy's first publisher, whose row is
+// `realm-owner` too, stays its editor.
+async function removeCopyEditor(
+  dbAdapter: DBAdapter,
+  realmURL: URL,
+  username: string,
+) {
+  await query(dbAdapter, [
+    'DELETE from realm_user_permissions WHERE username =',
+    param(username),
+    `AND write = true AND realm_owner = false
+     AND realm_url IN (SELECT url FROM realm_registry WHERE kind = 'published' AND source_url =`,
+    param(realmURL.href),
+    ')',
+  ]);
 }
 
 async function removePermissions(
@@ -63,6 +85,7 @@ async function removePermissions(
     'and realm_url =',
     param(realmURL.href),
   ]);
+  await removeCopyEditor(dbAdapter, realmURL, username);
 }
 
 export async function removeRealmPermissions(
@@ -592,11 +615,12 @@ export interface EditablePublishedRealm {
 
 /**
  * The published copies `userId` may edit, most recently published first, each
- * one a realm they can write once this returns: a copy they hold `write` on,
- * one they published first (the row `realm-owner` names them in), and one
- * whose source realm they administer. The publish gives none of them `write`
- * on the copy, and people become administrators of a source long after it, so
- * an editor without `write` on a copy is given it here.
+ * one a realm they can write once this returns: one they published first (the
+ * row `realm-owner` names them in), and one whose source realm they
+ * administer. The publish gives none of them `write` on the copy, and people
+ * become administrators of a source long after it, so an editor without
+ * `write` on a copy is given it here. Someone who stops administering the
+ * source loses it with that permission (`removeCopyEditor`).
  *
  * Editors are people. A service account is given nothing, the copy's own
  * among them, whose row is `realm-owner` too, and nor is a `*` or `users` row.
@@ -623,7 +647,7 @@ export async function admitPublishedRealmEditor(
        ON source.realm_url = rr.source_url AND source.username =`,
     param(userId),
     `WHERE rr.kind = 'published'
-       AND (own.write OR own.realm_owner OR source.write)
+       AND (own.realm_owner OR source.write)
        AND rr.url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL)
      ORDER BY rr.last_published_at DESC, rr.url`,
   ])) as {

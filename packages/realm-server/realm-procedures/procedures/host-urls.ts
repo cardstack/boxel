@@ -84,8 +84,9 @@ export interface HostURL {
   connect: boolean;
 }
 
-// A site the realm published with v1, and whether the realm can take over its
-// address: whether the realm could be mounted there (`legacySiteAddress`).
+// A site the realm published with v1, and whether the caller can have the realm
+// take over its address: the realm could be mounted there
+// (`legacySiteAddress`), and no other user holds its site name.
 export interface LegacySite {
   url: string;
   canTakeOver: boolean;
@@ -294,7 +295,12 @@ async function listHostURLsRun(
   let legacySites: LegacySite[] = [];
   for (let url of await legacySiteURLsOf(deps.dbAdapter, realm.url)) {
     let address = await legacySiteAddress(deps, realm.url, url);
-    legacySites.push({ url, canTakeOver: 'accepted' in address });
+    legacySites.push({
+      url,
+      canTakeOver:
+        'accepted' in address &&
+        !(await isHeldByAnotherUser(deps.dbAdapter, realm, address.accepted)),
+    });
   }
   return {
     hostURLs: rows.map((row) => hostURLOf(row, realm.url, deps.serverURL)),
@@ -1035,6 +1041,33 @@ async function legacySiteAddress(
     }
   }
   return check;
+}
+
+// Whether the address is a site name that another user claimed, which a
+// takeover refuses (`bindSiteName`).
+async function isHeldByAnotherUser(
+  dbAdapter: DBAdapter,
+  realm: AdministeredRealm,
+  accepted: AcceptedHostURL,
+): Promise<boolean> {
+  if (accepted.kind !== 'site-name') {
+    return false;
+  }
+  let claims = (await query(dbAdapter, [
+    `SELECT user_id, realm_id FROM claimed_domains_for_sites WHERE removed_at IS NULL AND hostname IN (`,
+    param(accepted.host),
+    `,`,
+    param(domainHostFromKey(accepted.host).hostname),
+    `)`,
+  ])) as { user_id: string; realm_id: string | null }[];
+  if (
+    claims.length === 0 ||
+    claims.some((claim) => claim.realm_id === realm.id)
+  ) {
+    return false;
+  }
+  let user = await getUserByMatrixUserId(dbAdapter, realm.administrator);
+  return !claims.some((claim) => claim.user_id === user?.id);
 }
 
 // The URLs of the sites the realm published with v1.

@@ -1,5 +1,6 @@
 import { concat, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
+import { schedule } from '@ember/runloop';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
@@ -36,8 +37,14 @@ export default class HostURLLegacySites extends Component<Signature> {
     this.confirming = url;
   };
 
-  private cancel = () => {
+  // The confirmation closes with the button that had focus, so focus goes back
+  // to the button that opened it.
+  private cancel = (event: Event) => {
+    let row = (event.currentTarget as HTMLElement).closest('li');
     this.confirming = undefined;
+    schedule('afterRender', () => {
+      row?.querySelector<HTMLElement>('[data-remove]')?.focus();
+    });
   };
 
   private confirm = (url: string) => {
@@ -78,6 +85,7 @@ export default class HostURLLegacySites extends Component<Signature> {
               @appearance='outlined'
               @size='sm'
               @disabled={{this.removeTask.isRunning}}
+              data-remove
               {{on 'click' (fn this.ask url)}}
               data-test-remove-v1-site={{url}}
             >Remove</Button>
@@ -105,7 +113,7 @@ export default class HostURLLegacySites extends Component<Signature> {
                   The copy at
                   {{displayURL url}}
                   and any edits made in it are deleted, and the address stops
-                  serving it.
+                  serving it. This can’t be undone.
                 </:default>
                 <:action>
                   <Button

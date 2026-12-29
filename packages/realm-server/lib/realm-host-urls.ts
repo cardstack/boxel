@@ -88,6 +88,19 @@ export function hostKey(url: URL): string {
   return domainHostOf(url).host;
 }
 
+// Whether a stored host URL serves `url`, read from the table rather than a
+// process's cache.
+export async function isServedAtHostURL(
+  dbAdapter: DBAdapter,
+  url: URL,
+): Promise<boolean> {
+  let rows = (await query(dbAdapter, [
+    `SELECT path_prefix FROM realm_host_urls WHERE host =`,
+    param(hostKey(url)),
+  ])) as { path_prefix: string }[];
+  return rows.some(({ path_prefix }) => url.pathname.startsWith(path_prefix));
+}
+
 export class HostURLResolver {
   #dbAdapter: DBAdapter;
   #ttlMs: number;
