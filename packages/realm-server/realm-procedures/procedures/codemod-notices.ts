@@ -24,7 +24,6 @@ import {
   realmsNamedIn,
   type AppliedCodemod,
   type CodemodNotice,
-  type CodemodNoticeReason,
   type CodemodReport,
   type ReleasedCodemod,
 } from '@cardstack/runtime-common/codemod-notices';
@@ -135,7 +134,7 @@ export const listCodemodNotices: ServerProcedure<
     ]);
     return released.flatMap(({ realm, dismissals, ...codemod }) => {
       let notice = codemodNotice(codemod);
-      return notice && !dismissals[caller]?.includes(notice.reason)
+      return notice && dismissals[caller] !== notice.version
         ? [{ realm, ...notice }]
         : [];
     });
@@ -143,8 +142,8 @@ export const listCodemodNotices: ServerProcedure<
 );
 
 export interface DismissCodemodNoticeInput {
-  // The notice the caller saw, so that one that has replaced it since stays.
-  reason: CodemodNoticeReason;
+  // The `version` of the notice the caller saw.
+  version: string;
 }
 
 export const dismissCodemodNoticeDescriptor: ServerDescriptor<'user'> = {
@@ -154,6 +153,8 @@ export const dismissCodemodNoticeDescriptor: ServerDescriptor<'user'> = {
   posture: ADMINISTRATORS,
 };
 
+// Changes nothing when another notice has replaced the one the caller saw: they
+// haven't seen the new one, or have dismissed it already.
 export const dismissCodemodNotice: ServerProcedure<
   DismissCodemodNoticeInput,
   { realm: string },
@@ -161,26 +162,27 @@ export const dismissCodemodNotice: ServerProcedure<
   Pick<RealmServerDeps, 'dbAdapter'>
 > = defineProcedure(
   dismissCodemodNoticeDescriptor,
-  async ({ reason }, { requester, subject }, { dbAdapter }) => {
+  async ({ version }, { requester, subject }, { dbAdapter }) => {
     let realm = realmOf(subject);
-    let dismissed = await query(dbAdapter, [
-      `UPDATE realm_codemods c
-          SET notice_dismissals = notice_dismissals || jsonb_build_object(
-                d.person,
-                COALESCE(notice_dismissals->d.person, '[]') - d.reason
-                  || jsonb_build_array(d.reason))
-         FROM (SELECT`,
-      param(requester.bearer),
-      '::text AS person,',
-      param(reason),
-      `::text AS reason) d
-        WHERE report_released_at IS NOT NULL AND realm_url =`,
+    let [released] = await releasedCodemods(dbAdapter, [
+      'WHERE c.realm_url =',
       param(realm),
-      'RETURNING realm_url',
     ]);
-    return dismissed.length > 0
-      ? { realm }
-      : notFound(requester, noReport(realm));
+    if (!released) {
+      return notFound(requester, noReport(realm));
+    }
+    if (codemodNotice(released)?.version === version) {
+      await query(dbAdapter, [
+        `UPDATE realm_codemods
+            SET notice_dismissals = notice_dismissals || jsonb_build_object(`,
+        param(requester.bearer),
+        '::text,',
+        param(version),
+        '::text) WHERE realm_url =',
+        param(realm),
+      ]);
+    }
+    return { realm };
   },
 );
 
@@ -212,8 +214,10 @@ const RELEASE_BATCH = 50;
 // which its notice period counts from. One whose report went out before there
 // was anything to convert gets that from a later release.
 //
-// Each time is recorded only while there is a notice for them to see, and is
-// then kept. So a realm is left out when it is archived, when its report has
+// Each time is recorded only while there is a notice for them to see, and a
+// release never changes one that is there. A dry run that finds nothing to
+// convert ends the notice period, and the next release after one that does
+// starts another. A realm is left out when it is archived, when its report has
 // nothing to tell them, and when the report lacks `stopsWorking`, which one from
 // before the codemod looked for that does. A published copy has none of its own:
 // its files come from the realm it was published from.
@@ -322,7 +326,8 @@ async function releasedCodemods(
 ): Promise<
   (ReleasedCodemod & {
     realm: string;
-    dismissals: Record<string, CodemodNoticeReason[]>;
+    // The version of the notice each person dismissed last.
+    dismissals: Record<string, string>;
   })[]
 > {
   let rows = (await query(dbAdapter, [
@@ -332,7 +337,7 @@ async function releasedCodemods(
               WHERE report_released_at IS NOT NULL AND report IS NOT NULL) c`,
     ...where,
   ])) as unknown as (CodemodRow & {
-    notice_dismissals: Record<string, CodemodNoticeReason[]>;
+    notice_dismissals: Record<string, string>;
   })[];
   return rows.map((row) => ({
     realm: row.realm_url,

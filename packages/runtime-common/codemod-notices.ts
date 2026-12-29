@@ -3,6 +3,8 @@
 // realm's `realm_codemods` row, and neither exists for them until an operator
 // releases it.
 
+import { md5 } from 'super-fast-md5';
+
 import {
   isCommented,
   reasonText,
@@ -23,7 +25,7 @@ export const CODEMOD_REPORT_RESOURCE_TYPE = 'codemod-report';
 // administer. Each resource's `id` is the realm's URL; `meta.total` counts
 // them.
 export const CODEMOD_NOTICES_PATH = '/_codemod-notices';
-// `POST`, with `{ "realm": "<realm URL>", "reason": "<the notice's reason>" }`:
+// `POST`, with `{ "realm": "<realm URL>", "version": "<the notice's version>" }`:
 // ends that notice for the signed-in user.
 export const CODEMOD_NOTICE_DISMISS_PATH = '/_codemod-notices/dismiss';
 export const CODEMOD_NOTICE_RESOURCE_TYPE = 'codemod-notice';
@@ -52,6 +54,13 @@ export interface CodemodNotice {
   workLeft: number;
   // How many definitions the report lists as `stopsWorking`.
   stopsWorking: number;
+  // How many of the fields the report lists in `converts` have a
+  // `differsWhenEmpty`: once converted, they can give other values.
+  valuesChange: number;
+  // Changes when the notice does, or anything it counts: another field to fix
+  // in place of one that was fixed changes it, though the counts stay the same.
+  // A dismissal names it, so it covers only what the person was told.
+  version: string;
 }
 
 // What is read here of an entry of `realm_codemods.applied`, one commit the
@@ -261,39 +270,75 @@ export function codemodNotice({
   noticeReleasedAt,
 }: Omit<ReleasedCodemod, 'dryRunAt'>): CodemodNotice | undefined {
   let isOwn = ownModulesOf(report);
-  let reasons: ReportedReason[] = [
-    ...report.definitions.flatMap(({ reasons, fields }) => [
-      ...reasons,
-      ...fields.flatMap(({ reasons }) => reasons),
+  let leftIn = (reasons: ReportedReason[], ...place: string[]) =>
+    reasons
+      .filter((reason) => isCommented(reason, isOwn))
+      .map(({ code, module }) => [code, module ?? null, ...place]);
+  // What each count is of, one entry for each.
+  let workLeft = [
+    ...report.definitions.flatMap(({ module, definition, reasons, fields }) => [
+      ...leftIn(reasons, module, definition),
+      ...fields.flatMap(({ field, reasons }) =>
+        leftIn(reasons, module, definition, field),
+      ),
     ]),
-    ...report.outsideDefinitions.map(({ code }) => ({ code })),
+    ...report.outsideDefinitions.flatMap(({ module, code }) =>
+      leftIn([{ code }], module),
+    ),
+    ...report.skipped.map(({ module, why }) => [why, module]),
   ];
-  let workLeft =
-    reasons.filter((reason) => isCommented(reason, isOwn)).length +
-    report.skipped.length;
-  let stopsWorking = report.stopsWorking?.length ?? 0;
+  let stopsWorking = (report.stopsWorking ?? []).map(
+    ({ module, definition }) => [module, definition],
+  );
+  let valuesChange = report.definitions.flatMap(
+    ({ module, definition, fields }) =>
+      fields
+        .filter(({ differsWhenEmpty = [] }) => differsWhenEmpty.length > 0)
+        .map(({ field, differsWhenEmpty }) => [
+          module,
+          definition,
+          field,
+          ...differsWhenEmpty.map(({ kind }) => kind).sort(),
+        ]),
+  );
+  let notice = (
+    reason: CodemodNoticeReason,
+    releasedAt: number,
+  ): CodemodNotice => ({
+    reason,
+    releasedAt: new Date(releasedAt).toISOString(),
+    workLeft: workLeft.length,
+    stopsWorking: stopsWorking.length,
+    valuesChange: valuesChange.length,
+    version: md5(
+      JSON.stringify([
+        reason,
+        releasedAt,
+        ...[workLeft, stopsWorking, valuesChange].map((entries) =>
+          entries.map((entry) => JSON.stringify(entry)).sort(),
+        ),
+      ]),
+    ),
+  });
   let isConverted = conversionsOf(applied).length > 0;
   if (!isConverted && noticeReleasedAt !== null && mayBeConverted(report)) {
-    return {
-      reason: 'about-to-be-converted',
-      releasedAt: new Date(noticeReleasedAt).toISOString(),
-      workLeft,
-      stopsWorking,
-    };
+    return notice('about-to-be-converted', noticeReleasedAt);
   }
-  return workLeft + stopsWorking > 0
-    ? {
-        reason: isConverted ? 'converted-with-work-left' : 'report-waiting',
-        releasedAt: new Date(reportReleasedAt).toISOString(),
-        workLeft,
-        stopsWorking,
-      }
+  return workLeft.length + stopsWorking.length > 0
+    ? notice(
+        isConverted ? 'converted-with-work-left' : 'report-waiting',
+        reportReleasedAt,
+      )
     : undefined;
 }
 
 // Whether the codemod would change the realm's files, now or once another
 // realm's functions have BXL versions.
-function mayBeConverted({ realm, files, convertFirst }: RealmReport): boolean {
+export function mayBeConverted({
+  realm,
+  files,
+  convertFirst,
+}: RealmReport): boolean {
   return (
     files.some(({ changed }) => changed) ||
     convertFirst.some((first) => first.realm !== realm)

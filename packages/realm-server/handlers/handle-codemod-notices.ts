@@ -1,7 +1,6 @@
 import type Koa from 'koa';
 import { SupportedMimeType } from '@cardstack/runtime-common';
 import {
-  CODEMOD_NOTICE_REASONS,
   CODEMOD_NOTICE_RESOURCE_TYPE,
   CODEMOD_REPORT_REALM_PARAM,
   CODEMOD_REPORT_RESOURCE_TYPE,
@@ -76,7 +75,7 @@ export const codemodNoticesCodec: ServeCodec<
   failure: FAILURE,
 };
 
-// `POST /_codemod-notices/dismiss`, with the realm and the notice's reason in
+// `POST /_codemod-notices/dismiss`, with the realm and the notice's version in
 // a JSON body.
 export const dismissCodemodNoticeCodec: ServeCodec<
   DismissCodemodNoticeInput,
@@ -85,14 +84,13 @@ export const dismissCodemodNoticeCodec: ServeCodec<
 > = {
   target: realmTarget(async (ctxt) => (await bodyOf(ctxt)).realm),
   async input(ctxt) {
-    let { reason } = await bodyOf(ctxt);
-    let known = CODEMOD_NOTICE_REASONS.find((r) => r === reason);
-    return known
-      ? { reason: known }
+    let { version } = await bodyOf(ctxt);
+    return typeof version === 'string' && version !== ''
+      ? { version }
       : targetRefusal(
           ctxt,
           { code: 'invalid-input' },
-          `"reason" must be one of ${CODEMOD_NOTICE_REASONS.join(', ')}`,
+          '"version" must be the version of the notice to dismiss',
         );
   },
   encode: async (ctxt) =>

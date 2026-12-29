@@ -403,18 +403,18 @@ A `rejected` job is a realm whose files couldn't be read, or whose run failed or
 
 One row per realm that has had a dry run. Deleting the realm deletes it.
 
-| Column               | Meaning                                                                                                                                                                                                            |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `state`              | See below                                                                                                                                                                                                          |
-| `skip_reason`        | Why a `skipped` realm was skipped                                                                                                                                                                                  |
-| `report`             | The codemod's report: outcomes, reason codes, counts, module URLs and hashes, never source or card values. `files` has the `contentHash` of each file read and whether it would be `changed`. Null when skipped    |
-| `translator_version` | The version of the codemod that ran: the worker's `indexer_version`, which covers the translator, then a hash of `runtime-common/codemod`. A row with another value than the newest rows have came from other code |
-| `job_id`             | The job that ran it                                                                                                                                                                                                |
-| `dry_run_at`         | When it ran, epoch ms                                                                                                                                                                                              |
-| `applied`            | What was applied to the realm. A dry run never changes it                                                                                                                                                          |
-| `report_released_at` | When an operator first let the realm's administrators see its report, epoch ms. Null until then. A dry run never changes it                                                                                        |
-| `notice_released_at` | When an operator told them the realm will be converted, epoch ms, which the notice period counts from. Null while there has been nothing to convert, even if the report is out. A dry run never changes it         |
-| `notice_dismissals`  | The Matrix id of each person who dismissed a notice, with the reasons of those they dismissed                                                                                                                      |
+| Column               | Meaning                                                                                                                                                                                                                                                           |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`              | See below                                                                                                                                                                                                                                                         |
+| `skip_reason`        | Why a `skipped` realm was skipped                                                                                                                                                                                                                                 |
+| `report`             | The codemod's report: outcomes, reason codes, counts, module URLs and hashes, never source or card values. `files` has the `contentHash` of each file read and whether it would be `changed`. Null when skipped                                                   |
+| `translator_version` | The version of the codemod that ran: the worker's `indexer_version`, which covers the translator, then a hash of `runtime-common/codemod`. A row with another value than the newest rows have came from other code                                                |
+| `job_id`             | The job that ran it                                                                                                                                                                                                                                               |
+| `dry_run_at`         | When it ran, epoch ms                                                                                                                                                                                                                                             |
+| `applied`            | What was applied to the realm. A dry run never changes it                                                                                                                                                                                                         |
+| `report_released_at` | When an operator first let the realm's administrators see its report, epoch ms. Null until then. A dry run never changes it                                                                                                                                       |
+| `notice_released_at` | When an operator told them the realm will be converted, epoch ms, which the notice period counts from. Null while there has been nothing to convert, even if the report is out. A dry run that finds nothing to convert clears it, unless the realm was converted |
+| `notice_dismissals`  | The Matrix id of each person who dismissed a notice, with the version of the last one they dismissed                                                                                                                                                              |
 
 ### What state is a realm in?
 
@@ -461,7 +461,7 @@ The command uses the same operator token as a dry run and calls `POST /_codemod/
 
 A realm is released only while its administrators would see a notice, so `--all` leaves out one that is archived, one whose report has nothing to tell them, and one whose report has no `stopsWorking`, which was stored before the codemod looked for that. Published copies and bootstrap realms are never released. Naming a realm that is left out answers 409.
 
-**Release again after later dry runs.** A realm whose report went out when there was nothing to convert has no `notice_released_at`, and its notice period doesn't start when a later dry run finds something. Until the next release, its administrators see `report-waiting` at most. This finds those realms:
+**Release again after later dry runs.** A realm whose report went out when there was nothing to convert has no `notice_released_at`, and its notice period doesn't start when a later dry run finds something. The same goes for a realm whose people converted the code themselves, once a dry run has found nothing left: that run ends its notice period, so code written later gets a period of its own. Until the next release, its administrators see `report-waiting` at most. This finds those realms:
 
 ```sql
 SELECT realm_url FROM realm_codemods
@@ -469,7 +469,7 @@ SELECT realm_url FROM realm_codemods
    AND (report->'files' @> '[{"changed": true}]' OR report->'convertFirst' <> '[]');
 ```
 
-A later dry run replaces the report that people see, and leaves the times and the dismissals as they are.
+A later dry run replaces the report that people see. It leaves `report_released_at` and the dismissals as they are, and `notice_released_at` too while there is something to convert. One that skips the realm changes none of them.
 
 ### Which notices are out?
 
@@ -488,7 +488,7 @@ A released realm's administrators each see one notice, with one of these reasons
 | `report-waiting`           | Nothing has been applied, the realm isn't told of a conversion, and a person has something to fix or cards will stop being indexed                                                                  |
 | `converted-with-work-left` | The codemod was applied, and a person has something to fix or cards will stop being indexed                                                                                                         |
 
-There is no notice when none of these holds, when the realm is archived, or for a person whose entry in `notice_dismissals` has the notice's current reason. A person who dismissed one reason still gets a notice for another. `GET /_codemod-notices` lists the caller's notices, and `GET /_codemod-report?realm=<realmURL>` answers the report, without the names of modules in realms the caller can't read. Someone who doesn't administer the realm gets the same 403 whether or not it has a report. An administrator gets a 404 until the notice is released, and when the last dry run skipped the realm.
+There is no notice when none of these holds, when the realm is archived, or for a person whose entry in `notice_dismissals` is the notice's current `version`. The version changes with the reason, the notice period, and anything the notice counts, so a person who dismissed a notice gets another when a dry run finds something else to tell them, and none when it finds the same. `GET /_codemod-notices` lists the caller's notices, and `GET /_codemod-report?realm=<realmURL>` answers the report, without the names of modules in realms the caller can't read. Someone who doesn't administer the realm gets the same 403 whether or not it has a report. An administrator gets a 404 until the notice is released, and when the last dry run skipped the realm.
 
 ### Which cards will stop being indexed?
 

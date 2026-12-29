@@ -615,8 +615,7 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     path: '/_codemod-notices/dismiss',
     accept: SupportedMimeType.JSONAPI,
     contentType: SupportedMimeType.JSON,
-    body: (realmURL) =>
-      JSON.stringify({ realm: realmURL, reason: 'about-to-be-converted' }),
+    body: (realmURL) => JSON.stringify({ realm: realmURL, version: 'any' }),
   },
   {
     label: 'QUERY /_federated-info',

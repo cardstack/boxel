@@ -58,6 +58,15 @@ export class Plant extends CardDef {
   @field age = contains(StringField, { computeVia() { return Date.now(); } });
 }
 `;
+// The same, with another field in its place.
+const ONLY_HEIGHT = ONLY_AGE.replace('field age', 'field height');
+// Converts whole, and gives "null" in place of "undefined" for an unset name.
+const NOTE = `${IMPORTS}
+export class Plant extends CardDef {
+  @field name = contains(StringField);
+  @field note = contains(StringField, { computeVia() { return 'Plant: ' + this.name; } });
+}
+`;
 const NOTHING_TO_CONVERT = `${IMPORTS}
 export class Plant extends CardDef {
   @field name = contains(StringField);
@@ -226,6 +235,11 @@ module(basename(import.meta.filename), function (hooks) {
     return (await noticesFor(user)).map(({ reason }) => reason);
   }
 
+  async function versionFor(user: string): Promise<string> {
+    let [notice] = await noticesFor(user);
+    return notice.version;
+  }
+
   function dismiss(user: string | undefined, body: unknown) {
     return authorized(
       request
@@ -281,10 +295,7 @@ module(basename(import.meta.filename), function (hooks) {
     for (let user of [OWNER, WRITER]) {
       assert.strictEqual((await getReport(user)).status, 404, user);
       assert.deepEqual(await noticesFor(user), [], user);
-      let dismissed = await dismiss(user, {
-        realm: garden,
-        reason: 'about-to-be-converted',
-      });
+      let dismissed = await dismiss(user, { realm: garden, version: 'any' });
       assert.strictEqual(dismissed.status, 404, user);
     }
   });
@@ -360,35 +371,30 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await answers(), withoutReport);
     for (let user of [READER, STRANGER]) {
       assert.deepEqual(await noticesFor(user), [], user);
-      let dismissed = await dismiss(user, {
-        realm: garden,
-        reason: 'about-to-be-converted',
-      });
+      let dismissed = await dismiss(user, { realm: garden, version: 'any' });
       assert.strictEqual(dismissed.status, 403, user);
     }
     assert.strictEqual((await getNotices()).status, 401);
     let dismissed = await dismiss(undefined, {
       realm: garden,
-      reason: 'about-to-be-converted',
+      version: 'any',
     });
     assert.strictEqual(dismissed.status, 401);
   });
 
-  test('a notice lasts until its reader dismisses it, and comes back for another reason', async function (assert) {
+  test('a notice lasts until its reader dismisses it, and comes back when it says something else', async function (assert) {
     await reportAndRelease();
-    let [notice] = await noticesFor(OWNER);
+    let [{ version, ...notice }] = await noticesFor(OWNER);
     assert.deepEqual(notice, {
       realm: garden,
       reason: 'about-to-be-converted',
       releasedAt: new Date((await releasedAt())!).toISOString(),
       workLeft: 1,
       stopsWorking: 1,
+      valuesChange: 0,
     });
 
-    let dismissed = await dismiss(OWNER, {
-      realm: garden,
-      reason: 'about-to-be-converted',
-    });
+    let dismissed = await dismiss(OWNER, { realm: garden, version });
     assert.strictEqual(dismissed.status, 204);
     assert.deepEqual(await reasonsFor(OWNER), []);
     assert.deepEqual(
@@ -403,7 +409,11 @@ module(basename(import.meta.filename), function (hooks) {
     );
 
     await dryRun();
-    assert.deepEqual(await reasonsFor(OWNER), [], 'a dry run keeps it away');
+    assert.deepEqual(
+      await reasonsFor(OWNER),
+      [],
+      'a dry run that finds the same keeps it away',
+    );
 
     await realm.write('plant.gts', ONLY_AGE);
     await markApplied([CONVERSION]);
@@ -411,32 +421,95 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await reasonsFor(OWNER), ['converted-with-work-left']);
   });
 
+  test('a dismissed notice comes back when there is something else to fix, though the counts are the same', async function (assert) {
+    await realm.write('plant.gts', ONLY_AGE);
+    await reportAndRelease();
+    let [{ version, ...before }] = await noticesFor(OWNER);
+    await dismiss(OWNER, { realm: garden, version });
+    assert.deepEqual(await reasonsFor(OWNER), []);
+
+    await realm.write('plant.gts', ONLY_HEIGHT);
+    await dryRun();
+
+    let [{ version: newVersion, ...after }] = await noticesFor(OWNER);
+    assert.deepEqual(after, before);
+    assert.notStrictEqual(newVersion, version);
+  });
+
   test('dismissing a notice that another has replaced leaves the new one', async function (assert) {
     await reportAndRelease();
+    let version = await versionFor(OWNER);
     await markApplied([CONVERSION]);
 
-    let dismissed = await dismiss(OWNER, {
-      realm: garden,
-      reason: 'about-to-be-converted',
-    });
+    let dismissed = await dismiss(OWNER, { realm: garden, version });
 
     assert.strictEqual(dismissed.status, 204);
     assert.deepEqual(await reasonsFor(OWNER), ['converted-with-work-left']);
   });
 
-  test('a notice ends when nothing is left to do', async function (assert) {
+  test('a notice counts the fields whose values can change', async function (assert) {
+    await realm.write('plant.gts', NOTE);
     await reportAndRelease();
-    let released = await releasedAt();
+
+    let [{ reason, workLeft, stopsWorking, valuesChange }] =
+      await noticesFor(OWNER);
+    assert.deepEqual(
+      { reason, workLeft, stopsWorking, valuesChange },
+      {
+        reason: 'about-to-be-converted',
+        workLeft: 0,
+        stopsWorking: 0,
+        valuesChange: 1,
+      },
+    );
+  });
+
+  test('a notice and its period end when nothing is left to do, and a later release starts another', async function (assert) {
+    await reportAndRelease();
+    let first = (await releasedAt())!;
+    await dismiss(OWNER, { realm: garden, version: await versionFor(OWNER) });
+    // A commit that only added helpers for another realm converts nothing.
+    await markApplied([{ ...CONVERSION, forRealm: `${ORIGIN}/elsewhere/` }]);
     await realm.write('plant.gts', NOTHING_TO_CONVERT);
     await dryRun();
 
-    assert.deepEqual(await noticesFor(OWNER), []);
+    assert.deepEqual(await noticesFor(WRITER), []);
     assert.deepEqual((await reportFor(OWNER)).definitions, []);
+    assert.strictEqual(await releasedAt(), null);
+
+    await realm.write('plant.gts', PLANT);
+    await dryRun();
     assert.strictEqual(
       await releasedAt(),
-      released,
-      'a dry run keeps when the notice was released',
+      null,
+      'the period waits for an operator',
     );
+
+    assert.deepEqual((await release()).body, {
+      released: 1,
+      alreadyReleased: 0,
+    });
+    assert.true((await releasedAt())! > first);
+    assert.deepEqual(
+      await reasonsFor(OWNER),
+      ['about-to-be-converted'],
+      'who dismissed the first one is told again',
+    );
+  });
+
+  test('a notice period outlasts a dry run that skips the realm, and one after its conversion', async function (assert) {
+    await reportAndRelease();
+    let released = await releasedAt();
+
+    await setArchived(true);
+    await dryRun();
+    assert.strictEqual(await releasedAt(), released, 'skipped');
+    await setArchived(false);
+
+    await markApplied([CONVERSION]);
+    await realm.write('plant.gts', NOTHING_TO_CONVERT);
+    await dryRun();
+    assert.strictEqual(await releasedAt(), released, 'converted');
   });
 
   test('after the conversion, the report says what is left and which revision to revert to', async function (assert) {
@@ -553,12 +626,14 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a late dismissal of an old notice does not bring back a newer one', async function (assert) {
     await reportAndRelease();
+    let old = await versionFor(OWNER);
     await markApplied([CONVERSION]);
+    let newer = await versionFor(OWNER);
 
-    for (let reason of ['converted-with-work-left', 'about-to-be-converted']) {
-      let dismissed = await dismiss(OWNER, { realm: garden, reason });
-      assert.strictEqual(dismissed.status, 204, reason);
-      assert.deepEqual(await reasonsFor(OWNER), [], reason);
+    for (let version of [newer, old]) {
+      let dismissed = await dismiss(OWNER, { realm: garden, version });
+      assert.strictEqual(dismissed.status, 204);
+      assert.deepEqual(await reasonsFor(OWNER), []);
     }
   });
 
@@ -740,7 +815,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(await releasedAt(), null);
   });
 
-  test('a call that names no realm, or a dismissal of no known reason, is a bad request', async function (assert) {
+  test('a call that names no realm, or a dismissal of no notice, is a bad request', async function (assert) {
     await reportAndRelease();
 
     let unnamed = await authorized(
@@ -749,9 +824,10 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.strictEqual(unnamed.status, 400);
     for (let body of [
-      { reason: 'about-to-be-converted' },
+      { version: 'any' },
       { realm: garden },
-      { realm: garden, reason: 'other' },
+      { realm: garden, version: '' },
+      { realm: garden, version: 1 },
     ]) {
       let malformed = await dismiss(OWNER, body);
       assert.strictEqual(malformed.status, 400, JSON.stringify(body));
