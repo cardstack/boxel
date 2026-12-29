@@ -29,7 +29,10 @@ import {
 import { lowerOperationDeclarations } from '../card-operations/index.ts';
 import { computeContentHash } from '../content-hash.ts';
 import { moduleFrom, type CodeRef } from '../code-ref.ts';
-import { resolveDefinition } from '../definition-resolver/resolve.ts';
+import {
+  resolveDefinition,
+  resolveModuleDefinitions,
+} from '../definition-resolver/resolve.ts';
 import type {
   LowerOperations,
   ResolvedDefinition,
@@ -49,6 +52,7 @@ import {
   buildDefinitionEntry,
   failureStatus,
   findModuleSource,
+  type ModuleResolver,
 } from './build-entry.ts';
 
 const log = logger('node-definitions');
@@ -80,15 +84,30 @@ interface Realms {
   access: Map<string, Promise<boolean>>;
 }
 
+// Parses a module's authored source into its IR.
+export type ModuleParser = (
+  moduleURL: string,
+  source: string,
+) => Promise<ModuleIR>;
+
 type RealmModulesArgs = Pick<
   TaskArgs,
   'dbAdapter' | 'virtualNetwork' | 'matrixServerName' | 'getAuthedFetch'
->;
+> & {
+  // `parseModuleIR` on the calling thread when omitted. The realm server
+  // passes one that parses on a worker thread (ADR 074 §1.6).
+  parseModule?: ModuleParser;
+};
 
 interface NodeDefinitionsArgs extends RealmModulesArgs {
   indexerVersion: string;
   // Reads the platform's icon modules, which are files of this repository.
   lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
+  // Resolves a module's definitions when building its entry, on the calling
+  // thread with `lookupIconModuleIR` when omitted. The realm server passes one
+  // that resolves on a worker thread (ADR 074 §1.6), since resolving parses
+  // again: formulas, and the JavaScript the translator reads.
+  resolveModule?: ModuleResolver;
 }
 
 // Reads modules as IR, each as the realm that owns it reads its own files.
@@ -98,7 +117,8 @@ interface NodeDefinitionsArgs extends RealmModulesArgs {
 // realms import it, and an IR is never stale: the source is read each time to
 // learn its hash. Its readers, the Node builder and the lint that looks up what
 // a module's definitions import, each keep their own, so it is not stored in
-// the `modules` table.
+// the `modules` table. The cache sits in front of `parseModule`, so a module
+// parsed on a thread is parsed once too.
 export class RealmModules {
   #args: RealmModulesArgs;
   // The latest read of the realms, which may still be under way.
@@ -106,10 +126,12 @@ export class RealmModules {
   #runStartedAt = 0;
   #irs = new Map<string, Promise<ModuleIR>>();
   #maxCachedIRs: number;
+  #parseModule: ModuleParser;
 
   constructor(args: RealmModulesArgs, maxCachedIRs = MAX_CACHED_IRS) {
     this.#args = args;
     this.#maxCachedIRs = maxCachedIRs;
+    this.#parseModule = args.parseModule ?? parseModuleIR;
   }
 
   // A module's URL without its extension, as the definition cache spells it:
@@ -281,7 +303,7 @@ export class RealmModules {
     let cached = this.#irs.get(key);
     // Moved to the end, so that the first key is the least recently used.
     this.#irs.delete(key);
-    let ir = cached ?? parseModuleIR(identifier, source);
+    let ir = cached ?? this.#parseModule(identifier, source);
     this.#irs.set(key, ir);
     if (this.#irs.size > this.#maxCachedIRs) {
       this.#irs.delete(this.#irs.keys().next().value!);
@@ -377,16 +399,28 @@ class NodeDefinitionBuilder implements DefinitionBuilder {
   readonly version: string;
   #modules: RealmModules;
   #virtualNetwork: VirtualNetwork;
-  #lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
+  #resolveModule: ModuleResolver;
 
   constructor(
     modules: RealmModules,
-    { virtualNetwork, indexerVersion, lookupIconModuleIR }: NodeDefinitionsArgs,
+    {
+      virtualNetwork,
+      indexerVersion,
+      lookupIconModuleIR,
+      resolveModule,
+    }: NodeDefinitionsArgs,
   ) {
     this.#modules = modules;
     this.#virtualNetwork = virtualNetwork;
     this.version = indexerVersion;
-    this.#lookupIconModuleIR = lookupIconModuleIR;
+    this.#resolveModule =
+      resolveModule ??
+      ((module, lookupModule) =>
+        resolveModuleDefinitions(module, {
+          lookupModule,
+          lookupIconModuleIR,
+          lowerOperations: lowerOperationDeclarations as LowerOperations,
+        }));
   }
 
   async build({
@@ -405,8 +439,7 @@ class NodeDefinitionBuilder implements DefinitionBuilder {
       depFor: (module) => this.#modules.depFor(module),
       keyFor: (ref) => internalKeyFor(ref, undefined, this.#virtualNetwork),
       isPlatformModule,
-      lowerOperations: lowerOperationDeclarations as LowerOperations,
-      lookupIconModuleIR: this.#lookupIconModuleIR,
+      resolveModule: this.#resolveModule,
     });
     return { ...entry, startedAt };
   }

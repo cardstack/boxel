@@ -1,0 +1,280 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { readFileSync, existsSync } from 'fs';
+import { basename, join } from 'path';
+
+import { trimExecutableExtension } from '@cardstack/runtime-common';
+import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
+import { resolveModuleDefinitions } from '@cardstack/runtime-common/definition-resolver/resolve';
+import type {
+  LowerOperations,
+  ResolvedModule,
+  ResolverContext,
+} from '@cardstack/runtime-common/definition-resolver/types';
+import { parseModuleIR } from '@cardstack/runtime-common/module-ir/parse';
+import type { ModuleIR } from '@cardstack/runtime-common/module-ir/types';
+import type { ModuleSource } from '@cardstack/runtime-common/translator/helpers';
+
+import { NodeDefinitionPool } from '../lib/node-definition-pool.ts';
+import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
+import { REPO_REALMS } from './helpers/definition-resolver.ts';
+
+const realmURL = 'http://test-realm/test/';
+
+const files: Record<string, string> = {
+  'address.gts': `
+    import { contains, field, FieldDef } from "@cardstack/base/card-api";
+    import StringField from "@cardstack/base/string";
+    export class Address extends FieldDef {
+      @field city = contains(StringField);
+    }
+  `,
+  'fees.ts': `
+    export const withFee = (amount: number) => amount + 5;
+  `,
+  'visit.gts': `
+    import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+    import NumberField from "@cardstack/base/number";
+    import StringField from "@cardstack/base/string";
+    import BuildingIcon from "@cardstack/boxel-icons/building";
+    import { Address } from "./address";
+    import { withFee } from "./fees";
+    export class Visit extends CardDef {
+      static displayName = "Visit";
+      static icon = BuildingIcon;
+      @field reason = contains(StringField, { searchable: true });
+      @field address = contains(Address);
+      @field price = contains(NumberField);
+      @field total = contains(NumberField, {
+        computeVia: function (this: Visit) {
+          return withFee(this.price);
+        },
+      });
+      @field now = contains(NumberField, {
+        computeVia: function () { return Date.now(); },
+      });
+      @field place = linksTo(() => Visit);
+    }
+    export class Unrelated {}
+  `,
+  'unparsable.gts': `
+    import { CardDef } from "@cardstack/base/card-api";
+    export class Unparsable extends CardDef {
+  `,
+  'imports-unparsable.gts': `
+    import { Unparsable } from "./unparsable";
+    export class Child extends Unparsable {}
+  `,
+  'orphan.gts': `
+    import { Parent } from "./parent";
+    export class Orphan extends Parent {}
+  `,
+  'iconless.gts': `
+    import { CardDef } from "@cardstack/base/card-api";
+    import Icon from "@cardstack/boxel-icons/no-such-icon";
+    export class Iconless extends CardDef {
+      static icon = Icon;
+    }
+  `,
+};
+
+// A module of a large bundle: about 100 characters a function, so 20,000 of
+// them take seconds to parse and several hundred megabytes of heap.
+function bundleSource(functions = 20_000) {
+  let lines = [`function helper(y) { return y; }`];
+  for (let i = 0; i < functions; i++) {
+    lines.push(
+      `export function f${i}(x) { let y = x * ${i}; if (y > ${i}) { return [y, "s${i}", { k: y }]; } return helper(y); }`,
+    );
+  }
+  return lines.join('\n');
+}
+
+function sourceOf(identifier: string): string | undefined {
+  if (identifier.startsWith(realmURL)) {
+    let file = Object.keys(files).find(
+      (name) => trimExecutableExtension(realmURL + name) === identifier,
+    );
+    return file ? files[file] : undefined;
+  }
+  for (let [prefix, dir] of Object.entries(REPO_REALMS)) {
+    for (let extension of ['.gts', '.ts']) {
+      let path = join(dir, identifier.slice(prefix.length) + extension);
+      if (identifier.startsWith(prefix) && existsSync(path)) {
+        return readFileSync(path, 'utf8');
+      }
+    }
+  }
+  return undefined;
+}
+
+// Reads modules as `RealmModules` does, with its IR cache in front of
+// `parse`, and counts the parses.
+function reader(parse: (url: string, source: string) => Promise<ModuleIR>) {
+  let irs = new Map<string, Promise<ModuleSource>>();
+  let parsed: string[] = [];
+  let lookupModule: ResolverContext['lookupModule'] = async (identifier) => {
+    if (
+      !identifier.startsWith(realmURL) &&
+      !identifier.startsWith('@cardstack/')
+    ) {
+      return 'non-realm';
+    }
+    let source = sourceOf(identifier);
+    if (source === undefined) {
+      return 'missing';
+    }
+    let pending = irs.get(identifier);
+    if (!pending) {
+      parsed.push(identifier);
+      pending = parse(identifier, source).then((ir) => ({ ir, source }));
+      irs.set(identifier, pending);
+    }
+    return await pending;
+  };
+  return { lookupModule, parsed };
+}
+
+function resolveInProcess(
+  module: ModuleSource,
+  lookupModule: ResolverContext['lookupModule'],
+) {
+  return resolveModuleDefinitions(module, {
+    lookupModule,
+    lookupIconModuleIR: lookupPlatformIconModuleIR,
+    lowerOperations: lowerOperationDeclarations as LowerOperations,
+  });
+}
+
+function definedNames(resolved: ResolvedModule) {
+  return 'definitions' in resolved
+    ? Object.entries(resolved.definitions)
+        .filter(([, entry]) => 'definition' in entry)
+        .map(([name]) => name)
+    : resolved.error;
+}
+
+module(basename(import.meta.filename), function () {
+  test('parses and resolves as the calling thread does, errors included', async function (assert) {
+    let pool = new NodeDefinitionPool({ threads: 1 });
+    try {
+      for (let file of Object.keys(files)) {
+        let identifier = trimExecutableExtension(realmURL + file);
+        let inProcess = reader(parseModuleIR);
+        let pooled = reader(pool.parseModule);
+        let expectedModule = await inProcess.lookupModule(identifier as any);
+        let actualModule = await pooled.lookupModule(identifier as any);
+        assert.deepEqual(actualModule, expectedModule, `the IR of ${file}`);
+        assert.deepEqual(
+          await pool.resolveModule(
+            actualModule as ModuleSource,
+            pooled.lookupModule,
+          ),
+          await resolveInProcess(
+            expectedModule as ModuleSource,
+            inProcess.lookupModule,
+          ),
+          `the definitions or error of ${file}`,
+        );
+      }
+      let inProcess = reader(parseModuleIR);
+      let ir = (await inProcess.lookupModule(
+        `${realmURL}unparsable` as any,
+      )) as ModuleSource;
+      assert.ok(ir.ir.parseError, 'a module that does not parse is among them');
+    } finally {
+      await pool.close();
+    }
+  });
+
+  test('a module is parsed once, on the thread of the resolve that needs it', async function (assert) {
+    let pool = new NodeDefinitionPool({ threads: 1 });
+    try {
+      let { lookupModule, parsed } = reader(pool.parseModule);
+      let visit = (await lookupModule(
+        `${realmURL}visit` as any,
+      )) as ModuleSource;
+      let address = (await lookupModule(
+        `${realmURL}address` as any,
+      )) as ModuleSource;
+      // Two resolves and one thread: the second waits for the thread, which
+      // the first holds while it waits for the modules it reaches to parse.
+      let [first, second] = await Promise.all([
+        pool.resolveModule(visit, lookupModule),
+        pool.resolveModule(address, lookupModule),
+      ]);
+      assert.deepEqual(definedNames(first), ['Visit'], 'the first resolves');
+      assert.deepEqual(definedNames(second), ['Address'], 'so does the second');
+      assert.strictEqual(
+        new Set(parsed).size,
+        parsed.length,
+        'no module is parsed twice',
+      );
+      assert.true(
+        parsed.includes('@cardstack/base/card-api'),
+        'the modules they reach are parsed in the pool',
+      );
+      assert.strictEqual(pool.stats().threads, 1, 'on the one thread');
+    } finally {
+      await pool.close();
+    }
+  });
+
+  test('a parse that runs past its limit stops its thread, and fails only itself', async function (assert) {
+    // A new thread takes about two seconds to load its code, which the limit
+    // counts, and a parse of the larger bundle about seven.
+    let pool = new NodeDefinitionPool({ threads: 2, timeLimitMs: 3_500 });
+    try {
+      let slow = pool.parseModule(`${realmURL}bundle.js`, bundleSource(30_000));
+      let next = pool.parseModule(`${realmURL}fees.ts`, files['fees.ts']);
+      await assert.rejects(
+        slow,
+        new RegExp(
+          `parsing ${realmURL}bundle\\.js took longer than 3\\.5 s, so its definition thread was stopped`,
+        ),
+        'the parse rejects, naming the module',
+      );
+      assert.deepEqual(
+        await next,
+        await parseModuleIR(`${realmURL}fees.ts`, files['fees.ts']),
+        'the parse beside it completes',
+      );
+      assert.strictEqual(
+        pool.takeStats().threadFailures,
+        1,
+        'and the failure is counted for the health line',
+      );
+    } finally {
+      await pool.close();
+    }
+  });
+
+  test('a thread that dies fails only its own work', async function (assert) {
+    let pool = new NodeDefinitionPool({ threads: 2, heapLimitMb: 128 });
+    try {
+      let { lookupModule } = reader(pool.parseModule);
+      let visit = (await lookupModule(
+        `${realmURL}visit` as any,
+      )) as ModuleSource;
+      let huge = pool.parseModule(`${realmURL}bundle.js`, bundleSource());
+      let resolving = pool.resolveModule(visit, lookupModule);
+      let queued = pool.parseModule(`${realmURL}fees.ts`, files['fees.ts']);
+      await assert.rejects(
+        huge,
+        new RegExp(
+          `parsing ${realmURL}bundle\\.js ran out of its definition thread's 128 MB heap limit`,
+        ),
+        'the parse whose thread ran out of memory rejects, naming its module',
+      );
+      assert.deepEqual(
+        definedNames(await resolving),
+        ['Visit'],
+        'the resolve on the other thread completes',
+      );
+      assert.ok((await queued).exports, 'so does the parse queued behind them');
+      assert.strictEqual(pool.takeStats().threadFailures, 1);
+    } finally {
+      await pool.close();
+    }
+  });
+});

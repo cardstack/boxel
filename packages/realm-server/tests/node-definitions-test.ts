@@ -36,6 +36,7 @@ import {
 } from '@cardstack/postgres';
 import sinon from 'sinon';
 import { ModuleCacheInvalidationListener } from '../lib/module-cache-invalidation-listener.ts';
+import { NodeDefinitionPool } from '../lib/node-definition-pool.ts';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 import {
   createVirtualNetwork,
@@ -204,13 +205,18 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // Reads public realms, noting what is read and as whom.
-  function makeNodeDefinitions(indexerVersion = VERSION): NodeDefinitions {
+  function makeNodeDefinitions(
+    indexerVersion = VERSION,
+    pool?: NodeDefinitionPool,
+  ): NodeDefinitions {
     return new NodeDefinitions({
       dbAdapter,
       virtualNetwork,
       matrixServerName: 'localhost',
       indexerVersion,
       lookupIconModuleIR: lookupPlatformIconModuleIR,
+      parseModule: pool?.parseModule,
+      resolveModule: pool?.resolveModule,
       async getAuthedFetch({ realmUsername }) {
         return (async (input: URL, init?: RequestInit) => {
           fetched.push(`${realmUsername} ${input.href}`);
@@ -531,6 +537,68 @@ module(basename(import.meta.filename), function (hooks) {
       row!.deps.includes(`${clinic}money`),
       'the module that declares the helpers is a dep',
     );
+  });
+
+  test('builds the same entries, errors included, when it parses and resolves on worker threads', async function (assert) {
+    let sources: Record<string, string> = {
+      [`${clinic}fees.ts`]: `
+        export const withFee = (amount: number) => amount + 5;
+      `,
+      [`${clinic}bill.gts`]: `
+        import { contains, field, CardDef } from "@cardstack/base/card-api";
+        import NumberField from "@cardstack/base/number";
+        import { withFee } from "./fees";
+        export class Bill extends CardDef {
+          @field price = contains(NumberField);
+          @field total = contains(NumberField, {
+            computeVia: function (this: Bill) {
+              return withFee(this.price);
+            },
+          });
+        }
+      `,
+    };
+    onFetch = async (url) =>
+      sources[url]
+        ? new Response(sources[url], {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : undefined;
+    let modules = [
+      `${clinic}person.gts`,
+      `${clinic}visit.gts`,
+      `${clinic}clock.gts`,
+      `${clinic}bill.gts`,
+      `${clinic}patient.gts`,
+      `${clinic}unparsable.gts`,
+      `${clinic}orphan.gts`,
+    ];
+    let entries = async () =>
+      (await rows('node')).map(({ url, definitions, deps, error_doc }) => ({
+        url,
+        definitions,
+        deps,
+        error_doc,
+      }));
+
+    let inProcess = await nodeDefinitions.build(modules);
+    let expected = await entries();
+    assert.strictEqual(inProcess.errors, 2, 'two modules hold an error');
+    await dbAdapter.execute(`DELETE FROM modules WHERE builder = 'node'`);
+
+    let pool = new NodeDefinitionPool({ threads: 1 });
+    try {
+      let threaded = await makeNodeDefinitions(VERSION, pool).build(modules);
+      assert.deepEqual(threaded, inProcess, 'the same modules are built');
+      assert.deepEqual(await entries(), expected, 'into the same entries');
+      assert.strictEqual(
+        pool.takeStats().threadFailures,
+        0,
+        'with no thread lost',
+      );
+    } finally {
+      await pool.close();
+    }
   });
 
   test('a module that does not exist stores nothing', async function (assert) {

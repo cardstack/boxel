@@ -1,10 +1,9 @@
 import type { CodeRef } from '../code-ref.ts';
 import type { DefinitionBuildResult } from '../definition-builder.ts';
-import { resolveModuleDefinitions } from '../definition-resolver/resolve.ts';
 import type {
-  LowerOperations,
   ResolutionError,
   ResolvedDefinition,
+  ResolvedModule,
   ResolverContext,
 } from '../definition-resolver/types.ts';
 import {
@@ -50,6 +49,14 @@ export async function findModuleSource(
   return undefined;
 }
 
+// Resolves a module's definitions, reading the modules it reaches through
+// `lookupModule`: `resolveModuleDefinitions`, with the platform's icons and
+// operation lowering, in-process or on a thread (ADR 074 §1.6).
+export type ModuleResolver = (
+  module: ModuleSource,
+  lookupModule: ResolverContext['lookupModule'],
+) => Promise<ResolvedModule>;
+
 export interface BuildEntryContext {
   // The module's IR and authored source, or why there is none.
   readModule(
@@ -63,8 +70,7 @@ export interface BuildEntryContext {
   // Whether a module is one of the platform's, the base realm's, which a
   // definition's source hash leaves out and its platform hash covers.
   isPlatformModule(dep: string): boolean;
-  lowerOperations: LowerOperations;
-  lookupIconModuleIR: ResolverContext['lookupIconModuleIR'];
+  resolveModule: ModuleResolver;
 }
 
 // Builds the entry of the module at `moduleURL`, whose canonical identifier is
@@ -82,8 +88,7 @@ export async function buildDefinitionEntry(
     depFor,
     keyFor,
     isPlatformModule,
-    lowerOperations,
-    lookupIconModuleIR,
+    resolveModule,
   }: BuildEntryContext,
 ): Promise<DefinitionBuildResult> {
   let self = depFor(identifier) ?? trimExecutableExtension(moduleURL);
@@ -115,20 +120,16 @@ export async function buildDefinitionEntry(
     return errorEntry('it does not exist', 404, [self]);
   }
   reached.set(self, module.ir);
-  let resolved = await resolveModuleDefinitions(module, {
-    async lookupModule(imported) {
-      let dep = depFor(imported);
-      if (dep === undefined) {
-        return 'non-realm';
-      }
-      let found = await readModule(imported);
-      if (found !== 'non-realm') {
-        reached.set(dep, found === 'missing' ? found : found.ir);
-      }
-      return found;
-    },
-    lowerOperations,
-    lookupIconModuleIR,
+  let resolved = await resolveModule(module, async (imported) => {
+    let dep = depFor(imported);
+    if (dep === undefined) {
+      return 'non-realm';
+    }
+    let found = await readModule(imported);
+    if (found !== 'non-realm') {
+      reached.set(dep, found === 'missing' ? found : found.ir);
+    }
+    return found;
   });
   let error =
     'error' in resolved
