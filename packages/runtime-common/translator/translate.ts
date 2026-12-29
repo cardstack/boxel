@@ -106,10 +106,11 @@ export interface CaughtFallback {
   text?: string;
 }
 
-// What the code does with a value that may be omitted, which is `undefined` to
-// the JavaScript and `null` to BXL: makes a date, a number, an order or a sort
-// key of it, where JavaScript has an invalid date or `NaN` and BXL has 1970 or
-// 0, or makes text, which is "undefined" or "null".
+// What the code does with a value that may be omitted, or that a callback may
+// end without giving, which is `undefined` to the JavaScript and `null` to BXL:
+// makes a date, a number, an order or a sort key of it, where JavaScript has an
+// invalid date or `NaN` and BXL has 1970 or 0, or makes text, which is
+// "undefined" or "null".
 export type DifferenceKind = 'date' | 'number' | 'comparison' | 'sort' | 'text';
 
 export interface ValueDifference {
@@ -496,7 +497,8 @@ export interface Held {
   // that treats the two alike may use it.
   missing?: boolean;
   // When it can be the `undefined` JavaScript gives for something the card's
-  // JSON omits. Unlike `missing`, it doesn't stop the translation.
+  // JSON omits, or for a function that ends without a value. Unlike `missing`,
+  // it doesn't stop the translation.
   omitted?: Omitted;
   // When it can be `undefined` for any reason. A property read by its name from
   // something other than the card says nothing here, since only its type can. It
@@ -1626,7 +1628,9 @@ class Translator {
   // What is known of what a body gives, with what ending without a value adds
   // to `returned`.
   private withEnd(returned: Held | undefined): Held | undefined {
-    return this.endsUnset ? { ...returned, unset: true } : returned;
+    return this.endsUnset
+      ? { ...returned, omitted: true, unset: true }
+      : returned;
   }
 
   // Translates an expression whose place treats `undefined` and `null` alike.

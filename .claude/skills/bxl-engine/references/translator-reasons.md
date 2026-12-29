@@ -521,7 +521,8 @@ has the value that causes it:
   that become `null` in place of their empty value.
 - **So does an `undefined` an inline callback gives by returning nothing** on
   some path, as in `list.map((x) => { if (x.ok) return x.n; })`: adding to one
-  of those items gives `NaN` in JavaScript and a number in BXL. Any other
+  of those items gives `NaN` in JavaScript and a number in BXL. The report lists
+  it in `differsWhenEmpty` too, unless a guard such as `?? 0` prevents it. Any other
   `undefined` the code makes is rejected where it could tell `undefined` from
   `null`, as `unassigned-variable`, `missing-argument` or `missing-return` (ADR
   069 §1.2).

@@ -4309,6 +4309,30 @@ const differsWhenEmpty: Record<
     input: { items: [{ rank: -3 }, {}] },
     kinds: [],
   },
+  'the largest of a spread list whose callback may give nothing': {
+    source:
+      'function () { return Math.max(...this.items.map((i) => { if (i.open) { return i.rank ?? 0; } })); }',
+    input: { items: [{ open: true, rank: -3 }, {}] },
+    kinds: ['number'],
+  },
+  'a sum of what a callback may not give': {
+    source:
+      'function () { return this.items.map((i) => { if (i.open) { return 1; } }).reduce((sum, n) => sum + n, 0); }',
+    input: { items: [{ open: true }, {}] },
+    kinds: ['number'],
+  },
+  'a sum of what a callback may not give, with a fallback': {
+    source:
+      'function () { return this.items.map((i) => { if (i.open) { return 1; } }).reduce((sum, n) => sum + (n ?? 0), 0); }',
+    input: { items: [{ open: true }, {}] },
+    kinds: [],
+  },
+  'a sum of what a callback gives on every path': {
+    source:
+      'function () { return this.items.map((i) => { if (i.open) { return 1; } else { return 2; } }).reduce((sum, n) => sum + n, 0); }',
+    input: { items: [{ open: true }, {}] },
+    kinds: [],
+  },
   'a comparison with the text of a number': {
     source: "function () { return this.price < '5'; }",
     input: {},

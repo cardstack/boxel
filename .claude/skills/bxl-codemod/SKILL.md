@@ -124,7 +124,7 @@ A converted definition has nothing left for the codemod to do. That doesn't prom
 
 ### Guard what can be empty
 
-A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The report lists the converted fields where that happens, in three sections:
+A card can leave out a value that a field reads. The JavaScript reads that as `undefined` and the formula as `null`, so the two can give different values. The same goes for a callback that returns nothing on some path, as in `map((x) => { if (x.ok) return x.n; })`. The report lists the converted fields where that happens, in three sections:
 
 - **Fields that give a wrong value when an input is empty.** The formula gives a date, a number or an order that looks right, such as 1970 for `new Date(this.due)`. Guard every one before `--write`.
 - **Fields that become null when an input is empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list, a new instance of a compound type such as `Money`, or `false` for a `BooleanField`. The formula gives `null`. Code that loops over the field or reads a property of it can fail, and a search for `false` misses the card. Guard every one before `--write`, as in `this.friend?.pets ?? []`, `this.friend?.price ?? new Money()` or `this.friend?.active ?? false`.
