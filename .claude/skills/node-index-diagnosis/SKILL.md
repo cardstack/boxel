@@ -85,19 +85,38 @@ Four Parameter Store values under `/<env>/boxel/` (`staging` or `production`) de
 
 ### Check first
 
-1. **The deployed code can run it.** The database must have the columns the row comparison writes, which its release adds: `SELECT count(*) FROM information_schema.columns WHERE table_name = 'shadow_index' AND column_name IN ('definition', 'node_visit', 'failed_fields')` gives 3. The worker service's rollout must be `COMPLETED` on that release's image or a later one.
+1. **The deployed code can run it.** The database must have the columns the row comparison writes, which its release adds: `SELECT count(*) FROM information_schema.columns WHERE table_name = 'shadow_index' AND column_name IN ('definition', 'node_visit', 'failed_fields')` gives 3. The commands below give the release each service runs, which must be that one or a later one.
 2. **The task definition passes the settings in.** The three `SHADOW` names must be in the `secrets` of the worker's task definition.
-3. **The worker task has the memory.** The worker manager divides the task's memory evenly across every worker it starts (`workerHeapLimitMb`), shadow workers included, so an added worker shrinks every indexing worker's heap. One shadow worker beside five others was sized at 6144 MiB in staging and 12288 MiB in production. For more shadow workers, raise the memory in the infra repo's `configs/boxel-worker` first (`prerender-sizing` has the arithmetic).
-4. **No release is building or deploying**, and none is about to: staging deploys on every merge to `main`. A task definition that Terraform registered runs the image tagged `latest`, which a release pushes before it runs its migrations, so a forced deployment then can start new code too early.
+3. **The worker task has the memory.** The worker manager divides the task's memory evenly across every worker it starts (`workerHeapLimitMb`), shadow workers included, so an added worker shrinks every indexing worker's heap. One shadow worker beside five others was sized at 6144 MiB in staging and 12288 MiB in production. `PRICING_WORKER_TASK_MEMORY_GB` must match it, 6 and 12: the worker's `pricing check passed` log line prints the value. It changes only when someone applies the infra repo's `configs/boxel-realm-server`, and a missed apply gives every process the same wrong price. For more shadow workers, raise the memory in the infra repo's `configs/boxel-worker` first (`prerender-sizing` has the arithmetic).
+4. **A redeploy won't change the code.** No release may be building or deploying, or about to be: staging deploys on every merge to `main`. Compare the images too. A task definition that Terraform registered runs the image tagged `latest`, which a release pushes before it runs its migrations, so a release that then failed or was cancelled leaves `latest` ahead of the running code with nothing in progress. If a definition's image ends in `:latest` and the running image's tags don't include `latest`, stop: a forced deployment would start other code.
 5. **There is traffic to compare with.** Note the "Shadow overhead" panel's numbers for the last few days, and how long renders wait for a prerender tab (`prerender-sizing`).
+
+For each service, this prints its rollout state, its task definition's revision, memory and image, and the tags of each image its tasks run. The tag that is a commit SHA is the running release.
 
 ```bash
 ENV=staging; PROFILE=claude-staging   # or production and claude-prod
-aws --profile $PROFILE ecs describe-services --cluster $ENV \
-  --services boxel-worker-$ENV boxel-realm-server-$ENV boxel-prerender-server-$ENV \
-  --query 'services[].[serviceName,taskDefinition,deployments[0].rolloutState]' --output text
-aws --profile $PROFILE ecs describe-task-definition --task-definition boxel-worker-$ENV \
-  --query 'taskDefinition.[memory,containerDefinitions[0].image,containerDefinitions[0].secrets[?contains(name,`SHADOW`)].name]'
+for s in worker realm-server prerender-server; do
+  svc=boxel-$s-$ENV
+  echo "== $svc"
+  aws --profile $PROFILE ecs describe-services --cluster $ENV --services $svc \
+    --query 'services[0].deployments[].[status,rolloutState,runningCount,desiredCount]' --output text
+  td=$(aws --profile $PROFILE ecs describe-services --cluster $ENV --services $svc \
+    --query 'services[0].taskDefinition' --output text)
+  aws --profile $PROFILE ecs describe-task-definition --task-definition $td \
+    --query 'taskDefinition.[revision,memory,containerDefinitions[0].image]' --output text
+  if [ $s = worker ]; then
+    aws --profile $PROFILE ecs describe-task-definition --task-definition $td \
+      --query 'taskDefinition.containerDefinitions[0].secrets[?contains(name,`SHADOW`)].name' --output text
+  fi
+  for t in $(aws --profile $PROFILE ecs list-tasks --cluster $ENV --service-name $svc \
+      --query 'taskArns[]' --output text); do
+    aws --profile $PROFILE ecs describe-tasks --cluster $ENV --tasks $t \
+      --query "tasks[0].containers[?name=='boxel-$s'].imageDigest | [0]" --output text
+  done | sort -u | while read -r d; do
+    aws --profile $PROFILE ecr describe-images --repository-name $svc --image-ids imageDigest=$d \
+      --query 'imageDetails[0].imageTags' --output text
+  done
+done
 ```
 
 ### Turn it on
@@ -126,7 +145,7 @@ done
 
 ### Check after
 
-- **The workers started.** Every service's rollout is `COMPLETED`, and the worker manager's startup log and readiness JSON (`shadowIndexWorkers`) report the count. A shadow-index worker that exits at boot naming `ICONS_URL` lacks that setting.
+- **The workers started.** Every new worker task logs `All workers have been started`, which comes after its shadow worker is ready, and the worker service's running count holds at its desired count for several minutes. `COMPLETED` alone doesn't show this: ECS can report it for tasks that exit later. **If a shadow-index worker can't start, turn the shadow off at once.** The worker manager then exits, which stops the task's indexing workers too. One cause is a missing `ICONS_URL`, which the worker's error names.
 - **The price is the same everywhere.** Every process logs `pricing check passed` with one new pricing version (`pricing`).
 - **Jobs run, and compare.** "Is the shadow on, and is anything running it?", below. Verdicts of `node-producer-unavailable` mean `SHADOW_DEFINITIONS` isn't `true`.
 - **Only the shadow lane runs them.** Shadow jobs have priority -1, and the workers that reserve them reserve nothing else. This must return no rows:
@@ -144,13 +163,20 @@ done
 
 ### Turn it off
 
-This is the rollback. Put the values back, with `PRICING_WORKER_TASK_PROCESSES` at the value you noted, and redeploy the same three services:
+This is the rollback. It puts the values back and redeploys the same three services. Set `ENV` and `PROFILE` afresh, even in a shell where they are set, or a rollback meant for production can change staging:
 
 ```bash
+ENV=<staging or production>; PROFILE=<your write-capable profile for it>
+PROCESSES=<the value you noted before turning it on>
+put() { aws --profile $PROFILE ssm put-parameter --name "/$ENV/boxel/$1" --value "$2" --overwrite; }
 put SHADOW_INDEX false
 put SHADOW_DEFINITIONS false
 put WORKER_SHADOW_INDEX_COUNT 0
-put PRICING_WORKER_TASK_PROCESSES 5
+put PRICING_WORKER_TASK_PROCESSES $PROCESSES
+for s in worker realm-server prerender-server; do
+  aws --profile $PROFILE ecs update-service --cluster $ENV --service boxel-$s-$ENV \
+    --force-new-deployment --query 'service.deployments[0].rolloutState' --output text
+done
 ```
 
 Jobs still pending stay `unfulfilled`, since nothing else claims them, and run when the shadow is next on. They slow nothing. The verdicts recorded so far stay.
