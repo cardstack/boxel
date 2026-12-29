@@ -107,10 +107,11 @@ export interface CaughtFallback {
   text?: string;
 }
 
-// What the code does with a value that may be omitted, which is `undefined` to
-// the JavaScript and `null` to BXL: makes a date, a number, an order or a sort
-// key of it, where JavaScript has an invalid date or `NaN` and BXL has 1970 or
-// 0, or makes text, which is "undefined" or "null".
+// What the code does with a value that may be omitted, or that a callback may
+// end without giving, which is `undefined` to the JavaScript and `null` to BXL:
+// makes a date, a number, an order or a sort key of it, where JavaScript has an
+// invalid date or `NaN` and BXL has 1970 or 0, or makes text, which is
+// "undefined" or "null".
 export type DifferenceKind = 'date' | 'number' | 'comparison' | 'sort' | 'text';
 
 export interface ValueDifference {
@@ -497,7 +498,8 @@ export interface Held {
   // that treats the two alike may use it.
   missing?: boolean;
   // When it can be the `undefined` JavaScript gives for something the card's
-  // JSON omits. Unlike `missing`, it doesn't stop the translation.
+  // JSON omits, or for a function that ends without a value. Unlike `missing`,
+  // it doesn't stop the translation.
   omitted?: Omitted;
   // When it can be `undefined` for any reason. A property read by its name from
   // something other than the card says nothing here, since only its type can. It
@@ -623,6 +625,17 @@ const MATH_FUNCTIONS: Record<string, { builtin: string; arity: number }> = {
   abs: { builtin: 'js_abs', arity: 1 },
   pow: { builtin: 'js_pow', arity: 2 },
 };
+
+// `Math.max` and `Math.min`: the builtin for two arguments, and the value for
+// none.
+interface Extreme {
+  builtin: string;
+  identity: Out;
+}
+const EXTREMES = new Map<unknown, Extreme>([
+  ['max', { builtin: 'js_max', identity: literal('(-infinite)') }],
+  ['min', { builtin: 'js_min', identity: literal('infinite') }],
+]);
 
 // The number functions with a js-semantics builtin, by the name they are
 // called by. `isNaN` is true for `undefined` and false for `null`, so what it
@@ -1619,7 +1632,9 @@ class Translator {
   // What is known of what a body gives, with what ending without a value adds
   // to `returned`.
   private withEnd(returned: Held | undefined): Held | undefined {
-    return this.endsUnset ? { ...returned, unset: true } : returned;
+    return this.endsUnset
+      ? { ...returned, omitted: true, unset: true }
+      : returned;
   }
 
   // Translates an expression whose place treats `undefined` and `null` alike.
@@ -3437,6 +3452,48 @@ class Translator {
     return this.reject(node, 'new-expression');
   }
 
+  // What `Math.max` or `Math.min` becomes, and what it gives for no arguments,
+  // when `callee` is one of them.
+  private extremeOf(callee: t.Node, scope: Scope): Extreme | undefined {
+    if (
+      callee.type !== 'MemberExpression' &&
+      callee.type !== 'OptionalMemberExpression'
+    ) {
+      return undefined;
+    }
+    let object = unwrap(callee.object);
+    return object.type === 'Identifier' &&
+      object.name === 'Math' &&
+      !scope.has('Math')
+      ? EXTREMES.get(propertyKey(callee))
+      : undefined;
+  }
+
+  // `Math.max(...list, a)`, which goes through the items of `[...list, a]`.
+  private extremeItem(
+    node: t.CallExpression | t.OptionalCallExpression,
+    { builtin, identity }: Extreme,
+    scope: Scope,
+  ): Out {
+    this.throwsOnBigInt(node);
+    let value = this.arrayLiteral(node.arguments, scope);
+    let held = itemsOf(value);
+    if (held?.missing) {
+      return this.reject(node, 'computed-member');
+    }
+    let item = {
+      ...this.parameter(undefined, 'item', hidesUndefined(value)),
+      ...held,
+    };
+    this.differs('number', item);
+    let current: Out = { ...identity, code: '.' };
+    let next = call(builtin, current, item);
+    return {
+      ...next,
+      code: `reduce ${term(value)}[] as ${item.code} (${identity.code}; ${next.code})`,
+    };
+  }
+
   // A function in `GLOBAL_FUNCTIONS`, or undefined when `name` isn't one or
   // is given nothing.
   private globalFunction(
@@ -3476,6 +3533,10 @@ class Translator {
       this.within(scope, receiver, ...node.arguments);
       return this.reject(node, code);
     };
+    let extreme = this.extremeOf(callee, scope);
+    if (extreme && node.arguments.some((arg) => arg.type === 'SpreadElement')) {
+      return this.extremeItem(node, extreme, scope);
+    }
     if (
       node.arguments.some(
         (arg) =>
@@ -3578,13 +3639,10 @@ class Translator {
               ...(math.arity === 1 ? number() : leading(math.arity, 'number')),
             );
           }
-          if (method === 'max' || method === 'min') {
+          if (extreme) {
             // `Math.max(a, b, c)` is `max(max(a, b), c)`, and with one
             // argument it is that argument against `-Infinity`.
-            let builtin = `js_${method}`;
-            let identity = literal(
-              method === 'max' ? '(-infinite)' : 'infinite',
-            );
+            let { builtin, identity } = extreme;
             let outs = leading(args.length, 'number');
             if (outs.length < 2) {
               return outs.length === 0

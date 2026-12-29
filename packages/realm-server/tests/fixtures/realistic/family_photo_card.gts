@@ -7,6 +7,7 @@ import {
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
 import NumberField from '@cardstack/base/number';
+import { bxl, jq } from '@cardstack/bxl';
 import { PersonCard } from './person-with-error';
 
 export class FamilyPhotoCard extends CardDef {
@@ -17,9 +18,7 @@ export class FamilyPhotoCard extends CardDef {
     description: 'URL of the photo',
   });
   @field thumbnailUrl = contains(StringField, {
-    computeVia: function (this: FamilyPhotoCard) {
-      return this.photoUrl;
-    },
+    computeVia: bxl(jq`.photoUrl`),
   });
 
   // Tags: People linked to this photo

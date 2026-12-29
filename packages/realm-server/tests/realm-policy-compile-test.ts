@@ -50,13 +50,12 @@ function classroomModule(rosterField: string) {
     import { contains, containsMany, field, CardDef } from "@cardstack/base/card-api";
     import StringField from "@cardstack/base/string";
     import { operation, actor } from "@cardstack/base/operations";
+    import { bxl, jq } from "@cardstack/bxl";
     export class Classroom extends CardDef {
       @field ${rosterField} = containsMany(StringField);
       @field status = contains(StringField);
       @field headTeacher = contains(StringField, {
-        computeVia: function (this: Classroom) {
-          return this.${rosterField}?.[0];
-        },
+        computeVia: bxl(jq\`js_index(.${rosterField}; 0)\`),
       });
 
       @operation static appendActivity = {

@@ -1130,6 +1130,7 @@ export class Flyer extends CardDef {}
       export class Tally extends CardDef {
         @field label = contains(StringField);
         @field shout = contains(StringField, {
+          // @js-compute-fixture: throws on purpose, where a formula gives null
           computeVia: function (this: Tally) {
             if (this.label === 'boom') {
               throw new Error('a tally cannot shout boom');
