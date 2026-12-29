@@ -7,8 +7,8 @@ import {
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
 import NumberField from '@cardstack/base/number';
-import { PersonCard } from './person-with-error';
 import { bxl, jq } from '@cardstack/bxl';
+import { PersonCard } from './person-with-error';
 
 export class FamilyPhotoCard extends CardDef {
   static displayName = 'Family Photo Card';
