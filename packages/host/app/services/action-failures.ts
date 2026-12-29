@@ -5,10 +5,11 @@ import { ToastStore } from '@cardstack/pretui/components/toaster';
 import { didCancel } from 'ember-concurrency';
 
 import type { MenuItem } from '@cardstack/boxel-ui/helpers';
-import { toMenuItems, type MenuItemOptions } from '@cardstack/boxel-ui/helpers';
+import { toMenuItems } from '@cardstack/boxel-ui/helpers';
 
 import type ClientTelemetryService from './client-telemetry';
 import type SessionService from './session';
+import type { MenuItemOptions } from '@cardstack/base/card-api';
 
 // The HTTP status of a failure, from the error or from what caused it.
 function statusOf(error: unknown): number | undefined {

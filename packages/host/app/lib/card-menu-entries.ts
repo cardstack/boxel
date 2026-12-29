@@ -1,5 +1,4 @@
-import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
-
+import type { MenuItemOptions } from '@cardstack/base/card-api';
 import type { MenuEntry } from '@cardstack/pretui/internal/menu';
 
 // A card's own menu items (its `getMenuItems`) as Pret UI menu entries. Pret
