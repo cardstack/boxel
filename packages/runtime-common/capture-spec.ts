@@ -3,6 +3,8 @@ import { isPlainObject } from './is-plain-object.ts';
 import { computeMediaCacheKey } from './media-cache.ts';
 import { CAPTURE_SERVING_PREFIX } from './paths.ts';
 
+export { captureNameURLFor };
+
 import type {
   CaptureRequestEntry,
   CaptureRequestOverrides,

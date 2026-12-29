@@ -53,6 +53,7 @@ import {
 import {
   NodeIndexVisitProducer,
   type NodeIndexVisitOutput,
+  type VisitDefinitions,
 } from '@cardstack/runtime-common/node-indexer/index-visit';
 import type { PgAdapter } from '@cardstack/postgres';
 import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
@@ -467,10 +468,12 @@ module(basename(import.meta.filename), function (hooks) {
     laneFamily: null,
   };
 
-  function nodeProducer(): NodeIndexVisitProducer {
+  function nodeProducer(
+    definitions: VisitDefinitions = nodeDefinitions.definitionsFor(OWNER),
+  ): NodeIndexVisitProducer {
     return new NodeIndexVisitProducer({
       version: VERSION,
-      definitions: nodeDefinitions.definitionsFor(OWNER),
+      definitions,
       realmInfo: { ...realmInfo },
       unresolveURL: (url) => virtualNetwork.unresolveURL(url),
       resolveURL: (reference, base) =>
@@ -679,8 +682,9 @@ module(basename(import.meta.filename), function (hooks) {
             `${file}: has a ${code} difference`,
           );
         }
-        let { supersededReads = [], fileRejected } = node;
+        let { supersededReads = [], failedReads = [], fileRejected } = node;
         assert.deepEqual(supersededReads, [], file);
+        assert.deepEqual(failedReads, [], file);
         let fileReasons = fileRejected?.reasons ?? [];
         let expectedReasons = FILE_REJECTIONS[file] ?? [];
         assert.deepEqual(
@@ -863,6 +867,105 @@ module(basename(import.meta.filename), function (hooks) {
             ),
         ),
         /the connection was reset/,
+      );
+    });
+  });
+
+  // The reader, with one read of `id` answered by `answer` instead.
+  function answeringOnce(
+    links: LinkedCardReader,
+    id: string,
+    answer: () => ReturnType<LinkedCardReader['read']>,
+  ): LinkedCardReader {
+    let answered = false;
+    return new Proxy(links, {
+      get(target, property) {
+        if (property === 'read') {
+          return async (asked: string) => {
+            if (asked === id && !answered) {
+              answered = true;
+              return await answer();
+            }
+            return await target.read(asked);
+          };
+        }
+        let value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }
+
+  // Each fails once, so that a visit which took the failure for the card's own
+  // would go on to write its error.
+  test('a linked-card read that throws fails the visit, and not the next one', async function (assert) {
+    await withLinks(async (links) => {
+      let producer = nodeProducer();
+      let failing = answeringOnce(links, `${REALM}people/bob`, async () => {
+        throw new Error('the database went away');
+      });
+      await assert.rejects(
+        visitInNode(producer, 'orders/linked.json', failing),
+        /the database went away/,
+      );
+      let { card } = await visitInNode(producer, 'orders/linked.json', failing);
+      assert.strictEqual(card?.error, undefined);
+      assert.strictEqual(card?.serialized?.data.attributes?.sellerNick, 'Bob');
+    });
+  });
+
+  test('a definition lookup that throws fails the visit, and not the next one', async function (assert) {
+    await withLinks(async (links) => {
+      // The card's own type, and one that only its links have.
+      for (let name of ['Order', 'Person']) {
+        let definitions = nodeDefinitions.definitionsFor(OWNER);
+        let failed = false;
+        let producer = nodeProducer({
+          ...definitions,
+          async lookup(codeRef) {
+            if ('name' in codeRef && codeRef.name === name && !failed) {
+              failed = true;
+              throw new Error('the database went away');
+            }
+            return await definitions.lookup(codeRef);
+          },
+        });
+        await assert.rejects(
+          visitInNode(producer, 'orders/linked.json', links),
+          /the database went away/,
+          name,
+        );
+        let { card } = await visitInNode(producer, 'orders/linked.json', links);
+        assert.strictEqual(card?.error, undefined, name);
+        assert.strictEqual(
+          card?.serialized?.data.attributes?.sellerNick,
+          'Bob',
+          name,
+        );
+      }
+    });
+  });
+
+  test('a linked card whose realm doesn’t answer is a broken link that the result names', async function (assert) {
+    await withLinks(async (links) => {
+      let { card, diagnostics, failedReads } = await visitInNode(
+        nodeProducer(),
+        'orders/linked.json',
+        answeringOnce(links, `${REALM}people/bob`, async () => ({
+          status: 'error',
+          reason: 'read-failed',
+        })),
+      );
+      assert.deepEqual(failedReads, [`${REALM}people/bob`]);
+      assert.strictEqual(card?.serialized?.data.attributes?.sellerNick, null);
+      assert.deepEqual(
+        diagnostics?.brokenLinks?.map(({ fieldName, kind }) => [
+          fieldName,
+          kind,
+        ]),
+        [
+          ['watchers', 'error'],
+          ['seller', 'error'],
+        ],
       );
     });
   });

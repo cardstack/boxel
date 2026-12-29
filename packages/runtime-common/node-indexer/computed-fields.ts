@@ -102,6 +102,10 @@ export interface ComputedFieldFacts {
   // built from. They read as broken, so a comparison with the browser's row
   // skips the card.
   supersededReads: string[];
+  // The targets whose read failed for a reason that says nothing about them,
+  // such as a realm that didn't answer. They read as broken links, as they do in
+  // the browser, so a comparison with the browser's row skips the card.
+  failedReads: string[];
   // The targets the indexing realm's identity couldn't read in a realm that
   // names a policy, which the browser may have read. They read as broken, and
   // a comparison sets the card aside.
@@ -202,6 +206,7 @@ export class ComputedFieldsPass {
   // metadata document rather than its source.
   #files = new Set<string>();
   #superseded = new Set<string>();
+  #failed = new Set<string>();
   #underPolicy = new Set<string>();
   #errorRows = new Set<string>();
   // Set for a pass that computes one card and reads a link back to it as that
@@ -383,6 +388,7 @@ export class ComputedFieldsPass {
           ),
       ],
       supersededReads: reads.filter((id) => this.#superseded.has(id)),
+      failedReads: reads.filter((id) => this.#failed.has(id)),
       unreadableUnderPolicyReads: reads.filter((id) =>
         this.#underPolicy.has(id),
       ),
@@ -610,6 +616,8 @@ export class ComputedFieldsPass {
       this.#underPolicy.add(id);
     } else if (reason === 'error-row') {
       this.#errorRows.add(id);
+    } else if (reason === 'read-failed') {
+      this.#failed.add(id);
     }
   }
 
@@ -964,6 +972,7 @@ export class ComputedFieldsPass {
         .lookupDefinition(fieldOrCard)
         .then(({ type }) => type === 'file-def');
       this.#isFile.set(key, isFile);
+      isFile.catch(() => this.#isFile.delete(key));
     }
     return isFile;
   }

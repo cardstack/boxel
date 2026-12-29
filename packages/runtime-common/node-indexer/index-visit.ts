@@ -108,6 +108,11 @@ export interface NodeIndexVisitOutput
   // Cards read whose files no longer hold the bytes their committed rows were
   // built from. They read as broken links, so the result can't be compared.
   supersededReads?: string[];
+  // Cards and files whose read failed for a reason that says nothing about
+  // them, such as a realm that didn't answer or an id that resolves to no URL.
+  // They read as broken links, as they do in the browser, which may have got an
+  // answer, so the result can't be compared.
+  failedReads?: string[];
 }
 
 // Visits a file in this process, without loading any realm code: a card's row
@@ -150,7 +155,8 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
   }
 
   // Rejects when something other than the file or its definitions kept the
-  // visit from a result, such as a database or a realm that didn't answer.
+  // visit from a result, such as a database that didn't answer. A linked card
+  // whose realm didn't is a broken link, which `failedReads` names.
   produce(input: IndexVisitInput): Promise<NodeIndexVisitOutput> {
     let visit = this.#last.then(() => this.#visit(input));
     this.#last = visit.catch(() => undefined);
@@ -300,6 +306,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
       errorRowReads: row.errorRowReads,
       linkChecks: row.linkChecks,
       supersededReads: row.supersededReads,
+      failedReads: row.failedReads,
       unreadableUnderPolicyReads: row.unreadableUnderPolicyReads,
       offSnapshotReads: links.offSnapshotReads.filter(isRead).map(unresolveURL),
       crossRealmReads: canonical(links.crossRealmReads),

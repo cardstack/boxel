@@ -45,7 +45,11 @@ import type {
 } from '../node-indexer/index-visit.ts';
 import type { TaskArgs } from '../tasks/index.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
-import { buildDefinitionEntry, findModuleSource } from './build-entry.ts';
+import {
+  buildDefinitionEntry,
+  failureStatus,
+  findModuleSource,
+} from './build-entry.ts';
 
 const log = logger('node-definitions');
 
@@ -618,8 +622,18 @@ export class NodeDefinitions {
     codeRef: CodeRef,
     lookupModule: ResolverContext['lookupModule'],
   ): Promise<DefinitionRead> {
+    let reached = new Map<string | undefined, ModuleIR | 'missing'>();
     let resolved = await resolveDefinition(codeRef, {
-      lookupModule,
+      lookupModule: async (identifier) => {
+        let found = await lookupModule(identifier);
+        if (found !== 'non-realm') {
+          reached.set(
+            this.#modules.depFor(identifier),
+            found === 'missing' ? found : found.ir,
+          );
+        }
+        return found;
+      },
       lookupIconModuleIR: this.#args.lookupIconModuleIR,
       lowerOperations: lowerOperationDeclarations as LowerOperations,
     });
@@ -633,7 +647,11 @@ export class NodeDefinitions {
         message:
           resolved?.error.message ??
           `${internalKeyFor(codeRef, undefined, this.#args.virtualNetwork)} is not a card or field definition`,
-        status: resolved ? 500 : 404,
+        status: resolved
+          ? failureStatus(
+              reached.get(this.#modules.depFor(resolved.error.module)),
+            )
+          : 404,
         deps: [
           ...new Set([module, ...(resolved ? [resolved.error.module] : [])]),
         ],
