@@ -1,4 +1,9 @@
-import { contains, field, Component, CardDef } from '@cardstack/base/card-api';
+import {
+  contains,
+  field,
+  Component,
+  CardDef,
+} from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
 import { bxl, jq } from '@cardstack/bxl';
 

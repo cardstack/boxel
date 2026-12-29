@@ -17,7 +17,9 @@ export class FriendWithUsedLink extends CardDef {
     computeVia: bxl(jq`.firstName`),
   });
   static embedded = class Embedded extends Component<typeof this> {
-    <template><@fields.firstName /></template>
+    <template>
+      <@fields.firstName />
+    </template>
   };
   static isolated = class Isolated extends Component<typeof this> {
     <template>
