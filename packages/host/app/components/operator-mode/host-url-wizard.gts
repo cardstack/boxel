@@ -6,12 +6,10 @@ import { tracked } from '@glimmer/tracking';
 
 import Info from '@cardstack/boxel-icons/info-circle';
 import Lock from '@cardstack/boxel-icons/lock';
-import Sparkles from '@cardstack/boxel-icons/sparkles';
 import World from '@cardstack/boxel-icons/world';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
-import { Spinner } from '@cardstack/pretui/components/spinner';
 import { Wizard, type WizardStep } from '@cardstack/pretui/components/wizard';
 import { eq, not } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
@@ -23,11 +21,6 @@ import type {
 } from '@cardstack/runtime-common/realm-operations';
 
 import HostURLHomePageProblem from '@cardstack/host/components/operator-mode/host-url-home-page-problem';
-import {
-  suggestPublicCards,
-  SuggestionError,
-} from '@cardstack/host/lib/suggest-public-cards';
-import focusOnInsert from '@cardstack/host/modifiers/focus-on-insert';
 import type CardService from '@cardstack/host/services/card-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
@@ -41,15 +34,11 @@ import VisitorCards from './host-url-wizard/visitor-cards';
 // visitors who aren't signed in can see, and the address. The Host URLs dialog
 // shows it for a workspace with no host URL.
 //
-// A site needs its home card and that card's code to be public (ADR 033 §1.6),
-// so the home card always is. Every other card is public only when the owner
-// chooses it: an AI model suggests which (`lib/suggest-public-cards.ts`), or
-// the owner starts from the home page alone, and either way they can move
-// cards before they save. The save writes policy rules that name exactly those
-// cards. Nothing changes before it.
-
-// Where the list of public cards under review came from.
-type Origin = 'suggested' | 'basic' | 'saved';
+// The second step has one button. It makes the home page and every card it
+// leads to public, except cards the workspace's policy already has a rule for,
+// and it lists them all first. The realm server works out which they are
+// (`lib/visitor-access.ts` there). The save writes policy rules that name
+// exactly those cards. Nothing changes before it.
 
 const ADDRESS_STEP = 2;
 
@@ -78,14 +67,9 @@ export default class HostURLWizard extends Component<Signature> {
   @tracked private step = 0;
   @tracked private report: VisitorAccessReport | undefined;
   @tracked private loadError: string | undefined;
-  // The public cards under review, by id. Undefined until there is a list.
-  @tracked private publicIds: Set<string> | undefined;
-  @tracked private origin: Origin | undefined;
-  // The cards visitors can see now. Undefined while everyone can read the
-  // whole workspace, which no list of cards describes.
-  @tracked private savedIds: Set<string> | undefined;
-  @tracked private suggestionError: string | undefined;
   @tracked private saveError: string | undefined;
+  // Why the home page couldn't be checked again after a save.
+  @tracked private recheckError: string | undefined;
 
   constructor(owner: Owner, args: Signature['Args']) {
     super(owner, args);
@@ -98,21 +82,10 @@ export default class HostURLWizard extends Component<Signature> {
       return;
     }
     try {
-      let report = await this.realmServer.visitorAccess(this.args.realmURL);
-      this.report = report;
-      if (report.everyoneCanRead) {
-        return;
-      }
-      this.savedIds = new Set(
-        report.cards.filter((card) => card.isPublic).map(({ id }) => id),
-      );
-      if (report.homeCardId && this.savedIds.has(report.homeCardId)) {
-        this.review(this.savedIds, 'saved');
-        // The owner chose what visitors can see before, so only the address
-        // is left.
-        if (this.isHomePageViewable) {
-          this.step = ADDRESS_STEP;
-        }
+      this.report = await this.realmServer.visitorAccess(this.args.realmURL);
+      // The cards were made public before, so only the address is left.
+      if (this.report.isSaved && this.isHomePageViewable) {
+        this.step = ADDRESS_STEP;
       }
     } catch (error) {
       this.loadError = messageOf(error);
@@ -144,6 +117,20 @@ export default class HostURLWizard extends Component<Signature> {
       : undefined;
   }
 
+  // Whether the button can be offered at all.
+  private get canSave() {
+    return Boolean(
+      this.canWrite &&
+      this.report &&
+      !this.foreignPolicyCard &&
+      !this.redirects,
+    );
+  }
+
+  private get isSaved() {
+    return Boolean(this.report?.isSaved) && !this.saveTask.isRunning;
+  }
+
   // ── Steps ──
 
   private get steps(): WizardStep[] {
@@ -152,7 +139,10 @@ export default class HostURLWizard extends Component<Signature> {
       {
         id: 'access',
         label: 'Who can see your site',
-        valid: this.isHomePageViewable && !this.hasUnsavedChoice,
+        // A workspace everyone can read is ready as it is.
+        valid:
+          this.isHomePageViewable &&
+          (this.isSaved || !this.canSave || this.report?.everyoneCanRead),
         blockedReason: this.blockedReason,
       },
       { id: 'address', label: 'Where it lives' },
@@ -163,155 +153,76 @@ export default class HostURLWizard extends Component<Signature> {
     if (this.redirects) {
       return 'The workspace needs a home page before it can go on the web.';
     }
-    return this.publicIds
+    return this.canSave && !this.isSaved
       ? 'Make the cards public to go on.'
-      : 'Choose which cards visitors can see to go on.';
+      : 'Visitors need to see your home page before you can go on.';
   }
 
   private goToStep = (step: number) => {
     this.step = step;
   };
 
-  // ── What visitors can see now ──
+  // ── Making the cards public ──
 
-  private get summary(): { lead: string; rest: string } {
+  private get publicIds() {
+    return (this.report?.cards ?? [])
+      .filter(({ access }) => access === 'public')
+      .map(({ id }) => id);
+  }
+
+  // What visitors can see now.
+  private get now() {
     let name = this.args.realmName;
-    let others = `only to you and the people you share ${name} with`;
+    if (this.isSaved) {
+      return 'These cards are public.';
+    }
     if (this.report?.everyoneCanRead) {
-      return {
-        lead: `Right now anyone can see every card in ${name}.`,
-        rest: `Choose which cards stay public. Everything else becomes visible ${others}.`,
-      };
+      return `Right now anyone can see every card in ${name}.`;
     }
-    let count = this.savedIds?.size ?? 0;
-    if (count > 0) {
-      return {
-        lead: `Right now visitors can see ${cardCount(count)} in ${name}, but not its home page.`,
-        rest: `Choose which cards anyone on the internet can see. Everything else stays visible ${others}.`,
-      };
-    }
-    return {
-      lead: `Right now ${name} is private.`,
-      rest: `Someone who opens your site’s address sees a sign-in page. Choose which cards anyone on the internet can see. Everything else stays visible ${others}.`,
-    };
+    let count = (this.report?.cards ?? []).filter(
+      ({ isPublic }) => isPublic,
+    ).length;
+    return count > 0
+      ? `Right now visitors can see ${cardCount(count)} in ${name}.`
+      : `Right now ${name} is private.`;
   }
 
-  // ── Choosing ──
-
-  private get reachedCount() {
-    return (this.report?.cards ?? []).filter(({ reachedBy }) => reachedBy)
-      .length;
-  }
-
-  // Shows a list for review. The home card, and the cards a rule the wizard
-  // didn't write opens, are public whatever the list says.
-  private review(ids: Iterable<string>, origin: Origin) {
-    let { cards = [], homeCardId } = this.report ?? {};
-    this.publicIds = new Set([
-      ...ids,
-      ...cards
-        .filter((card) => card.openedByOtherRule || card.id === homeCardId)
-        .map(({ id }) => id),
-    ]);
-    this.origin = origin;
-    this.suggestionError = undefined;
-    this.saveError = undefined;
-  }
-
-  private suggestTask = restartableTask(async () => {
-    let { report } = this;
-    if (!report) {
-      return;
-    }
-    let abort = new AbortController();
-    try {
-      let ids = await suggestPublicCards(
-        report,
-        this.args.realmURL,
-        ({ url, requestBody, signal }) =>
-          this.realmServer.requestForward({
-            url,
-            method: 'POST',
-            requestBody,
-            headers: {
-              Accept: 'application/json',
-              'Content-Type': 'application/json',
-            },
-            signal,
-          }),
-        abort.signal,
-      );
-      this.review(ids, 'suggested');
-    } catch (error) {
-      if (!(error instanceof SuggestionError)) {
-        throw error;
-      }
-      this.suggestionError = error.message;
-    } finally {
-      // Stops the request when the dialog closes before the answer.
-      abort.abort();
-    }
-  });
-
-  private useBasicSetup = () => {
-    this.review([], 'basic');
-  };
-
-  private moveCard = (id: string, side: 'public' | 'hidden') => {
-    let ids = new Set(this.publicIds);
-    if (side === 'public') {
-      ids.add(id);
-    } else {
-      ids.delete(id);
-    }
-    this.publicIds = ids;
-  };
-
-  private get isSaved() {
-    let { publicIds, savedIds } = this;
-    return Boolean(
-      publicIds &&
-      savedIds &&
-      publicIds.size === savedIds.size &&
-      [...publicIds].every((id) => savedIds.has(id)),
+  private get isShownToVisitors() {
+    return (
+      this.isSaved ||
+      this.report?.everyoneCanRead ||
+      this.report?.cards.some(({ isPublic }) => isPublic)
     );
   }
 
-  private get hasUnsavedChoice() {
-    return Boolean(this.publicIds) && !this.isSaved;
-  }
-
-  private get reviewIntro() {
-    switch (this.origin) {
-      case 'suggested':
-        return 'Here is what AI suggests.';
-      case 'basic':
-        return 'Only your home page. Cards it shows or links to are left out for visitors until you make them public too.';
-      default:
-        return 'This is what visitors can see now.';
+  private get whatTheButtonDoes() {
+    let exception = this.report?.cards.some(({ access }) => access === 'policy')
+      ? ', except cards your policy already has a rule for'
+      : '';
+    if (this.isSaved) {
+      return `Anyone can see your home page and everything it leads to${exception}.`;
     }
+    let rest = this.report?.everyoneCanRead
+      ? ' All other cards become visible only to you and your team.'
+      : '';
+    return `The button below makes your home page and everything it leads to public${exception}.${rest} Open a group to see its cards. To keep one of them private, add a rule for it to your policy card first.`;
   }
 
   private get saveLabel() {
-    return `Make ${cardCount(this.publicIds?.size ?? 0)} public`;
+    return `Make ${cardCount(this.publicIds.length)} public`;
   }
 
   private saveTask = task(async () => {
-    let { report, publicIds } = this;
-    if (!report || !publicIds) {
+    let { report } = this;
+    if (!report) {
       return;
     }
     let { realmURL } = this.args;
     this.saveError = undefined;
     try {
-      let openedByOthers = new Set(
-        report.cards
-          .filter((card) => card.openedByOtherRule)
-          .map(({ id }) => id),
-      );
       let rules = await this.realmServer.proposeVisitorAccess(
         realmURL,
-        [...publicIds].filter((id) => !openedByOthers.has(id)),
+        this.publicIds,
       );
       // The new rules are written before the workspace-wide permission is
       // removed, so the home page stays public while it changes.
@@ -320,15 +231,41 @@ export default class HostURLWizard extends Component<Signature> {
         policyCard: report.policyCard,
         rules,
       });
-      this.report = { ...report, policyCard, policyCardInRealm: true };
       if (report.everyoneCanRead) {
         await this.realm.revokePublicRead(realmURL);
-        this.report = { ...this.report, everyoneCanRead: false };
       }
-      await this.args.recheckHomePage();
-      this.savedIds = publicIds;
+      this.report = {
+        ...report,
+        policyCard,
+        policyCardInRealm: true,
+        everyoneCanRead: false,
+        isSaved: true,
+      };
     } catch (error) {
       this.saveError = messageOf(error);
+      await this.reloadReport();
+      return;
+    }
+    await this.recheckTask.perform();
+  });
+
+  // A save is refused when the cards it lists are out of date, so the lists are
+  // read again after one that failed. The save's error is the message the user
+  // needs, so a failed reread adds nothing more to show.
+  private async reloadReport() {
+    try {
+      this.report = await this.realmServer.visitorAccess(this.args.realmURL);
+    } catch {
+      // The lists stay as they were.
+    }
+  }
+
+  private recheckTask = task(async () => {
+    this.recheckError = undefined;
+    try {
+      await this.args.recheckHomePage();
+    } catch (error) {
+      this.recheckError = messageOf(error);
     }
   });
 
@@ -383,7 +320,7 @@ export default class HostURLWizard extends Component<Signature> {
                 >
                   Ask someone who can edit
                   {{@realmName}}
-                  to choose which cards are public.
+                  to make its cards public.
                 </Alert>
               {{else if this.foreignPolicyCard}}
                 <Alert
@@ -395,100 +332,9 @@ export default class HostURLWizard extends Component<Signature> {
                   doesn’t change them. To choose what visitors can see, edit
                   <code>{{this.foreignPolicyCard}}</code>.
                 </Alert>
-              {{else if this.publicIds}}
-                <div
-                  class='access review'
-                  role='group'
-                  aria-label='Cards visitors can see'
-                  tabindex='-1'
-                  {{focusOnInsert}}
-                  data-test-visitor-access-review={{this.origin}}
-                >
-                  <p class='muted'>
-                    {{this.reviewIntro}}
-                    Select a group to see its cards or move one.
-                  </p>
-                  {{#if this.report}}
-                    <VisitorCards
-                      @realmURL={{@realmURL}}
-                      @cards={{this.report.cards}}
-                      @homeCardId={{this.report.homeCardId}}
-                      @publicIds={{this.publicIds}}
-                      @isDisabled={{this.saveTask.isRunning}}
-                      @onMove={{this.moveCard}}
-                    />
-                    {{#if this.report.truncated}}
-                      <p class='muted' data-test-visitor-access-truncated>
-                        Your site leads to too many cards to follow every link,
-                        so check the hidden cards for ones it needs.
-                      </p>
-                    {{/if}}
-                    {{#if this.report.unjudgedGrants}}
-                      <p class='muted' data-test-visitor-access-unjudged>
-                        Other rules in this workspace’s policy may also let
-                        visitors see cards. These lists don’t include them.
-                      </p>
-                    {{/if}}
-                  {{/if}}
-                  <p class='note' data-test-visitor-access-later-note>
-                    <Info
-                      class='note-icon'
-                      width='16'
-                      height='16'
-                      aria-hidden='true'
-                    />
-                    <span>
-                      Cards you add later stay hidden. To make one public, add
-                      it to your workspace’s policy card.
-                    </span>
-                  </p>
-                  <p class='muted' data-test-visibility-note>
-                    When a public card links to a hidden one, visitors see the
-                    public card without it.
-                  </p>
-                  <div class='actions'>
-                    <Button
-                      @tone='primary'
-                      @appearance='accent'
-                      @size='sm'
-                      @busy={{this.saveTask.isRunning}}
-                      @busyLabel='Saving'
-                      @disabled={{this.isSaved}}
-                      {{on 'click' (perform this.saveTask)}}
-                      data-test-visitor-access-save
-                    >{{this.saveLabel}}</Button>
-                    <span role='status'>
-                      {{#if this.isSaved}}
-                        <Chip
-                          @tone='success'
-                          @dot={{false}}
-                          @label='Visitors can see these cards now'
-                          data-test-visitor-access-saved
-                        />
-                      {{/if}}
-                    </span>
-                  </div>
-                  {{#if this.saveError}}
-                    <p
-                      class='error'
-                      role='alert'
-                      data-test-visitor-access-save-error
-                    >
-                      Couldn’t save your choice. Change it or try again.
-                      {{this.saveError}}
-                    </p>
-                  {{/if}}
-                  {{#if this.isSaved}}
-                    {{#if @homePage}}
-                      {{#unless @homePage.anonymousCanView}}
-                        <HostURLHomePageProblem @homePage={{@homePage}} />
-                      {{/unless}}
-                    {{/if}}
-                  {{/if}}
-                </div>
-              {{else}}
+              {{else if this.report}}
                 <div class='summary' data-test-visitor-access-current>
-                  {{#if this.report.everyoneCanRead}}
+                  {{#if this.isShownToVisitors}}
                     <World
                       class='note-icon'
                       width='16'
@@ -504,71 +350,85 @@ export default class HostURLWizard extends Component<Signature> {
                     />
                   {{/if}}
                   <p>
-                    <strong>{{this.summary.lead}}</strong>
-                    {{this.summary.rest}}
+                    <strong>{{this.now}}</strong>
+                    {{this.whatTheButtonDoes}}
                   </p>
                 </div>
-                {{#if this.suggestionError}}
+                <VisitorCards @realmURL={{@realmURL}} @report={{this.report}} />
+                {{#if this.report.truncated}}
+                  <p class='muted' data-test-visitor-access-truncated>
+                    Your site leads to more cards than Boxel can list here. The
+                    rest stay visible only to you and your team.
+                  </p>
+                {{/if}}
+                <p class='note' data-test-visitor-access-later-note>
+                  <Info
+                    class='note-icon'
+                    width='16'
+                    height='16'
+                    aria-hidden='true'
+                  />
+                  <span>
+                    Cards you add later stay hidden. To make one public, add it
+                    to your workspace’s policy card.
+                  </span>
+                </p>
+                <div class='actions'>
+                  <Button
+                    @tone='primary'
+                    @appearance='accent'
+                    @busy={{this.saveTask.isRunning}}
+                    @busyLabel='Saving'
+                    @disabled={{this.isSaved}}
+                    {{on 'click' (perform this.saveTask)}}
+                    data-test-visitor-access-save
+                  >{{this.saveLabel}}</Button>
+                  <span role='status'>
+                    {{#if this.isSaved}}
+                      <Chip
+                        @tone='success'
+                        @dot={{false}}
+                        @label='Visitors can see these cards now'
+                        data-test-visitor-access-saved
+                      />
+                    {{/if}}
+                  </span>
+                </div>
+                {{#if this.saveError}}
+                  <p
+                    class='error'
+                    role='alert'
+                    data-test-visitor-access-save-error
+                  >
+                    Couldn’t make the cards public. Check the lists and try
+                    again.
+                    {{this.saveError}}
+                  </p>
+                {{/if}}
+                {{#if this.recheckError}}
                   <Alert
                     @tone='danger'
-                    @title='Couldn’t get a suggestion'
-                    tabindex='-1'
-                    {{focusOnInsert}}
-                    data-test-suggestion-error
+                    @title='The cards are public, but your home page couldn’t be checked'
+                    data-test-visitor-access-recheck-error
                   >
-                    <:default>
-                      {{this.suggestionError}}
-                      Try again, or use the basic setup: only your home page
-                      becomes public, and everything else stays hidden. You can
-                      add more cards yourself on the next screen.
-                    </:default>
+                    <:default>{{this.recheckError}}</:default>
                     <:action>
                       <Button
                         @appearance='outlined'
                         @size='sm'
-                        @busy={{this.suggestTask.isRunning}}
-                        {{on 'click' (perform this.suggestTask)}}
-                        data-test-suggest-again
-                      >Try again</Button>
-                      <Button
-                        @tone='primary'
-                        @appearance='accent'
-                        @size='sm'
-                        @disabled={{this.suggestTask.isRunning}}
-                        {{on 'click' this.useBasicSetup}}
-                        data-test-basic-setup
-                      >Use the basic setup</Button>
+                        @busy={{this.recheckTask.isRunning}}
+                        {{on 'click' (perform this.recheckTask)}}
+                        data-test-visitor-access-recheck
+                      >Check again</Button>
                     </:action>
                   </Alert>
-                {{else}}
-                  <div>
-                    <Button
-                      @tone='primary'
-                      @appearance='accent'
-                      @size='l'
-                      @busy={{this.suggestTask.isRunning}}
-                      {{on 'click' (perform this.suggestTask)}}
-                      data-test-suggest-public-cards
-                    >
-                      <Sparkles width='16' height='16' aria-hidden='true' />
-                      Let AI choose what to make public
-                    </Button>
-                  </div>
-                  <p class='muted'>
-                    It looks at your home page and the cards it leads to, and
-                    leaves drafts and private notes hidden. You check the result
-                    before anything changes. It sends card titles and short
-                    excerpts to an AI model and uses your AI credits.
-                  </p>
+                {{else if this.isSaved}}
+                  {{#if @homePage}}
+                    {{#unless @homePage.anonymousCanView}}
+                      <HostURLHomePageProblem @homePage={{@homePage}} />
+                    {{/unless}}
+                  {{/if}}
                 {{/if}}
-                <p class='progress' role='status'>
-                  {{~#if this.suggestTask.isRunning~}}
-                    <Spinner aria-hidden='true' />
-                    Looking at your home page and the
-                    {{cardCount this.reachedCount}}
-                    your site leads to…
-                  {{~/if~}}
-                </p>
               {{/if}}
             </div>
           {{else}}
@@ -617,13 +477,9 @@ export default class HostURLWizard extends Component<Signature> {
       }
       .access {
         display: flex;
-        --_access-gap: var(--boxel-sp-sm);
         flex-direction: column;
-        gap: var(--_access-gap);
+        gap: var(--boxel-sp-sm);
         min-width: 0;
-      }
-      .review:focus {
-        outline: none;
       }
       .muted {
         color: var(--muted-foreground);
@@ -649,18 +505,9 @@ export default class HostURLWizard extends Component<Signature> {
         align-items: center;
         gap: var(--boxel-sp-xs);
       }
-      .progress {
-        display: flex;
-        align-items: center;
-        gap: var(--boxel-sp-xs);
-      }
-      /* Empty, it stays in the page so that a screen reader announces its
-         text, and takes back the gap above it. */
-      .progress:empty {
-        margin-block-start: calc(-1 * var(--_access-gap));
-      }
       .error {
         color: var(--destructive-ink);
+        overflow-wrap: break-word;
       }
       .next {
         margin-inline-start: auto;

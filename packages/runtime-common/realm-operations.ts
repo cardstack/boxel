@@ -10,6 +10,7 @@ import type {
   PublishabilityWarningType,
 } from './publishability.ts';
 import type { RealmClient, RealmOperation } from './realm-client.ts';
+import type { VisitorAccessRule } from './visitor-rules.ts';
 
 const JSONAPI_MIME = 'application/vnd.api+json';
 const JSON_MIME = 'application/json';
@@ -470,30 +471,17 @@ export const checkHostURLHomePage: RealmOperation<
   return json.data.attributes;
 };
 
-// A policy rule the Host URLs wizard writes. See `lib/visitor-access.ts` in the
-// realm server.
-export interface VisitorAccessRule {
-  targetType: { module: string; name: string };
-  paths: string[];
-  grants: { operation: 'read' | 'query' | 'readSource'; where?: string }[];
-  // Marks the rule as one the Host URLs wizard wrote.
-  source: 'host-urls-dialog';
-}
-
+// A card of a realm as the Host URLs wizard lists it. See
+// `lib/visitor-access.ts` in the realm server.
 export interface VisitorAccessCard {
   id: string;
   title?: string;
   typeName?: string;
-  // How a visitor comes to the card. Absent for a card nothing on the site
-  // leads to.
-  reachedBy?: 'home' | 'route' | 'link' | 'search';
-  // The start of the card's text, for a card a visitor reaches.
-  excerpt?: string;
+  // What the card is once the wizard's rules are written: public, left to the
+  // policy rule that covers it, or private.
+  access: 'public' | 'policy' | 'private';
   // Whether a visitor who isn't signed in may see the card now.
   isPublic: boolean;
-  // Whether a policy rule the wizard didn't write opens the card, so the
-  // wizard can't hide it.
-  openedByOtherRule: boolean;
 }
 
 export interface VisitorAccessReport {
@@ -504,16 +492,17 @@ export interface VisitorAccessReport {
   everyoneCanRead: boolean;
   policyCard?: string;
   policyCardInRealm: boolean;
-  // Every card in the realm, except its config card and its policy card.
+  // Every card in the realm, except its config card and its policy card. Empty
+  // when the realm's policy card is stored in another realm.
   cards: VisitorAccessCard[];
-  // The paths the realm's routes serve, such as `/posts/:slug`.
-  routes: string[];
-  // Whether the realm has more cards that lead to one another than the server
-  // follows. The rest are listed without `reachedBy`.
+  // The files other than code, such as images, that become public with the
+  // cards that show them, by their path in the realm.
+  files: string[];
+  // Whether the site leads to more cards than the server follows. The rest
+  // stay private.
   truncated: boolean;
-  // How many grants in the policy's other rules may show a visitor more cards,
-  // on a condition the server can't judge.
-  unjudgedGrants: number;
+  // Whether the policy already holds exactly the wizard's rules.
+  isSaved: boolean;
 }
 
 export interface VisitorAccessInput {
@@ -526,8 +515,8 @@ function visitorAccessURL(client: RealmClient, realmURL: string): string {
   return url.href;
 }
 
-// Reads the realm's cards, how a visitor who isn't signed in would reach each,
-// and whether they may see it now, with `GET /_host-urls/visitor-access?realm=`.
+// Reads the realm's cards, and which of them the Host URLs wizard makes public,
+// with `GET /_host-urls/visitor-access?realm=`.
 // Only the realm's administrators may ask.
 export const visitorAccess: RealmOperation<
   VisitorAccessInput,
@@ -546,20 +535,17 @@ export const visitorAccess: RealmOperation<
 
 export interface ProposeVisitorAccessInput {
   realmURL: string;
-  // The ids of the cards to open: to everyone, and to signed-in users only.
-  // The home card is always opened to everyone. Every other card stays
-  // private.
+  // The ids of the cards the report lists as the ones to make public.
   public: string[];
-  signedIn?: string[];
 }
 
-// Asks for the policy rules that open exactly the given cards, with
+// Asks for the policy rules that make exactly those cards public, with
 // `POST /_host-urls/visitor-access?realm=`. It changes nothing. The server
-// refuses when no rules would open those cards and no others.
+// refuses when the cards to make public have changed since they were listed.
 export const proposeVisitorAccess: RealmOperation<
   ProposeVisitorAccessInput,
   VisitorAccessRule[]
-> = async (client, { realmURL, public: publicIds, signedIn = [] }) => {
+> = async (client, { realmURL, public: publicIds }) => {
   let response = await hostURLRequest(
     client,
     visitorAccessURL(client, realmURL),
@@ -568,7 +554,7 @@ export const proposeVisitorAccess: RealmOperation<
       body: JSON.stringify({
         data: {
           type: 'visitor-access-choice',
-          attributes: { public: publicIds, signedIn },
+          attributes: { public: publicIds },
         },
       }),
     },

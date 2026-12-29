@@ -34,7 +34,8 @@ scope:
   - packages/realm-server/lib/visitor-access.ts
   - packages/realm-server/realm-procedures/procedures/visitor-access.ts
   - packages/host/app/utils/visitor-access-policy.ts
-  - packages/host/app/lib/suggest-public-cards.ts
+  - packages/runtime-common/visitor-rules.ts
+  - packages/runtime-common/db-queries/realm-permission-queries.ts
 ---
 
 # 033. Map host URLs to a realm by its identity, and resolve them before any other route
@@ -84,9 +85,9 @@ a stale entry. A removed host URL MUST answer 404, and MUST NOT redirect.
 A page on a host that a host URL can be on (§1.6), which names no host URL
 and no realm, MUST answer 404, and MUST NOT be stored by a cache, so that a
 host URL added there later is served when its request returns.
-When a removed host URL's address is also a published realm's URL, removing
-the host URL MUST also remove that published realm, so that the lookup by URL
-cannot serve it. Deleting a realm MUST delete its host URLs.
+A host URL whose address is also a published realm's URL MUST NOT be removed
+while that published realm exists, so that the lookup by URL cannot serve it.
+Deleting a realm MUST delete its host URLs.
 
 ### 1.4. Exactly one host URL is canonical
 
@@ -193,9 +194,10 @@ URL, on its own.
 
 A copy's editors are its first publisher and every administrator of its source
 realm (ADR 024 §1.3). They MUST be able to write the copy, through a
-permission row of their own there. The realm server MUST NOT give `write` on a
-copy to a service account, to everyone, or to a user who only reads the copy
-or its source.
+permission row of their own there. An administrator who stops being one MUST
+lose `write` on the copy with it, unless they published it first. The realm
+server MUST NOT give `write` on a copy to a service account, to everyone, or to
+a user who only reads the copy or its source.
 
 The app MUST list a copy to its editors alone, among the workspaces on the web
 and marked as a legacy published workspace. It MUST NOT offer a copy in a
@@ -204,15 +206,22 @@ that copy. Publishing the source again replaces what was edited in the copy,
 so a client that publishes on a user's behalf SHOULD ask the realm server to
 refuse that until the user agrees to it.
 
-### 1.11. Going on the web makes public only the cards an administrator chose
+### 1.11. Going on the web makes public what the home page leads to, and leaves the policy's own rules alone
 
-When the app helps an administrator make a realm's pages public, the policy
-rules it writes MUST name each card by its id. A rule MUST NOT make public a
-card nobody chose, such as one that shares a folder or a type with a chosen
-card, or one added later. An AI model MAY suggest which cards to choose. A
-suggestion MUST NOT take effect until an administrator has seen the cards it
-names and saved them, and the app MUST NOT choose a card the model didn't name.
-Without a suggestion, the app MUST offer to make the home page alone public.
+When the app helps an administrator make a realm's pages public, it MUST make
+public the home card and the cards a visitor comes to from it, by links, by
+searches and by the realm's routes, and no others. It MUST NOT make public a
+card, other than the home card, that a policy rule it didn't write covers,
+whatever that rule allows. A rule it can't read in full MUST count as covering
+every card it could name. The app MUST show the administrator which cards
+become public and which are left to the policy before it writes anything, and
+MUST NOT write rules for any other set of cards than the one it showed. It MAY
+stop following a site after a fixed number of cards, and MUST then say so.
+
+The policy rules it writes MUST name each card by its id. A rule MUST NOT make
+public a card that wasn't shown, such as one that shares a folder or a type
+with a public card, or one added later. The app MUST NOT change or remove a
+rule it didn't write.
 
 ## 2. Rationale
 
@@ -231,8 +240,8 @@ it knows which realm to mount.
 
 Host URLs are resolved first because an address can be both a published copy's
 registry URL and a host URL for the copy's source. Resolving the registry first
-would keep serving the copy. For the same reason, removing such a host URL also
-removes the copy, or the lookup by URL would serve the copy again instead of a 404.
+would keep serving the copy. For the same reason, such a host URL stays until
+the copy is gone, or the lookup by URL would serve the copy again instead of a 404.
 
 Stored markup is rendered with the realm owner's authority, and a host URL
 serves it to every visitor. Asking the realm for the visitor's own read keeps
@@ -303,9 +312,10 @@ wrong one, and an edit to a copy is public at once.
 A rule for a type or a folder is shorter, but it also makes public a draft that
 sits beside a published post, and nobody is told. Which cards belong to a site
 can't be read from its links alone, once some of its pages are for people who
-sign in. A model reads that from the cards' titles and text, but it can be
-wrong, and a wrong answer can't be taken back once a visitor has read the card.
-So a person confirms every card.
+sign in. The policy already says which those are: a card with a rule of its own
+is one somebody decided about, so the app leaves it to that rule instead of
+guessing. The home card is the exception, because a realm whose home page is
+closed can't be mounted (§1.6).
 
 ## 3. Considered options
 
@@ -325,6 +335,13 @@ So a person confirms every card.
 - **Turn each legacy copy into an ordinary workspace.** Renders, the indexer
   and policy sessions leave published realms out by their registry kind, and
   every reader of the copy would find it in their own workspace list.
+- **Ask an AI model which cards to make public.** It would read the cards'
+  titles and text to guess which are private. The guess can be wrong, a wrong
+  one can't be taken back once a visitor has read the card, and the policy
+  already states the answer for every card somebody decided about.
+- **Make the home card alone public, and leave the rest to the
+  administrator.** Every site with more than one page would then need its rules
+  written by hand.
 - **Route hosts in proxy or load-balancer configuration.** Each change becomes
   an infrastructure change that can't take effect when its request returns,
   and that realm-server tests cannot reach.

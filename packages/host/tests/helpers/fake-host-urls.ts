@@ -6,8 +6,13 @@ import type {
   LegacySite,
   VisitorAccessCard,
   VisitorAccessReport,
-  VisitorAccessRule,
 } from '@cardstack/runtime-common/realm-operations';
+import {
+  ANONYMOUS_VISITOR,
+  isVisitorRule,
+  VISITOR_RULE_SOURCE,
+  type VisitorAccessRule,
+} from '@cardstack/runtime-common/visitor-rules';
 
 import ENV from '@cardstack/host/config/environment';
 import type { ClaimedDomain } from '@cardstack/host/services/realm-server';
@@ -38,8 +43,6 @@ const NOT_VIEWABLE: HostURLHomePage = {
   anonymousCanView: false,
 };
 
-const ANONYMOUS_VISITOR = 'actor() == "anonymous"';
-
 // The rules the fake proposes for a choice of cards: one that names each
 // card's file.
 export function rulesFor(ids: string[]): VisitorAccessRule[] {
@@ -53,39 +56,39 @@ export function rulesFor(ids: string[]): VisitorAccessRule[] {
         { operation: 'read', where: ANONYMOUS_VISITOR },
         { operation: 'read' },
       ],
-      source: 'host-urls-dialog',
+      source: VISITOR_RULE_SOURCE,
     },
   ];
 }
 
-// The cards the fake reports the realm has: the home card, two people it links
+// A card without what the fake works out itself: whether it is public now.
+export type FakeCard = Omit<VisitorAccessCard, 'isPublic'>;
+
+// The cards the fake reports the realm has: the home card, two people it leads
 // to, and a draft nothing on the site leads to.
 export function visitorAccessCards(): FakeCard[] {
   return [
-    { id: HOME, title: 'Home', typeName: 'Cards Grid', reachedBy: 'home' },
+    { id: HOME, title: 'Home', typeName: 'Cards Grid', access: 'public' },
     {
       id: `${testRealmURL}Person/1`,
       title: 'A',
       typeName: 'Person',
-      reachedBy: 'link',
-      excerpt: 'Makes candles',
+      access: 'public',
     },
     {
       id: `${testRealmURL}Person/2`,
       title: 'Supplier',
       typeName: 'Person',
-      reachedBy: 'link',
-      excerpt: 'Internal contact',
+      access: 'public',
     },
-    { id: `${testRealmURL}Drafts/1`, title: 'Draft', typeName: 'Person' },
+    {
+      id: `${testRealmURL}Drafts/1`,
+      title: 'Draft',
+      typeName: 'Person',
+      access: 'private',
+    },
   ];
 }
-
-// A card without what the fake works out itself: whether it is public now.
-export type FakeCard = Omit<
-  VisitorAccessCard,
-  'isPublic' | 'openedByOtherRule'
-> & { openedByOtherRule?: boolean };
 
 // A host URL the fake keeps. The fake gives it the realm it is listed for.
 export type FakeHostURL = Omit<HostURL, 'realmURL'>;
@@ -108,13 +111,11 @@ export class FakeHostURLs {
   // Whether the realm's permissions let everyone read it.
   everyoneCanRead = false;
   cards: FakeCard[] = visitorAccessCards();
+  files: string[] = [];
   // The cards that are public without a rule in the realm's policy card. With
-  // the home card public, the wizard starts at its last step.
+  // the home card public, the site counts as saved and the wizard starts at its
+  // last step.
   publicIds: string[] = [HOME];
-  // The answer of the AI model: its message, or the error the proxy throws.
-  modelAnswer: string | Error = JSON.stringify({ public: [1] });
-  // The bodies of the requests sent to the AI model.
-  modelRequests: any[] = [];
   // A policy card to report in place of the one realm.json names, for a
   // pointer to another realm.
   policyCardOverride: string | undefined;
@@ -150,19 +151,15 @@ export class FakeHostURLs {
       let policyCard = await this.#policyCard();
       let cards: VisitorAccessCard[] = [];
       for (let card of this.cards) {
-        cards.push({
-          openedByOtherRule: false,
-          ...card,
-          isPublic: card.openedByOtherRule || (await this.#isPublic(card.id)),
-        });
+        cards.push({ ...card, isPublic: await this.#isPublic(card.id) });
       }
       return {
         homeCardId: HOME,
         cards,
-        routes: [],
+        files: this.files,
         truncated: false,
-        unjudgedGrants: 0,
         everyoneCanRead: this.everyoneCanRead,
+        isSaved: await this.#isSaved(),
         ...(policyCard ? { policyCard } : {}),
         policyCardInRealm: Boolean(policyCard?.startsWith(testRealmURL)),
       };
@@ -175,17 +172,6 @@ export class FakeHostURLs {
         throw new HostURLRequestError(422, this.refusal);
       }
       return rulesFor(ids);
-    });
-    stub('requestForward', async ({ requestBody }: { requestBody: string }) => {
-      this.modelRequests.push(JSON.parse(requestBody));
-      if (this.modelAnswer instanceof Error) {
-        throw this.modelAnswer;
-      }
-      return new Response(
-        JSON.stringify({
-          choices: [{ message: { content: this.modelAnswer } }],
-        }),
-      );
     });
     // A takeover serves the realm at the site's address and deletes the copy.
     stub('takeOverLegacyAddress', async (realmURL: string, url: string) => {
@@ -260,21 +246,43 @@ export class FakeHostURLs {
     return typeof pointer === 'string' && pointer ? pointer : undefined;
   }
 
+  // The rules in the policy card, when the realm has one of its own.
+  async #rules(): Promise<{ paths: string[] }[]> {
+    let policyCard = await this.#policyCard();
+    if (!policyCard?.startsWith(testRealmURL)) {
+      return [];
+    }
+    return (
+      (await this.#readJSON(`${policyCard}.json`))?.data?.attributes?.rules ??
+      []
+    );
+  }
+
   // Whether the realm's permissions, its policy card's rules, or `publicIds`
   // open a card.
   async #isPublic(id: string): Promise<boolean> {
     if (this.everyoneCanRead || this.publicIds.includes(id)) {
       return true;
     }
-    let policyCard = await this.#policyCard();
-    if (!policyCard?.startsWith(testRealmURL)) {
+    let path = `${id.slice(testRealmURL.length)}.json`;
+    return (await this.#rules()).some(({ paths }) => paths.includes(path));
+  }
+
+  // Whether the wizard's rules in the policy card are the ones it would write.
+  async #isSaved(): Promise<boolean> {
+    if (this.everyoneCanRead) {
       return false;
     }
-    let rules: { paths: string[] }[] =
-      (await this.#readJSON(`${policyCard}.json`))?.data?.attributes?.rules ??
-      [];
-    let path = `${id.slice(testRealmURL.length)}.json`;
-    return rules.some(({ paths }) => paths.includes(path));
+    if (this.publicIds.includes(HOME)) {
+      return true;
+    }
+    let ids = this.cards
+      .filter(({ access }) => access === 'public')
+      .map(({ id }) => id);
+    return (
+      JSON.stringify((await this.#rules()).filter(isVisitorRule)) ===
+      JSON.stringify(rulesFor(ids))
+    );
   }
 
   async #readJSON(path: string): Promise<any> {

@@ -1,9 +1,9 @@
 // What the Host URLs wizard reads and proposes, as procedures: the realm's
-// cards and how a visitor who isn't signed in would reach each one
-// (`visitorAccess`), and the policy rules that open exactly the cards an owner
-// chose (`proposeVisitorAccess`). The work of `/_host-urls/visitor-access`,
-// which the route's adapters (`handlers/handle-host-urls.ts`) and any caller
-// in the process call alike. Neither writes anything.
+// cards and which of them its button makes public (`visitorAccess`), and the
+// policy rules that make exactly those public (`proposeVisitorAccess`). The
+// work of `/_host-urls/visitor-access`, which the route's adapters
+// (`handlers/handle-host-urls.ts`) and any caller in the process call alike.
+// Neither writes anything.
 //
 // Both name the realm's cards, its policy card and the rules its policy
 // holds, so only someone who administers the realm may read them, as only
@@ -11,12 +11,11 @@
 
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import type { VisitorAccessRule } from '@cardstack/runtime-common/visitor-rules';
 import {
   proposeVisitorAccess as proposeRules,
   visitorAccess as readVisitorAccess,
-  type VisitorAccessChoice,
   type VisitorAccessReport,
-  type VisitorAccessRule,
 } from '../../lib/visitor-access.ts';
 import type { ServerClearance } from '../clearance.ts';
 import type {
@@ -35,6 +34,11 @@ type Cleared = ServerClearance<AdmittedRequester<'user'>>;
 
 // The realm is registered but this server can't mount it.
 export type VisitorAccessOutcome = VisitorAccessReport | { notMounted: string };
+
+// The ids of the cards the caller was shown as the ones to make public.
+export interface VisitorAccessInput {
+  publicIds: string[];
+}
 
 export interface VisitorAccessRules {
   rules: VisitorAccessRule[];
@@ -77,7 +81,7 @@ export const visitorAccess: ServerProcedure<
 > = defineProcedure(visitorAccessDescriptor, visitorAccessRun);
 
 export const proposeVisitorAccess: ServerProcedure<
-  VisitorAccessChoice,
+  VisitorAccessInput,
   VisitorAccessRules,
   'user',
   Reads
@@ -87,17 +91,20 @@ async function visitorAccessRun(
   _input: Record<string, never>,
   clearance: Cleared,
   { dbAdapter, reconciler }: Reads,
-): Promise<VisitorAccessOutcome> {
+): Promise<VisitorAccessOutcome | Refusal> {
   let realmURL = clearedRealmURL(clearance);
   let realm = await reconciler.lookupOrMount(realmURL);
   if (!realm) {
     return { notMounted: realmURL };
   }
-  return await readVisitorAccess(realm, dbAdapter);
+  let report = await readVisitorAccess(realm, dbAdapter);
+  return 'refused' in report
+    ? unprocessable(clearance.requester, report.refused)
+    : report;
 }
 
 async function proposeVisitorAccessRun(
-  choice: VisitorAccessChoice,
+  { publicIds }: VisitorAccessInput,
   clearance: Cleared,
   { dbAdapter, reconciler }: Reads,
 ): Promise<VisitorAccessRules | Refusal> {
@@ -107,7 +114,7 @@ async function proposeVisitorAccessRun(
   if (!realm) {
     return notFound(requester, `Realm not found: ${realmURL}`);
   }
-  let proposal = await proposeRules(realm, dbAdapter, choice);
+  let proposal = await proposeRules(realm, dbAdapter, publicIds);
   return 'refused' in proposal
     ? unprocessable(requester, proposal.refused)
     : proposal;

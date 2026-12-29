@@ -591,10 +591,10 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
   },
   {
     // The realm is read from the body, then Clear checks that the caller
-    // administers it. No OAuth scope admits it, since it deletes the v1
-    // copy. The site named isn't one the realm published, so a caller it
-    // admits is answered 404 and nothing changes.
-    label: 'POST /_host-urls/take-over-legacy-address (realm-owner, no OAuth)',
+    // administers it, holding an OAuth token to write. The site named isn't
+    // one the realm published, so a caller it admits is answered 404 and
+    // nothing changes.
+    label: 'POST /_host-urls/take-over-legacy-address (realm-owner, write)',
     lands: 'POST /_host-urls/take-over-legacy-address',
     method: 'POST',
     path: '/_host-urls/take-over-legacy-address',
@@ -621,7 +621,7 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSONAPI,
   },
   {
-    // It answers the rules for a choice of cards and writes nothing, so it is
+    // It answers the rules for the cards named and writes nothing, so it is
     // admitted as the read above is.
     label: 'POST /_host-urls/visitor-access (realm-owner)',
     lands: 'POST /_host-urls/visitor-access',

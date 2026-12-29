@@ -504,6 +504,11 @@ module('Acceptance | host URL manager', function (hooks) {
         [],
         'nothing is removed before the user confirms',
       );
+      await click('[data-test-cancel-remove-v1-site]');
+      assert
+        .dom(`[data-test-remove-v1-site="${v1URL}"]`)
+        .isFocused('focus goes back to the button that asked');
+      await click(`[data-test-remove-v1-site="${v1URL}"]`);
       await click('[data-test-confirm-remove-v1-site-button]');
       await waitFor(`[data-test-v1-site="${v1URL}"]`, { count: 0 });
       assert.deepEqual(fake.calls, [`unpublish ${v1URL}`]);

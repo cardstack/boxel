@@ -56,8 +56,8 @@ import {
   type HostURLHomePage,
   type HostURLList,
   type VisitorAccessReport,
-  type VisitorAccessRule,
 } from '@cardstack/runtime-common/realm-operations';
+import type { VisitorAccessRule } from '@cardstack/runtime-common/visitor-rules';
 
 import ENV from '@cardstack/host/config/environment';
 import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
