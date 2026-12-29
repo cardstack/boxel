@@ -5425,6 +5425,19 @@ tests['every reason code has a fixture that gives exactly that code'] = async (
 // Bodies that look translatable but would give a different value, so each
 // must be rejected, with the reasons and the text they point at.
 const mustReject: Record<string, { source: string; reasons: string[][] }> = {
+  'a spread to a Math the body declares, and a try around one': {
+    source: `function() {
+      if (this.k) { const Math = this.m; return Math.max(...this.l); }
+      try { return String(Math.max(...(this.l ?? []))); } catch { return 'x'; }
+    }`,
+    reasons: [
+      ['unsupported-expression', 'Math.max(...this.l)'],
+      [
+        'try-catch',
+        "try { return String(Math.max(...(this.l ?? []))); } catch { return 'x'; }",
+      ],
+    ],
+  },
   'a var redeclared in a block assigns the outer one': {
     source: 'function() { var x = 1; if (this.c) { var x = 2; } return x; }',
     reasons: [['mutation', 'var x = 2;']],

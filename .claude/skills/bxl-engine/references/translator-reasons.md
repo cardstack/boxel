@@ -121,7 +121,7 @@ leave out the test for a list that may be `null`:
 | `this.a.flatMap((x) => x.tags)`                   | `js_flat([.a[] as $x \| $x.tags]; 1)`                                                     |
 | `[...this.a, this.b]`                             | `[js_spread(.a)[], .b]`                                                                   |
 | `[...this.a].reverse()`                           | `(js_spread(.a) \| reverse)`                                                              |
-| `Math.max(0, ...this.a)`                          | `reduce [0, js_spread(.a)[]][] as $x ((-infinite); js_max(.; $x))`                        |
+| `Math.max(0, ...this.a)`                          | `reduce [0, js_spread(.a)[]][] as $item ((-infinite); js_max(.; $item))`                  |
 | `Array.isArray(this.a)`                           | `((.a \| type) == "array")`                                                               |
 
 In a `reduce` body jq's `.` is the accumulator, so a body that reads the
