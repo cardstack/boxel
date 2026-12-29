@@ -245,9 +245,10 @@ class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
                   'Close config sidebar'
                   'Open config sidebar'
                 }}
-                @tone='primary'
                 @appearance='plain'
                 @size='l'
+                @iconWidth='1.25rem'
+                @iconHeight='1.25rem'
                 @pressed={{this.isSidebarOpen}}
                 title=''
                 data-test-configure-columns-btn

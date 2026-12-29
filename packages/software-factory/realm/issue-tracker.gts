@@ -236,6 +236,8 @@ class IssueIsolated extends Component<typeof Issue> {
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
             @appearance='plain'
             @size='l'
+            @iconWidth='1.25rem'
+            @iconHeight='1.25rem'
             @pressed={{this.showSidebar}}
             @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
@@ -734,6 +736,8 @@ class IssueEdit extends Component<typeof Issue> {
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
             @appearance='plain'
             @size='l'
+            @iconWidth='1.25rem'
+            @iconHeight='1.25rem'
             @pressed={{this.showSidebar}}
             @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
@@ -1498,6 +1502,8 @@ class ProjectIsolated extends Component<typeof Project> {
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
             @appearance='plain'
             @size='l'
+            @iconWidth='1.25rem'
+            @iconHeight='1.25rem'
             @pressed={{this.showSidebar}}
             @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
@@ -2046,6 +2052,8 @@ class ProjectEdit extends Component<typeof Project> {
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
             @appearance='plain'
             @size='l'
+            @iconWidth='1.25rem'
+            @iconHeight='1.25rem'
             @pressed={{this.showSidebar}}
             @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
@@ -3174,9 +3182,10 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
                       <IconButton
                         @icon={{ListFilter}}
                         @label='Group by'
-                        @tone='primary'
                         @appearance='plain'
                         @size='l'
+                        @iconWidth='1.25rem'
+                        @iconHeight='1.25rem'
                         title=''
                         {{bindings}}
                       />
@@ -3232,9 +3241,10 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
                     'Close config sidebar'
                     'Open config sidebar'
                   }}
-                  @tone='primary'
                   @appearance='plain'
                   @size='l'
+                  @iconWidth='1.25rem'
+                  @iconHeight='1.25rem'
                   @pressed={{this.isSidebarOpen}}
                   title=''
                   data-test-configure-columns-btn

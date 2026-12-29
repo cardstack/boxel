@@ -904,6 +904,8 @@ export class NavBar extends GlimmerComponent<{
                 @icon={{MenuIcon}}
                 @appearance='plain'
                 @size='l'
+                @iconWidth='1.25rem'
+                @iconHeight='1.25rem'
                 {{bindings}}
                 data-test-theme-nav-menu
               />
@@ -945,6 +947,8 @@ export class NavBar extends GlimmerComponent<{
                     @icon={{EllipsisVerticalIcon}}
                     @appearance='plain'
                     @size='l'
+                    @iconWidth='1.25rem'
+                    @iconHeight='1.25rem'
                     {{bindings}}
                     data-test-theme-nav-more
                   />
