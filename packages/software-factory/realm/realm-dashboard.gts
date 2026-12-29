@@ -26,6 +26,7 @@ import SquareStack from '@cardstack/boxel-icons/square-stack';
 import { Overview } from './overview.gts';
 import { EmptyState } from './empty-state.gts';
 import { Issue, IssueTracker, Project } from './issue-tracker.gts';
+import { bxl, jq } from '@cardstack/bxl';
 
 const TABS = [
   { label: 'Overview', value: 'overview' },
@@ -85,6 +86,12 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
 
   panelId = `${guidFor(this)}-panel`;
 
+  // A formula can't read the realm's name, so a dashboard without a name of its
+  // own has no `cardTitle`.
+  get title() {
+    return this.args.model.cardTitle ?? this.args.model[realmInfo]?.name;
+  }
+
   setActiveTab = (tabId: string): void => {
     this.activeTabId = tabId;
   };
@@ -102,7 +109,7 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
           <h1
             class='factory-index-title'
             data-test-dashboard-title
-          >{{@model.cardTitle}}</h1>
+          >{{this.title}}</h1>
         </div>
         <Tabs
           class='factory-index-tabs'
@@ -236,11 +243,9 @@ export class RealmDashboard extends CardDef {
   static prefersWideFormat = true;
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: RealmDashboard) {
-      return this.cardInfo.name?.trim()
-        ? this.cardInfo.name
-        : this[realmInfo]?.name;
-    },
+    computeVia: bxl(
+      jq`if js_truthy(js_trim(.cardInfo.name)) then .cardInfo.name else null end`,
+    ),
   });
   @field cardsGrid = linksTo(() => CardsGrid);
   @field board = linksTo(() => IssueTracker);
@@ -251,9 +256,7 @@ export class RealmDashboard extends CardDef {
   // isn't carried into the field graph — but reading it here (through the model)
   // loads the instance onto this card's own field.
   @field project = linksTo(() => Project, {
-    computeVia: function (this: RealmDashboard) {
-      return this.board?.project;
-    },
+    computeVia: bxl(jq`.board.project`),
   });
 
   // Filtered/sorted projections of the board's issues, materialized as computed
@@ -261,26 +264,15 @@ export class RealmDashboard extends CardDef {
   // the instances here (via the model) loads them, which the nested
   // `<@fields.board.project.issues>` path can't do on its own.
   @field blockedIssues = linksToMany(() => Issue, {
-    computeVia: function (this: RealmDashboard) {
-      let issues = this.board?.project?.issues ?? [];
-      return issues.filter(
-        (issue) =>
-          issue?.status === 'blocked' || (issue?.blockedBy?.length ?? 0) > 0,
-      );
-    },
+    computeVia: bxl(
+      jq`(if .board.project.issues == null then [] else .board.project.issues end) as $issues | [$issues[] as $issue | if (($issue.status == "blocked") or js_lt(0; ((js_length($issue.blockedBy)) as $value | if $value == null then 0 else $value end))) then $issue else empty end]`,
+    ),
   });
 
   @field recentIssues = linksToMany(() => Issue, {
-    computeVia: function (this: RealmDashboard) {
-      let issues = this.board?.project?.issues ?? [];
-      return [...issues]
-        .sort((a, b) => {
-          let aTime = a?.updatedAt ? new Date(a.updatedAt).getTime() : 0;
-          let bTime = b?.updatedAt ? new Date(b.updatedAt).getTime() : 0;
-          return bTime - aTime;
-        })
-        .slice(0, 8);
-    },
+    computeVia: bxl(
+      jq`(if .board.project.issues == null then [] else .board.project.issues end) as $issues | js_slice(((js_spread($issues)) as $list | js_sort($list; [$list[] as $a | [if js_truthy($a.updatedAt) then js_get_time(js_date($a.updatedAt)) else 0 end]]; "b - a")); 0; 8)`,
+    ),
   });
 
   static isolated = RealmDashboardIsolated;
