@@ -427,6 +427,7 @@ class LinksToManyStandardEditor extends GlimmerComponent<LinksToManyStandardEdit
           var(--boxel-box-shadow);
       }
       .add-new {
+        --icon-color: currentColor;
         gap: var(--boxel-sp-3xs);
         width: fit-content;
         margin-left: calc(var(--boxel-icon-med) + var(--boxel-sp-xs));
@@ -438,6 +439,7 @@ class LinksToManyStandardEditor extends GlimmerComponent<LinksToManyStandardEdit
       .sort {
         cursor: move;
         cursor: grab;
+        fill: currentColor;
         --boxel-icon-button-width: var(--boxel-icon-med);
         --boxel-icon-button-height: var(--boxel-icon-med);
         display: inline-flex;
@@ -592,6 +594,7 @@ class LinksToManyCompactEditor extends GlimmerComponent<LinksToManyCompactEditor
         --pill-border-color: var(--muted-foreground, var(--boxel-600));
       }
       .compact-add-new {
+        --icon-color: currentColor;
         gap: var(--boxel-sp-3xs);
       }
     </style>

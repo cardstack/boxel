@@ -1121,7 +1121,7 @@ module(
           '[data-test-operator-mode-stack="1"] [data-test-edit-button]',
         );
         await fillIn(
-          '[data-test-operator-mode-stack="1"] [data-test-field="name"] [data-test-boxel-input]',
+          '[data-test-operator-mode-stack="1"] [data-test-field="name"] [data-test-string-input]',
           'Updated Ringo',
         );
         await click(
