@@ -11,9 +11,12 @@ description: >-
   each `@boxel-codemod` comment and each reason code, showing that the realm's
   cards still index the same, and linting the result. Also covers a synced
   workspace whose realm the platform converted already: pull first, then convert
-  local edits. Use when asked to run the codemod, convert a realm, card or
-  `computeVia` to BXL, resolve `@boxel-codemod` comments, or explain a
-  conversion report. For the codemod's own code, use `bxl-engine`.
+  local edits. Also covers dry-running the codemod over every production realm,
+  and reading its ranking of which reason codes, methods and definitions hold
+  the most index rows back. Use when asked to run the codemod, convert a realm,
+  card or `computeVia` to BXL, resolve `@boxel-codemod` comments, explain a
+  conversion report, or decide which JavaScript pattern the translator should
+  support next. For the codemod's own code, use `bxl-engine`.
 ---
 
 # Convert a local realm to BXL
@@ -21,6 +24,8 @@ description: >-
 **Rollout stage:** this skill applies to stages 1 (shadow) and 2 (Node with browser fallback) of the Indexing Speed Up rollout. The browser runs both JavaScript and BXL computed fields in both, so a partly converted realm works. [`docs/card-definition-syntax.md`](../../../docs/card-definition-syntax.md#which-rollout-stage-this-describes) says which stage is current and what a field left in JavaScript means in each. In stage 3, cards that use one become error rows.
 
 `mise run codemod:bxl` rewrites each JavaScript `computeVia` it can translate as a formula in place, adds BXL versions of the shared functions those fields call, and comments what it can't convert. It reads files on this machine and needs no running stack. It never calls a realm server: a deployed realm is converted by the platform, not from here.
+
+To see what the codemod would do to every production realm, and which reasons keep the most cards off the Node indexer, read [`references/production-dry-run.md`](references/production-dry-run.md). That run is read-only and private.
 
 ## 1. Find the realm
 

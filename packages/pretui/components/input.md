@@ -50,7 +50,7 @@ A fourth, `--pretui-field-message-inset`, sets how far the error and helper rows
 
 The field takes its width from its container. A caller's `class` or `style` lands on the `<input>`, so size the container rather than the input, or the magnifier and the reveal and clear buttons stay placed against the full field.
 
-A theme must keep `--field` and `--card` visually distinct or inputs vanish into panels; and must not set `--input` equal to `--border` if it wants controls to read as inset rather than as bordered boxes.
+The default theme sets `--input` to the same color as `--border`. In light, where `--field` and `--card` also match, its fields read as bordered boxes. A theme that wants them to read as inset gives `--field` a different color from `--card`. Where the two match, the edge is all that marks the field, so `--input` should reach 3:1 against them. The light default doesn't: `#d3d3d3` on white is 1.5:1.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

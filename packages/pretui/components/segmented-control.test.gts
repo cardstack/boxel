@@ -107,6 +107,19 @@ module('Pretui | components/segmented-control', function (hooks) {
     assert.strictEqual(pill.getAttribute('aria-hidden'), 'true', 'decoration, never announced');
   });
 
+  test("@appearance 'plain' draws no pill and still picks", async function (assert) {
+    let picks: string[] = [];
+    let onPick = (value: string) => picks.push(value);
+    await render(
+      <template><SegmentedControl @options={{VIEWS}} @appearance='plain' @onValueChange={{onPick}} /></template>,
+    );
+    assert.strictEqual(root().dataset['appearance'], 'plain', 'the styles select on this');
+    assert.notOk(root().querySelector('[data-test-pretui-sliding-highlight]'), 'no pill');
+    await click(inputs()[1]!);
+    assert.deepEqual(picks, ['list']);
+    assert.deepEqual(activeLabels(), ['List']);
+  });
+
   test('keeps the radio as a real tab stop (its visually-hidden dress is CSS, unverifiable here)', async function (assert) {
     await render(<template><SegmentedControl @options={{VIEWS}} /></template>);
     let input = inputs()[0] as HTMLInputElement;
