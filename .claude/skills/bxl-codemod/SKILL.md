@@ -9,7 +9,8 @@ description: >-
   (`--map`), guarding fields whose value would change when an input is empty,
   writing the result (`--write`, `--allow-dirty`), what to do about
   each `@boxel-codemod` comment and each reason code, showing that the realm's
-  cards still index the same, and linting the result. Also covers a synced
+  cards still index the same, and linting the result. Also covers cards declared
+  inside test files, and a synced
   workspace whose realm the platform converted already: pull first, then convert
   local edits. Also covers dry-running the codemod over every production realm,
   and reading its ranking of which reason codes, methods and definitions hold
@@ -38,7 +39,7 @@ grep -rl --include='*.gts' computeVia <directory>
 
 - **Leave `packages/base` as it is.** It is platform code, not a realm to convert.
 - **Leave a card that exists to show or test a JavaScript `computeVia`.** The task has no option to skip a file, so restore it after writing, and say so in the pull request.
-- **The task reads files, not cards written as strings inside test files.**
+- **The task reads realm files, not cards declared in a test file.** For those, see [Cards declared in test files](#8-cards-declared-in-test-files).
 - **boxel-catalog is its own repo.** Convert a checkout of it in a pull request there, after loading `catalog-pairing`. `packages/catalog/contents` is a clone that boxel's git ignores.
 
 ### A synced workspace
@@ -115,6 +116,12 @@ A field whose code already handles the empty value, with `??`, a condition or an
 - a test held in a variable, such as `const has = !!this.price`;
 - a `case` of a `switch`.
 
+**The report doesn't list a computed list or compound field that can be empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list for `containsMany` and `linksToMany`, and a new instance for a `contains` of a compound type such as `Money`. The formula gives `null`, and code that then loops over the field or reads a property of it fails. Look for these yourself, and guard each one whose source can be empty:
+
+- `this.friend?.pets ?? []` for a list;
+- `this.friend?.price ?? new Money()` for a compound field;
+- `return [];` or `return new Money();` in place of a bare `return;`, which gives `undefined` too.
+
 The two sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
 
 A guard also changes what the field gives today for an empty value, so pick the value its readers should see, and list the guarded fields in the pull request. Then do the dry run again.
@@ -181,3 +188,40 @@ INDEXING_STAGE=browser-fallback pnpm lint:js    # warns on each form still rejec
 ```
 
 Every warning should match a comment you decided to leave. For a synced workspace, `boxel file lint <path> --realm <realm URL> --file <local file>` lints at the severity of that realm's server.
+
+## 8. Cards declared in test files
+
+The host tests declare most of their cards as classes inside a test's function, and some as source text in a string. The task reads neither. Call the codemod core from a throwaway script, and don't add a mode to the task for it.
+
+The core converts only classes at a module's top level. So the script builds one module for each function that declares cards, and converts that:
+
+1. Parse the test file with `parseProgram` (`runtime-common/module-ir/parse.ts`). Its offsets are offsets into the test file, templates included.
+2. For each function, write a module with the test file's own imports, then each class the function declares, with `export` in front.
+3. Pass those modules to `convertRealm` (`runtime-common/codemod/convert-realm.ts`), with a `lookupModule` that reads `@cardstack/base/` from `packages/base`.
+4. Put each class of the result back over the one in the test file.
+5. Take out the `@boxel-codemod` comments that came with them. In a realm the next run removes them, but no run reads a test file.
+6. Add the `@cardstack/bxl` import once, at the top, and run Prettier.
+
+A field that reads a variable of its test is left, as `free-variable`, unless its module declares the variable too. A class that extends one its module doesn't have still converts, with a `non-literal-extends` comment for step 5 to take out.
+
+**A field that gives a date needs a `Date`.** The value of a `DateField` is a `Date` at local midnight, and `new Date(year, month, day)` is left as `reads-zone-or-locale`. By hand, add days to the field it starts from: ``bxl(jq`js_date(js_get_time(.birthdate) + 7 * 24 * 60 * 60 * 1000)`)``. When clocks go back between the two dates it gives the day before, so use it for a fixture's fixed dates and not in a realm's cards. `DATE` gives a serial number, which the field doesn't read as a date, `EDATE` gives `null` for a `Date`, and `js_date_utc` gives midnight UTC, which is the day before in the Americas.
+
+**Keep the JavaScript when the test is about it.** The browser runs JavaScript computed fields until stage 3, so a test of how they run still needs one. These do:
+
+- a card that throws on purpose. A formula gives `null` instead;
+- a test of what card-api does with an `undefined` result, which it turns into the field's empty value. A formula can't give `undefined`;
+- a `computeVia` that counts its own calls;
+- one that reads what a formula can't, such as `this[realmURL]`;
+- a test that compares JavaScript with BXL.
+
+Read each test before you convert it, because the codemod doesn't warn about the first kind when the error comes from reading an empty value. `this.other.name` with no `other` throws in JavaScript, and its formula gives `null`.
+
+Mark each one with a comment on the line above its `computeVia` that says what the test checks, such as `// @js-compute-fixture: checks that a computeVia that throws makes an error row`. Stage 3 finds them all by it:
+
+```sh
+grep -rn '@js-compute-fixture' packages/*/tests
+```
+
+A test about something else, such as serialization or links, converts even when its name says "computed". List the marked tests in the pull request.
+
+The assertions stay as they are. If one fails after the conversion, the formula gives a different value: fix the formula, not the assertion.

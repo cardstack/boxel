@@ -1,13 +1,26 @@
 import type * as JSONTypes from 'json-typescript';
-import type { Task } from './index.ts';
+import type { Task, TaskArgs } from './index.ts';
 import {
   addExplicitParens,
+  fetchRealmOwnerUserId,
+  getMatrixUsername,
   jobIdentity,
   param,
   query,
+  rri,
   separatedByCommas,
+  SupportedMimeType,
+  type DBAdapter,
   type Expression,
+  type JobInfo,
 } from '../index.ts';
+import type { ResolvedCodeRef } from '../code-ref.ts';
+import {
+  describeDifference,
+  type IndexResultVerdict,
+} from '../index-runner/compare-index-results.ts';
+import { internalKeyOf } from '../internal-key.ts';
+import { isUserOfMatrixServer } from '../matrix-server-name.ts';
 import {
   heartbeatJob,
   jobReleased,
@@ -30,8 +43,23 @@ import { emitNodeIndex } from '../node-index-log.ts';
 import {
   checkDefinitionParity,
   deleteVerdictsOfMissingModules,
+  type DefinitionParityChecked,
 } from '../node-definitions/definition-parity.ts';
-import { hasExecutableExtension } from '../executable-extensions.ts';
+import {
+  definitionTrust,
+  readVerdicts,
+  type UntrustedReason,
+} from '../node-definitions/definition-trust.ts';
+import type { NodeDefinitions } from '../node-definitions/node-definitions.ts';
+import type {
+  NodeVisitSettings,
+  RowCheck,
+  RowCheckContext,
+} from '../shadow-index/check-rows.ts';
+import {
+  hasExecutableExtension,
+  trimExecutableExtension,
+} from '../executable-extensions.ts';
 
 export { shadowIndex };
 
@@ -65,9 +93,8 @@ export interface ShadowIndexResult extends JSONTypes.Object {
   uncommitted: string[];
 }
 
-// The reason every URL is `rejected` with until the job runs the Node producer:
-// stage 1's plumbing records each URL it would check, so it can be observed
-// end to end before there is anything to compare.
+// The reason every URL is `rejected` with in a process that runs no Node
+// indexer, because its environment builds no Node definitions.
 export const NODE_PRODUCER_UNAVAILABLE = 'node-producer-unavailable';
 
 // How long a realm's `shadow_index` rows are kept: twice the two weeks of
@@ -76,6 +103,14 @@ export const SHADOW_INDEX_RETENTION_MS = 28 * 24 * 60 * 60 * 1000;
 
 // URLs recorded per statement, which bounds the statement's bind parameters.
 const RECORD_CHUNK_SIZE = 500;
+
+// Files checked against one snapshot of the index. The snapshot holds a
+// transaction open, and what a check makes is held until all of them are
+// compared.
+const CHECK_CHUNK_SIZE = 50;
+
+// How many of a check's differences its log line lists. Its row has them all.
+const MAX_LOGGED_DIFFERENCES = 20;
 
 function parseShadowIndexArgs(args: unknown): ShadowIndexArgs | undefined {
   if (!isObjectLike(args)) {
@@ -156,13 +191,9 @@ registerQueueJobDefinition({
   coalesce: chooseShadowIndexCoalesceDecision,
 });
 
-const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
-  log,
-  dbAdapter,
-  definitionLookup,
-  nodeDefinitions,
-}) =>
+const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = (taskArgs) =>
   async function (args) {
+    let { log, dbAdapter, nodeDefinitions, nodeVisitSettings } = taskArgs;
     let { jobInfo, realmURL } = args;
     let urls = [...new Set(args.urls)];
     let spawningIndexPasses = args.spawningIndexPasses ?? [];
@@ -186,44 +217,59 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
         `${jobIdentity(jobInfo)} shadow_index for ${realmURL}: ${reason}`,
       );
     }
-
-    let recorded = 0;
-    for (let start = 0; start < urls.length; start += RECORD_CHUNK_SIZE) {
-      if (jobReleased(jobInfo?.reservationId)) {
-        break;
-      }
-      heartbeatJob(jobInfo?.reservationId);
-      recorded += await recordRejected({
-        dbAdapter,
-        realmURL,
-        urls: urls.slice(start, start + RECORD_CHUNK_SIZE),
-        jobId: jobInfo?.jobId ?? null,
-      });
-    }
-
-    let recordedAt = Date.now();
     let lastCommittedAt =
       'lastCommittedAt' in gate ? gate.lastCommittedAt : undefined;
     let beforeEach = () => {
       heartbeatJob(jobInfo?.reservationId);
       return !jobReleased(jobInfo?.reservationId);
     };
+
+    let startedAt = Date.now();
     let definitions = await nodeDefinitions?.build(
       urls.filter((url) => hasExecutableExtension(url)),
       { notBefore: lastCommittedAt, beforeEach },
     );
     let builtAt = Date.now();
-    let parity =
-      nodeDefinitions && definitions
-        ? await checkDefinitionParity(definitions.modules, {
-            dbAdapter,
-            nodeDefinitions,
-            tabLookup: definitionLookup,
-            jobId: jobInfo?.jobId ?? null,
+    let parity = nodeDefinitions
+      ? new JobDefinitionParity({
+          dbAdapter,
+          nodeDefinitions,
+          tabLookup: taskArgs.definitionLookup,
+          jobId: jobInfo?.jobId ?? null,
+          beforeEach,
+        })
+      : undefined;
+    if (definitions) {
+      await parity?.check(definitions.modules);
+    }
+
+    let rows =
+      parity && nodeDefinitions && nodeVisitSettings && jobInfo
+        ? await checkAndRecordRows(urls, {
+            taskArgs: { ...taskArgs, nodeDefinitions },
+            settings: nodeVisitSettings,
+            realmURL,
+            jobInfo,
+            parity,
             beforeEach,
           })
         : undefined;
-    let parityMs = Date.now() - builtAt;
+    let recorded = rows ? rows.recorded : 0;
+    if (!rows) {
+      for (let chunk of chunksOf(urls, RECORD_CHUNK_SIZE)) {
+        if (!beforeEach()) {
+          break;
+        }
+        recorded += await recordRejected({
+          dbAdapter,
+          realmURL,
+          urls: chunk,
+          jobId: jobInfo?.jobId ?? null,
+        });
+      }
+    }
+    let recordedAt = Date.now();
+
     if (nodeDefinitions) {
       await nodeDefinitions.deleteOtherVersions(realmURL);
       await deleteVerdictsOfMissingModules(dbAdapter, realmURL);
@@ -242,8 +288,18 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
       jobId: jobInfo?.jobId ?? null,
       urls: urls.length,
       recorded,
-      rejected: recorded,
-      reason: NODE_PRODUCER_UNAVAILABLE,
+      ...(rows
+        ? {
+            matches: rows.verdicts.match,
+            mismatches: rows.verdicts.mismatch,
+            superseded: rows.verdicts.superseded,
+            timeouts: rows.verdicts.timeout,
+            rejected: rows.verdicts.rejected,
+            failedChecks: rows.failed,
+            overBudgetFormulas: rows.overBudget,
+            rowsMs: rows.checkMs,
+          }
+        : { rejected: recorded, reason: NODE_PRODUCER_UNAVAILABLE }),
       spawningPasses: spawningIndexPasses.length,
       uncommittedPasses: gate.uncommitted.length,
       coalescedPublishes: args.coalescedPublishes ?? 0,
@@ -257,17 +313,17 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
             definitions: definitions.modules.length,
             definitionErrors: definitions.errors,
             definitionsFailed: definitions.failed,
-            definitionsMs: builtAt - recordedAt,
+            definitionsMs: builtAt - startedAt,
           }
         : {}),
       ...(parity
         ? {
-            definitionMatches: parity.verdicts.match,
-            definitionMismatches: parity.verdicts.mismatch,
-            definitionRejections: parity.verdicts.rejected,
-            definitionsCurrent: parity.current,
-            definitionsUnchecked: parity.unchecked,
-            parityMs,
+            definitionMatches: parity.checked.verdicts.match,
+            definitionMismatches: parity.checked.verdicts.mismatch,
+            definitionRejections: parity.checked.verdicts.rejected,
+            definitionsCurrent: parity.checked.current,
+            definitionsUnchecked: parity.checked.unchecked,
+            parityMs: parity.elapsedMs,
           }
         : {}),
     });
@@ -279,6 +335,349 @@ const shadowIndex: Task<ShadowIndexArgs, ShadowIndexResult> = ({
       uncommitted: gate.uncommitted,
     };
   };
+
+function chunksOf<T>(items: T[], size: number): T[][] {
+  return Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
+    items.slice(i * size, (i + 1) * size),
+  );
+}
+
+// The definition parity checks of one job, which checks each module once.
+class JobDefinitionParity {
+  readonly checked: DefinitionParityChecked = {
+    verdicts: { match: 0, mismatch: 0, rejected: 0 },
+    current: 0,
+    unchecked: 0,
+  };
+  elapsedMs = 0;
+  #options: Parameters<typeof checkDefinitionParity>[1];
+  // By module, without its extension, the definitions that can't be used and
+  // why.
+  #untrusted = new Map<string, Map<string, UntrustedReason>>();
+  #seen = new Set<string>();
+
+  constructor(options: Parameters<typeof checkDefinitionParity>[1]) {
+    this.#options = options;
+  }
+
+  async check(modules: string[]): Promise<void> {
+    let unseen = modules.filter(
+      (module) => !this.#seen.has(trimExecutableExtension(rri(module))),
+    );
+    if (unseen.length === 0) {
+      return;
+    }
+    let startedAt = Date.now();
+    let { verdicts, current, unchecked } = await checkDefinitionParity(
+      unseen,
+      this.#options,
+    );
+    this.checked.verdicts.match += verdicts.match;
+    this.checked.verdicts.mismatch += verdicts.mismatch;
+    this.checked.verdicts.rejected += verdicts.rejected;
+    this.checked.current += current;
+    this.checked.unchecked += unchecked;
+    this.elapsedMs += Date.now() - startedAt;
+    for (let module of unseen) {
+      this.#seen.add(trimExecutableExtension(rri(module)));
+    }
+  }
+
+  // Which of the definitions fail definition parity, and why, after checking
+  // those the job hasn't. A module that can't be built has no definition to
+  // trust. When only the Node builder can't build it, its verdict is a
+  // mismatch; when neither can, the rows it leads to are compared.
+  async failuresAmong(
+    refs: ResolvedCodeRef[],
+  ): Promise<{ ref: ResolvedCodeRef; reason: UntrustedReason }[]> {
+    let modules = [...new Set(refs.map(({ module }) => module as string))];
+    await this.check(modules);
+    let { nodeDefinitions, dbAdapter } = this.#options;
+    for (let module of modules) {
+      if (this.#untrusted.has(module)) {
+        continue;
+      }
+      let untrusted = new Map<string, UntrustedReason>();
+      let node = await nodeDefinitions.entryOf(module);
+      if (node?.entry.error) {
+        for (let [name, stored] of await readVerdicts(dbAdapter, node)) {
+          if (stored.reasons.includes('node-error')) {
+            untrusted.set(name, 'mismatch');
+          }
+        }
+      } else if (node) {
+        let trust = await definitionTrust(
+          dbAdapter,
+          node,
+          nodeDefinitions.indexerVersion,
+        );
+        for (let [name, answer] of trust) {
+          if (!answer.trusted) {
+            untrusted.set(name, answer.reason);
+          }
+        }
+      }
+      this.#untrusted.set(module, untrusted);
+    }
+    return refs.flatMap((ref) => {
+      let reason = this.#untrusted.get(ref.module)?.get(ref.name);
+      return reason ? [{ ref, reason }] : [];
+    });
+  }
+}
+
+interface RowsRecorded {
+  recorded: number;
+  verdicts: Record<IndexResultVerdict, number>;
+  // Files that couldn't be checked, which have no row.
+  failed: number;
+  // Formulas that went over a limit.
+  overBudget: number;
+  // Without the definition checks made on the way.
+  checkMs: number;
+}
+
+// Checks the rows of each file against the Node producer's, and records a
+// verdict for each.
+async function checkAndRecordRows(
+  urls: string[],
+  {
+    taskArgs,
+    settings,
+    realmURL,
+    jobInfo,
+    parity,
+    beforeEach,
+  }: {
+    taskArgs: TaskArgs & { nodeDefinitions: NodeDefinitions };
+    settings: NodeVisitSettings;
+    realmURL: string;
+    jobInfo: JobInfo;
+    parity: JobDefinitionParity;
+    beforeEach: () => boolean;
+  },
+): Promise<RowsRecorded> {
+  let { dbAdapter, matrixServerName, nodeDefinitions, virtualNetwork, log } =
+    taskArgs;
+  let done: RowsRecorded = {
+    recorded: 0,
+    verdicts: { match: 0, mismatch: 0, superseded: 0, timeout: 0, rejected: 0 },
+    failed: 0,
+    overBudget: 0,
+    checkMs: 0,
+  };
+  let owner = await fetchRealmOwnerUserId(
+    dbAdapter,
+    realmURL,
+    matrixServerName,
+  );
+  // A worker names the user it reads as by localpart, which would name another
+  // account for an owner on another homeserver.
+  if (!owner || !isUserOfMatrixServer(owner, matrixServerName)) {
+    log.warn(
+      `${jobIdentity(jobInfo)} shadow_index for ${realmURL}: no account on this server owns the realm, so its rows were not checked`,
+    );
+    return { ...done, failed: urls.length };
+  }
+  let fetch = await taskArgs.getAuthedFetch({
+    realmURL,
+    realmUsername: getMatrixUsername(owner),
+  });
+  // Loaded when a job needs it: it brings the module parser, and it can't be
+  // evaluated before the package's index, which loads this file.
+  let { checkRows } = await import('../shadow-index/check-rows.ts');
+  let context: RowCheckContext = {
+    dbAdapter,
+    virtualNetwork,
+    realmURL,
+    realmUserId: owner,
+    fetch,
+    reader: taskArgs.getReader(fetch, realmURL),
+    realmInfo: await fetchRealmInfo(fetch, realmURL),
+    nodeDefinitions,
+    settings,
+    jobInfo,
+    beforeEach,
+    logWarn: (message, error) =>
+      log.warn(
+        `${jobIdentity(jobInfo)} shadow_index for ${realmURL}: ${message}`,
+        error,
+      ),
+  };
+  for (let chunk of chunksOf(urls, CHECK_CHUNK_SIZE)) {
+    if (!beforeEach()) {
+      break;
+    }
+    let startedAt = Date.now();
+    let { checks, failed } = await checkRows(chunk, context);
+    done.checkMs += Date.now() - startedAt;
+    done.failed += failed;
+    // Made once the snapshot is closed, since it can wait on a tab for minutes.
+    let failures = await parity.failuresAmong(
+      checks.flatMap(({ definitions }) => definitions),
+    );
+    let reasons = new Map(
+      failures.map(({ ref, reason }) => [internalKeyOf(ref), reason]),
+    );
+    let recorded = checks.map((check) => againstDefinitions(check, reasons));
+    if (!beforeEach()) {
+      break;
+    }
+    await recordChecks({
+      dbAdapter,
+      realmURL,
+      checks: recorded,
+      jobId: jobInfo.jobId,
+      indexerVersion: nodeDefinitions.indexerVersion,
+    });
+    for (let check of recorded) {
+      done.recorded++;
+      done.verdicts[check.verdict]++;
+      done.overBudget += check.failedFields.filter(({ limit }) => limit).length;
+      emitRowVerdict(realmURL, jobInfo.jobId, check);
+    }
+  }
+  return done;
+}
+
+async function fetchRealmInfo(
+  fetch: typeof globalThis.fetch,
+  realmURL: string,
+): Promise<Record<string, unknown>> {
+  let response = await fetch(`${realmURL}_info`, {
+    headers: { Accept: SupportedMimeType.RealmInfo },
+  });
+  if (!response.ok) {
+    throw new Error(
+      `could not read the info of ${realmURL}: ${response.status}`,
+    );
+  }
+  return (await response.json()).data.attributes;
+}
+
+type RecordedCheck = RowCheck & {
+  // The definition the verdict is about: one that fails definition parity, or
+  // the card's own type.
+  definition: string | null;
+};
+
+// A check whose visit used a definition that fails definition parity is a
+// rejection of that definition, whatever its rows held: they were computed from
+// a definition known to be wrong, or not known to be right. A check that ran out
+// of time, or whose inputs moved, stays as it is.
+function againstDefinitions(
+  check: RowCheck,
+  untrusted: ReadonlyMap<string, UntrustedReason>,
+): RecordedCheck {
+  let failing = check.definitions
+    .map((ref) => internalKeyOf(ref))
+    .filter((key) => untrusted.has(key));
+  if (check.verdict === 'rejected') {
+    let refused = failing.find((key) => untrusted.get(key) === 'rejected');
+    return { ...check, definition: refused ?? check.type };
+  }
+  let [definition] = failing;
+  if (
+    !definition ||
+    check.verdict === 'timeout' ||
+    check.verdict === 'superseded'
+  ) {
+    return { ...check, definition: check.type };
+  }
+  return {
+    ...check,
+    verdict: 'rejected',
+    reason: `definition-${untrusted.get(definition)}`,
+    differences: [],
+    definition,
+  };
+}
+
+async function recordChecks({
+  dbAdapter,
+  realmURL,
+  checks,
+  jobId,
+  indexerVersion,
+}: {
+  dbAdapter: DBAdapter;
+  realmURL: string;
+  checks: RecordedCheck[];
+  jobId: number;
+  indexerVersion: string;
+}): Promise<void> {
+  if (checks.length === 0) {
+    return;
+  }
+  let rows = checks.map((check) => ({
+    url: check.url,
+    pass_id: check.passId,
+    browser_generation: check.generation,
+    verdict: check.verdict,
+    reason: check.reason,
+    definition: check.definition,
+    node_row: check.nodeRows,
+    differences: check.differences,
+    browser_cost_ms: check.browserCostMs,
+    node_cost_ms: check.nodeVisit?.totalMs ?? null,
+    node_visit: check.nodeVisit,
+    failed_fields: check.failedFields,
+    pass_committed_at: check.passCommittedAt,
+  }));
+  await query(dbAdapter, [
+    `INSERT INTO shadow_index
+       (realm_url, job_id, indexer_version, checked_at, url, pass_id,
+        browser_generation, verdict, reason, definition, node_row, differences,
+        browser_cost_ms, node_cost_ms, node_visit, failed_fields,
+        pass_committed_at)
+     SELECT`,
+    param(realmURL),
+    ',',
+    param(jobId),
+    '::integer,',
+    param(indexerVersion),
+    ',',
+    param(Date.now()),
+    `::bigint, c.* FROM jsonb_to_recordset(`,
+    param(JSON.stringify(rows)),
+    `::jsonb) AS c(url text, pass_id text, browser_generation integer,
+                   verdict text, reason text, definition text, node_row jsonb,
+                   differences jsonb, browser_cost_ms double precision,
+                   node_cost_ms double precision, node_visit jsonb,
+                   failed_fields jsonb, pass_committed_at bigint)`,
+  ]);
+}
+
+// One line per check that isn't a match. `shadow_index` has them all.
+function emitRowVerdict(
+  realmURL: string,
+  jobId: number,
+  check: RecordedCheck,
+): void {
+  if (check.verdict === 'match' && check.failedFields.length === 0) {
+    return;
+  }
+  emitNodeIndex({
+    event: 'row-verdict',
+    realmURL,
+    jobId,
+    url: check.url,
+    verdict: check.verdict,
+    reason: check.reason,
+    definition: check.definition,
+    differenceCount: check.differences.length,
+    differences: check.differences
+      .slice(0, MAX_LOGGED_DIFFERENCES)
+      .map(describeDifference),
+    failedFields: check.failedFields
+      .slice(0, MAX_LOGGED_DIFFERENCES)
+      .map(({ field, limit }) => (limit ? `${field} (${limit})` : field)),
+    ...(check.browserCostMs !== null
+      ? { browserCostMs: check.browserCostMs }
+      : {}),
+    ...(check.nodeVisit ? { nodeCostMs: check.nodeVisit.totalMs } : {}),
+  });
+}
 
 // Records `rejected` / `node-producer-unavailable` for each URL that has a
 // live committed row, reading the row only: its generation, the browser's
