@@ -58,12 +58,12 @@ type Reads = Pick<
 >;
 
 // The call names nothing but its caller, who must be a user; a command may
-// write, so it is asked at write.
+// write, so it is asked at write. The connector never runs a command.
 export const runCommandDescriptor = {
   name: 'runCommand',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 export const runCommand: ServerProcedure<

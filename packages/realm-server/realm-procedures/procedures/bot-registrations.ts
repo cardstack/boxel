@@ -35,11 +35,13 @@ export interface BotRegistration {
 
 type Host = Pick<RealmServerDeps, 'dbAdapter'>;
 
+// Registering and unregistering change the caller's account, which the
+// connector never does.
 export const registerBotDescriptor = {
   name: 'registerBot',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 export const listBotRegistrationsDescriptor = {
@@ -53,7 +55,7 @@ export const unregisterBotDescriptor = {
   name: 'unregisterBot',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 // The request body, which names the user to register: the caller.

@@ -31,13 +31,15 @@ export interface DownloadedRealm {
   path: string;
 }
 
-// The call names the realm, which its readers may download.
+// The call names the realm, which its readers may download. The connector
+// reads a realm's files one at a time, and never downloads a whole realm.
 export const downloadRealmDescriptor = {
   name: 'downloadRealm',
   level: 'read',
   target: 'realm',
   posture: {
     callers: 'user-or-anonymous',
+    refusesConnector: true,
     messages: {
       forbidden: (_caller, realm) =>
         `Insufficient permissions to read realm: ${realm}`,
