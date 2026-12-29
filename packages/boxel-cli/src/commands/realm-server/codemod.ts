@@ -34,7 +34,8 @@ export async function startCodemodDryRuns(
   return await post(options, '_codemod/dry-runs');
 }
 
-// Shows each realm's administrators its report, and starts their notice period.
+// Shows each realm's administrators its report, and starts the notice period of
+// each realm that will be converted.
 export async function releaseCodemodNotices(
   options: CodemodOptions,
 ): Promise<CodemodNoticesReleased> {
@@ -126,11 +127,14 @@ export function registerCodemodCommand(realmServer: Command): void {
   codemod
     .command('release-notices')
     .description(
-      "Show the people who administer a realm, or every realm with something to report, the dry run's report, and start their notice period",
+      "Show the people who administer a realm, or every realm with something to report, the dry run's report, and start the notice period of each realm that will be converted",
     )
     .requiredOption('--realm-server <url>', 'The realm server to run it on')
     .option('--realm <url>', 'The realm whose notice to release')
-    .option('--all', 'Release the notice of every realm that has a report')
+    .option(
+      '--all',
+      'Release the notice of every realm with something to report',
+    )
     .option('--json', 'Output JSON')
     .action(async (options: CodemodCliOptions) => {
       try {

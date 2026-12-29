@@ -85,6 +85,22 @@ export interface RealmReport {
   // The definitions with something to convert or change. One that is in the
   // supported syntax already isn't here.
   definitions: DefinitionReport[];
+  // The realm's definitions whose cards stop being indexed once every card is
+  // indexed in Node, with what the codemod converts converted: those Node
+  // rejects, inherited reasons included, and those that hold a value of a type
+  // it rejects. For a type that is only linked to, the cards that stop are the
+  // ones with such a link. Only a card's file says that it holds a subtype of
+  // what a field declares, so that isn't known here.
+  //
+  // Absent when the base realm couldn't be read, without which nothing is known
+  // of any definition.
+  stopsWorking?: {
+    module: string;
+    definition: string;
+    // The modules to change. `realm` is null for one of another realm that
+    // couldn't be read.
+    because: { module: string; realm: string | null }[];
+  }[];
   // Reasons in code that belongs to no definition.
   outsideDefinitions: { module: string; code: ReportedCode }[];
   // The modules to convert that were left alone, because they can't be read.
@@ -99,7 +115,8 @@ export interface RealmReport {
   // Imports the codemod followed to a realm's module that can't be read. A
   // field that calls something from one is left, as if it came from a package.
   unreadImports: ({ module: string; specifier: string } & Unread)[];
-  // Every file read, those of other realms included.
+  // Every file the conversion read, those of other realms included. One read
+  // only for `stopsWorking` isn't here.
   files: {
     module: string;
     realm: string;

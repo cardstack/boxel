@@ -5,6 +5,7 @@ import jsonwebtoken from 'jsonwebtoken';
 import supertest, { type SuperTest, type Test } from 'supertest';
 
 import {
+  baseRealm,
   insertPermissions,
   rri,
   SupportedMimeType,
@@ -15,6 +16,7 @@ import type {
   CodemodNotice,
   CodemodReport,
 } from '@cardstack/runtime-common/codemod-notices';
+import type { RealmReport } from '@cardstack/runtime-common/codemod/realm-report';
 import { setCodemodVersion } from '@cardstack/runtime-common/indexer-version';
 import type { PgAdapter } from '@cardstack/postgres';
 import { insertSourceRealmInRegistry } from '../lib/realm-registry-writes.ts';
@@ -62,6 +64,9 @@ export class Plant extends CardDef {
 }
 `;
 
+// Parses as no module, so the codemod changes nothing.
+const BROKEN = 'export class {';
+
 const CONVERSION: AppliedCodemod = {
   at: Date.UTC(2027, 0, 15),
   revision: 'after',
@@ -103,6 +108,12 @@ module(basename(import.meta.filename), function (hooks) {
       url: garden,
       diskId: 'garden',
       ownerUsername: 'gardener',
+    });
+    // A deployed realm server's database lists the base realm, which says what
+    // Node can index. The test stack's base realm is in another database.
+    await insertPermissions(dbAdapter, new URL(baseRealm.url), {
+      '*': ['read'],
+      '@base_realm:localhost': ['read', 'realm-owner'],
     });
   });
 
@@ -232,6 +243,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   }
 
+  // When the realm's notice period started.
   async function releasedAt(realmURL = garden): Promise<number | null> {
     let [row] = (await dbAdapter.execute(
       `SELECT notice_released_at FROM realm_codemods WHERE realm_url = $1`,
@@ -240,6 +252,27 @@ module(basename(import.meta.filename), function (hooks) {
     return row.notice_released_at === null
       ? null
       : Number(row.notice_released_at);
+  }
+
+  async function setArchived(isArchived: boolean) {
+    await dbAdapter.execute(
+      `INSERT INTO realm_metadata (url, archived_at)
+       VALUES ($1, CASE WHEN $2 THEN now() END)
+       ON CONFLICT (url) DO UPDATE SET archived_at = EXCLUDED.archived_at`,
+      { bind: [garden, isArchived] },
+    );
+  }
+
+  async function editReport(edit: (report: RealmReport) => void) {
+    let [{ report }] = (await dbAdapter.execute(
+      `SELECT report FROM realm_codemods WHERE realm_url = $1`,
+      { bind: [garden] },
+    )) as unknown as { report: RealmReport }[];
+    edit(report);
+    await dbAdapter.execute(
+      `UPDATE realm_codemods SET report = $2::jsonb WHERE realm_url = $1`,
+      { bind: [garden, JSON.stringify(report)] },
+    );
   }
 
   test('a report that has not been released is shown to nobody', async function (assert) {
@@ -289,13 +322,22 @@ module(basename(import.meta.filename), function (hooks) {
       [{ field: 'age', code: 'reads-clock', because: null, needsPerson: true }],
     );
     assert.true(plant.left[0].message.length > 0, 'it says why');
-    assert.true(plant.stopsWorking, 'a field of it is left');
     assert.deepEqual(
       pot.converts.map(({ field }) => field),
       ['title'],
     );
     assert.deepEqual(pot.left, []);
-    assert.false(pot.stopsWorking, 'all of it converts');
+    assert.deepEqual(
+      report.stopsWorking,
+      [
+        {
+          module: `${garden}plant.gts`,
+          definition: 'Plant',
+          because: [{ module: `${garden}plant.gts` }],
+        },
+      ],
+      'the one with a field that is left',
+    );
   });
 
   test('anyone who does not administer the realm gets the answer they get when it has no report', async function (assert) {
@@ -340,6 +382,7 @@ module(basename(import.meta.filename), function (hooks) {
       reason: 'about-to-be-converted',
       releasedAt: new Date((await releasedAt())!).toISOString(),
       workLeft: 1,
+      stopsWorking: 1,
     });
 
     let dismissed = await dismiss(OWNER, {
@@ -447,13 +490,164 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('an archived realm has no notice', async function (assert) {
     await reportAndRelease();
-    await dbAdapter.execute(
-      `INSERT INTO realm_metadata (url, archived_at) VALUES ($1, now())
-       ON CONFLICT (url) DO UPDATE SET archived_at = EXCLUDED.archived_at`,
-      { bind: [garden] },
-    );
+    await setArchived(true);
 
     assert.deepEqual(await noticesFor(OWNER), []);
+  });
+
+  test("an archived realm's notice period cannot start", async function (assert) {
+    await dryRun();
+    await setArchived(true);
+
+    assert.deepEqual((await release({ all: true })).body, {
+      released: 0,
+      alreadyReleased: 0,
+    });
+    assert.strictEqual((await release()).status, 409);
+    assert.strictEqual(await releasedAt(), null);
+
+    await setArchived(false);
+    assert.deepEqual((await release({ all: true })).body, {
+      released: 1,
+      alreadyReleased: 0,
+    });
+    assert.ok(await releasedAt());
+  });
+
+  test('a report released before there was anything to convert starts no notice period', async function (assert) {
+    await realm.write('plant.gts', BROKEN);
+    await dryRun();
+    assert.deepEqual((await release()).body, {
+      released: 1,
+      alreadyReleased: 0,
+    });
+
+    let [waiting] = await noticesFor(OWNER);
+    assert.strictEqual(waiting.reason, 'report-waiting');
+    assert.strictEqual(waiting.workLeft, 1, 'the file that does not parse');
+    assert.strictEqual(await releasedAt(), null);
+    assert.deepEqual((await release()).body, {
+      released: 0,
+      alreadyReleased: 1,
+    });
+
+    await realm.write('plant.gts', PLANT);
+    await dryRun();
+    assert.deepEqual(
+      await reasonsFor(OWNER),
+      ['report-waiting'],
+      'nobody is told of a conversion before an operator releases that notice',
+    );
+    assert.strictEqual(await releasedAt(), null);
+
+    let before = Date.now();
+    assert.deepEqual((await release()).body, {
+      released: 1,
+      alreadyReleased: 0,
+    });
+    let [converting] = await noticesFor(OWNER);
+    assert.strictEqual(converting.reason, 'about-to-be-converted');
+    assert.true(Date.parse(converting.releasedAt) >= before);
+    assert.true((await releasedAt())! >= before);
+  });
+
+  test('a late dismissal of an old notice does not bring back a newer one', async function (assert) {
+    await reportAndRelease();
+    await markApplied([CONVERSION]);
+
+    for (let reason of ['converted-with-work-left', 'about-to-be-converted']) {
+      let dismissed = await dismiss(OWNER, { realm: garden, reason });
+      assert.strictEqual(dismissed.status, 204, reason);
+      assert.deepEqual(await reasonsFor(OWNER), [], reason);
+    }
+  });
+
+  test('a cause in another realm gives a notice, and names a module only to those who can read that realm', async function (assert) {
+    let meadow = `${ORIGIN}/meadow/`;
+    let text = `${meadow}text.ts`;
+    await insertPermissions(dbAdapter, new URL(meadow), {
+      [WRITER]: ['read'],
+    });
+    await dryRun();
+    // What a dry run stores of a field that calls another realm's functions:
+    // one that reads the clock, and one that needs a BXL version.
+    await editReport((report) => {
+      let plant = report.definitions.find((d) => d.definition === 'Plant')!;
+      let [, age] = plant.fields;
+      age.reasons = [
+        { code: 'reads-clock', module: text },
+        { code: 'module-not-writable', module: text },
+      ];
+      report.definitions = [{ ...plant, fields: [age] }];
+      report.stopsWorking = [
+        {
+          module: plant.module,
+          definition: 'Plant',
+          because: [{ module: text, realm: meadow }],
+        },
+      ];
+      report.convertFirst = [
+        { realm: meadow, modules: [{ module: text, functions: ['label'] }] },
+      ];
+      report.unreadImports = [
+        { module: plant.module, specifier: './gone', why: 'missing' },
+        { module: text, specifier: './secret', why: 'missing' },
+      ];
+      report.files = [
+        ...report.files.map((file) => ({ ...file, changed: false })),
+        {
+          module: text,
+          realm: meadow,
+          contentHash: 'hash',
+          listed: false,
+          changed: false,
+          needs: [],
+        },
+      ];
+    });
+    assert.strictEqual((await release()).status, 200);
+
+    let [notice] = await noticesFor(OWNER);
+    assert.strictEqual(
+      notice.reason,
+      'about-to-be-converted',
+      'it can be converted once the other realm has the function in BXL',
+    );
+    assert.strictEqual(notice.workLeft, 0);
+    assert.strictEqual(notice.stopsWorking, 1);
+
+    let seenBy = async (user: string) => {
+      let report = await reportFor(user);
+      return {
+        left: report.definitions[0].left.map(({ because }) => because),
+        stops: report.stopsWorking[0].because,
+        convertFirst: report.convertFirst.map(({ realm }) => realm),
+        unreadImports: report.unreadImports.map(({ specifier }) => specifier),
+      };
+    };
+    assert.deepEqual(await seenBy(WRITER), {
+      left: [{ module: text }, { module: text }],
+      stops: [{ module: text }],
+      convertFirst: [meadow],
+      unreadImports: ['./gone', './secret'],
+    });
+    let unnamed = { module: null };
+    assert.deepEqual(await seenBy(OWNER), {
+      left: [unnamed, unnamed],
+      stops: [unnamed],
+      convertFirst: [],
+      unreadImports: ['./gone'],
+    });
+    assert.false((await getReport(OWNER)).text.includes(meadow));
+
+    await editReport((report) => {
+      report.convertFirst = [];
+    });
+    assert.deepEqual(
+      await reasonsFor(OWNER),
+      ['report-waiting'],
+      'cards will stop being indexed, though nothing here has to change',
+    );
   });
 
   test('releasing a notice again keeps when it was first released', async function (assert) {
@@ -494,6 +688,16 @@ module(basename(import.meta.filename), function (hooks) {
     };
     let meadow = await copyRow('meadow', 'source', 'partly-converted');
     let quiet = await copyRow('quiet', 'source', 'nothing-to-do');
+    await dbAdapter.execute(
+      `UPDATE realm_codemods SET report = report || $2::jsonb
+        WHERE realm_url = $1`,
+      {
+        bind: [
+          quiet,
+          JSON.stringify({ definitions: [], stopsWorking: [], files: [] }),
+        ],
+      },
+    );
     let published = await copyRow('published', 'published', 'reported');
 
     let response = await release({ all: true });

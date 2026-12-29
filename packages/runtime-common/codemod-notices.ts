@@ -1,7 +1,7 @@
 // What a realm's administrators are told of the BXL codemod: the report on
 // their realm, and the notice that says there is one. Both come from the
 // realm's `realm_codemods` row, and neither exists for them until an operator
-// releases the realm's notice.
+// releases it.
 
 import {
   isCommented,
@@ -29,12 +29,14 @@ export const CODEMOD_NOTICE_DISMISS_PATH = '/_codemod-notices/dismiss';
 export const CODEMOD_NOTICE_RESOURCE_TYPE = 'codemod-notice';
 
 export const CODEMOD_NOTICE_REASONS = [
-  // The codemod will change files in the realm.
+  // The codemod will change files in the realm, if only to add comments on what
+  // a person has to change, or it will once a function in another realm has a
+  // BXL version. An operator has started the realm's notice period.
   'about-to-be-converted',
-  // The codemod has nothing to change in the realm, and the report lists things
-  // only a person can.
+  // The report lists something for a person to change, or definitions that will
+  // stop working, and the realm's notice period hasn't started.
   'report-waiting',
-  // The realm was converted, and things only a person can change are left.
+  // The same, in a realm that was converted.
   'converted-with-work-left',
 ] as const;
 
@@ -42,10 +44,14 @@ export type CodemodNoticeReason = (typeof CODEMOD_NOTICE_REASONS)[number];
 
 export interface CodemodNotice {
   reason: CodemodNoticeReason;
-  // ISO 8601. The notice period before the conversion counts from it.
+  // ISO 8601. For `about-to-be-converted`, when the notice period before the
+  // conversion started. For the others, when the report was released.
   releasedAt: string;
-  // How many things in the report only a person can change.
+  // How many of the report's leftovers have `needsPerson`, and how many files
+  // it lists as `unread`. A cause that several fields share counts for each.
   workLeft: number;
+  // How many definitions the report lists as `stopsWorking`.
+  stopsWorking: number;
 }
 
 // What is read here of an entry of `realm_codemods.applied`, one commit the
@@ -62,6 +68,12 @@ export interface AppliedCodemod {
   forRealm?: string;
 }
 
+// A module that holds a cause. Null for one in a realm the caller can't read,
+// or that the codemod couldn't.
+export interface CodemodCause {
+  module: string | null;
+}
+
 // Something the codemod couldn't convert.
 export interface CodemodLeftover {
   // Null when it is about the definition itself, or belongs to none.
@@ -71,8 +83,8 @@ export interface CodemodLeftover {
   message: string;
   // The authoring reference, where the reason has an entry.
   link: string | null;
-  // The module the cause is in, when it isn't the one that holds this.
-  because: string | null;
+  // Where the cause is, when it isn't in the module that holds this.
+  because: CodemodCause | null;
   // Whether a person can fix it in this realm. The codemod leaves a comment in
   // the code for each of these.
   needsPerson: boolean;
@@ -82,12 +94,17 @@ export interface CodemodDefinition {
   module: string;
   definition: string;
   // The fields the codemod rewrites as formulas.
-  converts: Pick<FieldReport, 'field' | 'inlined' | 'differsWhenEmpty'>[];
+  converts: {
+    field: string;
+    // Leaves out the constants of a realm the caller can't read.
+    inlined: FieldReport['inlined'];
+    // `because` is where the code that differs is, when it isn't the field's.
+    differsWhenEmpty: {
+      kind: FieldReport['differsWhenEmpty'][number]['kind'];
+      because: CodemodCause | null;
+    }[];
+  }[];
   left: CodemodLeftover[];
-  // Whether the definition's cards, and those of any definition that depends on
-  // it, stop being indexed once every card is indexed in Node (stage 3), if
-  // nothing else changes.
-  stopsWorking: boolean;
 }
 
 export interface CodemodConversion {
@@ -100,35 +117,72 @@ export interface CodemodConversion {
 }
 
 export interface CodemodReport {
+  // When administrators were first shown a report on the realm, ISO 8601.
   releasedAt: string;
   // When the realm's files were read for this report, ISO 8601.
   reportedAt: string;
   // The newest conversion of the realm. Null before the first.
   conversion: CodemodConversion | null;
+  // The definitions with something to convert or change.
   definitions: CodemodDefinition[];
+  // The definitions whose cards stop being indexed once every card is indexed
+  // in Node (stage 3), if nothing but the conversion changes. One can be here
+  // for what it inherits or for a type its fields hold, with nothing to convert
+  // or change itself. `RealmReport.stopsWorking` says which count.
+  stopsWorking: {
+    module: string;
+    definition: string;
+    // The modules to change, its own included.
+    because: CodemodCause[];
+  }[];
   // Leftovers in code that belongs to no definition.
   outsideDefinitions: ({ module: string } & CodemodLeftover)[];
   // The realm's files the codemod couldn't read, and so left alone.
   unread: ({ module: string } & Unread)[];
+  // Imports that led to a module the codemod couldn't read. A field that calls
+  // something from one is left with the reason `helper-call`. Leaves out those
+  // written in a realm the caller can't read.
+  unreadImports: RealmReport['unreadImports'];
+  // The functions that need a BXL version before the fields with the reason
+  // `module-not-writable` can be converted. Leaves out those in a realm the
+  // caller can't read.
+  convertFirst: RealmReport['convertFirst'];
 }
 
-// What a `realm_codemods` row holds of a realm whose notice is out.
+// What a `realm_codemods` row holds of a realm whose report is out.
 export interface ReleasedCodemod {
   report: RealmReport;
   applied: AppliedCodemod[];
-  releasedAt: number;
+  // Epoch milliseconds, all three. `noticeReleasedAt` is null until the realm's
+  // administrators are told that it will be converted.
+  reportReleasedAt: number;
+  noticeReleasedAt: number | null;
   dryRunAt: number;
 }
 
-export function codemodReport({
-  report,
-  applied,
-  releasedAt,
-  dryRunAt,
-}: ReleasedCodemod): CodemodReport {
-  let own = new Set(
-    report.files.filter((f) => f.listed).map(({ module }) => module),
-  );
+// The other realms a report names a module of, by identifier. Whoever shows the
+// report has to ask which of them its reader can read.
+export function realmsNamedIn(report: RealmReport): string[] {
+  let named = [
+    ...report.files,
+    ...report.convertFirst,
+    ...(report.stopsWorking ?? []).flatMap(({ because }) => because),
+  ].flatMap(({ realm }) => realm ?? []);
+  return [...new Set(named)].filter((realm) => realm !== report.realm);
+}
+
+export function codemodReport(
+  { report, applied, reportReleasedAt, dryRunAt }: ReleasedCodemod,
+  // Whether the report's reader can read another realm, by identifier.
+  canRead: (realm: string) => boolean,
+): CodemodReport {
+  let isReadable = (realm: string | null | undefined) =>
+    realm === report.realm || (realm != null && canRead(realm));
+  let realmOf = new Map(report.files.map((f) => [f.module, f.realm]));
+  let canSee = (module: string) => isReadable(realmOf.get(module));
+  let causeIn = (module: string | undefined): CodemodCause | null =>
+    module === undefined ? null : { module: canSee(module) ? module : null };
+  let isOwn = ownModulesOf(report);
   let leftover = (
     reason: ReportedReason,
     field: string | null,
@@ -139,13 +193,13 @@ export function codemodReport({
       code: reason.code,
       message: text,
       link: link ?? null,
-      because: reason.module ?? null,
-      needsPerson: isCommented(reason, (module) => own.has(module)),
+      because: causeIn(reason.module),
+      needsPerson: isCommented(reason, isOwn),
     };
   };
-  let newest = applied.filter(({ forRealm }) => !forRealm).at(-1);
+  let newest = conversionsOf(applied).at(-1);
   return {
-    releasedAt: new Date(releasedAt).toISOString(),
+    releasedAt: new Date(reportReleasedAt).toISOString(),
     reportedAt: new Date(dryRunAt).toISOString(),
     conversion: newest
       ? {
@@ -155,15 +209,18 @@ export function codemodReport({
         }
       : null,
     definitions: report.definitions.map(
-      ({ module, definition, outcome, fields, reasons }) => ({
+      ({ module, definition, fields, reasons }) => ({
         module,
         definition,
         converts: fields
           .filter((field) => field.outcome === 'converted')
-          .map(({ field, inlined, differsWhenEmpty }) => ({
+          .map(({ field, inlined, differsWhenEmpty = [] }) => ({
             field,
-            inlined,
-            differsWhenEmpty,
+            inlined: inlined.filter(({ module }) => canSee(module)),
+            differsWhenEmpty: differsWhenEmpty.map(({ kind, module }) => ({
+              kind,
+              because: causeIn(module),
+            })),
           })),
         left: [
           ...reasons.map((reason) => leftover(reason, null)),
@@ -171,14 +228,25 @@ export function codemodReport({
             reasons.map((reason) => leftover(reason, field)),
           ),
         ],
-        stopsWorking: outcome !== 'converted',
       }),
     ),
+    stopsWorking: (report.stopsWorking ?? []).map(({ because, ...stops }) => {
+      let seen = because.flatMap(({ module, realm }) =>
+        isReadable(realm) ? [{ module }] : [],
+      );
+      return {
+        ...stops,
+        because:
+          seen.length < because.length ? [...seen, { module: null }] : seen,
+      };
+    }),
     outsideDefinitions: report.outsideDefinitions.map(({ module, code }) => ({
       module,
       ...leftover({ code }, null),
     })),
     unread: report.skipped,
+    unreadImports: report.unreadImports.filter(({ module }) => canSee(module)),
+    convertFirst: report.convertFirst.filter(({ realm }) => isReadable(realm)),
   };
 }
 
@@ -186,20 +254,57 @@ export function codemodReport({
 // to tell them. A realm that was converted gets no second notice that it will
 // be: a person's later edits, or their revert, can leave the codemod something
 // to change.
-export function codemodNotice(
-  released: ReleasedCodemod,
-): CodemodNotice | undefined {
-  let { conversion, definitions, outsideDefinitions, unread, releasedAt } =
-    codemodReport(released);
+export function codemodNotice({
+  report,
+  applied,
+  reportReleasedAt,
+  noticeReleasedAt,
+}: Omit<ReleasedCodemod, 'dryRunAt'>): CodemodNotice | undefined {
+  let isOwn = ownModulesOf(report);
+  let reasons: ReportedReason[] = [
+    ...report.definitions.flatMap(({ reasons, fields }) => [
+      ...reasons,
+      ...fields.flatMap(({ reasons }) => reasons),
+    ]),
+    ...report.outsideDefinitions.map(({ code }) => ({ code })),
+  ];
   let workLeft =
-    definitions.filter(({ left }) => left.some((l) => l.needsPerson)).length +
-    outsideDefinitions.filter((l) => l.needsPerson).length +
-    unread.length;
-  let reason: CodemodNoticeReason | undefined;
-  if (!conversion && released.report.files.some(({ changed }) => changed)) {
-    reason = 'about-to-be-converted';
-  } else if (workLeft > 0) {
-    reason = conversion ? 'converted-with-work-left' : 'report-waiting';
+    reasons.filter((reason) => isCommented(reason, isOwn)).length +
+    report.skipped.length;
+  let stopsWorking = report.stopsWorking?.length ?? 0;
+  let isConverted = conversionsOf(applied).length > 0;
+  if (!isConverted && noticeReleasedAt !== null && mayBeConverted(report)) {
+    return {
+      reason: 'about-to-be-converted',
+      releasedAt: new Date(noticeReleasedAt).toISOString(),
+      workLeft,
+      stopsWorking,
+    };
   }
-  return reason && { reason, releasedAt, workLeft };
+  return workLeft + stopsWorking > 0
+    ? {
+        reason: isConverted ? 'converted-with-work-left' : 'report-waiting',
+        releasedAt: new Date(reportReleasedAt).toISOString(),
+        workLeft,
+        stopsWorking,
+      }
+    : undefined;
+}
+
+// Whether the codemod would change the realm's files, now or once another
+// realm's functions have BXL versions.
+function mayBeConverted({ realm, files, convertFirst }: RealmReport): boolean {
+  return (
+    files.some(({ changed }) => changed) ||
+    convertFirst.some((first) => first.realm !== realm)
+  );
+}
+
+function conversionsOf(applied: AppliedCodemod[]): AppliedCodemod[] {
+  return applied.filter(({ forRealm }) => !forRealm);
+}
+
+function ownModulesOf({ files }: RealmReport): (module: string) => boolean {
+  let own = new Set(files.filter((f) => f.listed).map(({ module }) => module));
+  return (module) => own.has(module);
 }

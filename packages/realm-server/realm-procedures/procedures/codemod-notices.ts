@@ -11,6 +11,7 @@
 
 import {
   ensureTrailingSlash,
+  fetchEffectiveRealmPermissions,
   isBotAccount,
   param,
   query,
@@ -20,6 +21,7 @@ import {
 import {
   codemodNotice,
   codemodReport,
+  realmsNamedIn,
   type AppliedCodemod,
   type CodemodNotice,
   type CodemodNoticeReason,
@@ -58,23 +60,44 @@ export const readCodemodReportDescriptor: ServerDescriptor<'user'> = {
   posture: ADMINISTRATORS,
 };
 
-// The call's target names the realm.
+// The call's target names the realm. The report was made with what the realm's
+// owner can read, so what it says of other realms is cut to what the caller can.
 export const readCodemodReport: ServerProcedure<
   Record<string, never>,
   RealmCodemodReport,
   'user',
-  Pick<RealmServerDeps, 'dbAdapter'>
+  Pick<RealmServerDeps, 'dbAdapter' | 'matrixServerName' | 'virtualNetwork'>
 > = defineProcedure(
   readCodemodReportDescriptor,
-  async (_input, { requester, subject }, { dbAdapter }) => {
+  async (
+    _input,
+    { requester, subject },
+    { dbAdapter, matrixServerName, virtualNetwork },
+  ) => {
     let realm = realmOf(subject);
     let [released] = await releasedCodemods(dbAdapter, [
       'WHERE c.realm_url =',
       param(realm),
     ]);
-    return released
-      ? { realm, report: codemodReport(released) }
-      : notFound(requester, noReport(realm));
+    if (!released) {
+      return notFound(requester, noReport(realm));
+    }
+    let readable = new Set<string>();
+    for (let named of realmsNamedIn(released.report)) {
+      let actions = await fetchEffectiveRealmPermissions(
+        dbAdapter,
+        virtualNetwork.toURL(named),
+        requester.bearer,
+        matrixServerName,
+      );
+      if (actions.includes('read')) {
+        readable.add(named);
+      }
+    }
+    return {
+      realm,
+      report: codemodReport(released, (named) => readable.has(named)),
+    };
   },
 );
 
@@ -112,7 +135,7 @@ export const listCodemodNotices: ServerProcedure<
     ]);
     return released.flatMap(({ realm, dismissals, ...codemod }) => {
       let notice = codemodNotice(codemod);
-      return notice && dismissals[caller] !== notice.reason
+      return notice && !dismissals[caller]?.includes(notice.reason)
         ? [{ realm, ...notice }]
         : [];
     });
@@ -141,13 +164,17 @@ export const dismissCodemodNotice: ServerProcedure<
   async ({ reason }, { requester, subject }, { dbAdapter }) => {
     let realm = realmOf(subject);
     let dismissed = await query(dbAdapter, [
-      `UPDATE realm_codemods
-          SET notice_dismissals = notice_dismissals || jsonb_build_object(`,
+      `UPDATE realm_codemods c
+          SET notice_dismissals = notice_dismissals || jsonb_build_object(
+                d.person,
+                COALESCE(notice_dismissals->d.person, '[]') - d.reason
+                  || jsonb_build_array(d.reason))
+         FROM (SELECT`,
       param(requester.bearer),
-      '::text,',
+      '::text AS person,',
       param(reason),
-      `::text)
-        WHERE notice_released_at IS NOT NULL AND realm_url =`,
+      `::text AS reason) d
+        WHERE report_released_at IS NOT NULL AND realm_url =`,
       param(realm),
       'RETURNING realm_url',
     ]);
@@ -157,11 +184,11 @@ export const dismissCodemodNotice: ServerProcedure<
   },
 );
 
-// One realm, or every realm with a report to tell its administrators of.
+// One realm, or every realm with something to tell its administrators.
 export type ReleaseCodemodNoticesInput = { realmURL: string } | { all: true };
 
 export interface CodemodNoticesReleased {
-  // How many realms' notices this call released.
+  // How many realms this call released a notice of.
   released: number;
   // How many it named whose notices were out already.
   alreadyReleased: number;
@@ -177,10 +204,19 @@ export const releaseCodemodNoticesDescriptor: ServerDescriptor<'service'> = {
   },
 };
 
+// How many realms' reports a release holds in memory at once.
+const RELEASE_BATCH = 50;
+
 // Lets the administrators of each realm see its report, and records when. A
-// notice that is out keeps the time it was first released, which its notice
-// period counts from. A published copy has none of its own: its files come
-// from the realm it was published from.
+// realm that will be converted also has when its administrators were told so,
+// which its notice period counts from. One whose report went out before there
+// was anything to convert gets that from a later release.
+//
+// Each time is recorded only while there is a notice for them to see, and is
+// then kept. So a realm is left out when it is archived, when its report has
+// nothing to tell them, and when the report lacks `stopsWorking`, which one from
+// before the codemod looked for that does. A published copy has none of its own:
+// its files come from the realm it was published from.
 export const releaseCodemodNotices: ServerProcedure<
   ReleaseCodemodNoticesInput,
   CodemodNoticesReleased,
@@ -191,32 +227,70 @@ export const releaseCodemodNotices: ServerProcedure<
   async (input, { requester }, { dbAdapter }) => {
     let named =
       'realmURL' in input ? ensureTrailingSlash(input.realmURL) : undefined;
-    let rows = (await query(dbAdapter, [
-      `WITH due AS (
-         SELECT c.realm_url, c.notice_released_at IS NOT NULL AS is_out
+    let now = Date.now();
+    let answer: CodemodNoticesReleased = { released: 0, alreadyReleased: 0 };
+    let after = '';
+    for (;;) {
+      let rows = (await query(dbAdapter, [
+        `SELECT c.realm_url, c.report, c.applied, c.dry_run_at,
+                c.report_released_at, c.notice_released_at
            FROM realm_codemods c JOIN realm_registry r ON r.url = c.realm_url
-          WHERE r.kind = 'source' AND c.report IS NOT NULL
-            AND (c.notice_released_at IS NOT NULL
-                 OR c.state IN ('reported', 'partly-converted'))`,
-      ...(named === undefined ? [] : ['AND c.realm_url =', param(named)]),
-      `), released AS (
-         UPDATE realm_codemods c SET notice_released_at =`,
-      param(Date.now()),
-      `::bigint FROM due
-          WHERE c.realm_url = due.realm_url AND c.notice_released_at IS NULL
-         RETURNING c.realm_url
-       )
-       SELECT (SELECT count(*) FROM released)::integer AS released,
-              (SELECT count(*) FROM due WHERE is_out)::integer AS already_released`,
-    ])) as { released: number; already_released: number }[];
-    let [{ released, already_released: alreadyReleased }] = rows;
-    if (named !== undefined && released + alreadyReleased === 0) {
+           LEFT JOIN realm_metadata m ON m.url = c.realm_url
+          WHERE r.kind = 'source' AND m.archived_at IS NULL
+            AND c.report->'stopsWorking' IS NOT NULL AND c.realm_url >`,
+        param(after),
+        ...(named === undefined ? [] : ['AND c.realm_url =', param(named)]),
+        `ORDER BY c.realm_url LIMIT ${RELEASE_BATCH}`,
+      ])) as unknown as CodemodRow[];
+      for (let row of rows) {
+        after = row.realm_url;
+        let notice = codemodNotice({
+          report: row.report,
+          applied: row.applied,
+          reportReleasedAt: now,
+          noticeReleasedAt: now,
+        });
+        if (!notice) {
+          continue;
+        }
+        let startsPeriod = notice.reason === 'about-to-be-converted';
+        if (
+          startsPeriod
+            ? row.notice_released_at !== null
+            : row.report_released_at !== null
+        ) {
+          answer.alreadyReleased++;
+          continue;
+        }
+        // A dry run that ends meanwhile can leave another notice, or none. The
+        // next release sees to it.
+        let updated = await query(dbAdapter, [
+          `UPDATE realm_codemods
+              SET report_released_at = COALESCE(report_released_at,`,
+          param(now),
+          '::bigint)',
+          ...(startsPeriod
+            ? [', notice_released_at =', param(now), '::bigint']
+            : []),
+          'WHERE realm_url =',
+          param(row.realm_url),
+          'AND dry_run_at =',
+          param(row.dry_run_at),
+          '::bigint RETURNING realm_url',
+        ]);
+        answer.released += updated.length;
+      }
+      if (rows.length < RELEASE_BATCH) {
+        break;
+      }
+    }
+    if (named !== undefined && answer.released + answer.alreadyReleased === 0) {
       return conflict(
         requester,
-        `${named} has no report to release: it needs a dry run that found something to convert or change, and it can't be a published copy`,
+        `${named} has no notice to release: it needs a dry run by this version of the codemod that found something to tell its administrators, and it can't be archived or a published copy`,
       );
     }
-    return { released, alreadyReleased };
+    return answer;
   },
 );
 
@@ -231,7 +305,16 @@ function noReport(realm: string): string {
   return `The codemod has no report on ${realm}`;
 }
 
-// The `realm_codemods` rows whose notices are out, read as `c`. A realm whose
+interface CodemodRow {
+  realm_url: string;
+  report: RealmReport;
+  applied: AppliedCodemod[];
+  dry_run_at: string;
+  report_released_at: string | null;
+  notice_released_at: string | null;
+}
+
+// The `realm_codemods` rows whose reports are out, read as `c`. A realm whose
 // last dry run skipped it has no report.
 async function releasedCodemods(
   dbAdapter: DBAdapter,
@@ -239,29 +322,26 @@ async function releasedCodemods(
 ): Promise<
   (ReleasedCodemod & {
     realm: string;
-    dismissals: Record<string, CodemodNoticeReason>;
+    dismissals: Record<string, CodemodNoticeReason[]>;
   })[]
 > {
   let rows = (await query(dbAdapter, [
     `SELECT c.realm_url, c.report, c.applied, c.dry_run_at,
-            c.notice_released_at, c.notice_dismissals
+            c.report_released_at, c.notice_released_at, c.notice_dismissals
        FROM (SELECT * FROM realm_codemods
-              WHERE notice_released_at IS NOT NULL AND report IS NOT NULL) c`,
+              WHERE report_released_at IS NOT NULL AND report IS NOT NULL) c`,
     ...where,
-  ])) as unknown as {
-    realm_url: string;
-    report: RealmReport;
-    applied: AppliedCodemod[];
-    dry_run_at: string;
-    notice_released_at: string;
-    notice_dismissals: Record<string, CodemodNoticeReason>;
-  }[];
+  ])) as unknown as (CodemodRow & {
+    notice_dismissals: Record<string, CodemodNoticeReason[]>;
+  })[];
   return rows.map((row) => ({
     realm: row.realm_url,
     report: row.report,
     applied: row.applied,
     dryRunAt: Number(row.dry_run_at),
-    releasedAt: Number(row.notice_released_at),
+    reportReleasedAt: Number(row.report_released_at),
+    noticeReleasedAt:
+      row.notice_released_at === null ? null : Number(row.notice_released_at),
     dismissals: row.notice_dismissals,
   }));
 }
