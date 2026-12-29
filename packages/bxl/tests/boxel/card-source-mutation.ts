@@ -1542,6 +1542,231 @@ for (const [program, tags] of statementCases) {
   );
 }
 
+// A bulk location writes every item it matches. Stored as `.tags[]` or
+// `.tags[] | select(…)`, it read back as a location that must match exactly
+// one. A realm prepares a solidified program without a schema; readable
+// `[*` needs one to know the field holds items. The stored text is asserted
+// too, since a marker on the wrong iterator can still plan the same.
+const bulkCases: Array<
+  [
+    program: string,
+    syntax: 'readable' | 'solidified',
+    stored: string,
+    tags: string[],
+  ]
+> = [
+  [
+    '.tags[* . != "x"] = "edited";',
+    'solidified',
+    '.tags[* .!="x"]="edited";',
+    ['edited', 'edited'],
+  ],
+  [
+    '.tags[* . != "x"] = "edited";',
+    'readable',
+    '.tags[* .!="x"]="edited";',
+    ['edited', 'edited'],
+  ],
+  [
+    '.tags[*] = "edited";',
+    'readable',
+    '.tags[*]="edited";',
+    ['edited', 'edited'],
+  ],
+  [
+    '.tags[*] = "edited";',
+    'solidified',
+    '.tags[*]="edited";',
+    ['edited', 'edited'],
+  ],
+  [
+    '.tags[*] |= . + "!";',
+    'readable',
+    '.tags[*]|=.+"!";',
+    ['language!', 'web!'],
+  ],
+  ['del(.tags[*]);', 'readable', 'del(.tags[*]);', []],
+  ['del(.tags[*]);', 'solidified', 'del(.tags[*]);', []],
+  ['del(.tags[* . != "x"]);', 'solidified', 'del(.tags[* .!="x"]);', []],
+];
+for (const [program, syntax, expectedStored, tags] of bulkCases) {
+  const stored = prepareBxlMutation(program, {
+    schema: syntax === 'readable' ? schema : { fields: [] },
+    targetKind: 'card',
+    syntax,
+  }).canonicalSource;
+  strictEqual(stored, expectedStored, `stored text: ${program}`);
+  deepStrictEqual(
+    runOnCard(program, syntax).data.attributes?.tags,
+    tags,
+    `${syntax} source: ${program}`,
+  );
+  deepStrictEqual(
+    runOnCard(stored, 'solidified').data.attributes?.tags,
+    tags,
+    `stored program: ${program} (stored as ${stored})`,
+  );
+}
+
+// Bulk locations among other path steps: an iterator or a binding ahead of
+// the `[*`, a readable predicate that reads the card root, and grouping.
+const lineItemField = (
+  key: string,
+  label: string,
+  fieldType: 'contains' | 'containsMany',
+  fields?: BxlMutationSchema['fields'],
+) => ({
+  key,
+  label,
+  path: [key],
+  fieldType,
+  writable: true,
+  ...(fields ? { fields } : {}),
+});
+const lineItemSchema: BxlMutationSchema = {
+  fields: [
+    lineItemField('limit', 'Limit', 'contains'),
+    lineItemField('lineItems', 'Line Item', 'containsMany', [
+      lineItemField('taxable', 'Taxable', 'contains'),
+      lineItemField('discount', 'Discount', 'contains'),
+      lineItemField('parts', 'Parts', 'containsMany', [
+        lineItemField('qty', 'Qty', 'contains'),
+      ]),
+    ]),
+  ],
+};
+const lineItemDocument = {
+  limit: 1,
+  lineItems: [
+    { taxable: true, discount: 1, parts: [{ qty: 1 }, { qty: 2 }, { qty: 3 }] },
+    { taxable: false, discount: 2, parts: [{ qty: 5 }, { qty: 2 }] },
+    { taxable: true, discount: 0, parts: [] },
+  ],
+};
+type LineItemSummary = Array<[discount: number, qtys: number[]]>;
+function planLineItems(
+  program: string,
+  syntax: 'readable' | 'solidified',
+): LineItemSummary {
+  const output = prepareBxlMutation(program, {
+    schema: lineItemSchema,
+    targetKind: 'card',
+    syntax,
+  }).plan(structuredClone(lineItemDocument), { programId: 'bulk-steps' })
+    .output as typeof lineItemDocument;
+  return output.lineItems.map((item) => [
+    item.discount,
+    item.parts.map((part) => part.qty),
+  ]);
+}
+const bulkStepCases: Array<
+  [
+    program: string,
+    syntax: 'readable' | 'solidified',
+    stored: string,
+    expected: LineItemSummary,
+  ]
+> = [
+  [
+    '.lineItems[].parts[* .qty > 1].qty = 0;',
+    'solidified',
+    '.lineItems[].parts[* .qty>1].qty=0;',
+    [
+      [1, [1, 0, 0]],
+      [2, [0, 0]],
+      [0, []],
+    ],
+  ],
+  [
+    '.lineItems[] | .discount as $d | .parts[* .qty > $d].qty = 0;',
+    'solidified',
+    '.lineItems[]|.discount as $d|.parts[* .qty>$d].qty=0;',
+    [
+      [1, [1, 0, 0]],
+      [2, [0, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '"Line Item"[] | Discount as $d | Parts[* Qty > $d].Qty = 0;',
+    'readable',
+    '.lineItems[]|.discount as $d|.parts[* .qty>$d].qty=0;',
+    [
+      [1, [1, 0, 0]],
+      [2, [0, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '.limit as $l | .lineItems[] | select(.taxable) | .parts[* .qty > $l].qty = 0;',
+    'solidified',
+    '.limit as $l|.lineItems[]|select(.taxable)|.parts[* .qty>$l].qty=0;',
+    [
+      [1, [1, 0, 0]],
+      [2, [5, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '"Line Item"[* Taxable].Discount = 0;',
+    'readable',
+    '.lineItems[* .taxable].discount=0;',
+    [
+      [0, [1, 2, 3]],
+      [2, [5, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '"Line Item"[* Discount = 1 or Discount = 2].Discount = 0;',
+    'readable',
+    '.lineItems[* .|(.discount==1) or (.discount==2)].discount=0;',
+    [
+      [0, [1, 2, 3]],
+      [0, [5, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '"Line Item"[* Discount > Limit].Discount = 9;',
+    'readable',
+    '. as $root|.lineItems[* .discount>$root.limit].discount=9;',
+    [
+      [1, [1, 2, 3]],
+      [9, [5, 2]],
+      [0, []],
+    ],
+  ],
+  [
+    '(.lineItems[* .taxable].discount) |= . + 1;',
+    'solidified',
+    '.lineItems[* .taxable].discount|=.+1;',
+    [
+      [2, [1, 2, 3]],
+      [2, [5, 2]],
+      [1, []],
+    ],
+  ],
+];
+for (const [program, syntax, expectedStored, expected] of bulkStepCases) {
+  const stored = prepareBxlMutation(program, {
+    schema: lineItemSchema,
+    targetKind: 'card',
+    syntax,
+  }).canonicalSource;
+  strictEqual(stored, expectedStored, `stored text: ${program}`);
+  deepStrictEqual(
+    planLineItems(program, syntax),
+    expected,
+    `${syntax} source: ${program}`,
+  );
+  deepStrictEqual(
+    planLineItems(stored, 'solidified'),
+    expected,
+    `stored program: ${program} (stored as ${stored})`,
+  );
+}
+
 // A parenthesized optional path before `//` must still read back as a `try`,
 // so the mutation profile refuses it. Glued as `.image?//"x"`, the stored text
 // held the destructuring operator `?//` instead, passed the profile check, and
