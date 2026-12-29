@@ -1849,6 +1849,49 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('an edit that changes the adoption chain takes the trust away until the new chain is checked', async function (assert) {
+      let pet = (parent: string) => `
+        import { contains, field, CardDef } from "@cardstack/base/card-api";
+        import StringField from "@cardstack/base/string";
+        class Creature extends CardDef {
+          @field nickname = contains(StringField);
+        }
+        export class Pet extends ${parent} {
+          static displayName = "Pet";
+          @field nickname = contains(StringField);
+        }
+      `;
+      await edit('pet.gts', pet('Creature'));
+      await runShadowJob(true, clinic, `${clinic}pet.gts`);
+      assert.deepEqual(await trust(`${clinic}pet.gts`, 'Pet'), {
+        trusted: true,
+        due: false,
+      });
+
+      await edit('pet.gts', pet('CardDef'));
+      assert.deepEqual(
+        await trust(`${clinic}pet.gts`, 'Pet'),
+        { trusted: false, reason: 'chain-changed' },
+        'Pet no longer descends from Creature',
+      );
+
+      await edit('pet.gts', pet('Creature'));
+      assert.deepEqual(
+        await trust(`${clinic}pet.gts`, 'Pet'),
+        { trusted: true, due: false },
+        'an edit that puts back the chain that was checked brings the trust back',
+      );
+
+      await edit('pet.gts', pet('CardDef'));
+      await runShadowJob(true, clinic, `${clinic}pet.gts`);
+      assert.strictEqual((await verdicts(clinic))[0].verdict, 'match');
+      assert.deepEqual(
+        await trust(`${clinic}pet.gts`, 'Pet'),
+        { trusted: true, due: false },
+        'the new chain is checked',
+      );
+    });
+
     test('a module saved with a syntax error and then fixed keeps its verdicts', async function (assert) {
       await runShadowJob(true, clinic, `${clinic}address.gts`);
       let before = await verdicts(clinic);

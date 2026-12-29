@@ -12,9 +12,9 @@ The Node builder resolves a module's definitions from source, and the shadow
 compares each with the one a prerender tab builds and records a verdict in
 `shadow_definitions`. Readers may use Node's definition in place of the
 browser's only where it is trusted. This ADR says when it is: a definition is
-trusted on its last `match`, keeps that trust while the shadow checks an edit,
-and loses it when the check finds a difference or when the builder, not the
-card, changed. Verdicts are recorded by what was checked, so they outlive a
+trusted on its last `match`, keeps that trust while the shadow checks an edit
+unless the edit changes its adoption chain, and loses it when the check finds
+a difference or when the builder, not the card, changed. Verdicts are recorded by what was checked, so they outlive a
 cache clear, a restart and a deploy that leave definitions as they were.
 
 ## 1. Decision
@@ -57,7 +57,15 @@ build the checked sources the same way. When a version is found to build them
 the same way, the verdict MUST record it beside the version that was checked.
 When only the platform hash changed, the definition MUST stay trusted and be
 due a check, since the tab may now build it differently. The shadow SHOULD
-check modules with definitions due a check before others. A check that finds a difference MUST end the trust.
+check modules with definitions due a check before others. A check that finds a
+difference MUST end the trust.
+
+An edit that changes `types`, the adoption chain recorded beside a definition,
+MUST end the trust until the shadow checks the new chain. Operation-permission
+policies decide which rules apply from that chain, so a chain no tab has
+confirmed MUST NOT decide access. The verdict MUST record the chain it checked,
+and an edit that puts that chain back brings the trust back. The shadow SHOULD
+check these modules before others too, since their cards wait for the check.
 
 ### 1.5. A builder change ends the trust until a check
 
@@ -99,12 +107,22 @@ and a full reindex clear it. Verdicts tied to its rows would stop applying each
 time, although no definition changed, and every deploy would send every
 definition back to a prerender tab.
 
+An edit that changes a definition's chain is the exception to keeping the
+trust through an edit. A Node builder bug there could grant access a rule
+wouldn't otherwise give, and a grant can't be taken back once made, while
+waiting only sends that type's cards back to the browser's definition until
+the check. Edits that change the chain are rare, so authors keep fast edits
+nearly always.
+
 ## 3. Considered options
 
 - **Keep the trust through an edit, end it on a builder change (chosen).**
   Fast edits, and a deploy can't silently change many definitions.
 - **Wait for the check after every edit.** Safest, but each edit re-indexes the
   definition's cards in the browser while its author waits.
+- **Keep the trust through an edit that changes the chain.** Edits stay fast
+  for every definition, but an unconfirmed chain decides access until the
+  check.
 - **Tie a verdict to the `modules` entry it checked.** Every cache clear and
   deploy would undo every verdict, though nothing changed.
 - **Hash each definition's own sources rather than the module's.** The resolver
