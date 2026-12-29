@@ -683,6 +683,61 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a file converted again after somebody put it back counts only from then on', async function (assert) {
+    await reportAndRelease();
+    let changed = (path: string) => ({ path, from: 'before', to: 'after' });
+    let rewrote = (module: string, field: string) => ({
+      module,
+      definition: 'Plant',
+      field,
+      differsWhenEmpty: [],
+    });
+    let again = {
+      at: CONVERSION.at + 1,
+      revision: 'r9',
+      previousRevision: 'r8',
+      files: [changed('plant.gts')],
+      fields: [rewrote('plant.gts', 'title')],
+      reconverted: ['plant.gts'],
+    };
+    let first = {
+      at: CONVERSION.at,
+      revision: 'r2',
+      previousRevision: 'r1',
+      files: [changed('plant.gts')],
+      fields: [rewrote('plant.gts', 'title'), rewrote('plant.gts', 'label')],
+    };
+    let conversion = async () => {
+      let { revertTo, files, fields } = (await reportFor(OWNER)).conversion!;
+      return { revertTo, files, fields: fields.map(({ field }) => field) };
+    };
+
+    await markApplied([first, again]);
+    assert.deepEqual(await conversion(), {
+      revertTo: 'r8',
+      files: ['plant.gts'],
+      fields: ['title'],
+    });
+
+    await markApplied([
+      {
+        ...first,
+        files: [changed('plant.gts'), changed('label.gts')],
+        fields: [...first.fields, rewrote('label.gts', 'text')],
+      },
+      again,
+    ]);
+    assert.deepEqual(
+      await conversion(),
+      {
+        revertTo: 'r1',
+        files: ['label.gts', 'plant.gts'],
+        fields: ['text', 'title'],
+      },
+      'the first conversion still has a file in place',
+    );
+  });
+
   test('a conversion that the history has not recorded yet has no revision to revert to', async function (assert) {
     await reportAndRelease();
     await markApplied([{ at: CONVERSION.at }]);

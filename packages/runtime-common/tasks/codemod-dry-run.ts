@@ -166,6 +166,9 @@ export interface AppliedCodemod {
     field: string;
     differsWhenEmpty: FieldReport['differsWhenEmpty'];
   }[];
+  // The files somebody had put back after an earlier commit and this one
+  // converted again, by path. Nothing earlier commits did to them still stands.
+  reconverted?: string[];
   // Set on a commit that only added helpers, for the fields of this other realm.
   forRealm?: string;
   // Set when an operator waived the notice period and it wasn't over.

@@ -19,6 +19,7 @@ import {
   type Realm,
 } from '@cardstack/runtime-common';
 import type { RealmReport } from '@cardstack/runtime-common/codemod/realm-report';
+import { codemodReport } from '@cardstack/runtime-common/codemod-notices';
 import { setCodemodVersion } from '@cardstack/runtime-common/indexer-version';
 import {
   CODEMOD_APPLY_CONCURRENCY_GROUP,
@@ -548,6 +549,24 @@ module(basename(import.meta.filename), function (hooks) {
     let last = await row(GARDEN);
     assert.deepEqual(last.reverted, []);
     assert.strictEqual(last.applied.length, 2);
+    let { conversion } = codemodReport(
+      {
+        report: last.report!,
+        applied: last.applied,
+        reverted: last.reverted,
+        reportReleasedAt: 0,
+        noticeReleasedAt: null,
+        dryRunAt: 0,
+      },
+      () => true,
+      0,
+    );
+    assert.ok(last.applied[1].previousRevision);
+    assert.strictEqual(
+      conversion!.revertTo,
+      last.applied[1].previousRevision,
+      'undoing it keeps what its owner did after undoing the first conversion',
+    );
   });
 
   test('converts a file as its owner left it, whether edited after the dry run or as the commit is made', async function (assert) {

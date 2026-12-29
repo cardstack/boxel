@@ -82,6 +82,9 @@ export interface AppliedCodemod {
     module: string;
     definition: string;
   } & Pick<FieldReport, 'field' | 'differsWhenEmpty'>)[];
+  // The files somebody had put back after an earlier commit and this one
+  // converted again, by path.
+  reconverted?: string[];
   // Set when the commit only added helpers that another realm's fields call.
   forRealm?: string;
 }
@@ -264,17 +267,15 @@ export function codemodReport(
       needsPerson: isCommented(reason, isOwn),
     };
   };
-  let conversions = conversionsOf(applied);
+  let conversions = standingConversions(applied, reverted);
   let newest = conversions.at(-1);
-  let putBack = new Set(reverted);
   let firstStanding = conversions.find(
-    ({ files }) => !files || files.some(({ path }) => !putBack.has(path)),
+    ({ files }) => !files || files.length > 0,
   );
-  // A field converted again, after somebody put its file back, counts once.
+  // A field that two conversions rewrote counts once.
   let fields = new Map(
     conversions
       .flatMap(({ fields }) => fields ?? [])
-      .filter(({ module }) => !putBack.has(module))
       .map((field) => [
         JSON.stringify([field.module, field.definition, field.field]),
         field,
@@ -298,7 +299,7 @@ export function codemodReport(
                 (files ?? []).map(({ path }) => path),
               ),
             ),
-          ].filter((path) => !putBack.has(path)),
+          ],
           fields: [...fields.values()].map(
             ({ module, definition, field, differsWhenEmpty }) => ({
               module: `${report.realm}${module}`,
@@ -440,6 +441,27 @@ export function mayBeConverted({
 
 function conversionsOf(applied: AppliedCodemod[]): AppliedCodemod[] {
   return applied.filter(({ forRealm }) => !forRealm);
+}
+
+// The realm's conversions, each with only the files and fields that nobody has
+// put back since. A file converted again counts from then on, so an earlier
+// conversion no longer has it.
+function standingConversions(
+  applied: AppliedCodemod[],
+  reverted: string[],
+): AppliedCodemod[] {
+  let putBack = new Set(reverted);
+  let standing: AppliedCodemod[] = [];
+  for (let conversion of conversionsOf(applied).reverse()) {
+    let { files, fields, reconverted = [] } = conversion;
+    standing.unshift({
+      ...conversion,
+      files: files?.filter(({ path }) => !putBack.has(path)),
+      fields: fields?.filter(({ module }) => !putBack.has(module)),
+    });
+    reconverted.forEach((path) => putBack.add(path));
+  }
+  return standing;
 }
 
 function ownModulesOf({ files }: RealmReport): (module: string) => boolean {

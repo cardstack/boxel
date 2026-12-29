@@ -532,7 +532,7 @@ class Conversion {
         outcome,
         ...(isLast ? { leftOut: conflicts.toJSON() } : {}),
       });
-      let { files, report } = await this.#read(
+      let { files, report, putBack } = await this.#read(
         realm,
         isLast ? conflicts : new FilesByRealm(),
       );
@@ -551,7 +551,14 @@ class Conversion {
           realm,
           target,
           toWrite,
-          target === this.#realmURL ? convertedFields(realm, report) : [],
+          target === this.#realmURL
+            ? {
+                fields: convertedFields(realm, report),
+                reconverted: toWrite.flatMap(({ path }) =>
+                  putBack.has(path) ? [path] : [],
+                ),
+              }
+            : { fields: [], reconverted: [] },
           written,
         );
         if (changed.length > 0) {
@@ -571,13 +578,15 @@ class Conversion {
   // those its owner put back, the `unsettled` ones, or any that relies on an
   // unsettled one. A field whose helper would go in one of them stays
   // JavaScript, since the codemod only reads a file it isn't given to convert.
+  //
+  // `putBack` in the answer holds the files the owner put back, less those this
+  // job has converted again.
   async #read(realm: CodemodRealm, unsettled: FilesByRealm) {
     let { dbAdapter } = this.#taskArgs;
     let { applied, reverted } = await codemodHistory(dbAdapter, this.#realmURL);
+    let putBack = await realm.revertedFiles(applied, reverted);
     let leave = new Set([
-      ...(this.#batch.include_reverted
-        ? []
-        : await realm.revertedFiles(applied, reverted)),
+      ...(this.#batch.include_reverted ? [] : putBack),
       ...unsettled.in(this.#realmURL),
     ]);
     let open = await realmsOpenToHelpers(dbAdapter, this.#realmURL, {
@@ -594,7 +603,11 @@ class Conversion {
         reliesOn.some((file) => unsettled.has(file)),
       );
       if (relying.length === 0) {
-        return conversion;
+        let written = this.#writtenIn(applied);
+        return {
+          ...conversion,
+          putBack: new Set(putBack.filter((path) => !written.has(path))),
+        };
       }
       for (let { realmURL, path } of relying) {
         if (realmURL === this.#realmURL) {
@@ -626,7 +639,10 @@ class Conversion {
     realm: CodemodRealm,
     realmURL: string,
     files: FileToWrite[],
-    fields: AppliedCodemod['fields'],
+    {
+      fields,
+      reconverted,
+    }: { fields: AppliedCodemod['fields']; reconverted: string[] },
     written: FileToWrite[],
   ): Promise<FileInRealm[]> {
     if (files.length === 0) {
@@ -661,6 +677,7 @@ class Conversion {
         to: computeContentHash(content),
       })),
       fields,
+      ...(reconverted.length > 0 ? { reconverted } : {}),
       ...(realmURL === this.#realmURL ? {} : { forRealm: this.#realmURL }),
       ...(isWaived ? { noticeWaived: true } : {}),
     };
@@ -784,6 +801,15 @@ class Conversion {
     throw new Error('unreachable');
   }
 
+  // The files of `applied` that this job's own commits changed.
+  #writtenIn(applied: AppliedCodemod[]): Set<string> {
+    return new Set(
+      applied
+        .filter(({ jobId }) => jobId === this.#watcher.jobId)
+        .flatMap(({ files }) => files.map(({ path }) => path)),
+    );
+  }
+
   // Replaces the realm's report with what is left in it now.
   async #storeReport(): Promise<void> {
     let { dbAdapter } = this.#taskArgs;
@@ -794,11 +820,7 @@ class Conversion {
         dbAdapter,
         this.#realmURL,
       );
-      let written = new Set(
-        applied
-          .filter(({ jobId }) => jobId === this.#watcher.jobId)
-          .flatMap(({ files }) => files.map(({ path }) => path)),
-      );
+      let written = this.#writtenIn(applied);
       await query(dbAdapter, [
         'UPDATE realm_codemods SET reverted =',
         param(JSON.stringify(reverted.filter((path) => !written.has(path)))),

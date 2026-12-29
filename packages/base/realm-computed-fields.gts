@@ -23,6 +23,7 @@ import SwitchSubmodeTool from '@cardstack/boxel-host/tools/switch-submode';
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
+import { guidFor } from '@ember/object/internals';
 import GlimmerComponent from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 import { restartableTask, task } from 'ember-concurrency';
@@ -128,6 +129,9 @@ class ReportView {
   private get leftovers() {
     let toChange = new Notes();
     let waiting = new Notes();
+    // Each place the conversion leaves a comment on, once: a file that holds
+    // the cause of several rows is one place.
+    let commented = new Set<string>();
     let places = [
       ...this.report.definitions.flatMap(({ module, definition, left }) =>
         left.map((leftover) => ({
@@ -136,15 +140,23 @@ class ReportView {
           title: leftover.field
             ? `${definition}.${leftover.field}`
             : definition,
+          isWholeFile: false,
         })),
       ),
       ...this.report.outsideDefinitions.map(({ module, ...leftover }) => ({
         module,
         leftover,
         title: this.name(module),
+        isWholeFile: true,
       })),
     ];
-    for (let { module, leftover, title } of places) {
+    for (let { module, leftover, title, isWholeFile } of places) {
+      if (leftover.needsPerson) {
+        commented.add(
+          leftover.because?.module ??
+            (isWholeFile ? module : `${module}#${title}`),
+        );
+      }
       (leftover.needsPerson ? toChange : waiting).add(
         leftover.code,
         leftover.message,
@@ -174,7 +186,11 @@ class ReportView {
         },
       );
     }
-    return { toChange: toChange.all, waiting: waiting.all };
+    return {
+      toChange: toChange.all,
+      waiting: waiting.all,
+      commentCount: commented.size,
+    };
   }
 
   get toChange(): Note[] {
@@ -186,7 +202,7 @@ class ReportView {
   }
 
   get toChangeCount(): number {
-    return placesIn(this.toChange);
+    return this.commentCount + this.report.unread.length;
   }
 
   get waitingCount(): number {
@@ -293,7 +309,7 @@ class ReportView {
 
   // How many places the conversion leaves a comment on.
   private get commentCount(): number {
-    return placesIn(this.toChange.filter(({ id }) => id !== UNREAD));
+    return this.leftovers.commentCount;
   }
 
   // Whether the conversion has anything to do before code elsewhere changes.
@@ -393,10 +409,6 @@ class ReportView {
   }
 }
 
-function placesIn(notes: Note[]): number {
-  return notes.reduce((sum, { places }) => sum + places.length, 0);
-}
-
 function distinctPlacesIn(notes: Note[]): number {
   return new Set(notes.flatMap(({ places }) => places.map(({ id }) => id)))
     .size;
@@ -442,25 +454,32 @@ interface PlacesSignature {
 class Places extends GlimmerComponent<PlacesSignature> {
   @tracked private isWhole = false;
 
+  private listId = `${guidFor(this)}-places`;
+
   private get shown(): Place[] {
     return this.isWhole
       ? this.args.places
       : this.args.places.slice(0, FIRST_ROWS);
   }
 
-  private get hasMore(): boolean {
-    return this.shown.length < this.args.places.length;
+  private get isLong(): boolean {
+    return this.args.places.length > FIRST_ROWS;
   }
 
-  private showAll = () => {
-    this.isWhole = true;
+  private toggle = () => {
+    this.isWhole = !this.isWhole;
   };
 
   private rowLabel = (place: Place) => place.title;
 
   <template>
     <div class='places'>
-      <List @items={{this.shown}} @label={{@label}} @rowLabel={{this.rowLabel}}>
+      <List
+        id={{this.listId}}
+        @items={{this.shown}}
+        @label={{@label}}
+        @rowLabel={{this.rowLabel}}
+      >
         <:item as |place|>
           <Item
             @title={{place.title}}
@@ -485,17 +504,25 @@ class Places extends GlimmerComponent<PlacesSignature> {
           </Item>
         </:item>
       </List>
-      {{#if this.hasMore}}
+      {{! One button for both, so focus stays on it as the list grows and
+          shrinks. }}
+      {{#if this.isLong}}
         <Button
           class='more'
           @size='s'
           @tone='neutral'
           @appearance='plain'
-          {{on 'click' this.showAll}}
+          aria-controls={{this.listId}}
+          aria-expanded={{if this.isWhole 'true' 'false'}}
+          {{on 'click' this.toggle}}
           data-test-codemod-show-all
         >
-          Show all
-          {{@places.length}}
+          {{#if this.isWhole}}
+            Show fewer
+          {{else}}
+            Show all
+            {{@places.length}}
+          {{/if}}
         </Button>
       {{/if}}
     </div>
@@ -594,16 +621,25 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
   @tracked private loadFailed = false;
   @tracked private openFailed = false;
 
+  private stopFollowing: (() => void) | undefined;
+
   private follow = modifier((element, [realm]: [string | undefined]) => {
     if (!realm || !isLiveRender(element)) {
       return;
     }
+    let reload = () => {
+      if (document.visibilityState === 'visible') {
+        this.load.perform(realm);
+      }
+    };
+    let interval = window.setInterval(reload, REREAD_MS);
+    document.addEventListener('visibilitychange', reload);
+    this.stopFollowing = () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', reload);
+    };
     this.load.perform(realm);
-    let interval = window.setInterval(
-      () => this.load.perform(realm),
-      REREAD_MS,
-    );
-    return () => window.clearInterval(interval);
+    return this.stopFollowing;
   });
 
   private load = restartableTask(async (realm: string) => {
@@ -631,6 +667,11 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
       } else if (status === 401 || status === 403 || status === 404) {
         this.view = undefined;
         this.loadFailed = false;
+        // The viewer doesn't administer the realm. After a 404 the reading goes
+        // on, since an administrator gets one until the report is released.
+        if (status === 403) {
+          this.stopFollowing?.();
+        }
       } else {
         this.loadFailed = true;
       }
@@ -765,7 +806,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                   {{#if summary.isInPlace}}
                     A comment starting with
                     <Code>@boxel-codemod</Code>
-                    marks each place.
+                    marks the code to change, in the file each row opens.
                   {{/if}}
                 </Paragraph>
                 <NoteList
@@ -892,8 +933,8 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                 {{#if summary.undoCommand}}
                   <Paragraph @size='md' @tone='muted'>
                     Run the command below with the Boxel CLI to put the whole
-                    workspace back to the last revision before the first
-                    rewrite. The command also undoes every later edit.
+                    workspace back to the last revision before the first rewrite
+                    still in place. The command also undoes every later edit.
                   </Paragraph>
                   <CodeBlock
                     @code={{summary.undoCommand}}
