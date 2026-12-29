@@ -80,14 +80,17 @@ module('Integration | text-input-validator', function (hooks) {
 
   test('when user fills field with invalid values, the input box should show invalid state', async function (assert) {
     await fillIn(
-      '[data-test-field="someBigInt"] [data-test-boxel-input]',
+      '[data-test-field="someBigInt"] [data-test-big-integer-input]',
       'a-string-text',
     );
     assert
       .dom(
-        '[data-test-field="someBigInt"] [data-test-boxel-input-error-message]',
+        '[data-test-field="someBigInt"] [data-test-pretui-text-control-error]',
       )
-      .hasText('Not a valid big int');
+      .hasText('Enter a whole number, such as 42.');
+    assert
+      .dom('[data-test-field="someBigInt"] [aria-live="polite"]')
+      .hasText('Enter a whole number, such as 42.', 'the error is announced');
     assert
       .dom('[data-test-field="someBigInt"] input[aria-invalid="true"]')
       .exists();
@@ -95,18 +98,18 @@ module('Integration | text-input-validator', function (hooks) {
 
   test('when user starts typing adding wrong input to the correct input, the input box should show invalid state and error message', async function (assert) {
     await fillIn(
-      '[data-test-field="someBigInt"] [data-test-boxel-input]',
+      '[data-test-field="someBigInt"] [data-test-big-integer-input]',
       '1000000',
     );
     await typeIn(
-      '[data-test-field="someBigInt"] [data-test-boxel-input]',
+      '[data-test-field="someBigInt"] [data-test-big-integer-input]',
       'extra',
     );
     assert
       .dom(
-        '[data-test-field="someBigInt"] [data-test-boxel-input-error-message]',
+        '[data-test-field="someBigInt"] [data-test-pretui-text-control-error]',
       )
-      .hasText('Not a valid big int');
+      .hasText('Enter a whole number, such as 42.');
     assert
       .dom('[data-test-field="someBigInt"] input[aria-invalid="true"]')
       .exists();
@@ -114,11 +117,11 @@ module('Integration | text-input-validator', function (hooks) {
 
   test('if json contains undeserializable values, the input box should show empty input box', async function (assert) {
     assert
-      .dom('[data-test-field="anotherBigInt"] [data-test-boxel-input]')
+      .dom('[data-test-field="anotherBigInt"] [data-test-big-integer-input]')
       .hasText('');
     assert
       .dom(
-        '[data-test-field="anotherBigInt"] [data-test-boxel-input-error-message]',
+        '[data-test-field="anotherBigInt"] [data-test-pretui-text-control-error]',
       )
       .doesNotExist();
     assert
@@ -132,14 +135,14 @@ module('Integration | text-input-validator', function (hooks) {
       assert.ok(false, 'does not save wrong input');
     });
     await fillIn(
-      '[data-test-field="anotherBigInt"] [data-test-boxel-input]',
+      '[data-test-field="anotherBigInt"] [data-test-big-integer-input]',
       'invalid-big-int',
     );
     assert
       .dom(
-        '[data-test-field="anotherBigInt"] [data-test-boxel-input-error-message]',
+        '[data-test-field="anotherBigInt"] [data-test-pretui-text-control-error]',
       )
-      .hasText('Not a valid big int');
+      .hasText('Enter a whole number, such as 42.');
     assert
       .dom('[data-test-field="anotherBigInt"] input[aria-invalid="true"]')
       .exists();
@@ -155,13 +158,13 @@ module('Integration | text-input-validator', function (hooks) {
       assert.strictEqual(json.data.attributes?.someBigInt, '333');
     });
     await fillIn(
-      '[data-test-field="someBigInt"] [data-test-boxel-input]',
+      '[data-test-field="someBigInt"] [data-test-big-integer-input]',
       '333',
     );
     assert.dom('[data-test-field="someBigInt"] input').hasValue('333');
     assert
       .dom(
-        '[data-test-field="someBigInt"] [data-test-boxel-input-error-message]',
+        '[data-test-field="someBigInt"] [data-test-pretui-text-control-error]',
       )
       .doesNotExist();
     assert
@@ -171,7 +174,7 @@ module('Integration | text-input-validator', function (hooks) {
 
   test('when user starts with empty field, the input box should NOT show invalid state', async function (assert) {
     // 'when user starts typing inserting correct input, the input box should show valid state',
-    await focus('[data-test-field="someBigInt"] [data-test-boxel-input]');
+    await focus('[data-test-field="someBigInt"] [data-test-big-integer-input]');
     assert
       .dom('[data-test-field="someBigInt"] input[aria-invalid="true"]')
       .doesNotExist();
@@ -181,7 +184,7 @@ module('Integration | text-input-validator', function (hooks) {
     //a use case for this test is for exmplae, populating the fields with valid values once the user hits a button "fill in"
     const cardId = `${testRealmURL}Sample/1`;
     assert
-      .dom('[data-test-field="someBigInt"] [data-test-boxel-input]')
+      .dom('[data-test-field="someBigInt"] [data-test-big-integer-input]')
       .hasNoValue();
     let card = await realm.realmIndexQueryEngine.cardDocument(new URL(cardId));
     if (card?.type !== 'doc' || !card.doc.data.attributes) {
@@ -193,7 +196,7 @@ module('Integration | text-input-validator', function (hooks) {
     await realm.write('Sample/1.json', JSON.stringify(card.doc));
     await settled();
     assert
-      .dom('[data-test-field="someBigInt"] [data-test-boxel-input]')
+      .dom('[data-test-field="someBigInt"] [data-test-big-integer-input]')
       .hasValue('444');
 
     card = await realm.realmIndexQueryEngine.cardDocument(new URL(cardId));
@@ -202,66 +205,75 @@ module('Integration | text-input-validator', function (hooks) {
     }
     assert.strictEqual(card.doc.data.attributes?.someBigInt, '444');
     assert
-      .dom('[data-test-field="someBigInt"] [data-test-boxel-input]')
+      .dom('[data-test-field="someBigInt"] [data-test-big-integer-input]')
       .hasValue('444');
   });
 
   test('number input validation gymnastics', async function (assert) {
-    await fillIn('[data-test-field="someNumber"] [data-test-boxel-input]', '');
+    await fillIn('[data-test-field="someNumber"] [data-test-number-input]', '');
     assert
       .dom(
-        '[data-test-field="someNumber"] [data-test-boxel-input-error-message]',
+        '[data-test-field="someNumber"] [data-test-pretui-text-control-error]',
       )
       .doesNotExist();
     assert
-      .dom('[data-test-field="someNumber"] [data-test-boxel-input]')
-      .hasText('');
-
-    await fillIn('[data-test-field="someNumber"] [data-test-boxel-input]', '-');
-    assert
-      .dom(
-        '[data-test-field="someNumber"] [data-test-boxel-input-error-message]',
-      )
-      .hasText('Input must be a valid number.');
+      .dom('[data-test-field="someNumber"] [data-test-number-input]')
+      .hasNoValue();
 
     await fillIn(
-      '[data-test-field="someNumber"] [data-test-boxel-input]',
+      '[data-test-field="someNumber"] [data-test-number-input]',
+      '-',
+    );
+    assert
+      .dom(
+        '[data-test-field="someNumber"] [data-test-pretui-text-control-error]',
+      )
+      .hasText('Input must be a valid number.');
+    assert
+      .dom('[data-test-field="someNumber"] [aria-live="polite"]')
+      .hasText('Input must be a valid number.', 'the error is announced');
+
+    await fillIn(
+      '[data-test-field="someNumber"] [data-test-number-input]',
       '-3',
     );
     assert
       .dom(
-        '[data-test-field="someNumber"] [data-test-boxel-input-error-message]',
+        '[data-test-field="someNumber"] [data-test-pretui-text-control-error]',
       )
       .doesNotExist();
 
     await fillIn(
-      '[data-test-field="someNumber"] [data-test-boxel-input]',
+      '[data-test-field="someNumber"] [data-test-number-input]',
       '-3.',
     );
     assert
       .dom(
-        '[data-test-field="someNumber"] [data-test-boxel-input-error-message]',
+        '[data-test-field="someNumber"] [data-test-pretui-text-control-error]',
       )
       .hasText('Input cannot end with a decimal point.');
     await fillIn(
-      '[data-test-field="someNumber"] [data-test-boxel-input]',
+      '[data-test-field="someNumber"] [data-test-number-input]',
       '-3.6',
     );
     assert
       .dom(
-        '[data-test-field="someNumber"] [data-test-boxel-input-error-message]',
+        '[data-test-field="someNumber"] [data-test-pretui-text-control-error]',
       )
       .doesNotExist();
-    await fillIn('[data-test-field="someNumber"] [data-test-boxel-input]', '');
+    await fillIn('[data-test-field="someNumber"] [data-test-number-input]', '');
     assert
       .dom(
-        '[data-test-field="someNumber"] [data-test-boxel-input-error-message]',
+        '[data-test-field="someNumber"] [data-test-pretui-text-control-error]',
       )
       .doesNotExist();
-    await fillIn('[data-test-field="someNumber"] [data-test-boxel-input]', '1');
+    await fillIn(
+      '[data-test-field="someNumber"] [data-test-number-input]',
+      '1',
+    );
     assert
       .dom(
-        '[data-test-field="someNumber"] [data-test-boxel-input-error-message]',
+        '[data-test-field="someNumber"] [data-test-pretui-text-control-error]',
       )
       .doesNotExist();
   });

@@ -14,6 +14,7 @@ import {
 } from './constants.ts';
 import {
   asBxl,
+  caughtFallback,
   distinctDifferences,
   inSourceOrder,
   omittedGiven,
@@ -451,6 +452,7 @@ export class HelperTranslator {
       helpers,
       constants: [...constants.values()],
       differences: distinctDifferences(differences),
+      ...caughtFallback(body.fallbacks),
     };
   }
 

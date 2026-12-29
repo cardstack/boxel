@@ -300,6 +300,11 @@ async function createResultCard(
           ...(a?.coldPromptTokens !== undefined
             ? [`cold prompt ${a.coldPromptTokens} tokens`]
             : []),
+          ...(a?.turnEndings?.length
+            ? [
+                `${a.turnEndings.filter((e) => e.asks).length} of ${a.turnEndings.length} replies that handed the turn back (realm.ask questions included) asked the user or offered the next step`,
+              ]
+            : []),
           ...(result.cardRendered
             ? [`rendered ${result.cardRendered} in the ${result.renderedIn}`]
             : []),

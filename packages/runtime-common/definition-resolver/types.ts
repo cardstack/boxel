@@ -14,6 +14,7 @@ import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { SerializerName } from '../serializers/names.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import type { TranslatorReasonCode } from '../translator/reasons.ts';
+import type { CaughtFallback } from '../translator/translate.ts';
 
 // The resolved definition: the second of the two layers of a module
 // definition, compiled from the module IR of its module and of the modules it
@@ -45,6 +46,10 @@ export interface ResolvedDefinition extends Definition {
   // Absent when no class it adopts from declares one, which only `BaseDef`
   // and a class that extends it directly can lack.
   icon?: ResolvedIcon;
+  // The name of the declared capture that feeds a card's thumbnail, among the
+  // `static captures` of the class and of those it adopts from. Absent when
+  // none does, and when more than one does, which the card API refuses.
+  thumbnailCapture?: string;
   // Which indexer handles the definition's cards. The resolver always says
   // `browser`.
   route: 'node' | 'browser';
@@ -77,6 +82,9 @@ export interface ComputedField {
   // parameters included. `''` is the card itself.
   reads: string[];
   tainted?: Taint;
+  // On a formula the translator gave, present when a `catch` in the
+  // JavaScript returns something where the formula gives `null`.
+  caught?: CaughtFallback;
 }
 
 // Why the indexer skips a computed field without running it: its value depends

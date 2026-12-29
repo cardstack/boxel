@@ -26,6 +26,7 @@ import type {
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { RunTokenContext } from '@cardstack/runtime-common/run-token';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
+import { MCP_RESOURCE_PATH } from '../lib/request-telemetry.ts';
 
 // The requester an OAuth access token's verified caller is, or a tab token's,
 // which is the OAuth caller its grant names. The ceiling is what the
@@ -37,10 +38,10 @@ import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 // grant's creation: the caller's revocation is its grant's, applied by the
 // provider's lookup on every request (ADR 021 §1.9), never the session
 // cutoff. The grant is the one the lookup found: a capture's tab tokens are
-// bound to it.
+// bound to it. A token for `/mcp` makes a connector caller.
 export function requesterFromOAuthCaller(
   caller: OAuthCaller,
-  resource: { scopes: readonly OAuthScope[] },
+  resource: { id: string; scopes: readonly OAuthScope[] },
   tab?: { purpose: OAuthTabPurpose },
 ): UserRequester {
   let scopeCeiling = realmPermissionCeiling(resource.scopes, caller.scopes);
@@ -61,6 +62,9 @@ export function requesterFromOAuthCaller(
       scopes: caller.scopes,
       grant: { id: caller.grantId, userId: caller.userId },
       resourceScopes: resource.scopes,
+      ...(new URL(resource.id).pathname === MCP_RESOURCE_PATH
+        ? { connector: true as const }
+        : {}),
     },
     limits,
   };

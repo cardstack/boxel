@@ -141,8 +141,7 @@ export async function buildDefinitionEntry(
     // missing is a 500. A 404 that names no dep would tell the lookup that
     // the module being built doesn't exist.
     let culprit = reached.get(depFor(error.module) ?? '');
-    let status = culprit === 'missing' ? 404 : culprit?.parseError ? 406 : 500;
-    return errorEntry(error.message, status);
+    return errorEntry(error.message, failureStatus(culprit));
   }
   // Every definition of the module is built from all it reached, so each
   // records the same sources: the realms' in one hash, and the base realm's,
@@ -177,6 +176,12 @@ export async function buildDefinitionEntry(
     }
   }
   return { status: 'ready', definitions, deps: deps() };
+}
+
+// The status of the error a definition gets for what was found at the module at
+// fault.
+export function failureStatus(culprit: ModuleIR | 'missing' | undefined) {
+  return culprit === 'missing' ? 404 : culprit?.parseError ? 406 : 500;
 }
 
 // The adoption chain recorded beside a definition, from the type itself to the

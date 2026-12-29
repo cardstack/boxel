@@ -1712,6 +1712,52 @@ export class Bare extends BaseDef {}
       });
     });
 
+    test('names the capture that feeds the thumbnail, inherited ones included', async function (assert) {
+      let files = {
+        'a.gts': `
+${CARD_API}
+export class Plain extends CardDef {}
+export class Poster extends CardDef {
+  static captures = { hero: { width: 1, height: 1, useAsThumbnail: true }, og: { width: 1, height: 1 } };
+}
+export class Inherits extends Poster { static captures = { extra: { width: 1, height: 1 } }; }
+export class Clears extends Poster { static captures = { hero: { width: 1, height: 1 } }; }
+export class Moves extends Poster {
+  static captures = { hero: { width: 1, height: 1 }, og: { width: 1, height: 1, useAsThumbnail: true } };
+}
+export class Two extends Poster { static captures = { og: { width: 1, height: 1, useAsThumbnail: true } }; }
+export class Unread extends Poster { static captures = shared; }
+`,
+      };
+      let captures: Record<string, unknown> = {};
+      for (let name of [
+        'Plain',
+        'Poster',
+        'Inherits',
+        'Clears',
+        'Moves',
+        'Two',
+      ]) {
+        captures[name] = (
+          await resolveOne(files, 'a.gts', name)
+        ).thumbnailCapture;
+      }
+      assert.deepEqual(captures, {
+        Plain: undefined,
+        Poster: 'hero',
+        Inherits: 'hero',
+        Clears: undefined,
+        Moves: 'og',
+        Two: undefined,
+      });
+      assert.deepEqual(
+        reasonsOf(await resolveOne(files, 'a.gts', 'Unread')).map(
+          ({ code }) => code,
+        ),
+        ['non-literal-captures'],
+      );
+    });
+
     test('names the base realm class whose JavaScript computes a field', async function (assert) {
       let files = {
         'a.gts': `
@@ -2347,6 +2393,7 @@ export class Odd extends BoxelIcon { @field name = contains(StringField); }
               typeName: _typeName,
               serializerName: _serializerName,
               icon: _icon,
+              thumbnailCapture: _thumbnailCapture,
               route: _route,
               translation: _translation,
               helpers: _helpers,

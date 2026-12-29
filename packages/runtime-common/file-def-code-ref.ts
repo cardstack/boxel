@@ -1,10 +1,20 @@
 import { baseFileRef, baseRRI } from './constants.ts';
 import { canonicalModuleKey } from './code-ref.ts';
 import type { CodeRef, ResolvedCodeRef } from './code-ref.ts';
-import { lastSegmentOfIdentifier, rri } from './realm-identifiers.ts';
+import { rri } from './realm-identifiers.ts';
 import type { RealmResourceIdentifier } from './realm-identifiers.ts';
 import { resolveRRIReference } from './url.ts';
+import {
+  extensionOfIdentifier,
+  extensionOfName,
+} from './file-name-extension.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
+
+export {
+  extensionOfIdentifier,
+  extensionOfName,
+  nameWithoutExtension,
+} from './file-name-extension.ts';
 
 // Base modules are spelled in the `@cardstack/base/` prefix form, the form
 // `baseFileRef` and `identifyCard` use, so a stamped ref never depends on
@@ -104,30 +114,6 @@ export function isFileDefCodeRef(
     }
   }
   return false;
-}
-
-// The extension of a file's last path segment as the tables here key on it:
-// lowercase with the leading dot, or '' for none. A leading dot alone
-// (`.gitignore`) names a file, not an extension.
-export function extensionOfName(name: string): string {
-  let dot = name.lastIndexOf('.');
-  return dot <= 0 ? '' : name.slice(dot).toLowerCase();
-}
-
-// A file name without the extension `extensionOfName` reads from it.
-export function nameWithoutExtension(name: string): string {
-  let dot = name.lastIndexOf('.');
-  return dot <= 0 ? name : name.slice(0, dot);
-}
-
-// The extension of an identifier's last path segment, in either form, as
-// `extensionOfName` spells it. An identifier that ends in a slash names a
-// directory, so it has no extension.
-export function extensionOfIdentifier(identifier: string): string {
-  let path = identifier.split(/[?#]/, 1)[0];
-  return path.endsWith('/')
-    ? ''
-    : extensionOfName(lastSegmentOfIdentifier(path));
 }
 
 function extensionOf(url: URL): string {

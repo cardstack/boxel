@@ -741,6 +741,15 @@ module(basename(import.meta.filename), function () {
           ],
         },
       );
+      assert.deepEqual(
+        compare(browser, {
+          ...nulled,
+          searchDoc: {},
+          nulledFields: reported,
+        }).differences.map((d) => d.code),
+        ['fallback-null', 'fallback-null'],
+        'a search doc may leave the value out',
+      );
       assert.strictEqual(
         compare(browser, nulled).verdict,
         'mismatch',

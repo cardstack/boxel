@@ -275,6 +275,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           scopes,
           oauthCaller,
           requester: requesterFromOAuthCaller(oauthCaller, mcp),
+          callId: 'test-call',
         };
       };
       let access = inProcessRealmAccess(

@@ -94,6 +94,10 @@ const REJECTED = {
     export class Invoice extends CardDef {
       «static icon = makeIcon();»
     }`,
+  'non-literal-captures': `
+    export class Invoice extends CardDef {
+      «static captures = CAPTURES;»
+    }`,
   'serializer-override': `
     export class EmailField extends FieldDef {
       «static [queryableValue](value) {

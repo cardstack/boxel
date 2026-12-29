@@ -1552,6 +1552,50 @@ export class List extends CardDef {
     ]);
   });
 
+  test("names a field that is null where the JavaScript's catch returns a fallback", async function (assert) {
+    let modules = {
+      'contact.gts': `
+import { CardDef, FieldDef, StringField, field, contains, containsMany } from '@cardstack/base/card-api';
+class Address extends FieldDef {
+  @field city = contains(StringField);
+  @field shout = contains(StringField, {
+    computeVia: function (this: Address) { try { return this.city.toUpperCase(); } catch { return 'NOWHERE'; } },
+  });
+}
+export class Contact extends CardDef {
+  @field nick = contains(StringField);
+  @field addresses = containsMany(Address);
+  @field first = contains(StringField, {
+    computeVia: function (this: Contact) { try { return this.addresses[0].city; } catch { return 'No city'; } },
+  });
+  @field either = contains(StringField, {
+    computeVia: function (this: Contact) { try { return this.addresses[0].city; } catch { return 'No city for ' + this.nick; } },
+  });
+}
+`,
+    };
+    let rowOf = (attributes: Record<string, unknown>) =>
+      computeCardRow(
+        inputFor('a.json', card('./contact', 'Contact', attributes), modules),
+      );
+    let empty = await rowOf({ addresses: [] });
+    assert.deepEqual(empty.nulledFields, [
+      { field: 'first', reason: 'fallback-null', fallback: 'No city' },
+      { field: 'either', reason: 'fallback-null' },
+    ]);
+    assert.strictEqual(empty.serialized.data.attributes!.first, null);
+    assert.false('first' in empty.searchDoc, 'as for any value it lacks');
+    let listed = await rowOf({ addresses: [{ city: 'Oslo' }, { city: null }] });
+    assert.deepEqual(listed.nulledFields, [
+      {
+        field: 'addresses[1].shout',
+        reason: 'fallback-null',
+        fallback: 'NOWHERE',
+      },
+    ]);
+    assert.strictEqual(listed.searchDoc.first, 'Oslo');
+  });
+
   test('leaves out a computed field that depends on a query, without running it', async function (assert) {
     let { attributes } = await cellsOf('computeds/full.json');
     assert.false('similarCount' in attributes);

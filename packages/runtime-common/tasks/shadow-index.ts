@@ -65,7 +65,7 @@ export interface ShadowIndexResult extends JSONTypes.Object {
   uncommitted: string[];
 }
 
-// The reason every URL is `rejected` with until the Node producer exists:
+// The reason every URL is `rejected` with until the job runs the Node producer:
 // stage 1's plumbing records each URL it would check, so it can be observed
 // end to end before there is anything to compare.
 export const NODE_PRODUCER_UNAVAILABLE = 'node-producer-unavailable';

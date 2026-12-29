@@ -125,7 +125,7 @@ module('Acceptance | dashboard workspace', function (hooks) {
     assert.dom('[data-test-dashboard]').exists();
 
     await click(`[data-test-workspace-menu-trigger="${realmAURL}"]`);
-    await click('[data-test-boxel-menu-item-text="Favorite"]');
+    await click('[data-test-pretui-menu-item="Favorite"]');
 
     assert
       .dom('[data-test-favorites-list] [data-test-workspace="Workspace A"]')
@@ -141,8 +141,8 @@ module('Acceptance | dashboard workspace', function (hooks) {
     await visitOperatorMode({ workspaceChooserOpened: true });
     let trigger = `[data-test-workspace-menu-trigger="${realmAURL}"]`;
     await click(trigger);
-    let menu = find('[data-test-boxel-menu-item-text="Favorite"]')!.closest(
-      '[data-test-boxel-dropdown-content]',
+    let menu = find('[data-test-pretui-menu-item="Favorite"]')!.closest(
+      '[data-test-pretui-menu-panel]',
     ) as HTMLElement;
     let triggerTop = () => find(trigger)!.getBoundingClientRect().top;
     let menuTop = () => menu.getBoundingClientRect().top;
@@ -705,11 +705,14 @@ module('Acceptance | dashboard workspace', function (hooks) {
         await click(`[data-test-workspace-menu-trigger="${realmAURL}"]`);
 
         assert
-          .dom('[data-test-boxel-menu-item-text="Realm Settings"]')
+          .dom('[data-test-pretui-menu-item="Realm Settings"]')
           .exists('the menu itself is open');
         assert
           .dom(`[data-test-workspace-menu-footer="${realmAURL}"]`)
           .doesNotExist('no footer without a time to show');
+        assert
+          .dom('[data-test-pretui-menu-footer]')
+          .hasAttribute('hidden', '', 'the menu draws no empty footer');
       } finally {
         restore();
       }
@@ -856,7 +859,7 @@ module('Acceptance | dashboard workspace', function (hooks) {
       await visitOperatorMode({ workspaceChooserOpened: true });
 
       await click(`[data-test-workspace-menu-trigger="${realmBURL}"]`);
-      await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+      await click('[data-test-pretui-menu-item="Delete Workspace"]');
       await waitFor(`[data-test-delete-modal="${realmBURL}"]`);
       assert
         .dom('[data-test-delete-modal-workspace-url]')
@@ -864,7 +867,7 @@ module('Acceptance | dashboard workspace', function (hooks) {
       await click('[data-test-cancel-delete-button]');
 
       await click(`[data-test-workspace-menu-trigger="${realmBURL}"]`);
-      await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+      await click('[data-test-pretui-menu-item="Archive Workspace"]');
       await waitFor('[data-test-archive-modal-workspace-url]');
       assert
         .dom('[data-test-archive-modal-workspace-url]')

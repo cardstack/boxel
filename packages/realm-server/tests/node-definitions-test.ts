@@ -11,6 +11,7 @@ import {
   rri,
   shadowIndexPriority,
   Worker,
+  type CodeRef,
   type ErrorEntry,
   type ModuleDefinitionResult,
   type Prerenderer,
@@ -577,6 +578,55 @@ module(basename(import.meta.filename), function (hooks) {
       'the importing realm’s owner never reads it',
     );
     assert.deepEqual(patient?.definitions, {});
+  });
+
+  test('an index visit finds only the definitions its user may read', async function (assert) {
+    let source = `
+      import { contains, field, CardDef, FieldDef } from "@cardstack/base/card-api";
+      class Code extends FieldDef {}
+      class Kept extends CardDef {}
+      export class Secret extends Kept {
+        @field code = contains(Code);
+      }
+    `;
+    onFetch = async (url) =>
+      url === `${vault}secret.gts`
+        ? new Response(source, {
+            headers: { 'content-type': 'application/vnd.card+source' },
+          })
+        : url.startsWith(vault)
+          ? new Response('', { status: 404 })
+          : undefined;
+    let secret = { module: rri(`${vault}secret`), name: 'Secret' };
+    let refs: CodeRef[] = [
+      secret,
+      { type: 'fieldOf', card: secret, field: 'code' },
+      { type: 'ancestorOf', card: secret },
+    ];
+    // The owner's visit leaves an entry that a later lookup could find.
+    for (let user of [clinicOwner, '@reader:localhost']) {
+      let { lookup } = nodeDefinitions.definitionsFor(user);
+      for (let ref of refs) {
+        let read = await lookup(ref);
+        assert.true('definition' in read, `${user}: ${JSON.stringify(read)}`);
+      }
+    }
+    let { lookup } = nodeDefinitions.definitionsFor('@stranger:localhost');
+    for (let ref of refs) {
+      let read = await lookup(ref);
+      let label = 'type' in ref ? ref.type : 'an export';
+      let status = 'error' in read ? read.error.status : 'found';
+      assert.strictEqual(status, 404, label);
+    }
+    let unparsable = await nodeDefinitions.definitionsFor(clinicOwner).lookup({
+      type: 'ancestorOf',
+      card: { module: rri(`${clinic}unparsable`), name: 'Unparsable' },
+    });
+    assert.strictEqual(
+      'error' in unparsable ? unparsable.error.status : 'found',
+      406,
+      'a module that does not parse',
+    );
   });
 
   test('a module of a realm created since the last build is found', async function (assert) {

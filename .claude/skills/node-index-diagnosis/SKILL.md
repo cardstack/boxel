@@ -26,8 +26,10 @@ description: >-
   per card is; why a definition mismatched the browser-built one, or was
   rejected, and where; which definitions have no verdict yet; where a realm
   stands with the codemod, why the codemod left a definition unconverted, and how
-  to start a dry run. Until the Node producer exists every checked URL records
-  verdict `rejected` with reason `node-producer-unavailable`. For staging and
+  to start a dry run; where a slow Node row spent its time
+  (`diagnostics.nodeVisit`). Until the job runs the Node producer every
+  checked URL records verdict `rejected` with reason
+  `node-producer-unavailable`. For staging and
   production it layers on `aws-access` (AWS session, read-only database over
   SSM, Loki auth) and `tail-logs` (the Loki wrapper). Use when someone asks
   about the shadow indexer, `shadow_index` rows or jobs, definition parity,
@@ -40,7 +42,7 @@ description: >-
 
 **This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes, per-definition routing and readiness all get sections then.
 
-Until the Node producer exists, the job records every URL it checks as verdict `rejected` with reason `node-producer-unavailable`, so the plumbing can be observed end to end before there is anything to compare. A realm full of `rejected` rows is the expected state today, not a fault.
+Until the job runs the Node producer, the job records every URL it checks as verdict `rejected` with reason `node-producer-unavailable`, so the plumbing can be observed end to end before there is anything to compare. A realm full of `rejected` rows is the expected state today, not a fault.
 
 For staging and production, read `aws-access` first (the AWS session, the SSM port-forward to the read-only database as `claude_readonly_user`, the Loki auth); `tail-logs` wraps the Loki queries below. `shadow_index` and `shadow_definitions` are readable by `readonly_role` like every other public table.
 
@@ -170,7 +172,7 @@ The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the B
 
 What to know before reading them:
 
-- **The cost ratio is empty, and every row verdict is `rejected`, until the Node producer exists.**
+- **The cost ratio is empty, and every row verdict is `rejected`, until the job runs the Node producer.**
 - **The ratio counts `match` and `mismatch` only.** A timeout or a rejection has no cost to compare. It also needs a live card row to find the definition, so files and deleted cards drop out.
 - **Row panels take each URL's latest check in the range**, except those over time and on lag, which take every check. The definition and backlog panels ignore the time range: `shadow_definitions` keeps only the latest verdict.
 - **The backlog's Realm picker limits definitions, not cards.** `cards` counts cards of any realm. A rejected field definition shows 0 cards, because the card definitions using it are rejected too and carry the count.
@@ -178,6 +180,44 @@ What to know before reading them:
 - **`current` counts the definition verdicts that hold for a Node entry now in `modules`**: one with the hashes the verdict was checked against ("Which verdicts are current", below). A restart or a deploy drops it until the entries are built again, which changes no verdict. A definition the new version can build stays `rejected`, and its cards stay in the backlog, until a shadow job reaches its module again.
 - **A pass counts as run with the shadow on** when any part of it, from its enqueue to its end, overlaps a `shadow_index` job in the environment, from a minute before that job's enqueue until its worker finished. No table records the flag. A job no worker ever claimed counts only at its enqueue, so with the flag on and no shadow-index worker, passes read as off once jobs only join the waiting one: nothing is running to slow them.
 - **To judge a switch**, pick a range that spans it with like traffic on both sides; a busier day moves the overhead numbers too. `per_file` is `visitLoopMs / filesIndexed`, which leaves the queue out.
+
+## Where a slow Node row spent its time
+
+The Node producer (`NodeIndexVisitProducer`, `packages/runtime-common/node-indexer/index-visit.ts`) reports a breakdown of each file it visits as `diagnostics.nodeVisit` (`NodeIndexVisitTimings`). The browser's rows have none. No index pass or shadow job runs the producer yet, so no deployed row holds one; the parity test (`packages/realm-server/tests/node-index-visit-producer-test.ts`) is where to read one today.
+
+| Key                                  | Meaning                                                                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `totalMs`                            | From the start of the file's read to the row being ready                                                                             |
+| `fileReadMs`                         | Reading the file. `diagnostics.indexVisitReadMs` splits it                                                                           |
+| `definitionsMs`                      | Looking up definitions and the modules behind them                                                                                   |
+| `definitionHits`, `definitionMisses` | Definitions that were ready, from the cache or an earlier visit of the pass, and those the visit waited to have built                |
+| `evaluationMs`                       | Running the formulas of the card's computed fields, and of the linked cards' that it reads                                           |
+| `evaluations`, `memoHits`            | Computed fields evaluated, and reads of one that an earlier evaluation in the pass answered                                          |
+| `linksMs`, `linkLoads`               | Reading linked cards and files and checking the links nothing reads, and how many were read, without those an earlier visit had read |
+| `fileExtractMs`                      | The file row's extract                                                                                                               |
+
+The phases don't overlap: `linksMs` leaves out the linked cards' definitions, and `evaluationMs` leaves out the links and definitions a formula waited for. The rest of `totalMs` is reading the card's stored fields, serializing it, its search doc and its dependencies.
+
+For the rows an index pass writes with the Node producer, slowest first:
+
+```sql
+SELECT url, type,
+       (v->>'totalMs')::numeric AS total_ms, (v->>'fileReadMs')::numeric AS file_read_ms,
+       (v->>'definitionsMs')::numeric AS definitions_ms, v->>'definitionMisses' AS built,
+       (v->>'evaluationMs')::numeric AS evaluation_ms, v->>'evaluations' AS evaluations, v->>'memoHits' AS memo_hits,
+       (v->>'linksMs')::numeric AS links_ms, v->>'linkLoads' AS link_loads,
+       (v->>'fileExtractMs')::numeric AS file_extract_ms
+  FROM boxel_index, LATERAL (SELECT diagnostics->'nodeVisit' AS v) AS visit
+ WHERE realm_url = '<realmURL>' AND v IS NOT NULL
+ ORDER BY total_ms DESC LIMIT 20;
+```
+
+A card's `instance` and `file` rows come from one visit and hold the same breakdown. Read the largest phase:
+
+- **`definitionsMs` with `definitionMisses` above 0:** the pass's first card of a type pays for building its definitions. With 0 misses, the time went to reading definitions or modules the cache already held.
+- **`linksMs` with a high `linkLoads`:** the card's formulas or searchable routes read many cards. With a low count, one read was slow, which for a card on another server is a request to it.
+- **`evaluationMs`:** a formula is expensive, or many run. Evaluation runs on the worker's own thread, so other work there is in it too.
+- **None of them:** the card has many stored fields or a large search doc.
 
 ## Definition verdicts
 

@@ -337,6 +337,25 @@ import {
         },
       ],
     },
+    // a default joins a named import of its module outside the braces
+    {
+      code: `import { Country } from '@cardstack/base/country';
+export const field = [CountryField, Country];`,
+      output: `import CountryField, { Country } from '@cardstack/base/country';
+export const field = [CountryField, Country];`,
+      options: [
+        {
+          importMappings: {
+            CountryField: ['default', '@cardstack/base/country'],
+          },
+        },
+      ],
+      errors: [
+        {
+          message: rule.meta.messages['missing-card-api-import'],
+        },
+      ],
+    },
     {
       code: `import { FieldDef, field } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';

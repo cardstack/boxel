@@ -89,6 +89,9 @@ export const requestForwardDescriptor = {
     callers: 'user-or-run',
     // A forward reaches an outside endpoint, never a realm.
     reachesNoRealm: true,
+    // It spends the user's credits on a system key's endpoint, which no
+    // `/mcp` scope covers.
+    refusesConnector: true,
     messages: { run: { mismatch: 'Invalid token' } },
   },
 } as const satisfies ServerDescriptor<'user-or-run'>;

@@ -60,8 +60,8 @@ export interface CardDeps {
 }
 
 // The rules a tab writes a search doc by. The browser records it as a
-// dependency of every card.
-const SEARCHABLE_MODULE = '@cardstack/base/searchable';
+// dependency of every card it writes one for.
+export const SEARCHABLE_MODULE = '@cardstack/base/searchable';
 
 // Computes what a card's row depends on, given every link target the row's
 // values were read from and those of its other broken links, which the row

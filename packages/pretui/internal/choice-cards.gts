@@ -228,7 +228,7 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
         inset-block-start: calc(50% - var(--oc-mark) / 2);
       }
       .pretui-optioncard[data-kind='checkbox'] .pretui-optioncard-mark {
-        border-radius: 0.3125rem;
+        border-radius: 0.1875rem;
       }
       .pretui-optioncard[data-selected='true'] .pretui-optioncard-mark {
         background-color: var(--oc-tone);
@@ -251,7 +251,18 @@ export const OptionCard: TemplateOnlyComponent<OptionCardSignature> = <template>
         inline-size: 0.5625rem;
         block-size: 0.5625rem;
         background-color: var(--primary-foreground);
-        clip-path: polygon(14% 47%, 38% 70%, 86% 18%, 96% 30%, 39% 89%, 4% 58%);
+        clip-path: polygon(15% 46%, 38% 68%, 83% 0%, 99% 11%, 41% 100%, 1% 60%);
+      }
+      /* forced colors drop the shadow edge and the painted tick, so the
+         checkbox mark draws both in system colors there */
+      @media (forced-colors: active) {
+        .pretui-optioncard[data-kind='checkbox'] .pretui-optioncard-mark {
+          border: 1px solid CanvasText;
+        }
+        .pretui-optioncard[data-kind='checkbox'][data-selected='true'] .pretui-optioncard-mark::before {
+          forced-color-adjust: none;
+          background-color: CanvasText;
+        }
       }
     }
   </style>
