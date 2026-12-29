@@ -3679,8 +3679,8 @@ class Translator {
         // JavaScript uses the default for `undefined` and not for `null`,
         // and BXL holds both as `null`.
         this.reject(arg.node, 'nullable-argument');
-      } else if (arg.out.missing) {
-        // The helper may convert it.
+      } else if (holdsMissing(arg.out)) {
+        // The helper may convert it, or an item of it.
         this.reject(arg.node, 'computed-member');
       }
       return value === null && !isNonNull(arg.out)
@@ -5572,6 +5572,12 @@ function distinct(values: ConstantValue[]): ConstantValue[] {
 function itemsOf({ among, items }: Held): Held | undefined {
   let lists = among?.filter((value) => Array.isArray(value)) ?? [];
   return items ?? (lists.length > 0 ? { among: lists.flat() } : undefined);
+}
+
+// Whether a value, or an item at any level of a list, may be missing.
+function holdsMissing(held: Held): boolean {
+  let items = itemsOf(held);
+  return !!held.missing || (!!items && holdsMissing(items));
 }
 
 // What is known of the elements a spread or a `for…of` gives, which are a

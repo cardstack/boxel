@@ -3587,6 +3587,27 @@ const rejectsHelpers: Record<
       ['computed-member', 'T[this.k]'],
     ],
   },
+  'a list whose items a lookup may not have found, given to a helper': {
+    modules: {
+      card: `const T = { a: 1 };
+        const twice = (list) => list.map((v) => v * 2); const all = (lists) => lists.flat().map((v) => v * 2);`,
+    },
+    source: `function () {
+      const found = [T[this.k]];
+      return [twice(found), twice([1, T[this.k]].reverse()), twice(found.slice()), twice(this.ks.map((k) => T[k])),
+        twice(found.filter((v) => v !== 3)), all([[1], found]), [found].map(twice),
+        twice([T[this.k] ?? 0]), twice([T[this.k]].filter(Boolean)), twice([T.a])];
+    }`,
+    reasons: [
+      ['computed-member', 'found'],
+      ['computed-member', '[1, T[this.k]].reverse()'],
+      ['computed-member', 'found.slice()'],
+      ['computed-member', 'this.ks.map((k) => T[k])'],
+      ['computed-member', 'found.filter((v) => v !== 3)'],
+      ['computed-member', '[[1], found]'],
+      ['computed-member', 'twice'],
+    ],
+  },
   'a lookup that may find nothing given to a number or date function, and constants that toFixed or a locale refuses':
     {
       modules: {
