@@ -581,8 +581,8 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
   <template>
     <section
       class='realm-computed-fields'
-      data-test-realm-computed-fields
       {{this.follow @realm}}
+      data-test-realm-computed-fields
     >
       {{! Until the realm server answers with a report, the viewer may be
           someone who has none to see, so a failed first read shows nothing. }}
@@ -650,8 +650,8 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                 Boxel will soon
                 {{summary.rewriteLabel}}.
               {{else if summary.toRewriteCount}}
-                Boxel hasn’t set a date for this workspace. The date shows here
-                once Boxel sets one.
+                Boxel hasn’t set a date for this workspace. Once Boxel sets a
+                date, the date shows here.
               {{/if}}
             </Paragraph>
 
@@ -824,7 +824,6 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
         margin-block-start: var(--boxel-sp-xs);
       }
       .part-title {
-        margin: 0;
         font-weight: 600;
         font-size: var(--boxel-font-size-sm);
       }
