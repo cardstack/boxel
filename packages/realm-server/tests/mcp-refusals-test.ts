@@ -1,5 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { readdirSync } from 'fs';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import supertest from 'supertest';
@@ -38,7 +39,52 @@ import {
 } from '@cardstack/mcp-server/src/realm-access';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import { execute } from '../realm-procedures/server.ts';
+import { clear } from '../realm-procedures/clear.ts';
+import type { Target } from '../realm-procedures/clearance.ts';
 import type { ServerProcedure } from '../realm-procedures/procedure.ts';
+import { deleteRealm } from '../realm-procedures/procedures/delete-realm.ts';
+import {
+  archiveRealm,
+  unarchiveRealm,
+} from '../realm-procedures/procedures/archive-realm.ts';
+import {
+  publishRealm,
+  publishRealmOverride,
+} from '../realm-procedures/procedures/publish-realm.ts';
+import { unpublishRealm } from '../realm-procedures/procedures/unpublish-realm.ts';
+import { readPublishProgress } from '../realm-procedures/procedures/publish-progress.ts';
+import {
+  checkHostURLHomePage,
+  listHostURLs,
+  mountHostURL,
+  unmountHostURL,
+  updateHostURL,
+} from '../realm-procedures/procedures/host-urls.ts';
+import {
+  claimBoxelDomain,
+  releaseClaimedBoxelDomain,
+} from '../realm-procedures/procedures/boxel-domains.ts';
+import {
+  registerBot,
+  unregisterBot,
+} from '../realm-procedures/procedures/bot-registrations.ts';
+import {
+  addBotCommand,
+  deleteBotCommand,
+} from '../realm-procedures/procedures/bot-commands.ts';
+import {
+  addWebhookCommand,
+  deleteWebhookCommand,
+} from '../realm-procedures/procedures/webhook-commands.ts';
+import {
+  createIncomingWebhook,
+  deleteIncomingWebhook,
+  rotateIncomingWebhookSecret,
+} from '../realm-procedures/procedures/incoming-webhooks.ts';
+import { mintRealmSessions } from '../realm-procedures/procedures/mint-realm-sessions.ts';
+import { runCommand } from '../realm-procedures/procedures/run-command.ts';
+import { downloadRealm } from '../realm-procedures/procedures/download-realm.ts';
+import { requestForward } from '../realm-procedures/procedures/request-forward.ts';
 import {
   addSystemKey,
   deleteSystemKey,
@@ -61,6 +107,7 @@ import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
 import {
   MCP_RESOURCE_PATH,
+  boxelApiResource,
   buildRegistry,
   type OAuthResource,
 } from '../lib/oauth-provider/registry.ts';
@@ -97,14 +144,16 @@ import { clearedDepsFor, inProcessHostFor } from './helpers/workspace-list.ts';
 // permission allow, and loses it on the next call once either is taken away.
 // A read-only connection writes nothing, a connection changes no realm's
 // policy, and none reaches the platform's system keys and data keys or a
-// realm's permissions through the procedures that serve them. A user's own
-// keys, their grants and bindings, sharing, publishing, archiving, realm
-// deletion and commands are kept from a connection by the connector alone:
-// it has no call for them, and an `/mcp` token is refused on every route
-// outside `/mcp`. Clear admits a `boxel:write` OAuth caller who administers a
-// realm to archive, delete or publish it, as it does a Boxel API token, so
-// the pinned list of the connector's calls is what fences them off. The
-// policy gate's counters show when the policy was asked.
+// realm's permissions through the procedures that serve them. Clear refuses
+// a `boxel:write` connection whose user administers a realm every procedure
+// that deletes, archives or publishes it, manages its host URLs, claims a
+// domain, changes the user's bots, commands or incoming webhooks, mints
+// realm sessions, runs a command, downloads the realm or forwards a request
+// that spends credits, while it admits the same user's Boxel API token to
+// each. A user's own keys, their grants and bindings, and sharing are kept
+// from a connection by the connector too: it has no call for them, and an
+// `/mcp` token is refused on every route outside `/mcp`. The policy gate's
+// counters show when the policy was asked.
 //
 // The rest of `/mcp`'s refusals are proven beside the code they refuse in:
 // - a token refused at `/mcp` itself is `oauth-provider-mcp-test.ts`'s, and
@@ -926,6 +975,144 @@ module(basename(import.meta.filename), function (hooks) {
           );
         }
       }
+    });
+
+    // Asked of Clear alone, so the Boxel API token's admission runs no work:
+    // its clearance is what shows the refusal is the connector's.
+    test('a boxel:write connection is refused what administers a realm or its user’s account, though its user administers the realm, while their Boxel API token is admitted', async function (assert) {
+      let { caller } = seam(APP_USER, ['boxel:read', 'boxel:write']);
+      let boxelApi = requesterFromOAuthCaller(
+        caller.oauthCaller,
+        boxelApiResource(buildRegistry(ORIGIN), ORIGIN),
+      );
+      let host = clearedDepsFor(dbAdapter, `${ORIGIN}/`);
+      let owned: Target = {
+        kind: 'realm',
+        realm: realmURLOf('owned'),
+        registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
+      };
+      let clearedAs = (outcome: unknown) =>
+        isRefusal(outcome)
+          ? `${outcome.kind} ${outcome.reason.code}: ${outcome.message}`
+          : 'admitted';
+
+      for (let procedure of [
+        deleteRealm,
+        archiveRealm,
+        unarchiveRealm,
+        publishRealm,
+        unpublishRealm,
+        publishRealmOverride,
+        readPublishProgress,
+        listHostURLs,
+        checkHostURLHomePage,
+        mountHostURL,
+        updateHostURL,
+        unmountHostURL,
+        claimBoxelDomain,
+        releaseClaimedBoxelDomain,
+        registerBot,
+        unregisterBot,
+        addBotCommand,
+        deleteBotCommand,
+        addWebhookCommand,
+        deleteWebhookCommand,
+        createIncomingWebhook,
+        deleteIncomingWebhook,
+        rotateIncomingWebhookSecret,
+        mintRealmSessions,
+        runCommand,
+        downloadRealm,
+        requestForward,
+      ] as ServerProcedure<any, any, any, any>[]) {
+        let { descriptor } = procedure;
+        let target: Target =
+          descriptor.target === 'realm' ? owned : { kind: 'caller' };
+        assert.strictEqual(
+          clearedAs(
+            await clear(caller.requester, descriptor, target, 'mcp', host),
+          ),
+          'final forbidden: this can’t be done through /mcp',
+          `${descriptor.name}: refused to the connector`,
+        );
+        assert.strictEqual(
+          clearedAs(await clear(boxelApi, descriptor, target, 'http', host)),
+          'admitted',
+          `${descriptor.name}: admitted to a Boxel API token`,
+        );
+      }
+    });
+
+    // Every realm-server procedure, cleared for a `boxel:write` connection
+    // whose user administers the realm. A procedure added later that Clear
+    // admits it to fails here until it is weighed against ADR 056 §1.5: it
+    // joins this list, or sets `refusesConnector`.
+    test('Clear admits a boxel:write connection to no realm-server procedure but those listed', async function (assert) {
+      let { caller } = seam(APP_USER, ['boxel:read', 'boxel:write']);
+      let host = clearedDepsFor(dbAdapter, `${ORIGIN}/`);
+      let targets: Record<string, Target> = {
+        caller: { kind: 'caller' },
+        realm: {
+          kind: 'realm',
+          realm: realmURLOf('owned'),
+          registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
+        },
+        realms: { kind: 'realms', realms: [realmURLOf('owned')] } as Target,
+        server: { kind: 'server' },
+      };
+      let dir = join(import.meta.dirname, '../realm-procedures/procedures');
+      let admitted: string[] = [];
+      for (let file of readdirSync(dir).filter((f) => f.endsWith('.ts'))) {
+        for (let value of Object.values(await import(join(dir, file)))) {
+          let descriptor = (value as ServerProcedure<any, any, any, any>)
+            ?.descriptor;
+          if (!descriptor?.posture) {
+            continue;
+          }
+          let outcome = await clear(
+            caller.requester,
+            descriptor,
+            targets[descriptor.target],
+            'mcp',
+            host,
+          );
+          if (!isRefusal(outcome)) {
+            admitted.push(descriptor.name);
+          }
+        }
+      }
+      assert.deepEqual(admitted.sort(), [
+        'capture',
+        'checkBoxelDomainAvailability',
+        'connectStatus',
+        'createServerSession',
+        'createStripeSession',
+        'createUser',
+        'createWorkspace',
+        'editWorkspaces',
+        'fetchUser',
+        'findRealmEventRooms',
+        'listArchivedRealms',
+        'listBotCommands',
+        'listBotRegistrations',
+        'listCatalogRealms',
+        'listIncomingWebhooks',
+        'listPublicRealms',
+        'listWebhookCommands',
+        'listWorkspaces',
+        'prerenderModule',
+        'readCardTypeSummaries',
+        'readClaimedBoxelDomain',
+        'readHostAppShell',
+        'readRealmIndexCounts',
+        'readRealmInfo',
+        'readSecureOriginInfo',
+        'readUserDisplayName',
+        'recordClientTelemetry',
+        'searchCards',
+        'searchEntries',
+        'waitingAutomationApprovals',
+      ]);
     });
 
     // `RealmAccess` is the only way a tool reaches a realm or the realm

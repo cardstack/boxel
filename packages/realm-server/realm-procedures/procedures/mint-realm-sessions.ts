@@ -60,12 +60,14 @@ type Reads = Pick<
   | 'virtualNetwork'
 >;
 
-// The call names nothing but its caller, who must be a user.
+// The call names nothing but its caller, who must be a user. The sessions it
+// mints aren't held to a connector's ceiling, so the connector never mints
+// them.
 export const mintRealmSessionsDescriptor = {
   name: 'mintRealmSessions',
   level: 'read',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 } as const satisfies ServerDescriptor<'user'>;
 
 export const mintRealmSessions: ServerProcedure<

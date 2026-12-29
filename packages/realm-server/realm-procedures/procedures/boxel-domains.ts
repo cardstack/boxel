@@ -92,18 +92,20 @@ export const readClaimedBoxelDomainDescriptor: ServerDescriptor<'user'> = {
   posture: { callers: 'user' },
 };
 
+// Claiming and releasing a domain change the caller's account, which the
+// connector never does.
 export const claimBoxelDomainDescriptor: ServerDescriptor<'user'> = {
   name: 'claimBoxelDomain',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 };
 
 export const releaseClaimedBoxelDomainDescriptor: ServerDescriptor<'user'> = {
   name: 'releaseClaimedBoxelDomain',
   level: 'write',
   target: 'caller',
-  posture: { callers: 'user' },
+  posture: { callers: 'user', refusesConnector: true },
 };
 
 export const checkBoxelDomainAvailability: ServerProcedure<

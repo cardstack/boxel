@@ -169,14 +169,14 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       };
     }
 
-    test('the descriptor asks a user at read, about nothing but the caller', function (assert) {
+    test('the descriptor asks a user at read, about nothing but the caller, and refuses the connector', function (assert) {
       assert.deepEqual(
         { ...mintRealmSessionsDescriptor },
         {
           name: 'mintRealmSessions',
           level: 'read',
           target: 'caller',
-          posture: { callers: 'user' },
+          posture: { callers: 'user', refusesConnector: true },
         },
       );
     });
@@ -328,14 +328,14 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       };
     }
 
-    test('the descriptor asks a user at write, about nothing but the caller', function (assert) {
+    test('the descriptor asks a user at write, about nothing but the caller, and refuses the connector', function (assert) {
       assert.deepEqual(
         { ...runCommandDescriptor },
         {
           name: 'runCommand',
           level: 'write',
           target: 'caller',
-          posture: { callers: 'user' },
+          posture: { callers: 'user', refusesConnector: true },
         },
       );
     });
