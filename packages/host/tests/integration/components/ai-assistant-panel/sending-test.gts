@@ -961,6 +961,86 @@ module('Integration | ai-assistant-panel | sending', function (hooks) {
     );
   });
 
+  test('a send a reload interrupted sorts after replies that arrived during it and can be retried', async function (assert) {
+    window.localStorage.removeItem(AiAssistantPendingSends);
+
+    setCardInOperatorModeState(`${testRealmURL}Person/fadhlan`);
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    let roomId = await openAiAssistant();
+
+    // The assistant's reply landed while the message was still being
+    // prepared; the reload then cut the send off before Matrix got it.
+    mockMatrixUtils.simulateRemoteMessage(
+      roomId,
+      '@aibot:localhost',
+      {
+        body: 'Reply that landed during the send',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+      },
+      { origin_server_ts: new Date(2024, 8, 20).getTime() },
+    );
+    await waitFor('[data-test-message-idx="0"]');
+
+    window.localStorage.setItem(
+      AiAssistantPendingSends,
+      JSON.stringify({
+        [roomId]: [
+          {
+            clientGeneratedId: 'interrupted-by-reload-cgi',
+            body: 'Sent just before the reload',
+            attachedCardIds: [],
+            attachedFiles: [],
+            createdAt: new Date(2024, 8, 19, 12).getTime(),
+            status: 'sending',
+          },
+        ],
+      }),
+    );
+    let matrixService = getService('matrix-service');
+    (
+      matrixService as unknown as { hydratedPendingSendRooms: Set<string> }
+    ).hydratedPendingSendRooms.delete(roomId);
+    matrixService.ensurePendingSendsHydrated(roomId);
+
+    // The failed message is the last one, where its Retry shows, not above
+    // the reply where nothing says why the composer is blocked.
+    await waitFor('[data-test-message-idx="1"] [data-test-user-message]');
+    assert
+      .dom('[data-test-message-idx="0"]')
+      .containsText('Reply that landed during the send');
+    assert
+      .dom('[data-test-message-idx="1"]')
+      .containsText('Sent just before the reload');
+    assert
+      .dom(
+        '[data-test-message-idx="1"] [data-test-alert-action-button="Retry"]',
+      )
+      .exists('the failed message offers Retry');
+
+    await fillIn('[data-test-message-field]', 'A new message');
+    assert.dom('[data-test-send-message-btn]').isDisabled();
+
+    await click(
+      '[data-test-message-idx="1"] [data-test-alert-action-button="Retry"]',
+    );
+    await waitFor('[data-test-user-message]:not(.is-pending)');
+    await settled();
+
+    assert
+      .dom('[data-test-send-message-btn]')
+      .isEnabled('the composer sends again once the retry lands');
+    let stored = JSON.parse(
+      window.localStorage.getItem(AiAssistantPendingSends) ?? '{}',
+    );
+    assert.notOk(stored[roomId]?.length, 'the persisted entry is gone');
+  });
+
   test('persisted entry stays until matrix finalizes the send', async function (assert) {
     setCardInOperatorModeState(`${testRealmURL}Person/fadhlan`);
     await renderComponent(
