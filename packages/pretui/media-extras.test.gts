@@ -572,6 +572,35 @@ module('Pretui | media extras', function (hooks) {
     );
   });
 
+  test('ModelViewer checks for WebGL2 again after a viewer loses its context', async function (assert) {
+    await render(
+      <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
+    );
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() =>
+      null) as typeof getContext;
+    try {
+      document
+        .querySelector('[data-test-pretui-model-viewer] model-viewer')
+        ?.dispatchEvent(
+          new CustomEvent('error', { detail: { type: 'webglcontextlost' } }),
+        );
+      await clearRender();
+      await render(
+        <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
+      );
+    } finally {
+      HTMLCanvasElement.prototype.getContext = getContext;
+    }
+    assert.strictEqual(
+      document
+        .querySelector('[data-test-pretui-model-viewer]')
+        ?.getAttribute('data-phase'),
+      'error',
+      'the next viewer shows the no-WebGL state',
+    );
+  });
+
   test('ModelViewer keyboard turns the camera before the model loads', async function (assert) {
     await render(
       <template><ModelViewer @src='crate.glb' @alt='A crate' /></template>,
