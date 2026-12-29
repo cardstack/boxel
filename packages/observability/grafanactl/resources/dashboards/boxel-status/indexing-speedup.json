@@ -1682,12 +1682,263 @@
         "type": "table"
       },
       {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Where the Node indexer spent a card's time, from `shadow_index.node_visit`. `node_p50` and `node_p95` are the whole visit, and the rest are means per card. `file_read`: reading the card's file. `definitions`: looking up definitions and the modules behind them, with `built` of them not ready and built on the way. `evaluation`: running formulas, `formulas` of them; `memo_hits` is the share of computed values that an earlier evaluation answered instead. `links`: reading linked cards and files, `loads` of them not already read by the job. `file_extract`: the file row's extract. Cards the Node indexer handled count, a `match` or a `mismatch`, each at its latest check in the range. The slowest median comes first.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "cards"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 80
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "node_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 108
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "node_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 108
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "file_read"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 102
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definitions"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 115
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "evaluation"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 112
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "links"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 88
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "file_extract"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 118
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "built"
+              },
+              "properties": [
+                {
+                  "id": "decimals",
+                  "value": 1
+                },
+                {
+                  "id": "custom.width",
+                  "value": 78
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "formulas"
+              },
+              "properties": [
+                {
+                  "id": "decimals",
+                  "value": 1
+                },
+                {
+                  "id": "custom.width",
+                  "value": 105
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "loads"
+              },
+              "properties": [
+                {
+                  "id": "decimals",
+                  "value": 1
+                },
+                {
+                  "id": "custom.width",
+                  "value": 82
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "memo_hits"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "percentunit"
+                },
+                {
+                  "id": "decimals",
+                  "value": 0
+                },
+                {
+                  "id": "custom.width",
+                  "value": 112
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 99
+        },
+        "id": 40,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": []
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, verdict, node_visit\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT bi.types->>0 AS definition,\n       count(*) AS cards,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (c.node_visit->>'totalMs')::float8) AS node_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (c.node_visit->>'totalMs')::float8) AS node_p95,\n       avg((c.node_visit->>'fileReadMs')::float8) AS file_read,\n       avg((c.node_visit->>'definitionsMs')::float8) AS definitions,\n       avg((c.node_visit->>'definitionMisses')::float8) AS built,\n       avg((c.node_visit->>'evaluationMs')::float8) AS evaluation,\n       avg((c.node_visit->>'evaluations')::float8) AS formulas,\n       sum((c.node_visit->>'memoHits')::float8)\n         / NULLIF(sum((c.node_visit->>'memoHits')::float8) + sum((c.node_visit->>'evaluations')::float8), 0) AS memo_hits,\n       avg((c.node_visit->>'linksMs')::float8) AS links,\n       avg((c.node_visit->>'linkLoads')::float8) AS loads,\n       avg((c.node_visit->>'fileExtractMs')::float8) AS file_extract\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n WHERE c.verdict IN ('match', 'mismatch')\n   AND c.node_visit IS NOT NULL\n GROUP BY 1\n ORDER BY node_p50 DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Node cost breakdown by definition",
+        "type": "table"
+      },
+      {
         "collapsed": false,
         "gridPos": {
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 99
+          "y": 108
         },
         "id": 22,
         "panels": [],
@@ -1825,7 +2076,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 100
+          "y": 109
         },
         "id": 23,
         "options": {
@@ -1901,7 +2152,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 100
+          "y": 109
         },
         "id": 24,
         "options": {
@@ -1993,7 +2244,7 @@
           "h": 8,
           "w": 24,
           "x": 0,
-          "y": 108
+          "y": 117
         },
         "id": 25,
         "options": {
@@ -2080,7 +2331,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 116
+          "y": 125
         },
         "id": 26,
         "options": {
@@ -2175,7 +2426,7 @@
           "h": 8,
           "w": 15,
           "x": 0,
-          "y": 125
+          "y": 134
         },
         "id": 27,
         "options": {
@@ -2287,7 +2538,7 @@
           "h": 8,
           "w": 9,
           "x": 15,
-          "y": 125
+          "y": 134
         },
         "id": 28,
         "options": {
@@ -2326,12 +2577,131 @@
         "type": "table"
       },
       {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Computed fields whose formula went over a limit in the Node indexer, from `shadow_index.failed_fields`. `budget` is what ran out: `time`, `memory`, `regex` (a pattern too large to compile) or `steps` (too much work or recursion, which is also how a pattern that takes too long to match ends). `limit` is the evaluator's own name for it. Over `time`, the card's verdict is `timeout`. Over another, the field is null in the Node row, and the browser fails the whole card. `field` is the path in the card, with list positions as `*`. Each card counts once, at its latest check in the range.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "definition"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 440
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "field"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 300
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "budget"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 100
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "limit"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 150
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "last_checked"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "dateTimeAsIso"
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 142
+        },
+        "id": 41,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": []
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, failed_fields, checked_at\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT bi.types->>0 AS definition,\n       regexp_replace(f->>'field', '\\[\\d+\\]', '[*]', 'g') AS field,\n       CASE f->>'limit'\n         WHEN 'maxMillis' THEN 'time'\n         WHEN 'maxAllocation' THEN 'memory'\n         WHEN 'maxOutputs' THEN 'memory'\n         WHEN 'maxOutputBytes' THEN 'memory'\n         WHEN 'regexSize' THEN 'regex'\n         ELSE 'steps' END AS budget,\n       f->>'limit' AS \"limit\",\n       count(DISTINCT (c.realm_url, c.url)) AS cards,\n       count(DISTINCT c.realm_url) AS realms,\n       max(c.checked_at) AS last_checked\n  FROM checks c\n  JOIN boxel_index bi\n    ON bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   AND bi.is_deleted IS NOT TRUE\n  CROSS JOIN LATERAL jsonb_array_elements(c.failed_fields) AS f\n WHERE f->>'limit' IS NOT NULL\n GROUP BY 1, 2, 3, 4\n ORDER BY cards DESC, definition, field\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Formulas over budget",
+        "type": "table"
+      },
+      {
         "collapsed": false,
         "gridPos": {
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 133
+          "y": 150
         },
         "id": 29,
         "panels": [],
@@ -2376,7 +2746,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 134
+          "y": 151
         },
         "id": 30,
         "options": {
@@ -2452,7 +2822,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 134
+          "y": 151
         },
         "id": 31,
         "options": {
@@ -2528,7 +2898,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 142
+          "y": 159
         },
         "id": 32,
         "options": {
@@ -2604,7 +2974,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 151
+          "y": 168
         },
         "id": 33,
         "options": {
@@ -2648,7 +3018,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 160
+          "y": 177
         },
         "id": 34,
         "panels": [],
@@ -2690,7 +3060,7 @@
           "h": 8,
           "w": 16,
           "x": 0,
-          "y": 161
+          "y": 178
         },
         "id": 35,
         "options": {
@@ -2788,7 +3158,7 @@
           "h": 8,
           "w": 8,
           "x": 16,
-          "y": 161
+          "y": 178
         },
         "id": 36,
         "options": {
@@ -2884,7 +3254,7 @@
           "h": 7,
           "w": 24,
           "x": 0,
-          "y": 169
+          "y": 186
         },
         "id": 37,
         "options": {
@@ -2957,7 +3327,7 @@
           "h": 8,
           "w": 10,
           "x": 0,
-          "y": 176
+          "y": 193
         },
         "id": 38,
         "options": {
@@ -3066,7 +3436,7 @@
           "h": 8,
           "w": 14,
           "x": 10,
-          "y": 176
+          "y": 193
         },
         "id": 39,
         "options": {
