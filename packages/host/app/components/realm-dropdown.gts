@@ -4,7 +4,7 @@ import { action } from '@ember/object';
 import { cancel, later } from '@ember/runloop';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
-import { tracked } from '@glimmer/tracking';
+import { cached, tracked } from '@glimmer/tracking';
 
 import { and, not } from '@cardstack/pretui/helpers';
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
@@ -283,26 +283,34 @@ export default class RealmDropdown extends Component<Signature> {
     return this.realm.allRealmsInfo;
   });
 
+  // Cached, as is `selectedRealm`: reading a realm's `info` or `canWrite` scans
+  // every known realm, and the menu asks for the selected realm once per row,
+  // so rebuilding the list on each read freezes the page for a user with
+  // hundreds of realms.
+  @cached
   get realms(): RealmDropdownItem[] {
     if (!this.allRealmsInfo.value) {
       return [];
     }
-    let items: RealmDropdownItem[] | [] = [];
+    let items: RealmDropdownItem[] = [];
     for (let [url, realmMeta] of Object.entries(this.allRealmsInfo.value)) {
+      let { canWrite } = realmMeta;
       // Skip read-only realms unless explicitly displaying read-only tags,
       // or the caller includes this one
-      let included = !realmMeta.canWrite && this.args.includeRealm?.(url);
-      if (!realmMeta.canWrite && !included && !this.args.displayReadOnlyTag) {
+      let included = !canWrite && this.args.includeRealm?.(url);
+      if (!canWrite && !included && !this.args.displayReadOnlyTag) {
         continue;
       }
-      let item: RealmDropdownItem = {
+      let { info } = realmMeta;
+      items.push({
         path: url,
-        ...realmMeta.info,
-        iconURL: realmMeta.info.iconURL ?? this.defaultRealmIcon,
-        canWrite: realmMeta.canWrite || Boolean(included),
-      };
-      items = [item, ...items];
+        ...info,
+        iconURL: info.iconURL ?? this.defaultRealmIcon,
+        canWrite: canWrite || Boolean(included),
+      });
     }
+    // Realms that share a name list the newest known first.
+    items.reverse();
     items.sort((a, b) => a.name.localeCompare(b.name));
     return items;
   }
@@ -337,6 +345,7 @@ export default class RealmDropdown extends Component<Signature> {
     );
   }
 
+  @cached
   get selectedRealm(): RealmDropdownItem | undefined {
     // Until the realm list has loaded there is nothing to select, and the
     // defaultWritableRealm fallback below reaches into the matrix client —
@@ -348,10 +357,8 @@ export default class RealmDropdown extends Component<Signature> {
     }
     let selectedRealm: RealmDropdownItem | undefined;
     if (this.args.selectedRealmURL) {
-      selectedRealm = this.realms.find(
-        (realm) =>
-          realm.path === new RealmPaths(ri(this.args.selectedRealmURL!)).url,
-      );
+      let selectedPath = new RealmPaths(ri(this.args.selectedRealmURL)).url;
+      selectedRealm = this.realms.find((realm) => realm.path === selectedPath);
     }
     if (selectedRealm) {
       return selectedRealm;
