@@ -76,6 +76,14 @@ const POST_MODULE = `
   }
 `;
 
+const NOTE_MODULE = `
+  import { contains, field, CardDef } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  export class Note extends CardDef {
+    @field text = contains(StringField);
+  }
+`;
+
 const HOME_MODULE = `
   import { contains, field, linksTo, linksToMany, CardDef, Component, FileDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
@@ -156,13 +164,13 @@ function siteFiles(realmJSON: string) {
 }
 
 function rule(
-  name: string,
   module: string,
+  name: string,
   paths: string[],
   operation: 'read' | 'readSource',
 ): VisitorAccessRule {
   return {
-    targetType: { module: `@cardstack/base/${module}`, name },
+    targetType: { module, name },
     paths,
     // Once for a visitor who isn't signed in, and once for a signed-in user.
     grants: [{ operation, where: ANONYMOUS_VISITOR }, { operation }],
@@ -170,19 +178,29 @@ function rule(
   };
 }
 
-const HOME_AND_CODE = [
-  rule('CardDef', 'card-api', ['index.json'], 'read'),
-  rule(
-    'TsFileDef',
-    'ts-file-def',
-    ['author.gts', 'home.gts', 'post.gts'],
-    'readSource',
-  ),
-];
-const HOME_PAGE_RULES = [
-  ...HOME_AND_CODE,
-  rule('ImageDef', 'card-api', ['photos/hero.svg'], 'readSource'),
-];
+// The rules that open a realm's home card and its code, and with them its photo.
+function homeAndCode(realmURL: string) {
+  return [
+    rule(`${realmURL}home`, 'Home', ['index.json'], 'read'),
+    rule(
+      '@cardstack/base/ts-file-def',
+      'TsFileDef',
+      ['author.gts', 'home.gts', 'post.gts'],
+      'readSource',
+    ),
+  ];
+}
+function homePageRules(realmURL: string) {
+  return [
+    ...homeAndCode(realmURL),
+    rule(
+      '@cardstack/base/card-api',
+      'ImageDef',
+      ['photos/hero.svg'],
+      'readSource',
+    ),
+  ];
+}
 
 const POST = { module: './post', name: 'Post' };
 
@@ -243,7 +261,10 @@ module(basename(import.meta.filename), function (hooks) {
                 policy: `${OPENED}policy`,
               }),
             ),
-            'policy.json': policyJSON([SIGNED_IN_ONLY, ...HOME_PAGE_RULES]),
+            'policy.json': policyJSON([
+              SIGNED_IN_ONLY,
+              ...homePageRules(OPENED),
+            ]),
           },
           permissions: { ...ownerOnly },
         },
@@ -328,7 +349,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     assert.strictEqual(report.policyCard, undefined);
     assert.false(report.policyCardInRealm);
-    assert.deepEqual(report.homePageRules, HOME_PAGE_RULES);
+    assert.deepEqual(report.homePageRules, homePageRules(SITE));
     assert.deepEqual(
       report.hiddenLinks
         .map(({ id, title }) => [id.slice(SITE.length), title])
@@ -352,7 +373,7 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
     assert.deepEqual(
       report.homePageRules,
-      HOME_PAGE_RULES,
+      homePageRules(OPENED),
       'the wizard proposes its own rules again',
     );
   });
@@ -370,6 +391,22 @@ module(basename(import.meta.filename), function (hooks) {
     assert.notStrictEqual(
       await visitorRead('terms.md', SupportedMimeType.All),
       200,
+    );
+  });
+
+  test('the home page’s rules don’t warn about the code of other cards', async function (assert) {
+    // A card whose code the home page doesn't load, so no rule opens it.
+    await realm(OPENED).write('note.gts', NOTE_MODULE);
+    await realm(OPENED).write(
+      'notes/one.json',
+      card('../note', 'Note', { text: 'One' }),
+    );
+    let { homePageRules: proposed } = await reportOf(OPENED);
+    await realm(OPENED).write('policy.json', policyJSON(proposed));
+    let issues = (await realm(OPENED).getCompiledPolicy())?.issues ?? [];
+    assert.deepEqual(
+      issues.filter(({ code }) => code === 'module-not-granted'),
+      [],
     );
   });
 
@@ -407,7 +444,10 @@ module(basename(import.meta.filename), function (hooks) {
         grants: [{ operation: 'readSource' }],
       },
     ]);
-    assert.deepEqual((await reportOf(OPENED)).homePageRules, HOME_AND_CODE);
+    assert.deepEqual(
+      (await reportOf(OPENED)).homePageRules,
+      homeAndCode(OPENED),
+    );
   });
 
   test('a workspace everyone can read hides nothing', async function (assert) {

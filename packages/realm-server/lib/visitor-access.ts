@@ -3,6 +3,7 @@ import { join } from 'path';
 import type { DBAdapter, Realm } from '@cardstack/runtime-common';
 import {
   addExplicitParens,
+  codeRefFromInternalKey,
   codeRefWithAbsoluteIdentifier,
   executableExtensions,
   fetchRealmPermissions,
@@ -40,9 +41,10 @@ import { cardModules, homePage } from './anonymous-home-page.ts';
 // This module only proposes rules. It writes nothing: the wizard writes the
 // rules through the realm, as any other change to the policy card is written.
 
-// The types the wizard's rules are written on. The paths of a rule name single
-// files, so `CardDef` opens the home card and no other. A module's source is
-// matched on `TsFileDef`, which `GtsFileDef` descends from, and an image on
+// The types the wizard's rules are written on. The home card's rule is on the
+// card's own type: one on `CardDef` would have the policy warn about the code of
+// every other card in the realm (`policy-module-access.ts`). A module's source
+// is matched on `TsFileDef`, which `GtsFileDef` descends from, and an image on
 // `ImageDef`.
 const CARD_DEF = { module: '@cardstack/base/card-api', name: 'CardDef' };
 const IMAGE_DEF = { module: '@cardstack/base/card-api', name: 'ImageDef' };
@@ -125,6 +127,7 @@ export async function visitorAccess(
           .filter((row) => !isImage(row) && !matches(named, row))
           .map(({ id, title }) => ({ id, title })),
     homePageRules: rulesFor({
+      homeType: codeRefFromInternalKey(card.types?.[0]) ?? CARD_DEF,
       homeCard: `${realm.paths.local(new URL(home.cardId))}.json`,
       modules: (await cardModules(realm, home.cardId)).map((url) =>
         modulePath(realm, new URL(url)),
@@ -297,17 +300,19 @@ function specifierOf(paths: unknown): PathSpecifier | undefined {
 // The rules that make the home page public: `read` on its card, and
 // `readSource` on its code and its images.
 function rulesFor({
+  homeType,
   homeCard,
   modules,
   images,
 }: {
+  homeType: VisitorAccessRule['targetType'];
   homeCard: string;
   modules: string[];
   images: string[];
 }): VisitorAccessRule[] {
   return (
     [
-      [CARD_DEF, 'read', [homeCard]],
+      [homeType, 'read', [homeCard]],
       // The card can't be shown without its code, so the code is opened even
       // when another rule names it.
       [TS_FILE_DEF, 'readSource', modules],
