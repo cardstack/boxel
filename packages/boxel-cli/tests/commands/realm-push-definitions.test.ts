@@ -293,6 +293,151 @@ describe('realm push → card definitions', () => {
     expect(realm.files.has('slow.gts')).toBe(true);
   });
 
+  it('uploads after a shorter wait when the realm server gives no first answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    answerWith(
+      ({ signal }) =>
+        new Promise((_, reject) => {
+          signal!.addEventListener('abort', () => reject(signal!.reason));
+          if (signal!.aborted) {
+            reject(signal!.reason);
+          }
+          vi.advanceTimersByTime(10_000);
+        }),
+    );
+    writeLocal('person.gts', 'bad\n');
+
+    let { exitCode, stderr } = await runPush();
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe(
+      "Note: the card definitions in person.gts couldn't be checked before the upload: the realm server's first answer took over 10 seconds",
+    );
+    expect(realm.files.has('person.gts')).toBe(true);
+  });
+
+  it('gives the rest of the check longer than the first answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    answerWith(({ file, source, signal }) => {
+      if (file === 'second.gts') {
+        vi.advanceTimersByTime(15_000);
+      }
+      if (signal!.aborted) {
+        throw signal!.reason;
+      }
+      return answer({
+        stage: 'browser-fallback',
+        messages: problemsIn(source),
+      });
+    });
+    writeLocal('first.gts', 'fine\n');
+    writeLocal('second.gts', 'bad\n');
+
+    let { stderr } = await runPush();
+
+    expect(stderr).toContain('second.gts\n  warning 1:5 ');
+    expect(stderr).not.toContain("couldn't be checked");
+  });
+
+  it('leaves out empty modules, which the realm server refuses to lint', async () => {
+    answerWith(({ source }) =>
+      source.trim() === ''
+        ? Response.json(
+            { error: 'Empty source code provided' },
+            { status: 400 },
+          )
+        : answer({ stage: 'browser-fallback', messages: problemsIn(source) }),
+    );
+    for (let name of ['a.ts', 'b.ts', 'c.ts']) {
+      writeLocal(name, ' \n');
+    }
+    writeLocal('person.gts', 'bad\n');
+
+    let { stderr, result } = await runPush();
+
+    expect(stderr).toContain('person.gts\n  warning 1:5 ');
+    expect(result?.definitionsNotChecked).toBeUndefined();
+    expect(realm.files.has('a.ts')).toBe(true);
+  });
+
+  describe('when the realm changes during the check', () => {
+    beforeEach(async () => {
+      realm.write('person.gts', 'one\n');
+      realm.write('other.gts', 'one\n');
+      await runCommand(() =>
+        pull(ROOT, localDir, {
+          authenticator: realm.authenticator(),
+          claudeSkills: false,
+        }),
+      );
+      writeLocal('person.gts', 'mine\n');
+      writeLocal('new.gts', 'mine\n');
+    });
+
+    function duringCheck(change: () => void) {
+      let changed = false;
+      answerWith(() => {
+        if (!changed) {
+          changed = true;
+          change();
+        }
+        return answer({ stage: 'shadow' });
+      });
+    }
+
+    it.each([
+      [
+        'person.gts (changed on the realm)',
+        () => realm.write('person.gts', 'theirs\n'),
+      ],
+      [
+        'new.gts (created on the realm)',
+        () => realm.write('new.gts', 'theirs\n'),
+      ],
+      ['person.gts (deleted on the realm)', () => realm.remove('person.gts')],
+    ])('stops before it writes: %s', async (line, change) => {
+      duringCheck(change);
+
+      let { exitCode, stderr } = await runPush();
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain('Push stopped: 1 file(s)');
+      expect(stderr).toContain(line);
+      expect(realm.writes).toEqual([]);
+    });
+
+    it("stops when the realm's mtimes can't be read again", async () => {
+      duringCheck(() => {
+        realm.mtimesStatus = 503;
+      });
+
+      let { exitCode, stderr } = await runPush();
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain("couldn't read the realm's modification times");
+      expect(realm.writes).toEqual([]);
+    });
+
+    it('goes on when only a file it does not upload changed', async () => {
+      duringCheck(() => realm.write('other.gts', 'theirs\n'));
+
+      let { exitCode, stderr } = await runPush();
+
+      expect(exitCode, stderr).toBe(0);
+      expect(realm.files.get('person.gts')).toBe('mine\n');
+      expect(realm.files.get('other.gts')).toBe('theirs\n');
+    });
+
+    it('replaces the change with --force', async () => {
+      duringCheck(() => realm.write('person.gts', 'theirs\n'));
+
+      let { exitCode } = await runPush({ force: true });
+
+      expect(exitCode).toBe(0);
+      expect(realm.files.get('person.gts')).toBe('mine\n');
+    });
+  });
+
   it('says when a module was checked without what it imports', async () => {
     answerWith(() =>
       answer({ stage: 'browser-fallback', importsNotChecked: 'too slow' }),

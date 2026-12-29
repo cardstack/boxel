@@ -13,6 +13,11 @@ const CHECKED_FILES = /\.(gts|ts)$/;
 // are uploaded all the same.
 const CHECK_TIMEOUT_MS = 30_000;
 
+// How long it waits for the first answer, which is all it needs when the rule
+// is off. A realm server that hasn't linted for a minute starts a lint thread
+// first, which usually takes a few seconds.
+const FIRST_ANSWER_TIMEOUT_MS = 10_000;
+
 const PROBLEMS_PRINTED = 20;
 const REASONS_PRINTED = 10;
 
@@ -34,6 +39,11 @@ export interface UploadedDefinitions {
   importsNotChecked?: { file: string; reason: string }[];
 }
 
+/** Whether an upload checks the definitions in a file, by its path. */
+export function isCheckedFile(file: string): boolean {
+  return CHECKED_FILES.test(file);
+}
+
 /**
  * Checks the card definitions in the `.gts` and `.ts` files of an upload, given
  * as local paths by realm-relative path. Imports are judged by the modules the
@@ -44,26 +54,34 @@ export async function checkUploadedDefinitions(
   realmUrl: string,
   uploads: Map<string, string>,
 ): Promise<UploadedDefinitions> {
-  let modules = await Promise.all(
+  let sources = await Promise.all(
     [...uploads]
-      .filter(([file]) => CHECKED_FILES.test(file))
+      .filter(([file]) => isCheckedFile(file))
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(async ([file, localPath]) => ({
         path: file,
         source: await fs.readFile(localPath, 'utf8'),
       })),
   );
+  // An empty module defines nothing, and the realm server refuses to lint it.
+  let modules = sources.filter(({ source }) => source.trim() !== '');
   let timeout = new AbortController();
-  let timer = setTimeout(
-    () =>
-      timeout.abort(
-        new Error(`the check took over ${CHECK_TIMEOUT_MS / 1000} seconds`),
-      ),
-    CHECK_TIMEOUT_MS,
+  let abortAfter = (ms: number, what: string) =>
+    setTimeout(
+      () => timeout.abort(new Error(`${what} took over ${ms / 1000} seconds`)),
+      ms,
+    );
+  let timer = abortAfter(CHECK_TIMEOUT_MS, 'the check');
+  let firstAnswerTimer = abortAfter(
+    FIRST_ANSWER_TIMEOUT_MS,
+    "the realm server's first answer",
   );
   try {
     let { stage, problems, notChecked, importsNotChecked } =
-      await checkDefinitions(authenticator, realmUrl, modules, timeout.signal);
+      await checkDefinitions(authenticator, realmUrl, modules, {
+        signal: timeout.signal,
+        onFirstAnswer: () => clearTimeout(firstAnswerTimer),
+      });
     return {
       ...(stage ? { stage } : {}),
       definitionProblems: [...problems].flatMap(([file, messages]) =>
@@ -78,6 +96,7 @@ export async function checkUploadedDefinitions(
     };
   } finally {
     clearTimeout(timer);
+    clearTimeout(firstAnswerTimer);
   }
 }
 

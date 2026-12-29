@@ -47,12 +47,16 @@ export interface DefinitionCheck {
  * that one where the rule is off, or that doesn't have the check, answers only
  * once, and one that fails every check is asked only a few times. A module whose
  * check `signal` aborts is one that couldn't be checked, for the abort's reason.
+ * `onFirstAnswer` is called once the realm server has answered a check.
  */
 export async function checkDefinitions(
   authenticator: RealmAuthenticator,
   realmUrl: string,
   modules: ModuleSource[],
-  signal?: AbortSignal,
+  {
+    signal,
+    onFirstAnswer,
+  }: { signal?: AbortSignal; onFirstAnswer?: () => void } = {},
 ): Promise<DefinitionCheck> {
   let check: DefinitionCheck = {
     problems: new Map(),
@@ -72,6 +76,7 @@ export async function checkDefinitions(
     answers.push(answer);
     if (answer.ok) {
       answered = answer;
+      onFirstAnswer?.();
     }
   }
   check.stage = answered?.stage;

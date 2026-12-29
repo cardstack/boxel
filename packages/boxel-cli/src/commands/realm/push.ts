@@ -31,6 +31,7 @@ import {
 } from '../../lib/policy-audit.ts';
 import {
   checkUploadedDefinitions,
+  isCheckedFile,
   printUploadedDefinitions,
   type UploadedDefinitions,
 } from '../../lib/uploaded-definitions.ts';
@@ -100,6 +101,25 @@ function realmChangeSinceLastSync(
   return undefined;
 }
 
+// What happened to `paths` on the realm between two reads of its mtimes.
+function realmChangesBetween(
+  before: Map<string, number>,
+  after: Map<string, number>,
+  paths: Iterable<string>,
+): Map<string, RealmChange> {
+  const changes = new Map<string, RealmChange>();
+  for (const relativePath of paths) {
+    const was = before.get(relativePath);
+    const is = after.get(relativePath);
+    if (was === is) continue;
+    changes.set(
+      relativePath,
+      was === undefined ? 'created' : is === undefined ? 'deleted' : 'changed',
+    );
+  }
+  return changes;
+}
+
 class RealmPusher extends RealmSyncBase {
   hasError = false;
   // Set when the push stopped before writing anything: a file it would upload
@@ -112,6 +132,29 @@ class RealmPusher extends RealmSyncBase {
   constructor(pushOptions: PushOptions, authenticator: RealmAuthenticator) {
     super(pushOptions, authenticator);
     this.pushOptions = pushOptions;
+  }
+
+  private refuseWithoutMtimes(): void {
+    this.refused = true;
+    console.error(
+      "Push stopped: couldn't read the realm's modification times, so changes made on the realm since your last pull or push can't be detected. Nothing was uploaded or deleted.",
+    );
+    console.error(
+      "Try again, or push with --force to replace the realm's copies with yours.",
+    );
+  }
+
+  private refuseConflicts(conflicts: Map<string, RealmChange>): void {
+    this.refused = true;
+    console.error(
+      `Push stopped: ${conflicts.size} file(s) you changed also changed on the realm since your last pull or push. Nothing was uploaded or deleted.`,
+    );
+    for (const [relativePath, change] of conflicts) {
+      console.error(`  ${relativePath} (${REALM_CHANGE_DESCRIPTIONS[change]})`);
+    }
+    console.error(
+      `Run \`boxel realm sync ${this.options.localDir} ${this.options.realmUrl}\` to bring the two sides together (it lists these as conflicts; --prefer-local or --prefer-remote picks a side), or push with --force to replace the realm's copies with yours.`,
+    );
   }
 
   // The md5 of the realm's copy of a file, comparable with `computeFileHash`
@@ -193,6 +236,8 @@ class RealmPusher extends RealmSyncBase {
     };
 
     const filesToUpload: Map<string, string> = new Map();
+    // The realm's mtimes this push compared against the manifest's, when it did.
+    let comparedMtimes: Map<string, number> | undefined;
 
     const changedSince = this.pushOptions.changedSince;
     const canGoIncremental =
@@ -295,6 +340,8 @@ class RealmPusher extends RealmSyncBase {
         ),
       ]);
 
+      comparedMtimes = remoteMtimes;
+
       // The realm's mtimes are how push tells a file changed on the realm.
       // When the last pull or push recorded them but none came back, such a
       // change can't be told apart from an unchanged file, so the push stops
@@ -304,13 +351,7 @@ class RealmPusher extends RealmSyncBase {
         initialRemoteFiles.size > 0 &&
         Object.keys(manifest!.remoteMtimes ?? {}).length > 0
       ) {
-        this.refused = true;
-        console.error(
-          "Push stopped: couldn't read the realm's modification times, so changes made on the realm since your last pull or push can't be detected. Nothing was uploaded or deleted.",
-        );
-        console.error(
-          "Try again, or push with --force to replace the realm's copies with yours.",
-        );
+        this.refuseWithoutMtimes();
         return;
       }
 
@@ -389,18 +430,7 @@ class RealmPusher extends RealmSyncBase {
       );
 
       if (conflicts.size > 0) {
-        this.refused = true;
-        console.error(
-          `Push stopped: ${conflicts.size} file(s) you changed also changed on the realm since your last pull or push. Nothing was uploaded or deleted.`,
-        );
-        for (const [relativePath, change] of conflicts) {
-          console.error(
-            `  ${relativePath} (${REALM_CHANGE_DESCRIPTIONS[change]})`,
-          );
-        }
-        console.error(
-          `Run \`boxel realm sync ${this.options.localDir} ${this.options.realmUrl}\` to bring the two sides together (it lists these as conflicts; --prefer-local or --prefer-remote picks a side), or push with --force to replace the realm's copies with yours.`,
-        );
+        this.refuseConflicts(conflicts);
         return;
       }
 
@@ -441,6 +471,30 @@ class RealmPusher extends RealmSyncBase {
         localDir: this.options.localDir,
         dryRun: this.options.dryRun,
       });
+
+      // The check can take long enough for someone to edit a file on the realm
+      // meanwhile, so the mtimes are compared again before anything is written.
+      if (
+        !this.options.dryRun &&
+        comparedMtimes !== undefined &&
+        comparedMtimes.size > 0 &&
+        [...filesToUpload.keys()].some(isCheckedFile)
+      ) {
+        const mtimes = await this.getRemoteMtimes();
+        if (mtimes.size === 0) {
+          this.refuseWithoutMtimes();
+          return;
+        }
+        const conflicts = realmChangesBetween(
+          comparedMtimes,
+          mtimes,
+          filesToUpload.keys(),
+        );
+        if (conflicts.size > 0) {
+          this.refuseConflicts(conflicts);
+          return;
+        }
+      }
 
       console.log(`Uploading ${filesToUpload.size} file(s) via /_atomic...`);
 
