@@ -811,6 +811,12 @@ export async function startServer({
       // The history operations read the repos the stack's realm-historian
       // writes here.
       REALM_HISTORY_ROOT: historyRoot,
+      // Recording is on for every realm the specs create, as it is in an
+      // environment the rollout has reached, and off for the bootstrap realms
+      // above. create-realm turns it on in the transaction that registers the
+      // realm, so the realm's first revision is its creator's `Initial
+      // snapshot`.
+      REALM_HISTORY_RECORD_NEW_REALMS: 'true',
       PUBLISHED_REALM_BOXEL_SPACE_DOMAIN: 'localhost:4205',
       PUBLISHED_REALM_BOXEL_SITE_DOMAIN: 'localhost:4205',
       TEST_HARNESS_REALM_SERVER_METADATA_FILE: realmServerMetadataFile,
@@ -977,35 +983,7 @@ export async function startServer({
       `covers indexing, not prerender-html)`,
   );
 
-  // Recording is on for every realm the specs create, and off for the
-  // bootstrap realms mounted above. The trigger turns it on in the
-  // transaction that registers a new realm, which is where create-realm
-  // appends the realm's `scan` event, so a realm's first revision is its
-  // creator's `Initial snapshot`.
-  let sql = new BasicSQLExecutor(testDBName);
   let realmHistorian: RunningRealmHistorian;
-  try {
-    await sql.executeSQL(`
-      CREATE FUNCTION record_new_realm() RETURNS trigger AS $$
-      BEGIN
-        INSERT INTO realm_history_state (realm_id, enabled)
-        VALUES (NEW.id, true);
-        RETURN NEW;
-      END
-      $$ LANGUAGE plpgsql`);
-    await sql.executeSQL(`
-      CREATE TRIGGER record_new_realm AFTER INSERT ON realm_registry
-      FOR EACH ROW WHEN (NEW.kind = 'source')
-      EXECUTE FUNCTION record_new_realm()`);
-  } catch (error) {
-    await Promise.all([
-      stopChildProcess(realmServer),
-      stopChildProcess(workerManager),
-    ]);
-    throw buildStartupFailure(error, startupDiagnostics());
-  } finally {
-    await sql.pool.end();
-  }
   try {
     realmHistorian = await startRealmHistorian({
       db: testDBName,

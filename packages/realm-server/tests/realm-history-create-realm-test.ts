@@ -15,7 +15,6 @@ import {
   testRealmURLFor,
 } from './helpers/index.ts';
 import { FailableChangeJournal } from './helpers/failable-change-journal.ts';
-import { recordNewRealms } from './helpers/realm-history.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 
 // Creating a realm writes its seed files straight to disk, outside the realm,
@@ -106,6 +105,17 @@ module(basename(import.meta.filename), function (hooks) {
     return row?.id as string | undefined;
   }
 
+  // The realm's `realm_history_state.enabled`, or undefined with no row.
+  async function recording(realmURL: string): Promise<boolean | undefined> {
+    let [row] = await query(dbAdapter, [
+      'SELECT state.enabled FROM realm_history_state state',
+      'JOIN realm_registry registry ON registry.id = state.realm_id',
+      'WHERE registry.url =',
+      param(realmURL),
+    ]);
+    return row?.enabled as boolean | undefined;
+  }
+
   async function events(realmURL: string): Promise<JournalRow[]> {
     let rows = await query(dbAdapter, [
       'SELECT realm_id::text AS realm_id, author, channel, intent, changes',
@@ -123,11 +133,12 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   test('a new realm leaves one scan event, by its creator', async function (assert) {
-    await recordNewRealms(dbAdapter);
+    journal.recordNewRealms = true;
     let creator = `@user-${uuidv4()}:localhost`;
 
     let realmURL = await createRealm(creator);
 
+    assert.true(await recording(realmURL), 'recording is on');
     assert.deepEqual(await events(realmURL), [
       {
         realmId: (await registryId(realmURL))!,
@@ -142,15 +153,20 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
-  test('a new realm whose recording is off leaves no event', async function (assert) {
+  test('a new realm created while the journal does not record new realms leaves no event', async function (assert) {
     let realmURL = await createRealm(`@user-${uuidv4()}:localhost`);
 
     assert.ok(await registryId(realmURL), 'the realm is registered');
+    assert.strictEqual(
+      await recording(realmURL),
+      undefined,
+      'its recording is off, with no state row',
+    );
     assert.deepEqual(await events(realmURL), []);
   });
 
   test('a journal failure leaves no event and still creates the realm', async function (assert) {
-    await recordNewRealms(dbAdapter);
+    journal.recordNewRealms = true;
     journal.failNext = true;
 
     let realmURL = await createRealm(`@user-${uuidv4()}:localhost`);
@@ -163,7 +179,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a new realm whose registration fails to commit after the append reports no written event', async function (assert) {
-    await recordNewRealms(dbAdapter);
+    journal.recordNewRealms = true;
     journal.failCommitNext = true;
 
     await assert.rejects(

@@ -532,7 +532,10 @@ turning recording back on carries on in the same repo. The script prints the
 realm's recording before and after, and says when the realm is stalled. It
 refuses a published realm, whose source realm's history covers it, and a URL
 no realm is registered at; both exit 1. It is how recording is turned on
-locally and in each deployed environment.
+locally and in each deployed environment for a realm that already exists. A
+realm server started with `REALM_HISTORY_RECORD_NEW_REALMS=true` turns
+recording on for each realm it creates, on the transaction that registers the
+realm, so the realm's first revision is its creator's `Initial snapshot`.
 
 `scripts/reset-sha1-history.ts` starts over the history of every realm
 recorded in the SHA-1 object format:

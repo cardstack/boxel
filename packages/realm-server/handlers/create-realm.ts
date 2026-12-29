@@ -154,10 +154,10 @@ export async function createRealm(
   //
   // The journal writes the event only for a realm whose `realm_history_state`
   // row is already enabled. The realm's registry row is inserted on this same
-  // transaction, so recording for a new realm has to be turned on there too,
-  // before the append. A realm whose recording is turned on any later, such
-  // as from the registry's NOTIFY, gets no scan, and its first revision isn't
-  // its creator's.
+  // transaction, so the journal turns recording on for it there too, before
+  // the append, when it records new realms. A realm whose recording is turned
+  // on any later, such as from the registry's NOTIFY, gets no scan, and its
+  // first revision isn't its creator's.
   let seedScan: ChangeEventInput = {
     realmURL: url,
     author: ownerUserId,
@@ -274,6 +274,7 @@ export async function createRealm(
         },
         txQuerier,
       );
+      await changeJournal?.recordNewRealm(txQuerier, url);
       await appendChangeEvent(txQuerier);
     }),
   );
