@@ -600,6 +600,17 @@ module(basename(import.meta.filename), function (hooks) {
         }
       `;
       try {
+        // The module goes first, on its own: a card in a batch can't adopt
+        // from a module the same batch writes, as its definition isn't built.
+        let moduleWrite = await writeSource(
+          token,
+          '/open-policy.gts',
+          policyModule,
+        );
+        assert.true(
+          succeeded(moduleWrite),
+          `${moduleWrite.status} ${moduleWrite.text}`,
+        );
         let atomic = await request()
           .post('/_atomic')
           .set('Accept', SupportedMimeType.JSONAPI)
@@ -607,15 +618,6 @@ module(basename(import.meta.filename), function (hooks) {
           .send(
             JSON.stringify({
               'atomic:operations': [
-                {
-                  op: 'add',
-                  href: './open-policy.gts',
-                  data: {
-                    type: 'source',
-                    attributes: { content: policyModule },
-                    meta: {},
-                  },
-                },
                 {
                   op: 'add',
                   href: './policy.json',

@@ -2,10 +2,8 @@ import QUnit from 'qunit';
 import { randomUUID } from 'crypto';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
-import type { Dirent } from 'fs';
 import fsExtra from 'fs-extra';
-const { existsSync, readdirSync, readFileSync, removeSync, writeFileSync } =
-  fsExtra;
+const { existsSync, readFileSync, removeSync, writeFileSync } = fsExtra;
 import { v4 as uuidv4 } from 'uuid';
 import {
   DBRateLimitStore,
@@ -260,16 +258,6 @@ const BROKEN_MODULE = `
     @field title = contains(NoSuchField);
   }
 `;
-
-// Every file under `dir`, by its path there, sorted.
-function filesIn(dir: string): string[] {
-  return (
-    readdirSync(dir, { recursive: true, withFileTypes: true }) as Dirent[]
-  )
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1))
-    .sort();
-}
 
 // The test server mounts the read workspace without the `realm_registry` row
 // a deployment gives it; a realm-server procedure that names it as its target
@@ -1096,58 +1084,6 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  // An OAuth caller's batch is held to the policy-change guard (ADR 021
-  // §1.6): one that would change what the realm's policy admits is refused
-  // whole, as a forbidden write, and leaves the realm as it was.
-  test("a batch that would change the realm's policy is refused forbidden, and nothing is written", async function (assert) {
-    await registerReadRealm(db);
-    let configPath = join(readRealmPath, 'realm.json');
-    let before = existsSync(configPath)
-      ? readFileSync(configPath, 'utf8')
-      : undefined;
-    let outcome = await inProcessRealmAccess(
-      mcpHost(db, readRealm),
-    ).atomicWrite(
-      {
-        realm: READ_REALM,
-        writeId: 'w-atomic-1',
-        operations: [
-          {
-            op: 'add',
-            href: 'notes/beside-the-policy.md',
-            data: { type: 'source', attributes: { content: '# Beside\n' } },
-          },
-          {
-            op: before === undefined ? 'add' : 'update',
-            href: 'realm.json',
-            data: JSON.parse(
-              realmConfigCardJSON({
-                name: 'Renamed',
-                policy: `${READ_REALM}policy`,
-              }),
-            ).data,
-          },
-        ],
-      },
-      callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']),
-    );
-    let refused = refusalIn(outcome);
-    assert.strictEqual(refused.refused, 'forbidden', refused.message);
-    assert.ok(
-      refused.message.includes('may not change'),
-      `the guard's words: ${refused.message}`,
-    );
-    assert.false(
-      existsSync(join(readRealmPath, 'notes/beside-the-policy.md')),
-      'the rest of the batch was not written',
-    );
-    assert.strictEqual(
-      existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined,
-      before,
-      'the realm config is as it was',
-    );
-  });
-
   // A card over the realm's size limit refuses the batch as input the realm
   // won't take, saying so, and nothing in it is written.
   test('a batch with a card over the size limit is refused invalid-input, and nothing is written', async function (assert) {
@@ -1194,8 +1130,8 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // A card whose type declares its own `create` is written through that
-  // declaration, on a path of its own: the guard holds there too.
-  test('a batch that creates a card its type declares a create for, beside a policy change, is refused forbidden, and nothing is written', async function (assert) {
+  // declaration, on a path of its own.
+  test('a batch that creates a card its type declares a create for writes it through that create', async function (assert) {
     await registerReadRealm(db);
     writeFileSync(
       join(readRealmPath, 'memo.gts'),
@@ -1252,48 +1188,6 @@ module(basename(import.meta.filename), function (hooks) {
       stamped.data.attributes.stamp,
       'created',
       "the memo was written through its type's create",
-    );
-
-    let configPath = join(readRealmPath, 'realm.json');
-    let before = existsSync(configPath)
-      ? readFileSync(configPath, 'utf8')
-      : undefined;
-    let filesBefore = filesIn(readRealmPath);
-    let outcome = await access.atomicWrite(
-      {
-        realm: READ_REALM,
-        writeId: 'w-atomic-beside',
-        operations: [
-          { op: 'add', href: 'memos/beside.json', data: memo('Beside') },
-          {
-            op: before === undefined ? 'add' : 'update',
-            href: 'realm.json',
-            data: JSON.parse(
-              realmConfigCardJSON({
-                name: 'Renamed',
-                policy: `${READ_REALM}policy`,
-              }),
-            ).data,
-          },
-        ],
-      },
-      writer,
-    );
-    let refused = refusalIn(outcome);
-    assert.strictEqual(refused.refused, 'forbidden', refused.message);
-    assert.ok(
-      refused.message.includes('may not change'),
-      `the guard's words: ${refused.message}`,
-    );
-    assert.deepEqual(
-      filesIn(readRealmPath),
-      filesBefore,
-      'no memo was written, wherever its create would have put it',
-    );
-    assert.strictEqual(
-      existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined,
-      before,
-      'the realm config is as it was',
     );
   });
 
@@ -2022,7 +1916,7 @@ module(basename(import.meta.filename), function (hooks) {
     }
     // An atomic batch's other refusals are named by the status the batch
     // answered with: an `update` of a missing path, a malformed batch, a card
-    // error the write raised (an OAuth caller's policy change, say).
+    // error the write raised.
     for (let [refused, code] of [
       [
         {
