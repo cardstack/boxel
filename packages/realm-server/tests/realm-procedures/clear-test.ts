@@ -262,6 +262,19 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
+    test('a route that refuses the connector names its caller or one realm', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read'] });
+      await assert.rejects(
+        clearFor(
+          session(user),
+          descriptor('read', 'realms', { refusesConnector: true }),
+          { kind: 'realms', realms: [target.realm] } as Target,
+        ),
+        /refuses the connector, which is judged only for a caller or realm target/,
+      );
+    });
+
     test('a call about the server asks for no session of its caller', async function (assert) {
       for (let option of [
         { requiresSecureSession: true },

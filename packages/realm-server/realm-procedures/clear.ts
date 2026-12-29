@@ -187,6 +187,17 @@ export async function clear<C extends ServerCallers>(
       `${descriptor.name} asks for administrators, which are judged only for a realm target`,
     );
   }
+  // The connector is refused where the credential is judged (step 2), which
+  // several realms and the server never reach.
+  if (
+    posture.refusesConnector &&
+    target.kind !== 'realm' &&
+    target.kind !== 'caller'
+  ) {
+    throw new Error(
+      `${descriptor.name} refuses the connector, which is judged only for a caller or realm target`,
+    );
+  }
 
   if (admitsRuns(posture.callers)) {
     if (target.kind !== 'caller') {

@@ -1,5 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { readdirSync } from 'fs';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import supertest from 'supertest';
@@ -977,7 +978,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     // Asked of Clear alone, so the Boxel API token's admission runs no work:
     // its clearance is what shows the refusal is the connector's.
-    test("no procedure that administers a realm or the caller's account, mints a session, runs a command, downloads a realm or spends credits admits a boxel:write connection, though its user administers the realm, while the user's Boxel API token is admitted", async function (assert) {
+    test('a boxel:write connection is refused what administers a realm or its user’s account, though its user administers the realm, while their Boxel API token is admitted', async function (assert) {
       let { caller } = seam(APP_USER, ['boxel:read', 'boxel:write']);
       let boxelApi = requesterFromOAuthCaller(
         caller.oauthCaller,
@@ -1039,6 +1040,73 @@ module(basename(import.meta.filename), function (hooks) {
           `${descriptor.name}: admitted to a Boxel API token`,
         );
       }
+    });
+
+    // Every realm-server procedure, cleared for a `boxel:write` connection
+    // whose user administers the realm. A procedure added later that Clear
+    // admits it to fails here until it is weighed against ADR 056 §1.5: it
+    // joins this list, or sets `refusesConnector`.
+    test('Clear admits a boxel:write connection to no realm-server procedure but those listed', async function (assert) {
+      let { caller } = seam(APP_USER, ['boxel:read', 'boxel:write']);
+      let host = clearedDepsFor(dbAdapter, `${ORIGIN}/`);
+      let targets: Record<string, Target> = {
+        caller: { kind: 'caller' },
+        realm: {
+          kind: 'realm',
+          realm: realmURLOf('owned'),
+          registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
+        },
+        realms: { kind: 'realms', realms: [realmURLOf('owned')] } as Target,
+        server: { kind: 'server' },
+      };
+      let dir = join(import.meta.dirname, '../realm-procedures/procedures');
+      let admitted: string[] = [];
+      for (let file of readdirSync(dir).filter((f) => f.endsWith('.ts'))) {
+        for (let value of Object.values(await import(join(dir, file)))) {
+          let descriptor = (value as ServerProcedure<any, any, any, any>)
+            ?.descriptor;
+          if (!descriptor?.posture) {
+            continue;
+          }
+          let outcome = await clear(
+            caller.requester,
+            descriptor,
+            targets[descriptor.target],
+            'mcp',
+            host,
+          );
+          if (!isRefusal(outcome)) {
+            admitted.push(descriptor.name);
+          }
+        }
+      }
+      assert.deepEqual(admitted.sort(), [
+        'capture',
+        'checkBoxelDomainAvailability',
+        'connectStatus',
+        'createServerSession',
+        'createWorkspace',
+        'findRealmEventRooms',
+        'listArchivedRealms',
+        'listBotCommands',
+        'listBotRegistrations',
+        'listCatalogRealms',
+        'listIncomingWebhooks',
+        'listPublicRealms',
+        'listWebhookCommands',
+        'listWorkspaces',
+        'prerenderModule',
+        'readCardTypeSummaries',
+        'readClaimedBoxelDomain',
+        'readHostAppShell',
+        'readRealmIndexCounts',
+        'readRealmInfo',
+        'readSecureOriginInfo',
+        'recordClientTelemetry',
+        'searchCards',
+        'searchEntries',
+        'waitingAutomationApprovals',
+      ]);
     });
 
     // `RealmAccess` is the only way a tool reaches a realm or the realm

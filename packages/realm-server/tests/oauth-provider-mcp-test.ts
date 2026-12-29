@@ -496,6 +496,8 @@ module(basename(import.meta.filename), function (hooks) {
         resourceScopes: requester.oauth.resourceScopes,
         // The grant a capture's tab tokens are bound to.
         grant: { id: reader.grantId, userId: reader.userId },
+        // A token for `/mcp` makes a connector caller.
+        connector: true,
       },
       limits: { ceiling: 'read' },
     });
