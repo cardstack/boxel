@@ -111,7 +111,11 @@ A field whose code already handles the empty value, with `??`, a condition or an
 - a test held in a variable, such as `const has = !!this.price`;
 - a `case` of a `switch`.
 
-**The report doesn't list a computed list that can be empty.** For a `containsMany` or `linksToMany` field, `this.friend?.pets` with no `friend` gives an empty list in JavaScript and `null` from the formula, and code that reads the field's `length` or loops over it then fails. Guard one whose source can be empty: `this.friend?.pets ?? []`.
+**The report doesn't list a computed list or compound field that can be empty.** Where the JavaScript gives `undefined`, card-api gives the field its empty value: an empty list for `containsMany` and `linksToMany`, and a new instance for a `contains` of a compound type such as `Money`. The formula gives `null`, and code that then loops over the field or reads a property of it fails. Look for these yourself, and guard each one whose source can be empty:
+
+- `this.friend?.pets ?? []` for a list;
+- `this.friend?.price ?? new Money()` for a compound field;
+- `return [];` or `return new Money();` in place of a bare `return;`, which gives `undefined` too.
 
 The two sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
 
@@ -189,31 +193,25 @@ The core converts only classes at a module's top level. So the script builds one
 1. Parse the test file with `parseProgram` (`runtime-common/module-ir/parse.ts`). Its offsets are offsets into the test file, templates included.
 2. For each function, write a module with the test file's own imports, then each class the function declares, with `export` in front.
 3. Pass those modules to `convertRealm` (`runtime-common/codemod/convert-realm.ts`), with a `lookupModule` that reads `@cardstack/base/` from `packages/base`.
-4. Put each class of the result back over the one in the test file. Add the `@cardstack/bxl` import once, at the top, and run Prettier.
+4. Put each class of the result back over the one in the test file.
+5. Take out the `@boxel-codemod` comments that came with them. In a realm the next run removes them, but no run reads a test file.
+6. Add the `@cardstack/bxl` import once, at the top, and run Prettier.
 
-A class that reads a variable of its test, or extends a class of an enclosing function, needs that in its module too, or its fields are left.
+A field that reads a variable of its test is left, as `free-variable`, unless its module declares the variable too. A class that extends one its module doesn't have still converts, with a `non-literal-extends` comment for step 5 to take out.
 
-**A field that gives a date needs a `Date`.** The value of a `DateField` is a `Date` at local midnight, and `new Date(year, month, day)` is left as `reads-zone-or-locale`. By hand, add days to the field it starts from: ``bxl(jq`js_date(js_get_time(.birthdate) + 7 * 24 * 60 * 60 * 1000)`)``. When clocks go back between the two dates it gives the day before, so use it for a fixture's fixed dates and not in a realm's cards. `EDATE` and `DATE` give a serial number, which the field doesn't read as a date, and `js_date_utc` gives midnight UTC, which is the day before in the Americas.
+**A field that gives a date needs a `Date`.** The value of a `DateField` is a `Date` at local midnight, and `new Date(year, month, day)` is left as `reads-zone-or-locale`. By hand, add days to the field it starts from: ``bxl(jq`js_date(js_get_time(.birthdate) + 7 * 24 * 60 * 60 * 1000)`)``. When clocks go back between the two dates it gives the day before, so use it for a fixture's fixed dates and not in a realm's cards. `DATE` gives a serial number, which the field doesn't read as a date, `EDATE` gives `null` for a `Date`, and `js_date_utc` gives midnight UTC, which is the day before in the Americas.
 
 **Keep the JavaScript when the test is about it.** The browser runs JavaScript computed fields until stage 3, so a test of how they run still needs one. These do:
 
 - a card that throws on purpose. A formula gives `null` instead;
+- a test of what card-api does with an `undefined` result, which it turns into the field's empty value. A formula can't give `undefined`;
 - a `computeVia` that counts its own calls;
 - one that reads what a formula can't, such as `this[realmURL]`;
 - a test that compares JavaScript with BXL.
 
 Read each test before you convert it, because the codemod doesn't warn about the first kind when the error comes from reading an empty value. `this.other.name` with no `other` throws in JavaScript, and its formula gives `null`.
 
-Mark each one on the line above, so that stage 3 can find them all:
-
-```ts
-@field label = contains(StringField, {
-  // @js-compute-fixture: checks that a computeVia that throws makes an error row
-  computeVia: function (this: Broken) {
-    throw new Error('intentional');
-  },
-});
-```
+Mark each one with a comment on the line above its `computeVia` that says what the test checks, such as `// @js-compute-fixture: checks that a computeVia that throws makes an error row`. Stage 3 finds them all by it:
 
 ```sh
 grep -rn '@js-compute-fixture' packages/*/tests

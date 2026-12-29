@@ -7861,9 +7861,10 @@ module('Integration | serialization', function (hooks) {
         @field firstName = contains(StringField);
         @field friend = linksTo(Friend);
         @field friendPets = linksToMany(Pet, {
-          computeVia: bxl(
-            jq`if .friend.pets == null then [] else .friend.pets end`,
-          ),
+          // @js-compute-fixture: checks that a computeVia that returns undefined gives an empty list
+          computeVia: function (this: Person) {
+            return this.friend?.pets;
+          },
         });
       }
       await setupIntegrationTestRealm({
