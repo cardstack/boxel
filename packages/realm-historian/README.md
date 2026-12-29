@@ -539,13 +539,20 @@ node scripts/reset-sha1-history.ts --historyRoot=<dir> [--apply]
 ```
 
 It finds each realm whose repo isn't SHA-256 or whose state rows hold SHA-1
-ids, and each SHA-1 repo no state row points to. Without `--apply` it lists
-them and changes nothing. With it, it marks them all stalled, then for each
-deletes the repo and the state rows, and creates a fresh state row with
-recording on when recording was on and the realm is still registered. Restart
-realm-historian afterwards; the new task takes each realm's initial snapshot.
-In a deployed environment it runs in the realm-historian container, with
-`--historyRoot=/persistent/realm-history`.
+ids, each SHA-1 repo no state row points to, and each realm an earlier run
+stalled and didn't finish. A realm with a SHA-256 repo but SHA-1 path-state
+rows is reset too, and the dry run warns that its revisions will be lost.
+Without `--apply` it lists them and changes nothing. With it, it refuses to
+run while any realm-historian task holds a shard lease, since a recorder
+loading a realm while its rows are replaced can stall the fresh row. Stop
+realm-historian, run the script, then start realm-historian again; the new
+task takes each realm's initial snapshot. `--apply` marks the realms stalled,
+then for each deletes the repo and the state rows, and creates a fresh state
+row with recording on when recording was on and the realm is still
+registered. A realm that fails stays stalled, and running the script again
+finds it. In a deployed environment, run it as a one-off task from the
+realm-historian image with `--historyRoot=/persistent/realm-history`, while
+the service is scaled to 0.
 
 ## Tests
 

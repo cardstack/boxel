@@ -127,6 +127,14 @@ module('reset-sha1-history', (hooks) => {
     await initRepo(repoPath(historyRoot, current.id));
     await recorded(current, { head: SHA256_HEAD, objectId: 'e'.repeat(64) });
 
+    // Started over by hand into a SHA-256 repo, with stale SHA-1 path state.
+    let staleRows = await insertRealm(database.db, {
+      url: 'http://localhost:4201/user/stale-rows/',
+      diskId: 'user/stale-rows',
+    });
+    await initRepo(repoPath(historyRoot, staleRows.id));
+    await recorded(staleRows, { head: SHA256_HEAD, objectId: 'f'.repeat(40) });
+
     let unregistered = await insertRealm(database.db, {
       url: 'http://localhost:4201/user/unregistered/',
       diskId: 'user/unregistered',
@@ -142,12 +150,18 @@ module('reset-sha1-history', (hooks) => {
     let dryRun = await reset(`--historyRoot=${historyRoot}`);
     assert.strictEqual(dryRun.code, 0, `the dry run succeeds (${dryRun.log})`);
     assert.true(
-      dryRun.log.includes('5 realm(s) have SHA-1 history'),
+      dryRun.log.includes('6 realm(s) have SHA-1 history'),
       `it counts the SHA-1 histories (${dryRun.log})`,
     );
     assert.false(
       dryRun.log.includes(current.id),
       'it leaves the SHA-256 realm out',
+    );
+    assert.true(
+      dryRun.log.includes(
+        `${staleRows.url} (${staleRows.id}): path state holds SHA-1 ids, its repo is SHA-256, and the revisions it holds will be lost`,
+      ),
+      `it warns that a SHA-256 repo's revisions will be lost (${dryRun.log})`,
     );
     assert.true(
       await exists(repoPath(historyRoot, enabled.id)),
@@ -162,12 +176,12 @@ module('reset-sha1-history', (hooks) => {
     let run = await reset(`--historyRoot=${historyRoot}`, '--apply');
     assert.strictEqual(run.code, 0, `the reset succeeds (${run.log})`);
     assert.true(
-      run.log.includes('reset 5 of 5 realm(s)'),
+      run.log.includes('reset 6 of 6 realm(s)'),
       `it reports the count (${run.log})`,
     );
     assert.true(
-      run.log.includes('Restart realm-historian'),
-      `it asks for a restart (${run.log})`,
+      run.log.includes('Start realm-historian again'),
+      `it asks for realm-historian to be started (${run.log})`,
     );
 
     for (let id of [enabled.id, disabled.id, unregistered.id, orphan]) {
@@ -176,7 +190,7 @@ module('reset-sha1-history', (hooks) => {
         `the SHA-1 repo of ${id} is gone`,
       );
     }
-    for (let realm of [enabled, rowsOnly]) {
+    for (let realm of [enabled, rowsOnly, staleRows]) {
       assert.deepEqual(
         { ...(await stateOf(realm.id)) },
         {
@@ -220,6 +234,70 @@ module('reset-sha1-history', (hooks) => {
     assert.true(
       again.log.includes('no SHA-1 history'),
       `and finds nothing left (${again.log})`,
+    );
+  });
+
+  test('--apply refuses while a realm-historian task holds a lease', async (assert) => {
+    let realm = await insertRealm(database.db, {
+      url: 'http://localhost:4201/user/enabled/',
+      diskId: 'user/enabled',
+    });
+    sha1Repo(realm.id);
+    await recorded(realm, { head: SHA1_HEAD, objectId: 'c'.repeat(40) });
+    await database.db.execute(
+      `INSERT INTO realm_historian_leases (shard, holder, expires_at)
+       VALUES ('0', 'task-1', now() + interval '30 seconds')`,
+    );
+
+    let run = await reset(`--historyRoot=${historyRoot}`, '--apply');
+    assert.strictEqual(run.code, 1, `the script fails (${run.log})`);
+    assert.true(
+      run.log.includes('holds a shard lease'),
+      `it says why (${run.log})`,
+    );
+    assert.true(
+      await exists(repoPath(historyRoot, realm.id)),
+      'the repo is kept',
+    );
+    assert.strictEqual(
+      (await stateOf(realm.id))?.head,
+      SHA1_HEAD,
+      'the rows are kept',
+    );
+
+    await database.db.execute(
+      `UPDATE realm_historian_leases SET expires_at = now() - interval '1 second'`,
+    );
+    let afterExpiry = await reset(`--historyRoot=${historyRoot}`, '--apply');
+    assert.strictEqual(
+      afterExpiry.code,
+      0,
+      `an expired lease doesn't hold it up (${afterExpiry.log})`,
+    );
+  });
+
+  test('a reset that stopped after deleting the repo is found and finished', async (assert) => {
+    let realm = await insertRealm(database.db, {
+      url: 'http://localhost:4201/user/interrupted/',
+      diskId: 'user/interrupted',
+    });
+    await database.db.execute(
+      `UPDATE realm_history_state
+       SET status = 'stalled', stalled_reason = 'resetting its SHA-1 history repo'
+       WHERE realm_id = $1`,
+      { bind: [realm.id] },
+    );
+
+    let run = await reset(`--historyRoot=${historyRoot}`, '--apply');
+    assert.strictEqual(run.code, 0, `the reset succeeds (${run.log})`);
+    assert.true(
+      run.log.includes('an earlier reset did not finish'),
+      `it says why the realm counts (${run.log})`,
+    );
+    assert.deepEqual(
+      { ...(await stateOf(realm.id)) },
+      { enabled: true, cursor_seq: '0', head: null, status: 'ok', paths: 0 },
+      'the realm gets a fresh state row',
     );
   });
 
