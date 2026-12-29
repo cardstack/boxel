@@ -9,9 +9,7 @@ import { SplitPanes } from './split-panes';
 // here a live switch), reverseCollapse, and the per-panel
 // defaultSize/minSize/maxSize/collapsible set (upstream repeats it for
 // each of three panels; here panel 1 carries the live set, panels 2–3
-// hold upstream defaults), plus panel 3's isHidden toggle. Dropped: the
-// boxel-panel-resize-handle-* cssVars rows (handle colors are pinned to
-// Pretui tokens by the wrapper).
+// hold upstream defaults), plus panel 3's isHidden toggle.
 class SplitPanesUsage extends Component {
   orientationOptions = ['horizontal', 'vertical'];
   @tracked orientation = 'horizontal';
@@ -42,7 +40,7 @@ class SplitPanesUsage extends Component {
   <template>
     <FreestyleUsage
       @name='SplitPanes'
-      @description="Split-pane layout with horizontal or vertical orientation and draggable dividers between panels — resizable IDE-style and master-detail layouts. Wraps boxel-ui's ResizablePanelGroup engine: percent-based constraint solving per panel, pointer-captured drag, double-click collapse on the outer handles. Hover a divider to reveal its handle."
+      @description="Split-pane layout with horizontal or vertical orientation and dividers that resize the panes, for IDE-style and master-detail layouts. Each pane takes its own limits in percent. Drag a divider, or focus it and use the arrow keys, Home and End. Double-click an outer divider, or press Enter on it, to close the pane beside it."
       @source={{this.usage}}
     >
       <:example>
@@ -62,14 +60,14 @@ class SplitPanesUsage extends Component {
                   class='split-label'
                 >Pane 1</span></div>
             </Panel>
-            <Handle />
+            <Handle aria-label='Resize panes 1 and 2' />
             <Panel @defaultSize={{this.p2Default}}>
               <div class='split-fill'><span
                   class='split-label'
                 >Pane 2</span></div>
             </Panel>
             {{#unless this.p3Hidden}}
-              <Handle />
+              <Handle aria-label='Resize panes 2 and 3' />
               <Panel @defaultSize={{25}}>
                 <div class='split-fill'><span
                     class='split-label'
@@ -92,12 +90,12 @@ class SplitPanesUsage extends Component {
           @name='reverseCollapse'
           @defaultValue={{false}}
           @value={{this.reverseCollapse}}
-          @description='Double-clicking a handle collapses outward by default; this reverses it — preferable in two-panel setups.'
+          @description='With two panes, a double-click or Enter on the handle closes the first one; this closes the last one instead.'
           @onInput={{this.setReverseCollapse}}
         />
         <Args.Action
           @name='onLayoutChange'
-          @description='Receives the full layout as number[] percentages after every resize.'
+          @description='Receives every pane size as number[] percentages, when the panes are laid out and on every change.'
           @hideControls={{true}}
         />
         <Args.Number
@@ -112,7 +110,7 @@ class SplitPanesUsage extends Component {
         <Args.Number
           @name='Panel @minSize (pane 1)'
           @value={{this.p1Min}}
-          @description='Lower resize bound, percent. Double-click collapse ignores it while @collapsible is true.'
+          @description='Smallest size, percent. A collapsible pane closes below it.'
           @onInput={{this.setP1Min}}
         />
         <Args.Number

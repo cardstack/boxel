@@ -11,40 +11,45 @@ Two or more resizable panes with a draggable divider between them. Use it for a 
 <:default as |Panel, Handle|>
 ```
 
-`Panel` takes `defaultSize` / `minSize` / `maxSize` / `collapsible`, all in **percent**. `Handle` is placed between panels.
+`Panel` takes `@defaultSize` / `@minSize` / `@maxSize`, all in **percent** of the group, and `@collapsible` (default `true`). Panes that set no default share what the others leave. `Handle` goes between two panels.
 
-Two behaviours worth knowing. **Double-clicking a handle collapses a pane**, and `@reverseCollapse` switches which one — the last instead of the first. And `@onLayoutChange` reports the whole layout as an array of percentages, which is what you persist if you want the split to survive a reload; nothing here stores it for you.
+- **A pane closes below its minimum.** A collapsible pane made smaller than `@minSize` closes to nothing, and opens again at that minimum. `@collapsible={{false}}` stops it at the minimum instead. A closed pane is `inert`, so Tab skips what's inside it.
+- **A double-click or Enter on a handle closes the first or last pane beside it**, and reopens it at the size it had, or as near that as the other open panes leave room for. A run of arrow presses that closes a pane counts as one move, so the pane reopens at the size it had before the run. With two panes that's the first one, or the last with `@reverseCollapse`. A handle between two middle panes closes nothing, and neither does one beside a pane that can't close.
+- **`@onLayoutChange` reports every pane's size** as an array of percentages, once when the panes are laid out and again on every change. Nothing here stores it: to keep a split across reloads, save it and pass the sizes back as `@defaultSize`.
+
+Adding or removing a pane lays every pane out at its default size again.
 
 ## Prior art
 
-This is a **thin runtime wrap of boxel-ui's `ResizablePanelGroup`**, per the territory's foundation rule: the machinery is boxel-ui's and only the cloth changes. The engine supplies per-panel constraint solving, pointer-captured drag (so the drag survives the pointer leaving the handle), and the double-click collapse.
+**`react-resizable-panels`** (which shadcn wraps as `Resizable`) is the reference: `direction`, `defaultSize`/`minSize`/`maxSize`, `collapsible`/`collapsedSize`, `onLayout`, `autoSaveId` for localStorage persistence, and `ResizableHandle withHandle`. The sizing here follows its model: moving a divider takes room from the nearest pane first, then from the ones beyond it, each down to its own limit. **Web Awesome `wa-split-panel`** takes `position`/`position-in-pixels`, `vertical`, `disabled`, `primary`, `snap` and `snap-threshold`; its single `position` can't express a minimum for each of three panes. **React Spectrum** has no equivalent.
 
-The dress note is the interesting implementation detail: **boxel-ui's handle declares its own `--boxel-panel-resize-handle-*` colors _from_ `--boxel-450` and `--boxel-highlight`**, so the wrapper cannot repoint the handle tokens directly — it has to remap those two upstream channel tokens for the subtree instead. That is the general shape of the retrofit pattern in this kit: when a token is derived rather than read, you re-skin one level up.
+Dragging works as it does on **ResizeHandle**: the listeners sit on the handle and pointer capture keeps the gesture there, so nothing listens on the page. Two dividers that cross, from one SplitPanes nested in another, are dragged one at a time.
 
-Against the field: **`react-resizable-panels`** (which shadcn wraps as `ResizablePanel`) is the reference — `direction`, `defaultSize`/`minSize`/`maxSize`, `collapsible`/`collapsedSize`, `onLayout`, `autoSaveId` for localStorage persistence, and `ResizableHandle withHandle`. **Web Awesome `wa-split-panel`** takes `position`/`position-in-pixels`, `vertical`, `disabled`, `primary`, `snap` and `snap-threshold`. **React Spectrum** has no equivalent.
+Where it's behind: no `autoSaveId`, no snap points, and no way to set any size by pointer without dragging (WCAG 2.5.7): a double-click only closes and reopens an end pane.
 
-Where Pretui/boxel-ui is comparable or better: percent-based constraints with real solving (Web Awesome's single `position` cannot express a three-pane minimum), and pointer capture done properly.
-
-Where it is behind: **no `autoSaveId`** (persistence is entirely yours via `@onLayoutChange`), **no snap points** (Web Awesome's `snap`/`snap-threshold` is the nicest thing in that component), and no visible grip affordance arg equivalent to shadcn's `withHandle`.
+To size one pane in px beside content that keeps its own layout, use **ResizeHandle**.
 
 ## Accessibility
 
-Governing pattern: **ARIA `separator` with `aria-valuenow`** — a focusable separator is one of the few cases where `separator` is an interactive role. The contract is: `role="separator"` on the handle, `tabindex="0"`, `aria-valuenow`/`aria-valuemin`/`aria-valuemax` describing the position as a percentage, `aria-orientation`, an accessible name (`aria-label` such as "Resize panels"), and **arrow keys moving the divider** — Left/Right for a horizontal split, Up/Down for a vertical one, with Home/End going to the extremes and Enter or F6 toggling collapse.
+It follows the WAI-ARIA window splitter pattern: each handle is a `role='separator'` with `tabindex='0'`, which makes the separator an interactive widget.
 
-**All of that belongs to boxel-ui's engine, not to this wrapper.** What the engine does today:
-
-- **The handle is a native `<button>` named "Resize handle".** Tab reaches it, and double-click collapses the pane.
-- **There is no keyboard resizing and no `aria-valuenow`.** Arrow keys do nothing on the handle, and a screen-reader user is not told where the divider sits. That is a **WCAG 2.1.1 Keyboard** gap for arbitrary resizing, and **WCAG 2.5.7 Dragging Movements** has only the collapse as a single-pointer alternative. The fix belongs in boxel-ui's ResizeHandle.
-- **Name each handle.** The yielded `Handle` splats its attributes after its own label, so `aria-label='Resize the sidebar'` replaces the generic name. In a three-pane layout, "Resize handle" three times is not enough.
-- `@onLayoutChange` fires continuously during a drag; do not put an announcement on it.
+- `aria-valuenow` is the size, in percent, of the pane before the handle. `aria-valuemin` and `aria-valuemax` are the smallest and largest that pane can be right now, given every pane's limits. `aria-orientation` is the line's own: `vertical` between side-by-side panes.
+- Keys: Left/Right for a horizontal split and Up/Down for a vertical one, following the screen, 5% a press and 20% with Shift. Home and End make the pane before the handle as small or as large as it goes. Enter does what a double-click does. A key pressed with Alt, Ctrl or Meta is left to the browser.
+- **Name each handle.** The default name is "Resize panes"; `aria-label='Resize the sidebar'` on the `Handle` replaces it. With three panes, "Resize panes" twice is not enough.
+- `@onLayoutChange` can fire many times in one gesture, so don't put an announcement on it.
 
 ## Theming
 
-Consumed: `--text-ui-md`, `--track-ui`, and the layout tokens.
+- `--pretui-split-panes-handle-size` (0.5rem): the strip each handle takes between two panes.
+- `--pretui-split-panes-line-color` (`--border`): the line between the panes.
+- `--pretui-split-panes-handle-color` (`--muted-foreground`): the grip on that line.
+- `--pretui-split-panes-handle-active-color` (`--primary-ink`): the line and the grip while the handle is pointed at, dragged or focused by keyboard.
 
-Remapped for the subtree: `--boxel-450` and `--boxel-highlight` → the Pretui handle colors (rest and active). Because the handle's own custom properties are _derived_ from those two, this is the only place a theme can reach the handle — repointing `--boxel-panel-resize-handle-*` directly has no effect.
+The hit area reaches 0.3125rem past the strip on each side, over the panes, and 0.9375rem on a touch screen.
 
-`data-orientation` is reflected on the wrapper for styling hooks. Note the group fills its host, so **the wrapping context must have a height** — a SplitPanes in an auto-height container collapses to nothing, which is the first thing to check when it renders blank.
+The focus ring is `--ring`. The panes inherit their type from the surrounding page.
+
+The group fills its host, so **the wrapping context must have a height**: a SplitPanes in an auto-height container collapses to nothing, which is the first thing to check when it renders blank.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
