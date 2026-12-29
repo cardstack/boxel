@@ -123,9 +123,10 @@
 // run outside the queue instead (`BackgroundJob.outsideQueue`): it runs
 // whether or not the realm has events in hand, and reaches the queue only
 // through a sweep it asks for. A job that removes objects, such as
-// maintenance (`BackgroundJob.removesObjects`), starts only when a job in
-// the queue would, while the realm holds nothing uncommitted, and then runs
-// outside the queue, so the realm records on through a repack.
+// maintenance (`BackgroundJob.removesObjects`), waits in the queue as any
+// job does, so it starts only once the realm is loaded and holds nothing
+// uncommitted, and is skipped on a stalled realm. It then runs outside the
+// queue, so the realm records on through a repack.
 
 import { performance } from 'node:perf_hooks';
 import {
@@ -296,8 +297,8 @@ export interface BackgroundJob {
   // stops.
   outsideQueue?: boolean;
   // Whether the job may remove loose objects that HEAD doesn't reach, as
-  // maintenance does. It starts only while the realm holds nothing
-  // uncommitted, and is skipped otherwise, as a job in the queue is. It then
+  // maintenance does. It waits in the queue as any job does, so it starts
+  // only once the realm is loaded and holds nothing uncommitted. It then
   // runs outside the queue, so the realm records on while it runs, and
   // removes objects only through its context's `removal`, which keeps every
   // object a revision written meanwhile uses. Its signal fires only when the
@@ -627,28 +628,6 @@ export class Recorder implements ManagedRecorder {
     if (this.#hasWorkInHand()) {
       return Promise.resolve('skipped');
     }
-    if (job.removesObjects) {
-      // A queued job still running may have written objects it hasn't
-      // committed yet, so the removal waits for it, as the queue would.
-      if (this.#backgroundAbort !== undefined) {
-        return Promise.resolve('skipped');
-      }
-      // Begun while the realm holds nothing uncommitted, so every object a
-      // later revision uses is reachable from HEAD now or written from now
-      // on, which the removal leaves alone.
-      let removal: ObjectRemoval;
-      try {
-        removal = beginObjectRemoval(this.#gitDir);
-      } catch (error) {
-        return Promise.reject(error);
-      }
-      let outcome = this.#runOutsideQueue(job, removal);
-      outcome.then(
-        () => removal.end(),
-        () => removal.end(),
-      );
-      return outcome;
-    }
     return new Promise((resolve, reject) => {
       this.#queue.push({ kind: 'background', job, resolve, reject });
       this.#kick();
@@ -733,6 +712,23 @@ export class Recorder implements ManagedRecorder {
     this.#wakeSpaceWaiters();
     if (this.#hasWorkInHand()) {
       work.resolve('skipped');
+      return;
+    }
+    if (work.job.removesObjects) {
+      // Begun once the realm is loaded and holds nothing uncommitted, so
+      // every object a later revision uses is reachable from HEAD now or
+      // written from now on, which the removal leaves alone. The job then
+      // runs outside the queue, so the realm records on while it runs.
+      let removal: ObjectRemoval;
+      try {
+        removal = beginObjectRemoval(this.#gitDir);
+      } catch (error) {
+        work.reject(error);
+        return;
+      }
+      this.#runOutsideQueue(work.job, removal)
+        .finally(() => removal.end())
+        .then(work.resolve, work.reject);
       return;
     }
     let abort = new AbortController();

@@ -330,9 +330,9 @@ backfill do. It is never skipped: it runs alongside the realm's events, and
 its only way into the queue is the sweep it asks for, whose revision commits
 between the realm's revisions.
 
-A kind that removes objects (`removesObjects`), as maintenance does, starts
-only when a job in the queue would: while the realm has nothing in hand, and
-skipped otherwise. It then runs outside the queue, so the realm records on
+A kind that removes objects (`removesObjects`), as maintenance does, waits in
+the queue as any job does, so it starts only once the realm is loaded and has
+nothing in hand, and never on a stalled realm. It then runs outside the queue, so the realm records on
 while it runs. It removes a loose object only through the removal the
 recorder begins for it (`beginObjectRemoval` in `src/git-objects.ts`), which
 keeps every object a write in the task has used since the job started. Every
@@ -375,7 +375,9 @@ A pass runs four steps:
    packs, the pass uses `git repack -A -d` instead and merges them into one.
    `-A` leaves loose, for the prune, any object of an old pack HEAD doesn't
    reach, as a pack written for a revision that hadn't committed when the
-   repack began could hold, where `-a` would drop it. A revision that
+   repack began could hold, where `-a` would drop it. An object of a pack
+   older than the prune expiry is dropped instead
+   (`--unpack-unreachable`), since it would only be pruned. A revision that
    commits during the repack keeps its objects loose until the next pass.
 2. `git commit-graph write --reachable --split --changed-paths` keeps a
    commit-graph with changed-path Bloom filters, so a path-filtered `git log`

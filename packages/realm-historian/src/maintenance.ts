@@ -9,9 +9,11 @@
 //    removes their loose copies. It packs nothing HEAD doesn't reach, so the
 //    captured objects no revision uses stay loose for step 3. A repo with
 //    `consolidateAtPacks` packs or more is repacked with `-A`, into one pack.
-//    It leaves loose any object of an old pack that HEAD doesn't reach, for
-//    step 3, where `-a` would drop it: a pack written for a revision that
-//    hadn't committed when the repack began may hold one. A revision that
+//    Where `-a` would drop an object of an old pack that HEAD doesn't
+//    reach, `-A` leaves it loose for step 3, since a pack written for a
+//    revision that hadn't committed when the repack began may hold one. A
+//    pack older than the prune expiry has its objects dropped instead
+//    (`--unpack-unreachable`), since step 3 would remove them. A revision that
 //    commits during the repack keeps its objects loose until the next pass.
 //    `--geometric` would bound the pack count too, but it packs loose objects
 //    whether or not anything reaches them, where prune never removes them.
@@ -217,10 +219,7 @@ export function maintenanceKinds({
       quietMs,
       everyMs,
       isDue: (realm) => needsMaintenance(repoPath(historyRoot, realm.id)),
-      run: async (realm, { gitDir, head: held, signal, removal }) => {
-        // A pass starts without loading the recorder, so one started for the
-        // pass holds no HEAD yet.
-        let head = held ?? (await readMain(gitDir));
+      run: async (realm, { gitDir, head, signal, removal }) => {
         let trigger: PassTrigger =
           head !== undefined && head === (await maintainedHead(gitDir))
             ? 'prune-rerun'
@@ -404,8 +403,12 @@ export async function maintainRepo(
       // `-A` rather than `-a`: an object in an old pack that HEAD doesn't
       // reach, such as one in a pack written for a revision that hadn't
       // committed when the repack began, is left loose for the prune step
-      // instead of dropped.
-      ...(consolidated ? ['-A'] : []),
+      // instead of dropped. One in a pack older than the prune expiry is
+      // dropped rather than written out loose only to be pruned: a write
+      // that uses it again leaves a loose copy (`ObjectStore.write`).
+      ...(consolidated
+        ? ['-A', `--unpack-unreachable=${expiryDate(pruneExpiryMs)}`]
+        : []),
       '-q',
       // Repack runs `update-server-info` itself unless told not to. Only the
       // pass's last step may write `info/refs`, so it names a HEAD only once
