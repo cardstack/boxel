@@ -1,12 +1,17 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { utimesSync } from 'fs';
+import { basename, join } from 'path';
 
 import {
+  baseRealm,
   IndexWriter,
+  insertPermissions,
+  logger,
   rri,
   shadowIndexPriority,
   Worker,
+  type NodeIndexVisitTimings,
   type Prerenderer,
   type QueuePublisher,
   type Realm,
@@ -16,7 +21,11 @@ import {
   enableShadowIndex,
   shadowIndexConcurrencyGroup,
 } from '@cardstack/runtime-common/jobs/shadow-index';
+import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
+import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
 import { PgQueueRunner, type PgAdapter } from '@cardstack/postgres';
+import sinon from 'sinon';
+import { lookupPlatformIconModuleIR } from '../lib/platform-icon-modules.ts';
 import {
   realmSecretSeed,
   realmServerTestMatrix,
@@ -29,6 +38,11 @@ import {
 const testRealm = new URL('http://127.0.0.1:4445/test/');
 const mango = `${testRealm}mango.json`;
 const vangogh = `${testRealm}vangogh.json`;
+const pair = `${testRealm}pair.json`;
+const slow = `${testRealm}slow.json`;
+const oversized = `${testRealm}oversized.json`;
+const owner = '@node-test_realm:localhost';
+const VERSION = 'test-version';
 
 function personDoc(firstName: string) {
   return {
@@ -37,6 +51,25 @@ function personDoc(firstName: string) {
       meta: {
         adoptsFrom: { module: rri('./person'), name: 'Person' },
       },
+    },
+  };
+}
+
+function cardOf(
+  name: string,
+  attributes: Record<string, unknown> = {},
+  links: Record<string, string> = {},
+) {
+  return {
+    data: {
+      attributes,
+      relationships: Object.fromEntries(
+        Object.entries(links).map(([field, self]) => [
+          field,
+          { links: { self } },
+        ]),
+      ),
+      meta: { adoptsFrom: { module: rri('./formulas'), name } },
     },
   };
 }
@@ -65,16 +98,29 @@ interface ShadowIndexRow {
   checked_at: string;
 }
 
+interface RowCheckRow extends ShadowIndexRow {
+  indexer_version: string | null;
+  definition: string | null;
+  differences: { column: string; path: string; code?: string }[] | null;
+  node_cost_ms: number | null;
+  node_visit: NodeIndexVisitTimings | null;
+  failed_fields: { field: string; limit?: string }[] | null;
+}
+
 module(basename(import.meta.filename), function (hooks) {
   let realm: Realm;
   let dbAdapter: PgAdapter;
   let publisher: QueuePublisher;
   let virtualNetwork: VirtualNetwork;
+  let realmPath: string;
 
   setupPermissionedRealmCached(hooks, {
     mode: 'beforeEach',
     realmURL: testRealm,
-    permissions: { '*': ['read'] },
+    permissions: {
+      '*': ['read'],
+      [owner]: ['read', 'write', 'realm-owner'],
+    },
     fileSystem: {
       'person.gts': `
         import { contains, field, CardDef } from "@cardstack/base/card-api";
@@ -83,18 +129,43 @@ module(basename(import.meta.filename), function (hooks) {
           @field firstName = contains(StringField);
         }
       `,
+      'formulas.gts': `
+        import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+        import NumberField from "@cardstack/base/number";
+        import StringField from "@cardstack/base/string";
+        import { bxl, jq } from "@cardstack/bxl";
+        import { Person } from "./person";
+        export class Pair extends CardDef {
+          @field friend = linksTo(() => Person);
+          @field friendName = contains(StringField, { computeVia: bxl(jq\`.friend.firstName\`) });
+          @field greeting = contains(StringField, { computeVia: bxl(jq\`"Hi " + .friendName\`) });
+        }
+        export class Slow extends CardDef {
+          @field slow = contains(NumberField, { computeVia: bxl(jq\`[range(30000)] | length\`) });
+        }
+        export class Oversized extends CardDef {
+          @field memory = contains(NumberField, { computeVia: bxl(jq\`("a" * 100000000) | length\`) });
+          @field regex = contains(StringField, { computeVia: bxl(jq\`"aa" | sub("(?:a{0,1000}){0,1000}"; "b")\`) });
+        }
+      `,
       'mango.json': personDoc('Mango'),
       'vangogh.json': personDoc('Van Gogh'),
+      'frida.json': personDoc('Frida'),
+      'pair.json': cardOf('Pair', {}, { friend: './frida' }),
+      'slow.json': cardOf('Slow'),
+      'oversized.json': cardOf('Oversized'),
     },
     onRealmSetup(args) {
       realm = args.testRealm;
       dbAdapter = args.dbAdapter;
       publisher = args.publisher;
       virtualNetwork = args.virtualNetwork;
+      realmPath = args.testRealmPath;
     },
   });
 
   hooks.afterEach(function () {
+    sinon.restore();
     enableShadowIndex(false);
   });
 
@@ -128,7 +199,9 @@ module(basename(import.meta.filename), function (hooks) {
 
   // A worker on the shadow-index lane, as `--shadowIndexCount` starts one:
   // claiming at the shadow tier and registering only `shadow_index`.
-  async function startShadowWorker(): Promise<PgQueueRunner> {
+  async function startShadowWorker(
+    options: Partial<ConstructorParameters<typeof Worker>[0]> = {},
+  ): Promise<PgQueueRunner> {
     let runner = new PgQueueRunner({
       adapter: dbAdapter,
       workerId: 'shadow-index-test-worker',
@@ -148,6 +221,7 @@ module(basename(import.meta.filename), function (hooks) {
       prerenderer: {} as Prerenderer,
       createPrerenderAuth: testCreatePrerenderAuth,
       shadowIndexOnly: true,
+      ...options,
     });
     await worker.run();
     return runner;
@@ -313,7 +387,7 @@ module(basename(import.meta.filename), function (hooks) {
           [mango, 'rejected', 'node-producer-unavailable', null],
           [vangogh, 'rejected', 'node-producer-unavailable', null],
         ],
-        'each URL with a committed row is rejected until the Node producer exists; a URL with no row is skipped',
+        'each URL with a committed row is rejected in a process that runs no Node indexer; a URL with no row is skipped',
       );
       let mangoRow = rows[0];
       assert.strictEqual(
@@ -399,5 +473,285 @@ module(basename(import.meta.filename), function (hooks) {
         drop function if exists refuse_shadow_index_job();
       `);
     }
+  });
+
+  module('with the Node indexer', function (hooks) {
+    // Called before each read the Node indexer makes of a module.
+    let onFetch: ((url: string) => Promise<void>) | undefined;
+    // The display name a tab gives each definition it builds, when set.
+    let displayNameInTab: string | undefined;
+
+    hooks.beforeEach(async function () {
+      onFetch = undefined;
+      displayNameInTab = undefined;
+      // A deployed realm server's database lists the base realm. The test
+      // stack's base realm is in another database.
+      await insertPermissions(dbAdapter, new URL(baseRealm.url), {
+        '*': ['read'],
+        '@base_realm:localhost': ['read', 'realm-owner'],
+      });
+      // Each test writes the realm's files again beside an index built from an
+      // earlier copy. A check takes a file whose modified time isn't its row's
+      // as one that changed.
+      let files = (await dbAdapter.execute(
+        `select url, last_modified from boxel_index
+          where type = 'file' and realm_url = $1`,
+        { bind: [realm.url] },
+      )) as { url: string; last_modified: string }[];
+      for (let { url, last_modified } of files) {
+        utimesSync(
+          join(realmPath, url.slice(realm.url.length)),
+          Number(last_modified),
+          Number(last_modified),
+        );
+      }
+    });
+
+    function makeNodeDefinitions(
+      getAuthedFetch: ConstructorParameters<
+        typeof NodeDefinitions
+      >[0]['getAuthedFetch'],
+    ) {
+      return new NodeDefinitions({
+        dbAdapter,
+        virtualNetwork,
+        matrixServerName: 'localhost',
+        indexerVersion: VERSION,
+        lookupIconModuleIR: lookupPlatformIconModuleIR,
+        getAuthedFetch,
+      });
+    }
+
+    // A tab that builds the definitions the Node indexer does. The realm's own
+    // modules have the entries a real tab built when the realm was indexed, and
+    // rendering the base realm's dozens is what `node-definitions-test` leaves
+    // out too.
+    function agreeingTab(): Prerenderer {
+      let definitions = makeNodeDefinitions(async () => virtualNetwork.fetch);
+      return {
+        async prerenderModule({ url }) {
+          let found = await definitions.entryOf(url);
+          let entry = structuredClone(found!.entry);
+          for (let definition of Object.values(entry.definitions)) {
+            if (displayNameInTab && definition.type === 'definition') {
+              definition.definition.displayName = displayNameInTab;
+            }
+          }
+          return {
+            id: url,
+            status: 'ready',
+            nonce: '1',
+            isShimmed: false,
+            lastModified: 0,
+            createdAt: 0,
+            deps: entry.deps,
+            definitions: entry.definitions,
+          };
+        },
+      } as Partial<Prerenderer> as Prerenderer;
+    }
+
+    async function checkRowsOf(...urls: string[]): Promise<RowCheckRow[]> {
+      await publisher.publish<unknown>({
+        jobType: 'shadow_index',
+        concurrencyGroup: shadowIndexConcurrencyGroup(realm.url),
+        priority: shadowIndexPriority,
+        timeout: 120,
+        args: {
+          realmURL: realm.url,
+          urls,
+          spawningIndexPasses: [],
+          coalescedPublishes: null,
+          droppedUrls: null,
+        },
+      });
+      let runner = await startShadowWorker({
+        prerenderer: agreeingTab(),
+        nodeVisitSettings: {
+          iconsURL: process.env.ICONS_URL ?? 'http://localhost:4206',
+        },
+        createNodeDefinitions: ({ getAuthedFetch }) =>
+          makeNodeDefinitions(async (args) => {
+            let authedFetch = await getAuthedFetch(args);
+            return (async (input: URL, init?: RequestInit) => {
+              await onFetch?.(input.href);
+              return await authedFetch(input, init);
+            }) as typeof globalThis.fetch;
+          }),
+      });
+      try {
+        await waitUntil(
+          async () =>
+            (await shadowJobs()).every(
+              ({ status }) => status !== 'unfulfilled',
+            ),
+          { timeout: 60000, timeoutMessage: 'the shadow job did not finish' },
+        );
+      } finally {
+        await runner.destroy();
+      }
+      return (await dbAdapter.execute(
+        `select * from shadow_index order by url`,
+      )) as unknown as RowCheckRow[];
+    }
+
+    // The events a job emits on the Node indexer's channel.
+    function listen(): () => Record<string, unknown>[] {
+      let info = sinon.stub(logger(NODE_INDEX_CHANNEL), 'info');
+      return () => info.args.map(([line]) => JSON.parse(line));
+    }
+
+    test('a row both indexers agree on is a match, with what each cost, and boxel_index is unchanged', async function (assert) {
+      let before = await boxelIndexFingerprint();
+      let events = listen();
+      let rows = await checkRowsOf(
+        mango,
+        pair,
+        `${testRealm}person.gts`,
+        `${testRealm}missing.json`,
+      );
+      assert.deepEqual(
+        rows.map(({ url, verdict, reason }) => [url, verdict, reason]),
+        [
+          [mango, 'match', null],
+          [pair, 'match', null],
+          [`${testRealm}person.gts`, 'match', null],
+        ],
+        `each file with a committed row matches: ${JSON.stringify(rows.map((row) => row.differences))}`,
+      );
+      let [, pairRow] = rows;
+      assert.strictEqual(pairRow.definition, `${testRealm}formulas/Pair`);
+      assert.strictEqual(pairRow.indexer_version, VERSION);
+      assert.strictEqual(pairRow.node_row, null, 'a match keeps no row');
+      assert.deepEqual(pairRow.failed_fields, []);
+      assert.true(pairRow.browser_cost_ms! > 0, 'the browser visit’s cost');
+      assert.strictEqual(pairRow.node_cost_ms, pairRow.node_visit!.totalMs);
+      assert.true(pairRow.node_visit!.totalMs > 0, 'the Node visit’s cost');
+      assert.true(pairRow.node_visit!.evaluations >= 2);
+      assert.strictEqual(
+        pairRow.node_visit!.linkLoads,
+        1,
+        'the friend it reads',
+      );
+
+      assert.strictEqual(await boxelIndexFingerprint(), before);
+      let job = events().find(({ event }) => event === 'shadow-job')!;
+      assert.deepEqual(
+        [job.matches, job.mismatches, job.rejected, job.failedChecks],
+        [3, 0, 0, 0],
+      );
+      assert.notOk(
+        events().some(({ event }) => event === 'row-verdict'),
+        'a match has no event of its own',
+      );
+    });
+
+    test('a row that differs is a mismatch that names where, and no event holds a field value', async function (assert) {
+      await dbAdapter.execute(
+        `update boxel_index
+            set search_doc = jsonb_set(search_doc, '{firstName}', '"Secret Painter"')
+          where url = $1 and type = 'instance'`,
+        { bind: [vangogh] },
+      );
+      let before = await boxelIndexFingerprint();
+      let events = listen();
+      let [row] = await checkRowsOf(vangogh);
+      assert.strictEqual(row.verdict, 'mismatch');
+      assert.strictEqual(row.reason, 'search_doc');
+      assert.deepEqual(row.differences, [
+        { column: 'search_doc', path: 'firstName' },
+      ]);
+      assert.strictEqual(
+        (row.node_row as { instance: { search_doc: { firstName: string } } })
+          .instance.search_doc.firstName,
+        'Van Gogh',
+        'the Node row is kept to look at',
+      );
+      let event = events().find(({ event }) => event === 'row-verdict')!;
+      assert.strictEqual(event.url, vangogh);
+      assert.strictEqual(event.verdict, 'mismatch');
+      assert.deepEqual(event.differences, ['search_doc firstName']);
+      assert.notOk(/Secret|Van Gogh/.test(JSON.stringify(events())));
+      assert.strictEqual(await boxelIndexFingerprint(), before);
+    });
+
+    test('a row written again during the check is superseded', async function (assert) {
+      onFetch = async (url) => {
+        if (url.startsWith(`${testRealm}person`)) {
+          await dbAdapter.execute(
+            `update boxel_index set generation = generation + 1 where url = $1`,
+            { bind: [mango] },
+          );
+        }
+      };
+      let [mangoRow, vangoghRow] = await checkRowsOf(mango, vangogh);
+      assert.deepEqual(
+        [mangoRow.verdict, mangoRow.reason],
+        ['superseded', 'row-moved'],
+      );
+      assert.strictEqual(mangoRow.node_row, null);
+      assert.strictEqual(vangoghRow.verdict, 'match', 'the other row stands');
+    });
+
+    test('a formula that runs out of time is a timeout that names the field', async function (assert) {
+      // The clock a formula's time limit reads, as a stalled process sees it.
+      let { now } = Date;
+      let ahead = 0;
+      Date.now = () => {
+        if (new Error().stack!.includes('runtimeState')) {
+          ahead += 100;
+        }
+        return now() + ahead;
+      };
+      let rows: RowCheckRow[];
+      try {
+        rows = await checkRowsOf(slow);
+      } finally {
+        Date.now = now;
+      }
+      assert.deepEqual(
+        rows.map(({ verdict, reason, failed_fields }) => [
+          verdict,
+          reason,
+          failed_fields,
+        ]),
+        [
+          [
+            'timeout',
+            'evaluation-time',
+            [{ field: 'slow', limit: 'maxMillis' }],
+          ],
+        ],
+      );
+    });
+
+    test('a formula over its memory or regex limit is recorded as over budget', async function (assert) {
+      let events = listen();
+      let [row] = await checkRowsOf(oversized);
+      assert.strictEqual(row.verdict, 'mismatch');
+      assert.strictEqual(
+        row.reason,
+        'failed-formula',
+        'the browser fails the card, and Node the field',
+      );
+      assert.deepEqual(row.failed_fields, [
+        { field: 'memory', limit: 'maxAllocation' },
+        { field: 'regex', limit: 'regexSize' },
+      ]);
+      let job = events().find(({ event }) => event === 'shadow-job')!;
+      assert.strictEqual(job.overBudgetFormulas, 2);
+    });
+
+    test('a card whose definition fails definition parity is recorded against the definition', async function (assert) {
+      await dbAdapter.execute(
+        `delete from modules where builder = 'tab' and url = $1`,
+        { bind: [`${testRealm}person.gts`] },
+      );
+      displayNameInTab = 'Someone';
+      let [row] = await checkRowsOf(mango);
+      assert.strictEqual(row.verdict, 'rejected');
+      assert.strictEqual(row.reason, 'definition-mismatch');
+      assert.deepEqual(row.differences, []);
+    });
   });
 });
