@@ -81,6 +81,7 @@ function callerOf(
     scopes,
     oauthCaller,
     requester: requesterFromOAuthCaller(oauthCaller, MCP),
+    callId: 'test-call',
   };
 }
 

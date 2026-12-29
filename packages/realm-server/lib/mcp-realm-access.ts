@@ -23,6 +23,7 @@
 // error's text, which can carry a Matrix ID (ADR 054 §1.3).
 
 import { randomUUID } from 'node:crypto';
+import { withCallId } from '@cardstack/runtime-common/realm-procedures/call-telemetry';
 import {
   logger,
   param,
@@ -438,32 +439,37 @@ export function inProcessRealmAccess(
     // the realm recorded for the bytes it holds, the one `readFile` reports,
     // and the writeId the write carried as its client request id, the one
     // `indexingErrors` takes as `touchedBy` to report on this write's
-    // indexing.
+    // indexing. The write's lines share the writeId (`withCallId`), so its
+    // procedure line and the gate's records join the tool call's line by it.
     writeSource: (input, caller) => {
       let writeId = randomUUID();
-      return runInRealm(host, input.url, writeSource, caller, {
-        input: ({ url }) =>
-          fileWriteOf(url, SupportedMimeType.CardSource, {
-            bytes: new TextEncoder().encode(input.content),
-            ifMatch: input.ifMatch,
-            writeId,
-          }),
-        answer: (written, url) => writeResultOf(written, url, writeId),
-        failure: FILE_WRITE_FAILURE,
-      });
+      return withCallId(writeId, () =>
+        runInRealm(host, input.url, writeSource, caller, {
+          input: ({ url }) =>
+            fileWriteOf(url, SupportedMimeType.CardSource, {
+              bytes: new TextEncoder().encode(input.content),
+              ifMatch: input.ifMatch,
+              writeId,
+            }),
+          answer: (written, url) => writeResultOf(written, url, writeId),
+          failure: FILE_WRITE_FAILURE,
+        }),
+      );
     },
     writeBinary: (input, caller) => {
       let writeId = randomUUID();
-      return runInRealm(host, input.url, writeBinary, caller, {
-        input: ({ url }) =>
-          fileWriteOf(url, SupportedMimeType.OctetStream, {
-            bytes: input.bytes,
-            ifMatch: input.ifMatch,
-            writeId,
-          }),
-        answer: (written, url) => writeResultOf(written, url, writeId),
-        failure: FILE_WRITE_FAILURE,
-      });
+      return withCallId(writeId, () =>
+        runInRealm(host, input.url, writeBinary, caller, {
+          input: ({ url }) =>
+            fileWriteOf(url, SupportedMimeType.OctetStream, {
+              bytes: input.bytes,
+              ifMatch: input.ifMatch,
+              writeId,
+            }),
+          answer: (written, url) => writeResultOf(written, url, writeId),
+          failure: FILE_WRITE_FAILURE,
+        }),
+      );
     },
     // Through the realm server's `execute`, as `/_capture` is served: the
     // realm the input names is the call's target, read as the route reads

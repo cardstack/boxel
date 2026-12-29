@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import supertest from 'supertest';
 import type { Test, SuperTest } from 'supertest';
 import { basename, join } from 'path';
+import { randomUUID } from 'node:crypto';
 import { dirSync } from 'tmp';
 import { rri, SupportedMimeType } from '@cardstack/runtime-common';
 import type {
@@ -22,13 +23,40 @@ import {
   type PolicySearchScopeEvent,
   type PolicySnapshotReadEvent,
 } from '@cardstack/runtime-common/card-operations';
+import {
+  setProcedureCallSink,
+  withCallId,
+  type ProcedureCallEvent,
+} from '@cardstack/runtime-common/realm-procedures/call-telemetry';
+import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
+import { getOrCreateUser } from '@cardstack/runtime-common';
+import type { VirtualNetwork } from '@cardstack/runtime-common';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import { SEARCH_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/search-cards';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
+import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import { MCP_CHANNEL } from '../lib/mcp-telemetry.ts';
+import {
+  buildRegistry,
+  MCP_RESOURCE_PATH,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import { logLinesDuring } from './helpers/log-capture.ts';
+import { mintOAuthToken } from './helpers/oauth-provider-flow.ts';
+import {
+  testOAuthProviderConfig,
+  testOAuthSecureOriginURL,
+} from './helpers/oauth-provider.ts';
+import { inProcessHostFor } from './helpers/workspace-list.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   closeServer,
   createJWT,
   createVirtualNetwork,
+  makeTestReconciler,
   matrixURL,
   realmConfigCardJSON,
   realmSecretSeed,
@@ -210,6 +238,10 @@ module(basename(import.meta.filename), function (hooks) {
   let compiles: PolicyCompileEvent[];
   let checks: CapabilityCheckEvent[];
   let snapshotReads: PolicySnapshotReadEvent[];
+  let procedureCalls: ProcedureCallEvent[];
+  let db: PgAdapter;
+  let virtualNetwork: VirtualNetwork;
+  let realmsRootPath: string;
 
   setupCatalogTestSubset(hooks);
 
@@ -222,9 +254,12 @@ module(basename(import.meta.filename), function (hooks) {
     publisher: QueuePublisher;
     runner: QueueRunner;
   }) {
+    db = dbAdapter;
+    virtualNetwork = createVirtualNetwork();
+    realmsRootPath = join(dirSync().name, 'realm_server_1');
     let result = await runTestRealmServerWithRealms({
-      virtualNetwork: createVirtualNetwork(),
-      realmsRootPath: join(dirSync().name, 'realm_server_1'),
+      virtualNetwork,
+      realmsRootPath,
       realms: [
         {
           realmURL: new URL(EDUCATION),
@@ -288,6 +323,9 @@ module(basename(import.meta.filename), function (hooks) {
       publisher,
       runner,
       matrixURL,
+      // So `/mcp` is served, and a tool call's lines can be followed.
+      oauthProvider: testOAuthProviderConfig(),
+      secureOriginURL: testOAuthSecureOriginURL,
     });
     server = result.testRealmHttpServer;
     request = supertest(server);
@@ -304,6 +342,7 @@ module(basename(import.meta.filename), function (hooks) {
     setPolicyCompileSink(undefined);
     setCapabilityCheckSink(undefined);
     setPolicySnapshotReadSink(undefined);
+    setProcedureCallSink(undefined);
   }
 
   async function stop() {
@@ -335,6 +374,8 @@ module(basename(import.meta.filename), function (hooks) {
       compiles = [];
       checks = [];
       snapshotReads = [];
+      procedureCalls = [];
+      setProcedureCallSink((event) => procedureCalls.push(event));
       setPolicyDecisionSink((event) => decisions.push(event));
       setPolicySearchScopeSink((event) => searches.push(event));
       setPolicyCompileSink((event) => compiles.push(event));
@@ -846,5 +887,228 @@ module(basename(import.meta.filename), function (hooks) {
       },
     );
     assert.ok(compiled.durationMs >= 0);
+  });
+
+  module('procedure calls', function () {
+    const ORIGIN = new URL(EDUCATION).origin;
+
+    function mcpResource(): OAuthResource {
+      return buildRegistry(ORIGIN).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+    }
+
+    // One `tools/call` to `/mcp`, as an MCP client sends it, with a
+    // `boxel:read` token for `user` the provider stores.
+    async function callTool(
+      user: string,
+      name: string,
+      args: Record<string, unknown>,
+    ) {
+      let {
+        user: { id: userId },
+      } = await getOrCreateUser(db, user);
+      let { token } = await mintOAuthToken(db, {
+        userId,
+        resource: mcpResource().id,
+        scope: 'boxel:read',
+      });
+      return await request
+        .post('/mcp')
+        .set('Host', new URL(ORIGIN).host)
+        .set('Accept', 'application/json, text/event-stream')
+        .set('Content-Type', 'application/json')
+        .set('MCP-Protocol-Version', '2025-06-18')
+        .set('Authorization', `Bearer ${token}`)
+        .send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name, arguments: args },
+          }),
+        );
+    }
+
+    // A card read as `/mcp`'s access makes it for `user`, run under
+    // `callId` as the `/mcp` handler runs a tool call. No tool reads one
+    // card yet, so the read is made in process.
+    function connectorRead(user: string, url: string, callId: string) {
+      let oauthCaller: OAuthCaller = {
+        user,
+        userId: randomUUID(),
+        grantId: 'unused',
+        clientId: 'boxel-cli',
+        scopes: ['boxel:read'],
+        grantCreatedAt: Math.floor(Date.now() / 1000),
+      };
+      let realms = [education, org, annex];
+      let access = inProcessRealmAccess(
+        inProcessHostFor(
+          db,
+          ORIGIN,
+          async (named) =>
+            realms.find((realm) => named.href.startsWith(realm.url)),
+          {
+            realms,
+            reconciler: makeTestReconciler(db, realms),
+            realmsRootPath,
+            virtualNetwork,
+          },
+        ),
+      );
+      return withCallId(callId, () =>
+        access.readCard(
+          { url },
+          {
+            scopes: oauthCaller.scopes,
+            oauthCaller,
+            requester: requesterFromOAuthCaller(oauthCaller, mcpResource()),
+            callId,
+          },
+        ),
+      );
+    }
+
+    // A procedure line without the fields that vary run to run, or by how
+    // the call came in.
+    function compared({
+      transport: _t,
+      callId: _c,
+      clearanceMs: _cm,
+      gateMs: _gm,
+      totalMs: _tm,
+      ...rest
+    }: ProcedureCallEvent) {
+      return rest;
+    }
+
+    test('a read through /mcp leaves lines on boxel:mcp, boxel:procedures and boxel:operations that share its call id', async function (assert) {
+      let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+        let response = await callTool(TEACHER, SEARCH_CARDS_TOOL_NAME, {
+          realms: [EDUCATION],
+        });
+        assert.strictEqual(response.status, 200, response.text);
+      });
+      let toolCalls = lines
+        .map(({ message }) => JSON.parse(message))
+        .filter(({ event }) => event === 'tool-call');
+      assert.strictEqual(toolCalls.length, 1, 'one tool-call line');
+      let { callId } = toolCalls[0];
+      assert.true(
+        /^[0-9a-f-]{36}$/.test(String(callId)),
+        `the tool-call line names its call: ${callId}`,
+      );
+
+      let search = procedureCalls.find(
+        ({ procedure }) => procedure === 'searchCards',
+      );
+      assert.ok(search, 'the search is a procedure call');
+      assert.deepEqual(
+        procedureCalls.map((event) => event.callId),
+        procedureCalls.map(() => callId),
+        'every procedure the tool call ran shares its id',
+      );
+      assert.deepEqual(
+        {
+          realm: search?.realm,
+          transport: search?.transport,
+          outcome: search?.outcome,
+          clearance: search?.clearance,
+          gate: search?.gate,
+        },
+        {
+          realm: EDUCATION,
+          transport: 'mcp',
+          outcome: 'answered',
+          clearance: 'policy',
+          gate: 'none',
+        },
+        'a search of a realm the teacher reaches only through its policy',
+      );
+
+      let scoped = searches.filter(({ realmURL }) => realmURL === EDUCATION);
+      assert.strictEqual(scoped.length, 1, 'the policy scoped the search');
+      assert.deepEqual(
+        scoped.map((event) => [event.transport, event.callId]),
+        [['mcp', callId]],
+        "the gate's search-scope record shares the call's id",
+      );
+    });
+
+    test("a card read through /mcp shares its id with the gate's decisions, which its line reports", async function (assert) {
+      let read = await connectorRead(TEACHER, ROOM_1, 'call-room-1');
+      assert.false(isRealmRefusal(read), JSON.stringify(read));
+      assert.deepEqual(
+        procedureCalls.map(compared),
+        [
+          {
+            procedure: procedureCalls[0]?.procedure,
+            realm: EDUCATION,
+            outcome: 'answered',
+            clearance: 'policy',
+            gate: 'allow',
+            gateDecisions: 1,
+          },
+        ],
+        'the head teacher is admitted by the policy, as the gate decided',
+      );
+      assert.strictEqual(procedureCalls[0]?.callId, 'call-room-1');
+      assert.deepEqual(
+        decisions.map(({ outcome, callId }) => ({ outcome, callId })),
+        [{ outcome: 'allow', callId: 'call-room-1' }],
+      );
+      assert.deepEqual(
+        snapshotReads.map(({ callId }) => callId),
+        ['call-room-1'],
+        'the snapshot read the predicate made shares it too',
+      );
+
+      // The same read over HTTP has no call id, and neither do its records.
+      procedureCalls.length = 0;
+      decisions.length = 0;
+      snapshotReads.length = 0;
+      let response = await getCard(ROOM_1, AUTH.teacher());
+      assert.strictEqual(response.status, 200);
+      assert.deepEqual(
+        [...procedureCalls, ...decisions, ...snapshotReads].map(
+          (event) => 'callId' in event,
+        ),
+        [false, false, false],
+        'a call that did not come through /mcp carries no call id',
+      );
+    });
+
+    test('a refusal through /mcp is logged as the same route logs it', async function (assert) {
+      let read = await connectorRead(TEACHER, ROOM_3, 'call-room-3');
+      assert.true(isRealmRefusal(read), JSON.stringify(read));
+      let [connector] = procedureCalls;
+      procedureCalls.length = 0;
+      let response = await getCard(ROOM_3, AUTH.teacher());
+      assert.strictEqual(response.status, 404);
+      let [route] = procedureCalls;
+      assert.strictEqual(connector?.transport, 'mcp');
+      assert.strictEqual(route?.transport, 'http');
+      assert.deepEqual(
+        compared(connector!),
+        compared(route!),
+        'one line, but for how the call came in',
+      );
+      assert.deepEqual(
+        {
+          outcome: route?.outcome,
+          refusedBy: route?.refusedBy,
+          clearance: route?.clearance,
+          gate: route?.gate,
+        },
+        {
+          outcome: 'refused',
+          refusedBy: 'work',
+          clearance: 'policy',
+          gate: 'deny',
+        },
+        'Clear left the teacher to the policy, which denied the read',
+      );
+    });
   });
 });

@@ -70,6 +70,7 @@ function callerOf(user: string): RealmServerMcpCaller {
     scopes: oauthCaller.scopes,
     oauthCaller,
     requester: requesterFromOAuthCaller(oauthCaller, MCP),
+    callId: 'test-call',
   };
 }
 

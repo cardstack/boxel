@@ -562,9 +562,21 @@ module(basename(import.meta.filename), function (hooks) {
       );
     }
     assert.strictEqual(typeof events[0]?.resultBytes, 'number', 'a size');
+    let callIds = events.map(({ callId }) => callId);
+    assert.true(
+      callIds.every((id) => typeof id === 'string' && id.length > 0),
+      'each names the id its call shares with the lines of its procedures',
+    );
+    assert.notStrictEqual(callIds[0], callIds[1], 'one id per call');
     assert.deepEqual(
       events.map(
-        ({ latencyMs: _l, resultBytes: _r, message: _m, ...rest }) => rest,
+        ({
+          latencyMs: _l,
+          resultBytes: _r,
+          message: _m,
+          callId: _c,
+          ...rest
+        }) => rest,
       ),
       [
         {

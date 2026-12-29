@@ -1,5 +1,6 @@
 import type { ActingUserFailure } from './types.ts';
 import { logger } from '../log.ts';
+import { callIdField } from '../realm-procedures/call-telemetry.ts';
 import type { BaseOperation, OperationErrorCode } from './types.ts';
 
 // ============================================================================
@@ -76,6 +77,11 @@ export type OperationOutcome =
 
 export interface OperationPerfEvent extends OperationDiagnostics {
   realmURL: string;
+  // The id the procedure call this execution ran in shares with its other
+  // lines (`withCallId`). Absent for a call that has none: every call that
+  // didn't come through `/mcp`. The capability, policy-decision,
+  // snapshot-read and search-scope records carry it too.
+  callId?: string;
   // The authenticated caller, as `actor()` resolves it. Null where the
   // invocation named none.
   actor: string | null;
@@ -100,6 +106,7 @@ export function setOperationPerfSink(
 let operationPerfLog: ReturnType<typeof logger> | undefined;
 
 export function emitOperationPerf(event: OperationPerfEvent): void {
+  event = { ...event, ...callIdField() };
   if (operationPerfSink) {
     operationPerfSink(event);
     return;
@@ -172,6 +179,8 @@ export class OperationReadTally {
 export interface CapabilityCheckEvent {
   kind: 'capability-check';
   realmURL: string;
+  // As on `OperationPerfEvent`.
+  callId?: string;
   // The authenticated caller, as `actor()` resolves it. Null where the request
   // authenticated nobody.
   actor: string | null;
@@ -199,6 +208,7 @@ export function setCapabilityCheckSink(
 let capabilityCheckLog: ReturnType<typeof logger> | undefined;
 
 export function emitCapabilityCheck(event: CapabilityCheckEvent): void {
+  event = { ...event, ...callIdField() };
   if (capabilityCheckSink) {
     capabilityCheckSink(event);
     return;
@@ -233,6 +243,8 @@ export function emitCapabilityCheck(event: CapabilityCheckEvent): void {
 export interface PolicySnapshotReadEvent {
   kind: 'policy-snapshot-read';
   realmURL: string;
+  // As on `OperationPerfEvent`.
+  callId?: string;
   // The caller the predicate was judged for, as `actor()` resolves it. Null
   // where the request authenticated nobody.
   actor: string | null;
@@ -267,6 +279,7 @@ export function setPolicySnapshotReadSink(
 let policySnapshotReadLog: ReturnType<typeof logger> | undefined;
 
 export function emitPolicySnapshotRead(event: PolicySnapshotReadEvent): void {
+  event = { ...event, ...callIdField() };
   if (policySnapshotReadSink) {
     policySnapshotReadSink(event);
     return;
@@ -350,6 +363,8 @@ export type PolicyDecisionReason =
 export interface PolicyDecisionEvent {
   kind: 'policy-decision';
   realmURL: string;
+  // As on `OperationPerfEvent`.
+  callId?: string;
   // The caller the gate decided for, as `actor()` resolves it. Null where the
   // request authenticated nobody.
   actor: string | null;
@@ -404,6 +419,7 @@ export function setPolicyDecisionSink(
 let policyDecisionLog: ReturnType<typeof logger> | undefined;
 
 export function emitPolicyDecision(event: PolicyDecisionEvent): void {
+  event = { ...event, ...callIdField() };
   if (policyDecisionSink) {
     policyDecisionSink(event);
     return;
@@ -428,6 +444,8 @@ export function emitPolicyDecision(event: PolicyDecisionEvent): void {
 export interface PolicySearchScopeEvent {
   kind: 'policy-search-scope';
   realmURL: string;
+  // As on `OperationPerfEvent`.
+  callId?: string;
   actor: string | null;
   // The named query, or `query` for an ad-hoc search.
   operation: string;
@@ -459,6 +477,7 @@ export function setPolicySearchScopeSink(
 let policySearchScopeLog: ReturnType<typeof logger> | undefined;
 
 export function emitPolicySearchScope(event: PolicySearchScopeEvent): void {
+  event = { ...event, ...callIdField() };
   if (policySearchScopeSink) {
     policySearchScopeSink(event);
     return;

@@ -105,7 +105,7 @@ The bold cell is why a 404 report from a non-reader always warrants a look at th
 
 ### 3. No policy record carries a correlation id or the target URL
 
-The exception is `anonymous-request`, which carries `correlationId` and its `route` (method and path). `policy-decision` names `targetType`, never the card. The join from a user's request to its decision is `realmURL` + `actor` + the timestamp, cross-checked against `operation` and `route`. For the card itself, read the realm server's request lines (`--> <METHOD> <accept> <url>: <status> … dur=<n>ms`) at the same moment, or the fault line, which does name the card it judged. Execution lines do carry `target`.
+The exception is `anonymous-request`, which carries `correlationId` and its `route` (method and path). A call through `/mcp` is joinable too: its `policy-decision`, `policy-snapshot-read`, `policy-search-scope`, `capability-check` and execution records carry `callId`, which its `boxel:mcp` `tool-call` line and its `boxel:procedures` lines carry too (for a write, `callId` is the tool-call line's `writeId`). Records of every other call have no `callId`. `policy-decision` names `targetType`, never the card. The join from a user's request to its decision is `realmURL` + `actor` + the timestamp, cross-checked against `operation` and `route`. For the card itself, read the realm server's request lines (`--> <METHOD> <accept> <url>: <status> … dur=<n>ms`) at the same moment, or the fault line, which does name the card it judged. Execution lines do carry `target`.
 
 ### 4. A policy refusal never writes an execution line
 
