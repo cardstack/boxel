@@ -317,7 +317,12 @@ user may: the realm MUST judge its writes to `realm.json`, to the
 `RealmPolicy` card `policy` names and to the modules that card is built from
 as it judges the same user's writes, and MUST NOT refuse one for changing the
 policy. Consent MUST say, on each scope that writes, that changing a
-workspace's policy can let other people in. A policy grant that reads the card
+workspace's policy can let other people in. A write whose policy opens shared
+keys to people who aren't signed in is still refused until it carries the
+confirmation of that list (`policy-share-audit.ts`): a Boxel API caller MAY
+send it, since only boxel-cli holds a Boxel API token and it sends the
+confirmation only once a person answers its prompt or passes
+`--confirm-shared-keys`, and `/mcp` MUST NOT. A policy grant that reads the card
 it guards gives that part of the decision to anyone who can write the card,
 OAuth tokens included.
 
@@ -478,7 +483,8 @@ strings, and grants hold them, so their form is fixed here.
 
 An outside app acts on content the user didn't write, so changing a realm's
 permissions stays with the user in Boxel itself. A realm's policy is a card in
-the realm, built from modules in realms the user can write, and an app that
+the realm, which can be built from modules in realms the user can write, and
+an app that
 may write them may change it as the user may. Refusing that would need the
 realm to refuse an app's write to any module a policy imports, and to render
 policy cards apart from every other card, while boxel-cli, which pushes a
@@ -758,12 +764,19 @@ it, and the provider warns before it does.
   refresh, such as an AI SDK with a fixed `Authorization` header.** A longer
   lifetime breaks §1.9, and a session is an exchange (§1.5). Such a client
   calls through a local forwarder of the app, which refreshes.
-- **Refusing an OAuth token's change to a realm's policy.** The realm refused
-  an OAuth caller's change to `realm.json`'s policy and config and to the
-  policy card, but an app could still rewrite the module the card is built
-  from. Closing that needed a refusal of every app write to a module a policy
-  imports and a fresh tab for each policy render, and boxel-cli, which pushes
-  a realm's policy with its other files, still needed to change it.
+- **Refusing an OAuth token's change to a realm's policy, with a guard on the
+  modules a policy card is built from.** The realm refused an OAuth caller's
+  change to `realm.json`'s policy and config and to the policy card, but an
+  app could still rewrite the module the card is built from. Closing that
+  needed a refusal of every app write to a module a policy imports and a fresh
+  tab for each policy render, and boxel-cli, which pushes a realm's policy
+  with its other files, still needed to change it.
+- **Refusing it, and compiling the policy from its stored source.** Compiling
+  the policy card's stored attributes rather than its render, with a guard on
+  the card the pointer names, closes the same gap without a module guard. It
+  stops computed fields on policy and config cards from counting, and leaves
+  every policy realm closed until its policy card is indexed again, for the
+  same refusal of boxel-cli's push.
 
 ## 4. Sources
 

@@ -524,8 +524,8 @@ export function inProcessRealmAccess(
     // Through the realm's own `execute`, as the card+source and octet-stream
     // writes are served, so the tool and the route write alike and refuse
     // alike for one user (ADR 057 §1.1). The realm holds the bytes to its
-    // own size limit for the file's kind. `ifMatch` reaches the write as the route's `If-Match`
-    // does. The answer is where the file now is (where the card's type
+    // own size limit for the file's kind. `ifMatch` reaches the write as the
+    // route's `If-Match` does. The answer is where the file now is (where the card's type
     // declares its own `create`, where that minted the card), the version
     // the realm recorded for the bytes it holds, the one `readFile` reports.
     // The write carries the connector's writeId as its client request id, the
@@ -612,11 +612,10 @@ export function inProcessRealmAccess(
     // alike for one user (ADR 057 §1.1). `ifMatch` reaches the removal as the
     // route's `If-Match` does: a card's validator (`readCard`'s `etag`) for a
     // card, a file's version (`readFile`'s `version`) for a file. A card's
-    // removal waits for its own index
-    // pass within the route's bound; a file's doesn't wait, and answers the
-    // URL of the file it removed. Each carries the
-    // connector's writeId as its client request id, the one `indexingErrors`
-    // takes as `touchedBy`.
+    // removal waits for its own index pass within the route's bound; a file's
+    // doesn't wait, and answers the URL of the file it removed. Each carries
+    // the connector's writeId as its client request id, the one
+    // `indexingErrors` takes as `touchedBy`.
     deleteCard: ({ url, ifMatch, writeId }, caller) =>
       runInRealm(host, url, deleteCard, caller, {
         input: ({ url }) => ({
@@ -647,8 +646,9 @@ export function inProcessRealmAccess(
     // write, as the route's `QUERY` and `POST` are. The batch waits for its
     // own indexing within the route's bound, never skipping it, so an entry
     // answers whether its indexing landed in time (`meta.indexPending`). A
-    // batch holding a `callApi` is refused `forbidden`. The batch carries the connector's writeId as its client
-    // request id, the one `indexingErrors` takes as `touchedBy`. A write
+    // batch holding a `callApi` is refused `forbidden`. The batch carries the
+    // connector's writeId as its client request id, the one `indexingErrors`
+    // takes as `touchedBy`. A write
     // entry's `data.id` is answered as a URL: a realm registered under a
     // prefix answers its ids in prefix form (`@cardstack/catalog/…`), which
     // the connector can't place in the workspace it named by URL.

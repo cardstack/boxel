@@ -314,7 +314,7 @@ const BOXEL_API: OAuthResourceDefinition = {
   description:
     'Lets the app work in your Boxel account as you do: read and change your workspaces and their files.',
   coverage:
-    'This covers every workspace you can open, including shared ones and ones you create later. It never covers your API keys or your password, and changes who is a member of a workspace only if you let it sign in as you.',
+    "This covers every workspace you can open, including shared ones and ones you create later. It never covers your API keys or your password, and adds or removes a workspace's members only if you let it sign in as you.",
   scopes: [
     {
       name: 'boxel:read',

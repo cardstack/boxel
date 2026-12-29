@@ -27,7 +27,6 @@ import {
 import { MCP_TOOLS } from '@cardstack/mcp-server/src/tools';
 import { READ_CARD_TOOL_NAME } from '@cardstack/mcp-server/src/tools/read-card';
 import { CREATE_FILES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/create-files';
-import { DELETE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/delete';
 import { EDIT_FILE_TOOL_NAME } from '@cardstack/mcp-server/src/tools/edit-file';
 import { FETCH_TOOL_NAME } from '@cardstack/mcp-server/src/tools/fetch';
 import { UPDATE_CARDS_TOOL_NAME } from '@cardstack/mcp-server/src/tools/update-cards';
@@ -95,9 +94,9 @@ import { clearedDepsFor, inProcessHostFor } from './helpers/workspace-list.ts';
 // nowhere and whose policy grants them read and update. A connection reads
 // what its user may read on each, never more than its scopes or its user's
 // permission allow, and loses it on the next call once either is taken away.
-// A read-only connection writes nothing, a connection changes no realm's
-// policy, and none reaches the platform's system keys and data keys or a
-// realm's permissions through the procedures that serve them. A user's own
+// A read-only connection writes nothing, and none reaches the platform's
+// system keys and data keys or a realm's permissions through the procedures
+// that serve them. A user's own
 // keys, their grants and bindings, sharing, publishing, archiving, realm
 // deletion and commands are kept from a connection by the connector alone:
 // it has no call for them, and an `/mcp` token is refused on every route
@@ -113,8 +112,7 @@ import { clearedDepsFor, inProcessHostFor } from './helpers/workspace-list.ts';
 //   on every realm and realm-server route");
 // - a `callApi` operation refused through `/mcp` is
 //   `mcp-invoke-operation-test.ts`'s, and refused in a batch before anything
-//   is sent `mcp-realm-access-test.ts`'s, beside each write that would change
-//   a realm's policy, at the realm access;
+//   is sent `mcp-realm-access-test.ts`'s;
 // - each route's answer read back through the refusal mapper's inverse,
 //   against what `RealmAccess` answers for the same call, is
 //   `realm-endpoints/clear-test.ts`'s ("… through /mcp" modules), and the
@@ -788,7 +786,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   module('changing a realm’s policy (B4)', function () {
-    test("a boxel:write connection of the realm's owner is refused every write that would change its policy, and nothing changes", async function (assert) {
+    test("a boxel:write connection of the realm's owner may change its policy, as the owner may (ADR 021 §1.6)", async function (assert) {
       let { token } = await tokenFor(OWNER, 'boxel:read boxel:write');
       let workspace = realmURLOf('policy');
       let realm = started!.realms.policy;
@@ -796,72 +794,75 @@ module(basename(import.meta.filename), function (hooks) {
         'policies/realm.json',
       );
       let configBefore = await realm.operationCore.readFileAsText('realm.json');
+      try {
+        // The versions a write sends back, as the owner reads them.
+        let read = await callTool(token, READ_CARD_TOOL_NAME, {
+          url: `${workspace}policies/realm`,
+        });
+        let { contentVersion } = read.body.result.structuredContent;
+        let fetched = await callTool(token, FETCH_TOOL_NAME, {
+          id: `${workspace}realm.json`,
+        });
+        let configEtag = fetched.body.result.structuredContent.metadata.etag;
 
-      // The versions a write sends back, as the owner reads them.
-      let read = await callTool(token, READ_CARD_TOOL_NAME, {
-        url: `${workspace}policies/realm`,
-      });
-      let { contentVersion, etag } = read.body.result.structuredContent;
-      let fetched = await callTool(token, FETCH_TOOL_NAME, {
-        id: `${workspace}realm.json`,
-      });
-      let configEtag = fetched.body.result.structuredContent.metadata.etag;
-
-      let writes: [string, string, Record<string, unknown>][] = [
-        [
-          'an update of the policy card',
-          UPDATE_CARDS_TOOL_NAME,
-          {
-            workspace,
-            updates: [
-              {
-                path: 'policies/realm',
-                attributes: { rules: [] },
-                contentVersion,
-              },
-            ],
-          },
-        ],
-        [
-          'a removal of the policy card',
-          DELETE_TOOL_NAME,
-          { workspace, path: 'policies/realm', etag },
-        ],
-        [
-          "an edit of realm.json's policy",
-          EDIT_FILE_TOOL_NAME,
-          {
-            workspace,
-            path: 'realm.json',
-            etag: configEtag,
-            edits: [{ oldText: '"policy"', newText: '"formerPolicy"' }],
-          },
-        ],
-      ];
-      for (let [label, name, args] of writes) {
-        let response = await callTool(token, name, args);
-        assert.strictEqual(response.status, 200, `${label}: ${response.text}`);
-        let answer = response.body.result as ToolAnswer;
-        assert.strictEqual(
-          answer.structuredContent?.refused,
-          'forbidden',
-          `${label}: ${JSON.stringify(answer.structuredContent)}`,
+        let writes: [string, string, Record<string, unknown>][] = [
+          [
+            'an update of the policy card',
+            UPDATE_CARDS_TOOL_NAME,
+            {
+              workspace,
+              updates: [
+                {
+                  path: 'policies/realm',
+                  attributes: { rules: [] },
+                  contentVersion,
+                },
+              ],
+            },
+          ],
+          [
+            "an edit of realm.json's policy",
+            EDIT_FILE_TOOL_NAME,
+            {
+              workspace,
+              path: 'realm.json',
+              etag: configEtag,
+              edits: [{ oldText: '"policy"', newText: '"formerPolicy"' }],
+            },
+          ],
+        ];
+        for (let [label, name, args] of writes) {
+          let response = await callTool(token, name, args);
+          assert.strictEqual(
+            response.status,
+            200,
+            `${label}: ${response.text}`,
+          );
+          let answer = response.body.result as ToolAnswer;
+          assert.notOk(
+            answer.isError,
+            `${label}: ${JSON.stringify(answer.structuredContent)}`,
+          );
+        }
+        assert.notStrictEqual(
+          await realm.operationCore.readFileAsText('policies/realm.json'),
+          policyBefore,
+          'the policy card holds the update',
         );
         assert.true(
-          JSON.stringify(answer).includes('connected with OAuth'),
-          `${label}: refused by the policy guard: ${JSON.stringify(answer)}`,
+          (await realm.operationCore.readFileAsText('realm.json'))?.includes(
+            '"formerPolicy"',
+          ),
+          'realm.json holds the edit',
         );
+      } finally {
+        if (policyBefore !== undefined) {
+          await realm.write('policies/realm.json', policyBefore);
+        }
+        if (configBefore !== undefined) {
+          await realm.write('realm.json', configBefore);
+        }
       }
-      assert.strictEqual(
-        await realm.operationCore.readFileAsText('policies/realm.json'),
-        policyBefore,
-        'the policy card is unchanged',
-      );
-      assert.strictEqual(
-        await realm.operationCore.readFileAsText('realm.json'),
-        configBefore,
-        'realm.json is unchanged',
-      );
     });
   });
 
