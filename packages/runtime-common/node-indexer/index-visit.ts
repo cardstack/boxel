@@ -4,6 +4,7 @@ import type {
   ResolvedDefinition,
   ResolverContext,
 } from '../definition-resolver/types.ts';
+import type { DefinitionKind } from '../definitions.ts';
 import type { SerializedError } from '../error.ts';
 import {
   extractFile,
@@ -102,8 +103,8 @@ export interface NodeIndexVisitOutput
   // in `nulledFields`. The browser gives `null` only for a spreadsheet error,
   // such as `#DIV/0!`, and for any other fails to index the card.
   failedFields?: FailedField[];
-  // The exported definitions the visit used, those of linked cards and of the
-  // file's own type included.
+  // The exported definitions the visit used, those of the linked cards it
+  // read and of the file's own type included.
   definitions: ResolvedCodeRef[];
   // Set when the file's extract lacks something that takes running realm code
   // or a browser to make, with what: `skill-tool-definitions` for a skill that
@@ -466,6 +467,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
         computed: new ComputedFieldsPass({
           ...this.#options,
           lookupDefinition: (codeRef) => this.#lookupDefinition(codeRef),
+          kindOf: (codeRef) => this.#kindOf(codeRef),
           links: this.#measured(links),
           clock: this.#clock,
         }),
@@ -496,6 +498,16 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     };
   }
 
+  // Whether a link's type is a card's or a file's. A rejected definition says,
+  // unless its parents couldn't be followed to either. The row takes nothing
+  // else from the definition, so it isn't one the visit used.
+  async #kindOf(codeRef: CodeRef): Promise<DefinitionKind> {
+    let read = await this.#readDefinition(codeRef);
+    return 'error' in read || read.definition.type === 'field-def'
+      ? (await this.#lookupDefinition(codeRef)).type
+      : read.definition.type;
+  }
+
   // The definition of a type whose fields the row is computed from.
   async #lookupDefinition(codeRef: CodeRef): Promise<ResolvedDefinition> {
     let definition = await this.#definitionOf(codeRef);
@@ -511,6 +523,18 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
   }
 
   async #definitionOf(codeRef: CodeRef): Promise<ResolvedDefinition> {
+    let read = await this.#readDefinition(codeRef);
+    let usedRef = 'error' in read ? codeRef : read.definition.codeRef;
+    if (!('type' in usedRef)) {
+      this.#used.set(internalKeyOf(usedRef), usedRef as ResolvedCodeRef);
+    }
+    if ('error' in read) {
+      throw new DefinitionUnavailableError(read.error);
+    }
+    return read.definition;
+  }
+
+  async #readDefinition(codeRef: CodeRef) {
     let key = internalKeyOf(codeRef);
     let pending = this.#definitions.get(key);
     let isNew = !pending;
@@ -525,14 +549,7 @@ export class NodeIndexVisitProducer implements IndexVisitProducer {
     if (!this.#lookups.has(key)) {
       this.#lookups.set(key, isNew && read.built);
     }
-    let usedRef = 'error' in read ? codeRef : read.definition.codeRef;
-    if (!('type' in usedRef)) {
-      this.#used.set(internalKeyOf(usedRef), usedRef as ResolvedCodeRef);
-    }
-    if ('error' in read) {
-      throw new DefinitionUnavailableError(read.error);
-    }
-    return read.definition;
+    return read;
   }
 
   async #read<T>(

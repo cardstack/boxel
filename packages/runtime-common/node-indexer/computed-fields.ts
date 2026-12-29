@@ -17,6 +17,7 @@ import {
 import { RuntimeLimitError } from '@cardstack/bxl/jqtools/evaluate/runtimeState';
 
 import type { CodeRef } from '../code-ref.ts';
+import type { DefinitionKind } from '../definitions.ts';
 import type {
   ComputedField,
   ResolvedDefinition,
@@ -147,6 +148,11 @@ export interface ComputedFieldsPassOptions
   // A URL in the prefix form of the realm it is in, when that realm has one,
   // which is how a card there spells its own id. Defaults to the URL as it is.
   unresolveURL?(url: string): string;
+  // Whether a type is a card's or a file's. Unlike `lookupDefinition`, it can
+  // answer for one the indexer can't compute, since a card that only stores a
+  // link takes nothing else from the link's type. Defaults to what
+  // `lookupDefinition` gives.
+  kindOf?(codeRef: CodeRef): Promise<DefinitionKind>;
   // Told of the time the pass spends evaluating formulas.
   clock?: VisitClock;
 }
@@ -1070,9 +1076,13 @@ export class ComputedFieldsPass {
     return fields;
   }
 
+  // Asked each time, so that a caller sees what every card takes.
   async #holdsFiles({ fieldOrCard }: ResolvedFieldDefinition) {
-    let { type } = await this.#options.lookupDefinition(fieldOrCard);
-    return type === 'file-def';
+    let { kindOf, lookupDefinition } = this.#options;
+    let kind = kindOf
+      ? await kindOf(fieldOrCard)
+      : (await lookupDefinition(fieldOrCard)).type;
+    return kind === 'file-def';
   }
 
   async #compoundOf(

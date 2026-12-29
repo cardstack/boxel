@@ -554,6 +554,12 @@ module(basename(import.meta.filename), function (hooks) {
         ),
         'a linked card’s compound type is named',
       );
+      assert.false(
+        (await namedBy(shared, 'people/ann.json')).includes(
+          `${REALM}city/City`,
+        ),
+        'the type of a link that is only stored isn’t',
+      );
     });
   });
 
