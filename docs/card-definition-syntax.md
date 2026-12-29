@@ -367,6 +367,46 @@ export class Ticket extends CardDef {
 
 **Fix:** assign the `<template>` to a constant, with `...attributes` on its `<svg>`, and set `static icon` to the constant's name. The `satisfies` in the example is for TypeScript, which otherwise refuses `...attributes`.
 
+### `non-literal-captures`
+
+`static captures` is an object literal with one named object literal for each capture, and no spread or computed key in either. A capture's `useAsThumbnail` is `true` or `false`, because the index stores the URL of the capture that feeds the card's thumbnail. Its other settings, such as `width` or `render`, may be any JavaScript.
+
+**Allowed**
+
+```ts
+const WIDTH = 600;
+
+export class Invoice extends CardDef {
+  static captures = {
+    preview: {
+      format: 'isolated',
+      width: WIDTH,
+      height: 400,
+      useAsThumbnail: true,
+    },
+  };
+}
+```
+
+**Rejected**
+
+```ts
+const CAPTURES = {
+  preview: {
+    format: 'isolated',
+    width: 600,
+    height: 400,
+    useAsThumbnail: true,
+  },
+};
+
+export class Invoice extends CardDef {
+  static captures = CAPTURES;
+}
+```
+
+**Fix:** write the captures out in the class. To share them between cards, declare them on a parent class: a card inherits its parent's captures.
+
 ## Fields
 
 A field is `@field name = contains(Type, options)`, or the same with `containsMany`, `linksTo` or `linksToMany`. The options may be left out.

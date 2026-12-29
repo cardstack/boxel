@@ -18,11 +18,13 @@ import type { RejectReason } from './types.ts';
 
 // Base realm modules are platform code, which the supported syntax doesn't
 // govern (ADR 066 §1.1). These markers in one leave nothing out of a
-// definition: an option that isn't a literal is a description. Any other
+// definition: an option that isn't a literal is a description, and only file
+// types share their captures through a constant, which no card adopts. Any other
 // marker there hides part of the definition, so it rejects as it does anywhere
 // else.
 const HARMLESS_IN_BASE = new Set<UnreadReason>([
   'non-literal-option',
+  'non-literal-captures',
   'platform-name-not-static',
 ]);
 

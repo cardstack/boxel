@@ -4510,6 +4510,40 @@ for (let [name, { caught, ...fixture }] of Object.entries(nullsFallback)) {
   };
 }
 
+tests['says what a catch returns where the formula gives null'] = async (
+  assert,
+) => {
+  let modules = {
+    card: `const NONE = 'None';`,
+  };
+  let cases: [body: string, caught: { text?: string } | undefined][] = [
+    [`try { return this.a.b; } catch { return 'No "b"'; }`, { text: 'No "b"' }],
+    [`try { return this.a.b; } catch { return NONE; }`, { text: 'None' }],
+    [
+      `if (this.k) { try { return this.a.b; } catch { return 'x'; } }
+       try { return this.c.d; } catch { return 'x'; }`,
+      { text: 'x' },
+    ],
+    [
+      `if (this.k) { try { return this.a.b; } catch { return 'x'; } }
+       try { return this.c.d; } catch { return 'y'; }`,
+      {},
+    ],
+    [`try { return this.a.b; } catch { return 'No ' + this.k; }`, {}],
+    // The formula gives these exactly.
+    [`try { return this.a.b; } catch { return null; }`, undefined],
+    [`try { return this.a?.b; } catch { return 'x'; }`, undefined],
+    [`return this.a?.b;`, undefined],
+  ];
+  for (let [body, caught] of cases) {
+    let result = await translateIn(modules, `function () { ${body} }`);
+    assert.strictEqual(result.status, 'translated', body);
+    if (result.status === 'translated') {
+      assert.deepEqual(result.caught, caught, body);
+    }
+  }
+};
+
 // Bodies that build a compound value. `field` is the call the field is
 // declared with, and `as` the class the formula names, both as the card's
 // module writes them. The classes only keep what they are given: that a real

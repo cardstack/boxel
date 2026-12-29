@@ -6,50 +6,10 @@ import { MODEL3D_FAMILY_CAPTURES } from './file-formats/model3d-captures';
 
 const EXTENSION_RE = new RegExp('\\.[^/.]+$');
 
-// The wire shape a leaf's `extractAttributes` projects onto the shared `model3d`
-// field. Every key is optional: a leaf sets only what its header carries, and
-// `model3dAttributes` drops the rest so an absent fact never overwrites the
-// field with an empty value.
-export interface SerializedModel3d {
-  format?: string;
-  meshes?: number;
-  triangles?: number;
-  vertices?: number;
-  materials?: number;
-  materialNames?: string[];
-  unit?: string;
-  nodes?: number;
-  animations?: number;
-  textures?: number;
-  dimensions?: string;
-  generator?: string;
-  solidName?: string;
-  designer?: string;
-  license?: string;
-  plateCount?: number;
-  printPartCount?: number;
-  extruderCount?: number;
-  hasColorData?: boolean;
-}
-
-// Prune undefined / empty facts, then wrap the result as the `model3d`
-// attribute — omitting it entirely when the leaf extracted nothing, so an
-// unparseable-but-still-3D file keeps identity-only rather than a blank panel.
-export function model3dAttributes(facts: SerializedModel3d): {
-  model3d?: SerializedModel3d;
-} {
-  let model3d: SerializedModel3d = {};
-  for (let [key, value] of Object.entries(facts)) {
-    if (value === undefined || value === null || value === '') {
-      continue;
-    }
-    if (Array.isArray(value) && value.length === 0) {
-      continue;
-    }
-    (model3d as Record<string, unknown>)[key] = value;
-  }
-  return Object.keys(model3d).length > 0 ? { model3d } : {};
-}
+export {
+  model3dAttributes,
+  type SerializedModel3d,
+} from '@cardstack/runtime-common/file-extract/model3d';
 
 // Re-exported for a leaf that wants to strip an extension off a file name.
 export { EXTENSION_RE };

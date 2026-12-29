@@ -88,8 +88,18 @@ export type ComputeViaTranslation =
       // How the formula's value can differ from the JavaScript's when the
       // card's JSON omits something it reads, with one of each.
       differences: ValueDifference[];
+      // Present when a `catch` returns something in place of which the formula
+      // gives `null`.
+      caught?: CaughtFallback;
     }
   | { status: 'rejected'; reasons: TranslatorReason[] };
+
+// What the JavaScript returns when it catches an error. `text` is the text
+// that every such `catch` returns, and is absent when they return different
+// ones or one isn't a literal.
+export interface CaughtFallback {
+  text?: string;
+}
 
 // What the code does with a value that may be omitted, which is `undefined` to
 // the JavaScript and `null` to BXL: makes a date, a number, an order or a sort
@@ -183,6 +193,10 @@ export interface TranslatedFunction {
   // reading one.
   mayGiveUndefined: boolean;
   returned: Held;
+  // What each `catch` returns that stands for a `null` in the translation, or
+  // undefined for one that isn't a literal. Only the `computeVia`'s own body has
+  // any: a `try` in a helper that can throw is rejected.
+  fallbacks: (string | undefined)[];
 }
 
 // A difference, and which omitted values cause it.
@@ -235,7 +249,7 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
     binds: () => false,
     enclosing: () => alone,
   };
-  let { code, reasons, differences } = translateBody(source, alone);
+  let { code, reasons, differences, fallbacks } = translateBody(source, alone);
   return reasons.length > 0
     ? { status: 'rejected', reasons: reasons.sort(inSourceOrder) }
     : {
@@ -244,7 +258,23 @@ export function translateComputeVia(source: string): ComputeViaTranslation {
         helpers: {},
         constants: [],
         differences: distinctDifferences(differences),
+        ...caughtFallback(fallbacks),
       };
+}
+
+export function caughtFallback(
+  fallbacks: readonly (string | undefined)[],
+): Pick<ComputeViaTranslation & { status: 'translated' }, 'caught'> {
+  if (fallbacks.length === 0) {
+    return {};
+  }
+  let [text] = fallbacks;
+  return {
+    caught:
+      text !== undefined && fallbacks.every((other) => other === text)
+        ? { text }
+        : {},
+  };
 }
 
 export function translateBody(
@@ -264,6 +294,7 @@ export function translateBody(
       differences: [],
       mayGiveUndefined: false,
       returned: {},
+      fallbacks: [],
     };
   }
   let { node, offset } = parsed;
@@ -1010,6 +1041,7 @@ class Translator {
   // Inside a callback or a helper, whose result is not the field's value.
   private inCallback = false;
   private differences: FoundDifference[] = [];
+  private fallbacks: (string | undefined)[] = [];
   // The code of each path that is neither `null` nor `undefined` where
   // translation has got to, because of a condition around it or a return before
   // it.
@@ -1058,6 +1090,7 @@ class Translator {
       differences: this.differences,
       mayGiveUndefined: this.mayGiveUndefined,
       returned: this.returned ?? {},
+      fallbacks: this.fallbacks,
     };
   }
 
@@ -1695,6 +1728,9 @@ class Translator {
     ) {
       this.reject(statement, 'try-catch');
       return rest();
+    }
+    if (canThrow && fallback.kind === 'string') {
+      this.fallbacks.push(literalText(fallback.code));
     }
     return code;
   }
@@ -5538,6 +5574,17 @@ function list(code: string, hides = false): Out {
     fresh: true,
     hidesUndefined: hides,
   };
+}
+
+// The text a string's code stands for, or undefined when the code computes it.
+// A BXL string literal is a JSON one, unless it interpolates.
+function literalText(code: string): string | undefined {
+  try {
+    let text: unknown = JSON.parse(code);
+    return typeof text === 'string' ? text : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // A value the formula can repeat anywhere, since it reads nothing: not a path,

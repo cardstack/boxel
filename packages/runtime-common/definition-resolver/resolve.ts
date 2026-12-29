@@ -182,6 +182,10 @@ class DefinitionResolver {
     let { depth } = familyOf(lineage);
     let serializerName = serializerNameOf(lineage);
     let icon = await this.#iconOf(shape);
+    let thumbnailCapture =
+      shape.definition.type === 'card-def'
+        ? thumbnailCaptureOf(lineage)
+        : undefined;
     let { translated, ...computedFields } = await this.#computedFieldsOf(shape);
     return {
       ...shape.definition,
@@ -199,6 +203,7 @@ class DefinitionResolver {
         (lineage.end === 'base-def' ? BASE_DEF_DISPLAY_NAME : null),
       ...(serializerName ? { serializerName } : {}),
       ...(icon ? { icon } : {}),
+      ...(thumbnailCapture !== undefined ? { thumbnailCapture } : {}),
       route: 'browser',
       translation: reasons.list.length
         ? { status: 'rejected', reasons: reasons.list }
@@ -602,6 +607,23 @@ function displayNamesOf(
         : cls.local
       : name;
   });
+}
+
+// A class's captures add to those it inherits, and replace one of the same name
+// whole, as `getCaptures` in `packages/base/card-api.gts` merges them.
+function thumbnailCaptureOf({ classes }: Lineage): string | undefined {
+  let merged = new Map<string, { useAsThumbnail: boolean }>();
+  for (let { cls } of [...classes].reverse()) {
+    if (cls.captures && !isUnread(cls.captures)) {
+      for (let [name, capture] of Object.entries(cls.captures)) {
+        merged.set(name, capture);
+      }
+    }
+  }
+  let thumbnails = [...merged].filter(
+    ([, { useAsThumbnail }]) => useAsThumbnail,
+  );
+  return thumbnails.length === 1 ? thumbnails[0][0] : undefined;
 }
 
 function serializerNameOf({ classes }: Lineage): SerializerName | undefined {

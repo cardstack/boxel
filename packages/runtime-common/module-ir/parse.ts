@@ -826,14 +826,22 @@ class ModuleReader {
     // Members may record classes of their own, which follow this one in
     // source order.
     let at = this.classes.length;
-    let { icon, fields, operations, primitive, serializerName, overrides } =
-      readClassMembers(node.body, local, this.#ctx);
+    let {
+      icon,
+      captures,
+      fields,
+      operations,
+      primitive,
+      serializerName,
+      overrides,
+    } = readClassMembers(node.body, local, this.#ctx);
     this.classes.splice(at, 0, {
       local,
       form: 'class',
       extends: extendsRef,
       ...(displayName !== undefined ? { displayName } : {}),
       ...(icon ? { icon } : {}),
+      ...(captures ? { captures } : {}),
       fields,
       operations,
       ...(primitive ? { primitive } : {}),

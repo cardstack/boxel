@@ -55,6 +55,8 @@ const SYNTAX_MESSAGES: Record<SyntaxReasonCode, string> = {
     'This displayName is computed. Write the whole name as one string literal. For an enumField, also write its second argument out as an object literal with no spread.',
   'non-literal-icon':
     "This icon is written in place, or is a call or a string. Assign the icon's template to a constant in this module, and set the icon to the constant's name.",
+  'non-literal-captures':
+    "This card's captures come from a variable, a call or a spread. Write them out here as an object literal, one named object for each capture, with `useAsThumbnail` as `true` or `false`. A capture's other settings can still be variables.",
   'serializer-override':
     "This class changes how its value is saved or searched with a function of its own. Name one of the platform's serializers with `[fieldSerializer]` instead. To search or sort by a changed value, add a computed field that holds it.",
   'non-literal-serializer':

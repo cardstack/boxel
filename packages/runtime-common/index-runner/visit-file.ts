@@ -607,6 +607,7 @@ export async function produceIndexVisit({
   realmURL,
   fileRead,
   claimedAt,
+  reader,
   definitions,
   jobInfo,
   priority,
@@ -617,6 +618,7 @@ export async function produceIndexVisit({
   realmURL: URL;
   fileRead: IndexVisitFileRead;
   claimedAt: number;
+  reader: Reader;
   definitions: DefinitionLookup;
   jobInfo: JobInfo;
   priority: number;
@@ -634,6 +636,15 @@ export async function produceIndexVisit({
     realmURL,
     fileRead: { ...fileRead, lastModified },
     claimedAt,
+    openFile: async () => {
+      let file = await reader.readStream(url);
+      if (!file) {
+        let error = new CardError(`missing file ${url.href}`, { status: 404 });
+        error.deps = [url.href];
+        throw error;
+      }
+      return file.stream;
+    },
     definitions,
     jobInfo,
     priority,

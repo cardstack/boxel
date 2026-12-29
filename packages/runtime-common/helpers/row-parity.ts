@@ -11,6 +11,7 @@ import {
   type NodeIndexResultFacts,
 } from '../index-runner/compare-index-results.ts';
 import type { IndexVisitOutput } from '../index-runner/index-visit-producer.ts';
+import { isScopedCSSRequest } from '../scoped-css.ts';
 
 export interface RowParityOptions extends CompareIndexResultsOptions {
   // The allowed-difference codes this fixture is expected to produce. Any
@@ -118,7 +119,7 @@ function comparedResult(
       kind: 'error',
       sourceContentHash: card?.sourceContentHash ?? null,
       error: errorKind(errorEntry.type, errorEntry.error),
-      deps: errorEntry.error.deps ?? [],
+      deps: rowDeps(errorEntry.error.deps),
       types: errorEntry.types ?? null,
     };
   }
@@ -132,9 +133,15 @@ function comparedResult(
     searchDoc: card.searchDoc,
     types: card.types,
     displayNames: card.displayNames,
-    deps: card.deps ?? [],
+    deps: rowDeps(card.deps),
     brokenLinks: output.diagnostics?.brokenLinks ?? [],
   };
+}
+
+// The deps a row keeps: `boxel_index` holds no stylesheets, and the index writer
+// drops the ones a visit reports.
+function rowDeps(deps: string[] | null | undefined): string[] {
+  return (deps ?? []).filter((dep) => !isScopedCSSRequest(dep));
 }
 
 function comparedFile(
@@ -153,6 +160,12 @@ function comparedFile(
     resource: extract.resource ?? null,
     types: extract.types ?? null,
     displayNames: extract.displayNames ?? null,
-    deps: extract.deps,
+    deps: rowDeps(extract.deps),
+    frontmatterDiagnostics: {
+      ...extract.frontmatterDiagnostics,
+      ...(extract.frontmatterParseError
+        ? { frontmatterParseError: extract.frontmatterParseError }
+        : {}),
+    },
   };
 }
