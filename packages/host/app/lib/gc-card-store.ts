@@ -9,6 +9,7 @@ import {
   isFileDefInstance,
   isBaseInstance,
   isLocalId,
+  isSingleCardDocument,
   localId as localIdSymbol,
   loadCardDocument,
   loadFileMetaDocument,
@@ -632,7 +633,9 @@ export default class CardStoreWithGarbageCollection implements CardStore {
       }
       return await promise;
     }
-    promise = loadCardDocument(this.#fetch, url, this.#virtualNetwork);
+    promise =
+      stashedLinkedCardDocument(url, this.#virtualNetwork) ??
+      loadCardDocument(this.#fetch, url, this.#virtualNetwork);
     // Held locally as well as in the map: a scope boundary clears the map
     // mid-flight, so reading it back in the `finally` would time this load
     // against a newer load's start — or find nothing and drop the entry.
@@ -1649,4 +1652,43 @@ function setIfDifferent(map: Map<string, unknown>, id: string, value: unknown) {
   if (map.get(id) !== value) {
     map.set(id, value);
   }
+}
+
+// The stored source of a card this render links to, where the render's caller
+// handed it over (`CardSourceVisitArgs.linked`): a visitor's render reads with
+// no session, and such a visitor may be granted a linked card's `read` without
+// its stored bytes. Undefined where the caller handed none, or one that isn't
+// a card document, so the render reads the card for itself.
+export function stashedLinkedCardDocument(
+  url: string,
+  virtualNetwork: VirtualNetwork,
+): Promise<SingleCardDocument> | undefined {
+  let linked = (globalThis as any).__boxelCardRenderData?.linked;
+  if (!linked) {
+    return undefined;
+  }
+  let id = url.replace(/\.json$/, '');
+  // Keyed by the URL each id resolves to (`linkedCardSources` in
+  // runtime-common's prerender-html-visit.ts), whichever spelling asks.
+  let key: string;
+  try {
+    key = virtualNetwork.toURL(id).href;
+  } catch {
+    return undefined;
+  }
+  let source = linked[key];
+  if (typeof source !== 'string') {
+    return undefined;
+  }
+  let doc: unknown;
+  try {
+    doc = JSON.parse(source);
+  } catch {
+    return undefined;
+  }
+  if (!isSingleCardDocument(doc)) {
+    return undefined;
+  }
+  doc.data.id ??= id as SingleCardDocument['data']['id'];
+  return Promise.resolve(doc);
 }

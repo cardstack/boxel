@@ -24,6 +24,10 @@ const TITLE = 'Search';
 
 export const searchTool: McpTool = {
   scope: 'boxel:read',
+  replaces: ['entries.search'],
+  differs:
+    `Matches text, not a card query, across your workspaces, and answers up to ${MAX_SEARCH_RESULTS} cards, specs and files, best match first, each with a link that opens it in the app. ` +
+    "It doesn't search the catalog or any realm outside your workspaces. For a card query, or a Spec in the catalog, use `boxel_search_cards`.",
   definition: {
     name: SEARCH_TOOL_NAME,
     title: TITLE,
@@ -31,6 +35,7 @@ export const searchTool: McpTool = {
       "Search the user's Boxel workspaces for anything that matches some text: cards, specs, and files such as Markdown documents. Search here to find a file.",
       'Rules:',
       `- Answers at most ${MAX_SEARCH_RESULTS} results, best match first, each with its URL (\`id\`), its title, whether it is a \`card\` or a \`file\` (\`kind\`), and a \`url\` that opens it in the Boxel app.`,
+      '- To read a result as it is saved, pass its `id` to `fetch`. For a card as the workspace indexed it, with its computed fields, pass its `id` to `boxel_read_card`.',
       '- `incomplete` is true when a workspace could not be searched. The results of the others still come.',
       '- To find cards by their type or fields, or in a realm that is not a workspace of the user (such as the catalog), use `boxel_search_cards`.',
       '- A card written moments ago may be missing until its workspace has indexed it.',

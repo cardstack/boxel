@@ -13,11 +13,11 @@ One choice from a small set, with every option visible and labelled. Use it when
 
 An option's `description` is a line under its label saying what the choice means; the radio then sits on the label's first line. Each option's row carries `data-test-pretui-radio-option` with its value.
 
-Hybrid controlled/uncontrolled, the kit-wide idiom. `@disabled` on the group and `disabled` on an option are OR'd, so you can grey the whole set or individual rows.
+Hybrid controlled/uncontrolled, the kit-wide idiom. With `@value` set, a pick the owner declines puts the checked radio back. `@disabled` on the group and `disabled` on an option are OR'd, so you can grey the whole set or individual rows.
 
 The `name` attribute is generated once per component instance from `guidFor(this)`. That is the load-bearing detail: **it is what makes these native radios a real group**, which in turn is what gives the component its keyboard behaviour for free. Two RadioGroups on a page never collide, unless they are given the same `@name`.
 
-Each row is `<label>` wrapping `<input type="radio">` plus text — the same `.pretui-choice` row as **Checkbox**, so the two align pixel-for-pixel in a mixed form.
+Each row is `<label>` wrapping `<input type="radio">` plus text — the same `.pretui-choice` row as **Checkbox**, so the two line up in a mixed form.
 
 ## Prior art
 
@@ -25,7 +25,7 @@ Each row is `<label>` wrapping `<input type="radio">` plus text — the same `.p
 
 Pretui does none of that work, and gets the same result: **native radios sharing a `name` already implement the APG Radio Group keyboard contract in the browser.** One tab stop for the group, Tab landing on the checked radio (or the first if none is checked), Up/Down/Left/Right moving _and_ selecting with wrapping, Space checking the focused radio. Every kit above rebuilds this in JS because they wanted custom markup; Pretui gets custom _appearance_ from `appearance: none` while keeping the native element, so there is nothing to rebuild and nothing to drift. This is the single best accessibility decision in the controls territory, and **SegmentedControl** and single-select **FilterChips** share it: both are native radios under the segment or chip dress.
 
-One deliberate visual delta, called out in the source: the checked dot is painted `--card` (white) with a hairline, not dark ink on a highlight, so it reads as the same "knob" language as the **Switch** thumb. boxel-ui paints it dark; Pretui diverges on purpose for one selected-state vocabulary across toggles.
+One deliberate visual delta, called out in the source: the checked dot is painted `--card` (white) with a hairline, where boxel-ui paints it in dark ink.
 
 ## Accessibility
 

@@ -1,4 +1,3 @@
-import { readFile } from 'fs/promises';
 import { join } from 'path';
 import {
   namesRealmPolicy,
@@ -6,6 +5,7 @@ import {
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import type { RealmRegistryReconciler } from './realm-registry-reconciler.ts';
+import { readFile } from './limited-fs.ts';
 import { realmDiskPath } from './realm-disk-path.ts';
 
 // Whether a realm may name a policy, answered without mounting it, and
@@ -57,7 +57,7 @@ export async function mayNameRealmPolicy(
   }
   let doc: { data?: { attributes?: { policy?: unknown } } } | null;
   try {
-    doc = JSON.parse(await readFile(join(dir, 'realm.json'), 'utf8'));
+    doc = JSON.parse(await readFile(join(dir, 'realm.json')));
   } catch {
     return true;
   }
@@ -98,7 +98,7 @@ export async function realmPolicyPointer(
   }
   let doc: { data?: { attributes?: { policy?: unknown } } } | null;
   try {
-    doc = JSON.parse(await readFile(join(dir, 'realm.json'), 'utf8'));
+    doc = JSON.parse(await readFile(join(dir, 'realm.json')));
   } catch {
     return null;
   }

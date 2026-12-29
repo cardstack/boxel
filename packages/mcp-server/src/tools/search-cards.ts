@@ -23,6 +23,11 @@ const TITLE = 'Search cards';
 
 export const searchCardsTool: McpTool = {
   scope: 'boxel:read',
+  replaces: ['cards.search', 'entries.search'],
+  differs:
+    'Takes the same card query, in your workspaces or in the realms you name, the catalog included. ' +
+    `A page holds ${DEFAULT_CARDS_PAGE_SIZE} cards unless \`size\` says otherwise, at most ${MAX_CARDS_PAGE_SIZE}, and over several realms each realm's count is in \`realmTotals\`. ` +
+    'It finds cards, Specs included: to find a Spec in the catalog, name the catalog in `realms` and filter by the Spec type with `matches`, sorted by `_matchRelevance`. For files, use `search`.',
   definition: {
     name: SEARCH_CARDS_TOOL_NAME,
     title: TITLE,
@@ -37,7 +42,7 @@ export const searchCardsTool: McpTool = {
       "- `incomplete` is true when a realm could not be searched. The other realms' cards still come.",
       '- `policyScopedRealms` lists realms you see only as much of as their policy shows you, which may be nothing.',
       '- Each card has its URL (`id`), its path in its realm, its card type, and its `attributes` and `relationships`.',
-      "- `truncated` is true when the page was cut short to fit the result's size limit, and `cut` lists the URLs of the cards left out: ask for a smaller page. A card cut from a page of one is too large for a search to answer.",
+      "- `truncated` is true when the page was cut short to fit the result's size limit, and `cut` lists the URLs of the cards left out: read one with `boxel_read_card`, or ask for a smaller page. A card cut from a page of one is too large for any result: read its `.json` file with `fetch`, which cuts it to fit.",
       '- A card written moments ago may be missing until its workspace has indexed it.',
     ].join('\n'),
     inputSchema: {
@@ -156,7 +161,7 @@ function searchInputOf(
 // route answers it in `meta`: each realm's match count, whether a realm
 // could not be searched, and the realms whose policy scoped what the caller
 // sees. Each is passed on only when the search gives it.
-function searchMarksOf(meta: Record<string, unknown>): {
+export function searchMarksOf(meta: Record<string, unknown>): {
   realmTotals?: Record<string, number>;
   incomplete?: true;
   policyScopedRealms?: string[];

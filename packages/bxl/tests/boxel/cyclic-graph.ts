@@ -704,6 +704,33 @@ check(
   },
 );
 
+check('collecting cards into a list reads none of their fields', () => {
+  // The allocation limit sizes each value a formula builds; a card in it
+  // counts as one slot, so a field the formula never reads stays unread.
+  let reads = 0;
+  class Item extends StubBase {
+    get id() {
+      return undefined;
+    }
+    get done() {
+      reads++;
+      return true;
+    }
+    get broken(): never {
+      throw new Error('a computed field the formula never reads');
+    }
+  }
+  fieldMaps.set(Item, {
+    done: { fieldType: 'contains' },
+    broken: { fieldType: 'contains' },
+  });
+  const items = Array.from({ length: 50 }, () => new Item());
+  strictEqual(run('[.items[]] | length', { items }), 50);
+  strictEqual(reads, 0);
+  strictEqual(run('.items | map(select(.done)) | length', { items }), 50);
+  ok(reads > 0, 'a field the formula reads is still read');
+});
+
 console.log(
   `BXL Boxel cyclic-graph materialization: ${pass}/${pass + fail} cases passed`,
 );

@@ -21,6 +21,11 @@ import { modifier } from 'ember-modifier';
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
 import { getPublishedRealmDomainOverrides } from '@cardstack/runtime-common/constants';
+import type {
+  HostURL,
+  HostURLHomePage,
+  HostURLKind,
+} from '@cardstack/runtime-common/realm-operations';
 
 import ModalContainer from '@cardstack/host/components/modal-container';
 import DanglingRoutingWarning from '@cardstack/host/components/operator-mode/dangling-routing-warning';
@@ -31,12 +36,7 @@ import type HostURLService from '@cardstack/host/services/host-url-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
-import type {
-  ClaimedDomain,
-  HomePageCheck,
-  HostURL,
-  HostURLKind,
-} from '@cardstack/host/services/realm-server';
+import type { ClaimedDomain } from '@cardstack/host/services/realm-server';
 import type StoreService from '@cardstack/host/services/store';
 import {
   findDanglingRoutingRules,
@@ -111,7 +111,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
 
   // The realm's host routing rules whose target card no longer exists.
   @tracked private danglingRules: DanglingRoutingRule[] = [];
-  @tracked private homePage: HomePageCheck | undefined;
+  @tracked private homePage: HostURLHomePage | undefined;
   @tracked private claimedDomain: ClaimedDomain | null = null;
   @tracked private siteName = '';
   @tracked private loadError: string | undefined;

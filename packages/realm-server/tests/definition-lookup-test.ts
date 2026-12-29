@@ -1280,11 +1280,11 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    // Invalidation depends only on the `deps` each cached entry records, not
-    // on which builder produced the entry. The rows here are written straight
+    // Invalidation depends only on the `deps` each cached entry records, and
+    // follows them among the entries of the builder that recorded them. The rows here are written straight
     // into the modules table and the lookup's prerenderer refuses every call,
     // so nothing but the recorded deps can drive the fan-out.
-    test('invalidation follows the deps an entry records, whichever builder wrote it', async function (assert) {
+    test('invalidation follows the deps each builder’s entries record, and leaves the other’s alone', async function (assert) {
       await dbAdapter.execute('DELETE FROM modules');
 
       let lookup = new CachingDefinitionLookup(
@@ -1341,24 +1341,41 @@ module(basename(import.meta.filename), function () {
         },
       };
 
-      // The direct entry is the node builder's, so the walk from leaf to the
-      // transitive entry passes through another builder's entry.
+      // The node builder's entry for `crossed` names `leaf`, and the tab's
+      // doesn't. Nor does the tab's entry for the module that uses `crossed`.
+      let crossedModule = `${realmURL}crossed-card.gts`;
+      let crossedAlias = trimExecutableExtension(rri(crossedModule));
+      let crossedUserModule = `${realmURL}crossed-user-card.gts`;
       let entries: {
         url: string;
         builder: 'tab' | 'node';
         deps: string[];
         definitions: object;
       }[] = [
+        ...(['tab', 'node'] as const).flatMap((builder) => [
+          {
+            url: directModule,
+            builder,
+            deps: [leafAlias],
+            definitions: {},
+          },
+          {
+            url: transitiveModule,
+            builder,
+            deps: [directAlias],
+            definitions: {},
+          },
+          {
+            url: crossedModule,
+            builder,
+            deps: builder === 'node' ? [leafAlias] : [],
+            definitions: {},
+          },
+        ]),
         {
-          url: directModule,
-          builder: 'node',
-          deps: [leafAlias],
-          definitions: {},
-        },
-        {
-          url: transitiveModule,
+          url: crossedUserModule,
           builder: 'tab',
-          deps: [directAlias],
+          deps: [crossedAlias],
           definitions: {},
         },
         {
@@ -1396,14 +1413,16 @@ module(basename(import.meta.filename), function () {
 
       let remaining = (
         (await dbAdapter.execute(
-          `SELECT url FROM modules WHERE resolved_realm_url = $1 ORDER BY url`,
+          `SELECT url, builder FROM modules WHERE resolved_realm_url = $1 ORDER BY url, builder`,
           { bind: [realmURL] },
-        )) as { url: string }[]
-      ).map((row) => row.url);
+        )) as { url: string; builder: string }[]
+      ).map(({ url, builder }) => `${builder} ${url}`);
       assert.deepEqual(
         remaining,
-        [unrecordedModule],
-        'entries whose recorded deps reach leaf, directly or through another entry, are removed and the rest stay',
+        [crossedModule, crossedUserModule, unrecordedModule].map(
+          (url) => `tab ${url}`,
+        ),
+        'entries whose recorded deps reach leaf, directly or through another entry of the same builder, are removed and the rest stay',
       );
       assert.deepEqual(
         [directModule, transitiveModule, unrecordedModule].map((url) =>
@@ -1903,9 +1922,10 @@ module(basename(import.meta.filename), function () {
     });
 
     // A lookup over a module whose prerender answers per `outcome()`: a render
-    // timeout, an ordinary module error, or the definition.
+    // timeout, a fetch dropped by the network, an ordinary module error, or the
+    // definition.
     function lookupOver(
-      outcome: () => 'timeout' | 'error' | 'ok',
+      outcome: () => 'timeout' | 'dropped' | 'error' | 'ok',
       onPrerender: () => void,
     ) {
       let prerenderer: Prerenderer = {
@@ -1935,6 +1955,9 @@ module(basename(import.meta.filename), function () {
                     message: 'module threw while loading',
                     status: 500,
                     title: 'Module error',
+                    ...(kind === 'dropped'
+                      ? { message: 'Failed to fetch', gatewayFailure: true }
+                      : {}),
                   }),
               deps: [],
               additionalErrors: null,
@@ -2021,6 +2044,29 @@ module(basename(import.meta.filename), function () {
       let definition = await lookup.lookupDefinition(ref);
       assert.strictEqual(definition.displayName, 'Flaky');
       assert.strictEqual(calls, 3, 'rendered again after the error TTL');
+    });
+
+    test('a module whose fetch the network dropped is rendered again after the retry interval', async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+      let moduleURL = `${realmURL}flaky.gts`;
+      let ref = { module: rri(moduleURL), name: 'Flaky' };
+      let kind: 'dropped' | 'ok' = 'dropped';
+      let lookup = lookupOver(
+        () => kind,
+        () => {},
+      );
+
+      await assert.rejects(
+        lookup.lookupDefinition(ref),
+        (e: any) => isTransientDefinitionLookupError(e),
+        'the lookup does not report the type as nonexistent',
+      );
+      // Older than the 5 s a refused caller is told to wait, younger than the
+      // 30 s error TTL.
+      await ageModuleRow(moduleURL, 6_000);
+      kind = 'ok';
+      let definition = await lookup.lookupDefinition(ref);
+      assert.strictEqual(definition.displayName, 'Flaky');
     });
 
     test('a module whose renders keep timing out stops being transient past the limit', async function (assert) {
@@ -3892,8 +3938,67 @@ module(basename(import.meta.filename), function () {
 
         assert.strictEqual(
           probes,
-          1,
-          'the origin is probed once; later lookups under it read the record instead of the network',
+          2,
+          'the first lookup makes one request and one retry; later lookups under the origin read the record instead of the network',
+        );
+      } finally {
+        virtualNetwork.unmount(handler);
+      }
+    });
+
+    test('a probe whose request fails once at the transport is made again, and the answer leaves no record', async function (assert) {
+      // A connection that drops once — reset, refused or vanished — and then
+      // answers. Recording the origin on the first failure would read every
+      // type under it as nonexistent for the whole window.
+      let remoteRealmURL = 'http://flaky-remote-realm/';
+      let attempted: string[] = [];
+      let failuresLeft = 1;
+
+      let handler = async (request: Request) => {
+        if (
+          request.method !== 'HEAD' ||
+          !request.url.startsWith(remoteRealmURL)
+        ) {
+          return null;
+        }
+        attempted.push(request.url);
+        if (failuresLeft > 0) {
+          failuresLeft--;
+          throw new TypeError('fetch failed');
+        }
+        // A 404: an answer, which proves the origin reachable, while leaving
+        // nothing to place, so the lookup rejects before it reaches the
+        // prerenderer.
+        return new Response(null, { status: 404 });
+      };
+      virtualNetwork.mount(handler);
+
+      try {
+        await assert.rejects(
+          lookup.lookupDefinition({
+            module: rri(`${remoteRealmURL}person.gts`),
+            name: 'Person',
+          }),
+          'the module is not placed: the retried probe was answered 404',
+        );
+        assert.deepEqual(
+          attempted,
+          [`${remoteRealmURL}person.gts`, `${remoteRealmURL}person.gts`],
+          'the probe that failed at the transport is made once more',
+        );
+
+        attempted.length = 0;
+        await assert.rejects(
+          lookup.lookupDefinition({
+            module: rri(`${remoteRealmURL}pet.gts`),
+            name: 'Person',
+          }),
+          'a later entry under the same origin still cannot be placed',
+        );
+        assert.deepEqual(
+          attempted,
+          [`${remoteRealmURL}pet.gts`],
+          'the origin is probed again rather than read as unreachable',
         );
       } finally {
         virtualNetwork.unmount(handler);
@@ -3905,7 +4010,10 @@ module(basename(import.meta.filename), function () {
       // through the retry loop rather than past it. The retry layer classifies
       // by error name and treats only a caller's abort as final; a deadline
       // that raised anything else would be retried, leaving attempts running
-      // in the background after the deadline had been reported.
+      // in the background after the deadline had been reported. The probe's
+      // own retry of a transport failure must not take the deadline for one
+      // either, so this also pins that a deadline ends the probe after its
+      // first request.
       let remoteModuleURL = 'http://localhost:9/person.gts';
       let attempts = 0;
 

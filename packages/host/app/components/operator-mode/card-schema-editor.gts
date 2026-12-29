@@ -9,12 +9,7 @@ import { tracked } from '@glimmer/tracking';
 import { and, bool, gt } from '@cardstack/pretui/helpers';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 
-import {
-  BoxelButton,
-  Tooltip,
-  Pill,
-  RealmIcon,
-} from '@cardstack/boxel-ui/components';
+import { BoxelButton, Tooltip, Pill } from '@cardstack/boxel-ui/components';
 
 import { ArrowTopLeft, IconLink, IconPlus } from '@cardstack/boxel-ui/icons';
 
@@ -25,6 +20,7 @@ import type { ModuleSyntax } from '@cardstack/runtime-common/module-syntax';
 
 import EditFieldModal from '@cardstack/host/components/operator-mode/edit-field-modal';
 import RemoveFieldModal from '@cardstack/host/components/operator-mode/remove-field-modal';
+import RealmIcon from '@cardstack/host/components/realm-icon';
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 
 import type { Ready } from '@cardstack/host/resources/file';

@@ -12,6 +12,7 @@ import {
 } from '../lib/outbound/address-policy.ts';
 import {
   checkOutboundSettings,
+  DEFAULT_OUTBOUND_SETTINGS,
   configureOutbound,
   isDeployedServerURL,
   outboundFetch,
@@ -1135,9 +1136,15 @@ module(basename(import.meta.filename), function () {
       let settings = outboundSettingsFromEnv({
         OUTBOUND_DEV_ALLOWLIST: 'localhost, 127.0.0.1',
         OUTBOUND_RESPONSE_CAP_CALL_API_BYTES: '2048',
+        OUTBOUND_RESPONSE_CAP_MCP_UPLOAD_BYTES: '4096',
       });
       assert.deepEqual(settings.devAllowlist, ['localhost', '127.0.0.1']);
       assert.strictEqual(settings.responseSizeCaps?.['call-api'], 2048);
+      assert.strictEqual(settings.responseSizeCaps?.['mcp-upload'], 4096);
+      assert.strictEqual(
+        settings.responseSizeCaps?.['system-key'],
+        DEFAULT_OUTBOUND_SETTINGS.responseSizeCaps['system-key'],
+      );
       assert.throws(
         () => outboundSettingsFromEnv({ OUTBOUND_TOTAL_TIMEOUT_MS: 'soon' }),
         OutboundSettingsError,

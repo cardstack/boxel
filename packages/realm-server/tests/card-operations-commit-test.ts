@@ -160,6 +160,7 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
         @field headline = contains(StringField);
         @field status = contains(StringField);
         @field comments = containsMany(ReportComment);
+        @field resolution = contains(ReportComment);
         @field reviewers = linksToMany(() => Person);
         @field owner = linksTo(() => Person, { searchable: true });
         @field auditor = linksTo(() => Person);
@@ -287,6 +288,38 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
             relationships: {
               owner: { links: { self: './reviewer' } },
               auditor: { links: { self: './reviewer' } },
+            },
+            meta: { adoptsFrom: EXTERNAL_REPORT },
+          },
+        },
+      ]),
+    ),
+    // Reports whose files hold `null` where the type declares a compound
+    // field, an item of a list of them, or the whole list, or hold nothing
+    // for the list.
+    ...Object.fromEntries(
+      Object.entries({
+        'report-null-compounds': {
+          resolution: null,
+          comments: [null, { body: 'Reviewed.', postedBy: null }],
+        },
+        'report-null-list': { resolution: null, comments: null },
+        'report-append-null-list': { resolution: null, comments: null },
+        'report-comment-null-list': { comments: null },
+        'report-comment-no-list': {},
+        'report-patch-nulls': {
+          resolution: { body: 'Approved.', postedBy: null },
+          comments: [],
+        },
+      }).map(([name, attributes]) => [
+        `${name}.json`,
+        {
+          data: {
+            type: 'card',
+            attributes: {
+              headline: 'Quarterly Review',
+              status: 'open',
+              ...attributes,
             },
             meta: { adoptsFrom: EXTERNAL_REPORT },
           },
@@ -1660,6 +1693,81 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a declared set keeps a null compound field, list item and list as null', async function (assert) {
+    await invoke('escalate', 'report-null-compounds');
+    assert.deepEqual(
+      storedCard('report-null-compounds').attributes,
+      {
+        headline: 'Quarterly Review',
+        status: 'escalated',
+        resolution: null,
+        comments: [null, { body: 'Reviewed.', postedBy: null }],
+      },
+      'the set lands, and the null field and item are stored as they were',
+    );
+
+    await invoke('escalate', 'report-null-list');
+    assert.deepEqual(
+      storedCard('report-null-list').attributes,
+      {
+        headline: 'Quarterly Review',
+        status: 'escalated',
+        resolution: null,
+        comments: null,
+      },
+      'the set lands, and the null list is stored as it was',
+    );
+  });
+
+  test('appendContainsMany adds the first item to a list stored as null', async function (assert) {
+    await commit([
+      {
+        op: 'appendContainsMany',
+        href: `${testRealmHref}report-append-null-list`,
+        field: 'comments',
+        items: [{ body: 'Reviewed.' }],
+      },
+    ]);
+    assert.deepEqual(
+      storedCard('report-append-null-list').attributes,
+      {
+        headline: 'Quarterly Review',
+        status: 'open',
+        resolution: null,
+        comments: [{ body: 'Reviewed.' }],
+      },
+      'the list holds the item, and the other null is stored as it was',
+    );
+  });
+
+  test('a PATCH stores null for a compound field and a list item', async function (assert) {
+    let response = await request
+      .patch('/report-patch-nulls')
+      .send({
+        data: {
+          type: 'card',
+          attributes: {
+            resolution: null,
+            comments: [null, { body: 'Reviewed.', postedBy: null }],
+          },
+          meta: { adoptsFrom: EXTERNAL_REPORT },
+        },
+      })
+      .set('Accept', 'application/vnd.card+json');
+
+    assert.strictEqual(response.status, 200, `HTTP 200: ${response.text}`);
+    assert.deepEqual(
+      storedCard('report-patch-nulls').attributes,
+      {
+        headline: 'Quarterly Review',
+        status: 'open',
+        resolution: null,
+        comments: [null, { body: 'Reviewed.', postedBy: null }],
+      },
+      'the nulls the caller sent are what the file holds',
+    );
+  });
+
   test('an append adds an item built from the payload and the caller', async function (assert) {
     await invoke('addComment', 'report-append', { body: 'Reviewed.' });
 
@@ -1668,6 +1776,22 @@ module(basename(import.meta.filename), function (hooks) {
       [{ body: 'Reviewed.', postedBy: '@tester:localhost' }],
       'the item carries the payload and the authenticated caller',
     );
+  });
+
+  test('an append to a list the card stores no value for creates it', async function (assert) {
+    for (let name of ['report-comment-no-list', 'report-comment-null-list']) {
+      await invoke('addComment', name, { body: 'Reviewed.' });
+
+      assert.deepEqual(
+        storedCard(name).attributes,
+        {
+          headline: 'Quarterly Review',
+          status: 'open',
+          comments: [{ body: 'Reviewed.', postedBy: '@tester:localhost' }],
+        },
+        `${name} holds the item in a new list`,
+      );
+    }
   });
 
   test('an append to a link collection records an edge to the card the payload names', async function (assert) {

@@ -22,8 +22,10 @@ export default defineConfig({
   workers: Number(process.env.EVAL_WORKERS ?? 5),
   retries: 0,
   // One model can legitimately take several minutes (reads, writes, the
-  // correctness check). The spec bounds a run itself; this is the backstop.
-  timeout: 20 * 60_000,
+  // correctness check). The spec bounds a run itself with EVAL_MAX_MINUTES;
+  // this is the backstop, so it stays above that bound.
+  timeout:
+    Math.max(20, Number(process.env.EVAL_MAX_MINUTES ?? 15) + 10) * 60_000,
   expect: { timeout: 30_000 },
   reporter: [
     ['list'],

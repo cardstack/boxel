@@ -74,12 +74,14 @@ export function setupInteractSubmodeTests(
     let cardsGrid: typeof import('@cardstack/base/cards-grid');
     let fileApi: typeof import('@cardstack/base/file-api');
     let imageFileApi: typeof import('@cardstack/base/image-file-def');
+    let month: typeof import('@cardstack/base/date/month');
     cardApi = await loader.import('@cardstack/base/card-api');
     string = await loader.import('@cardstack/base/string');
     spec = await loader.import('@cardstack/base/spec');
     cardsGrid = await loader.import('@cardstack/base/cards-grid');
     fileApi = await loader.import('@cardstack/base/file-api');
     imageFileApi = await loader.import('@cardstack/base/image-file-def');
+    month = await loader.import('@cardstack/base/date/month');
 
     let {
       field,
@@ -96,6 +98,7 @@ export function setupInteractSubmodeTests(
     let { CardsGrid } = cardsGrid;
     let { FileDef } = fileApi;
     let { default: ImageDef } = imageFileApi;
+    let { default: MonthField } = month;
 
     class Pet extends CardDef {
       static displayName = 'Pet';
@@ -321,6 +324,7 @@ export function setupInteractSubmodeTests(
     class FocusTest extends CardDef {
       static displayName = 'Focus test';
       @field names = containsMany(StringField);
+      @field month = contains(MonthField);
     }
 
     class FocusNestedItem extends FieldDef {

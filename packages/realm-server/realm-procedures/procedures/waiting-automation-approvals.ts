@@ -6,6 +6,10 @@
 // approved it, and the summary of those changes with its digest and code
 // (`batchChanges`), which the approve page shows again.
 //
+// The digest and code cover the exact automations in the batch, so a caller
+// that opens the approve page for one automation names it here, and is
+// answered with the batch the page opens on for that automation alone.
+//
 // It names no key or share and approves nothing, so it is asked with the
 // app's session. Only a direct writer of the realm may ask, since every key
 // owner an automation waits on is one; a realm the caller isn't one of is
@@ -22,6 +26,7 @@ import {
 import {
   approvalBatch,
   type ApprovalBatch,
+  type AutomationBatchRequest,
 } from '../../lib/key-binding-batch.ts';
 import { automationsWaitingForKeyApproval } from '../../lib/automation-key-approvals.ts';
 import { findRealm } from '../../lib/realm-routing.ts';
@@ -41,6 +46,9 @@ import { normalizeRealmURL } from '../../utils/realm-url.ts';
 // The realm, as its URL; empty when the call named none.
 export interface WaitingAutomationApprovalsInput {
   realm: string;
+  // The one automation to ask about, by its card's URL; every waiting
+  // automation of the realm when absent.
+  automation?: string;
 }
 
 // The batch the approve page opens on for the waiting automations, or
@@ -78,7 +86,7 @@ export const waitingAutomationApprovals: ServerProcedure<
 );
 
 async function waitingAutomationApprovalsRun(
-  { realm }: WaitingAutomationApprovalsInput,
+  { realm, automation }: WaitingAutomationApprovalsInput,
   clearance: ServerClearance<UserRequester>,
   host: Reads,
 ): Promise<WaitingAutomationApprovals | Refusal> {
@@ -106,19 +114,30 @@ async function waitingAutomationApprovalsRun(
   }
   let { dbAdapter, realms, reconciler, definitionLookup, virtualNetwork } =
     host;
-  let waiting = await automationsWaitingForKeyApproval(
-    dbAdapter,
-    realmURL,
-    host,
-  );
-  if (waiting.length === 0) {
-    return { realm: realmURL.href, batch: undefined };
-  }
-  let batch: ApprovalBatch;
-  try {
+  let request: AutomationBatchRequest;
+  if (automation) {
+    request = { automations: [automation] };
+  } else {
+    let waiting = await automationsWaitingForKeyApproval(
+      dbAdapter,
+      realmURL,
+      host,
+    );
+    if (waiting.length === 0) {
+      return { realm: realmURL.href, batch: undefined };
+    }
     // Every waiting automation is named: the batch leaves out the ones whose
     // card or script can't be read, then takes the most one confirmation
     // does from the ones the caller has something to give.
+    request = {
+      automations: waiting.map((id: RealmResourceIdentifier) =>
+        virtualNetwork.toURLHref(id),
+      ),
+      waiting: true,
+    };
+  }
+  let batch: ApprovalBatch;
+  try {
     batch = await approvalBatch(
       {
         dbAdapter,
@@ -128,22 +147,22 @@ async function waitingAutomationApprovalsRun(
         virtualNetwork,
       },
       requester.bearer,
-      {
-        automations: waiting.map((id: RealmResourceIdentifier) =>
-          virtualNetwork.toURLHref(id),
-        ),
-        waiting: true,
-      },
+      request,
     );
   } catch (e) {
     if (e instanceof UserKeyError && e.status === 404) {
-      // None of them could be read.
+      // None of them could be read, or the one named isn't switched on.
       return { realm: realmURL.href, batch: undefined };
     }
     if (e instanceof UserKeyError) {
       return refuseOrFail(refusalOrFailure(requester, e.status, e.message));
     }
     throw e;
+  }
+  // The caller is checked as a writer of the realm asked about, so an
+  // automation of another realm is answered as one that isn't in it.
+  if (batch.realm.url !== realmURL.href) {
+    return { realm: realmURL.href, batch: undefined };
   }
   // A batch with no operation has nothing for the caller to give.
   let operations = batch.groups.flatMap((g) => g.operations);

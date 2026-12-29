@@ -3,7 +3,7 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { CheckMark } from '@cardstack/boxel-ui/icons';
 
 // The Adorn selection-chip artwork as standalone Icon components, so the
-// selection control can be a shared boxel-ui ContextButton: the consumer
+// selection control can be host's shared ContextButton: the consumer
 // passes the empty variant when unselected and the checked variant when
 // selected via `@icon`, and ContextButton supplies the button chrome
 // (standard sizing, toggle / aria-pressed, hover background).

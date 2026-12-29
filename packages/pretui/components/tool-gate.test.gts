@@ -6,6 +6,7 @@
 // is inert in this harness.
 import { module, test } from 'qunit';
 import { render, click, settled, triggerKeyEvent } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { ToolGate } from './tool-gate';
 import type { ToolGateAction } from './tool-gate';
@@ -75,5 +76,89 @@ module('Pretui | components/tool-gate', function (hooks) {
     assert.dom('[data-test-pretui-tool-gate-destructive]').hasText('This cannot be undone.');
     assert.dom('[data-test-pretui-tool-gate-action="delete"]').hasAttribute('data-kind', 'primary');
     assert.dom('[data-test-pretui-tool-gate-action="always"]').doesNotExist();
+  });
+
+  test('focus stays on its answer when @actions is replaced', async function (assert) {
+    let ran: string[] = [];
+    const act = (label: string, id?: string): ToolGateAction => ({ id, label, onAct: () => ran.push(label) });
+    class State {
+      @tracked actions = [act('Keep 40', 'keep'), act('Revert'), act('Later')];
+    }
+    let state = new State();
+    await render(<template><ToolGate @prompt='Keep these?' @actions={{state.actions}} /></template>);
+    let revert = answer('Revert');
+    revert.focus();
+
+    state.actions = [act('Keep 40', 'keep'), act('Revert'), act('Later')];
+    await settled();
+    assert.strictEqual(document.activeElement, revert, 'the same answers in new objects');
+
+    state.actions = [act('Later'), act('Revert')];
+    await settled();
+    assert.strictEqual(document.activeElement, revert, 'the answers around it reordered and removed');
+    assert.dom(revert).hasText('Revert', 'an answer with no id is told apart by its label');
+
+    state.actions = [act('Later'), act('Keep 40', 'keep')];
+    await settled();
+    let keep = answer('keep');
+    keep.focus();
+    state.actions = [act('Later'), act('Keep 12', 'keep')];
+    await settled();
+    assert.strictEqual(document.activeElement, keep, 'an answer with an id is still itself under a new label');
+    await click(keep);
+    assert.deepEqual(ran, ['Keep 12'], 'and runs the new action');
+  });
+
+  test('Back returns focus to the decline answer after @actions is replaced', async function (assert) {
+    const noop = () => undefined;
+    const deny = (): ToolGateAction[] => [
+      { id: 'allow', label: 'Allow once', onAct: noop },
+      { id: 'deny', label: 'Deny', declines: true, onAct: noop },
+    ];
+    class State {
+      @tracked actions = deny();
+    }
+    let state = new State();
+    await render(<template><ToolGate @prompt='Run this?' @actions={{state.actions}} @onDecline={{noop}} /></template>);
+    await click(answer('deny'));
+    state.actions = deny();
+    await settled();
+    await click('[data-test-pretui-tool-gate-decline-back]');
+    assert.strictEqual(document.activeElement, answer('deny'));
+    answer('allow').focus();
+    state.actions = deny();
+    await settled();
+    assert.strictEqual(document.activeElement, answer('allow'), 'and only once');
+  });
+
+
+  test('an answer whose label changes under the same id stays busy, and takes focus back', async function (assert) {
+    let finish!: () => void;
+    let running = new Promise<void>((resolve) => (finish = resolve));
+    const noop = () => undefined;
+    const answers = (n: number): ToolGateAction[] => [
+      { id: 'keep', label: `Keep ${n}`, onAct: () => running },
+      { id: 'deny', label: `Deny ${n}`, declines: true, onAct: noop },
+    ];
+    class State {
+      @tracked actions = answers(40);
+    }
+    let state = new State();
+    await render(<template><ToolGate @prompt='Keep these?' @actions={{state.actions}} @onDecline={{noop}} /></template>);
+    await click(answer('deny'));
+    state.actions = answers(30);
+    await settled();
+    await click('[data-test-pretui-tool-gate-decline-back]');
+    assert.strictEqual(document.activeElement, answer('deny'));
+
+    await click(answer('keep'));
+    state.actions = answers(12);
+    await settled();
+    assert.dom(answer('keep')).hasAttribute('data-busy', 'true');
+    assert.dom(answer('keep')).hasText('Keep 12…');
+    finish();
+    await running;
+    await settled();
+    assert.dom(answer('keep')).doesNotHaveAttribute('data-busy');
   });
 });

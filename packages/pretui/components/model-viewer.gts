@@ -31,7 +31,9 @@
 //   4. **Failure is a state with a message and a link.** A GLB that will not
 //      load is the normal case offline, behind auth, or on a machine with no
 //      WebGL — so `phase` is public, the error names itself, and the file is
-//      still offered as a link rather than leaving a grey box.
+//      still offered as a link rather than leaving a grey box. A browser that
+//      can't create a WebGL2 context starts in that state and never mounts
+//      `<model-viewer>`, which throws on mount when it has no renderer.
 //
 // BETTER THAN THE INSPIRATION: every 3D embed surveyed autoloads, reflows when
 // the model arrives, and cannot be turned by keyboard at all.
@@ -41,6 +43,8 @@ import { on } from '@ember/modifier';
 import { modifier } from 'ember-modifier';
 import { cssDeclaration, cssStyleFrom } from '../pretui-css';
 import { Token } from './token';
+import { Button } from './button';
+import { EmptyState } from './empty-state';
 // Side-effect import: evaluating the bundle DEFINES <model-viewer>. It is
 // DOM-free under plain Node because the bundle installs a temporary
 // server-safe globals shim and REMOVES it again in the same module body —
@@ -66,6 +70,21 @@ export interface OrbitState {
 }
 
 const DEFAULT_ORBIT: OrbitState = { azimuth: 0, elevation: 12, zoom: 1 };
+
+const NO_WEBGL_MESSAGE =
+  "This browser doesn't have WebGL, which 3D models need. Turning on hardware acceleration usually fixes it.";
+
+/** Whether this browser can create the WebGL2 context model-viewer's
+ * renderer needs. The probe's context is released at once, since a page may
+ * hold only a few live contexts. */
+function canCreateWebGL2(): boolean {
+  const gl = document.createElement('canvas').getContext('webgl2');
+  if (!gl) {
+    return false;
+  }
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return true;
+}
 
 /** The slice of `<model-viewer>` this module uses. */
 export interface ModelViewerElementLike extends HTMLElement {
@@ -137,7 +156,7 @@ const modelElement = modifier((el: Element, [host]: [ModelHost]) => {
       detail?.sourceError?.message ??
         (detail?.type === 'webglcontextlost'
           ? 'The WebGL context was lost — this machine may have no GPU available.'
-          : 'This model could not be loaded.'),
+          : ''),
     );
   };
   el.addEventListener('load', onLoad);
@@ -189,10 +208,15 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
   @tracked orbit: OrbitState = DEFAULT_ORBIT;
 
   element: ModelViewerElementLike | null = null;
+  readonly hasWebGL: boolean = canCreateWebGL2();
 
   constructor(owner: unknown, args: ModelViewerSignature['Args']) {
     super(owner as never, args);
     this.orbit = { ...DEFAULT_ORBIT, ...(args.orbit ?? {}) };
+    if (!this.hasWebGL) {
+      this.phase = 'error';
+      this.message = NO_WEBGL_MESSAGE;
+    }
   }
 
   setElement = (el: ModelViewerElementLike | null): void => {
@@ -235,6 +259,11 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
       cssDeclaration('--pretui-model-ratio', this.args.ratio),
     ]);
   }
+  /** A stage too short for the error state's default spacing. */
+  get isShort(): boolean {
+    const h = this.args.height;
+    return typeof h === 'number' && h >= 120 && Math.round(h) <= 180;
+  }
   get isPoster(): boolean {
     return this.phase === 'poster';
   }
@@ -247,8 +276,15 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
   get isFailed(): boolean {
     return this.phase === 'error';
   }
+  get errorTitle(): string {
+    return this.hasWebGL
+      ? "Couldn't load this model"
+      : '3D preview unavailable';
+  }
+  /** Never true without WebGL: that state has no scene to turn, so the
+   * camera controls stay disabled. */
   get revealed(): boolean {
-    return this.phase !== 'poster';
+    return this.hasWebGL && this.phase !== 'poster';
   }
   /** Boolean attributes bind as `true | undefined` — `false` and `''` both
    * land as a falsy PROPERTY assignment and do nothing at all. */
@@ -259,7 +295,8 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
    * finishes loading — because that is what `aria-disabled` on the orbit
    * slider says, and a control that announces itself enabled while silently
    * ignoring every key press is the worst of both. The camera angles are our
-   * state, so they move whether or not a GPU ever showed up. */
+   * state, so they move whether or not the model ever loads; without WebGL
+   * there is no scene, so they stay disabled (see `revealed`). */
   get controlsDisabled(): true | undefined {
     return this.revealed ? undefined : true;
   }
@@ -384,23 +421,26 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
           aria-valuetext={{this.valueText}}
           aria-disabled={{if this.revealed undefined 'true'}}
           {{on 'keydown' this.handleStageKey}}
+          data-test-pretui-model-orbit
         ></div>
-        <model-viewer
-          class='pretui-model-el'
-          src={{@src}}
-          alt={{@alt}}
-          poster={{@poster}}
-          ios-src={{@iosSrc}}
-          camera-orbit={{this.orbitAttr}}
-          reveal='manual'
-          loading='lazy'
-          camera-controls
-          touch-action='pan-y'
-          interaction-prompt='none'
-          disable-zoom
-          ar={{this.arFlag}}
-          {{modelElement this}}
-        ></model-viewer>
+        {{#if this.hasWebGL}}
+          <model-viewer
+            class='pretui-model-el'
+            src={{@src}}
+            alt={{@alt}}
+            poster={{@poster}}
+            ios-src={{@iosSrc}}
+            camera-orbit={{this.orbitAttr}}
+            reveal='manual'
+            loading='lazy'
+            camera-controls
+            touch-action='pan-y'
+            interaction-prompt='none'
+            disable-zoom
+            ar={{this.arFlag}}
+            {{modelElement this}}
+          ></model-viewer>
+        {{/if}}
 
         {{#if this.isPoster}}
           {{! The poster is a real button, so "load this model" is one press
@@ -421,22 +461,42 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
         {{else if this.isLoading}}
           <p class='pretui-model-veil'>Loading model…</p>
         {{else if this.isFailed}}
-          <p class='pretui-model-veil pretui-model-veil--bad'>
-            <span aria-hidden='true'>⚠</span>
-            {{if this.message this.message 'This model could not be loaded.'}}
-            {{#if this.openHref}}
-              <a
-                class='pretui-model-link'
-                href={{this.openHref}}
-                target='_blank'
-                rel='noopener noreferrer'
-              >Open the file</a>
-            {{/if}}
-          </p>
+          <EmptyState
+            class='pretui-model-error'
+            @title={{this.errorTitle}}
+            @message={{if
+              this.message
+              this.message
+              'The file may be missing, private, or not a 3D model.'
+            }}
+            @size='s'
+            @texture={{false}}
+            data-short={{this.isShort}}
+            data-test-pretui-model-error
+          >
+            <:action>
+              {{#if this.openHref}}
+                <Button
+                  @href={{this.openHref}}
+                  @tone='neutral'
+                  @appearance='outlined'
+                  @size='s'
+                  target='_blank'
+                  rel='noopener noreferrer'
+                  data-test-pretui-model-file-link
+                >Open the file</Button>
+              {{/if}}
+            </:action>
+          </EmptyState>
         {{/if}}
       </div>
 
-      <div class='pretui-model-bar' role='group' aria-label='Camera'>
+      <div
+        class='pretui-model-bar'
+        role='group'
+        aria-label='Camera'
+        data-test-pretui-model-camera
+      >
         <button
           type='button'
           class='pretui-model-chip'
@@ -477,6 +537,24 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
     </div>
 
     <style scoped>
+      /* above EmptyState's layer, so these win by layer order, not file order */
+      @layer PretComponent, PretComposite;
+      @layer PretComposite {
+        .pretui-model-error {
+          position: absolute;
+          inset: 0;
+          align-content: safe center;
+          overflow-y: auto;
+          /* EmptyState's compact title, a step down to sit with the stage's
+             own controls */
+          --boxel-font-size: var(--boxel-font-size-sm);
+        }
+        /* tighter spacing so the title, message and button fit a short stage */
+        .pretui-model-error[data-short] {
+          padding: var(--boxel-sp-4xs);
+          gap: var(--boxel-sp-4xs);
+        }
+      }
       @layer PretComponent {
         .pretui-model {
           display: flex;
@@ -550,7 +628,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
           font-weight: 600;
         }
         .pretui-model-gateGlyph {
-          color: var(--pretui-primary-ink, var(--boxel-highlight-hover));
+          color: var(--pretui-primary-ink, var(--primary-ink));
         }
         .pretui-model-gateNote {
           max-width: 32ch;
@@ -572,19 +650,6 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
           font-size: var(--text-ui-sm, 11.5px);
           color: var(--muted-foreground);
           background: color-mix(in oklch, var(--card) 84%, transparent);
-        }
-        .pretui-model-veil--bad {
-          color: var(--destructive-ink);
-        }
-        .pretui-model-link {
-          font-weight: 600;
-          color: var(--pretui-primary-ink, var(--boxel-highlight-hover));
-          text-underline-offset: 3px;
-        }
-        .pretui-model-link:focus-visible {
-          outline: 2px solid var(--ring);
-          outline-offset: 3px;
-          border-radius: 3px;
         }
         .pretui-model-bar {
           display: flex;
@@ -629,7 +694,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
           color: var(--destructive-ink);
         }
         .pretui-model-status[data-phase='ready'] {
-          color: var(--pretui-primary-ink, var(--boxel-highlight-hover));
+          color: var(--pretui-primary-ink, var(--primary-ink));
         }
         .dark .pretui-model-gate {
           color: var(--foreground);

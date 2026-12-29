@@ -54,6 +54,7 @@ async function view(
     realmAccess: answering(outcome, seen),
     limits: DEFAULT_LIMITS,
     docs: NO_DOCS,
+    deadline: Infinity,
   });
   return { result, report, seen };
 }

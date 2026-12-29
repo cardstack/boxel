@@ -7,6 +7,7 @@ import { didCancel } from 'ember-concurrency';
 import type { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { toMenuItems, type MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
+import type ClientTelemetryService from './client-telemetry';
 import type SessionService from './session';
 
 // The HTTP status of a failure, from the error or from what caused it.
@@ -22,8 +23,8 @@ function statusOf(error: unknown): number | undefined {
 }
 
 // What the toast tells the user. The error itself can carry a server's stack
-// trace and file paths, so the toast leaves it out: it goes only to the console
-// and to Copy details.
+// trace and file paths, so the toast leaves it out: it goes only to the console,
+// to client telemetry and to Copy details.
 function messageFor(error: unknown): string {
   let status = statusOf(error);
   if (status === 403) {
@@ -69,6 +70,7 @@ const COPY_RESULT_ID = 'action-failure-copy-result';
 // Shows the user a toast when an action they started fails where nothing else
 // on screen can say so, such as an item of a menu that has already closed.
 export default class ActionFailuresService extends Service {
+  @service declare private clientTelemetry: ClientTelemetryService;
   @service declare private session: SessionService;
 
   readonly toasts = new ToastStore();
@@ -96,6 +98,9 @@ export default class ActionFailuresService extends Service {
       : `${actionLabel} failed`;
     console.error(title, error);
     this.showFailure(title, error);
+    // After the toast, so telemetry can't stop it, and without the title, which
+    // can name the user's card.
+    this.clientTelemetry.reportCaughtError(error);
   }
 
   private showFailure(title: string, error: unknown) {

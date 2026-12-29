@@ -40,7 +40,8 @@ import {
 // new canonical host URL (ADR 033 §1.8). Only stored HTML is translated from
 // those URLs: anywhere else, such as in a card's data, a URL that names one
 // of them is data the realm holds. A page's canonical link and `og:url` name
-// the canonical host URL instead (ADR 033 §1.4).
+// the canonical host URL instead (ADR 033 §1.4). A redirect of a page to
+// the canonical host URL (`redirectToCanonicalHostURL`) is not translated.
 //
 // A response on the realm's own URL names the realm's URL wherever the stored
 // HTML it serves names a URL that HTML was rendered against, so that the app
@@ -63,6 +64,34 @@ import {
 
 // The cache policy of a response on a host URL that sets none of its own.
 export const DEFAULT_CACHE_CONTROL = 'private, no-cache';
+
+const UNTRANSLATED_RESPONSE_STATE = 'hostURLResponseUntranslated';
+
+// Answers a request on a host URL with a temporary redirect to `target`, an
+// address on the realm's canonical host URL. The response is not translated:
+// the translation names the host URL the request came in on wherever a
+// response names the canonical host URL, so it would turn the redirect into
+// a redirect to the same address. The redirect is a 302, never a 301, since
+// a browser keeps a 301 and another host URL can become canonical
+// (ADR 033 §1.4). It is not stored, so the next request asks again.
+export function redirectToCanonicalHostURL(
+  ctxt: Koa.Context,
+  target: URL,
+): void {
+  (ctxt.state as Record<string, unknown>)[UNTRANSLATED_RESPONSE_STATE] = true;
+  ctxt.redirect(target.href);
+  ctxt.status = 302;
+  ctxt.set('Cache-Control', 'no-store');
+}
+
+// Whether the response is left as it is on the way out, as a redirect to the
+// canonical host URL is.
+export function isUntranslatedResponse(ctxt: Koa.Context): boolean {
+  return (
+    (ctxt.state as Record<string, unknown>)[UNTRANSLATED_RESPONSE_STATE] ===
+    true
+  );
+}
 
 // A request whose body names ids: JSON, JSON:API and the operations envelope.
 function isJSONType(contentType: string): boolean {
@@ -848,6 +877,9 @@ export function translateAtHostURLs(
     // own.
     if (!ctxt.response.get('Cache-Control')) {
       ctxt.set('Cache-Control', DEFAULT_CACHE_CONTROL);
+    }
+    if (isUntranslatedResponse(ctxt)) {
+      return;
     }
     await translateResponse(ctxt, translator);
   };

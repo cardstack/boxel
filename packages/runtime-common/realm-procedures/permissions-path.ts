@@ -22,3 +22,13 @@ export const PERMISSIONS_PATH_HEAD: RealmDescriptor = {
   level: 'administer',
   posture: { aclOnly: true },
 };
+
+// The same for a write of the path that the permissions routes don't answer:
+// the realm's catch-all for the path, and the card and file removals route
+// choice serves there, declare this one value, so an administrator can remove
+// a file stored there before the path was reserved.
+export const PERMISSIONS_PATH_WRITE: RealmDescriptor = {
+  name: 'permissions-path.write',
+  level: 'administer',
+  posture: { aclOnly: true },
+};

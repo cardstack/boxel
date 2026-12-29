@@ -18,6 +18,7 @@ scope:
   - packages/realm-server/lib/key-binding-batch.ts
   - packages/realm-server/lib/key-binding-revocation.ts
   - packages/realm-server/**/*automation-key-approval*
+  - packages/realm-server/realm-procedures/procedures/waiting-automation-approvals.ts
   - packages/postgres/migrations/*automation*
   - packages/postgres/migrations/*key-binding*
   - packages/secure-origin/src/shell/keys/approve-page.gts
@@ -27,6 +28,7 @@ scope:
   - packages/boxel-cli/src/commands/automations.ts
   - packages/host/app/tools/open-secure-window.ts
   - packages/host/app/tools/list-waiting-automation-approvals.ts
+  - packages/host/app/tools/run-realm-code.ts
   - packages/host/app/services/key-notices.ts
   - packages/host/app/lib/key-notices.ts
 ---
@@ -45,7 +47,8 @@ cap, asks the key's owner again. An edit to the script or the params keeps the
 automation running without asking or telling anyone. The schedule is never asked about. One confirmation approves every
 automation of a realm that waits on the same key owner, and shows what changed
 in a few short lines on the approve page itself, beside a code that matches
-the one the AI assistant or the CLI quoted. The code proves only that the
+the one shown where the approval was started: the AI assistant, the CLI, the
+automation's card or Workspace settings. The code proves only that the
 opener read the same summary, so the page shows the lines rather than relying
 on how the opener described them. This ADR builds on
 ADR 005 (approvals happen only in the secure window or the CLI), ADR 011
@@ -108,7 +111,8 @@ revocation of an approval MUST need one, as revoking a binding does.
 ### 1.3. One step when the payer owns every key
 
 When the payer owns every key the missing approvals need, the switch-on flow
-MUST open the secure window in approve mode for those approvals. A
+MUST show what the approval covers and its code, and offer to open the secure
+window in approve mode for those approvals. A
 `{{userKey}}` slot needs the payer's own key. An `{{apiKey}}` slot needs a
 share in the realm. The payer owns that share when the payer owns the key it
 holds. One confirmation in the secure window MUST write the bindings it needs
@@ -127,9 +131,14 @@ request, unless the key's owner has a key to choose. The realm server MUST
 compute that summary, one wording for every surface, and the confirmation
 MUST name it by its digest; a confirmation whose digest differs from the
 summary of the automations when it lands MUST be refused. The page MUST show
-a short code derived from the digest, and the AI assistant and the CLI MUST
-quote the same code before they open the page, so the person can tell that
-the page shows what the assistant or the CLI described. The AI assistant and
+a short code derived from the digest. Every surface that opens the page for an
+automation MUST show the same lines and the same code before it opens the
+page, so the person can tell that the page shows what that surface described:
+the AI assistant, the CLI, the automation's card and Workspace settings. A
+surface MUST ask for the lines and the code of exactly the automations it opens
+the page for, since the digest covers that set. A surface that can't read them
+MUST NOT open the page. The API Keys page, which lists the approvals itself on
+the secure origin, opens the page with no code to compare. The AI assistant and
 the CLI MUST NOT approve on a person's word in the chat or the terminal: only
 the confirmation in the secure window approves (ADR 005 §1.1). The summary
 MUST NOT name an operation on a card type the key's owner can't read.

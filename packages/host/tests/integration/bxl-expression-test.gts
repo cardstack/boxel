@@ -5,7 +5,11 @@ import {
   containsMany,
   field,
   getFields,
+  getQueryableValue,
+  linksTo,
+  serializeCard,
 } from '@cardstack/base/card-api';
+import DateField from '@cardstack/base/date';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 import { bxl, expression, fx, jq } from '@cardstack/bxl';
@@ -25,6 +29,7 @@ import {
   bxlTrackingPol100Renewal,
   bxlTrackingRealmContents,
 } from '../helpers/cards/bxl-tracking';
+import { shimTestModule } from '../helpers/identity-tags';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupRenderingTest } from '../helpers/setup';
 
@@ -378,6 +383,188 @@ module('Integration | bxl expressions on real cards', function (hooks) {
     assert.deepEqual(
       panels.map((entry: PanelField & { label: string }) => entry.label),
       ['a', 'b'],
+    );
+  });
+
+  test('a translated compound value serializes and indexes as the JavaScript one does', async function (assert) {
+    class CurrencyField extends FieldDef {
+      static displayName = 'Currency';
+      @field code = contains(StringField);
+    }
+    class CryptoField extends CurrencyField {
+      static displayName = 'Crypto';
+      @field chain = contains(StringField);
+    }
+    class PriceField extends FieldDef {
+      static displayName = 'Price';
+      @field amount = contains(NumberField);
+      @field currency = contains(CurrencyField);
+      @field due = contains(DateField);
+      @field tags = containsMany(StringField);
+      @field label = contains(StringField, {
+        computeVia: function (this: PriceField) {
+          return `${this.amount} ${this.currency?.code}`;
+        },
+      });
+    }
+    class CostField extends FieldDef {
+      static displayName = 'Cost';
+      @field amount = contains(NumberField);
+      @field note = contains(StringField);
+      @field currency = contains(CurrencyField);
+      @field tags = containsMany(StringField);
+    }
+    class Vendor extends CardDef {
+      static displayName = 'Vendor';
+      @field amount = contains(NumberField);
+      @field note = contains(StringField);
+      @field currency = contains(CurrencyField);
+      @field tags = containsMany(StringField);
+    }
+    class Order extends CardDef {
+      static displayName = 'Order';
+      @field vendor = linksTo(Vendor);
+      @field amount = contains(NumberField);
+      @field currency = contains(CurrencyField);
+      @field due = contains(DateField);
+      @field tags = containsMany(StringField);
+      @field amounts = containsMany(NumberField);
+    }
+    class JsOrder extends Order {
+      @field price = contains(PriceField, {
+        computeVia: function (this: JsOrder) {
+          return new PriceField({
+            amount: (this.amount ?? 0) * 2,
+            currency: this.currency,
+            due: this.due,
+            tags: this.tags,
+          });
+        },
+      });
+      @field prices = containsMany(PriceField, {
+        computeVia: function (this: JsOrder) {
+          return (this.amounts ?? []).map(
+            (amount) => new PriceField({ amount }),
+          );
+        },
+      });
+      @field quote = contains(PriceField, {
+        computeVia: function (this: JsOrder) {
+          if (this.amount == null) {
+            return undefined;
+          }
+          return new PriceField({ amount: this.amount });
+        },
+      });
+      @field quotes = containsMany(PriceField, {
+        computeVia: function (this: JsOrder) {
+          if (this.amount == null) {
+            return undefined;
+          }
+          return [new PriceField({ amount: this.amount })];
+        },
+      });
+      @field vendorCost = contains(CostField, {
+        computeVia: function (this: JsOrder) {
+          return new CostField({
+            amount: this.vendor?.amount,
+            note: this.vendor?.note,
+            currency: this.vendor?.currency,
+          });
+        },
+      });
+    }
+    class BxlOrder extends Order {
+      @field price = contains(PriceField, {
+        computeVia: bxl(
+          jq`{ amount: (js_mul(if .amount == null then 0 else .amount end; 2)), currency: .currency, due: .due, tags: .tags }`,
+          { as: PriceField },
+        ),
+      });
+      @field prices = containsMany(PriceField, {
+        computeVia: bxl(
+          jq`[(if .amounts == null then [] else .amounts end)[] as $amount | { amount: $amount }]`,
+          { as: PriceField },
+        ),
+      });
+      @field quote = contains(PriceField, {
+        computeVia: bxl(
+          jq`if (.amount == null) then {} else { amount: .amount } end`,
+          { as: PriceField },
+        ),
+      });
+      @field quotes = containsMany(PriceField, {
+        computeVia: bxl(
+          jq`if (.amount == null) then [] else [{ amount: .amount }] end`,
+          { as: PriceField },
+        ),
+      });
+      @field vendorCost = contains(CostField, {
+        computeVia: bxl(
+          jq`{ amount: .vendor.amount, note: .vendor.note, currency: .vendor.currency }`,
+          { as: CostField },
+        ),
+      });
+    }
+    // card-api can't serialize the `undefined` list the JavaScript gives here.
+    class VendorTags extends Order {
+      @field cost = contains(CostField, {
+        computeVia: bxl(jq`{ tags: .vendor.tags }`, { as: CostField }),
+      });
+    }
+    shimTestModule(loader, `${testRealmURL}orders`, {
+      CurrencyField,
+      CryptoField,
+      PriceField,
+      CostField,
+      Vendor,
+      JsOrder,
+      BxlOrder,
+      VendorTags,
+    });
+
+    for (let [name, data] of Object.entries({
+      'every field, with a subclass of a nested type': () => ({
+        amount: 21,
+        currency: new CryptoField({ code: 'ETH', chain: 'main' }),
+        due: new Date(2026, 0, 2),
+        tags: ['a', 'b'],
+        amounts: [1, 2],
+      }),
+      'a card with no values': () => ({}),
+    })) {
+      let js = new JsOrder(data());
+      let translated = new BxlOrder(data());
+      let valuesOf = (card: Order) => {
+        let { attributes, meta } = serializeCard(card, {
+          includeComputeds: true,
+        }).data;
+        let { price, prices, quote, quotes } = getQueryableValue(
+          card.constructor as typeof CardDef,
+          card,
+        );
+        return {
+          serialized: [
+            attributes?.price,
+            attributes?.prices,
+            attributes?.quote,
+            attributes?.quotes,
+            attributes?.vendorCost,
+            meta.fields,
+          ],
+          searchDoc: [price, prices, quote, quotes],
+        };
+      };
+      assert.deepEqual(valuesOf(translated), valuesOf(js), name);
+    }
+
+    let { attributes } = serializeCard(new VendorTags(), {
+      includeComputeds: true,
+    }).data;
+    assert.deepEqual(
+      (attributes?.cost as { tags: unknown }).tags,
+      [],
+      'a list read through an empty link',
     );
   });
 

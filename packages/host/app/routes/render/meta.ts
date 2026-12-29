@@ -11,7 +11,7 @@ import {
   baseRef,
   baseRRI,
   beginRuntimeDependencyTrackingSession,
-  identifyCard,
+  identifyLineage,
   internalKeyFor,
   isScopedCSSRequest,
   logger,
@@ -563,43 +563,20 @@ export function getClass(instance: CardDef): typeof CardDef {
   return Reflect.getPrototypeOf(instance)!.constructor as typeof CardDef;
 }
 
+// `BaseDef`, the common ancestor of CardDef and FileDef, is the final element,
+// so a `{ type: baseRef }` filter matches both card and file rows (e.g. a
+// `scope: 'all'` search using one type ref). The file chain
+// (file-def-attributes-extractor.ts) ends the same way. `getDisplayNames`
+// deliberately leaves it out: no consumer reads past element 0, and a BaseDef
+// display name would be noise.
 export function getTypes(klass: typeof BaseDef): CodeRef[] {
-  let types = [];
-  let current: typeof BaseDef | undefined = klass;
-
-  while (current) {
-    let ref = identifyCard(current);
-    if (!ref) {
-      break;
-    }
-    types.push(ref);
-    // Include BaseDef (the common ancestor of CardDef and FileDef) as the final
-    // element, then stop — so a `{ type: baseRef }` filter matches both card
-    // and file rows (e.g. a `scope: 'all'` search using one type ref). The file
-    // chains (file-indexer.ts, file-def-attributes-extractor.ts) terminate at
-    // BaseDef the same way. `getDisplayNames` deliberately does NOT — no
-    // consumer reads past element 0, and a BaseDef display name would be noise.
-    if (isEqual(ref, baseRef)) {
-      break;
-    }
-    current = Reflect.getPrototypeOf(current) as typeof BaseDef | undefined;
-  }
-  return types;
+  return identifyLineage(klass).map(({ ref }) => ref);
 }
 
 function getDisplayNames(klass: typeof BaseDef): string[] {
-  let displayNames = [];
-  let current: typeof BaseDef | undefined = klass;
-
-  while (current) {
-    let ref = identifyCard(current);
-    if (!ref || isEqual(ref, baseRef)) {
-      break;
-    }
-    displayNames.push(normalizeDisplayName(current));
-    current = Reflect.getPrototypeOf(current) as typeof BaseDef | undefined;
-  }
-  return displayNames;
+  return identifyLineage(klass)
+    .filter(({ ref }) => !isEqual(ref, baseRef))
+    .map(({ card }) => normalizeDisplayName(card));
 }
 
 function normalizeDisplayName(current: typeof BaseDef): string {

@@ -56,13 +56,14 @@ is tried again. A card's canonical route MUST be the first route that fits it
 in depth-first list order, a route's children before its later siblings. A
 route MUST NOT fit a card when the address it fills for that card matches a
 literal or fixed route at the same level, since the path serves that route. A
-card route (card id template or field match) with `"statusCode": 301` is an
-**alias**. An alias MUST NOT be canonical. It MUST answer 301 to the card's
-canonical address when the card has one, and serve the card when it doesn't.
-On a host URL (ADR 033), a card's own path MUST answer 302 to the card's
-canonical address when the card has one, and serve the card when it doesn't.
-It MUST NOT answer 301: a browser keeps a 301, and the card's own path is
-stable while its address moves when a route or a value changes. Off a host URL, a card's own path MUST serve the card. A realm with
+card route (card id template or field match) with `"statusCode": 302`, or
+with 301, is an **alias**. An alias MUST NOT be canonical. It MUST answer 302
+to the card's canonical address when the card has one, and serve the card
+when it doesn't. On a host URL (ADR 033), a card's own path MUST answer 302 to the
+card's canonical address when the card has one, and serve the card when it
+doesn't. A redirect route MUST answer 302 whatever its `statusCode`. An
+alias, a card's own path and a redirect route MUST NOT answer 301. Off a host
+URL, a card's own path MUST serve the card. A realm with
 no card routes MUST NOT pay for this check, and a field match MUST search for
 the card only when the path is a card's own.
 
@@ -169,7 +170,7 @@ address. The HTML visit MUST wait for those loads before it stores the HTML.
 A link to a nested route MAY give one card or id for each dynamic level
 (`{{hrefTo category product}}`). Given only the child, the parent MUST come
 from the child's link to it, and when only the parent holds the link, the
-link MUST fall back to the card's own URL. Where the server needs a card's canonical address, as for an alias's 301, it
+link MUST fall back to the card's own URL. Where the server needs a card's canonical address, as for an alias's 302, it
 MUST work it out from index data, as the visitor, through the same canonical
 route walk. Both MUST give the same address for the same card, in the HTML
 visit and in the browser alike. An address MUST be the routed path on the URL
@@ -274,7 +275,7 @@ disagree once the card loads [5]. It doesn't search, because it must be
 synchronous and give the same answer in the HTML visit and in the browser [10].
 A nested link may give a card per level, so a template that has both cards
 loads nothing more and picks the parent when there are several. One card
-also works, because the alias 301, a card's own path, the sitemap and
+also works, because the alias 302, a card's own path, the sitemap and
 `og:url` have only one card, and they must give the same address as a link
 [5][12]. The server never holds a loaded card (ADR 015 §1.1), so its canonical address
 comes from the index [9]. This ADR decides the path of an address. Which URL
@@ -314,6 +315,14 @@ There is no route cache until the cost per request has been measured on a
 blog-sized realm [10]. Old addresses aren't stored: a table of them needs
 storage and cleanup, and two cards can claim the same old address over time.
 A hand-written redirect is explicit [10].
+
+Every route redirect answers 302 because a browser keeps a 301 and follows
+it again without asking the server, so no change to the routes can take it
+back for a visitor who has seen it. A card's address moves when a route or a
+value changes, so a kept 301 from an alias or a card's own path would send
+visitors to an address that may no longer serve the card [22]. A redirect
+route written with 301 answers 302 too, so that the editor, which offers no
+status, never leaves an author with a 301 they can't see [22].
 
 A status page is a rule in the same list as the routes so that it goes
 through the one validation and is stored with the tree, and so that an
@@ -413,6 +422,9 @@ frameworks that route their error pages name them by code, as Rails does
 21. Matic Jurglic, 2026-12-07: chose the status code as a reserved path in
     the routing rules for the 404 and 500 pages, over the three options in
     Considered options.
+22. Matic Jurglic, 2026-12-21: chose that every host route redirect answers
+    302, including aliases and redirect routes written with 301, in
+    https://github.com/cardstack/boxel/pull/8343.
 
 ## 5. Remediation
 

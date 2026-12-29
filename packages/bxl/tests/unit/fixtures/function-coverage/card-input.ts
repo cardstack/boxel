@@ -288,8 +288,15 @@ export const cardInputCases: CoverageCase[] = [
     // Unclosed openers in a large body stay as written, in linear time.
     covers: 'markdownText/1',
     source: 'markdownText(.)',
+    input: '*a _a ~~a [a <a '.repeat(2000),
+    expected: '*a _a ~~a [a <a '.repeat(2000).trim(),
+  },
+  {
+    // A body too long for the step budget is refused before it is read.
+    covers: 'markdownText/1',
+    source: 'markdownText(.)',
     input: '*a _a ~~a [a <a '.repeat(20000),
-    expected: '*a _a ~~a [a <a '.repeat(20000).trim(),
+    throws: /step runtime limit/,
   },
   {
     covers: 'markdownText/1',

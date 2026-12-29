@@ -3,10 +3,9 @@ import { action } from '@ember/object';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
-import { RealmIcon } from '@cardstack/boxel-ui/components';
-
 import { RealmPaths } from '@cardstack/runtime-common';
 
+import RealmIcon from '@cardstack/host/components/realm-icon';
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import type NetworkService from '@cardstack/host/services/network';
 import type RealmService from '@cardstack/host/services/realm';

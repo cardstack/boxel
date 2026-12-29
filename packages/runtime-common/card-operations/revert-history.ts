@@ -1,4 +1,5 @@
 import type { LocalPath } from '../paths.ts';
+import type { PolicyAuditOptions } from '../policy-share-audit.ts';
 import type { WriteContext } from '../realm-history.ts';
 import type { OperationCore } from './dispatch.ts';
 import type { GateDecision } from './gate.ts';
@@ -47,6 +48,10 @@ export async function revertHistoryOperation(
   request: OperationRequest,
   decision: GateDecision | undefined,
   writeContext: WriteContext | undefined,
+  // The caller's policy audit, so a revert that would bring back another
+  // version of a realm's policy is judged as an `update` of it is: refused
+  // for an app connected with OAuth (ADR 021 §1.6).
+  policyAudit: PolicyAuditOptions | undefined,
 ): Promise<OperationHistoryResult> {
   let history = core.history;
   if (!history?.revert) {
@@ -177,6 +182,7 @@ export async function revertHistoryOperation(
         clientRequestId: request.clientRequestId || null,
         initiatingUser: request.actor || null,
         requestActor: request.actor || null,
+        ...(policyAudit ? { policyAudit } : {}),
         history: {
           ...(writeContext ?? { channel: 'api' }),
           intent: {

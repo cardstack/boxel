@@ -58,6 +58,9 @@ export async function readCopyRows(
   file: string,
   label: string,
   onRow: (fields: (string | null)[]) => void,
+  // the script's last statement on each connection; count-js-definitions
+  // uses its own
+  marker = COMPLETE_MARKER,
 ): Promise<number> {
   let first = true;
   let complete = false;
@@ -78,7 +81,7 @@ export async function readCopyRows(
     if (complete) {
       throw new Error(`${label}: output after the completion marker; stopping`);
     }
-    if (line === COMPLETE_MARKER) {
+    if (line === marker) {
       complete = true;
       continue;
     }

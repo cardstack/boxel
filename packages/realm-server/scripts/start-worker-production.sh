@@ -30,6 +30,7 @@ TASK_MEMORY_MB=$(node -e '
 ' 2>/dev/null)
 
 NODE_NO_WARNINGS=1 \
+  UV_THREADPOOL_SIZE="${UV_THREADPOOL_SIZE:-16}" \
   NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" \
   REALM_SERVER_MATRIX_USERNAME=realm_server \
   MATRIX_SERVER_NAME=boxel.ai \

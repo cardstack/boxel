@@ -69,7 +69,12 @@ import {
   noteFixedHostRoute,
   withHostRouteTelemetry,
 } from '../lib/host-route-telemetry.ts';
-import { hostKey, requestHostURL } from '../lib/realm-host-urls.ts';
+import {
+  canonicalHostAddress,
+  hostKey,
+  requestHostURL,
+} from '../lib/realm-host-urls.ts';
+import { redirectToCanonicalHostURL } from '../lib/realm-host-urls-boundary.ts';
 import type { HostURLDomains } from '../lib/realm-host-urls-domains.ts';
 import { anonymousStatus } from '../lib/anonymous-home-page.ts';
 import {
@@ -227,6 +232,9 @@ export type ServeIndexDeps = {
 export type ServeIndexHandlers = {
   serveIndex: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>;
   serveHostApp: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>;
+  // The host app's page `serveHostApp` answers, which `/_standby`'s procedure
+  // answers too (`realm-procedures/procedures/host-app-shell.ts`).
+  hostAppShell: (requestURL: URL, onHostURL: boolean) => Promise<HostAppShell>;
   // Exposed for tests that exercise the index-HTML rewriting in
   // isolation. Same closure backs `serveIndex` / `serveHostApp` so the
   // production cache behaviour is preserved.
@@ -265,6 +273,41 @@ const REVALIDATE = 'max-age=0, must-revalidate';
 function isDocumentEmbedRequest(ctxt: Koa.Context): boolean {
   let destination = ctxt.header['sec-fetch-dest'];
   return destination === 'embed' || destination === 'object';
+}
+
+// Whether a request asks for the host app's page: a `HEAD`, or a request
+// that accepts HTML, unless it is a document embed's load.
+export function isHostAppPageRequest(ctxt: Koa.Context): boolean {
+  if (isDocumentEmbedRequest(ctxt)) {
+    return false;
+  }
+  return (
+    ctxt.method === 'HEAD' ||
+    (ctxt.header.accept ?? '').toLowerCase().includes('text/html')
+  );
+}
+
+// The host app's page, as `hostAppShell` builds it.
+export interface HostAppShell {
+  html: string;
+  // The request is on a host that a host URL could be on, but names neither
+  // a host URL nor a realm: the page answers 404, uncached (ADR 033 §1.3).
+  noSite: boolean;
+}
+
+// Answers the host app's page. The page still carries the app, which shows
+// its not-found page where there is no site. That answer isn't stored, so a
+// host URL added there later is served at once.
+export function answerHostAppShell(
+  ctxt: Koa.Context,
+  { html, noSite }: HostAppShell,
+): void {
+  ctxt.type = 'html';
+  ctxt.body = html;
+  if (noSite) {
+    ctxt.status = 404;
+    ctxt.set('Cache-Control', 'no-store');
+  }
 }
 
 // A capture URL — `{realm}_capture/…`, or the legacy `{realm}_screenshot/…`
@@ -771,6 +814,23 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
     }
 
+    // A page on a host URL that isn't the realm's canonical host URL answers
+    // a temporary redirect to the same address on the canonical host URL
+    // (ADR 033 §1.4). Stored HTML is rendered against the canonical host URL
+    // (§1.8), and a root-relative link in it names the canonical host URL's
+    // path prefix, which the response translation can't tell from any other
+    // path. Only a page is redirected: a request this handler passes on, for
+    // a card's JSON, its source, a module or a search, is served on every
+    // host URL. The page's own redirects and routes are left to the
+    // canonical host URL, so the visitor is redirected at most once here.
+    if (hostURL && (ctxt.method === 'GET' || ctxt.method === 'HEAD')) {
+      let canonical = canonicalHostAddress(requestURL, hostURL);
+      if (canonical) {
+        redirectToCanonicalHostURL(ctxt, canonical);
+        return;
+      }
+    }
+
     // If this is a /connect iframe request, is the origin a valid published realm?
     let connectMatch = ctxt.request.path.match(/\/connect\/(.+)$/);
 
@@ -991,8 +1051,8 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
       // While a route is dropped because its type couldn't be read, the
       // tree may be missing the card's canonical route, and a later route
-      // would look canonical. A 301 is cached for good, so the alias serves
-      // its card at its own path instead.
+      // would look canonical, so the alias serves its card at its own path
+      // instead of sending the visitor to that route.
       if (
         resolved &&
         resolution?.kind === 'alias' &&
@@ -1154,10 +1214,29 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       headLog.debug(`Fetching head HTML for ${url.href}`);
       isolatedLog.debug(`Fetching isolated HTML for ${url.href}`);
       scopedCSSLog.debug(`Fetching scoped CSS for ${url.href}`);
+      // A page on a host URL is served the set its card was rendered in as a
+      // visitor who isn't signed in, since a page request there carries no
+      // session (see `publicly-readable-prerender.ts`).
+      let usePubliclyReadablePrerender = Boolean(hostURL);
       return Promise.all([
-        retrieveHeadHTML({ cardURL: url, dbAdapter, log: headLog }),
-        retrieveIsolatedHTML({ cardURL: url, dbAdapter, log: isolatedLog }),
-        retrieveScopedCSS({ cardURL: url, dbAdapter, log: scopedCSSLog }),
+        retrieveHeadHTML({
+          cardURL: url,
+          dbAdapter,
+          usePubliclyReadablePrerender,
+          log: headLog,
+        }),
+        retrieveIsolatedHTML({
+          cardURL: url,
+          dbAdapter,
+          usePubliclyReadablePrerender,
+          log: isolatedLog,
+        }),
+        retrieveScopedCSS({
+          cardURL: url,
+          dbAdapter,
+          usePubliclyReadablePrerender,
+          log: scopedCSSLog,
+        }),
       ]);
     };
 
@@ -1192,6 +1271,24 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       failed = true;
       cardURL = new URL(errorCardURL);
       markup = await readMarkup(cardURL);
+    }
+    // A card whose own code a visitor who isn't signed in may not load has no
+    // copy rendered as one, and on a host URL its page answers as not found,
+    // as the card does to such a visitor once the app takes over.
+    if (
+      hostURL &&
+      !notFound &&
+      !failed &&
+      markup[1].publiclyReadablePrerenderStatus === 'unloadable-code'
+    ) {
+      hostRoutesLog.debug(
+        `${requestURL.href} answers 404: a visitor who isn't signed in may not load its card's code`,
+      );
+      notFound = true;
+      if (notFoundCardURL) {
+        cardURL = new URL(notFoundCardURL);
+        markup = await readMarkup(cardURL);
+      }
     }
     // A page that shows a status page's card in place of its own.
     let statusPage = notFound || failed;
@@ -1544,33 +1641,38 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     }
   };
 
-  let serveHostApp = async (ctxt: Koa.Context, next: Koa.Next) => {
-    let acceptHeader = (ctxt.header.accept ?? '').toLowerCase();
-    let isHead = ctxt.method === 'HEAD';
-    if (isDocumentEmbedRequest(ctxt)) {
-      return next();
-    }
-    if (!isHead && !acceptHeader.includes('text/html')) {
-      return next();
-    }
-
-    ctxt.type = 'html';
-    ctxt.body = injectHeadHTML(
+  // The host app's page, with Boxel's own title and icons, for `requestURL`;
+  // and whether the request is on a host that is no site (`answerNoSite`).
+  // `onHostURL` is whether it came in on a host URL.
+  let hostAppShell = async (
+    requestURL: URL,
+    onHostURL: boolean,
+  ): Promise<HostAppShell> => {
+    let html = injectHeadHTML(
       await retrieveIndexHTML(),
       `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
     );
-    let requestURL = fullRequestURL(ctxt);
-    if (
-      isOnHostURLDomain(ctxt, requestURL) &&
-      !(await findOrMountRealm(requestURL, routingDeps))
-    ) {
-      answerNoSite(ctxt);
+    let noSite =
+      !onHostURL &&
+      hostURLDomains.mayHaveHostURLs(hostKey(requestURL)) &&
+      !(await findOrMountRealm(requestURL, routingDeps));
+    return { html, noSite };
+  };
+
+  let serveHostApp = async (ctxt: Koa.Context, next: Koa.Next) => {
+    if (!isHostAppPageRequest(ctxt)) {
+      return next();
     }
+    answerHostAppShell(
+      ctxt,
+      await hostAppShell(fullRequestURL(ctxt), !!requestHostURL(ctxt)),
+    );
   };
 
   return {
     serveIndex: withHostRouteTelemetry(serveIndex),
     serveHostApp,
+    hostAppShell,
     retrieveIndexHTML,
   };
 }
@@ -1578,7 +1680,9 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
 // Where a redirect route sends the request: the route's target, resolved
 // under the realm's mount path, from either trailing-slash form. The request's
 // query string carries over when the target has none, minus the host app's
-// own params (`foreignQueryParams`).
+// own params (`foreignQueryParams`). A request that simulates host mode
+// (`?hostModeOrigin=`, as host submode's preview does) keeps simulating it on
+// a target of its own origin: without it the app there is operator mode.
 function routeRedirectTarget(
   location: string,
   realmURL: string,
@@ -1593,6 +1697,14 @@ function routeRedirectTarget(
     if (forwarded) {
       target.search = forwarded;
     }
+  }
+  let hostModeOrigin = requestURL.searchParams.get('hostModeOrigin');
+  if (
+    hostModeOrigin &&
+    target.origin === requestURL.origin &&
+    !target.searchParams.has('hostModeOrigin')
+  ) {
+    target.searchParams.set('hostModeOrigin', hostModeOrigin);
   }
   return target;
 }

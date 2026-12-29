@@ -1,4 +1,10 @@
 /**
+ * The origin of the URLs a package the Host shims is addressed by, such as
+ * `https://packages/@ember/component`. Nothing serves it.
+ */
+export const PACKAGES_FAKE_ORIGIN = 'https://packages/';
+
+/**
  * The `@cardstack/<name>/` names that belong to Host packages rather than to
  * realms.
  *

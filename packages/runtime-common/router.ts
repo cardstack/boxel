@@ -372,6 +372,42 @@ export interface RouteOptions {
   // whether it admits a caller who isn't signed in to writes. The clearance
   // carries the answer (`Clearance.writeLane`).
   settlesWriteLane?: true;
+  // Of the verified users the realm ACL refused, the route admits only those
+  // the realm's policy lets update at least one of its modules: the lint
+  // route, which a policy-only contributor runs before saving a module. Clear
+  // asks the policy which paths its grants let the caller `update` on the
+  // module types (`grantedPaths`), and refuses anyone it grants none to with
+  // the ACL's own refusal, as it refuses them on a route left to the ACL.
+  // A caller who isn't signed in is told to authenticate as the ACL tells
+  // them. Only a route that consumes the ACL's outcome can take this.
+  admitsOnlyModuleWriters?: true;
+  // Of the verified users the realm ACL refused, the route serves only the
+  // report on a write of their own: the indexing errors route, which a
+  // policy-only contributor asks how a write they made indexed. Clear admits
+  // them as it admits them to any route that consumes the ACL's outcome, and
+  // the route refuses everything else they ask with the ACL's own refusal,
+  // since only it can tell whose write a report is on. A caller who isn't
+  // signed in is told to authenticate as the ACL tells them. Only a route that
+  // consumes the ACL's outcome can take this.
+  admitsOnlyOwnWriteReports?: true;
+  // Clear vouches for the session the call presents, even where the realm
+  // ACL let it through without checking it (a public read): it records the
+  // session's user as the call's principal (`Clearance.principal`) unless the
+  // session was revoked or delegated to a realm. It refuses nothing: a
+  // session it doesn't vouch for is no one to the route. The automation views
+  // read who is looking from it, so they never verify a credential themselves
+  // (ADR 056 §1.3).
+  vouchesSession?: true;
+  // Only an automation run may call the route: one in its own realm
+  // (`own-realm`), or one in any realm it writes (`written-realm`). Clear
+  // refuses anyone else, once every other step has admitted them, with
+  // `not-a-run` in the route's own words (`refusal`).
+  admitsOnlyRuns?: AdmitsOnlyRuns;
+}
+
+export interface AdmitsOnlyRuns {
+  from: 'own-realm' | 'written-realm';
+  refusal: { title?: string; detail: string };
 }
 
 export interface AnonymousRouteOptions {
@@ -412,6 +448,10 @@ export interface Route {
   anonymous?: AnonymousRouteOptions;
   headAsksRead?: RouteOptions['headAsksRead'];
   settlesWriteLane?: true;
+  admitsOnlyModuleWriters?: true;
+  admitsOnlyOwnWriteReports?: true;
+  vouchesSession?: true;
+  admitsOnlyRuns?: AdmitsOnlyRuns;
 }
 
 export interface RouteDescription {
@@ -431,6 +471,10 @@ export interface RouteDescription {
   anonymous?: AnonymousRouteOptions;
   headAsksRead?: RouteOptions['headAsksRead'];
   settlesWriteLane?: true;
+  admitsOnlyModuleWriters?: true;
+  admitsOnlyOwnWriteReports?: true;
+  vouchesSession?: true;
+  admitsOnlyRuns?: AdmitsOnlyRuns;
 }
 
 // The flags a route's posture generates, which a registered route and every
@@ -450,6 +494,16 @@ export function routeFlagsOf(posture: RouteOptions) {
     ...(posture.anonymous ? { anonymous: posture.anonymous } : {}),
     ...(posture.headAsksRead ? { headAsksRead: posture.headAsksRead } : {}),
     ...(posture.settlesWriteLane ? { settlesWriteLane: true as const } : {}),
+    ...(posture.admitsOnlyModuleWriters
+      ? { admitsOnlyModuleWriters: true as const }
+      : {}),
+    ...(posture.admitsOnlyOwnWriteReports
+      ? { admitsOnlyOwnWriteReports: true as const }
+      : {}),
+    ...(posture.vouchesSession ? { vouchesSession: true as const } : {}),
+    ...(posture.admitsOnlyRuns
+      ? { admitsOnlyRuns: posture.admitsOnlyRuns }
+      : {}),
   };
 }
 
@@ -595,6 +649,19 @@ export class Router {
     handler: RouteHandler,
     descriptor: RouteDescriptor,
   ) {
+    let { posture } = descriptor;
+    if (posture.admitsOnlyModuleWriters && !posture.consumesCoarseOutcome) {
+      // Clear reads the flag only where the route consumes the ACL's outcome,
+      // so on any other route it would be silently ignored.
+      throw new Error(
+        `${method} ${path} admits only module writers, which needs a route that consumes the ACL's outcome`,
+      );
+    }
+    if (posture.admitsOnlyOwnWriteReports && !posture.consumesCoarseOutcome) {
+      throw new Error(
+        `${method} ${path} admits only reports on a caller's own writes, which needs a route that consumes the ACL's outcome`,
+      );
+    }
     let routeFamily = this.#routeTable.get(mimeType);
     if (!routeFamily) {
       routeFamily = new Map();
@@ -643,6 +710,18 @@ export class Router {
             ...(route.headAsksRead ? { headAsksRead: route.headAsksRead } : {}),
             ...(route.settlesWriteLane
               ? { settlesWriteLane: route.settlesWriteLane }
+              : {}),
+            ...(route.admitsOnlyModuleWriters
+              ? { admitsOnlyModuleWriters: route.admitsOnlyModuleWriters }
+              : {}),
+            ...(route.admitsOnlyOwnWriteReports
+              ? { admitsOnlyOwnWriteReports: route.admitsOnlyOwnWriteReports }
+              : {}),
+            ...(route.vouchesSession
+              ? { vouchesSession: route.vouchesSession }
+              : {}),
+            ...(route.admitsOnlyRuns
+              ? { admitsOnlyRuns: route.admitsOnlyRuns }
               : {}),
           });
         }

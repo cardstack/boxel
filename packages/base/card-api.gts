@@ -2,13 +2,11 @@ import type Modifier from 'ember-modifier';
 import GlimmerComponent from '@glimmer/component';
 import { isEqual } from 'lodash-es';
 import { WatchedArray, rawArrayValues } from './watched-array';
-import {
-  BoxelInput,
-  BrokenLinkTemplate,
-  CopyButton,
+import { BoxelInput, CopyButton } from '@cardstack/boxel-ui/components';
+import BrokenLink, {
   type BrokenLinkFormat,
   type BrokenLinkItemType,
-} from '@cardstack/boxel-ui/components';
+} from '@cardstack/boxel-host/components/broken-link';
 import {
   markdownEscape,
   type MenuItemOptions,
@@ -28,7 +26,6 @@ import {
   assertIsSerializerName,
   baseRef,
   Deferred,
-  byteStreamToUint8Array,
   fields,
   fieldSerializer,
   fieldsUntracked,
@@ -41,8 +38,6 @@ import {
   humanReadable,
   identify,
   identifyCard,
-  computeContentHash,
-  inferContentType,
   isBaseInstance,
   isCardError,
   isCardInstance as _isCardInstance,
@@ -101,7 +96,6 @@ import {
   type VirtualNetwork,
   isDirectIndexedFieldKey,
   cardTypeName,
-  decodedLastSegmentOfIdentifier,
   fileNameFromUrl,
   referenceNamesFile,
   isDeclaredCaptureFormat,
@@ -120,6 +114,8 @@ import {
   type DeclaredCaptureFormat,
   type CapturesMeta,
 } from '@cardstack/runtime-common';
+import { FileContentMismatchError } from '@cardstack/runtime-common/file-extract/file-content-mismatch-error';
+import { extractFileDefAttributes } from '@cardstack/runtime-common/file-extract/file-def';
 import {
   captureQueryFieldSeedData,
   ensureQueryFieldSearchResource,
@@ -1909,7 +1905,7 @@ class LinksTo<CardT extends LinkableDefConstructor> implements Field<CardT> {
                   ...attributes
                 />
               {{else if broken}}
-                <BrokenLinkTemplate
+                <BrokenLink
                   @brokenUrl={{broken.reference}}
                   @errorDoc={{broken.errorDoc}}
                   @state={{broken.kind}}
@@ -4083,11 +4079,7 @@ export interface SerializedFileDef {
   error?: string;
 }
 
-// Throw this error from extractAttributes when the file content doesn't match this FileDef's
-// expectations so the extractor can fall back to a superclass/base FileDef.
-export class FileContentMismatchError extends Error {
-  name = 'FileContentMismatchError';
-}
+export { FileContentMismatchError };
 
 export class FileDef extends BaseDef {
   static displayName = 'File';
@@ -4201,28 +4193,7 @@ export class FileDef extends BaseDef {
     getStream: () => Promise<ByteStream>,
     options: { contentHash?: string; contentSize?: number } = {},
   ): Promise<SerializedFile> {
-    let name = decodedLastSegmentOfIdentifier(url);
-    let contentType = inferContentType(name);
-    let contentHash: string | undefined = options.contentHash;
-    let contentSize: number | undefined = options.contentSize;
-    if (!contentHash || contentSize === undefined) {
-      let bytes = await byteStreamToUint8Array(await getStream());
-      if (!contentHash) {
-        contentHash = computeContentHash(bytes);
-      }
-      if (contentSize === undefined) {
-        contentSize = bytes.byteLength;
-      }
-    }
-
-    return {
-      sourceUrl: url,
-      url,
-      name,
-      contentType,
-      contentHash,
-      contentSize,
-    };
+    return extractFileDefAttributes(url, getStream, options);
   }
 
   serialize() {

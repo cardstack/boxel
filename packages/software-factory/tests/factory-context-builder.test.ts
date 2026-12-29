@@ -618,6 +618,22 @@ module(
       );
     });
 
+    test('includes validation warnings when provided', async function (assert) {
+      let { config } = makeIssueConfig();
+
+      let ctx = await new ContextBuilder(config).buildForIssue({
+        issue: makeIssue(),
+        targetRealm: 'https://example.test/target/',
+        validationWarnings: 'sticky-note.gts:4 use a BXL formula',
+      });
+
+      assert.strictEqual(
+        ctx.validationWarnings,
+        'sticky-note.gts:4 use a BXL formula',
+      );
+      assert.strictEqual(ctx.validationContext, undefined);
+    });
+
     test('omits validation results on first inner-loop iteration (none provided)', async function (assert) {
       let { config } = makeIssueConfig();
       let builder = new ContextBuilder(config);

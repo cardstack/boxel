@@ -687,6 +687,7 @@ export async function waitForLoadedImage(
           timeoutMessage,
           originalError,
         ),
+        { cause: originalError },
       );
     }
     throw originalError;

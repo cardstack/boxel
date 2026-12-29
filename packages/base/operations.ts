@@ -1687,6 +1687,7 @@ function assertQueryIsWellFormed(label: string, query: unknown) {
     if (error instanceof InvalidQueryError) {
       throw new Error(
         `${label}: \`query\` is not a query the realm accepts — ${error.message}`,
+        { cause: error },
       );
     }
     throw error;

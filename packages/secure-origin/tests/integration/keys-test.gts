@@ -758,7 +758,7 @@ module('Integration | key pages', function (hooks) {
         .exists('allowing it opens the key’s own setting');
       assert
         .dom(
-          '[data-test-key-anonymous-use-form] [data-test-anonymous-use-input] input',
+          '[data-test-key-anonymous-use-form] [data-test-anonymous-use-input]',
         )
         .isChecked('already set to allow it, so one Save finishes it');
     });
@@ -1157,7 +1157,7 @@ module('Integration | key pages', function (hooks) {
       assert.dom('[data-test-key-anonymous-use-form]').exists({ count: 1 });
       assert
         .dom(
-          '[data-test-key-anonymous-use-form] [data-test-anonymous-use-input] input',
+          '[data-test-key-anonymous-use-form] [data-test-anonymous-use-input]',
         )
         .isChecked();
     });
@@ -1327,7 +1327,7 @@ module('Integration | key pages', function (hooks) {
 
       await click(`${weather} [data-test-key-anonymous-use-change]`);
       assert.dom('[data-test-key-anonymous-use-form]').exists();
-      assert.dom('[data-test-anonymous-use-input] input').isNotChecked();
+      assert.dom('[data-test-anonymous-use-input]').isNotChecked();
       assert
         .dom('[data-test-anonymous-use-agreement]')
         .hasText('Allow people who aren’t signed in to use this key');
@@ -1410,7 +1410,7 @@ module('Integration | key pages', function (hooks) {
 
       await click(`${maps} [data-test-key-anonymous-use-change]`);
       assert
-        .dom('[data-test-anonymous-use-input] input')
+        .dom('[data-test-anonymous-use-input]')
         .isChecked('the panel starts from the key’s setting');
       assert.dom('[data-test-anonymous-cap-input]').hasValue('50');
       assert.dom('[data-test-anonymous-monthly-cap-input]').hasValue('1000');
@@ -1996,7 +1996,7 @@ module('Integration | key pages', function (hooks) {
         .hasText(
           'Only where a workspace you share it into lets them use its cards. Their calls are made with your key and count against your quota.',
         );
-      assert.dom('[data-test-anonymous-use-input] input').isNotChecked();
+      assert.dom('[data-test-anonymous-use-input]').isNotChecked();
       assert
         .dom('[data-test-anonymous-cap]')
         .doesNotExist('the cap is asked for only once they are allowed');
@@ -3110,7 +3110,7 @@ module('Integration | key pages', function (hooks) {
         .hasText(
           'This workspace lets people who aren’t signed in use the keys shared into it, and this key doesn’t allow them. Allow it on your key page first.',
         );
-      assert.dom('[data-test-anonymous-use-input] input').doesNotExist();
+      assert.dom('[data-test-anonymous-use-input]').doesNotExist();
       assert.dom('[data-test-share-key-save]').isDisabled();
       await click('[data-test-share-key-go-to-key]');
       assert.deepEqual(navigations, [{ how: 'replace', url: '/secure/keys' }]);
@@ -3320,7 +3320,7 @@ module('Integration | key pages', function (hooks) {
         .hasText(
           'This key allows it, up to 50 calls a day and 1500 a month all together. Sharing it here means they will use it.',
         );
-      assert.dom('[data-test-anonymous-use-input] input').doesNotExist();
+      assert.dom('[data-test-anonymous-use-input]').doesNotExist();
       assert.dom('[data-test-share-key-save]').isEnabled();
 
       await click(

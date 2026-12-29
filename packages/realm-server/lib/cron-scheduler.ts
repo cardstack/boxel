@@ -26,6 +26,12 @@ import {
   createMediaCacheGcCronJob,
 } from './media-cache-gc-config.ts';
 import { enqueueScopedCssGc } from '../scripts/scoped-css-gc.ts';
+import { enqueueJobQueueCleanup } from '../scripts/job-queue-cleanup.ts';
+import {
+  JOB_QUEUE_CLEANUP_CRON_SCHEDULE,
+  JOB_QUEUE_CLEANUP_CRON_TZ,
+  createJobQueueCleanupCronJob,
+} from './job-queue-cleanup-config.ts';
 import { enqueueOAuthProviderCleanup } from '../scripts/oauth-provider-cleanup.ts';
 import {
   OAUTH_PROVIDER_CLEANUP_CRON_SCHEDULE,
@@ -61,6 +67,12 @@ import {
   SCOPED_CSS_GC_CRON_TZ,
   createScopedCssGcCronJob,
 } from './scoped-css-gc-config.ts';
+import { enqueueFullReindexAdvanceIfSweeping } from '../scripts/full-reindex-advance.ts';
+import {
+  FULL_REINDEX_ADVANCE_CRON_SCHEDULE,
+  FULL_REINDEX_ADVANCE_CRON_TZ,
+  createFullReindexAdvanceCronJob,
+} from './full-reindex-advance-config.ts';
 import {
   TRANSIENT_RENDER_RETRY_CRON_SCHEDULE,
   TRANSIENT_RENDER_RETRY_CRON_TZ,
@@ -101,6 +113,8 @@ export function startCronJobs(): void {
 
   jobs.push(startOAuthProviderCleanupCron());
 
+  jobs.push(startJobQueueCleanupCron());
+
   jobs.push(startAutomationStorageChargeCron());
 
   jobs.push(startAutomationTickCron());
@@ -108,6 +122,8 @@ export function startCronJobs(): void {
   jobs.push(startAutomationReconcileCron());
 
   jobs.push(startAIBatchSettleCron());
+
+  jobs.push(startFullReindexAdvanceCron());
 }
 
 export function stopCronJobs(): void {
@@ -251,6 +267,26 @@ function startOAuthProviderCleanupCron(): CronJob {
   return job;
 }
 
+function startJobQueueCleanupCron(): CronJob {
+  let job = createJobQueueCleanupCronJob(
+    async () => {
+      try {
+        await enqueueJobQueueCleanup();
+      } catch (error) {
+        Sentry.captureException(error);
+        log.error('job-queue-cleanup cron failed to enqueue job', error);
+      }
+    },
+    { runOnInit: false },
+  );
+
+  job.start();
+  log.info(
+    `job-queue-cleanup cron scheduled for ${JOB_QUEUE_CLEANUP_CRON_SCHEDULE} ${JOB_QUEUE_CLEANUP_CRON_TZ}`,
+  );
+  return job;
+}
+
 function startScopedCssGcCron(): CronJob | undefined {
   let job = createScopedCssGcCronJob(
     async () => {
@@ -352,6 +388,28 @@ function startAutomationReconcileCron(): CronJob {
   job.start();
   log.info(
     `automation-reconcile cron scheduled for ${AUTOMATION_RECONCILE_CRON_SCHEDULE} ${AUTOMATION_RECONCILE_CRON_TZ}, and once at startup`,
+  );
+  return job;
+}
+
+// Runs on init too: a sweep a restart interrupted goes on without waiting for
+// the first scheduled pass.
+function startFullReindexAdvanceCron(): CronJob {
+  let job = createFullReindexAdvanceCronJob(
+    async () => {
+      try {
+        await enqueueFullReindexAdvanceIfSweeping();
+      } catch (error) {
+        Sentry.captureException(error);
+        log.error('full-reindex-advance cron failed to enqueue job', error);
+      }
+    },
+    { runOnInit: true },
+  );
+
+  job.start();
+  log.info(
+    `full-reindex-advance cron scheduled for ${FULL_REINDEX_ADVANCE_CRON_SCHEDULE} ${FULL_REINDEX_ADVANCE_CRON_TZ}, and once at startup`,
   );
   return job;
 }

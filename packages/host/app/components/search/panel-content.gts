@@ -123,6 +123,9 @@ interface Signature {
     // by default; the card choosers set this so file rows never surface.
     cardsOnly?: boolean;
     isCompact: boolean;
+    // True while the caller holds typed text back before searching it; the
+    // results show they are searching from the first keystroke.
+    isSearchPending?: boolean;
     handleSelect: (
       selection: string | NewCardArgs,
       kind?: SearchResultKind,
@@ -481,6 +484,7 @@ export default class PanelContent extends Component<Signature> {
                 @recentsResults={{recentsResults}}
                 @liveRecentCards={{liveRecentCards}}
                 @isCompact={{@isCompact}}
+                @isSearchPending={{@isSearchPending}}
                 @variant={{@variant}}
                 @showHeader={{this.showHeader}}
                 @searchKey={{@searchKey}}

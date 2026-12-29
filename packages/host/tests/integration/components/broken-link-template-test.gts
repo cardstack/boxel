@@ -1,13 +1,13 @@
 import type { RenderingTestContext } from '@ember/test-helpers';
-import { click, render } from '@ember/test-helpers';
+import { click, render, settled, triggerKeyEvent } from '@ember/test-helpers';
 
 import { module, test } from 'qunit';
-
-import { BrokenLinkTemplate } from '@cardstack/boxel-ui/components';
 
 import type { SerializedError } from '@cardstack/runtime-common';
 
 import { cardTypeName } from '@cardstack/runtime-common/bfm-card-references';
+
+import BrokenLink from '@cardstack/host/components/broken-link';
 
 import { setupRenderingTest } from '../../helpers/setup';
 
@@ -52,7 +52,7 @@ async function renderTemplate(scenario: Scenario) {
   let displayName = cardTypeName(scenario.brokenUrl);
   await render(
     <template>
-      <BrokenLinkTemplate
+      <BrokenLink
         @brokenUrl={{scenario.brokenUrl}}
         @errorDoc={{scenario.errorDoc}}
         @state={{scenario.state}}
@@ -129,7 +129,7 @@ module('Integration | Component | broken-link-template', function (hooks) {
       .isNotVisible();
   });
 
-  test('triggering the reveal opens the overlay; closing it hides the overlay again', async function (this: RenderingTestContext, assert) {
+  test('triggering the reveal opens the overlay; closing it or pressing Escape hides it again', async function (this: RenderingTestContext, assert) {
     await renderTemplate({
       brokenUrl: ERROR_URL,
       errorDoc: genericErrorDoc(),
@@ -137,8 +137,32 @@ module('Integration | Component | broken-link-template', function (hooks) {
       format: 'isolated',
     });
 
+    // A native disclosure holds the open state, so it opens in prerendered
+    // rows that never run the component's JS.
+    assert
+      .dom('[data-test-broken-link-reveal]')
+      .hasTagName('summary', 'the reveal is a native disclosure');
+    assert
+      .dom('[data-test-broken-link-disclosure]')
+      .doesNotHaveAttribute('open');
     assert.dom('[data-test-broken-link-overlay]').isNotVisible();
+
+    // Opening the disclosure without the component's click handler, as a
+    // prerendered row does, shows the overlay through CSS alone.
+    document.querySelector<HTMLDetailsElement>(
+      '[data-test-broken-link-disclosure]',
+    )!.open = true;
+    await settled();
+    assert
+      .dom('[data-test-broken-link-overlay]')
+      .isVisible('the open disclosure shows the overlay without JS');
+    document.querySelector<HTMLDetailsElement>(
+      '[data-test-broken-link-disclosure]',
+    )!.open = false;
+    await settled();
+
     await click('[data-test-broken-link-reveal]');
+    assert.dom('[data-test-broken-link-disclosure]').hasAttribute('open');
     assert
       .dom('[data-test-broken-link-overlay]')
       .isVisible('overlay opens when the reveal is triggered');
@@ -148,6 +172,30 @@ module('Integration | Component | broken-link-template', function (hooks) {
     assert
       .dom('[data-test-broken-link-overlay]')
       .isNotVisible('overlay closes when the close affordance is triggered');
+    assert
+      .dom('[data-test-broken-link-reveal]')
+      .isFocused('closing returns focus to the reveal');
+
+    await click('[data-test-broken-link-reveal]');
+    let escapeReachedParent = false;
+    let parentListener = () => (escapeReachedParent = true);
+    document.addEventListener('keydown', parentListener);
+    await triggerKeyEvent(
+      '[data-test-broken-link-overlay-close]',
+      'keydown',
+      'Escape',
+    );
+    document.removeEventListener('keydown', parentListener);
+    assert
+      .dom('[data-test-broken-link-overlay]')
+      .isNotVisible('Escape closes the overlay');
+    assert
+      .dom('[data-test-broken-link-reveal]')
+      .isFocused('Escape returns focus to the reveal');
+    assert.false(
+      escapeReachedParent,
+      'Escape stops at the overlay instead of closing the stack card',
+    );
   });
 
   test('the overlay headline reflects the state — the one place not-found and error differ', async function (this: RenderingTestContext, assert) {

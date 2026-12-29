@@ -30,12 +30,12 @@ import {
   KanbanPlane,
   ContextButton,
   Menu,
-  Switch,
   Tooltip,
   type KanbanColumnConfig,
   type KanbanPlacement,
 } from '@cardstack/boxel-ui/components';
 import { bool, cn, cssVar, eq, MenuItem } from '@cardstack/boxel-ui/helpers';
+import { Switch } from '@cardstack/pretui/components/switch';
 
 import BookOpen from '@cardstack/boxel-icons/book-open';
 import CheckboxIcon from '@cardstack/boxel-icons/checkbox';
@@ -3201,13 +3201,16 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
             </FieldContainer>
             <FieldContainer
               @label='Hide empty'
+              @tag='label'
               @inline={{true}}
               class='toolbar-field hide-empty-field'
+              data-test-hide-empty-field
             >
+              {{! aria-label, because the wrapping label's text overrides @label }}
               <Switch
-                @isEnabled={{this.hideEmpty}}
-                @onChange={{this.toggleHideEmptyColumns}}
-                @label='Hide empty columns'
+                @checked={{this.hideEmpty}}
+                @onCheckedChange={{this.toggleHideEmptyColumns}}
+                aria-label='Hide empty columns'
                 data-test-hide-empty-switch
               />
             </FieldContainer>
@@ -3395,6 +3398,9 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
         gap: var(--boxel-sp-2xs);
         white-space: nowrap;
       }
+      .hide-empty-field {
+        cursor: pointer;
+      }
       .group-by-selector :deep(.label-container) {
         padding-top: unset;
       }
@@ -3539,11 +3545,18 @@ class IssueTrackerEdit extends Component<typeof IssueTracker> {
               <FieldContainer @label='Group By' @tag='label' @vertical={{true}}>
                 <@fields.groupBy />
               </FieldContainer>
-              <FieldContainer @label='Hide Empty Columns' @vertical={{true}}>
+              <FieldContainer
+                @label='Hide Empty Columns'
+                @tag='label'
+                @vertical={{true}}
+                class='hide-empty-field'
+                data-test-hide-empty-field
+              >
                 <Switch
-                  @isEnabled={{bool @model.hideEmptyColumns}}
-                  @onChange={{this.toggleHideEmptyColumns}}
-                  @label='Hide empty columns'
+                  @checked={{bool @model.hideEmptyColumns}}
+                  @onCheckedChange={{this.toggleHideEmptyColumns}}
+                  aria-label='Hide empty columns'
+                  data-test-hide-empty-switch
                 />
               </FieldContainer>
             </div>
@@ -3557,6 +3570,11 @@ class IssueTrackerEdit extends Component<typeof IssueTracker> {
         container-type: inline-size;
         overflow-y: auto;
         height: 100%;
+      }
+      /* only the text and the switch toggle it, not the empty row beside them */
+      .hide-empty-field {
+        width: fit-content;
+        cursor: pointer;
       }
       .edit-form {
         max-width: 75rem;

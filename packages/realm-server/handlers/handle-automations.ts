@@ -96,6 +96,7 @@ import {
   automationByHandCreditsByDay,
   automationCreditsByDay,
   utcDayStart,
+  utcMonthStart,
   type AutomationCostKind,
   type AutomationDayCredits,
 } from '@cardstack/runtime-common/automation-spend';
@@ -705,6 +706,7 @@ export function handleAutomationNotices(args: CreateRoutesArgs): Handler {
       );
       let notices = await automationNotices(args.dbAdapter, rows, {
         viewer: caller,
+        virtualNetwork: args.virtualNetwork,
         credentialNotices: (run) =>
           automationCredentialNotices(args.dbAdapter, run),
       });
@@ -1631,6 +1633,34 @@ async function storageCharges(
   return { charges, more: Boolean(older) };
 }
 
+// The file traffic the automation's own runs (not Previews or Run nows) have
+// caused this UTC month, and what it costs, charged so far or not.
+async function fileTrafficThisMonth(
+  dbAdapter: DBAdapter,
+  automationId: RealmResourceIdentifier,
+  realm: RealmIdentifier,
+): Promise<{ readBytes: number; writtenBytes: number; credits: number }> {
+  let [row] = await query(dbAdapter, [
+    `SELECT COALESCE(SUM(read_bytes), 0) AS read_bytes,
+       COALESCE(SUM(written_bytes), 0) AS written_bytes,
+       COALESCE(SUM(credits), 0) AS credits
+     FROM automation_file_traffic_days WHERE NOT by_hand AND automation_id =`,
+    param(automationId),
+    'AND realm =',
+    param(realm),
+    'AND day >=',
+    param(
+      new Date(utcMonthStart(now() / 1000) * 1000).toISOString().slice(0, 10),
+    ),
+    '::date',
+  ]);
+  return {
+    readBytes: Number(row!.read_bytes),
+    writtenBytes: Number(row!.written_bytes),
+    credits: Number(row!.credits),
+  };
+}
+
 // The first day the storage view lists charges from: the first of the month
 // `STORAGE_CHARGE_MONTHS - 1` months before the current UTC month.
 function firstListedDay(now: Date = new Date()): string {
@@ -1702,12 +1732,17 @@ export function handleAutomationStorage(args: CreateRoutesArgs): Handler {
     let realm = ri(args.virtualNetwork.unresolveURL(realmURL.href));
     let inRealm = (recorded: string) =>
       args.virtualNetwork.toURLHref(recorded) === realmURL.href;
-    let [allStorage, automationRow, { charges, more: moreCharges }] =
-      await Promise.all([
-        getAutomationStorage(args.dbAdapter, automationId),
-        getAutomation(args.dbAdapter, automationId),
-        storageCharges(args.dbAdapter, automationId, realm),
-      ]);
+    let [
+      allStorage,
+      automationRow,
+      { charges, more: moreCharges },
+      trafficThisMonth,
+    ] = await Promise.all([
+      getAutomationStorage(args.dbAdapter, automationId),
+      getAutomation(args.dbAdapter, automationId),
+      storageCharges(args.dbAdapter, automationId, realm),
+      fileTrafficThisMonth(args.dbAdapter, automationId, realm),
+    ]);
     let row =
       automationRow && inRealm(automationRow.realm) ? automationRow : undefined;
     let files = allStorage.files.filter((file) => inRealm(file.realmURL));
@@ -1756,6 +1791,7 @@ export function handleAutomationStorage(args: CreateRoutesArgs): Handler {
           indexBytes: storage.indexBytes,
           dailyCredits,
           pricingVersion: pricing?.version ?? null,
+          trafficThisMonth,
           charges,
           moreCharges,
         },

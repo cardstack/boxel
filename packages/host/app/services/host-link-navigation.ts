@@ -283,7 +283,7 @@ export default class HostLinkNavigationService extends Service {
       return;
     }
     if (destination.kind === 'leave') {
-      window.location.assign(link.href);
+      window.location.assign(this.pageLoadURL(link.href));
       return;
     }
     let navigationEnded = destination.cardHref
@@ -300,6 +300,26 @@ export default class HostLinkNavigationService extends Service {
       navigationEnded?.();
     }
     this.landOnPage();
+  }
+
+  // The address a page load of a link loads. A page that simulates host mode
+  // keeps simulating it on the next page of its own origin: without
+  // `?hostModeOrigin=` the app there is operator mode.
+  private pageLoadURL(href: string): string {
+    let { hostModeService } = this;
+    let url = new URL(href);
+    if (
+      !hostModeService.simulatingHostMode ||
+      url.origin !== window.location.origin ||
+      url.searchParams.has('hostModeOrigin')
+    ) {
+      return href;
+    }
+    url.searchParams.set(
+      'hostModeOrigin',
+      hostModeService.hostModeOrigin ?? '',
+    );
+    return url.href;
   }
 
   // The URL the router takes for a path of the site. Going by URL gives the
@@ -331,16 +351,21 @@ export default class HostLinkNavigationService extends Service {
       if (scroller) {
         scroller.scrollTop = 0;
       }
-      // Focusable only for this move, so the page gains no tab stop.
-      if (!page.hasAttribute('tabindex')) {
-        page.setAttribute('tabindex', '-1');
-        page.addEventListener('blur', () => page.removeAttribute('tabindex'), {
-          once: true,
-        });
-      }
-      page.focus({ preventScroll: true });
+      focusPage(page);
     });
   }
+}
+
+// Moves focus to the page, as after a page load. Focusable only for this
+// move, so the page gains no tab stop.
+export function focusPage(page: HTMLElement) {
+  if (!page.hasAttribute('tabindex')) {
+    page.setAttribute('tabindex', '-1');
+    page.addEventListener('blur', () => page.removeAttribute('tabindex'), {
+      once: true,
+    });
+  }
+  page.focus({ preventScroll: true });
 }
 
 // What tells one page of the site from another: the index route's path.

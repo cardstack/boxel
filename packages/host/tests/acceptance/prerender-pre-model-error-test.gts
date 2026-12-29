@@ -86,6 +86,44 @@ module('Acceptance | prerender | pre-model error', function (hooks) {
     return renderRoute;
   }
 
+  // Renders a card at nonce 0 and returns the render options it used.
+  async function renderMango(): Promise<string> {
+    await setupAcceptanceTestRealm({
+      mockMatrixUtils,
+      contents: {
+        ...SYSTEM_CARD_FIXTURE_CONTENTS,
+        'Pet/mango.json': {
+          data: {
+            attributes: { cardTitle: 'Mango' },
+            meta: {
+              adoptsFrom: {
+                module: '@cardstack/base/card-api',
+                name: 'CardDef',
+              },
+            },
+          },
+        },
+      },
+    });
+
+    let options = serializeRenderRouteOptions({
+      cardRender: true,
+    } as RenderRouteOptions);
+    await visit(
+      `/render/${encodeURIComponent(`${testRealmURL}Pet/mango.json`)}/0/${encodeURIComponent(
+        options,
+      )}/html/isolated/0`,
+    );
+    await waitUntil(
+      () =>
+        document.querySelector(
+          '[data-prerender][data-prerender-status="ready"]',
+        ),
+      { timeout: 10000, timeoutMessage: 'the card rendered' },
+    );
+    return options;
+  }
+
   async function waitForErrorPayload() {
     await waitUntil(
       () => {
@@ -166,6 +204,34 @@ module('Acceptance | prerender | pre-model error', function (hooks) {
     );
   });
 
+  // An error that fires before the render template mounts is written to a
+  // container outside the app's root element. The prerenderer returns a tab to
+  // standby after an index visit and reuses it, so a container left behind
+  // would report this render's error for the next card.
+  test('returning to standby removes the error container an earlier render added', async function (assert) {
+    await visit('/_standby');
+    let renderRoute = this.owner.lookup('route:render') as any;
+    renderRoute.errorHandler(
+      new CustomEvent('test-unhandled-rejection', {
+        detail: { reason: new Error('error before the template mounted') },
+      }),
+    );
+    assert.strictEqual(
+      readErrorPayload().message,
+      'error before the template mounted',
+      'the error is on the page',
+    );
+
+    await renderMango();
+    await visit('/_standby');
+
+    assert.strictEqual(
+      document.querySelector('[data-prerender], [data-prerender-error]'),
+      null,
+      'no earlier render result is left on the standby page',
+    );
+  });
+
   // A prerender tab renders visit after visit without leaving the render
   // route, so when a visit fails before its model hook, the runtime dependency
   // tracker still holds an earlier visit's session. The error row is the
@@ -181,38 +247,7 @@ module('Acceptance | prerender | pre-model error', function (hooks) {
     owner: any,
     failingURL: string,
   ) {
-    await setupAcceptanceTestRealm({
-      mockMatrixUtils,
-      contents: {
-        ...SYSTEM_CARD_FIXTURE_CONTENTS,
-        'Pet/mango.json': {
-          data: {
-            attributes: { cardTitle: 'Mango' },
-            meta: {
-              adoptsFrom: {
-                module: '@cardstack/base/card-api',
-                name: 'CardDef',
-              },
-            },
-          },
-        },
-      },
-    });
-
-    let options = serializeRenderRouteOptions({
-      cardRender: true,
-    } as RenderRouteOptions);
-    await visit(
-      `/render/${encodeURIComponent(`${testRealmURL}Pet/mango.json`)}/0/${encodeURIComponent(
-        options,
-      )}/html/isolated/0`,
-    );
-    await waitUntil(
-      () =>
-        (document.querySelector('[data-prerender]') as HTMLElement | null)
-          ?.dataset.prerenderStatus === 'ready',
-      { timeout: 10000, timeoutMessage: 'first card rendered' },
-    );
+    let options = await renderMango();
 
     failNextBeforeModel(owner);
     let boxelTransitionTo = (globalThis as any).boxelTransitionTo as (

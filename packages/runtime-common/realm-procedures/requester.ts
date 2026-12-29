@@ -50,7 +50,9 @@ export type Requester =
   | UnidentifiedRequester
   | AnonymousRequester
   | RealmInternalRequester
-  | CaptureRequester;
+  | CaptureRequester
+  | WorkerRequester
+  | ServiceRequester;
 
 // How a user's credential came in. A realm session, including the realm's
 // own Matrix user's and a render's, is `session`; a read-only session minted
@@ -232,6 +234,13 @@ export interface RealmInternalRequester {
   credential?: UserRequester | UnidentifiedRequester;
 }
 
+// A worker job's call to the realm server, whose signature the realm server
+// verified under the secret it shares with its workers. The platform makes it
+// on its own behalf, so it names no user. No realm is ever called by one.
+export interface WorkerRequester {
+  kind: 'worker';
+}
+
 // A capture-URL token (`?token=` on a `_capture/` GET), which authorizes
 // exactly that one GET without an Authorization header, beside whoever the
 // rest of the call's credential identifies. Identify checks only what the
@@ -253,6 +262,42 @@ export interface CaptureRequester {
 }
 
 type VerifiedTimes = { iat: number; exp: number };
+
+// A service calling the realm server with a credential of its own, which the
+// service's own Identify verified: an operator with an operator token for one
+// family of operator endpoints, the monitor with the monitoring token, the
+// deploy with the realm server's secret seed, Stripe with a webhook
+// delivery's signature,
+// ai-bot with its delegation signature, the homeserver's modules with the
+// Matrix module secret, or the sender of a delivery to an incoming webhook
+// with the webhook's signature.
+// No user stands behind it, so it reaches no realm: the realm server's Clear
+// clears it only for a call about the server itself, and a realm never
+// admits one.
+export type ServiceRequester =
+  | {
+      kind: 'service';
+      service: 'operator';
+      // The family of operator endpoints the token names.
+      scope: string;
+      // When the token was signed, in epoch seconds.
+      issuedAt: number;
+    }
+  | {
+      kind: 'service';
+      service: 'monitoring' | 'deploy' | 'stripe' | 'ai-bot' | 'homeserver';
+    }
+  | {
+      kind: 'service';
+      service: 'webhook';
+      // The incoming webhook whose signing secret signed the delivery, and
+      // the user who owns it, whom the delivery's commands and automation
+      // runs act as. The owner is what the work runs for, not who is
+      // calling: the caller is the webhook's sender.
+      webhook: { id: string; path: string; owner: string };
+    };
+
+export type ServiceName = ServiceRequester['service'];
 
 // A requester as a refusal or a clearance names it: who the caller is, without
 // what Identify read from their credential for Clear to judge.

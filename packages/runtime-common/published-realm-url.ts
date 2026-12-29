@@ -45,7 +45,9 @@ export function deriveRealmName(realmURL: string): string {
     url = new URL(realmURL);
   } catch (error) {
     let message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to parse realm URL "${realmURL}": ${message}`);
+    throw new Error(`Failed to parse realm URL "${realmURL}": ${message}`, {
+      cause: error,
+    });
   }
   let segments = url.pathname.split('/').filter((segment) => segment);
   let lastSegment = segments[segments.length - 1];

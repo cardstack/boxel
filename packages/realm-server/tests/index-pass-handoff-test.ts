@@ -457,13 +457,13 @@ module(basename(import.meta.filename), function () {
           },
         );
         let queuedJobId = queued!.id;
-        let ownCallers = queued!.args.coalescedCallers.length;
 
-        // The handoff merges the running pass's callers into the queued pass.
+        // The handoff may already have happened by the time the queued pass is
+        // first read, so wait for the mark it leaves rather than for a change.
         await waitUntil(
           async () =>
-            (await jobRow(dbAdapter, queuedJobId)).args.coalescedCallers
-              .length > ownCallers,
+            (await jobRow(dbAdapter, queuedJobId)).args.receivedHandOff ===
+            true,
           {
             timeout: 30_000,
             timeoutMessage:

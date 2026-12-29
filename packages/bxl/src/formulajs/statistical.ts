@@ -27,7 +27,9 @@ function factorial(value: number): number {
     throwExcelError(EXCEL_ERROR.num);
   }
   let result = 1;
-  for (let index = 2; index <= n; index++) {
+  // Past 170! the product is Infinity and stays there, so the loop stops,
+  // however large `n` is.
+  for (let index = 2; index <= n && result !== Infinity; index++) {
     result *= index;
   }
   return checkedNumber(result);

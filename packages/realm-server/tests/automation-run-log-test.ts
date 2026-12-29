@@ -161,7 +161,7 @@ module(basename(import.meta.filename), function (hooks) {
       }),
     ))!;
     let text = await response.text();
-    let json: any = {};
+    let json: any;
     try {
       json = text ? JSON.parse(text) : {};
     } catch {

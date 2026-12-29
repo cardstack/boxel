@@ -14,6 +14,7 @@ CI Lint enforces this with `scripts/check-docs-dir.mts`. It fails on a file name
 The following are important concepts:
 
 - [Card and Field Definition Relationships](card-def-field-def-relationships.md): There is a subtle distinction between card and fields to consider when creating cards.
+- [Card definition syntax](card-definition-syntax.md): What a card or field definition may contain, with an allowed example, a rejected example and the fix for each reason code.
 - [Inheritance](card-inheritance.md): Cards can be extended based upon user's custom needs -- no reinventing the wheel.
 - [Rendering](card-rendering.md): Cards can be rendered easily in the browser. Each card renders differently based upon how it is related and what context it exists in.
 - [Serialization and Deserialization](card-serialization-deserialization.md): Cards have to be adapted to a consistent JSON format before being sent over-the-wire to other consumers.

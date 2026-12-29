@@ -10,6 +10,7 @@ import {
   typeOf,
 } from './utils.ts';
 import { JqEvaluateError } from '../../errors.ts';
+import { chargeAllocation, sizeOfArraySlots } from '../runtimeState.ts';
 
 export function setPath(input: any, path: Path, value: any) {
   if (path.length === 0) return value;
@@ -27,6 +28,13 @@ export function setPath(input: any, path: Path, value: any) {
     if (accessor < 0) {
       throw new JqEvaluateError('Out of bounds negative array index');
     }
+  }
+  // Writing past an array's end fills the gap with nulls, so `.[n] = x`
+  // allocates n slots however small the input is.
+  if (typeof accessor === 'number') {
+    const length = type === Type.array ? input.length : 0;
+    if (accessor >= length)
+      chargeAllocation(sizeOfArraySlots(accessor - length + 1));
   }
   const clone =
     input === undefined || input === null

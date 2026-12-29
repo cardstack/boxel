@@ -687,6 +687,20 @@ const tests = Object.freeze({
     );
   },
 
+  'reports a writes cap over the files an automation can keep in one folder':
+    async (assert) => {
+      assert.true(
+        read(entry({ attributes: { caps: { ...CAPS, writes: 10_000 } } })).ok,
+        '10,000 passes',
+      );
+      assert.deepEqual(
+        codes(
+          read(entry({ attributes: { caps: { ...CAPS, writes: 10_001 } } })),
+        ),
+        [['writes-cap-too-high', 'caps.writes']],
+      );
+    },
+
   'reports missing and invalid caps': async (assert) => {
     assert.deepEqual(
       codes(

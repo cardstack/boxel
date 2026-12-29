@@ -28,12 +28,8 @@ import {
   PermissionsConsumer,
   getBoxComponent,
 } from './field-component';
-import {
-  BrokenLinkTemplate,
-  Button,
-  IconButton,
-  Pill,
-} from '@cardstack/boxel-ui/components';
+import { Button, IconButton, Pill } from '@cardstack/boxel-ui/components';
+import BrokenLink from '@cardstack/boxel-host/components/broken-link';
 import { restartableTask } from 'ember-concurrency';
 import type { CardErrorJSONAPI } from '@cardstack/runtime-common';
 import {
@@ -334,7 +330,7 @@ class LinksToManyStandardEditor extends GlimmerComponent<LinksToManyStandardEdit
               {{/if}}
               {{#if entry.broken}}
                 <CardCrudFunctionsConsumer as |crud|>
-                  <BrokenLinkTemplate
+                  <BrokenLink
                     @brokenUrl={{entry.broken.reference}}
                     @errorDoc={{entry.broken.errorDoc}}
                     @state={{entry.broken.kind}}
@@ -499,7 +495,7 @@ class LinksToManyCompactEditor extends GlimmerComponent<LinksToManyCompactEditor
             {{#if broken}}
               <Pill class='item-pill' data-test-pill-item={{i}}>
                 <CardCrudFunctionsConsumer as |crud|>
-                  <BrokenLinkTemplate
+                  <BrokenLink
                     @brokenUrl={{broken.reference}}
                     @errorDoc={{broken.errorDoc}}
                     @state={{broken.kind}}
@@ -759,7 +755,7 @@ export function getLinksToManyComponent({
                     {{#let (get brokenSlots i) as |broken|}}
                       {{#if broken}}
                         <CardCrudFunctionsConsumer as |crud|>
-                          <BrokenLinkTemplate
+                          <BrokenLink
                             @brokenUrl={{broken.reference}}
                             @errorDoc={{broken.errorDoc}}
                             @state={{broken.kind}}

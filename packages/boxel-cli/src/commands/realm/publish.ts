@@ -173,6 +173,7 @@ export async function publishRealm(
           `Conflict on publish; unpublish-then-retry also failed: ${
             unpublishResult.error ?? 'unknown'
           }`,
+          { cause: err },
         );
       }
       output = await publishRealmOperation(client, {

@@ -18,6 +18,7 @@ import { Historian } from './src/historian.ts';
 import { Heartbeat, startHealthServer } from './src/health.ts';
 import { DEFAULT_BACKGROUND_CONCURRENCY } from './src/background.ts';
 import { probeGit } from './src/git-capabilities.ts';
+import { gitSupportsSha256 } from './src/repo-format.ts';
 import { maintenanceKinds } from './src/maintenance.ts';
 import { sweepKind } from './src/sweeper.ts';
 import { backfillKind } from './src/backfill.ts';
@@ -88,6 +89,13 @@ process.on('unhandledRejection', (reason) => {
   log.error('unhandled rejection, exiting', reason);
   process.exit(1);
 });
+
+if (!(await gitSupportsSha256())) {
+  log.error(
+    'the git on PATH does not support the SHA-256 object format, so realm-historian records nothing; exiting',
+  );
+  process.exit(1);
+}
 
 let db = new PgAdapter();
 let heartbeat = new Heartbeat();

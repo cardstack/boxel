@@ -7,7 +7,7 @@ import type { NormalizePhoneFormatResult } from '@cardstack/boxel-ui/helpers';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';
 import { TYPED_FONT } from '../internal/extras';
-import { FieldDress } from '../internal/field-dress';
+import { BoxelInputDress } from '../internal/boxel-input-dress';
 
 // Same wrap as EmailInput: boxel-ui's awesome-phonenumber machinery
 // (as-you-type formatting, E.164 normalization, region validation) intact,
@@ -52,7 +52,7 @@ export class PhoneInput extends Component<PhoneInputSignature> {
     );
   };
   <template>
-    <FieldDress data-test-pretui-phone-input ...attributes>
+    <BoxelInputDress data-test-pretui-phone-input ...attributes>
       <BoxelPhoneInput
         @value={{this.boxelValue}}
         @onChange={{this.handleChange}}
@@ -62,6 +62,6 @@ export class PhoneInput extends Component<PhoneInputSignature> {
         id={{@controlId}}
         style={{TYPED_FONT}}
       />
-    </FieldDress>
+    </BoxelInputDress>
   </template>
 }

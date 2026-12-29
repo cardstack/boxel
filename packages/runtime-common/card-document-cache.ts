@@ -81,6 +81,9 @@ export type CardJsonAssembly =
       // realm let this reader have, so it is never retained, and a request
       // that joined its assembly assembles its own.
       readOtherRealm: boolean;
+      // The linked cards in another realm that realm would not give this
+      // reader, which the document names without carrying.
+      withheldLinks?: string[];
       // The validator the lookup was keyed on, so retention can check that
       // the assembly agrees with it.
       keyEtag: string;

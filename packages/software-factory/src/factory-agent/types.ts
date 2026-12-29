@@ -170,6 +170,8 @@ export interface ValidationStepResult {
   passed: boolean;
   files?: string[];
   errors: ValidationError[];
+  /** Problems the agent should hear about that don't fail the step. */
+  warnings?: ValidationError[];
   /** Step-specific structured data for context formatting (POJOs, not cards). */
   details?: Record<string, unknown>;
 }
@@ -243,6 +245,12 @@ export interface AgentContext {
   validationResults?: ValidationResults;
   /** Pre-formatted validation context from Validator.formatForContext() — the sole mechanism for validation reaching the LLM. */
   validationContext?: string;
+  /**
+   * What a prior iteration's validation warned about while every step passed.
+   * Kept apart from `validationContext`, whose presence selects the prompt
+   * that asks the agent to fix failures.
+   */
+  validationWarnings?: string;
   /** Brief URL for bootstrap issues. */
   briefUrl?: string;
   /**

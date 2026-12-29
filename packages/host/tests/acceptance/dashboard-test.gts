@@ -667,7 +667,7 @@ module('Acceptance | dashboard', function (hooks) {
       reindexError = message;
       await visitOperatorMode({ workspaceChooserOpened: true });
       await click(`${TILE} [data-test-workspace-menu-trigger]`);
-      await click('[data-test-boxel-menu-item-text="Re-index"]');
+      await click('[data-test-pretui-menu-item="Re-index"]');
       await waitFor(`${TILE} [data-test-reindex-error]`);
     }
 
@@ -706,7 +706,7 @@ module('Acceptance | dashboard', function (hooks) {
     await click(
       '[data-test-workspace-list] [data-test-workspace="Workspace A"] [data-test-workspace-menu-trigger]',
     );
-    await click('[data-test-boxel-menu-item-text="Realm Settings"]');
+    await click('[data-test-pretui-menu-item="Realm Settings"]');
 
     assert.dom('[data-test-dashboard]').doesNotExist();
     assert.false(operatorModeState().workspaceChooserOpened);
@@ -748,7 +748,7 @@ module('Acceptance | dashboard', function (hooks) {
       await click(
         '[data-test-workspace-list] [data-test-workspace="Workspace A"] [data-test-workspace-menu-trigger]',
       );
-      await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+      await click('[data-test-pretui-menu-item="Archive Workspace"]');
       await click('[data-test-confirm-archive-button]');
       assert
         .dom('[data-test-workspace-list] [data-test-workspace="Workspace A"]')
@@ -843,7 +843,7 @@ module('Acceptance | dashboard', function (hooks) {
 
     async function archiveRemovedWorkspace() {
       await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-      await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+      await click('[data-test-pretui-menu-item="Archive Workspace"]');
       await click('[data-test-confirm-archive-button]');
       // The row goes before the archive returns; the Archived list is
       // filled last, so the dashboard's handling of it follows from here.
@@ -857,7 +857,7 @@ module('Acceptance | dashboard', function (hooks) {
 
     async function deleteRemovedWorkspace() {
       await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-      await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+      await click('[data-test-pretui-menu-item="Delete Workspace"]');
       await click('[data-test-confirm-delete-button]');
       await waitUntil(
         () =>
@@ -1102,7 +1102,7 @@ module('Acceptance | dashboard', function (hooks) {
         });
 
         await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-        await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+        await click('[data-test-pretui-menu-item="Archive Workspace"]');
         await click('[data-test-confirm-archive-button]');
       } finally {
         registerRealmServerRoute(archivedRoute);
@@ -1156,7 +1156,7 @@ module('Acceptance | dashboard', function (hooks) {
         });
 
         await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-        await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+        await click('[data-test-pretui-menu-item="Archive Workspace"]');
         // Not awaited: the click settles only once the held request
         // returns.
         let confirmed = click('[data-test-confirm-archive-button]');

@@ -27,6 +27,8 @@ interface RealmProbe extends Probe {
 }
 
 const RUN_COMMIT_CHECK_PATH = '/_run-commit-check';
+const RUN_STATE_PATH = '/_run-state';
+const RUN_LOG_PATH = '/_run-log';
 
 const REALM_PROBES: RealmProbe[] = [
   // read
@@ -43,6 +45,27 @@ const REALM_PROBES: RealmProbe[] = [
     method: 'GET',
     path: '/_info',
     accept: SupportedMimeType.RealmInfo,
+  },
+  {
+    label: 'QUERY /_info',
+    lands: `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+    method: 'QUERY',
+    path: '/_info',
+    accept: SupportedMimeType.RealmInfo,
+  },
+  {
+    label: 'GET /_host-routes',
+    lands: `GET ${SupportedMimeType.JSON} /_host-routes`,
+    method: 'GET',
+    path: '/_host-routes',
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'GET /_publishability',
+    lands: `GET ${SupportedMimeType.JSONAPI} /_publishability`,
+    method: 'GET',
+    path: '/_publishability',
+    accept: SupportedMimeType.JSONAPI,
   },
   {
     label: 'GET card+json',
@@ -67,11 +90,49 @@ const REALM_PROBES: RealmProbe[] = [
     body: 'not json',
   },
   {
+    // A search must be sent as `QUERY`, so a caller the realm admits is
+    // answered with the route's own refusal of the method and nothing is
+    // searched.
+    label: 'GET /_search',
+    lands: `GET ${SupportedMimeType.CardJson} /_search`,
+    method: 'GET',
+    path: '/_search',
+    accept: SupportedMimeType.CardJson,
+  },
+  {
+    // Whitespace only, so a caller the realm admits is answered with the
+    // route's own refusal of an empty source and no lint runs.
+    label: 'QUERY /_lint',
+    lands: `QUERY ${SupportedMimeType.JSON} /_lint`,
+    method: 'QUERY',
+    path: '/_lint',
+    accept: SupportedMimeType.JSON,
+    body: '  ',
+  },
+  {
+    // A write no index job carries, so a caller the policy judges is answered
+    // as for a write of their own that changed nothing.
+    label: 'GET /_indexing-errors?touchedBy',
+    lands: `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
+    method: 'GET',
+    path: '/_indexing-errors?touchedBy=refusal-matrix-write&waitMs=0',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     label: 'GET /_automations',
     lands: `GET ${SupportedMimeType.JSON} /_automations`,
     method: 'GET',
     path: '/_automations',
     accept: SupportedMimeType.JSON,
+  },
+  {
+    // Not `/_run-admission`, which has the same posture but checks the run's
+    // operations.
+    label: `GET ${RUN_STATE_PATH}`,
+    lands: `GET ${SupportedMimeType.JSONAPI} ${RUN_STATE_PATH}`,
+    method: 'GET',
+    path: RUN_STATE_PATH,
+    accept: SupportedMimeType.JSONAPI,
   },
   {
     label: 'GET a directory listing',
@@ -357,6 +418,15 @@ const REALM_PROBES: RealmProbe[] = [
     body: 'x'.repeat(MATRIX_FILE_SIZE_LIMIT_BYTES + 1),
   },
   {
+    // A file that doesn't exist, so a caller who may delete it deletes
+    // nothing.
+    label: 'DELETE card+source',
+    lands: `DELETE ${SupportedMimeType.CardSource} /.+`,
+    method: 'DELETE',
+    path: '/no-such-file.md',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
     label: 'POST /_operations',
     lands: `POST ${SupportedMimeType.BoxelOperations} /_operations`,
     method: 'POST',
@@ -378,6 +448,14 @@ const REALM_PROBES: RealmProbe[] = [
     lands: `POST ${SupportedMimeType.JSONAPI} ${RUN_COMMIT_CHECK_PATH}`,
     method: 'POST',
     path: RUN_COMMIT_CHECK_PATH,
+    accept: SupportedMimeType.JSONAPI,
+    body: 'not json',
+  },
+  {
+    label: `POST ${RUN_LOG_PATH}`,
+    lands: `POST ${SupportedMimeType.JSONAPI} ${RUN_LOG_PATH}`,
+    method: 'POST',
+    path: RUN_LOG_PATH,
     accept: SupportedMimeType.JSONAPI,
     body: 'not json',
   },
@@ -447,8 +525,15 @@ function postureOf(description: DispatchDescription): string {
       'operationalEndpoint',
       'aclOnly',
       'takesRunWrites',
+      'admitsOnlyModuleWriters',
+      'admitsOnlyOwnWriteReports',
+      'vouchesSession',
     ] as const
   ).filter((flag) => description[flag]);
+  // Which runs a route only a run may call admits.
+  if (description.admitsOnlyRuns) {
+    flags.push(`admitsOnlyRuns ${description.admitsOnlyRuns.from}`);
+  }
   // What a route admits a caller who isn't signed in for, in full: routes that
   // differ only in that are different postures.
   if (description.anonymous) {

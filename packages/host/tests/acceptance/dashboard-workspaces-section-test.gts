@@ -216,8 +216,6 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
       );
     });
 
-    // The focus trap returns focus after a timeout that settled() doesn't
-    // track, so this waits for it.
     test('deleting a row moves focus to the row that takes its place', async function (assert) {
       await visitDashboard(assert, 1);
       // A row still loading shows a placeholder in place of its tile.
@@ -239,14 +237,10 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
       );
 
       await click(menuTrigger);
-      await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+      await click('[data-test-pretui-menu-item="Delete Workspace"]');
       await waitFor(`[data-test-delete-modal="${deletedURL}"]`);
       await click('[data-test-confirm-delete-button]');
 
-      await waitUntil(
-        () => document.activeElement?.closest('[data-test-workspace-list]'),
-        { timeoutMessage: 'focus never returned to a workspace' },
-      );
       assert
         .dom(`[data-test-workspace="${deleted}"]`)
         .doesNotExist('the deleted workspace has left the rows');
@@ -925,6 +919,25 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
         assert.strictEqual(selectedName(), third);
         assert.dom('[data-test-workspace-ring]').exists({ count: 1 });
         assert.strictEqual(ringName(), third);
+      });
+
+      // Safari doesn't focus a button on a mouse click. `triggerEvent` sends
+      // the click alone; `click` would focus the button first.
+      test("a workspace's options menu opens when its button doesn't hold focus, and closing it moves the cursor there", async function (assert) {
+        await visitDashboard(assert, 2);
+        let [first, , third] = workspaceNames(RECENT_TILES);
+        await focus(`[data-test-workspace-button="${first}"]`);
+        let trigger = `[data-test-workspace="${third}"] [data-test-workspace-menu-trigger]`;
+
+        await triggerEvent(trigger, 'click');
+
+        assert.dom('[data-test-pretui-menu-item]').isFocused();
+
+        await pressKey('Escape');
+
+        assert.dom('[data-test-pretui-menu-item]').doesNotExist();
+        assert.dom(trigger).isFocused();
+        assert.strictEqual(selectedName(), third);
       });
     });
   });

@@ -1,6 +1,7 @@
 import type * as t from '@babel/types';
 
 import { readComputeVia } from './formula.ts';
+import { readIcon } from './icons.ts';
 import { readOperationDeclaration } from './operation-declaration.ts';
 import {
   memberName,
@@ -21,6 +22,7 @@ import type {
 type Members = Pick<
   ClassIR,
   | 'icon'
+  | 'captures'
   | 'fields'
   | 'operations'
   | 'primitive'
@@ -46,17 +48,20 @@ type Override = (typeof OVERRIDES)[number];
 
 // A class body's members, as far as the index row depends on them: `@field`
 // and `@operation` members, `static [primitive]`, `static [fieldSerializer]`,
-// overrides of the serialization hooks, and a `static icon` that isn't a
-// reference. `static displayName` is read with the class header. Templates,
-// methods, getters and other statics are ignored.
+// overrides of the serialization hooks, `static icon` and `static captures`.
+// `static displayName` is read with the class header. Templates, methods,
+// getters and other statics are ignored. `owner` is the class's local name, which names an
+// `enumField(…)` written as a field's type.
 export function readClassMembers(
   body: t.ClassBody,
+  owner: string,
   ctx: ReaderContext,
 ): Members {
   let fields: FieldIR[] = [];
   let operations: OperationIR[] = [];
   let overrides: Override[] = [];
-  let icon: Unread | undefined;
+  let icon: ClassIR['icon'];
+  let captures: ClassIR['captures'];
   let primitive = false;
   let serializerName: string | Unread | undefined;
 
@@ -75,7 +80,7 @@ export function readClassMembers(
     if (
       decorators.some((d) => ctx.platform.is(d.expression, 'card-api', 'field'))
     ) {
-      let field = readField(member, ctx);
+      let field = readField(member, owner, ctx);
       if (field) {
         putLast(fields, field);
       }
@@ -117,28 +122,84 @@ export function readClassMembers(
       }
       continue;
     }
-    if (memberName(member) === 'icon') {
-      // A name, such as a template const or an import, is lifted with the
-      // module's icons or resolved later; anything else can't be.
-      let value =
-        member.type === 'ClassProperty' && member.value
-          ? unwrap(member.value)
-          : undefined;
-      icon =
-        value && (value.type === 'Identifier' || ctx.refOf(value))
-          ? undefined
-          : ctx.marker('non-literal-icon', member);
+    let name = memberName(member);
+    if (name === 'icon') {
+      icon = readIcon(
+        member.type === 'ClassProperty' ? member.value : undefined,
+        member,
+        ctx,
+      );
+    } else if (
+      name === 'captures' &&
+      // One with no value, as in `static captures?: Captures`, declares none.
+      !(member.type === 'ClassProperty' && !member.value)
+    ) {
+      captures =
+        (member.type === 'ClassProperty'
+          ? capturesOf(member.value!)
+          : undefined) ?? ctx.marker('non-literal-captures', member);
     }
   }
 
   return {
     ...(icon ? { icon } : {}),
+    ...(captures ? { captures } : {}),
     fields,
     operations,
     ...(primitive ? { primitive: true as const } : {}),
     ...(serializerName !== undefined ? { serializerName } : {}),
     overrides,
   };
+}
+
+// The names in a `static captures`, and which of them feeds the thumbnail. The
+// rest of a declaration, such as its size and its capture-only component, may
+// be any JavaScript. Undefined when a spread, a computed key or a value that
+// isn't written there could hide a name or the flag.
+function capturesOf(
+  node: t.Node,
+): Exclude<ClassIR['captures'], Unread | undefined> | undefined {
+  let captures: Record<string, { useAsThumbnail: boolean }> = {};
+  for (let [name, value] of propertiesOf(node) ?? [[undefined, node]]) {
+    let spec = name === undefined ? undefined : propertiesOf(value);
+    if (name === undefined || !spec) {
+      return undefined;
+    }
+    let useAsThumbnail = false;
+    for (let [key, option] of spec) {
+      if (key === 'useAsThumbnail') {
+        let flag = unwrap(option);
+        if (flag.type !== 'BooleanLiteral') {
+          return undefined;
+        }
+        useAsThumbnail = flag.value;
+      }
+    }
+    captures[name] = { useAsThumbnail };
+  }
+  return captures;
+}
+
+// An object literal's keys and values, or undefined for any other expression
+// and for one with a spread or a key that isn't written plainly.
+function propertiesOf(node: t.Node): [string, t.Node][] | undefined {
+  let object = unwrap(node);
+  if (object.type !== 'ObjectExpression') {
+    return undefined;
+  }
+  let properties: [string, t.Node][] = [];
+  for (let property of object.properties) {
+    let key =
+      property.type === 'SpreadElement' ? undefined : memberName(property);
+    if (key === undefined || property.type === 'SpreadElement') {
+      return undefined;
+    }
+    properties.push([
+      key,
+      property.type === 'ObjectMethod' ? property : property.value,
+    ]);
+  }
+  return properties;
 }
 
 // A later member of the same name replaces an earlier one where it stood, as
@@ -154,10 +215,13 @@ function putLast<T extends { name: string }>(list: T[], item: T) {
 
 // `@field name = contains(Type, options?)`, and the same for `containsMany`,
 // `linksTo` and `linksToMany`, called directly or through a namespace import.
-// Any other initializer is a `field-initializer` marker, and the field is left
+// `Type` may also be an `enumField(…)` call, read as a class private to the
+// module named `Owner.name` (ADR 066 §1.5): a `.` can't appear in a binding,
+// so that name never collides with one. Any other initializer is a `field-initializer` marker, and the field is left
 // out: the marker sits inside the class's span.
 function readField(
   member: t.ClassProperty | t.ClassMethod | t.ClassAccessorProperty,
+  owner: string,
   ctx: ReaderContext,
 ): FieldIR | undefined {
   let name = memberName(member);
@@ -186,7 +250,9 @@ function readField(
   let typeNode = typeArg ? unwrap(typeArg) : undefined;
   if (
     typeNode?.type === 'ArrowFunctionExpression' &&
-    (call === 'linksTo' || call === 'linksToMany') &&
+    // A base realm module may defer a contained type too: the card API
+    // resolves the thunk, though its type accepts only the class.
+    (call === 'linksTo' || call === 'linksToMany' || ctx.inBaseRealm) &&
     typeNode.params.length === 0 &&
     typeNode.body.type !== 'BlockStatement'
   ) {
@@ -197,7 +263,11 @@ function readField(
     (typeNode &&
     (typeNode.type === 'Identifier' || typeNode.type === 'MemberExpression')
       ? ctx.refOf(typeNode)
-      : undefined) ?? ctx.marker('non-reference-type', typeArg ?? value);
+      : undefined) ??
+    (typeNode && !thunk
+      ? ctx.inlineDefinition(typeNode, `${owner}.${name}`)
+      : undefined) ??
+    ctx.marker('non-reference-type', typeArg ?? value);
 
   let { options, unknownOptions } = optionsArg
     ? readOptions(optionsArg, ctx)
@@ -306,16 +376,16 @@ function literalOption<T>(
   return value;
 }
 
-// `true`, a string literal (stored as a one-item array), or an array of
-// string literals.
-function searchableOf(node: t.Node): true | string[] | undefined {
+// `true`, a string literal, or an array of string literals, each kept as
+// written.
+function searchableOf(node: t.Node): true | string | string[] | undefined {
   let value = unwrap(node);
   if (value.type === 'BooleanLiteral') {
     return value.value ? true : undefined;
   }
   let single = stringValue(value);
   if (single !== undefined) {
-    return [single];
+    return single;
   }
   if (value.type !== 'ArrayExpression') {
     return undefined;

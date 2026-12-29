@@ -44,6 +44,7 @@ export const BUNDLED_BASE_MODULES: Record<
   'card-serialization': () => import('@cardstack/base/card-serialization'),
   'cards-grid': () => import('@cardstack/base/cards-grid'),
   'code-ref': () => import('@cardstack/base/code-ref'),
+  'code-ref-browser': () => import('@cardstack/base/code-ref-browser'),
   'codemirror-editor': () => import('@cardstack/base/codemirror-editor'),
   color: () => import('@cardstack/base/color'),
   'color-field/components/advanced-color-picker': () =>
@@ -99,6 +100,8 @@ export const BUNDLED_BASE_MODULES: Record<
     import('@cardstack/base/components/time-slots'),
   'components/timeline': () => import('@cardstack/base/components/timeline'),
   'components/tooltip': () => import('@cardstack/base/components/tooltip'),
+  'components/value-swatch': () =>
+    import('@cardstack/base/components/value-swatch'),
   'computed-turn-memo': () => import('@cardstack/base/computed-turn-memo'),
   'contains-many-component': () =>
     import('@cardstack/base/contains-many-component'),
@@ -232,6 +235,7 @@ export const BUNDLED_BASE_MODULES: Record<
   'helpers/clock': () => import('@cardstack/base/helpers/clock'),
   'helpers/country': () => import('@cardstack/base/helpers/country'),
   'helpers/date-labels': () => import('@cardstack/base/helpers/date-labels'),
+  'helpers/field-label': () => import('@cardstack/base/helpers/field-label'),
   'helpers/currency-symbols': () =>
     import('@cardstack/base/helpers/currency-symbols'),
   'helpers/sanitized-html': () =>

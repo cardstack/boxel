@@ -7,10 +7,6 @@
 
 const VALID_PATH_PATTERN = /^\/(?:[A-Za-z0-9._~/-]|%[0-9A-Fa-f]{2})*$/;
 
-// Only 301/302 are offered: routed paths serve GET/HEAD page requests
-// exclusively (card mutations live on the JSON API, not these URLs), so
-// the method-preserving codes (307/308) would behave identically to
-// their plain counterparts and just clutter the choice.
 // The host app's own query params — the routing state it reads off the
 // URL, as declared by its index controller. Shared so a redirect rule
 // can tell this internal state apart from foreign params that merely
@@ -58,14 +54,18 @@ export function foreignQueryParams(search: string): string {
   return params.toString();
 }
 
+// The `statusCode` values an author may write on a route. Routed paths
+// serve only GET/HEAD page requests, so the method-preserving codes
+// (307/308) would behave as 302 does.
 export const REDIRECT_STATUS_CODES = [301, 302] as const;
-export type RedirectStatusCode = (typeof REDIRECT_STATUS_CODES)[number];
+type AuthoredRedirectStatusCode = (typeof REDIRECT_STATUS_CODES)[number];
 
-// Temporary (302) is the safe default: a realm config is hand-editable
-// and iterated on, and a permanent 301 is cached by browsers with no
-// practical way to roll back once a visitor has seen it. Authors opt
-// into permanence explicitly via `statusCode`.
-export const DEFAULT_REDIRECT_STATUS: RedirectStatusCode = 302;
+// Every host route redirect answers 302, whatever `statusCode` the route
+// has: a realm config is hand-editable and iterated on, and a browser
+// keeps a 301 with no practical way to take it back once a visitor has
+// seen it.
+export const HOST_ROUTE_REDIRECT_STATUS = 302;
+export type RedirectStatusCode = typeof HOST_ROUTE_REDIRECT_STATUS;
 
 // A resolved routing rule maps a path within the realm either to a card
 // to render at that path, or to a redirect target. `redirectTo` is
@@ -242,18 +242,17 @@ export function validateRedirectTarget(
 }
 
 /**
- * Coerces an authored `statusCode` value to one of the supported
- * redirect codes. Accepts a number or a numeric string; anything else
- * (including unsupported codes like 307 or 308) returns `undefined` so
- * the caller can fall back to `DEFAULT_REDIRECT_STATUS`.
+ * Coerces an authored `statusCode` value to one of the codes an author
+ * may write. Accepts a number or a numeric string; anything else
+ * (including unsupported codes like 307 or 308) returns `undefined`.
  */
 export function parseRedirectStatusCode(
   value: unknown,
-): RedirectStatusCode | undefined {
+): AuthoredRedirectStatusCode | undefined {
   let candidate =
     typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
   return (REDIRECT_STATUS_CODES as readonly unknown[]).includes(candidate)
-    ? (candidate as RedirectStatusCode)
+    ? (candidate as AuthoredRedirectStatusCode)
     : undefined;
 }
 
@@ -263,8 +262,7 @@ export function parseRedirectStatusCode(
  * (`/tos` → `/tos`) or a longer ring (`/a` → `/b` → `/a`). Left
  * unguarded, each one answers a redirect to a URL that matches the same
  * rule again, so the client bounces until it gives up
- * (`ERR_TOO_MANY_REDIRECTS`) — and a permanent 301 keeps doing so from
- * cache after the rule is fixed.
+ * (`ERR_TOO_MANY_REDIRECTS`).
  *
  * Only realm-relative targets form edges: an external `http(s)` target
  * leaves the realm, so it ends the chain. Targets are compared by

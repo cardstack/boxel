@@ -1077,7 +1077,7 @@ export function normalizer(target: string | undefined, secrets: Secret[]) {
         .replace(/\b1[6-9]\d{8}(\d{3})?\b/g, '<epoch>')
         .replace(/\b\d+(\.\d+)?\s?ms\b/g, '<n>ms')
         .replace(
-          /"(evaluationMs|predicateMs|lookupMs|ms)":\s*[\d.]+/g,
+          /"(evaluationMs|predicateMs|lookupMs|totalMs|ms)":\s*[\d.]+/g,
           '"$1":0',
         )
     );
@@ -1173,7 +1173,7 @@ export async function sendCell(
   let status = 0;
   let responseHeaders: Record<string, string> = {};
   let text = '';
-  let lines: { channel: string; level: string; message: string }[] = [];
+  let lines: { channel: string; level: string; message: string }[];
   let closingLine = watchClosingLine(started.server as HttpServer);
   try {
     lines = await withLogDefinition('realm:requests', 'info', () =>

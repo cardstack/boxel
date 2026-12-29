@@ -113,6 +113,60 @@ deepStrictEqual(
   'the cpu clock runs a step-bounded program',
 );
 
+// The allocation limit caps each value, not the sum of every value a run
+// makes, so building a value step by step costs only its final size.
+deepStrictEqual(
+  attempt(
+    'reduce range(0; 2000) as $i ({}; . + {($i | tostring): $i}) | length',
+    null,
+    { maxAllocation: 200_000 },
+  ).outputs,
+  [2000],
+  'an object grown key by key fits a limit far below the sum of its versions',
+);
+ok(
+  /allocation runtime limit/.test(
+    message(attempt('"x" * 200000', null, { maxAllocation: 200_000 }).error),
+  ),
+  'a value over the allocation limit is refused before it is built',
+);
+
+// Patterns run on RE2 but match what JavaScript's RegExp would where the two
+// read the same text differently.
+deepStrictEqual(outputs('[.[] | test("\\\\s")]', ['\u00a0', '\u000b', 'x']), [
+  [true, true, false],
+]);
+deepStrictEqual(
+  outputs('[.[] | [test("[\\\\S]"), test("[^\\\\S]")]]', ['\u00a0', 'x']),
+  [
+    [
+      [false, true],
+      [true, false],
+    ],
+  ],
+);
+deepStrictEqual(outputs('test("a.b")', 'a\rb'), [false]);
+deepStrictEqual(outputs('test("a.b"; "s")', 'a\rb'), [true]);
+deepStrictEqual(outputs('[test("[^]"), test("[]")]', '\n'), [[true, false]]);
+
+// A regex is refused before it compiles when its repeats would make a program
+// too large to compile quickly, however short its text.
+ok(
+  /too large a regex/.test(
+    message(attempt('test("(?:a{0,1000}){0,30}")', 'a').error),
+  ),
+  'a pattern whose repeats multiply is refused before it compiles',
+);
+deepStrictEqual(outputs('test("^a{0,100}$")', 'aaa'), [true]);
+// A format that writes many characters per character it reads is charged for
+// its output before it builds it.
+ok(
+  /allocation runtime limit/.test(
+    message(attempt('@uri', '/'.repeat(5_000_000)).error),
+  ),
+  '@uri is refused before it builds an output over the limit',
+);
+
 // 6. gsub replaces every occurrence and exposes named captures to the
 //    replacement. It builds its result in one pass over the matches, so
 //    long text doesn't exhaust the stack, a `^` anchor matches only at the
@@ -130,8 +184,10 @@ deepStrictEqual(
 );
 const sentence = 'The kids are working on fractions today. ';
 const spacedOut = sentence.replace(/ /g, ' \t  ').repeat(120);
+// jq defines `gsub` as a loop over its matches, which can take longer than
+// the default `maxMillis` at this size, so this case gets a larger clock.
 deepStrictEqual(
-  outputs('gsub("\\\\s+"; " ")', spacedOut),
+  attempt('gsub("\\\\s+"; " ")', spacedOut, { maxMillis: 10_000 }).outputs,
   [sentence.repeat(120)],
   'gsub over ~7,400 characters with 840 matches',
 );
@@ -165,17 +221,26 @@ ok(
 //    past thousands of iterations, and a loop that never ends stops at the
 //    step limit instead of overflowing the stack. `splits` stands for the
 //    builtins that chunk through `_nwise`.
-deepStrictEqual(outputs('until(. >= 5000; . + 1)', 0), [5000]);
-deepStrictEqual(outputs('[while(. < 5000; . + 1)] | length', 0), [5000]);
-deepStrictEqual(outputs('[range(0; 10000; 2)] | length'), [5000]);
-deepStrictEqual(outputs('[limit(5000; repeat(1))] | length'), [5000]);
+//    These loops run thousands of iterations through jq definitions, which
+//    can take longer than the default `maxMillis`, so they get a larger clock;
+//    the step limit stays at its default.
+const DEEP_LIMITS: NativeRuntimeLimits = { maxMillis: 10_000 };
+function deepOutputs(program: string, input: unknown = null): unknown[] {
+  const { outputs, error } = attempt(program, input, DEEP_LIMITS);
+  if (error) throw error;
+  return outputs!;
+}
+deepStrictEqual(deepOutputs('until(. >= 5000; . + 1)', 0), [5000]);
+deepStrictEqual(deepOutputs('[while(. < 5000; . + 1)] | length', 0), [5000]);
+deepStrictEqual(deepOutputs('[range(0; 10000; 2)] | length'), [5000]);
+deepStrictEqual(deepOutputs('[limit(5000; repeat(1))] | length'), [5000]);
 deepStrictEqual(
-  outputs('[recurse(if . < 5000 then . + 1 else empty end)] | length', 0),
+  deepOutputs('[recurse(if . < 5000 then . + 1 else empty end)] | length', 0),
   [5001],
 );
-deepStrictEqual(outputs('[recurse(. + 1; . <= 5000)] | last', 0), [5000]);
+deepStrictEqual(deepOutputs('[recurse(. + 1; . <= 5000)] | last', 0), [5000]);
 deepStrictEqual(
-  outputs('[splits(",")] | length', Array(3000).fill('a').join(',')),
+  deepOutputs('[splits(",")] | length', Array(3000).fill('a').join(',')),
   [3000],
 );
 for (const endless of [
@@ -185,7 +250,7 @@ for (const endless of [
   'last(repeat(empty))',
   'last(recurse(. + 1))',
 ]) {
-  const { error } = attempt(endless, 0);
+  const { error } = attempt(endless, 0, DEEP_LIMITS);
   ok(
     /exceeded the 250000 step runtime limit/.test(message(error)),
     `${endless} stops at the step limit, not ${message(error)}`,
@@ -305,7 +370,7 @@ let nested: unknown = 1;
 for (let i = 0; i < 20_000; i++) nested = [nested];
 ok(
   /recursed too deeply for the JavaScript stack/.test(
-    message(attempt('[..] | length', nested).error),
+    message(attempt('[..] | length', nested, DEEP_LIMITS).error),
   ),
   'deeply nested data stops with a runtime-limit error',
 );

@@ -13,7 +13,10 @@ import { isCardResource } from '../card-document-shape.ts';
 import { now } from '../clock.ts';
 import { logger } from '../log.ts';
 import type { CardResource } from '../resource-types.ts';
-import { extensionOfName } from '../file-def-code-ref.ts';
+import {
+  extensionOfName,
+  FILEDEF_CODE_REF_BY_EXTENSION,
+} from '../file-def-code-ref.ts';
 import { baseFileRef, realmPathRef, realmPathTypeKey } from '../constants.ts';
 import { isModuleSource, policyFileDefCodeRef } from '../policy-file-def.ts';
 import { routesForField } from '../searchable-routes.ts';
@@ -295,6 +298,7 @@ export type GateScope = Pick<
   | 'advisory'
   | 'route'
   | 'anonymousRequest'
+  | 'erroredCardsByStoredType'
 >;
 
 // The gate's refusal. It carries nothing, since what a refusal says is the
@@ -744,6 +748,14 @@ async function decide(
   let rowMatched: MatchedSubject | undefined;
   if (base !== 'readSource' && subject.kind !== 'file') {
     let indexed = await indexedSubject(scope, subject);
+    if (
+      !indexed &&
+      base === 'read' &&
+      subject.kind === 'card' &&
+      scope.erroredCardsByStoredType
+    ) {
+      indexed = await erroredCardSubject(core, scope, subject.url);
+    }
     if (!indexed) {
       return refuse('unmatchable-target');
     }
@@ -1385,23 +1397,66 @@ async function codeTypes(
   return end > 0 ? types.slice(0, end) : undefined;
 }
 
-// `FileDef`'s key is the same for every module a realm serves, so it is read
-// from the definition cache once per core. A lookup that finds nothing is not
-// kept, and the next module read asks again.
-const fileDefKeys = new WeakMap<OperationCore, string>();
+// A type's chain as the gate matches a module of that type on: its code types
+// only, where the type is module source (`TsFileDef`, or a type that descends
+// from it, as `GtsFileDef` does), and the whole chain otherwise. So an answer
+// about a module type, such as `grantedPaths`, matches the rules the gate
+// matches a module's bytes on, and a rule on `FileDef` reaches no module there
+// either. Undefined where a file type's chain can't be read that far, which
+// matches nothing, as the gate matches nothing then.
+export async function moduleChainAsGated(
+  core: OperationCore,
+  types: string[],
+  relativeTo: URL,
+): Promise<string[] | undefined> {
+  let fileDefKey = await fileDefKeyFor(core, relativeTo);
+  if (fileDefKey === undefined || !types.includes(fileDefKey)) {
+    // Not a file type, so not module source.
+    return types;
+  }
+  let tsFileDefKey = await typeKeyFor(
+    core,
+    FILEDEF_CODE_REF_BY_EXTENSION['.ts'],
+    relativeTo,
+  );
+  if (tsFileDefKey === undefined) {
+    return undefined;
+  }
+  return types.includes(tsFileDefKey)
+    ? await codeTypes(core, types, relativeTo)
+    : types;
+}
+
+// The key of a base type, such as `FileDef`, is the same for every module a
+// realm serves, so it is read from the definition cache once per core. A
+// lookup that finds nothing is not kept, and the next read asks again.
+const baseTypeKeys = new WeakMap<OperationCore, Map<ResolvedCodeRef, string>>();
+
+async function typeKeyFor(
+  core: OperationCore,
+  codeRef: ResolvedCodeRef,
+  relativeTo: URL,
+): Promise<string | undefined> {
+  let keys = baseTypeKeys.get(core);
+  if (!keys) {
+    keys = new Map();
+    baseTypeKeys.set(core, keys);
+  }
+  let key = keys.get(codeRef);
+  if (key === undefined) {
+    key = (await fileAdoptionChain(core, codeRef, relativeTo))?.[0];
+    if (key !== undefined) {
+      keys.set(codeRef, key);
+    }
+  }
+  return key;
+}
 
 export async function fileDefKeyFor(
   core: OperationCore,
   relativeTo: URL,
 ): Promise<string | undefined> {
-  let key = fileDefKeys.get(core);
-  if (key === undefined) {
-    key = (await fileAdoptionChain(core, baseFileRef, relativeTo))?.[0];
-    if (key !== undefined) {
-      fileDefKeys.set(core, key);
-    }
-  }
-  return key;
+  return await typeKeyFor(core, baseFileRef, relativeTo);
 }
 
 // A card's stored document, matched on the type the document itself names.
@@ -2268,6 +2323,46 @@ async function cardAdoptionChain(
     return undefined;
   }
   return row.types;
+}
+
+// What a card that failed to index is known by, for a `read` judged under
+// `erroredCardsByStoredType`, where its error row alone matches nothing: the
+// type its stored document names, resolved as a read of its stored bytes
+// resolves it, with that type's definition, so a predicate is judged against
+// the document as it is for a clean card. A card whose type resolves but whose
+// visit failed, such as one whose computed field throws, is known this way.
+//
+// A card whose type no longer resolves, such as one whose class a module write
+// removed, is known by nothing and matches nothing. Its error row still records
+// the chain it was last indexed with, but a type the realm can't load may have
+// declared the read `nonGrantable`, so no grant may admit it (ADR 024 §1.5,
+// §1.6). So is a path whose stored document is not a card.
+async function erroredCardSubject(
+  core: OperationCore,
+  scope: GateScope,
+  url: URL,
+): Promise<MatchedSubject | undefined> {
+  let row = await scope.peekInstance(url);
+  if (row?.type !== 'instance-error') {
+    return undefined;
+  }
+  let localPath: LocalPath;
+  try {
+    localPath = `${localPathFor(core, url)}.json` as LocalPath;
+  } catch {
+    return undefined;
+  }
+  noteTargetRead(core);
+  let content = await core.readFileAsText(localPath);
+  let resource = content === undefined ? undefined : cardResourceIn(content);
+  if (!resource) {
+    return undefined;
+  }
+  return await cardSourceSubject(
+    core,
+    pathsFor(core).fileURL(localPath),
+    resource,
+  );
 }
 
 // Every grant for `name` in a rule whose type is in the target's adoption

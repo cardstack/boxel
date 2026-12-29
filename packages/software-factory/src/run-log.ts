@@ -1168,6 +1168,7 @@ import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { modifier } from 'ember-modifier';
 import { gte, lt } from '@cardstack/boxel-ui/helpers';
+import { bxl, jq } from '@cardstack/bxl';
 import {
   CardDef,
   field,
@@ -1495,9 +1496,7 @@ export class RunLogEntry extends CardDef {
   // (project, spec, acceptance criteria, built card).
   @field issue = linksTo(() => CardDef);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: RunLogEntry) {
-      return this.headline ?? 'Run log entry';
-    },
+    computeVia: bxl(jq\`.headline // "Run log entry"\`),
   });
 
   static embedded = RunLogEntryEmbedded;
@@ -2243,9 +2242,9 @@ export class RunLog extends CardDef {
   @field validationsGreenCount = contains(NumberField);
   @field issuesDoneCount = contains(NumberField);
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: RunLog) {
-      return this.runTitle ? 'Run log — ' + this.runTitle : 'Run log';
-    },
+    computeVia: bxl(
+      jq\`if (.runTitle // "") == "" then "Run log" else "Run log — " + .runTitle end\`,
+    ),
   });
 
   static isolated = RunLogIsolated;

@@ -7,8 +7,13 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import ArrowsMaximize from '@cardstack/boxel-icons/arrows-maximize';
+import DeviceDesktop from '@cardstack/boxel-icons/device-desktop';
+import DeviceMobile from '@cardstack/boxel-icons/device-mobile';
+import DeviceTablet from '@cardstack/boxel-icons/device-tablet';
 import Globe from '@cardstack/boxel-icons/globe';
 import Refresh from '@cardstack/boxel-icons/refresh';
+import { SegmentedControl } from '@cardstack/pretui/components/segmented-control';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 
 import { restartableTask } from 'ember-concurrency';
@@ -21,6 +26,10 @@ import { PublishSiteIcon } from '@cardstack/boxel-ui/icons';
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
 
+import DevicePreview, {
+  DEVICES,
+  type Device,
+} from '@cardstack/host/components/operator-mode/host-submode/device-preview';
 import OpenSitePopover from '@cardstack/host/components/operator-mode/host-submode/open-site-popover';
 import PublishingRealmPopover from '@cardstack/host/components/operator-mode/host-submode/publishing-realm-popover';
 import HostURLManager from '@cardstack/host/components/operator-mode/host-url-manager';
@@ -33,6 +42,7 @@ import {
 import { loadHostURLs } from '@cardstack/host/resources/host-urls';
 
 import type HostModeService from '@cardstack/host/services/host-mode-service';
+import type MessageService from '@cardstack/host/services/message-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type StoreService from '@cardstack/host/services/store';
@@ -40,20 +50,27 @@ import type ToolService from '@cardstack/host/services/tool-service';
 import PublishRealmTool from '@cardstack/host/tools/publish-realm';
 import UnpublishRealmTool from '@cardstack/host/tools/unpublish-realm';
 
-import { idFromCardOrURL } from '@cardstack/host/utils/id-from-card-or-url';
 import type { SearchResultKind } from '@cardstack/host/utils/search/types';
-
-import HostModeContent from '../host-mode/content';
 
 import SubmodeLayout from './submode-layout';
 
 import type { PublishError } from './publish-realm-modal';
-import type { ViewCardFn } from '@cardstack/base/card-api';
 
 interface HostSubmodeSignature {
   Element: HTMLElement;
   Args: {};
 }
+
+// Fill draws the page across the whole pane; a device draws it in a frame
+// of that device's size.
+type PreviewSize = 'fill' | Device;
+
+const PREVIEW_SIZES = [
+  { value: 'fill', label: 'Fill the pane', icon: ArrowsMaximize },
+  { value: 'phone', label: DEVICES.phone.label, icon: DeviceMobile },
+  { value: 'tablet', label: DEVICES.tablet.label, icon: DeviceTablet },
+  { value: 'desktop', label: DEVICES.desktop.label, icon: DeviceDesktop },
+];
 
 export default class HostSubmode extends Component<HostSubmodeSignature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -61,9 +78,43 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   @service declare private realm: RealmService;
   @service declare private hostModeService: HostModeService;
   @service declare private toolService: ToolService;
+  @service declare private messageService: MessageService;
 
   @tracked isPublishingRealmPopoverOpen = false;
   @tracked isOpenSitePopoverOpen = false;
+  @tracked private previewSize: PreviewSize = 'fill';
+  // Counts the realm's index passes since host submode opened.
+  @tracked private realmChanges = 0;
+
+  private setPreviewSize = (size: string) => {
+    this.previewSize = size as PreviewSize;
+  };
+
+  // The page in the frame doesn't start the Matrix client, so it hears none
+  // of the realm's events and would keep showing a card as it was when the
+  // frame loaded. The preview draws the page again after each index pass
+  // instead, so an edit made elsewhere shows in it.
+  private watchRealm = modifier(
+    (_element: HTMLElement, [realmURL]: [string | undefined]) => {
+      if (!realmURL) {
+        return;
+      }
+      return this.messageService.subscribe(realmURL, (event) => {
+        if (
+          event.eventName === 'index' &&
+          (event.indexType === 'incremental' || event.indexType === 'full')
+        ) {
+          this.realmChanges++;
+        }
+      });
+    },
+  );
+
+  // Cards opened in the preview become the trail, so publishing and Open
+  // Site start from the page the person is on.
+  private followPreview = (primaryCardId: string | null, stack: string[]) => {
+    this.operatorModeStateService.setHostModeTrail(primaryCardId, stack);
+  };
 
   @action
   openPublishRealmModal() {
@@ -300,21 +351,6 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     this.isOpenSitePopoverOpen = false;
   }
 
-  private viewCard: ViewCardFn = (cardOrURL) => {
-    let cardId = idFromCardOrURL(cardOrURL);
-    if (!cardId) {
-      return;
-    }
-
-    this.operatorModeStateService.addToHostModeStack(
-      cardId.replace(/\.json$/, ''),
-    );
-  };
-
-  private removeCardFromStack = (cardId: string) => {
-    this.operatorModeStateService.removeFromHostModeStack(cardId);
-  };
-
   // Host submode has no search of its own; the dashboard opened over it does.
   // A result opens in interact submode, as the dashboard's other cards do.
   private get onCardSelectFromSearch() {
@@ -402,6 +438,15 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
             />
           {{/unless}}
         </div>
+        <SegmentedControl
+          @label='Preview size'
+          @options={{PREVIEW_SIZES}}
+          @value={{this.previewSize}}
+          @onValueChange={{this.setPreviewSize}}
+          @display='icon'
+          class='preview-size'
+          data-test-preview-size
+        />
         {{#if this.showsOpenSiteButton}}
           <div
             class='open-site-button-container'
@@ -440,12 +485,14 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
 
       </:topBar>
       <:default as |layout|>
-        <HostModeContent
+        <DevicePreview
           @primaryCardId={{this.operatorModeStateService.hostModePrimaryCard}}
-          @stackItemCardIds={{this.operatorModeStateService.hostModeStack}}
-          @removeCardFromStack={{this.removeCardFromStack}}
+          @stack={{this.operatorModeStateService.hostModeStack}}
+          @device={{this.previewSize}}
+          @reloadKey={{this.realmChanges}}
+          {{this.watchRealm this.realmURL}}
+          @onNavigate={{this.followPreview}}
           @openInteractSubmode={{fn layout.updateSubmode 'interact'}}
-          @viewCard={{this.viewCard}}
           class='host-submode-content'
         />
       </:default>
@@ -550,6 +597,26 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
         margin-left: auto;
       }
 
+      /* Pret UI's control on the dark bar: a dark well, the chosen
+         segment a light face. */
+      .preview-size {
+        --inset: var(--boxel-dark);
+        --card: var(--boxel-light);
+        --card-foreground: var(--boxel-dark);
+        --muted-foreground: var(--boxel-300);
+        --border: transparent;
+        --border-strong: transparent;
+        --pretui-highlight-pill: var(--boxel-light);
+        --pretui-seg-active-ink: var(--boxel-dark);
+        /* As tall as the bar's buttons. */
+        --pretui-seg-h: 2.5rem;
+        --pretui-seg-px: var(--boxel-sp-xs);
+        /* The icons are 1em of the label size: near the 22px icons of the
+           bar's buttons. */
+        --boxel-ui-label-font-size: 1.125rem;
+        flex: none;
+      }
+
       .open-site-button {
         --boxel-button-padding: var(--boxel-sp-2xs) var(--boxel-sp-xs);
         --boxel-button-color: transparent;
@@ -589,6 +656,14 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
           height: 1px;
           overflow: hidden;
           clip-path: inset(50%);
+        }
+      }
+
+      /* Too narrow for the size picker beside the bar's other controls. A
+         window this narrow shows about what Phone does anyway. */
+      @container (width < 32rem) {
+        .preview-size {
+          display: none;
         }
       }
 

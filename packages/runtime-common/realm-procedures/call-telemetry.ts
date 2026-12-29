@@ -8,8 +8,9 @@
 // its counts and durations are flat top-level fields so LogQL can `unwrap`
 // them.
 //
-// A call through `/mcp` runs under a call id (`withCallId`): the writeId of a
-// write, otherwise an id the realm server makes for the tool call. The id is
+// A call through `/mcp` runs under a call id (`withCallId`), an id the realm
+// server makes for the tool call; a write's tool-call line also names the
+// writeId it sent. The id is
 // held in the ambient call context, so the gate's `boxel:operations` records
 // and this line read it where they are written, however deep in the work,
 // and one tool call's lines on `boxel:mcp`, `boxel:procedures` and

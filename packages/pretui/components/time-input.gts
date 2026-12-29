@@ -6,6 +6,7 @@ import { fn } from '@ember/helper';
 // type-only gap: 'ember-modifier' resolves at realm runtime; glint cannot see
 // it here (accepted parse baseline, same as affix.gts / button.gts)
 import { modifier } from 'ember-modifier';
+import { listen } from '../focus';
 
 // Transcribed from wa-time-input's segmented field (the Calendar family's
 // clock — same segmented spinbutton grammar the date pickers speak, applied
@@ -175,6 +176,11 @@ export class TimeInput extends Component<TimeInputSignature> {
   // A null value is empty, as card fields hand an unset time in, not a value
   // set from outside: read as one, it would repaint over the hour being typed.
   @tracked emitted: string | undefined = this.args.value ?? undefined;
+  // Once an outside value is on screen it stays there until the next edit,
+  // even if @value later returns to the last emitted string: the segments
+  // still hold the edit it replaced. A plain field, set while reading
+  // `effective`, and cleared by commit.
+  private outsideShown = false;
 
   // two-digit type-through buffer; plain fields — display rides the
   // tracked segment values, the buffer only shapes the next keystroke
@@ -198,10 +204,15 @@ export class TimeInput extends Component<TimeInputSignature> {
   }
   get effective(): TimeSegs {
     let external = this.args.value === null ? '' : this.args.value;
-    if (external !== undefined && external !== (this.emitted ?? '')) {
+    // read on every path, so the next commit repaints even while an outside
+    // value is showing
+    let internal = { hh: this.hh, mm: this.mm, ss: this.ss, dp: this.dp };
+    let emitted = this.emitted ?? '';
+    if (external !== undefined && (this.outsideShown || external !== emitted)) {
+      this.outsideShown = true;
       return parseWire(external);
     }
-    return { hh: this.hh, mm: this.mm, ss: this.ss, dp: this.dp };
+    return internal;
   }
   private isComplete(s: TimeSegs) {
     return (
@@ -287,11 +298,13 @@ export class TimeInput extends Component<TimeInputSignature> {
     let wire = this.wireOf(next);
     // compared with the value the owner holds, not the last one reported,
     // so a value a controlled owner turned down is reported again when it
-    // is chosen again
-    if (wire !== (this.args.value ?? this.emitted ?? '')) {
+    // is chosen again. A null value is empty here too, as `effective` reads it.
+    let held = this.args.value === null ? '' : this.args.value;
+    if (wire !== (held ?? this.emitted ?? '')) {
       this.args.onValueChange?.(wire);
     }
     this.emitted = wire;
+    this.outsideShown = false;
   }
   private clearBufferState() {
     this.buffer = '';
@@ -431,6 +444,16 @@ export class TimeInput extends Component<TimeInputSignature> {
     ];
     (segments.find((s) => s.dataset['empty'] === 'true') ?? segments[0])?.focus();
   };
+  // The face itself can't take focus, so a press on it would blur the
+  // segment being typed in and the field would read as left. Focus stays
+  // put until the click moves it. Bound with `listen`, as Autocomplete's
+  // press is: nothing acts on the down edge, it only declines to move focus.
+  handleGroupMouseDown = (ev: Event) => {
+    if (this.args.disabled) return;
+    let target = ev.target as HTMLElement;
+    if (target.closest('[data-segment], [data-time-native]')) return;
+    ev.preventDefault();
+  };
 
   handleSegmentBlur = (_ev: Event) => {
     this.clearBufferState();
@@ -479,6 +502,7 @@ export class TimeInput extends Component<TimeInputSignature> {
       data-disabled={{if @disabled 'true'}}
       data-test-pretui-time-input
       ...attributes
+      {{listen 'mousedown' this.handleGroupMouseDown}}
       {{on 'click' this.handleGroupClick}}
     >
       {{#each this.segmentViews key='part' as |seg|}}
@@ -498,7 +522,11 @@ export class TimeInput extends Component<TimeInputSignature> {
           {{on 'blur' this.handleSegmentBlur}}
         >{{seg.text}}</div>
         {{#if seg.colonAfter}}
-          <span class='pretui-time-literal' aria-hidden='true'>:</span>
+          <span
+            class='pretui-time-literal'
+            aria-hidden='true'
+            data-test-pretui-time-literal
+          >:</span>
         {{/if}}
       {{/each}}
       <input
@@ -522,12 +550,15 @@ export class TimeInput extends Component<TimeInputSignature> {
           display: inline-flex;
           align-items: center;
           gap: 1px;
-          height: var(--control-h, 28px);
+          height: var(
+            --pretui-row-h,
+            var(--pretui-field-h, var(--control-h, 28px))
+          );
           padding: 0 7px;
           border-radius: var(--radius);
           background: var(--field, var(--boxel-light));
           box-shadow: 0 0 0 1px var(--input);
-          font-size: var(--text-ui-md, 12.5px);
+          font-size: var(--pretui-field-font-size, var(--text-ui-md, 12.5px));
           letter-spacing: var(--track-ui, 0.01em);
           font-variant-numeric: tabular-nums;
           color: var(--foreground);
@@ -554,7 +585,7 @@ export class TimeInput extends Component<TimeInputSignature> {
           user-select: none;
         }
         .pretui-time-seg[data-empty] {
-          color: var(--ink-3, var(--boxel-400));
+          color: var(--muted-foreground);
         }
         /* segments take the native date/time-field treatment — the focused
            segment is HIGHLIGHTED rather than ringed, because a ring inside a
@@ -571,11 +602,11 @@ export class TimeInput extends Component<TimeInputSignature> {
         }
         .pretui-time-seg[data-segment='dayPeriod'] {
           margin-left: 4px;
-          font-size: var(--text-ui-sm, 11.5px);
+          font-size: 0.92em;
           font-weight: 500;
         }
         .pretui-time-literal {
-          color: var(--ink-3, var(--boxel-400));
+          color: var(--muted-foreground);
         }
         .pretui-time-native {
           display: none;

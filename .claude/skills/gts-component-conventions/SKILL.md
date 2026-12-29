@@ -70,7 +70,7 @@ background-color: var(--muted);
 
 ### 4. Conditional class names: `cn` in host and card code, `data-*` state in Pret UI
 
-In host and card code, use `cn` to assemble conditional class names instead of inline `{{if}}`/`{{unless}}` inside a class string. Pass base classes as positional arguments and conditional classes as named boolean arguments. Import it from `@cardstack/boxel-ui/helpers`: Pret UI has no counterpart yet, so ADR 009 §1.3 allows the import.
+In host and card code, use `cn` to assemble conditional class names instead of inline `{{if}}`/`{{unless}}` inside a class string. Pass base classes as positional arguments and conditional classes as named boolean arguments. Import it from `@cardstack/pretui/helpers` (`import { cn } from '@cardstack/pretui/helpers';`), not from `@cardstack/boxel-ui/helpers` (ADR 009 §1.3). The two take the same arguments, so moving an existing import changes only its path.
 
 ```hbs
 {{! Wrong }}
@@ -82,7 +82,7 @@ In host and card code, use `cn` to assemble conditional class names instead of i
 
 The rewrite preserves the same class names in this example.
 
-In Pret UI, put a component's state on a `data-*` attribute (`data-state`, `data-size`, `data-kind`) and select on it in scoped CSS, such as `.pretui-btn[data-size='s']`, instead of toggling a class. Pret UI can't import boxel-ui's `cn` (ADR 009 §1.6); a change that needs a class helper there moves `cn` into `packages/pretui/helpers.gts` first. Moving an existing state class to a `data-*` attribute breaks anything that selects the old class, so update those uses in this repository in the same change, and give a use in another repository its own paired change or ticket.
+In Pret UI, put a component's state on a `data-*` attribute (`data-state`, `data-size`, `data-kind`) and select on it in scoped CSS, such as `.pretui-btn[data-size='s']`, instead of toggling a class. Where a Pret UI component does need a class list, it uses `cn` from `packages/pretui/helpers.gts`. Moving an existing state class to a `data-*` attribute breaks anything that selects the old class, so update those uses in this repository in the same change, and give a use in another repository its own paired change or ticket.
 
 ### 5. SVGs: keep them separate, stroke/fill with `currentColor`
 

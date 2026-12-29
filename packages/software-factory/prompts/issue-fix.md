@@ -113,7 +113,8 @@ concrete, 1–3 sentences. Never work silently for more than a few minutes.
 
 - `run_lint({ path })` each file you changed; then `run_parse()`,
   `run_evaluate()`, and `run_instantiate()` for the whole realm. Fix what
-  they report.
+  they report. Of the `definition-syntax` warnings in a lint that passed, fix
+  only those in code you added or changed.
 - **Do NOT write any `.test.gts` files** — tests belong to a separate phase.
 
 ## 5. Done

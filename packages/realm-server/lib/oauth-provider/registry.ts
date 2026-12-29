@@ -295,9 +295,11 @@ const MCP: OAuthResourceDefinition = {
       name: 'boxel:write',
       // A tool that names this scope may do only what this sentence tells
       // the user, which leaves out archiving, publishing and deleting a
-      // workspace.
+      // workspace. The actions cards offer are their operations, which a
+      // call through `/mcp` runs within Boxel: one that would send a request
+      // to an outside service (`callApi`) is refused.
       description:
-        'Create, change and delete cards and files, upload files, and create workspaces.',
+        'Create, change and delete cards and files, upload files, create workspaces, and run actions cards offer.',
       label: 'Change',
       caution: true,
       routes: MCP_ROUTES,

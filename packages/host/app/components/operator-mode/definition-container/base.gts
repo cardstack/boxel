@@ -4,15 +4,13 @@ import { on } from '@ember/modifier';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
-import {
-  Button,
-  CardContainer,
-  Header,
-  Label,
-  RealmIcon,
-} from '@cardstack/boxel-ui/components';
+import { Button, Header, Label } from '@cardstack/boxel-ui/components';
+
 import { cn } from '@cardstack/boxel-ui/helpers';
 import type { Icon } from '@cardstack/boxel-ui/icons';
+
+import CardContainer from '@cardstack/host/components/card-container';
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import type RealmService from '@cardstack/host/services/realm';
@@ -45,6 +43,10 @@ const BaseContainerHeader: TemplateOnlyComponent<BaseContainerHeaderSignature> =
         --boxel-header-padding: var(--boxel-sp-5xs) var(--boxel-sp-xs);
         --boxel-header-background-color: var(--boxel-300);
         --boxel-header-text-color: var(--boxel-dark);
+        /* the teal ring cannot be seen on this gray header, and the
+           container clips a ring drawn outside a button in it */
+        --ring: var(--boxel-dark);
+        --host-outline-offset: -2px;
         font: 500 var(--boxel-font-xs);
         letter-spacing: var(--boxel-lsp-xl);
         text-transform: uppercase;

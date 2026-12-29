@@ -26,6 +26,9 @@ export function readComputeVia(
     return ctx.marker('platform-name-not-static', node);
   }
   if (node.type === 'TaggedTemplateExpression') {
+    if (isAlias(node.tag, ctx)) {
+      return ctx.marker('bxl-string-form', node);
+    }
     let withRefs = withOf(node.tag, ctx);
     if (withRefs === undefined) {
       return ctx.marker('js-compute', value);
@@ -39,7 +42,7 @@ export function readComputeVia(
     return formula('tag', rawText(node.quasi), withRefs, undefined, node);
   }
   if (node.type === 'CallExpression') {
-    if (isStringFormCallee(node.callee, ctx)) {
+    if (isAlias(node.callee, ctx)) {
       return ctx.marker('bxl-string-form', node);
     }
     let withRefs = withOf(node.callee, ctx);
@@ -152,17 +155,9 @@ function withOf(
         : undefined;
     let ref =
       key !== undefined && property.type === 'ObjectProperty'
-        ? ctx.refOf(unwrap(property.value))
+        ? helperRefOf(unwrap(property.value), ctx)
         : undefined;
-    // Only an imported helper is in scope: a named import, or ns.name on a
-    // namespace import (ADR 066 §1.8). A helper is exported under its def
-    // name, so a default import can't name one.
-    if (
-      key === undefined ||
-      !ref ||
-      ref.kind === 'local' ||
-      (ref.kind === 'import' && ref.imported === 'default')
-    ) {
+    if (key === undefined || !ref) {
       return ctx.marker('with-not-literal', object);
     }
     refs[key] = ref;
@@ -170,8 +165,19 @@ function withOf(
   return refs;
 }
 
-// `bxl('…')` and the `expression` and `expr` aliases.
-function isStringFormCallee(callee: t.Node, ctx: ReaderContext): boolean {
+// A helper a formula may pass: a named import, ns.name on a namespace import,
+// or one of the module's own (ADR 066 §1.8). A helper is exported under its def
+// name, so a default import can't name one.
+function helperRefOf(node: t.Node, ctx: ReaderContext): Ref | undefined {
+  let ref = ctx.refOf(node);
+  return ref?.kind === 'namespace' ||
+    (ref?.kind === 'import' && ref.imported !== 'default')
+    ? ref
+    : ctx.localHelper(node);
+}
+
+// The `expression` and `expr` aliases of `bxl`, called or used as a tag.
+function isAlias(callee: t.Node, ctx: ReaderContext): boolean {
   let name = ctx.platform.of(callee);
   return (
     name?.module === 'bxl' &&
@@ -234,5 +240,7 @@ export type HelperLiteral =
       defName: string;
     };
 
-// The literal's first `def`, after any blank or `#` comment lines.
-const DEF_NAME = /^(?:\s*(?:#[^\n]*)?\n)*\s*def\s+([A-Za-z_][A-Za-z0-9_]*)/;
+// The literal's first `def`, after any whitespace and `#` comments. The two
+// alternatives can't match the same text, so a literal with no `def` fails in
+// linear time.
+const DEF_NAME = /^(?:\s|#[^\n]*(?:\n|$))*def\s+([A-Za-z_][A-Za-z0-9_]*)/;

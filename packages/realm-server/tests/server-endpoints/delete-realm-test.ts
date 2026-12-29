@@ -226,6 +226,12 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     await insertRealmFileMeta(realmURL, sourceFileMetaPath);
     await insertRealmFileMeta(publishedRealmURL, publishedFileMetaPath);
     await insertRealmFileMeta(unrelatedRealmURL, unrelatedFileMetaPath);
+    for (let url of [realmURL, publishedRealmURL, unrelatedRealmURL]) {
+      await context.dbAdapter.execute(
+        `INSERT INTO module_transpile_cache (realm_url, canonical_path, body) VALUES ($1, $2, 'compiled') ON CONFLICT DO NOTHING`,
+        { bind: [url, `${url}person.gts`] },
+      );
+    }
 
     let existingSourceRealmVersionRows = await context.dbAdapter.execute(
       `SELECT * FROM realm_generations WHERE realm_url = '${realmURL}'`,
@@ -552,6 +558,18 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       unrelatedRealmFileMetaRows.length,
       1,
       'unrelated realm rows remain in realm_file_meta',
+    );
+
+    let transpiledRealms = (
+      await context.dbAdapter.execute(
+        `SELECT DISTINCT realm_url FROM module_transpile_cache WHERE realm_url IN ($1, $2, $3)`,
+        { bind: [realmURL, publishedRealmURL, unrelatedRealmURL] },
+      )
+    ).map(({ realm_url }) => realm_url);
+    assert.deepEqual(
+      transpiledRealms,
+      [unrelatedRealmURL],
+      'module_transpile_cache keeps only the unrelated realm rows',
     );
 
     let pendingSourceJobs = await context.dbAdapter.execute(

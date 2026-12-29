@@ -7,7 +7,9 @@
 // No assertion touches a computed style: the component's own `<style scoped>`
 // is inert in this harness.
 import { module, test } from 'qunit';
-import { render, click } from '@ember/test-helpers';
+import { render, click, settled } from '@ember/test-helpers';
+import { tracked } from '@glimmer/tracking';
+import { htmlSafe } from '@ember/template';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { SegmentedControl } from './segmented-control';
 import type { SegmentOption } from './segmented-control';
@@ -284,5 +286,61 @@ module('Pretui | components/segmented-control', function (hooks) {
     assert.strictEqual(labels[0]?.getAttribute('title'), 'Grid', 'the hidden label is the title');
     assert.ok(labels[0]?.querySelector('[data-hidden]'));
     assert.notOk(labels[1]?.querySelector('[data-hidden]'), 'no icon, so the label stays');
+  });
+
+  test('focus stays on its option when @options is replaced', async function (assert) {
+    class State {
+      @tracked options = VIEWS;
+    }
+    let state = new State();
+    await render(<template><SegmentedControl @options={{state.options}} @value='list' /></template>);
+    let focused = inputs()[1]!;
+    focused.focus();
+
+    state.options = state.options.map((option) => ({ ...option }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'equal options in new objects');
+
+    state.options = [{ ...state.options[2]! }, { ...state.options[1]! }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the options around it reordered and removed');
+    assert.deepEqual(inputs().map((input) => [input.value, input.checked]), [[state.options[0]!.value, false], [state.options[1]!.value, true]]);
+
+    state.options = [...state.options, { ...state.options[1]! }];
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'a second option with the same value');
+    assert.strictEqual(inputs().length, 3, 'which still draws its own row');
+
+    state.options = state.options.slice(0, 2).map((option) => ({ ...option, disabled: true }));
+    await settled();
+    assert.strictEqual(document.activeElement, focused, 'the selection becoming disabled');
+  });
+
+  test('a declined pick is undone when the caller overrides the role', async function (assert) {
+    await render(<template><SegmentedControl @options={{VIEWS}} @value='grid' role='group' /></template>);
+    await click(inputs()[1]!);
+    assert.deepEqual(inputs().map((radio) => radio.checked), [true, false, false]);
+  });
+
+  test('the pill follows the active segment when a label before it grows and the control does not', async function (assert) {
+    class State {
+      @tracked options = VIEWS;
+    }
+    let state = new State();
+    // the control has a width of its own, so only the labels move
+    const FIXED = htmlSafe('display: flex; width: 40rem');
+    await render(
+      <template><SegmentedControl @options={{state.options}} @value='list' style={{FIXED}} /></template>,
+    );
+    let pillX = () => parseFloat(root().style.getPropertyValue('--pretui-highlight-x'));
+    let activeX = () => (root().querySelector('[data-state="active"]') as HTMLElement).offsetLeft;
+    let [x, width] = [pillX(), root().offsetWidth];
+    assert.strictEqual(x, activeX(), 'the pill starts on the active segment');
+
+    state.options = [{ value: 'grid', label: 'A much longer label' }, VIEWS[1]!, VIEWS[2]!];
+    await settled();
+    assert.strictEqual(root().offsetWidth, width, 'the control keeps its width');
+    assert.true(activeX() > x, 'the active segment moved');
+    assert.strictEqual(pillX(), activeX(), 'and the pill moved with it');
   });
 });

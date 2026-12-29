@@ -1,6 +1,7 @@
 // Pretui — Scroller: a scroll container with edge fades or shadows that show more content is there.
 import Component from '@glimmer/component';
 import { modifier } from 'ember-modifier';
+import { watchContentSize } from '../internal/structure-scroll';
 
 // ── Scroller ─────────────────────────────────────────────────────────────
 
@@ -61,50 +62,12 @@ const scrollEdges = modifier(
     };
 
     element.addEventListener('scroll', update, { passive: true });
-    // Content can change size without a scroll ever happening — a lazy image
-    // landing, a theme change altering the type scale. Observing the viewport
-    // AND its content covers both directions. Content inserted later can grow
-    // the scroll extent while every observed box keeps its size (a slide
-    // appended to a full-width flex track), so DOM changes re-measure too and
-    // hand new direct children to the resize observer.
-    // observer callbacks coalesce into one measurement per frame; the frame
-    // is owned here and cancelled on teardown
-    let frame: number | undefined;
-    let schedule = () => {
-      if (frame !== undefined) {
-        return;
-      }
-      frame = requestAnimationFrame(() => {
-        frame = undefined;
-        update();
-      });
-    };
-    let observer = new ResizeObserver(schedule);
-    let observeChildren = () => {
-      for (let child of Array.from(element.children)) {
-        observer.observe(child);
-      }
-    };
-    observer.observe(element);
-    observeChildren();
-    let mutations = new MutationObserver(() => {
-      observeChildren();
-      schedule();
-    });
-    mutations.observe(element, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
+    let unwatch = watchContentSize(element, update);
     update();
 
     return () => {
       element.removeEventListener('scroll', update);
-      observer.disconnect();
-      mutations.disconnect();
-      if (frame !== undefined) {
-        cancelAnimationFrame(frame);
-      }
+      unwatch();
     };
   },
 );

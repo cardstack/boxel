@@ -613,7 +613,7 @@ export default class ProfileEmail extends Component<Signature> {
       }
     }
 
-    let emailAdded = false;
+    let emailAdded: boolean;
     try {
       let result = await this.passwordFields!.submit({
         operation: 'add-threepid',

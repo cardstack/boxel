@@ -97,6 +97,7 @@ class RealmSyncer extends RealmSyncBase {
       throw new Error(
         'Cannot proceed with sync: Authentication or access failed. ' +
           'Please check your credentials and realm permissions.',
+        { cause: error },
       );
     }
     console.log('Realm access verified');

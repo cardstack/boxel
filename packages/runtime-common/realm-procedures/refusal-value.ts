@@ -30,8 +30,8 @@ export type RefusalKind = (typeof REFUSAL_KINDS)[number];
 // refusals the realm's permission check makes; the next seven are the OAuth
 // admission's refusals in the order they are checked (lookup, route map,
 // scope, ceiling, assume-user); then a target that is malformed or not there;
-// then the three a procedure's work refuses of what the call asked, and a
-// card write's own refusal; then the three that end a call for want of something the realm needs, not for want
+// then the three a procedure's work refuses of what the call asked, a card
+// write's own refusal, and an atomic batch's; then the three that end a call for want of something the realm needs, not for want
 // of permission: its index, and the anonymous budget; then the two a search
 // makes of the query it was sent, and the one a capability check makes of
 // its questions. A reason is always the decision's own:
@@ -52,6 +52,10 @@ export type RefusalReason =
   // An automation run asked to remove a file in a realm it may only read,
   // which has no overlay to stage the removal in. Nothing was staged.
   | { code: 'run-write-not-staged' }
+  // A call to a route only an automation run may call
+  // (`RouteOptions.admitsOnlyRuns`) that is no such run. `title` is the
+  // error's title where the route's answer carries one.
+  | { code: 'not-a-run'; title?: string }
   // An OAuth token sent in the query string or a form body (RFC 6750 §2).
   | { code: 'token-not-in-header' }
   // A form body too large to look through for a token.
@@ -110,6 +114,11 @@ export type RefusalReason =
   // the refusal at the status the write chose, in the form the route
   // answers it in.
   | { code: 'file-write-refused'; error: FileWriteError }
+  // An atomic batch the realm refused, as the batch decided it: a path an
+  // `add` found already holding a file, an `update` of a path holding none, a
+  // reserved path, a malformed batch, the policy gate's refusal, a card the
+  // write couldn't store. Nothing in the batch was written.
+  | { code: 'atomic-write-refused'; refused: AtomicWriteRefusal }
   // An automation run asked for a report on the whole realm from the index
   // after staging files there (ADR 027 §1.3): the index holds only what the
   // realm made from its committed files, so the report would describe files
@@ -136,6 +145,12 @@ export type RefusalReason =
   // caller. Answered as the JSON:API error it is, at its status, so a client
   // reads its `code`.
   | { code: 'operation-refused'; error: OperationError }
+  // An operations batch's own refusal, as the batch worded it: a malformed
+  // envelope, an entry no grant admits, an entry refused while staging or at
+  // the write lock, a write in a read-only batch. Answered as the errors
+  // document the operations envelope answers with, at its status, never
+  // cached, and saying when to come back for a limit.
+  | { code: 'operations-refused'; error: OperationError }
   // A search whose query or rendering is malformed, answered with the search
   // error body and the refusal's message.
   | { code: 'invalid-query' }
@@ -146,6 +161,14 @@ export type RefusalReason =
   // A lint whose source is empty, or only whitespace: there is nothing to
   // lint. Answered 400, as the lint route words its own answers.
   | { code: 'empty-lint-source' }
+  // An automation view's query that names no automation, or names one
+  // badly. Answered 400 with the message, as the automation views word
+  // their own answers.
+  | { code: 'invalid-automation-query' }
+  // A run route's own refusal of what the run asked, once Clear admitted
+  // it: a commit the realm won't take, a log request too large or
+  // malformed. Answered as the JSON:API error it is, at its status.
+  | { code: 'run-refused'; error: RunRefusal }
   // A connect session (ADR 052) the realm no longer accepts. `connectStatus`
   // tells the site whether the visitor signs in again or is signed out.
   | {
@@ -170,6 +193,16 @@ export interface CardWriteError {
   id?: string;
   lid?: string;
   included?: Record<string, unknown>;
+}
+
+// A run route's refusal (`run-refused`): its status, the stable `code` a
+// run reads, and what it says, with a title where the route's answer carries
+// one.
+export interface RunRefusal {
+  status: number;
+  code: string;
+  title?: string;
+  detail: string;
 }
 
 // A file write's refusal (`file-write-refused`), in one of the three forms
@@ -197,6 +230,31 @@ export type FileWriteError =
     }
   | { as: 'text'; status: number; detail: string };
 
+// An atomic batch's refusal (`atomic-write-refused`), in the words the
+// `/_atomic` route answers it with:
+// - `errors`: a JSON:API errors document at `status`, each error as the batch
+//   worded it. `alreadyExists` names the paths an `add` found already
+//   holding a file.
+// - `card-error`: a card error the write raised, answered as the realm's
+//   error document for it (`body`), with its status, title and, for a
+//   refusal that says when to come back, `retryAfterSeconds`.
+// - `run-not-running`: an automation run whose row no longer lets it write.
+export type AtomicWriteRefusal =
+  | {
+      as: 'errors';
+      status: number;
+      errors: Record<string, unknown>[];
+      alreadyExists?: string[];
+    }
+  | {
+      as: 'card-error';
+      status: number;
+      title?: string;
+      body: Record<string, unknown>;
+      retryAfterSeconds?: number;
+    }
+  | { as: 'run-not-running' };
+
 export type RefusalReasonCode = RefusalReason['code'];
 
 export const REFUSAL_REASON_CODES = [
@@ -205,6 +263,7 @@ export const REFUSAL_REASON_CODES = [
   'archived',
   'not-a-direct-writer',
   'run-write-not-staged',
+  'not-a-run',
   'token-not-in-header',
   'form-body-too-large',
   'token-refused',
@@ -220,15 +279,19 @@ export const REFUSAL_REASON_CODES = [
   'too-early',
   'card-write-refused',
   'file-write-refused',
+  'atomic-write-refused',
   'run-staged',
   'index-unavailable',
   'rate-limited',
   'count-unavailable',
   'overloaded',
   'operation-refused',
+  'operations-refused',
   'invalid-query',
   'invalid-capability-check',
   'empty-lint-source',
+  'invalid-automation-query',
+  'run-refused',
   'connect-session-dead',
   'render-credential-unavailable',
 ] as const satisfies readonly RefusalReasonCode[];

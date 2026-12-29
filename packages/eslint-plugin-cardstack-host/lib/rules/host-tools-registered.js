@@ -171,7 +171,7 @@ function listCommandModules(commandsDir) {
     .filter((filename) => filename.endsWith('.ts') && filename !== 'index.ts')
     .map((filename) => {
       const fullPath = path.join(commandsDir, filename);
-      let requiresHostClass = false;
+      let requiresHostClass;
 
       try {
         const source = fs.readFileSync(fullPath, 'utf8');

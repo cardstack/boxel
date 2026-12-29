@@ -173,6 +173,7 @@ export class SynapseAuthProvider implements vscode.AuthenticationProvider {
               ? connectionError.message
               : String(connectionError)
           }`,
+          { cause: connectionError },
         );
       }
 
@@ -288,6 +289,7 @@ export class SynapseAuthProvider implements vscode.AuthenticationProvider {
           `Authentication failed: ${
             error instanceof Error ? error.message : String(error)
           }`,
+          { cause: error },
         );
       }
     } catch (error) {

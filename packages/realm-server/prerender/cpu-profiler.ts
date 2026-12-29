@@ -159,7 +159,7 @@ export async function profileWindow(
   });
 
   let client: CDPSession | undefined;
-  let startedAt = 0;
+  let startedAt: number;
   try {
     client = await page.createCDPSession();
     await client.send('Profiler.enable');

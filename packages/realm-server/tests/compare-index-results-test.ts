@@ -11,6 +11,7 @@ import {
 import type { IndexVisitOutput } from '@cardstack/runtime-common/index-runner/index-visit-producer';
 import { assertRowParity } from '@cardstack/runtime-common/helpers/row-parity';
 import type { BrokenLinkSummary } from '@cardstack/runtime-common';
+import { runNativeJq } from '@cardstack/bxl';
 
 const realm = 'http://test-realm/';
 const personModule = `${realm}person`;
@@ -166,6 +167,139 @@ module(basename(import.meta.filename), function () {
           path: 'data.relationships.friend.links.self',
         },
       ]);
+    });
+
+    test('a link the browser spelled by its loaded target is an allowed difference', function (assert) {
+      let catalog = 'https://catalog.test/catalog/';
+      let result = (id: string, self: string | null) =>
+        cardResult({
+          serialized: {
+            data: {
+              id,
+              type: 'card',
+              relationships: { 'cardInfo.theme': { links: { self } } },
+              meta: { realmURL: id.startsWith(realm) ? realm : catalog },
+            },
+          },
+        });
+      let compareLinks = (
+        id: string,
+        browser: string | null,
+        node: string | null,
+      ) =>
+        compareIndexResults(result(id, browser), result(id, node), {
+          ...options,
+          unresolveURL: (url) => url.replace(catalog, '@cardstack/catalog/'),
+        });
+      let inPrefix = '@cardstack/catalog/cards/one';
+      let inURL = `${realm}cards/one`;
+      let dark = '@cardstack/catalog/themes/dark';
+      for (let [id, browser, node] of [
+        [inPrefix, dark, '../themes/dark'],
+        [inPrefix, dark, '../themes/dark.json'],
+        [inPrefix, dark, `${dark}.json`],
+        [inPrefix, '@cardstack/catalog/a.json', '../a.json'],
+        [inURL, dark, `${catalog}themes/dark`],
+        // The spelling Node keeps for a file that holds the full URL.
+        [inPrefix, dark, `${catalog}themes/dark`],
+        [inURL, '../themes/dark', '../themes/dark.json'],
+      ]) {
+        assert.deepEqual(
+          compareLinks(id, browser, node),
+          {
+            verdict: 'match',
+            differences: [
+              {
+                column: 'pristine_doc',
+                path: 'data.relationships["cardInfo.theme"].links.self',
+                code: 'loaded-link-spelling',
+              },
+            ],
+          },
+          `${browser} for ${node}`,
+        );
+      }
+      for (let [id, browser, node] of [
+        [inPrefix, dark, '../themes/light'],
+        [inPrefix, dark, './themes/dark'],
+        // The right card, spelled as the Node result never does.
+        [inPrefix, dark, './../themes/dark'],
+        [inPrefix, dark, '$REALM/themes/dark'],
+        [inURL, `${realm}themes/dark`, `${realm}themes/dark.json`],
+        // The Node result never spells a link by its target's id itself.
+        [inPrefix, '../themes/dark', dark],
+        [inURL, '../themes/dark', `${realm}themes/dark`],
+        [inURL, '../themes/dark.json', '../themes/dark'],
+        [inPrefix, dark, null],
+        [inPrefix, null, '../themes/dark'],
+      ]) {
+        let { verdict, differences } = compareLinks(id!, browser, node);
+        assert.strictEqual(verdict, 'mismatch', `${browser} for ${node}`);
+        assert.strictEqual(differences[0].code, undefined);
+      }
+    });
+
+    test('the id a search doc holds for a link it does not expand may be spelled by the loaded target', function (assert) {
+      let catalog = 'https://catalog.test/catalog/';
+      let dark = '@cardstack/catalog/themes/dark';
+      let compareThemes = (
+        browser: unknown,
+        node: unknown,
+        unexpandedLinks = ['cardInfo.theme'],
+      ) =>
+        compareIndexResults(
+          cardResult({ searchDoc: { cardInfo: { theme: browser } } }),
+          {
+            ...cardResult({ searchDoc: { cardInfo: { theme: node } } }),
+            unexpandedLinks,
+          },
+          {
+            ...options,
+            unresolveURL: (url) => url.replace(catalog, '@cardstack/catalog/'),
+          },
+        );
+      for (let [browser, node] of [
+        [dark, `${catalog}themes/dark`],
+        [dark, `${dark}.json`],
+        [`${realm}a`, `${realm}a.json`],
+      ]) {
+        assert.deepEqual(
+          compareThemes({ id: browser }, { id: node }),
+          {
+            verdict: 'match',
+            differences: [
+              {
+                column: 'search_doc',
+                path: 'cardInfo.theme.id',
+                code: 'loaded-link-spelling',
+              },
+            ],
+          },
+          `${browser} for ${node}`,
+        );
+      }
+      for (let [browser, node] of [
+        [{ id: dark }, { id: `${catalog}themes/light` }],
+        // The browser writes the target's own id or the card's spelling, and
+        // the Node result the card's.
+        [{ id: `${catalog}themes/dark` }, { id: dark }],
+        [{ id: `${realm}a.json` }, { id: `${realm}a` }],
+        // An expanded target has one spelling.
+        [
+          { id: dark, name: 'Dark' },
+          { id: `${dark}.json`, name: 'Dark' },
+        ],
+      ]) {
+        let { verdict, differences } = compareThemes(browser, node);
+        assert.strictEqual(verdict, 'mismatch', JSON.stringify(node));
+        assert.strictEqual(differences[0].code, undefined);
+      }
+      assert.strictEqual(
+        compareThemes({ id: `${realm}a` }, { id: `${realm}a.json` }, [])
+          .verdict,
+        'mismatch',
+        'data shaped like a link that is not one',
+      );
     });
 
     test('a key that is not an identifier is quoted in the path', function (assert) {
@@ -380,6 +514,37 @@ module(basename(import.meta.filename), function () {
       });
     });
 
+    test('the Node dep on the target of a broken link it adds is extra-broken-links', function (assert) {
+      let browser = cardResult();
+      let depOn = (id: string) =>
+        cardResult({
+          brokenLinks: [unloaded],
+          deps: [...browser.deps, `${id}.json`],
+        });
+      assert.deepEqual(compare(browser, depOn(unloaded.reference)), {
+        verdict: 'match',
+        differences: [
+          {
+            column: 'deps',
+            path: '',
+            url: `${unloaded.reference}.json`,
+            code: 'extra-broken-links',
+          },
+          {
+            column: 'diagnostics.brokenLinks',
+            path: 'bestFriend',
+            url: unloaded.reference,
+            code: 'extra-broken-links',
+          },
+        ],
+      });
+      assert.strictEqual(
+        compare(browser, depOn(`${realm}Person/7`)).verdict,
+        'mismatch',
+        'a dep on any other card',
+      );
+    });
+
     test('a broken link whose target the browser loaded is a mismatch', function (assert) {
       let loadedTarget = {
         fieldName: 'friend',
@@ -576,6 +741,15 @@ module(basename(import.meta.filename), function () {
           ],
         },
       );
+      assert.deepEqual(
+        compare(browser, {
+          ...nulled,
+          searchDoc: {},
+          nulledFields: reported,
+        }).differences.map((d) => d.code),
+        ['fallback-null', 'fallback-null'],
+        'a search doc may leave the value out',
+      );
       assert.strictEqual(
         compare(browser, nulled).verdict,
         'mismatch',
@@ -689,6 +863,298 @@ module(basename(import.meta.filename), function () {
           },
         ).verdict,
         'match',
+      );
+    });
+  });
+
+  module('undefined reads', function () {
+    // The card's file omits `tax` and `lastName`. A JavaScript computeVia
+    // reads an omitted field as `undefined`, and its translation reads it as
+    // `null`.
+    let stored = { price: 5, firstName: 'Ada' };
+    let fromFile = stored as typeof stored & {
+      tax?: number;
+      lastName?: string;
+    };
+    // The JavaScript bodies, `this.price + this.tax` and
+    // `` `${this.firstName} ${this.lastName}` ``, stored as JSON.
+    let javascript = JSON.parse(
+      JSON.stringify({
+        total: fromFile.price + (fromFile.tax as number),
+        fullName: `${fromFile.firstName} ${fromFile.lastName}`,
+      }),
+    );
+    // Their translations, run over the file's fields.
+    let bxl = {
+      total: runNativeJq('js_add(.price; .tax)', stored).outputs[0],
+      fullName: runNativeJq(
+        'js_add(js_add(js_string(.firstName); " "); js_string(.lastName))',
+        stored,
+      ).outputs[0],
+    };
+    let resultWith = (computed: Record<string, unknown>) =>
+      cardResult({
+        serialized: { data: { attributes: { ...stored, ...computed } } },
+        searchDoc: { ...stored, ...computed },
+      });
+
+    test('the JavaScript and its translation differ on an omitted string and number field', function (assert) {
+      assert.deepEqual(javascript, { total: null, fullName: 'Ada undefined' });
+      assert.deepEqual(bxl, { total: 5, fullName: 'Ada null' });
+    });
+
+    test('a read through an empty link differs the same way and is undefined-read', function (assert) {
+      // `` `by ${this.author?.name}` `` with no author, and its translation.
+      let noAuthor = { author: null } as { author: { name: string } | null };
+      let javascriptByline = `by ${noAuthor.author?.name}`;
+      let bxlByline = runNativeJq(
+        'js_add("by "; js_string(.author.name))',
+        noAuthor,
+      ).outputs[0];
+      assert.deepEqual(
+        [javascriptByline, bxlByline],
+        ['by undefined', 'by null'],
+      );
+      assert.strictEqual(
+        compare(resultWith({ byline: javascriptByline }), {
+          ...resultWith({ byline: bxlByline }),
+          undefinedReads: ['byline'],
+        }).verdict,
+        'match',
+      );
+    });
+
+    test('a difference in a computed field that read an omitted field is undefined-read', function (assert) {
+      let comparison = compare(resultWith(javascript), {
+        ...resultWith(bxl),
+        undefinedReads: ['total', 'fullName'],
+      });
+      assert.deepEqual(comparison, {
+        verdict: 'match',
+        differences: [
+          {
+            column: 'pristine_doc',
+            path: 'data.attributes.fullName',
+            code: 'undefined-read',
+          },
+          {
+            column: 'pristine_doc',
+            path: 'data.attributes.total',
+            code: 'undefined-read',
+          },
+          {
+            column: 'search_doc',
+            path: 'fullName',
+            code: 'undefined-read',
+          },
+          { column: 'search_doc', path: 'total', code: 'undefined-read' },
+        ],
+      });
+      assert.strictEqual(
+        compare(resultWith(javascript), resultWith(bxl)).verdict,
+        'mismatch',
+        'without the Node producer reporting the reads, the same values are a mismatch',
+      );
+      assert.deepEqual(
+        compare(resultWith(javascript), {
+          ...resultWith(bxl),
+          undefinedReads: ['total'],
+        }).differences.filter((d) => !d.code),
+        [
+          { column: 'pristine_doc', path: 'data.attributes.fullName' },
+          { column: 'search_doc', path: 'fullName' },
+        ],
+        'only the reported fields are allowed to differ',
+      );
+    });
+
+    test('covers a reported field and its value, not a field whose name extends it', function (assert) {
+      let comparison = compare(
+        resultWith({
+          summary: { label: 'undefined units', count: null },
+          summaryNote: 'a',
+        }),
+        {
+          ...resultWith({
+            summary: { label: 'null units', count: 2 },
+            summaryNote: 'b',
+          }),
+          undefinedReads: ['summary'],
+        },
+      );
+      assert.deepEqual(
+        comparison.differences
+          .filter((d) => d.column === 'search_doc')
+          .map(({ path, code }) => [path, code ?? null]),
+        [
+          ['summary.count', 'undefined-read'],
+          ['summary.label', 'undefined-read'],
+          ['summaryNote', null],
+        ],
+      );
+      assert.strictEqual(comparison.verdict, 'mismatch');
+    });
+
+    test('names a computed in every containsMany element once, without indices', function (assert) {
+      let browser = resultWith({
+        items: [{ total: 7 }, { total: null }],
+        tags: ['red', 'undefined'],
+      });
+      let node = resultWith({
+        items: [{ total: 7 }, { total: 5 }],
+        tags: ['red', 'null'],
+      });
+      assert.deepEqual(
+        compare(browser, {
+          ...node,
+          undefinedReads: ['items.total', 'tags'],
+        }),
+        {
+          verdict: 'match',
+          differences: [
+            {
+              column: 'pristine_doc',
+              path: 'data.attributes.items[1].total',
+              code: 'undefined-read',
+            },
+            {
+              column: 'pristine_doc',
+              path: 'data.attributes.tags[1]',
+              code: 'undefined-read',
+            },
+            {
+              column: 'search_doc',
+              path: 'items[1].total',
+              code: 'undefined-read',
+            },
+            {
+              column: 'search_doc',
+              path: 'tags[1]',
+              code: 'undefined-read',
+            },
+          ],
+        },
+      );
+    });
+
+    test('allows only the differences undefined and null make', function (assert) {
+      let verdict = (browserValue: unknown, nodeValue: unknown) =>
+        compare(resultWith({ total: browserValue }), {
+          ...resultWith({ total: nodeValue }),
+          undefinedReads: ['total'],
+        }).verdict;
+      assert.strictEqual(verdict(null, 12), 'match', 'NaN stored as null');
+      assert.strictEqual(verdict(NaN, 12), 'match', 'NaN before it is stored');
+      assert.strictEqual(
+        verdict('Tax: undefined', 'Tax: null'),
+        'match',
+        '"undefined" printed where BXL printed "null"',
+      );
+      assert.strictEqual(
+        verdict(false, true),
+        'match',
+        'a comparison with undefined is false',
+      );
+      assert.strictEqual(
+        verdict('Tax: undefined', 'Tax: 0'),
+        'mismatch',
+        'text that differs elsewhere',
+      );
+      assert.strictEqual(verdict(3, 5), 'mismatch', 'a different number');
+      assert.strictEqual(
+        verdict(true, false),
+        'mismatch',
+        'a comparison that was true in JavaScript',
+      );
+      assert.strictEqual(
+        verdict('undefined: undefined', 'undefined: null'),
+        'match',
+        'text that held the word undefined',
+      );
+      assert.strictEqual(
+        verdict('(a+b)* undefined', '(a+b)* null'),
+        'match',
+        'text with regular-expression characters',
+      );
+      assert.strictEqual(
+        verdict(null, 'Xnull'),
+        'mismatch',
+        'text where JavaScript gave null, which no arithmetic produced',
+      );
+      assert.strictEqual(
+        verdict(null, [1, 2]),
+        'mismatch',
+        'a list where JavaScript gave null',
+      );
+      for (let [browserText, nodeText] of [
+        ['Tax: NaN', 'Tax: 5'],
+        ['$NaN', '$0.00'],
+        ['NaN', '-1,234,567.5'],
+        ['NaN', '1e+21'],
+        ['NaN,NaN', '1,200'],
+        ['NaN,NaN', '1,234,567'],
+        ['undefined: NaN', 'null: 0'],
+        ['NaN of NaN', 'NaN of 3'],
+      ]) {
+        assert.strictEqual(
+          verdict(browserText, nodeText),
+          'match',
+          `"${browserText}" where BXL printed "${nodeText}"`,
+        );
+      }
+      for (let [browserText, nodeText] of [
+        ['Tax: NaN', 'Cost: 5'],
+        ['Tax: NaN', 'Tax: null'],
+        ['Tax: NaN', 'Tax: '],
+        ['Tax: NaN', 'Tax: 5 due'],
+        ['Tax: 5', 'Tax: NaN'],
+        ['NaN', '1,23'],
+        ['NaN', '1.2.3'],
+      ]) {
+        assert.strictEqual(
+          verdict(browserText, nodeText),
+          'mismatch',
+          `"${browserText}" where BXL printed "${nodeText}"`,
+        );
+      }
+      assert.strictEqual(
+        verdict(
+          Array(5000).fill('NaN').join(),
+          `${Array(5000).fill('100').join()}!`,
+        ),
+        'mismatch',
+        'a long list of numbers with one difference at its end',
+      );
+    });
+
+    test('a reported computed the browser left out and BXL set to null is undefined-read', function (assert) {
+      assert.deepEqual(
+        compare(resultWith({}), {
+          ...resultWith({ nickname: null }),
+          undefinedReads: ['nickname'],
+        }).differences,
+        [
+          {
+            column: 'pristine_doc',
+            path: 'data.attributes.nickname',
+            nullVersusAbsent: true,
+            code: 'undefined-read',
+          },
+          {
+            column: 'search_doc',
+            path: 'nickname',
+            nullVersusAbsent: true,
+            code: 'undefined-read',
+          },
+        ],
+      );
+      assert.strictEqual(
+        compare(resultWith({ nickname: null }), {
+          ...resultWith({}),
+          undefinedReads: ['nickname'],
+        }).verdict,
+        'mismatch',
+        'null in the browser and absent in BXL is not this divergence',
       );
     });
   });
@@ -850,6 +1316,150 @@ module(basename(import.meta.filename), function () {
             },
           ],
         },
+      );
+    });
+
+    test('differences in a result that read a target with an error row are set aside', function (assert) {
+      let reference = `${realm}Person/bad`;
+      let brokenAs = (kind: 'error' | 'not-found') =>
+        cardResult({ brokenLinks: [{ fieldName: 'friend', reference, kind }] });
+      let { verdict, differences } = compare(brokenAs('not-found'), {
+        ...brokenAs('error'),
+        errorRowReads: [{ id: reference, fields: ['friend'] }],
+      });
+      assert.strictEqual(verdict, 'superseded');
+      assert.true(differences.some(({ code }) => code === 'error-row-read'));
+      assert.strictEqual(
+        compare(brokenAs('not-found'), {
+          ...cardResult(),
+          errorRowReads: [],
+        }).verdict,
+        'mismatch',
+      );
+      assert.strictEqual(
+        compare(brokenAs('error'), {
+          ...brokenAs('error'),
+          errorRowReads: [{ id: reference, fields: ['friend'] }],
+        }).verdict,
+        'match',
+        'a result that agrees still matches',
+      );
+    });
+
+    test('only the differences that trace to a target with an error row are set aside', function (assert) {
+      let id = `${realm}Person/bad`;
+      let base = cardResult();
+      let document = (attributes: Record<string, unknown>) => {
+        let { data } = base.serialized as { data: Record<string, any> };
+        return {
+          data: { ...data, attributes: { ...data.attributes, ...attributes } },
+        };
+      };
+      let browser = cardResult({
+        serialized: document({ pets: [{ owner: 'Bad' }] }),
+        searchDoc: {
+          ...(base.searchDoc as object),
+          friend: { id, name: 'Bad' },
+          pets: [{ owner: 'Bad' }],
+        },
+        deps: [...base.deps, `${id}.json`, `${realm}Person/of-bad.json`],
+      });
+      let node = (name: string) => ({
+        ...cardResult({
+          serialized: document({ pets: [{ owner: null }] }),
+          searchDoc: {
+            ...(base.searchDoc as object),
+            name,
+            friend: { id },
+            pets: [{ owner: null }],
+          },
+          brokenLinks: [
+            { fieldName: 'friend', reference: id, kind: 'error' as const },
+          ],
+          deps: [...base.deps, `${id}.json`],
+        }),
+        errorRowReads: [{ id, fields: ['friend', 'pets[0].owner'] }],
+      });
+      let traced = compare(browser, node('Mango'));
+      assert.strictEqual(traced.verdict, 'superseded');
+      assert.deepEqual(
+        traced.differences.map(({ column, path, url, code }) => [
+          column,
+          url ?? path,
+          code,
+        ]),
+        [
+          ['pristine_doc', 'data.attributes.pets[0].owner', 'error-row-read'],
+          ['search_doc', 'friend.name', 'error-row-read'],
+          ['search_doc', 'pets[0].owner', 'error-row-read'],
+          ['deps', `${realm}Person/of-bad.json`, 'error-row-read'],
+          ['diagnostics.brokenLinks', id, 'error-row-read'],
+        ],
+      );
+      let { verdict, differences } = compare(browser, node('Other'));
+      assert.strictEqual(verdict, 'mismatch', 'a field that read no such card');
+      assert.deepEqual(
+        differences.filter(({ code }) => !code),
+        [{ column: 'search_doc', path: 'name' }],
+      );
+    });
+
+    test('what a link nothing read was checked against explains only a difference in that link', function (assert) {
+      let id = `${realm}Person/bad`;
+      let brokenAs = (kind: 'error' | 'not-found') =>
+        cardResult({
+          brokenLinks: [{ fieldName: 'friend', reference: id, kind }],
+          visitStartedAt: 5000,
+          indexedAt: 5000,
+          generation: 7,
+        });
+      let sameRealm = (generation: number, writtenAt: number) => ({
+        row: { inIndexingRealm: true, generation, writtenAt },
+      });
+      let otherRealm = (writtenAt: number) => ({
+        row: { inIndexingRealm: false, generation: 99, writtenAt },
+      });
+      for (let [check, code] of [
+        [{ reason: 'error-row' }, 'error-row-read'],
+        [{ reason: 'unreadable-under-policy' }, 'unreadable-under-policy'],
+        [{ offSnapshot: true }, 'off-snapshot-read'],
+        [sameRealm(8, 6000), 'stale-same-realm-read'],
+        [otherRealm(6000), 'stale-cross-realm-read'],
+        [{ reason: 'archived' }, undefined],
+        [sameRealm(7, 4000), undefined],
+        [otherRealm(4000), undefined],
+      ] as const) {
+        let linkChecks = [{ id, status: 'error' as const, ...check }];
+        let { verdict, differences } = compare(brokenAs('not-found'), {
+          ...brokenAs('error'),
+          linkChecks,
+        });
+        assert.strictEqual(
+          verdict,
+          code ? 'superseded' : 'mismatch',
+          JSON.stringify(check),
+        );
+        assert.deepEqual(
+          differences.map((d) => d.code),
+          [code, 'extra-broken-links'],
+        );
+        assert.strictEqual(
+          compare(brokenAs('error'), {
+            ...brokenAs('error'),
+            searchDoc: { name: 'Other' },
+            linkChecks,
+          }).verdict,
+          'mismatch',
+          'a difference in a field',
+        );
+      }
+      assert.strictEqual(
+        compare(brokenAs('not-found'), {
+          ...cardResult(),
+          linkChecks: [{ id, status: 'found', ...sameRealm(8, 6000) }],
+        }).verdict,
+        'superseded',
+        "a target created after the browser's visit",
       );
     });
 
@@ -1025,6 +1635,23 @@ module(basename(import.meta.filename), function () {
           code: 'narrower-index-edge',
         },
       ]);
+      assert.deepEqual(
+        results.map((r) => r.result),
+        [true],
+      );
+    });
+
+    test('carries the undefined reads the Node producer reports', function (assert) {
+      let { assert: recording, results } = recordingAssert();
+      assertRowParity(
+        recording,
+        visitOutput({ searchDoc: { fullName: 'Ada undefined' } }),
+        {
+          ...visitOutput({ searchDoc: { fullName: 'Ada null' } }),
+          undefinedReads: ['fullName'],
+        },
+        { ...options, expectedCodes: ['undefined-read'] },
+      );
       assert.deepEqual(
         results.map((r) => r.result),
         [true],
