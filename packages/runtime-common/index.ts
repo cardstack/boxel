@@ -1465,6 +1465,11 @@ export interface Diagnostics
   // Omitted when nothing was measured (e.g. a resumed row promoted without a
   // fresh visit).
   indexVisitClientMs?: IndexVisitClientTimings;
+  // When the index visit that produced the row began, before it read the file or
+  // any linked card. `indexedAt` can't stand in for it: a buffered row is
+  // stamped when its buffer flushes, up to a hundred visits later. Absent on a
+  // row whose visit gave no output.
+  visitStartedAt?: number;
   // `indexVisitClientMs.read` split into its spans. See
   // `IndexVisitReadTimings`. Omitted when the visit made no read.
   indexVisitReadMs?: IndexVisitReadTimings;
