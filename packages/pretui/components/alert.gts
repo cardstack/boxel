@@ -144,8 +144,10 @@ export class Alert extends Component<AlertSignature> {
         }
         .pretui-alert-body {
           display: grid;
+          grid-template-columns: minmax(0, 1fr);
           gap: var(--boxel-sp-6xs);
           min-width: 0;
+          overflow-wrap: break-word;
         }
         .pretui-alert-title {
           margin: 0;
