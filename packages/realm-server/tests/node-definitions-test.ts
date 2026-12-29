@@ -28,7 +28,10 @@ import type { ResolvedDefinition } from '@cardstack/runtime-common/definition-re
 import { NODE_INDEX_CHANNEL } from '@cardstack/runtime-common/node-index-log';
 import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node-definitions';
 import { definitionTrust } from '@cardstack/runtime-common/node-definitions/definition-trust';
-import { definitionHash } from '@cardstack/runtime-common/node-definitions/definition-hashes';
+import {
+  DEFINITION_CODES,
+  definitionHash,
+} from '@cardstack/runtime-common/node-definitions/definition-hashes';
 import {
   PgQueuePublisher,
   PgQueueRunner,
@@ -2104,5 +2107,18 @@ module(basename(import.meta.filename), function (hooks) {
       hash,
       'a field whose definition is missing',
     );
+
+    // As a release that compares one more part of a definition.
+    let codes = DEFINITION_CODES as Record<string, string>;
+    codes.icon = 'icon';
+    try {
+      assert.notStrictEqual(
+        definitionHash(definition, types),
+        hash,
+        'comparing one more part gives the same definition a new hash',
+      );
+    } finally {
+      delete codes.icon;
+    }
   });
 });

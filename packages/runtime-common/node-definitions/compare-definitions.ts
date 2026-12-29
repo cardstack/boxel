@@ -69,6 +69,9 @@ type Side = Pick<DefinitionCacheEntry, 'definitions' | 'error'>;
 
 // Compares a module's two cache entries, one definition at a time. A
 // definition neither side could build isn't among those answered.
+//
+// A change to what is compared, or how, changes what `definitionHash` covers
+// too, so that verdicts recorded before it are checked again (ADR 075 §1.3).
 export function compareDefinitions(
   browser: Side,
   node: Side,
@@ -89,7 +92,7 @@ export function compareDefinitions(
           ofBrowser.definition,
           ofNode.definition as ResolvedDefinition,
         ),
-        ...differingPaths(ofBrowser.types, ofNode.types, TYPES_CODE).map(
+        ...differingPaths(ofBrowser.types, ofNode.types, 'types').map(
           (path): DefinitionDifference => ({ path, code: TYPES_CODE }),
         ),
       ];
