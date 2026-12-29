@@ -185,6 +185,15 @@ interface CardEvaluation {
 interface HeldCard extends WalkedCard {
   card: LinkedCard;
   resource: LooseCardResource;
+  // Records what reading it took.
+  context: CardContext;
+}
+
+// What it took to make something the pass keeps: the definitions looked up, and
+// what the types it is made of took.
+interface Uses {
+  lookups: Set<CodeRef>;
+  types: Set<Uses>;
 }
 
 function noteRead({ reads }: CardEvaluation, id: string, path: string) {
@@ -233,8 +242,8 @@ export class ComputedFieldsPass {
   // Set for a pass that computes one card and reads a link back to it as that
   // card, whatever its row says.
   #only: { id: string; read: LinkedCardRead } | undefined;
-  // Whether a definition is a file's, by its key.
-  #isFile = new Map<string, Promise<boolean>>();
+  // By the context that records them, or the type that was built.
+  #uses = new WeakMap<CardContext | LinkedCardType, Uses>();
   // The work done in the passes of cards computed on their own.
   #statsAlone: LinkedEvaluationStats[] = [];
 
@@ -346,15 +355,22 @@ export class ComputedFieldsPass {
 
   async #evaluateCard(
     stored: StoredFields,
-    input: ComputedFieldsInput,
+    given: ComputedFieldsInput,
   ): Promise<ComputedFieldFacts> {
+    let input = this.#recording(given);
     let card: LinkedCard = {
       id: input.id,
       type: await this.#typeOf(stored.definition, input),
       fields: await this.#fieldsOf(stored, input),
       meta: input.meta,
     };
-    let root = { id: input.id, card, stored, resource: input.resource };
+    let root = {
+      id: input.id,
+      card,
+      stored,
+      resource: input.resource,
+      context: input,
+    };
     let evaluation: CardEvaluation = {
       input,
       root,
@@ -373,6 +389,10 @@ export class ComputedFieldsPass {
     });
     let { brokenLinks, linkChecks } = await this.#brokenLinksOf(evaluation);
     let reads = [...evaluation.reads.keys()];
+    await this.#lookUpAgain(given, [
+      input,
+      ...reads.flatMap((id) => this.#held.get(id)?.context ?? []),
+    ]);
     return {
       searchDoc,
       unexpandedLinks: unexpandedLinks.sort(),
@@ -420,6 +440,39 @@ export class ComputedFieldsPass {
       ),
       linkChecks,
     };
+  }
+
+  // The same context, recording the definitions looked up through it and the
+  // types built or found for it.
+  #recording<T extends CardContext>(context: T): T {
+    let uses: Uses = { lookups: new Set(), types: new Set() };
+    let recording = {
+      ...context,
+      lookupDefinition: (codeRef: CodeRef) => {
+        uses.lookups.add(codeRef);
+        return context.lookupDefinition(codeRef);
+      },
+    };
+    this.#uses.set(recording, uses);
+    return recording;
+  }
+
+  // Looks up every definition behind the given contexts, those of the types and
+  // linked cards the pass already had included. The caller then sees all the
+  // definitions a card uses, whichever cards were computed before it.
+  async #lookUpAgain(card: CardContext, contexts: CardContext[]) {
+    let uses = new Set(contexts.map((context) => this.#uses.get(context)!));
+    let codeRefs = new Map<string, CodeRef>();
+    // A set grows safely while it is iterated.
+    for (let { lookups, types } of uses) {
+      for (let codeRef of lookups) {
+        codeRefs.set(internalKeyOf(codeRef), codeRef);
+      }
+      types.forEach((type) => uses.add(type));
+    }
+    for (let codeRef of codeRefs.values()) {
+      await card.lookupDefinition(codeRef);
+    }
   }
 
   // The value the search doc has for a field of a card or of a compound value
@@ -645,12 +698,19 @@ export class ComputedFieldsPass {
   async #hold(
     id: string,
     resource: LooseCardResource,
-    context: CardContext,
+    given: CardContext,
   ): Promise<LinkedCardRead> {
+    let context = this.#recording(given);
     let stored = await readStoredFields(resource, context);
     let type = await this.#typeOf(stored.definition, context);
     let fields = await this.#fieldsOf(stored, context);
-    this.#held.set(id, { id, card: { id, type, fields }, stored, resource });
+    this.#held.set(id, {
+      id,
+      card: { id, type, fields },
+      stored,
+      resource,
+      context,
+    });
     return { status: 'found', type, fields };
   }
 
@@ -800,6 +860,16 @@ export class ComputedFieldsPass {
     context: CardContext,
     nested = false,
   ): Promise<LinkedCardType> {
+    let type = await this.#findOrBuildType(definition, context, nested);
+    this.#uses.get(context)?.types.add(this.#uses.get(type)!);
+    return type;
+  }
+
+  async #findOrBuildType(
+    definition: ResolvedDefinition,
+    context: CardContext,
+    nested: boolean,
+  ): Promise<LinkedCardType> {
     let keys = typeKeys(definition);
     let known = this.#types.get(keys[0]);
     if (known && (nested || this.#complete.has(known))) {
@@ -821,12 +891,14 @@ export class ComputedFieldsPass {
     this.#types.set(keys[0], type);
     this.#definitions.set(fields, definition);
     this.#building.push({ key: keys[0], type });
+    let recording = this.#recording(context);
+    this.#uses.set(type, this.#uses.get(recording)!);
     for (let [name, id] of Object.entries(definition.fields)) {
       fields[name] = await this.#fieldOf(
         name,
         definition.fieldDefs[id],
         definition,
-        context,
+        recording,
       );
     }
     return type;
@@ -998,17 +1070,9 @@ export class ComputedFieldsPass {
     return fields;
   }
 
-  #holdsFiles({ fieldOrCard }: ResolvedFieldDefinition): Promise<boolean> {
-    let key = internalKeyOf(fieldOrCard);
-    let isFile = this.#isFile.get(key);
-    if (!isFile) {
-      isFile = this.#options
-        .lookupDefinition(fieldOrCard)
-        .then(({ type }) => type === 'file-def');
-      this.#isFile.set(key, isFile);
-      isFile.catch(() => this.#isFile.delete(key));
-    }
-    return isFile;
+  async #holdsFiles({ fieldOrCard }: ResolvedFieldDefinition) {
+    let { type } = await this.#options.lookupDefinition(fieldOrCard);
+    return type === 'file-def';
   }
 
   async #compoundOf(
