@@ -138,8 +138,12 @@ route, or the token's own purpose is what refused it, the challenge MUST name
 none.
 
 A resource that needs more than its scopes describe MUST be a new entry, not a
-wider scope. Each resource MUST publish protected-resource metadata (RFC 9728)
-naming the issuer and its scopes.
+wider scope. Letting a `boxel:write` token change a realm's policy (§1.6) is
+not a wider scope: the scope's ceiling is the user's write permission, which
+reaches the policy for a realm's administrators (ADR 024 §1.3). A grant made
+before §1.6 allowed it MAY change policy without its user consenting again.
+Each resource MUST publish protected-resource metadata (RFC 9728) naming the
+issuer and its scopes.
 
 Each consent MUST create a new OAuth grant, holding exactly the scopes the
 user approved at each resource the flow named, with its own expiry. A consent
