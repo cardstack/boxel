@@ -10476,8 +10476,9 @@ export class Realm {
             clientRequestId: call.clientRequestId,
             actor: requestContext.authenticatedUser ?? undefined,
             history: call.writeContext,
-            // An OAuth caller's batch is refused whole if it would change
-            // what a realm's policy admits, as on the batch's other path.
+            // A batch whose policy change opens shared keys to people who
+            // aren't signed in is refused whole until it carries the
+            // confirmation, as on the batch's other path.
             policyAudit: policyAuditOptions(
               call.policyAuditConfirmation,
               requestContext.authenticatedUser,
@@ -10571,8 +10572,8 @@ export class Realm {
       if (err instanceof ArchivedRealmError) {
         return sealRefusal(requestContext, err);
       }
-      // The commit's own refusals, such as an OAuth caller's change to what
-      // a policy admits, are thrown as the realm's error, which the router
+      // The commit's own refusals, such as the shared-key audit's, are
+      // thrown as the realm's error, which the router
       // answers and logs for an HTTP call. A call through `/mcp` has no
       // router, so it is told the refusal as a value, at its status.
       if (
