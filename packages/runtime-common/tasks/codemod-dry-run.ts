@@ -1,6 +1,7 @@
 import type * as JSONTypes from 'json-typescript';
 
 import type { ConvertedFile } from '../codemod/convert-realm.ts';
+import { mayBeConverted } from '../codemod-notices.ts';
 import type { RealmReport } from '../codemod/realm-report.ts';
 import { computeContentHash } from '../content-hash.ts';
 import {
@@ -510,6 +511,11 @@ function stateOf(
 // or the row holds a later reading of the realm, such as one made after a
 // commit. The lock on the realm's registry row waits for a deletion in progress,
 // which would otherwise fail the insert's foreign key.
+//
+// A run that finds nothing to convert ends the realm's notice period, so that
+// code written later isn't converted on the strength of a notice about other
+// code. A converted realm keeps the time of its notice: it gets no second one.
+// So does one whose commit has yet to be recorded.
 export async function storeDryRun(
   dbAdapter: DBAdapter,
   realmURL: string,
@@ -560,7 +566,13 @@ export async function storeDryRun(
        translator_version = EXCLUDED.translator_version,
        job_id = EXCLUDED.job_id,
        dry_run_at = EXCLUDED.dry_run_at,
-       reverted = EXCLUDED.reverted
+       reverted = EXCLUDED.reverted,
+       notice_released_at = CASE WHEN`,
+    param(report !== null && !mayBeConverted(report)),
+    `::boolean AND realm_codemods.applying IS NULL AND NOT EXISTS (
+         SELECT FROM jsonb_array_elements(realm_codemods.applied) AS entry
+          WHERE entry->>'forRealm' IS NULL)
+         THEN NULL ELSE realm_codemods.notice_released_at END
        WHERE realm_codemods.dry_run_at <= EXCLUDED.dry_run_at
      RETURNING realm_url`,
   ]);

@@ -5,9 +5,6 @@ exports.shorthands = undefined;
 //
 // On `realm_codemods`:
 //
-// - `notice_released_at` is when the realm's owner could first see its report,
-//   in epoch milliseconds. Null until an operator releases it. A dry run
-//   leaves it as it is.
 // - `reverted` lists the paths of the files whose owner put back what the
 //   codemod had converted. The codemod leaves them alone from then on.
 // - `applying` describes a commit that is being made, and is null otherwise:
@@ -26,11 +23,6 @@ exports.shorthands = undefined;
 // `codemod_batches` is server-only, and excluded from the SQLite schema dump
 // as `realm_codemods` is.
 exports.up = (pgm) => {
-  pgm.addColumns(
-    'realm_codemods',
-    { notice_released_at: { type: 'bigint' } },
-    { ifNotExists: true },
-  );
   pgm.addColumns('realm_codemods', {
     reverted: { type: 'jsonb', notNull: true, default: '[]' },
     applying: { type: 'jsonb' },
@@ -61,8 +53,6 @@ exports.up = (pgm) => {
 
 exports.down = (pgm) => {
   pgm.dropTable('codemod_batches', { ifExists: true });
-  // `notice_released_at` stays: the migration that adds the owners' notices has
-  // it too.
   pgm.dropColumns('realm_codemods', ['reverted', 'applying'], {
     ifExists: true,
   });

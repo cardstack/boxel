@@ -57,6 +57,23 @@ import {
   startCodemodDryRuns,
 } from './realm-procedures/procedures/codemod.ts';
 import {
+  codemodNoticesCodec,
+  codemodReportCodec,
+  dismissCodemodNoticeCodec,
+  releaseCodemodNoticesCodec,
+} from './handlers/handle-codemod-notices.ts';
+import {
+  dismissCodemodNotice,
+  listCodemodNotices,
+  readCodemodReport,
+  releaseCodemodNotices,
+} from './realm-procedures/procedures/codemod-notices.ts';
+import {
+  CODEMOD_NOTICE_DISMISS_PATH,
+  CODEMOD_NOTICES_PATH,
+  CODEMOD_REPORT_PATH,
+} from '@cardstack/runtime-common/codemod-notices';
+import {
   addSystemKeyCodec,
   listSystemKeysCodec,
   showSystemKeyCodec,
@@ -1256,6 +1273,30 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_codemod/batches/open',
     operatorAuthorization(args.realmSecretSeed, 'codemod', args.serverURL),
     serve(changeCodemodBatch, server, changeCodemodBatchCodec),
+  );
+  // Letting realms' administrators see what the codemod reported, which starts
+  // their notice period. Only an operator token for `codemod` reaches it.
+  router.post(
+    '/_codemod/notice-releases',
+    operatorAuthorization(args.realmSecretSeed, 'codemod', args.serverURL),
+    serve(releaseCodemodNotices, server, releaseCodemodNoticesCodec),
+  );
+  // The codemod's report on a realm, and the notices that say there is one,
+  // for the people who administer the realm.
+  router.get(
+    CODEMOD_REPORT_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(readCodemodReport, server, codemodReportCodec),
+  );
+  router.get(
+    CODEMOD_NOTICES_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(listCodemodNotices, server, codemodNoticesCodec),
+  );
+  router.post(
+    CODEMOD_NOTICE_DISMISS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(dismissCodemodNotice, server, dismissCodemodNoticeCodec),
   );
 
   // System keys: the platform's own vendor keys that `_request-forward`

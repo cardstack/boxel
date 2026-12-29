@@ -5,8 +5,9 @@ import { resolveRealmSecretSeed } from '../../lib/prompt.ts';
 import { operatorRequest } from '../../lib/seed-auth.ts';
 
 // `boxel realm-server codemod`: the BXL codemod's dry run, which reports on a
-// realm's definitions and changes none of its files, and the batches that apply
-// it to realms. Authorized with the realm secret seed.
+// realm's definitions and changes none of its files, the release of that report
+// to the people who administer the realm, and the batches that apply the codemod
+// to realms. Authorized with the realm secret seed.
 
 interface OperatorOptions {
   realmServerUrl: string;
@@ -14,8 +15,8 @@ interface OperatorOptions {
   fetch?: typeof globalThis.fetch;
 }
 
-export interface CodemodDryRunOptions extends OperatorOptions {
-  // The realm to run, or every realm on the server.
+export interface CodemodOptions extends OperatorOptions {
+  // One realm, or every realm on the server.
   realms: { realmURL: string } | { all: true };
 }
 
@@ -24,11 +25,29 @@ export interface CodemodDryRunStarted {
   jobIds: number[];
 }
 
+export interface CodemodNoticesReleased {
+  released: number;
+  alreadyReleased: number;
+}
+
 // Queues the dry runs, and answers without waiting for them.
 export async function startCodemodDryRuns(
-  options: CodemodDryRunOptions,
+  options: CodemodOptions,
 ): Promise<CodemodDryRunStarted> {
   return await call(options, 'POST', '_codemod/dry-runs', options.realms);
+}
+
+// Shows each realm's administrators its report, and starts the notice period of
+// each realm that will be converted.
+export async function releaseCodemodNotices(
+  options: CodemodOptions,
+): Promise<CodemodNoticesReleased> {
+  return await call(
+    options,
+    'POST',
+    '_codemod/notice-releases',
+    options.realms,
+  );
 }
 
 export interface CodemodBatchOptions extends OperatorOptions {
@@ -99,33 +118,30 @@ async function call<T>(
   return (await response.json()) as T;
 }
 
-interface DryRunCliOptions {
+interface CodemodCliOptions {
   realmServer: string;
   realm?: string;
   all?: boolean;
   json?: boolean;
 }
 
-async function dryRun({
-  realmServer,
-  realm,
-  all,
-  json,
-}: DryRunCliOptions): Promise<void> {
+async function run<T>(
+  { realmServer, realm, all, json }: CodemodCliOptions,
+  start: (options: CodemodOptions) => Promise<T>,
+  describe: (answer: T) => string,
+): Promise<void> {
   if (Boolean(realm) === Boolean(all)) {
     throw new Error('Name one realm with --realm, or pass --all');
   }
-  let started = await startCodemodDryRuns({
+  let answer = await start({
     realmServerUrl: realmServer,
     realmSecretSeed: await requiredSeed(),
     realms: realm ? { realmURL: realm } : { all: true },
   });
   if (json) {
-    cliLog.output(JSON.stringify(started, null, 2));
+    cliLog.output(JSON.stringify(answer, null, 2));
   } else {
-    console.log(
-      `${FG_GREEN}Queued a dry run of ${started.realms} realm(s).${RESET} Each one's outcome is stored in its realm_codemods row.`,
-    );
+    console.log(describe(answer));
   }
 }
 
@@ -222,7 +238,39 @@ export function registerCodemodCommand(realmServer: Command): void {
     .option('--realm <url>', 'The realm to run')
     .option('--all', 'Run every realm on the server')
     .option('--json', 'Output JSON')
-    .action((options: DryRunCliOptions) => orExit(() => dryRun(options)));
+    .action((options: CodemodCliOptions) =>
+      orExit(() =>
+        run(
+          options,
+          startCodemodDryRuns,
+          ({ realms }) =>
+            `${FG_GREEN}Queued a dry run of ${realms} realm(s).${RESET} Each one's outcome is stored in its realm_codemods row.`,
+        ),
+      ),
+    );
+
+  codemod
+    .command('release-notices')
+    .description(
+      "Show the people who administer a realm, or every realm with something to report, the dry run's report, and start the notice period of each realm that will be converted",
+    )
+    .requiredOption('--realm-server <url>', 'The realm server to run it on')
+    .option('--realm <url>', 'The realm whose notice to release')
+    .option(
+      '--all',
+      'Release the notice of every realm with something to report',
+    )
+    .option('--json', 'Output JSON')
+    .action((options: CodemodCliOptions) =>
+      orExit(() =>
+        run(
+          options,
+          releaseCodemodNotices,
+          ({ released, alreadyReleased }) =>
+            `${FG_GREEN}Released the notices of ${released} realm(s).${RESET} ${alreadyReleased} were out already.`,
+        ),
+      ),
+    );
 
   codemod
     .command('apply')

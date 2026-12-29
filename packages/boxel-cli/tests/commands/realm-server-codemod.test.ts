@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 
 import {
   changeCodemodBatch,
+  releaseCodemodNotices,
   startCodemodBatch,
   startCodemodDryRuns,
 } from '../../src/commands/realm-server/codemod.js';
@@ -77,6 +78,29 @@ describe('boxel realm-server codemod', () => {
       ],
       ['PATCH', `${batches}/open`, { action: 'pause' }],
     ]);
+  });
+
+  it('asks the realm server to release notices with an operator token for codemod', async () => {
+    let request: { url: string; init: RequestInit } | undefined;
+    let answer = await releaseCodemodNotices({
+      realmServerUrl: 'https://realms.example.test',
+      realmSecretSeed: SEED,
+      realms: { all: true },
+      fetch: (async (url: string, init: RequestInit) => {
+        request = { url, init };
+        return Response.json({ released: 2, alreadyReleased: 1 });
+      }) as unknown as typeof globalThis.fetch,
+    });
+
+    expect(answer).toEqual({ released: 2, alreadyReleased: 1 });
+    expect(request!.url).toBe(
+      'https://realms.example.test/_codemod/notice-releases',
+    );
+    expect(JSON.parse(request!.init.body as string)).toEqual({ all: true });
+    let token = new Headers(request!.init.headers)
+      .get('Authorization')!
+      .replace(/^Bearer /, '');
+    expect(jwt.verify(token, SEED)).toMatchObject({ operator: 'codemod' });
   });
 
   it('reports a refused call with its status', async () => {

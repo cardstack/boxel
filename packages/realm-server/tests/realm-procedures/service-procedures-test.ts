@@ -37,6 +37,7 @@ import {
   startCodemodBatch,
   startCodemodDryRuns,
 } from '../../realm-procedures/procedures/codemod.ts';
+import { releaseCodemodNotices } from '../../realm-procedures/procedures/codemod-notices.ts';
 import {
   addSystemKey,
   deleteSystemKey,
@@ -164,6 +165,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       ['startCodemodDryRuns', startCodemodDryRuns, operator('codemod')],
       ['startCodemodBatch', startCodemodBatch, operator('codemod')],
       ['changeCodemodBatch', changeCodemodBatch, operator('codemod')],
+      ['releaseCodemodNotices', releaseCodemodNotices, operator('codemod')],
     ];
     let everyone: Requester[] = [
       monitor,
