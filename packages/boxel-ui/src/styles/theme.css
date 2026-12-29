@@ -156,7 +156,7 @@
   /* form + focus */
   --border: var(--boxel-border-color);
   --border-strong: var(--boxel-400);
-  --input: var(--boxel-400);
+  --input: var(--boxel-border-color);
   --ring: var(--boxel-highlight);
   --control-height: 2.5rem;
 
