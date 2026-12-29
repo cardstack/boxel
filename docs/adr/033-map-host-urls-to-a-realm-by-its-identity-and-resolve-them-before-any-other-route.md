@@ -206,22 +206,17 @@ that copy. Publishing the source again replaces what was edited in the copy,
 so a client that publishes on a user's behalf SHOULD ask the realm server to
 refuse that until the user agrees to it.
 
-### 1.11. Going on the web makes public what the home page leads to, and leaves the policy's own rules alone
+### 1.11. Going on the web makes the home page public, and nothing it links to
 
-When the app helps an administrator make a realm's pages public, it MUST make
-public the home card and the cards a visitor comes to from it, by links, by
-searches and by the realm's routes, and no others. It MUST NOT make public a
-card, other than the home card, that a policy rule it didn't write covers,
-whatever that rule allows. A rule it can't read in full MUST count as covering
-every card it could name. The app MUST show the administrator which cards
-become public and which are left to the policy before it writes anything, and
-MUST NOT write rules for any other set of cards than the one it showed. It MAY
-stop following a site after a fixed number of cards, and MUST then say so.
+When the app helps an administrator put a realm on the web, it MUST make public
+only the home card, the realm's code that card loads, and the images it links to
+itself. It MUST leave an image that a policy rule it didn't write names to that
+rule. The app MUST tell the administrator when the home card links to cards
+that visitors can't see and no policy rule names. It MUST NOT make those cards
+public itself, and SHOULD NOT stop the administrator from going on.
 
-The policy rules it writes MUST name each card by its id. A rule MUST NOT make
-public a card that wasn't shown, such as one that shares a folder or a type
-with a public card, or one added later. The app MUST NOT change or remove a
-rule it didn't write.
+The policy rules the app writes MUST name each file by its own path. The app
+MUST NOT change or remove a rule it didn't write.
 
 ## 2. Rationale
 
@@ -309,13 +304,14 @@ to edit and to remove. The copy has the same name and the same cards as its
 source, so a list that showed both side by side would lead users to edit the
 wrong one, and an edit to a copy is public at once.
 
-A rule for a type or a folder is shorter, but it also makes public a draft that
-sits beside a published post, and nobody is told. Which cards belong to a site
-can't be read from its links alone, once some of its pages are for people who
-sign in. The policy already says which those are: a card with a rule of its own
-is one somebody decided about, so the app leaves it to that rule instead of
-guessing. The home card is the exception, because a realm whose home page is
-closed can't be mounted (§1.6).
+The home page is the one page a site can't do without: a realm whose home page is
+closed can't be mounted (§1.6). Which other cards belong on the site only its
+administrator knows. Opening them on the administrator's behalf can't be put
+right by a rule: a policy only ever adds access (ADR 024), so a rule that lets
+signed-in users read a card changes nothing once another rule lets everyone. A
+card that starts hidden can be opened to either group with one rule. A rule for
+a type or a folder is shorter, but it also makes public a draft that sits beside
+a published post, and nobody is told.
 
 ## 3. Considered options
 
@@ -335,13 +331,12 @@ closed can't be mounted (§1.6).
 - **Turn each legacy copy into an ordinary workspace.** Renders, the indexer
   and policy sessions leave published realms out by their registry kind, and
   every reader of the copy would find it in their own workspace list.
+- **Make everything the home page leads to public.** A site with several pages
+  works at once. But a card meant for signed-in users is public until somebody
+  notices, and the rule its administrator then writes for it has no effect.
 - **Ask an AI model which cards to make public.** It would read the cards'
-  titles and text to guess which are private. The guess can be wrong, a wrong
-  one can't be taken back once a visitor has read the card, and the policy
-  already states the answer for every card somebody decided about.
-- **Make the home card alone public, and leave the rest to the
-  administrator.** Every site with more than one page would then need its rules
-  written by hand.
+  titles and text to guess which are private. The guess can be wrong, and a
+  wrong one can't be taken back once a visitor has read the card.
 - **Route hosts in proxy or load-balancer configuration.** Each change becomes
   an infrastructure change that can't take effect when its request returns,
   and that realm-server tests cannot reach.

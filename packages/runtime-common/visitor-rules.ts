@@ -17,13 +17,13 @@ export const VISITOR_RULE_SOURCE = 'host-urls-dialog' as const;
 export interface VisitorAccessRule {
   targetType: { module: string; name: string };
   paths: string[];
-  grants: { operation: 'read' | 'query' | 'readSource'; where?: string }[];
+  grants: { operation: 'read' | 'readSource'; where?: string }[];
   source: typeof VISITOR_RULE_SOURCE;
 }
 
 // A predicate is stored either as its source or as `{ bxl, snapshot }`. An
 // empty one is no condition.
-export function predicateSource(where: unknown): string | undefined {
+function predicateSource(where: unknown): string | undefined {
   let source =
     where && typeof where === 'object' && 'bxl' in where
       ? (where as { bxl: unknown }).bxl
@@ -39,10 +39,10 @@ function isUnset(value: unknown): boolean {
 
 // Whether a stored rule is the wizard's: it carries the wizard's mark and
 // still has the one form the wizard writes, which is a type, some paths, and
-// only `read`, `query` or `readSource` grants, each with either exactly the
-// condition that admits a visitor who isn't signed in or no condition, and
-// nothing else. A rule without the mark, or one someone has changed in any
-// other way, is theirs, and the wizard leaves it alone.
+// only `read` or `readSource` grants, each with either exactly the condition
+// that admits a visitor who isn't signed in or no condition, and nothing else.
+// A rule without the mark, or one someone has changed in any other way, is
+// theirs, and the wizard leaves it alone.
 export function isVisitorRule(rule: unknown): boolean {
   if (!rule || typeof rule !== 'object') {
     return false;
@@ -70,9 +70,7 @@ export function isVisitorRule(rule: unknown): boolean {
     let { operation, where, ...others } = grant as Record<string, unknown>;
     let condition = predicateSource(where);
     return (
-      (operation === 'read' ||
-        operation === 'query' ||
-        operation === 'readSource') &&
+      (operation === 'read' || operation === 'readSource') &&
       (condition === ANONYMOUS_VISITOR ||
         (condition === undefined && !hasUnreadableCondition(where))) &&
       Object.values(others).every(isUnset)

@@ -51,9 +51,7 @@ import {
 } from '../realm-procedures/procedures/host-urls.ts';
 import {
   VISITOR_ACCESS_FAILURE,
-  type VisitorAccessInput,
   type VisitorAccessOutcome,
-  type VisitorAccessRules,
 } from '../realm-procedures/procedures/visitor-access.ts';
 
 // The endpoints that list, add (mount) and remove (unmount) a realm's host
@@ -68,11 +66,9 @@ import {
 //   GET    /_host-urls/home-page-check?realm=<realm URL>
 //                                         whether the realm can be mounted
 //   GET    /_host-urls/visitor-access?realm=<realm URL>
-//                                         the realm's cards, and which of them
-//                                         the Host URLs wizard makes public
-//   POST   /_host-urls/visitor-access?realm=<realm URL>
-//                                         the policy rules that make those
-//                                         cards public
+//                                         the policy rules that make the home
+//                                         page public, and the cards it links
+//                                         to that visitors still can't see
 //   POST   /_host-urls                    mount: add a host URL
 //   POST   /_host-urls/take-over-legacy-address
 //                                         mount the realm at the address of a
@@ -99,7 +95,6 @@ const log = logger('realm-server:host-urls');
 
 const HOST_URL_TYPE = 'host-url';
 const LEGACY_TAKEOVER_TYPE = 'legacy-address-takeover';
-const VISITOR_ACCESS_CHOICE_TYPE = 'visitor-access-choice';
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -162,9 +157,8 @@ export function handleHostURLHomePageCheck(server: RealmServerDeps): Handler {
 }
 
 // `GET /_host-urls/visitor-access?realm=…`: the adapter over the
-// `visitorAccess` procedure. The answer is a `visitor-access` resource: the
-// realm's cards, which of them the wizard makes public, and which visitors who
-// aren't signed in may see now (`lib/visitor-access.ts`).
+// `visitorAccess` procedure. The answer is a `visitor-access` resource whose
+// attributes are the report (`lib/visitor-access.ts`).
 export const visitorAccessCodec: ServeCodec<
   Record<string, never>,
   VisitorAccessOutcome,
@@ -192,51 +186,6 @@ export const visitorAccessCodec: ServeCodec<
   },
   failure: VISITOR_ACCESS_FAILURE,
 };
-
-// `POST /_host-urls/visitor-access?realm=…`: the adapter over the
-// `proposeVisitorAccess` procedure. The body is a `visitor-access-choice`
-// resource whose attribute `public` lists the ids of the cards the caller was
-// shown as the ones to make public. The answer is a `visitor-access-rules`
-// resource with the rules, which the caller writes to the realm's policy card
-// itself.
-export const proposeVisitorAccessCodec: ServeCodec<
-  VisitorAccessInput,
-  VisitorAccessRules,
-  AdmittedRequester<'user'>
-> = {
-  target: realmTarget((ctxt) => ctxt.query.realm),
-  async input(ctxt) {
-    let body = await jsonBody(ctxt);
-    if ('refused' in body) {
-      return body.refused;
-    }
-    let { public: publicIds } =
-      resourceAttributes(body.json, VISITOR_ACCESS_CHOICE_TYPE) ?? {};
-    if (!isStringList(publicIds)) {
-      return invalid(
-        ctxt,
-        `The request body must be a ${VISITOR_ACCESS_CHOICE_TYPE} resource whose attribute public is a list of card ids`,
-      );
-    }
-    return { publicIds };
-  },
-  async encode(ctxt, { rules }, clearance) {
-    await sendDocument(ctxt, 200, {
-      data: {
-        type: 'visitor-access-rules',
-        id: clearance.subject.kind === 'realm' ? clearance.subject.realm : '',
-        attributes: { rules },
-      },
-    });
-  },
-  failure: VISITOR_ACCESS_FAILURE,
-};
-
-function isStringList(value: unknown): value is string[] {
-  return (
-    Array.isArray(value) && value.every((item) => typeof item === 'string')
-  );
-}
 
 // `POST /_host-urls`: mount the realm the body names at a host URL.
 export function handleMountHostURL(server: RealmServerDeps): Handler {

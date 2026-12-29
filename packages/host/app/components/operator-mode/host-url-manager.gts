@@ -886,7 +886,7 @@ export default class HostURLManager extends Component<Signature> {
             {{#if this.everyoneCanRead}}
               Every card in the workspace is public, including new ones.
             {{else}}
-              A new card is public only if the workspace’s policy says so.
+              Other cards stay hidden until a policy makes them readable.
             {{/if}}
           </p>
         {{/unless}}

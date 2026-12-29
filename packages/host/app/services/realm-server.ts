@@ -45,7 +45,6 @@ import {
   checkHostURLHomePage as checkHostURLHomePageOperation,
   listHostURLs as listHostURLsOperation,
   mountHostURL as mountHostURLOperation,
-  proposeVisitorAccess as proposeVisitorAccessOperation,
   RealmOperationError,
   refusalReason,
   setCanonicalHostURL as setCanonicalHostURLOperation,
@@ -57,7 +56,6 @@ import {
   type HostURLList,
   type VisitorAccessReport,
 } from '@cardstack/runtime-common/realm-operations';
-import type { VisitorAccessRule } from '@cardstack/runtime-common/visitor-rules';
 
 import ENV from '@cardstack/host/config/environment';
 import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
@@ -2178,16 +2176,6 @@ export default class RealmServerService
 
   async visitorAccess(realmURL: string): Promise<VisitorAccessReport> {
     return this.hostURLOperation(visitorAccessOperation, { realmURL });
-  }
-
-  async proposeVisitorAccess(
-    realmURL: string,
-    publicCardIds: string[],
-  ): Promise<VisitorAccessRule[]> {
-    return this.hostURLOperation(proposeVisitorAccessOperation, {
-      realmURL,
-      public: publicCardIds,
-    });
   }
 
   // Runs a shared host URL operation with the realm-server token. A refusal

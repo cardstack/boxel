@@ -4,12 +4,10 @@ import type {
   HostURL,
   HostURLHomePage,
   LegacySite,
-  VisitorAccessCard,
   VisitorAccessReport,
 } from '@cardstack/runtime-common/realm-operations';
 import {
   ANONYMOUS_VISITOR,
-  isVisitorRule,
   VISITOR_RULE_SOURCE,
   type VisitorAccessRule,
 } from '@cardstack/runtime-common/visitor-rules';
@@ -34,8 +32,6 @@ export const VIEWABLE: HostURLHomePage = {
   anonymousCanView: true,
 };
 
-const HOME = `${testRealmURL}index`;
-
 const NOT_VIEWABLE: HostURLHomePage = {
   ...VIEWABLE,
   homeCardReadable: false,
@@ -43,52 +39,18 @@ const NOT_VIEWABLE: HostURLHomePage = {
   anonymousCanView: false,
 };
 
-// The rules the fake proposes for a choice of cards: one that names each
-// card's file.
-export function rulesFor(ids: string[]): VisitorAccessRule[] {
-  return [
-    {
-      targetType: { module: '@cardstack/base/card-api', name: 'CardDef' },
-      paths: [...new Set([HOME, ...ids])]
-        .map((id) => `${id.slice(testRealmURL.length)}.json`)
-        .sort(),
-      grants: [
-        { operation: 'read', where: ANONYMOUS_VISITOR },
-        { operation: 'read' },
-      ],
-      source: VISITOR_RULE_SOURCE,
-    },
-  ];
-}
-
-// A card without what the fake works out itself: whether it is public now.
-export type FakeCard = Omit<VisitorAccessCard, 'isPublic'>;
-
-// The cards the fake reports the realm has: the home card, two people it leads
-// to, and a draft nothing on the site leads to.
-export function visitorAccessCards(): FakeCard[] {
-  return [
-    { id: HOME, title: 'Home', typeName: 'Cards Grid', access: 'public' },
-    {
-      id: `${testRealmURL}Person/1`,
-      title: 'A',
-      typeName: 'Person',
-      access: 'public',
-    },
-    {
-      id: `${testRealmURL}Person/2`,
-      title: 'Supplier',
-      typeName: 'Person',
-      access: 'public',
-    },
-    {
-      id: `${testRealmURL}Drafts/1`,
-      title: 'Draft',
-      typeName: 'Person',
-      access: 'private',
-    },
-  ];
-}
+// The rules the fake proposes to make the home page public.
+export const HOME_PAGE_RULES: VisitorAccessRule[] = [
+  {
+    targetType: { module: '@cardstack/base/card-api', name: 'CardDef' },
+    paths: ['index.json'],
+    grants: [
+      { operation: 'read', where: ANONYMOUS_VISITOR },
+      { operation: 'read' },
+    ],
+    source: VISITOR_RULE_SOURCE,
+  },
+];
 
 // A host URL the fake keeps. The fake gives it the realm it is listed for.
 export type FakeHostURL = Omit<HostURL, 'realmURL'>;
@@ -102,22 +64,19 @@ export class FakeHostURLs {
   // The sites the realm published with v1, as the server lists them.
   legacySites: LegacySite[] = [];
   // The answer of the home page check. Unset, visitors can view the home page
-  // when the home card is public.
+  // when `isHomePagePublic` or the realm's policy card says so.
   homePage: HostURLHomePage | undefined;
   calls: string[] = [];
   listCalls = 0;
   refusal: string | undefined;
   claimedDomain: ClaimedDomain | null = null;
-  // Whether the realm's permissions let everyone read it.
-  everyoneCanRead = false;
-  cards: FakeCard[] = visitorAccessCards();
-  files: string[] = [];
-  // Whether a page of the site is still to be rendered.
-  isRendering = false;
-  // The cards that are public without a rule in the realm's policy card. With
-  // the home card public, the site counts as saved and the wizard starts at its
-  // last step.
-  publicIds: string[] = [HOME];
+  // The titles of the cards the home page links to that visitors can't see.
+  hiddenLinks: string[] = [];
+  // Whether visitors can view the home page without a rule in the realm's
+  // policy card. The wizard then starts at its last step.
+  isHomePagePublic = true;
+  // Why the realm server can't answer what the wizard needs.
+  visitorAccessError: string | undefined;
   // A policy card to report in place of the one realm.json names, for a
   // pointer to another realm.
   policyCardOverride: string | undefined;
@@ -144,37 +103,29 @@ export class FakeHostURLs {
       this.homePageChecks++;
       return (
         this.homePage ??
-        ((await this.#isPublic(HOME)) ? VIEWABLE : NOT_VIEWABLE)
+        ((await this.#isHomePageViewable()) ? VIEWABLE : NOT_VIEWABLE)
       );
     });
     // The policy pointer is read from the test realm's realm.json, so a test
     // sees the pointer the dialog writes.
     stub('visitorAccess', async (): Promise<VisitorAccessReport> => {
+      if (this.visitorAccessError) {
+        throw new HostURLRequestError(422, this.visitorAccessError);
+      }
       let policyCard = await this.#policyCard();
-      let cards: VisitorAccessCard[] = [];
-      for (let card of this.cards) {
-        cards.push({ ...card, isPublic: await this.#isPublic(card.id) });
-      }
+      let policyCardInRealm = Boolean(policyCard?.startsWith(testRealmURL));
+      let isForeign = Boolean(policyCard) && !policyCardInRealm;
       return {
-        homeCardId: HOME,
-        cards,
-        files: this.files,
-        truncated: false,
-        isRendering: this.isRendering,
-        everyoneCanRead: this.everyoneCanRead,
-        isSaved: await this.#isSaved(),
         ...(policyCard ? { policyCard } : {}),
-        policyCardInRealm: Boolean(policyCard?.startsWith(testRealmURL)),
+        policyCardInRealm,
+        hiddenLinks: isForeign
+          ? []
+          : this.hiddenLinks.map((title) => ({
+              id: `${testRealmURL}${title}`,
+              title,
+            })),
+        homePageRules: isForeign ? [] : HOME_PAGE_RULES,
       };
-    });
-    stub('proposeVisitorAccess', async (_: string, ids: string[]) => {
-      this.calls.push(
-        `propose ${ids.map((id) => id.slice(testRealmURL.length)).sort()}`,
-      );
-      if (this.refusal) {
-        throw new HostURLRequestError(422, this.refusal);
-      }
-      return rulesFor(ids);
     });
     // A takeover serves the realm at the site's address and deletes the copy.
     stub('takeOverLegacyAddress', async (realmURL: string, url: string) => {
@@ -193,18 +144,6 @@ export class FakeHostURLs {
       return { realmURL, ...hostURL };
     });
     stub('fetchBoxelClaimedDomain', async () => this.claimedDomain);
-    // The realm's permission that lets everyone read it, which the realm
-    // service changes.
-    let realmService = getService('realm') as any;
-    let stubRealm = (name: string, fn: (...args: any[]) => unknown) => {
-      let original = realmService[name];
-      realmService[name] = fn;
-      this.#restore.push(() => (realmService[name] = original));
-    };
-    stubRealm('revokePublicRead', async () => {
-      this.calls.push('everyone can not read');
-      this.everyoneCanRead = false;
-    });
     stub('mountHostURL', async (realmURL: string, url: string) => {
       this.calls.push(`mount ${url}`);
       if (this.refusal) {
@@ -261,30 +200,10 @@ export class FakeHostURLs {
     );
   }
 
-  // Whether the realm's permissions, its policy card's rules, or `publicIds`
-  // open a card.
-  async #isPublic(id: string): Promise<boolean> {
-    if (this.everyoneCanRead || this.publicIds.includes(id)) {
-      return true;
-    }
-    let path = `${id.slice(testRealmURL.length)}.json`;
-    return (await this.#rules()).some(({ paths }) => paths.includes(path));
-  }
-
-  // Whether the wizard's rules in the policy card are the ones it would write.
-  async #isSaved(): Promise<boolean> {
-    if (this.everyoneCanRead) {
-      return false;
-    }
-    if (this.publicIds.includes(HOME)) {
-      return true;
-    }
-    let ids = this.cards
-      .filter(({ access }) => access === 'public')
-      .map(({ id }) => id);
+  async #isHomePageViewable(): Promise<boolean> {
     return (
-      JSON.stringify((await this.#rules()).filter(isVisitorRule)) ===
-      JSON.stringify(rulesFor(ids))
+      this.isHomePagePublic ||
+      (await this.#rules()).some(({ paths }) => paths.includes('index.json'))
     );
   }
 

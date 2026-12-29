@@ -35,10 +35,7 @@ import { readUserDisplayName } from './realm-procedures/procedures/user-display-
 import { createUser, fetchUser } from './realm-procedures/procedures/user.ts';
 import { capture } from './realm-procedures/procedures/capture.ts';
 import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
-import {
-  proposeVisitorAccess,
-  visitorAccess,
-} from './realm-procedures/procedures/visitor-access.ts';
+import { visitorAccess } from './realm-procedures/procedures/visitor-access.ts';
 import { connectPreview } from './realm-procedures/procedures/connect-preview.ts';
 import { connectCode } from './realm-procedures/procedures/connect-code.ts';
 import {
@@ -199,7 +196,6 @@ import handleClaimBoxelDomainRequest from './handlers/handle-claim-boxel-domain.
 import handleDeleteBoxelClaimedDomainRequest from './handlers/handle-delete-boxel-claimed-domain.ts';
 import {
   handleHostURLHomePageCheck,
-  proposeVisitorAccessCodec,
   visitorAccessCodec,
   handleListHostURLs,
   handleTakeOverLegacyAddress,
@@ -1479,11 +1475,6 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_host-urls/visitor-access',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     serve(visitorAccess, server, visitorAccessCodec),
-  );
-  router.post(
-    '/_host-urls/visitor-access',
-    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    serve(proposeVisitorAccess, server, proposeVisitorAccessCodec),
   );
   router.post(
     '/_host-urls',

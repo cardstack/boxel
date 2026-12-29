@@ -8,7 +8,7 @@ import {
 
 import type CardService from '@cardstack/host/services/card-service';
 
-// Writes the policy rules the Host URLs wizard makes a realm's cards public
+// Writes the policy rules the Host URLs wizard makes a realm's home page public
 // with, in place of the ones it wrote before (`isVisitorRule`).
 
 // Where the wizard puts a realm's policy card when the realm names none.

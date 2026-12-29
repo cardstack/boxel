@@ -74,12 +74,11 @@ const HowItWorks: TemplateOnlyComponent<Signature> = <template>
       </li>
       <li>
         <strong>Boxel serves it</strong>
-        Edits to public cards show on your site at once, unfinished ones too. A
-        new card stays hidden until you make it public.
+        Edits to public cards show on your site at once, unfinished ones too.
       </li>
       <li>
         <strong>Visitors see what you allow</strong>
-        Only the cards you make public. Everything else stays hidden.
+        Your home page, and the cards your policy lets them read.
       </li>
     </ol>
   </div>

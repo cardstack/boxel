@@ -471,102 +471,38 @@ export const checkHostURLHomePage: RealmOperation<
   return json.data.attributes;
 };
 
-// A card of a realm as the Host URLs wizard lists it. See
+// What the Host URLs wizard needs to make a realm's home page public. See
 // `lib/visitor-access.ts` in the realm server.
-export interface VisitorAccessCard {
-  id: string;
-  title?: string;
-  typeName?: string;
-  // What the card is once the wizard's rules are written: public, left to the
-  // policy rule that covers it, or private.
-  access: 'public' | 'policy' | 'private';
-  // Whether a visitor who isn't signed in may see the card now.
-  isPublic: boolean;
-}
-
 export interface VisitorAccessReport {
-  homeCardId?: string;
-  // Set when the realm's root redirects, so it serves no home page.
-  redirectTo?: string;
-  // Whether the realm's permissions let everyone read the whole realm.
-  everyoneCanRead: boolean;
   policyCard?: string;
+  // Whether that card is stored in this realm. When it is stored in another,
+  // the report holds no links and no rules.
   policyCardInRealm: boolean;
-  // Every card in the realm, except its config card and its policy card. Empty
-  // when the realm's policy card is stored in another realm.
-  cards: VisitorAccessCard[];
-  // The files other than code, such as images, that become public with the
-  // cards that show them, by their path in the realm.
-  files: string[];
-  // Whether the site leads to more cards than the server follows. The rest
-  // stay private.
-  truncated: boolean;
-  // Whether a page of the site hasn't been rendered since it last changed.
-  // What a page shows is known only from its render, so a card the site leads
-  // to may be missing until then.
-  isRendering: boolean;
-  // Whether the policy already holds exactly the wizard's rules.
-  isSaved: boolean;
+  // The cards and files the home card links to that no policy rule names, so
+  // visitors can't see them. Its images aren't among them.
+  hiddenLinks: { id: string; title: string }[];
+  // The policy rules that make the home page public.
+  homePageRules: VisitorAccessRule[];
 }
 
 export interface VisitorAccessInput {
   realmURL: string;
 }
 
-function visitorAccessURL(client: RealmClient, realmURL: string): string {
-  let url = new URL(`${hostURLEndpoint(client)}/visitor-access`);
-  url.searchParams.set('realm', ensureTrailingSlash(realmURL));
-  return url.href;
-}
-
-// Reads the realm's cards, and which of them the Host URLs wizard makes public,
-// with `GET /_host-urls/visitor-access?realm=`.
-// Only the realm's administrators may ask.
+// Reads the policy rules that make a realm's home page public, and which cards
+// it links to stay hidden, with `GET /_host-urls/visitor-access?realm=`. It
+// changes nothing. Only the realm's administrators may ask.
 export const visitorAccess: RealmOperation<
   VisitorAccessInput,
   VisitorAccessReport
 > = async (client, input) => {
-  let response = await hostURLRequest(
-    client,
-    visitorAccessURL(client, input.realmURL),
-    { method: 'GET' },
-  );
+  let url = new URL(`${hostURLEndpoint(client)}/visitor-access`);
+  url.searchParams.set('realm', ensureTrailingSlash(input.realmURL));
+  let response = await hostURLRequest(client, url.href, { method: 'GET' });
   let json = (await response.json()) as {
     data: { attributes: VisitorAccessReport };
   };
   return json.data.attributes;
-};
-
-export interface ProposeVisitorAccessInput {
-  realmURL: string;
-  // The ids of the cards the report lists as the ones to make public.
-  public: string[];
-}
-
-// Asks for the policy rules that make exactly those cards public, with
-// `POST /_host-urls/visitor-access?realm=`. It changes nothing. The server
-// refuses when the cards to make public have changed since they were listed.
-export const proposeVisitorAccess: RealmOperation<
-  ProposeVisitorAccessInput,
-  VisitorAccessRule[]
-> = async (client, { realmURL, public: publicIds }) => {
-  let response = await hostURLRequest(
-    client,
-    visitorAccessURL(client, realmURL),
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        data: {
-          type: 'visitor-access-choice',
-          attributes: { public: publicIds },
-        },
-      }),
-    },
-  );
-  let json = (await response.json()) as {
-    data: { attributes: { rules: VisitorAccessRule[] } };
-  };
-  return json.data.attributes.rules;
 };
 
 export interface MountHostURLInput {

@@ -621,20 +621,6 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSONAPI,
   },
   {
-    // It answers the rules for the cards named and writes nothing, so it is
-    // admitted as the read above is.
-    label: 'POST /_host-urls/visitor-access (realm-owner)',
-    lands: 'POST /_host-urls/visitor-access',
-    method: 'POST',
-    path: '/_host-urls/visitor-access?realm=<realm-encoded>',
-    accept: SupportedMimeType.JSONAPI,
-    contentType: SupportedMimeType.JSONAPI,
-    body: () =>
-      JSON.stringify({
-        data: { type: 'visitor-access-choice', attributes: { public: [] } },
-      }),
-  },
-  {
     // Names the realm's published copy; the realm's administrators read it.
     lands: 'GET /_publish-progress',
     label: 'GET /_publish-progress (realm-owner of the source realm)',
