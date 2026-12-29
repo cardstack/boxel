@@ -124,7 +124,7 @@ While the npm version is on 0.x, a breaking change bumps the minor over the last
 Each version file only bumps if the PR touched its surface:
 
 - **`package.json` (npm)** bumps if the PR touched `src/`, `api.ts`, `scripts/build.ts`, or `package.json`.
-- **`plugin.json`** bumps if the PR touched `plugin/` or `scripts/build-plugin.ts`, **or if the on-`main` regen step produced a diff in `plugin/skills/`** (e.g. a new CLI command added in `src/` triggers a synopsis regen, which counts as a plugin-surface change).
+- **`plugin.json`** bumps if the PR touched `plugin/`, `scripts/build-plugin.ts` or `scripts/runner-map.ts`, **or if the on-`main` regen step produced a diff in `plugin/skills/`** (e.g. a new CLI command added in `src/` triggers a synopsis regen, which counts as a plugin-surface change).
 
 | Change                                                              | `package.json` | `plugin.json`                       |
 | ------------------------------------------------------------------- | -------------- | ----------------------------------- |
