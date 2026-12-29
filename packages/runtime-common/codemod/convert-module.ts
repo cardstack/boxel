@@ -19,6 +19,7 @@ import type {
   ConstantRead,
   TranslatedHelper,
   TranslatorReason,
+  UndefinedWhen,
   ValueDifference,
 } from '../translator/translate.ts';
 import type { MemberReads } from './member-read.ts';
@@ -42,6 +43,8 @@ export interface ConvertedField extends ComputedFieldAt {
   constants: ConstantRead[];
   // How its value can differ from the JavaScript's when an input is empty.
   differences: ValueDifference[];
+  // When the JavaScript can give it `undefined`, as in `ComputeViaTranslation`.
+  undefinedWhen?: UndefinedWhen;
 }
 
 export type LeftField = ComputedFieldAt &
@@ -173,6 +176,7 @@ export async function convertModules(
         helpers,
         constants,
         differences: result.differences,
+        undefinedWhen: result.undefinedWhen,
       };
       if (as) {
         let { program } = await parseProgram(source);
@@ -268,13 +272,22 @@ export async function convertModules(
         realm: realmOf(url),
         source: rewritten.get(url)?.source ?? source,
         converted: own.map(
-          ({ at, formula, as, helpers, constants, differences }) => ({
+          ({
+            at,
+            formula,
+            as,
+            helpers,
+            constants,
+            differences,
+            undefinedWhen,
+          }) => ({
             ...at,
             formula,
             ...(as ? { as: as.ref } : {}),
             helpers: helpers.map(({ defined }) => defined.name),
             constants,
             differences,
+            ...(undefinedWhen ? { undefinedWhen } : {}),
           }),
         ),
         left: (left.get(url) ?? []).sort((a, b) => a.span.start - b.span.start),
@@ -299,6 +312,7 @@ interface TranslatedField {
   helpers: TranslatedHelper[];
   constants: ConstantRead[];
   differences: ValueDifference[];
+  undefinedWhen?: UndefinedWhen;
 }
 
 interface Rewritten {

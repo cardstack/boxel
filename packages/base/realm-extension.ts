@@ -1,8 +1,7 @@
-import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 import type { RealmIdentifier } from '@cardstack/runtime-common';
 
 import type { CardDef, FileDef } from './card-api';
-import type { GetMenuItemParams } from './menu-items';
+import type { GetMenuItemParams, MenuItemOptions } from './menu-items';
 
 // A realm lists its extensions in its `realm.json`, as code refs in the
 // RealmConfig card's `realmExtensionModules`. The host loads each one and asks

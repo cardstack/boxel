@@ -4300,6 +4300,128 @@ for (let [
   };
 }
 
+// `input` gives the JavaScript an `undefined` result wherever `when` says that
+// one is possible, and the emptiest card it runs on otherwise.
+const undefinedWhen: Record<
+  string,
+  {
+    modules?: Modules;
+    source: string;
+    input: Record<string, unknown>;
+    when: true | string[] | undefined;
+  }
+> = {
+  'a field': {
+    source: 'function () { return this.pets; }',
+    input: {},
+    when: ['pets'],
+  },
+  'a field of an optional link': {
+    source: 'function () { return this.friend?.pets; }',
+    input: {},
+    when: ['friend', 'friend.pets'],
+  },
+  'an optional link with a fallback': {
+    source: 'function () { return this.friend?.pets ?? []; }',
+    input: {},
+    when: undefined,
+  },
+  'a bare return for an empty link': {
+    source:
+      'function () { if (!this.friend) return; return this.friend.pets; }',
+    input: {},
+    when: true,
+  },
+  'a returned list for an empty link': {
+    source:
+      'function () { if (!this.friend) { return []; } return this.friend?.pets; }',
+    input: { friend: {} },
+    when: ['friend.pets'],
+  },
+  'an if that nothing follows': {
+    source: 'function () { if (this.friend) { return this.friend.pets; } }',
+    input: {},
+    when: true,
+  },
+  'a link tested by &&': {
+    source: 'function () { return this.friend && this.friend.pets; }',
+    input: {},
+    when: ['friend', 'friend.pets'],
+  },
+  'null for an empty link': {
+    source:
+      'function () { return this.friend ? this.friend.pets ?? null : null; }',
+    input: {},
+    when: undefined,
+  },
+  'a list method on an optional list': {
+    source: 'function () { return this.pets?.map((pet) => pet.name); }',
+    input: {},
+    when: ['pets'],
+  },
+  'an item found in a list': {
+    source: 'function () { return this.prices.find((price) => price.main); }',
+    input: { prices: [] },
+    when: true,
+  },
+  'an item at an index': {
+    source: 'function () { return this.prices[0]; }',
+    input: { prices: [] },
+    when: true,
+  },
+  'a callback that can end without a value': {
+    source:
+      'function () { return this.pets.map((pet) => { if (pet.x) return pet.y; }); }',
+    input: { pets: [{}] },
+    when: undefined,
+  },
+  'a variable set only for a link': {
+    source:
+      'function () { let pets; if (this.friend) { pets = this.friend.pets; } return pets; }',
+    input: {},
+    when: true,
+  },
+  'a function given an optional link': {
+    modules: { card: 'const petsOf = (friend) => friend?.pets ?? [];' },
+    source: 'function () { return petsOf(this.friend); }',
+    input: {},
+    when: undefined,
+  },
+  'a function that returns nothing for an empty link': {
+    modules: {
+      card: "import { petsOf } from './pets';",
+      pets: 'export function petsOf(friend) { if (!friend) return; return friend.pets; }',
+    },
+    source: 'function () { return petsOf(this.friend); }',
+    input: {},
+    when: true,
+  },
+  'a function that returns what it is given': {
+    modules: { card: 'const same = (value) => value;' },
+    source: 'function () { return same(this.friend?.pets); }',
+    input: {},
+    when: ['friend', 'friend.pets'],
+  },
+};
+
+for (let [
+  name,
+  { modules = { card: '' }, source, input, when },
+] of Object.entries(undefinedWhen)) {
+  tests[`says when ${name} gives undefined`] = async (assert) => {
+    let result = await translateIn(modules, source);
+    if (result.status !== 'translated') {
+      assert.deepEqual(result.reasons, [], 'the body translates');
+      return;
+    }
+    assert.deepEqual(result.undefinedWhen, when);
+    assert.strictEqual(
+      (await runInModule(modules, source, input)) === undefined,
+      when !== undefined,
+    );
+  };
+}
+
 // Each of these changes `T`, through whatever names lead to it, so a formula
 // that holds its first value would be wrong.
 tests['rejects a table that code in its module changes'] = async (assert) => {

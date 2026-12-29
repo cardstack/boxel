@@ -515,7 +515,8 @@ has the value that causes it:
   `"null"` where it gave `"undefined"`.
   The codemod's report lists the converted fields where that changes a date, a
   number, a comparison, a sort or text and no guard prevents it, as
-  `differsWhenEmpty`.
+  `differsWhenEmpty`. It also lists the list, compound and boolean fields
+  that become `null` in place of their empty value.
 - **So does an `undefined` an inline callback gives by returning nothing** on
   some path, as in `list.map((x) => { if (x.ok) return x.n; })`: adding to one
   of those items gives `NaN` in JavaScript and a number in BXL. Any other
@@ -537,9 +538,9 @@ has the value that causes it:
   JavaScript, since `undefined <= 0` is false, and `'Paid'` in BXL, since
   `null <= 0` is true. Arithmetic gives a number for JavaScript's `NaN`, and
   `String()` gives `"null"`. A guard such as `?? 0`, or an `if` that returns
-  first, as most surveyed bodies have, avoids it. Returned as a compound value,
-  `this.vendor?.price` with `vendor` empty leaves the field `null` where
-  JavaScript gives it an empty value.
+  first, as most surveyed bodies have, avoids it. Returned as a list or a
+  compound value, `this.vendor?.price` with `vendor` empty leaves the field
+  `null` where JavaScript gives it an empty value.
 - **A card already on the path reads as `{ id }`.** The card input clips a
   cycle where the card reappears, so `this.manager.reports[0].name` reads
   `null` when that report is the card itself, where JavaScript gives its
