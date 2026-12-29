@@ -11,7 +11,8 @@ import { pageURL, withFragment } from './secure-sign-in';
 // were approved; the caller names only the one operation it is blocked on.
 // Opened for a switched-on automation, approve mode approves every key
 // approval the automation is missing that the user can give, across the card
-// types its operations are on, for that automation.
+// types its operations are on, for that automation; opened for several
+// automations of one workspace, it approves them all in one confirmation.
 // Its share-limits mode is where the owner of a share's key changes the
 // share's limits, which the app's session may not. Its connected-apps mode
 // lists the apps connected to the user's Boxel account, the other way from
@@ -88,6 +89,8 @@ export type SecureWindowRequest =
       reason?: string;
     }
   | { mode: 'approve'; automation: string; reason?: string }
+  // Several automations of one workspace, approved in one confirmation.
+  | { mode: 'approve'; automations: string[]; reason?: string }
   // The page that can disconnect apps from the account shows nothing its
   // opener wrote, so this mode carries no reason.
   | { mode: 'connected-apps' };
@@ -124,6 +127,11 @@ export function secureWindowURL(request: SecureWindowRequest): string {
     fragment.share = request.share;
   } else if ('automation' in request) {
     fragment.automation = request.automation;
+  } else if ('automations' in request) {
+    // Each id is encoded on its own, since a card URL may hold a comma.
+    fragment.automations = request.automations
+      .map(encodeURIComponent)
+      .join(',');
   } else if ('reconnect' in request) {
     fragment.reconnect = request.reconnect;
   } else {

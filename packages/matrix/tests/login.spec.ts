@@ -46,6 +46,38 @@ test.describe('Login', () => {
     await assertLoggedOut(page);
   });
 
+  // The browser aborts the boot's requests as the page is left, before the page
+  // hears `pagehide`, so only a real navigation shows whether the session
+  // survives. Signs in through the UI because `login()` puts the session back
+  // on every page load, which would hide a sign-out.
+  test('leaving a page while it boots keeps the user signed in', async ({
+    page,
+  }) => {
+    await page.goto(appURL);
+    await signInOnSecureOrigin(page, username, password);
+    await expect(
+      page.locator('[data-test-operator-mode-stack="0"]'),
+    ).toHaveCount(1);
+
+    // The first page's boot never gets this answer. The next page's does.
+    let bootRequest = /\/_matrix\/client\/[^/]+\/devices\//;
+    await page.route(bootRequest, () => {}, { times: 1 });
+    let held = page.waitForRequest(bootRequest);
+    await page.goto(appURL);
+    await held;
+
+    await page.evaluate((href) => {
+      let link = document.createElement('a');
+      link.href = href;
+      document.body.append(link);
+      link.click();
+    }, `${appURL}/hassan`);
+
+    await expect(
+      page.locator(`[data-test-stack-card="${appURL}/hassan"]`),
+    ).toHaveCount(1);
+  });
+
   test('it can log in with query parameters to access interact submode with multiple stack items', async ({
     page,
   }) => {

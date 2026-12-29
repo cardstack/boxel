@@ -2,8 +2,7 @@ import { guidFor } from '@ember/object/internals';
 import Component from '@glimmer/component';
 
 import Store from '@cardstack/boxel-icons/store';
-
-import { add, eq } from '@cardstack/boxel-ui/helpers';
+import { add, eq } from '@cardstack/pretui/helpers';
 
 import type { RealmIdentifier } from '@cardstack/runtime-common';
 

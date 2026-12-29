@@ -159,7 +159,10 @@ export function loadWorkload(path: string, realmUrl: string): Workload {
   try {
     raw = JSON.parse(readFileSync(path, 'utf8')) as RawWorkload;
   } catch (e) {
-    throw new Error(`Could not read workload file ${path}: ${errorMessage(e)}`);
+    throw new Error(
+      `Could not read workload file ${path}: ${errorMessage(e)}`,
+      { cause: e },
+    );
   }
   return parseWorkload(raw, realmUrl, path);
 }

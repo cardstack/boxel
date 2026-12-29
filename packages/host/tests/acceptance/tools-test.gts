@@ -38,6 +38,7 @@ import {
   skillCardRef,
 } from '@cardstack/runtime-common';
 
+import { RUN_CHANNEL_GLOBAL } from '@cardstack/runtime-common/command-request-storage';
 import {
   APP_BOXEL_TOOL_REQUESTS_KEY,
   APP_BOXEL_MESSAGE_MSGTYPE,
@@ -48,6 +49,7 @@ import {
   APP_BOXEL_LLM_MODE,
 } from '@cardstack/runtime-common/matrix-constants';
 
+import { reportRunEnd } from '@cardstack/host/lib/run-channel';
 import CreateAiAssistantRoomTool from '@cardstack/host/tools/create-ai-assistant-room';
 import OpenAiAssistantRoomTool from '@cardstack/host/tools/open-ai-assistant-room';
 import SaveCardTool from '@cardstack/host/tools/save-card';
@@ -344,6 +346,19 @@ module('Acceptance | Tools tests', function (hooks) {
       }
     }
 
+    // Reports through the run channel that its run's script finished, as the
+    // automation tool does for a complete outcome.
+    class ReportingCommand extends Command<undefined, typeof GreetingCard> {
+      static displayName = 'ReportingCommand';
+      async getInputType() {
+        return undefined;
+      }
+      protected async run(): Promise<GreetingCard> {
+        reportRunEnd(this, 'complete');
+        return new GreetingCard({ message: 'Hello from command runner' });
+      }
+    }
+
     class Person extends CardDef {
       static displayName = 'Person';
       @field firstName = contains(StringField);
@@ -539,6 +554,10 @@ module('Acceptance | Tools tests', function (hooks) {
         'command-runner-hello-command.ts': {
           GreetingCard,
           default: HelloCommand,
+        },
+        'command-runner-reporting-command.ts': {
+          GreetingCard,
+          default: ReportingCommand,
         },
         'link-echo-command.ts': {
           LinkEchoInput,
@@ -810,6 +829,58 @@ module('Acceptance | Tools tests', function (hooks) {
       assert
         .dom('[data-test-command-runner-greeting]')
         .includesText('Hello from command runner');
+    });
+
+    test('a request delivered through the run channel runs, and the tool the route constructed reports how its run ended', async function (assert) {
+      let channel = (
+        globalThis as unknown as Record<
+          string,
+          {
+            deliver(requestId: string, nonce: string, request: unknown): void;
+            ended(requestId: string): string | null;
+          }
+        >
+      )[RUN_CHANNEL_GLOBAL];
+      let requestId = 'command-runner-test-delivered';
+      let nonce = '11';
+      channel.deliver(requestId, nonce, {
+        command: `${testRealmURL}command-runner-reporting-command/default`,
+        input: null,
+        nonce,
+        createdAt: Date.now(),
+      });
+      await visit(`/command-runner/${requestId}/${nonce}`);
+
+      await waitFor('[data-prerender][data-prerender-status="ready"]');
+      assert
+        .dom('[data-test-command-runner-greeting]')
+        .includesText('Hello from command runner');
+      assert.strictEqual(
+        channel.ended(requestId),
+        'complete',
+        "the route armed the tool it ran, so the tool's report counts",
+      );
+    });
+
+    test("a stored request's tool is never armed, so its report says nothing", async function (assert) {
+      let channel = (
+        globalThis as unknown as Record<
+          string,
+          { ended(requestId: string): string | null }
+        >
+      )[RUN_CHANNEL_GLOBAL];
+      let requestId = 'command-runner-test-stored-reporting';
+      let nonce = '12';
+      setCommandRunnerRequest(
+        requestId,
+        nonce,
+        `${testRealmURL}command-runner-reporting-command/default`,
+        null,
+      );
+      await visit(`/command-runner/${requestId}/${nonce}`);
+
+      await waitFor('[data-prerender][data-prerender-status="ready"]');
+      assert.strictEqual(channel.ended(requestId), null);
     });
 
     test('route captures command runtime error', async function (assert) {
@@ -1508,7 +1579,6 @@ module('Acceptance | Tools tests', function (hooks) {
       ],
       aiAssistantOpen: true,
     });
-    let roomId = getRoomIds().pop()!;
     // ShowCard command is part of default CardEditing skill
     // Need to create a new room so this new room will include skills card
     await waitFor('[data-test-message-field]');
@@ -1520,7 +1590,7 @@ module('Acceptance | Tools tests', function (hooks) {
     await click('[data-test-create-room-btn]');
 
     // simulate message
-    roomId = getRoomIds().pop()!;
+    let roomId = getRoomIds().pop()!;
     // The room's skills load asynchronously through the room resource's
     // processRoomTask. If we dispatch the bot message before that finishes,
     // message-builder can't match the request to a known codeRef and the
@@ -1749,7 +1819,6 @@ module('Acceptance | Tools tests', function (hooks) {
       ],
       aiAssistantOpen: true,
     });
-    let roomId = getRoomIds().pop()!;
     // ShowCard command is part of default CardEditing skill
     // Need to create a new room so this new room will include skills card
     await waitFor('[data-test-message-field]');
@@ -1761,7 +1830,7 @@ module('Acceptance | Tools tests', function (hooks) {
     await click('[data-test-create-room-btn]');
 
     // simulate message
-    roomId = getRoomIds().pop()!;
+    let roomId = getRoomIds().pop()!;
     // Same skill-load race as the sister "agentId matches" test — wait for
     // the attached skill's tools so the request resolves to a known codeRef
     // before the simulated bot message arrives.
@@ -2187,6 +2256,89 @@ module('Acceptance | Tools tests', function (hooks) {
     let message = toolResultFor(roomId, toolCallId)!;
     assert.strictEqual(message.content['m.relates_to']?.key, 'applied');
     assert.strictEqual(message.content.commandRequestId, toolCallId);
+  });
+
+  async function requestShowCardWith(
+    toolCallId: string,
+    args: Record<string, unknown>,
+  ) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}index`, format: 'isolated' }]],
+      aiAssistantOpen: true,
+    });
+    await waitFor('[data-test-message-field]');
+    await fillIn(
+      '[data-test-message-field]',
+      'Test message to enable new session button',
+    );
+    await click('[data-test-send-message-btn]');
+    await click('[data-test-create-room-btn]');
+
+    let roomId = getRoomIds().pop()!;
+    await addSkillToAiAssistant(`${testRealmURL}Skill/card-editing`);
+    await waitForNewRoomSkillsLoaded(roomId);
+    simulateRemoteMessage(roomId, '@aibot:localhost', {
+      body: 'Show the card',
+      msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+      format: 'org.matrix.custom.html',
+      isStreamingFinished: true,
+      [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+        {
+          id: toolCallId,
+          name: showCardToolName,
+          arguments: JSON.stringify(args),
+        },
+      ],
+      data: {
+        context: {
+          agentId: getService('matrix-service').agentId,
+        },
+      },
+    });
+    await settled();
+    return roomId;
+  }
+
+  test('a tool request with an input field beside attributes runs as if it were inside', async function (assert) {
+    let toolCallId = 'stray-attribute-request';
+    let roomId = await requestShowCardWith(toolCallId, {
+      description: 'Showing Hassan',
+      attributes: { format: 'isolated' },
+      cardId: `${testRealmURL}Person/hassan`,
+    });
+    assert
+      .dom('[data-test-message-idx="0"] [data-test-tool-call-apply="applied"]')
+      .exists(describeToolResult(roomId, toolCallId));
+    assert.dom('[data-test-boxel-alert="warning"]').doesNotExist();
+    assert
+      .dom(`[data-test-stack-card="${testRealmURL}Person/hassan"]`)
+      .exists('the card named beside attributes is shown');
+
+    let message = toolResultFor(roomId, toolCallId)!;
+    assert.strictEqual(message.content['m.relates_to']?.key, 'applied');
+  });
+
+  test('a tool request refused for extra top-level keys names each key', async function (assert) {
+    let toolCallId = 'extra-keys-request';
+    // `cardId` is given in both places, so it is not moved: which value the
+    // model meant is unknown. `format` belongs inside attributes, and
+    // `realmUrl` is no input of the tool.
+    let roomId = await requestShowCardWith(toolCallId, {
+      description: 'Showing Hassan',
+      attributes: { cardId: `${testRealmURL}Person/hassan` },
+      cardId: `${testRealmURL}Person/fadhlan`,
+      format: 'isolated',
+      realmUrl: testRealmURL,
+    });
+    let expected = `Command "${showCardToolName}" validation failed: data must NOT have additional properties ('cardId': also given inside attributes, send it only there, 'format': move it into attributes, 'realmUrl')`;
+    assert
+      .dom('[data-test-message-idx="0"] [data-test-tool-call-apply="invalid"]')
+      .exists('the tool call is invalid');
+    assert.dom('[data-test-boxel-alert="warning"]').containsText(expected);
+
+    let message = toolResultFor(roomId, toolCallId)!;
+    assert.strictEqual(message.content['m.relates_to']?.key, 'invalid');
+    assert.strictEqual(message.content.failureReason, expected);
   });
 
   test('command request with arguments that do not match the json schema gets an "invalid" result', async function (assert) {

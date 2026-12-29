@@ -49,7 +49,8 @@ export class WorkspacePins {
 
   // The workspace's pinned cards' ids, in the order it lists them, each once.
   // A realm whose index card isn't a Workspace has none. A pin naming the
-  // Workspace card itself, which only its edit view lets through, is left out.
+  // Workspace card itself, which only a file edit or the AI can create, is
+  // left out.
   cardIdsOf(realmURL: string): RealmResourceIdentifier[] {
     let item = this.#indexCardOf(realmURL)?.item;
     if (!item) {

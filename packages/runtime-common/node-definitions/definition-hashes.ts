@@ -1,0 +1,86 @@
+import { computeContentHash } from '../content-hash.ts';
+import type { Definition, FieldDefinition } from '../definitions.ts';
+import { isPlainObject } from '../is-plain-object.ts';
+
+// What definition parity compares, and the two hashes a Node entry and a
+// verdict record of it, which tell what changed since a definition was
+// checked. `indexer_version` covers this file, so a change to what is compared
+// rebuilds every Node entry, and gives each definition a new hash where what
+// it now covers differs.
+
+// The parts of a definition that are compared, each with the code a
+// difference in it is recorded with.
+export const DEFINITION_CODES = {
+  type: 'kind',
+  codeRef: 'code-ref',
+  displayName: 'display-name',
+  operations: 'operations',
+} as const satisfies Record<
+  Exclude<keyof Definition, 'fields' | 'fieldDefs'>,
+  string
+>;
+
+// The parts of each field's definition that are compared. Fields are compared
+// by name.
+export const FIELD_CODES = {
+  type: 'field-kind',
+  isPrimitive: 'is-primitive',
+  isComputed: 'is-computed',
+  fieldOrCard: 'field-type',
+  serializerName: 'serializer-name',
+  query: 'query',
+  searchable: 'searchable',
+} as const satisfies Record<keyof FieldDefinition, string>;
+
+// A hash of what parity covers in a definition, and of `types`, the adoption
+// chain recorded beside it. Two definitions have the same hash when they agree
+// on all of it, whatever the order of their keys.
+export function definitionHash(
+  definition: Definition,
+  types: string[],
+): string {
+  let fields: Record<string, unknown> = {};
+  for (let name of Object.keys(definition.fields)) {
+    let field = definition.fieldDefs[definition.fields[name]];
+    fields[name] = field ? pick(field, Object.keys(FIELD_CODES)) : null;
+  }
+  return computeContentHash(
+    canonicalJSON({
+      ...pick(definition, Object.keys(DEFINITION_CODES)),
+      fields,
+      types,
+    }),
+  );
+}
+
+// A hash of the sources a Node build read: each module it reached, by URL,
+// with the content hash of its source, or 'missing' for one that doesn't
+// exist. A Node entry hashes the realms' modules and the base realm's apart:
+// the base realm's change only with a deploy, so a definition a deploy changes
+// from the same realm sources reads as a builder change, which isn't trusted
+// until it is checked, and one it leaves the same is only due a check.
+export function sourceHash(sources: Map<string, string>): string {
+  return computeContentHash(
+    JSON.stringify([...sources].sort(([a], [b]) => (a < b ? -1 : 1))),
+  );
+}
+
+function pick(value: object, keys: string[]): Record<string, unknown> {
+  return Object.fromEntries(
+    keys.map((key) => [key, (value as Record<string, unknown>)[key]]),
+  );
+}
+
+// JSON with each object's keys sorted and its `undefined` keys left out, as a
+// value is once stored.
+function canonicalJSON(value: unknown): string {
+  return JSON.stringify(value, (_key, inner) =>
+    isPlainObject(inner)
+      ? Object.fromEntries(
+          Object.keys(inner)
+            .sort()
+            .map((key) => [key, inner[key]]),
+        )
+      : inner,
+  );
+}

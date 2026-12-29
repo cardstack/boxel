@@ -14,6 +14,7 @@ import {
 } from './index.ts';
 import { isValidPrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import { verdictCoversRow } from './index-writer.ts';
+import { publiclyReadablePrerenderColumn } from './publicly-readable-prerender.ts';
 import {
   type Expression,
   type CardExpression,
@@ -55,9 +56,11 @@ import {
   RANGE_OPERATORS,
   InvalidQueryError,
   collectPositiveMatchTerms,
+  filterNestsDeeperThan,
   filterOperators,
   isCardTypeFilter,
   isReferenceFilterField,
+  MAX_FILTER_DEPTH,
 } from './query.ts';
 import {
   renderErrorSummary,
@@ -67,7 +70,7 @@ import {
 } from './error.ts';
 import type { CaptureManifest } from './capture-spec.ts';
 import type { DBAdapter } from './db.ts';
-import { parsePathSpecifier } from './path-specifier.ts';
+import { parsePathSpecifier, pathLimitOf } from './path-specifier.ts';
 import { RealmPaths } from './paths.ts';
 import {
   coerceTypes,
@@ -89,6 +92,7 @@ import {
   isSyntheticSearchDocKey,
 } from './search-doc-keys.ts';
 import {
+  DefinitionReadScope,
   isFilterRefersToNonexistentTypeError,
   isTransientDefinitionLookupError,
   type DefinitionLookup,
@@ -361,7 +365,27 @@ export type QueryOptions = WIPOptions & {
   // instance rows by their `.json` file URL, file rows by their canonical URL.
   cardUrls?: string[];
   timings?: RequestTimings;
+  // Run the data query first, and count the matches only when its page comes
+  // back full. A page that comes back short holds the last match, so the
+  // total is the page's offset plus its rows and needs no `COUNT(*)`. The
+  // total is the same either way; a caller that expects few matches, such as
+  // a host route's search, saves a statement, and one that fills its page
+  // waits for the count after the data query rather than beside it.
+  totalFromShortPage?: true;
+  // The read scope the search's definition lookups share (see
+  // `DefinitionReadScope`). A search without one makes its own, so a caller
+  // sets this only to share the reads of several searches.
+  definitionReadScope?: DefinitionReadScope;
+  // Serve each instance row's markup, and the deps its scoped CSS is read from,
+  // out of the copy rendered as a visitor who isn't signed in, where that copy
+  // was made under the realm's current publicly readable prerender epoch, and
+  // no markup where it wasn't (see `publicly-readable-prerender.ts`). A file
+  // row serves its one rendering. Read by the `renderSet` projection alone.
+  publiclyReadablePrerenderEpoch?: number;
 };
+
+// The part of a definition lookup the engine calls.
+type EngineDefinitionLookup = Pick<DefinitionLookup, 'lookupDefinition'>;
 
 // Selects which columns `search()` projects, and which error state keeps an
 // instance row out. `dataOnly` projects the live serialization only
@@ -458,17 +482,38 @@ function flipPolarity(polarity: FilterPolarity): FilterPolarity {
 // queries compile or adding a filter operator / synthetic search-doc key.
 export class IndexQueryEngine {
   #dbAdapter: DBAdapter;
-  #definitionLookup: DefinitionLookup;
+  #definitionLookup: EngineDefinitionLookup;
   #virtualNetwork: VirtualNetwork;
 
   constructor(
     dbAdapter: DBAdapter,
-    definitionLookup: DefinitionLookup,
+    definitionLookup: EngineDefinitionLookup,
     virtualNetwork: VirtualNetwork,
   ) {
     this.#dbAdapter = dbAdapter;
     this.#definitionLookup = definitionLookup;
     this.#virtualNetwork = virtualNetwork;
+  }
+
+  // This engine with every definition lookup reading through one read scope:
+  // the one `opts` names, or a new one. A search compiles its filter for the
+  // data query and again for the count, and each type and field the filter
+  // names is a definition lookup, so without a scope every one of them reads
+  // the realm's permissions and the module's cached definitions again.
+  #inReadScope(opts: QueryOptions): IndexQueryEngine {
+    let readScope = opts.definitionReadScope ?? new DefinitionReadScope();
+    let definitionLookup = this.#definitionLookup;
+    return new IndexQueryEngine(
+      this.#dbAdapter,
+      {
+        lookupDefinition: (codeRef, lookupOpts) =>
+          definitionLookup.lookupDefinition(codeRef, {
+            ...lookupOpts,
+            readScope,
+          }),
+      },
+      this.#virtualNetwork,
+    );
   }
 
   async #query(expression: Expression) {
@@ -620,6 +665,57 @@ export class IndexQueryEngine {
         }
         if (row.file_alias && chunkSet.has(row.file_alias)) {
           resultMap.set(row.file_alias, target);
+        }
+      }
+    }
+    return resultMap;
+  }
+
+  // The types of each instance `urls` names, as one read per chunk rather
+  // than a `getInstance` each. Keyed by the lookup URL, matching `i.url` or
+  // `i.file_alias` as `getLinkTargetInstances` does. A URL with no
+  // undeleted instance row is not in the map.
+  async getInstanceTypes(
+    urls: URL[],
+    opts?: GetEntryOptions,
+  ): Promise<Map<string, string[]>> {
+    let resultMap = new Map<string, string[]>();
+    let lookupHrefs = [...new Set(urls.map((u) => u.href))];
+    // The same chunking as `getLinkTargetInstances`, for the same reason.
+    let chunkSize = this.#dbAdapter.kind === 'sqlite' ? 450 : 2500;
+    for (let start = 0; start < lookupHrefs.length; start += chunkSize) {
+      let chunk = lookupHrefs.slice(start, start + chunkSize);
+      let chunkSet = new Set(chunk);
+      let chunkParams = chunk.map((href) => [param(href)]);
+      let rows = (await this.#query([
+        `SELECT i.url, i.file_alias, i.types`,
+        `FROM ${tableFromOpts(opts)} as i WHERE`,
+        ...every([
+          any([
+            ['i.url IN', ...addExplicitParens(separatedByCommas(chunkParams))],
+            [
+              'i.file_alias IN',
+              ...addExplicitParens(separatedByCommas(chunkParams)),
+            ],
+          ]),
+          ['i.type =', param('instance')],
+          any([['i.is_deleted = FALSE'], ['i.is_deleted IS NULL']]),
+        ]),
+      ] as Expression)) as unknown as {
+        url: string | null;
+        file_alias: string | null;
+        types: string[] | null;
+      }[];
+      for (let row of rows) {
+        if (!row.url) {
+          continue;
+        }
+        let types = row.types ?? [];
+        if (chunkSet.has(row.url)) {
+          resultMap.set(row.url, types);
+        }
+        if (row.file_alias && chunkSet.has(row.file_alias)) {
+          resultMap.set(row.file_alias, types);
         }
       }
     }
@@ -1242,6 +1338,21 @@ export class IndexQueryEngine {
       let skipRenderErrorsInMatches =
         instanceErrorState === 'index' && !opts.includeErrors;
       if (filter) {
+        // Compiling recurses once per filter level, so the depth is bounded
+        // here as well as in `assertQuery`, which a query-backed field's query
+        // never passes through. A policy-scoped search runs deeper filters
+        // than a request may send: a grant's filter, held to
+        // `MAX_FILTER_DEPTH` when its policy compiles, gains up to six levels
+        // where `withoutMisreadings` guards a comparison and one where its
+        // paths narrow it, and `composePolicyScopedFilter` nests it, and the
+        // caller's, under another `every` and `any`. That is at most 19
+        // levels, so the engine allows twice the request bound.
+        let maxDepth = 2 * MAX_FILTER_DEPTH;
+        if (filterNestsDeeperThan(filter, maxDepth)) {
+          throw new InvalidQueryError(
+            `a filter may nest at most ${maxDepth} levels deep`,
+          );
+        }
         conditions.push(
           this.filterCondition(
             filter,
@@ -1336,6 +1447,14 @@ export class IndexQueryEngine {
         ...everyCondition,
         ') AS distinct_entries',
       ];
+
+      if (opts.totalFromShortPage) {
+        let results = await this.#queryCards(query, opts.timings);
+        let total =
+          (page ? totalOfShortPage(page, results.length) : results.length) ??
+          Number((await this.#queryCards(queryCount, opts.timings))[0].total);
+        return { results, meta: { page: { total } } };
+      }
 
       let [results, totalResults] = await Promise.all([
         this.#queryCards(query, opts.timings),
@@ -1448,12 +1567,25 @@ export class IndexQueryEngine {
       // generation all come from the prerendered_html channel (`ph`); a row
       // with no prerendered row reads them as NULL and falls back to its
       // `item` serialization.
-      let renderSet = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${effectiveHasError()}) as has_error, ANY_VALUE(i.file_alias) as file_alias, ANY_VALUE(ph.fitted_html) as fitted_html, ANY_VALUE(ph.embedded_html) as embedded_html, ANY_VALUE(ph.atom_html) as atom_html, ANY_VALUE(ph.head_html) as head_html, ANY_VALUE(ph.isolated_html) as isolated_html, ANY_VALUE(i.types) as types, ANY_VALUE(ph.deps) as deps, ANY_VALUE(i.display_names) as display_names, ANY_VALUE(i.icon_html) as icon_html, ANY_VALUE(${effectiveErrorDoc()}) as error_doc, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(i.generation) as generation, ANY_VALUE(ph.generation) as html_generation`;
+      let epoch = opts.publiclyReadablePrerenderEpoch;
+      let ph = (
+        column:
+          | 'fitted_html'
+          | 'embedded_html'
+          | 'atom_html'
+          | 'head_html'
+          | 'isolated_html'
+          | 'deps',
+      ) =>
+        epoch === undefined
+          ? `ph.${column}`
+          : publiclyReadablePrerenderColumn('ph', column, epoch);
+      let renderSet = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${effectiveHasError()}) as has_error, ANY_VALUE(i.file_alias) as file_alias, ANY_VALUE(${ph('fitted_html')}) as fitted_html, ANY_VALUE(${ph('embedded_html')}) as embedded_html, ANY_VALUE(${ph('atom_html')}) as atom_html, ANY_VALUE(${ph('head_html')}) as head_html, ANY_VALUE(${ph('isolated_html')}) as isolated_html, ANY_VALUE(i.types) as types, ANY_VALUE(${ph('deps')}) as deps, ANY_VALUE(i.display_names) as display_names, ANY_VALUE(i.icon_html) as icon_html, ANY_VALUE(${effectiveErrorDoc()}) as error_doc, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(i.generation) as generation, ANY_VALUE(ph.generation) as html_generation`;
       selectClauseExpression =
         entryType !== 'instance' ? [`${renderSet}${fileColumns}`] : [renderSet];
     }
 
-    return (await this._search(
+    return (await this.#inReadScope(opts)._search(
       realmURL,
       { filter, sort, page },
       opts,
@@ -1495,7 +1627,7 @@ export class IndexQueryEngine {
     { filter, sort, page }: Query,
     opts: QueryOptions = {},
   ): Promise<{ files: IndexedFile[]; meta: QueryResultsMeta }> {
-    let { results, meta } = await this._search(
+    let { results, meta } = await this.#inReadScope(opts)._search(
       realmURL,
       { filter, sort, page },
       opts,
@@ -2741,7 +2873,7 @@ function seedSearchableRoutesFromDefinition(
 async function getField(
   definition: Definition,
   pathTraveled: string,
-  definitionLookup: DefinitionLookup,
+  definitionLookup: EngineDefinitionLookup,
 ): Promise<FieldDefinition> {
   let cleansedPath = removeBrackets(pathTraveled);
   let field = await getFieldDef(definition, cleansedPath, async (codeRef) => {
@@ -2977,7 +3109,8 @@ export function fileEntryFromResult(
 // `getInstance`/`getFile` expose `deps` for the dependency graph
 // (`getCardDependencies`), which is boxel_index's; the scoped-CSS URLs needed
 // to serve HTML come from `ph.deps` where HTML is served — the search
-// selects, searchFiles, and retrieve-scoped-css.
+// selects, searchFiles, retrieve-scoped-css, and the card-error document's
+// stylesheets (`getInstanceRenderDeps`).
 const PRERENDERED_HTML_SELECTS = [
   'isolated_html',
   'head_html',
@@ -2989,6 +3122,22 @@ const PRERENDERED_HTML_SELECTS = [
 ]
   .map((col) => `ph.${col} AS ${col}`)
   .join(', ');
+
+// The match count a page of `rows` rows gives when it came back short of its
+// size, so it holds the last match: its offset plus its rows. `undefined` when
+// the page is full, or empty past the first page, where the rows don't say how
+// many matches there are.
+function totalOfShortPage(
+  page: NonNullable<Query['page']>,
+  rows: number,
+): number | undefined {
+  let size = Number(page.size);
+  let offset = Number(page.number ?? 0) * size;
+  if (rows >= size || (rows === 0 && offset > 0)) {
+    return undefined;
+  }
+  return offset + rows;
+}
 
 // A page's `LIMIT` and `OFFSET`, which are spliced into the statement rather
 // than bound. The callers that reach the engine check that a page is numeric
@@ -3030,13 +3179,11 @@ function pathsCondition(paths: string[], realmURL: URL): CardExpression {
   if (!parsed.ok) {
     throw new InvalidQueryError(parsed.errors[0].message);
   }
-  let { prefixes } = parsed.specifier;
-  if (
-    prefixes.length === 0 ||
-    prefixes.some((prefix) => prefix.segments.length === 0)
-  ) {
+  let limit = pathLimitOf(parsed.specifier);
+  if (!limit) {
     return ['true'];
   }
+  let { prefixes } = limit;
   let realm = new RealmPaths(realmURL);
   return any(
     prefixes.map((prefix): CardExpression => {

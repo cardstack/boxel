@@ -7,6 +7,7 @@ import type { PgAdapter } from '@cardstack/postgres';
 import {
   addToCreditsLedger,
   getUserByMatrixUserId,
+  sumUpAvailableCredits,
 } from '@cardstack/billing/billing-queries';
 import {
   archiveRealm,
@@ -17,13 +18,18 @@ import {
   creditsHeldByRunsInFlight,
   AI_BATCH_HOLD_SECONDS,
   creditsHeldByUnsettledAIBatches,
+  aiBatchHoldEstimate,
+  runAICreditsCommitted,
   recordAIBatch,
+  recordAIBatchSubmit,
   recordAIBatchSettled,
   dbAdapterQuerier,
   holdAutomationRunCredits,
+  holdWaitedAutomationRunOnRefusal,
   getAutomationRun,
   finishAutomationRun,
   startAutomationRunAttempt,
+  keepRunJournalAndBase,
   logger,
   param,
   query,
@@ -45,6 +51,7 @@ import {
   type RunCommandArgs,
   type SpendCharge,
   type VirtualNetwork,
+  countAutomationRunCall,
 } from '@cardstack/runtime-common';
 import type { AutomationAdmissionChecks } from '@cardstack/runtime-common/automation-admission';
 import {
@@ -70,6 +77,7 @@ import {
 } from '@cardstack/runtime-common/automation-run-journal';
 import {
   decideRunCommit,
+  RUN_COMMIT_CHECK_PATH,
   stageRunOverlayFile,
 } from '@cardstack/runtime-common/run-overlay';
 import {
@@ -79,6 +87,7 @@ import {
 import { versionKeyOf } from '@cardstack/runtime-common/automation-key-approval';
 import { automationCreditsSince } from '@cardstack/runtime-common/automation-spend';
 import {
+  endCoveredCreditWaits,
   getAutomation,
   pauseAutomation,
   readAutomationFailures,
@@ -102,9 +111,14 @@ import {
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { runCostCeiling } from '../lib/automation-estimate.ts';
-import { buildAdmitSpending } from '../lib/automation-spending.ts';
+import {
+  buildAdmitSpending,
+  buildEndCreditWaits,
+  reserveRunAICreditsWithinBalance,
+} from '../lib/automation-spending.ts';
+import { automationTick } from '@cardstack/runtime-common/tasks/automation-tick';
 import { meteredChargesFor } from '../lib/metered-charge.ts';
-import { buildMintRunToken } from '../lib/run-token.ts';
+import { buildMintRunToken, mintRunToken } from '../lib/run-token.ts';
 
 // An automation run's admission: before a run costs anything, the worker
 // checks the automation's row, the person the run acts as, the script, every
@@ -232,9 +246,10 @@ const SPENDING_CAPS = {
 const SPENDING = 'automation/spending';
 const DAILY = 'automation/daily';
 const NO_DAILY_CREDITS = 'automation/no-daily-credits';
-// The spending card with `batchedAI` on: its AI counts twice, so one run's
-// cost ceiling (1,005 credits) is above the floor.
+// The spending card with `batchedAI` on, with an AI spending cap large enough
+// that one run's cost ceiling (1,005 credits) is above the floor.
 const BATCHED = 'automation/batched';
+const BATCHED_CAPS = { ...SPENDING_CAPS, aiCredits: 1_000 };
 
 // What a stub tab answers for the script input it is given.
 type TabAnswer = (
@@ -284,7 +299,7 @@ module(basename(import.meta.filename), function (hooks) {
       ...automationCard(NO_DAILY_CREDITS, {
         caps: { ...SPENDING_CAPS, dailyCredits: 0 },
       }),
-      ...automationCard(BATCHED, { caps: SPENDING_CAPS, batchedAI: true }),
+      ...automationCard(BATCHED, { caps: BATCHED_CAPS, batchedAI: true }),
       ...automationCard(READS_ROSTER, { realms: [ROSTER_URL] }),
       ...automationCard(WRITES_ROSTER, {
         realms: [{ realm: ROSTER_URL, access: 'write' }],
@@ -433,6 +448,12 @@ module(basename(import.meta.filename), function (hooks) {
         let outcome = await answer(input);
         return {
           status: 'ready',
+          // As the host's report through the tab's run channel says of a
+          // script that ended this way.
+          scriptEnded:
+            outcome.state === 'complete' || outcome.state === 'waiting'
+              ? outcome.state
+              : undefined,
           cardResultString: JSON.stringify({
             data: { type: 'card', attributes: { json: outcome } },
           }),
@@ -447,6 +468,7 @@ module(basename(import.meta.filename), function (hooks) {
     {
       checks,
       realmAdmission,
+      realmAnswer,
       triggerKind,
       calls = [],
       reportAutomationChange,
@@ -464,6 +486,9 @@ module(basename(import.meta.filename), function (hooks) {
       ) => AutomationAdmissionChecks | undefined;
       // Stands in for the realm's answer to the run's admission request.
       realmAdmission?: () => Response;
+      // Stands in for a realm's answer to any other request the worker
+      // sends; undefined lets the request through.
+      realmAnswer?: (href: string) => Response | undefined;
       calls?: RunCommandArgs[];
       reportAutomationChange?: ReportAutomationChange;
       reportRunChange?: ReportRunChange;
@@ -482,22 +507,30 @@ module(basename(import.meta.filename), function (hooks) {
       testCreatePrerenderAuth,
     );
     let real = testAutomationAdmissionChecks;
-    let network = realmAdmission
-      ? (new Proxy(virtualNetwork, {
-          get(target, property) {
-            if (property === 'fetch') {
-              return (url: string | URL | Request, init?: RequestInit) => {
-                let href = String(url instanceof Request ? url.url : url);
-                return new URL(href).pathname.endsWith('_run-admission')
-                  ? Promise.resolve(realmAdmission())
-                  : target.fetch(url, init);
-              };
-            }
-            let value = Reflect.get(target, property, target);
-            return typeof value === 'function' ? value.bind(target) : value;
-          },
-        }) as VirtualNetwork)
-      : virtualNetwork;
+    let network =
+      realmAdmission || realmAnswer
+        ? (new Proxy(virtualNetwork, {
+            get(target, property) {
+              if (property === 'fetch') {
+                return (url: string | URL | Request, init?: RequestInit) => {
+                  let href = String(url instanceof Request ? url.url : url);
+                  if (
+                    realmAdmission &&
+                    new URL(href).pathname.endsWith('_run-admission')
+                  ) {
+                    return Promise.resolve(realmAdmission());
+                  }
+                  let answered = realmAnswer?.(href);
+                  return answered
+                    ? Promise.resolve(answered)
+                    : target.fetch(url, init);
+                };
+              }
+              let value = Reflect.get(target, property, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          }) as VirtualNetwork)
+        : virtualNetwork;
     let jobInfo: JobInfo = {
       jobId: 1,
       reservationId,
@@ -692,7 +725,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.deepEqual(
       row?.version,
-      await versionKeyOf(realmVersion!),
+      { capability: (await versionKeyOf(realmVersion!)).capability },
       'the attempt recorded the version the realm records approvals at',
     );
     assert.deepEqual(
@@ -999,6 +1032,69 @@ module(basename(import.meta.filename), function (hooks) {
       (refused?.data as { refusedBy?: string })?.refusedBy,
       ROSTER_URL,
       'the log names the realm that couldn’t take the writes',
+    );
+  });
+
+  test('a realm that answers the commit check with a 404 refuses the run’s writes, so no realm saves anything', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    let run = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    let result = await attempt(run, {
+      // The roster realm is registered and unarchived, and answers its
+      // commit check as a realm with no such route would.
+      realmAnswer: (href) =>
+        href === new URL(RUN_COMMIT_CHECK_PATH.slice(1), ROSTER_URL).href
+          ? new Response('not found', { status: 404 })
+          : undefined,
+      answer: async (input) => {
+        let started = await getAutomationRun(dbAdapter, run.id);
+        await stageRunOverlayFile(
+          dbAdapter,
+          {
+            runId: run.id,
+            attempt: started!.attempt!,
+            grantedRealm: ROSTER_URL,
+          },
+          'people.txt',
+          new TextEncoder().encode('Ada\n'),
+          10,
+        );
+        await stageRunOverlayFile(
+          dbAdapter,
+          { runId: run.id, attempt: started!.attempt!, grantedRealm: '' },
+          'out/synced.txt',
+          new TextEncoder().encode('synced'),
+          10,
+        );
+        return completes(input);
+      },
+    });
+    assert.strictEqual(result.state, 'error');
+    let claims = (await dbAdapter.execute(
+      `SELECT realm_url FROM automation_run_realm_commits WHERE run_id = $1`,
+      { bind: [run.id] },
+    )) as { realm_url: string }[];
+    assert.deepEqual(claims, [], 'no commit was decided');
+    let runLog = await readRunLog(dbAdapter, run.id);
+    let refused = (runLog?.lines ?? []).find(
+      (line) =>
+        line.kind === 'commit' &&
+        typeof (line.data as { refusedBy?: unknown })?.refusedBy === 'string',
+    );
+    assert.strictEqual(
+      (refused?.data as { refusedBy?: string })?.refusedBy,
+      ROSTER_URL,
+      'the log names the realm that didn’t confirm',
+    );
+    let row = await getAutomationRun(dbAdapter, run.id);
+    assert.true(
+      row?.errorMessage?.includes(
+        `The workspace at ${ROSTER_URL} didn't answer whether it would take the run's writes (404)`,
+      ),
+      'the realm is served, so the message doesn’t say no workspace is there',
     );
   });
 
@@ -1675,6 +1771,117 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(reports.includes(run.id), 'the wait is reported');
   });
 
+  test('a later pass is held to the caps its first pass was admitted with, and tells its script those, when the card’s caps are lowered while the run waits', async function (assert) {
+    await switchOn(BATCHED);
+    let waiting = await waitOnBatch(
+      await newRun(BATCHED, { trigger: 'nightly' }),
+    );
+    let firstCaps = waiting.heldCaps;
+    assert.strictEqual(firstCaps?.responseBytes, SPENDING_CAPS.responseBytes);
+
+    // The card's response size cap is lowered while the run waits on its
+    // batch, which doesn't pause the automation.
+    await realm.write(
+      `${BATCHED}.json`,
+      automationCard(BATCHED, {
+        caps: { ...BATCHED_CAPS, responseBytes: 1024 },
+        batchedAI: true,
+      })[`${BATCHED}.json`],
+    );
+    await realm.indexing();
+
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(await pendAgain(waiting), {
+      calls,
+      reservationId: 8,
+      answer: completes,
+    });
+
+    assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+    assert.strictEqual(
+      inputOf(calls).replayFrom,
+      waiting.startedAt,
+      'a later pass',
+    );
+    assert.strictEqual(
+      inputOf(calls).automation.caps.responseBytes,
+      SPENDING_CAPS.responseBytes,
+      'the replay’s script gets the caps its first pass got, so it takes the same path',
+    );
+    assert.deepEqual(
+      (await getAutomationRun(dbAdapter, waiting.id))?.heldCaps,
+      firstCaps,
+      'the run stays held to the caps it was first admitted with',
+    );
+  });
+
+  test('a later pass tells its script the credit caps its first pass did, when the card’s credit cap is lowered while the run waits', async function (assert) {
+    await switchOn(BATCHED);
+    let first: RunCommandArgs[] = [];
+    let run = await newRun(BATCHED, { trigger: 'nightly' });
+    let result = await attempt(run, {
+      calls: first,
+      reservationId: 7,
+      answer: sendsBatch(run, 7),
+    });
+    assert.strictEqual(result.state, 'waiting', JSON.stringify(result));
+    let told = {
+      dailyCredits: null,
+      monthlyCredits: SPENDING_CAPS.monthlyCredits,
+    };
+    let { dailyCredits, monthlyCredits } = inputOf(first).automation.caps;
+    assert.deepEqual(
+      { dailyCredits, monthlyCredits },
+      told,
+      'the first pass’s script is told the card’s credit caps',
+    );
+    let waiting = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.deepEqual(
+      waiting.scriptCreditCaps,
+      told,
+      'and the run records them',
+    );
+    await query(dbAdapter, [
+      "UPDATE ai_batches SET state = 'completed' WHERE run_id =",
+      param(run.id),
+    ]);
+
+    // The card's monthly credit cap is lowered while the run waits on its
+    // batch, which doesn't pause the automation.
+    await realm.write(
+      `${BATCHED}.json`,
+      automationCard(BATCHED, {
+        caps: { ...BATCHED_CAPS, monthlyCredits: 1_500 },
+        batchedAI: true,
+      })[`${BATCHED}.json`],
+    );
+    await realm.indexing();
+
+    let later: RunCommandArgs[] = [];
+    result = await attempt(await pendAgain(waiting), {
+      calls: later,
+      reservationId: 8,
+      answer: completes,
+    });
+    assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+    assert.strictEqual(
+      inputOf(later).replayFrom,
+      waiting.startedAt,
+      'a later pass',
+    );
+    ({ dailyCredits, monthlyCredits } = inputOf(later).automation.caps);
+    assert.deepEqual(
+      { dailyCredits, monthlyCredits },
+      told,
+      'the replay’s script is told the credit caps its first pass was, so it takes the same path',
+    );
+    assert.deepEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.scriptCreditCaps,
+      told,
+      'the run keeps them recorded',
+    );
+  });
+
   test('a later pass replays the run from its first start, and one whose tab doesn’t replay it puts the run back to waiting with its base as it was', async function (assert) {
     await switchOn(BATCHED);
     let run = await pendAgain(
@@ -1752,6 +1959,262 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a later pass whose person’s sessions are revoked once its script has finished, before its commit, puts the run back to waiting rather than ending it', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+    let finished = false;
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: async (input) => {
+        await stageRunOverlayFile(
+          dbAdapter,
+          { runId: run.id, attempt: 8, grantedRealm: '' },
+          'out/second-pass.txt',
+          new TextEncoder().encode('never lands'),
+          10,
+        );
+        finished = true;
+        return completes(input);
+      },
+      // The run's change is reported once its script's end is recorded,
+      // right before its commit: the revocation lands between the two.
+      reportRunChange: async () => {
+        if (!finished) {
+          return;
+        }
+        finished = false;
+        await revokeSessionsAt(OWNER, Math.floor(Date.now() / 1000) + 10);
+      },
+    });
+
+    assert.deepEqual(result, { state: 'waiting', reason: 'session-revoked' });
+    let held = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.deepEqual(
+      [held.state, held.overlayBaseAttempt, held.committedAt ?? null],
+      ['waiting', 7, null],
+      'the run waits with the base its batch left, and nothing is committed',
+    );
+    assert.deepEqual(
+      await stagedFiles(run.id),
+      ['7:out/first-pass.txt'],
+      'nothing the pass staged lands, and the base stays',
+    );
+  });
+
+  test('a later pass whose commit is refused for revoked sessions after the commit was claimed ends, rather than staying running', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+    let finished = false;
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: async (input) => {
+        finished = true;
+        return completes(input);
+      },
+      // Once the script's end is recorded: an earlier try of the commit
+      // claimed it, and the sessions are revoked, so the realm refuses the
+      // commit and the run can't go back to waiting.
+      reportRunChange: async () => {
+        if (!finished) {
+          return;
+        }
+        finished = false;
+        await query(dbAdapter, [
+          'UPDATE automation_runs SET commit_started_at = now() WHERE id =',
+          param(run.id),
+        ]);
+        await revokeSessionsAt(OWNER, Math.floor(Date.now() / 1000) + 10);
+      },
+    });
+
+    assert.notStrictEqual(result.state, 'waiting', JSON.stringify(result));
+    let ended = await getAutomationRun(dbAdapter, run.id);
+    assert.notStrictEqual(
+      ended?.state,
+      'running',
+      'the commit’s refusal finishes the run',
+    );
+    assert.notStrictEqual(ended?.state, 'waiting');
+  });
+
+  test('a later pass whose person’s sessions are revoked while its script runs puts the run back to waiting with its base, rather than ending it', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: async (input) => {
+        await stageRunOverlayFile(
+          dbAdapter,
+          { runId: run.id, attempt: 8, grantedRealm: '' },
+          'out/second-pass.txt',
+          new TextEncoder().encode('never lands'),
+          10,
+        );
+        // The revocation refuses the pass's calls, and the tab stops the
+        // script.
+        await query(dbAdapter, [
+          `INSERT INTO users (matrix_user_id, sessions_revoked_at)
+             VALUES (`,
+          param(OWNER),
+          `, EXTRACT(EPOCH FROM now())::bigint + 10)
+             ON CONFLICT (matrix_user_id)
+             DO UPDATE SET sessions_revoked_at = EXCLUDED.sessions_revoked_at`,
+        ]);
+        return {
+          state: 'error',
+          reason: 'stopped',
+          message: 'The run stopped running',
+          ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+        } as AutomationScriptOutcome;
+      },
+    });
+
+    assert.deepEqual(result, { state: 'waiting', reason: 'session-revoked' });
+    let held = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.deepEqual(
+      [held.state, held.overlayBaseAttempt, held.errorReason],
+      ['waiting', 7, null],
+      'the run waits with the base its batch left',
+    );
+    assert.deepEqual(
+      await stagedFiles(run.id),
+      ['7:out/first-pass.txt'],
+      'nothing the pass staged lands, and the base stays',
+    );
+    assert.deepEqual(
+      (await heldLines(run.id)).map((line) => line.data?.reason),
+      ['session-revoked'],
+      'the run’s log says why the pass was held',
+    );
+    assert.notStrictEqual(
+      await getRunJournal(dbAdapter, run.id),
+      undefined,
+      'the journal its batch left stays for the next pass',
+    );
+  });
+
+  test('a later pass the realm server put back to waiting while its script ran is left waiting, whatever its tab answers, and nothing it staged lands', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: async (input) => {
+        await stageRunOverlayFile(
+          dbAdapter,
+          { runId: run.id, attempt: 8, grantedRealm: '' },
+          'out/second-pass.txt',
+          new TextEncoder().encode('never lands'),
+          10,
+        );
+        // A call the pass made was refused for something only a person can
+        // fix, and the script caught the refusal and finished.
+        await holdWaitedAutomationRunOnRefusal(dbAdapter, run.id, 8, {
+          reason: 'not-a-direct-writer',
+          message: 'refused',
+        });
+        return completes(input);
+      },
+    });
+
+    assert.deepEqual(result, { state: 'waiting' });
+    let held = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.deepEqual(
+      [held.state, held.overlayBaseAttempt, held.committedAt],
+      ['waiting', 7, null],
+      'the run waits with its base, and nothing commits',
+    );
+    assert.deepEqual(await stagedFiles(run.id), ['7:out/first-pass.txt']);
+    assert.deepEqual(
+      (await heldLines(run.id)).map((line) => line.data?.reason),
+      ['not-a-direct-writer'],
+      'the run’s log says why the pass was held, once',
+    );
+  });
+
+  test('a later pass whose person’s sessions are revoked after it sent a call out of the realm ends the run, since its next pass would send the call again', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: async (input) => {
+        // The pass makes a `callApi` call, which its journal holds only
+        // until the pass ends, and then the revocation refuses its calls.
+        let counted = await countAutomationRunCall(
+          dbAdapter,
+          run.id,
+          8,
+          'callApiCalls',
+          10,
+        );
+        assert.strictEqual(counted.kind, 'counted');
+        await query(dbAdapter, [
+          `INSERT INTO users (matrix_user_id, sessions_revoked_at)
+             VALUES (`,
+          param(OWNER),
+          `, EXTRACT(EPOCH FROM now())::bigint + 10)
+             ON CONFLICT (matrix_user_id)
+             DO UPDATE SET sessions_revoked_at = EXCLUDED.sessions_revoked_at`,
+        ]);
+        return {
+          state: 'error',
+          reason: 'stopped',
+          message: 'The run stopped running',
+          ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+        } as AutomationScriptOutcome;
+      },
+    });
+
+    assert.deepEqual([result.state, result.reason], ['error', 'stopped']);
+    assert.strictEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.state,
+      'error',
+      'the run ends rather than waiting',
+    );
+    assert.deepEqual(await heldLines(run.id), [], 'nothing says it was held');
+  });
+
+  test('a first pass whose person’s sessions are revoked while its script runs still ends the run', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await newRun(BATCHED, { trigger: 'nightly' });
+    let result = await attempt(run, {
+      answer: async () => {
+        await query(dbAdapter, [
+          `INSERT INTO users (matrix_user_id, sessions_revoked_at)
+             VALUES (`,
+          param(OWNER),
+          `, EXTRACT(EPOCH FROM now())::bigint + 10)
+             ON CONFLICT (matrix_user_id)
+             DO UPDATE SET sessions_revoked_at = EXCLUDED.sessions_revoked_at`,
+        ]);
+        return {
+          state: 'error',
+          reason: 'stopped',
+          message: 'The run stopped running',
+        } as AutomationScriptOutcome;
+      },
+    });
+    assert.deepEqual([result.state, result.reason], ['error', 'stopped']);
+    assert.strictEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.state,
+      'error',
+    );
+  });
+
   test('a pass that finds its batch still being answered and not yet due puts the run back to waiting, with no backoff', async function (assert) {
     await switchOn(BATCHED);
     let run = await pendAgain(
@@ -1782,6 +2245,146 @@ module(basename(import.meta.filename), function (hooks) {
       [Number(batch.unreadable_count), batch.retry_at],
       [0, null],
       'the batch gets no backoff',
+    );
+  });
+
+  test('an attempt that takes a pass over right after its batch submit keeps the run’s job input when it puts the run back to waiting', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await newRun(BATCHED);
+    let started = await startAutomationRunAttempt(dbAdapter, run.id, 7);
+    if (started.kind !== 'run') {
+      throw new Error(`expected the attempt to run, got ${started.kind}`);
+    }
+    // The first pass submitted its batch, which kept its journal and base,
+    // and its worker stopped before it waited the run.
+    await sentBatch(started.run);
+    assert.true(
+      await keepRunJournalAndBase(dbAdapter, run.id, 7, JOURNAL),
+      'the submit kept the journal and base',
+    );
+    assert.strictEqual(
+      (await getRunJournal(dbAdapter, run.id))?.jobInput,
+      null,
+      'the submit keeps no job input',
+    );
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: (input) => ({
+        state: 'waiting',
+        batchNotDue: true,
+        ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+      }),
+    });
+
+    assert.deepEqual(result, { state: 'waiting', reason: 'batch-not-due' });
+    let journal = await getRunJournal(dbAdapter, run.id);
+    assert.strictEqual(
+      journal?.jobInput?.triggerKind,
+      'manual',
+      'the run keeps its job’s input, so its next pass starts as a Run now',
+    );
+    assert.strictEqual(journal?.jobInput?.runId, run.id);
+    assert.notStrictEqual(
+      journal?.scriptHash,
+      null,
+      'and the hash of the script its passes run',
+    );
+    assert.deepEqual(
+      journal?.entries,
+      JOURNAL,
+      'the journal the batch carried is kept as it was',
+    );
+  });
+
+  test('a trigger’s run whose pass was going when a resume changed the payer acts as the new payer from its next pass', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+    // The resume made someone else the payer while the run's pass went on,
+    // and the pass ended on its batch again.
+    await query(dbAdapter, [
+      'UPDATE automations SET payer =',
+      param(WRITER),
+      'WHERE automation_id =',
+      param(automationId(BATCHED)),
+    ]);
+
+    let result = await attempt(run, { reservationId: 8 });
+
+    assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+    let done = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(done?.actsAs, WRITER, 'the run acts as the new payer');
+  });
+
+  test('a Run now run started while its automation was already paused commits after a batch submit that doesn’t become a batch', async function (assert) {
+    await switchOn(BATCHED);
+    await pauseAutomation(
+      dbAdapter,
+      { automationId: automationId(BATCHED), user: OWNER },
+      { matrixServerName: 'localhost', virtualNetwork },
+    );
+    let run = await newRun(BATCHED);
+
+    let result = await attempt(run, {
+      answer: async (input) => {
+        await recordAIBatchSubmit(dbAdapter, {
+          runId: run.id,
+          actsAs: run.actsAs,
+          realm: run.realm,
+          automationId: run.automationId,
+          model: 'openai/gpt-4o-mini',
+          requestCount: 1,
+          estimatedUsd: 0.01,
+          runAIReservation: randomUUID(),
+          answerBy: new Date(Date.now() + 60_000),
+        });
+        return completes(input);
+      },
+    });
+
+    assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+  });
+
+  test('a first pass a pause left running for its batch submit is canceled before its commit once the submit doesn’t become a batch', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await newRun(BATCHED, { trigger: 'nightly' });
+
+    let result = await attempt(run, {
+      answer: async (input) => {
+        await recordAIBatchSubmit(dbAdapter, {
+          runId: run.id,
+          actsAs: run.actsAs,
+          realm: run.realm,
+          automationId: run.automationId,
+          model: 'openai/gpt-4o-mini',
+          requestCount: 1,
+          estimatedUsd: 0.01,
+          runAIReservation: randomUUID(),
+          answerBy: new Date(Date.now() + 60_000),
+        });
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: run.automationId, user: OWNER },
+          { matrixServerName: 'localhost', virtualNetwork },
+        );
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'running',
+          'the pause leaves the pass running while its submit is in flight',
+        );
+        // The submit didn't become a batch, and the pass went on.
+        return completes(input);
+      },
+    });
+
+    assert.deepEqual(result, { state: 'left', reason: 'canceled' });
+    let canceled = await getAutomationRun(dbAdapter, run.id);
+    assert.deepEqual(
+      [canceled?.state, canceled?.canceledBy, canceled?.committedAt ?? null],
+      ['canceled', OWNER, null],
+      'the run is canceled by the pause, and commits nothing',
     );
   });
 
@@ -1878,6 +2481,99 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(
       (await getAutomationRun(dbAdapter, run.id))?.state,
       'pending',
+    );
+  });
+
+  test('a pass whose journal read never reached the realm server puts the run back to waiting on its batch’s backoff, rather than ending it', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: (input) => ({
+        state: 'waiting',
+        journalUnreachable: true,
+        ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+      }),
+    });
+
+    assert.deepEqual(result, {
+      state: 'waiting',
+      reason: 'journal-unreachable',
+    });
+    let held = await getAutomationRun(dbAdapter, run.id);
+    assert.deepEqual(
+      [held?.state, held?.overlayBaseAttempt],
+      ['waiting', 7],
+      'the run waits with the base its batch left',
+    );
+    assert.deepEqual(
+      (await heldLines(run.id)).map((line) => line.data?.reason),
+      ['journal-unreachable'],
+      'the run’s log says why the pass was held',
+    );
+    let [batch] = await query(dbAdapter, [
+      'SELECT unreadable_count, retry_at IS NOT NULL AS backing_off FROM ai_batches WHERE run_id =',
+      param(run.id),
+    ]);
+    assert.deepEqual(
+      [Number(batch.unreadable_count), batch.backing_off],
+      [1, true],
+      'the tick waits out the batch’s backoff before the next pass',
+    );
+
+    // A tab that answers so after its pass sent a request ran its script,
+    // and holding it would send the request again.
+    let sentOut = await pendAgain(held!);
+    let ended = await attempt(sentOut, {
+      reservationId: 9,
+      answer: async (input) => {
+        await query(dbAdapter, [
+          'UPDATE automation_runs SET pass_sent_out = true WHERE id =',
+          param(sentOut.id),
+        ]);
+        return {
+          state: 'waiting',
+          journalUnreachable: true,
+          ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+        };
+      },
+    });
+    assert.deepEqual(
+      [ended.state, ended.reason],
+      ['error', 'journal-unreachable'],
+      'a pass that sent a request ends the run',
+    );
+
+    // The tick starts only a waiting run that has a batch, so one with none
+    // ends rather than waiting with nothing to start it again.
+    let orphan = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+    await query(dbAdapter, [
+      'DELETE FROM ai_batches WHERE run_id =',
+      param(orphan.id),
+    ]);
+    let orphaned = await attempt(orphan, {
+      reservationId: 10,
+      answer: (input) => ({
+        state: 'waiting',
+        journalUnreachable: true,
+        ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+      }),
+    });
+    assert.deepEqual(
+      [orphaned.state, orphaned.reason],
+      ['error', 'journal-unreachable'],
+      'a run with no batch to wait on ends',
+    );
+    assert.true(
+      (await getAutomationRun(dbAdapter, orphan.id))?.errorMessage?.includes(
+        'no batch to wait on',
+      ),
+      'the run says it ended for having no batch, not for having sent requests',
     );
   });
 
@@ -2109,6 +2805,91 @@ module(basename(import.meta.filename), function (hooks) {
       'a pass that has used its time is over',
     );
     assert.strictEqual(calls.length, 0, 'the script never ran');
+  });
+
+  test('the realm server refuses a batch submit once the card turns batched AI off, though the caps snapshot still has it on', async function (assert) {
+    let submitsEnabled = process.env.AI_BATCH_SUBMITS_ENABLED;
+    process.env.AI_BATCH_SUBMITS_ENABLED = 'true';
+    let original = automationCard(BATCHED, {
+      caps: SPENDING_CAPS,
+      batchedAI: true,
+    })[`${BATCHED}.json`];
+    try {
+      await switchOn(BATCHED);
+      let pending = await newRun(BATCHED, { trigger: 'nightly' });
+      let started = await startAutomationRunAttempt(dbAdapter, pending.id, 1);
+      if (started.kind !== 'run') {
+        throw new Error(`expected the attempt to run, got ${started.kind}`);
+      }
+      let token = mintRunToken({
+        realmSecretSeed,
+        run: started.run,
+        realmURL: realm.url,
+        readRealms: [],
+        writesCap: 10,
+        realmServerURL: new URL('/', realm.url).href,
+        timeLimitSeconds: 600,
+      });
+      let submit = () =>
+        request
+          .post('/_ai-batches')
+          .set('Accept', 'application/json')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', `Bearer ${token}`)
+          .send({
+            model: 'openai/gpt-4o-mini',
+            deadlineSeconds: 3600,
+            requests: [
+              {
+                customId: 'r1',
+                body: { messages: [{ role: 'user', content: 'hi' }] },
+              },
+            ],
+            journal: [{ method: 'resolve', args: '[{}]', customId: 'r1' }],
+          });
+      let optedIn = await submit();
+      assert.notOk(
+        optedIn.text.includes("hasn't turned on batched AI"),
+        `a card with batched AI on passes the opt-in: ${optedIn.status} ${optedIn.text}`,
+      );
+
+      let doc = JSON.parse(original);
+      delete doc.data.attributes.batchedAI;
+      await realm.write(`${BATCHED}.json`, JSON.stringify(doc, null, 2));
+      assert.true(
+        (await getAutomation(dbAdapter, automationId(BATCHED)))?.capsSnapshot
+          .batchedAI,
+        'the caps snapshot still has batched AI on',
+      );
+      let optedOut = await submit();
+      assert.strictEqual(optedOut.status, 403, optedOut.text);
+      assert.true(
+        optedOut.text.includes("hasn't turned on batched AI"),
+        optedOut.text,
+      );
+
+      // A card whose declaration no longer reads pauses the automation as
+      // `invalid-declaration`, which leaves the pass running: its submit is
+      // refused, since the card no longer says it opts in.
+      await realm.write(`${BATCHED}.json`, original);
+      await query(dbAdapter, [
+        "UPDATE automations SET state = 'paused', pause_reason = 'invalid-declaration' WHERE automation_id =",
+        param(automationId(BATCHED)),
+      ]);
+      let broken = await submit();
+      assert.strictEqual(broken.status, 403, broken.text);
+      assert.true(
+        broken.text.includes("hasn't turned on batched AI"),
+        broken.text,
+      );
+    } finally {
+      await realm.write(`${BATCHED}.json`, original);
+      if (submitsEnabled === undefined) {
+        delete process.env.AI_BATCH_SUBMITS_ENABLED;
+      } else {
+        process.env.AI_BATCH_SUBMITS_ENABLED = submitsEnabled;
+      }
+    }
   });
 
   test('a pass batches only for a run, not a Preview, whose card and automation both turn batched AI on, while the run has batches left, and a pass of such a card that can’t batch says why', async function (assert) {
@@ -2514,7 +3295,8 @@ module(basename(import.meta.filename), function (hooks) {
 
     hooks.beforeEach(function () {
       ceiling = Math.ceil(
-        runCostCeiling(SPENDING_CAPS, testPricing()).totalCredits,
+        runCostCeiling({ ...SPENDING_CAPS, aiCredits: 0 }, testPricing())
+          .totalCredits,
       );
     });
 
@@ -2607,6 +3389,41 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('file traffic a person hasn’t been charged for yet holds their credits, whoever’s automation it was', async function (assert) {
+      await fund(OWNER, 1_000);
+      let countTraffic = async (payer: string, credits: number) =>
+        await query(dbAdapter, [
+          'INSERT INTO automation_file_traffic_days (automation_id, day, payer, by_hand, realm, read_bytes, written_bytes, credits) VALUES (',
+          param(automationId(DAILY)),
+          ", '2026-11-14',",
+          param(payer),
+          ', true,',
+          param(ri(realm.url)),
+          ', 0, 0,',
+          param(credits),
+          ')',
+        ]);
+      await countTraffic(OWNER, 1);
+      let calls: RunCommandArgs[] = [];
+      let short = await newRun(SPENDING);
+      let result = await attempt(short, { calls, checks: spending() });
+      await assertRefused(assert, short, result, calls, 'insufficient-credits');
+
+      // The charge for it draws the credits it held, and someone else's
+      // traffic holds nothing of this person's.
+      await countTraffic(WRITER, 400);
+      await fund(OWNER, 1);
+      await charge(OWNER, 1, Math.floor(Date.now() / 1000), {
+        kind: 'file_traffic',
+        realm: ri(realm.url),
+        automationId: automationId(DAILY),
+        day: '2026-11-14',
+        pricingVersion: 'test',
+      });
+      result = await attempt(await newRun(SPENDING), { checks: spending() });
+      assert.strictEqual(result.state, 'complete');
+    });
+
     test('a payer’s short balance puts the automation into waiting for credits, and it continues at its next due run once the balance recovers', async function (assert) {
       await switchOn(SPENDING);
       await fund(OWNER, 500);
@@ -2635,6 +3452,129 @@ module(basename(import.meta.filename), function (hooks) {
         (await getAutomation(dbAdapter, automationId(SPENDING)))?.state,
         'active',
         'the first run admitted once the balance recovers makes it active',
+      );
+    });
+
+    test('the tick ends waits for credits, oldest first, only while the payer’s available credits cover each one’s minimum balance on top of the others', async function (assert) {
+      let older = automationId(SPENDING);
+      let newer = automationId(DAILY);
+      await switchOn(SPENDING);
+      await switchOn(DAILY);
+      // Nothing is due, so the tick only checks the waits.
+      await query(dbAdapter, [
+        'UPDATE automations SET next_run = NULL WHERE automation_id IN (',
+        param(older),
+        ',',
+        param(newer),
+        ')',
+      ]);
+      let minimumOf = async (id: typeof older) => {
+        let { seconds, responseBytes } = (await getAutomation(dbAdapter, id))!
+          .capsSnapshot;
+        return Math.max(
+          Math.ceil(
+            runCostCeiling(
+              { seconds, responseBytes, aiCredits: 0 },
+              testPricing(),
+            ).totalCredits,
+          ),
+          testPricing().values.minimumBalanceFloorCredits,
+        );
+      };
+      let olderMinimum = await minimumOf(older);
+      let newerMinimum = await minimumOf(newer);
+      // Enough for either minimum alone, but not both.
+      await fund(OWNER, olderMinimum + newerMinimum - 1);
+      // Another run holds credits, leaving too few for either.
+      let other = await newRun(SPENDING);
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'running', attempt = 7 WHERE id =",
+        param(other.id),
+      ]);
+      await holdAutomationRunCredits(dbAdapter, other.id, 7, newerMinimum);
+      for (let id of [older, newer]) {
+        await setAutomationWaitingForCredits(dbAdapter, id, {
+          payer: OWNER,
+          waiting: true,
+        });
+      }
+      await query(dbAdapter, [
+        "UPDATE automations SET updated_at = updated_at + interval '1 second' WHERE automation_id =",
+        param(newer),
+      ]);
+      let tick = async () =>
+        await automationTick({
+          dbAdapter,
+          queuePublisher: { publish: async () => ({}) },
+          virtualNetwork,
+          definitionLookup: {},
+          log,
+          reportStatus: () => {},
+          reportRealmEvent: () => {},
+          automationAdmissionChecks: {
+            endCreditWaits: buildEndCreditWaits({
+              dbAdapter,
+              pricing: testPricing,
+            }),
+          },
+        } as any)({ jobInfo: { jobId: 1, reservationId: 1 } } as any);
+      let state = async (id: typeof older) =>
+        (await getAutomation(dbAdapter, id))?.state;
+
+      assert.strictEqual((await tick()).creditWaitsEnded, 0);
+      assert.strictEqual(await state(older), 'waiting-for-credits');
+      assert.strictEqual(await state(newer), 'waiting-for-credits');
+
+      // The other run ends and its charge releases the hold. Nothing is
+      // added to the balance.
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'canceled', finished_at = now() WHERE id =",
+        param(other.id),
+      ]);
+      await chargeAutomationRun({
+        dbAdapter,
+        meteredCharges: meteredChargesFor(dbAdapter, testPricing),
+        runId: other.id,
+        log,
+      });
+      assert.strictEqual(
+        (await tick()).creditWaitsEnded,
+        1,
+        'one run’s worth of credits ends one wait',
+      );
+      assert.strictEqual(await state(older), 'active', 'the older wait ends');
+      assert.strictEqual(
+        await state(newer),
+        'waiting-for-credits',
+        'the newer wait stands, since the older one’s minimum is spoken for',
+      );
+
+      await fund(OWNER, 1);
+      assert.strictEqual((await tick()).creditWaitsEnded, 1);
+      assert.strictEqual(await state(newer), 'active');
+    });
+
+    test('a payer whose credit check throws leaves the payer’s waits standing and is reported, rather than throwing', async function (assert) {
+      let id = automationId(SPENDING);
+      await switchOn(SPENDING);
+      await setAutomationWaitingForCredits(dbAdapter, id, {
+        payer: OWNER,
+        waiting: true,
+      });
+      let { ended, failed } = await endCoveredCreditWaits(
+        dbAdapter,
+        async () => {
+          throw new Error('boom');
+        },
+      );
+      assert.deepEqual(ended, []);
+      assert.deepEqual(
+        failed.map(({ payer }) => payer),
+        [OWNER],
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, id))?.state,
+        'waiting-for-credits',
       );
     });
 
@@ -2850,9 +3790,10 @@ module(basename(import.meta.filename), function (hooks) {
         'complete',
         '1,700 charged is under the 2,000 cap',
       );
+      await reserveAI(first, 500);
 
-      // The first run still holds its ceiling (nothing has charged it yet):
-      // 1,700 + 505 reaches the cap. The automation was waiting for credits,
+      // The first run still holds its ceiling and the 500 credits its AI
+      // reserved (nothing has charged it yet): 1,700 + 505 reaches the cap. The automation was waiting for credits,
       // but its balance passes, so the cap's refusal makes it active.
       await query(dbAdapter, [
         "UPDATE automations SET state = 'waiting-for-credits' WHERE automation_id =",
@@ -2873,7 +3814,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, capped.id))?.errorMessage,
-        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent 1,700 credits this month, but 1 run in flight has reserved 505 credits, the most it can cost. Runs start again once Boxel charges that run, if what it costs leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent 1,700 credits this month, but 1 run in flight holds 505 credits, what it is likely to cost. Runs start again once Boxel charges that run, if what it costs leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
         'the refusal says what was spent and what holds the rest',
       );
       assert.strictEqual(
@@ -2923,6 +3864,57 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.state, 'complete');
     });
 
+    test('a run is held to the card’s credit cap when it is below the one its payer agreed to', async function (assert) {
+      let now = Date.UTC(2026, 10, 16, 12) / 1000;
+      await switchOn(DAILY);
+      // The payer agreed to a higher daily cap than the card now sets, as
+      // after the card lowers its cap without a resume.
+      await query(dbAdapter, [
+        `UPDATE automations SET caps_snapshot = caps_snapshot || jsonb_build_object('dailyCredits', 5000) WHERE automation_id =`,
+        param(automationId(DAILY)),
+      ]);
+      await fund(OWNER, 10_000);
+      await charge(OWNER, 600, now - 60, {
+        kind: 'run',
+        realm: ri(realm.url),
+        runId: (await newRun(DAILY, { trigger: 'nightly' })).id,
+        pricingVersion: testPricing().version,
+      });
+
+      let capped = await newRun(DAILY, { trigger: 'nightly' });
+      let result = await attempt(capped, { checks: spending({ now }) });
+      assert.strictEqual(
+        result.reason,
+        'daily-credit-cap-reached',
+        'the card’s 600-credit cap holds, not the 5,000 agreed to',
+      );
+    });
+
+    test('a scheduled run’s script is told each credit cap admission holds it to, the lower of the card’s and the one its payer agreed to', async function (assert) {
+      let now = Date.UTC(2026, 10, 16, 12) / 1000;
+      await switchOn(DAILY);
+      // The payer agreed to a higher daily cap than the card sets, and a
+      // lower monthly one.
+      await query(dbAdapter, [
+        `UPDATE automations SET caps_snapshot = caps_snapshot || jsonb_build_object('dailyCredits', 5000, 'monthlyCredits', 1500) WHERE automation_id =`,
+        param(automationId(DAILY)),
+      ]);
+      await fund(OWNER, 10_000);
+
+      let calls: RunCommandArgs[] = [];
+      let result = await attempt(await newRun(DAILY, { trigger: 'nightly' }), {
+        calls,
+        checks: spending({ now }),
+      });
+      assert.strictEqual(result.state, 'complete');
+      let { dailyCredits, monthlyCredits } = inputOf(calls).automation.caps;
+      assert.deepEqual(
+        { dailyCredits, monthlyCredits },
+        { dailyCredits: 600, monthlyCredits: 1500 },
+        'the card’s 600-credit daily cap and the agreed 1,500-credit monthly one',
+      );
+    });
+
     test('a daily limit of 0 credits says no run starts, without promising the next day', async function (assert) {
       let now = Date.UTC(2026, 10, 16, 12) / 1000;
       await switchOn(NO_DAILY_CREDITS);
@@ -2961,52 +3953,454 @@ module(basename(import.meta.filename), function (hooks) {
       });
     }
 
-    test('an automation that batches AI counts its AI twice in the minimum balance, and a Preview of it counts it once', async function (assert) {
-      let batchedCeiling = Math.ceil(
-        runCostCeiling({ ...SPENDING_CAPS, batchedAI: true }, testPricing())
+    // Records `credits` reserved on `run`'s AI spending cap, as its AI
+    // requests and batches leave it while they are in flight.
+    async function reserveAI(run: AutomationRun, credits: number) {
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET ai_credits_reserved =',
+        param(credits),
+        'WHERE id =',
+        param(run.id),
+      ]);
+    }
+
+    test('a run’s minimum balance and hold leave out its AI spending cap, and grow with each AI reservation it makes', async function (assert) {
+      await switchOn(BATCHED);
+      let hold = Math.ceil(
+        runCostCeiling({ ...BATCHED_CAPS, aiCredits: 0 }, testPricing())
           .totalCredits,
       );
-      assert.strictEqual(
-        batchedCeiling,
-        ceiling + SPENDING_CAPS.aiCredits,
-        'the AI spending cap is counted a second time',
+      let minimum = Math.max(
+        hold,
+        testPricing().values.minimumBalanceFloorCredits,
       );
-      assert.true(
-        batchedCeiling > testPricing().values.minimumBalanceFloorCredits,
-        'the batched card’s ceiling is above the floor',
-      );
-      await switchOn(BATCHED);
-      await fund(OWNER, batchedCeiling - 1);
-
-      let calls: RunCommandArgs[] = [];
-      let short = await newRun(BATCHED, { trigger: 'nightly' });
-      let result = await attempt(short, { calls, checks: spending() });
-      await assertRefused(assert, short, result, calls, 'insufficient-credits');
-      assert.true(
-        (await getAutomationRun(dbAdapter, short.id))?.errorMessage?.includes(
-          `${batchedCeiling.toLocaleString('en-US')} credits`,
-        ),
-        'the refusal names the doubled minimum',
-      );
-
-      await fund(OWNER, 1);
+      await fund(OWNER, minimum);
       let run = await newRun(BATCHED, { trigger: 'nightly' });
-      result = await attempt(run, { checks: spending() });
-      assert.strictEqual(result.state, 'complete');
+      let result = await attempt(run, { checks: spending() });
+      assert.strictEqual(result.state, 'complete', JSON.stringify(result));
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, run.id))?.costCeilingCredits,
-        batchedCeiling,
-        'the admitted run holds the doubled ceiling',
+        hold,
+        'the run holds its compute and network, not its 1,000-credit AI cap',
       );
 
-      await fund(OWNER, 10_000);
-      let preview = await newRun(BATCHED, { dryRun: true });
-      result = await attempt(preview, { checks: spending() });
-      assert.strictEqual(result.state, 'complete');
+      // A run in flight whose hold is its compute and network, plus 300
+      // credits its AI requests have reserved and 200 its batch has.
+      let inFlight = await newRun(BATCHED, { trigger: 'nightly' });
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'running', attempt = 3 WHERE id =",
+        param(inFlight.id),
+      ]);
+      await holdAutomationRunCredits(dbAdapter, inFlight.id, 3, hold, 0);
+      let querier = dbAdapterQuerier(dbAdapter);
+      let held = () =>
+        creditsHeldByRunsInFlight(querier, {
+          actsAs: OWNER,
+          excludeRunId: randomUUID(),
+        });
+      let before = await held();
+      let reserved = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: inFlight.id,
+        credits: 300,
+        cap: 1_000,
+      });
+      assert.strictEqual(reserved.kind, 'reserved');
       assert.strictEqual(
-        (await getAutomationRun(dbAdapter, preview.id))?.costCeilingCredits,
-        ceiling,
-        'a Preview never submits a batch, so it holds its AI once',
+        (await held()) - before,
+        300,
+        'the reservation adds to the run’s hold',
+      );
+
+      // The balance covers the run's hold and 300 credits more, and no
+      // further: a reservation past that is refused even under the AI cap.
+      let { id: ownerId } = (await getUserByMatrixUserId(dbAdapter, OWNER))!;
+      let available =
+        (await sumUpAvailableCredits(dbAdapter, ownerId)) - (await held());
+      let refused = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: inFlight.id,
+        credits: available + 1,
+        cap: 1_000_000,
+      });
+      assert.strictEqual(
+        refused.kind,
+        'insufficient-credits',
+        'a reservation the balance doesn’t cover is refused',
+      );
+      let fits = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: inFlight.id,
+        credits: available,
+        cap: 1_000_000,
+      });
+      assert.strictEqual(fits.kind, 'reserved', 'one the balance covers isn’t');
+    });
+
+    test('a run holds twice the most its automation’s recent runs spent on AI, no more than its AI spending cap, and checks the balance for what it reserves past that', async function (assert) {
+      await switchOn(BATCHED);
+      let hold = Math.ceil(
+        runCostCeiling({ ...BATCHED_CAPS, aiCredits: 0 }, testPricing())
+          .totalCredits,
+      );
+      // Two finished runs, a Run now among them, spent 120 and 250 on AI. A
+      // run still waiting on its batch isn't read.
+      for (let [spent, trigger] of [
+        [120, 'nightly'],
+        [250, undefined],
+      ] as const) {
+        let earlier = await newRun(BATCHED, trigger ? { trigger } : {});
+        await query(dbAdapter, [
+          "UPDATE automation_runs SET state = 'complete', finished_at = now(), ai_credits_spent =",
+          param(spent),
+          'WHERE id =',
+          param(earlier.id),
+        ]);
+      }
+      let unfinished = await newRun(BATCHED, { trigger: 'nightly' });
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'waiting', ai_credits_spent = 900 WHERE id =",
+        param(unfinished.id),
+      ]);
+      await fund(OWNER, 10_000);
+
+      let run = await newRun(BATCHED, { trigger: 'nightly' });
+      let result = await attempt(run, { checks: spending() });
+      assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+      let admitted = await getAutomationRun(dbAdapter, run.id);
+      assert.strictEqual(admitted?.aiHoldCredits, 500, 'twice the 250');
+      assert.strictEqual(
+        admitted?.costCeilingCredits,
+        hold + 500,
+        'the run holds its compute and network and the estimate',
+      );
+
+      // What it reserves within the estimate doesn't add to its hold, and
+      // its batches between passes hold what they reserved.
+      let querier = dbAdapterQuerier(dbAdapter);
+      let runsHeld = () =>
+        creditsHeldByRunsInFlight(querier, {
+          actsAs: OWNER,
+          excludeRunId: randomUUID(),
+        });
+      let before = await runsHeld();
+      await reserveAI(run, 300);
+      assert.strictEqual(
+        await runsHeld(),
+        before,
+        'a reservation within the estimate is covered by it',
+      );
+      await submittedBatch(run, 300);
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET credit_hold_released_at = now() WHERE id =',
+        param(run.id),
+      ]);
+      assert.strictEqual(
+        await creditsHeldByUnsettledAIBatches(querier, { actsAs: OWNER }),
+        300,
+        'the run’s batch holds what it reserved',
+      );
+
+      // A batch far past the estimate is checked against the balance before
+      // anything the run reserved has settled.
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'running', credit_hold_released_at = NULL WHERE id =",
+        param(run.id),
+      ]);
+      let tooBig = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: run.id,
+        credits: 50_000,
+        cap: 10_000_000,
+      });
+      assert.strictEqual(
+        tooBig.kind,
+        'insufficient-credits',
+        'a reservation past the estimate stops at the balance, though the run has spent nothing',
+      );
+
+      // An AI spending cap below twice the history bounds the estimate.
+      await query(dbAdapter, [
+        `UPDATE automations SET caps_snapshot = caps_snapshot || jsonb_build_object('aiCredits', 300) WHERE automation_id =`,
+        param(run.automationId),
+      ]);
+      let capped = await newRun(BATCHED, { trigger: 'nightly' });
+      result = await attempt(capped, { checks: spending() });
+      assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, capped.id))?.aiHoldCredits,
+        300,
+      );
+
+      // Once the run has spent and reserved past its estimate, what is past
+      // it adds to its hold, and each reservation checks the balance.
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'running', credit_hold_released_at = NULL WHERE id =",
+        param(run.id),
+      ]);
+      before = await runsHeld();
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET ai_credits_spent = 600, ai_credits_reserved = 0 WHERE id =',
+        param(run.id),
+      ]);
+      assert.strictEqual(
+        (await runsHeld()) - before,
+        100,
+        'the 100 spent past the estimate, which the ledger hasn’t charged',
+      );
+      let refused = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: run.id,
+        credits: 1_000_000,
+        cap: 10_000_000,
+      });
+      assert.strictEqual(
+        refused.kind,
+        'insufficient-credits',
+        'a run past its estimate stops at the balance, not its cap',
+      );
+      let fits = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: run.id,
+        credits: 1_000,
+        cap: 10_000_000,
+      });
+      assert.strictEqual(fits.kind, 'reserved');
+      assert.strictEqual((await runsHeld()) - before, 1_100);
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET credit_hold_released_at = now() WHERE id =',
+        param(run.id),
+      ]);
+      assert.strictEqual(
+        await creditsHeldByUnsettledAIBatches(querier, { actsAs: OWNER }),
+        300,
+        'and its batches hold their whole reservations',
+      );
+    });
+
+    test('a batch holds twice the most its automation’s recent batches billed per request, not its worst case, which only its AI spending cap counts', async function (assert) {
+      await switchOn(BATCHED);
+      let earlier = await newRun(BATCHED, { trigger: 'nightly' });
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'complete', finished_at = now(), ai_credits_spent = 250 WHERE id =",
+        param(earlier.id),
+      ]);
+      await fund(OWNER, 10_000);
+      let run = await newRun(BATCHED, { trigger: 'nightly' });
+      let result = await attempt(run, { checks: spending() });
+      assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'running' WHERE id =",
+        param(run.id),
+      ]);
+      let querier = dbAdapterQuerier(dbAdapter);
+      let worstCase = 50_000;
+
+      // No batch of the automation billed yet: a batch holds its worst case,
+      // which the balance doesn't cover past the run's estimate of 500.
+      assert.strictEqual(
+        await aiBatchHoldEstimate(
+          querier,
+          run.automationId,
+          'openai/gpt-4o-mini',
+          19,
+          worstCase,
+        ),
+        worstCase,
+      );
+      let refused = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: run.id,
+        credits: worstCase,
+        cap: 60_000,
+      });
+      assert.strictEqual(refused.kind, 'insufficient-credits');
+
+      // An earlier batch billed $0.03 for its 3 requests, so $0.01 a
+      // request. One billed at its estimate because it expired without a
+      // reported cost isn't read.
+      let billed = await submittedBatch(earlier, 100);
+      let expired = await submittedBatch(earlier, 100);
+      await query(dbAdapter, [
+        'UPDATE ai_batches SET settled_at = now(), billed_usd = 0.03 WHERE batch_id =',
+        param(billed.batchId),
+      ]);
+      await query(dbAdapter, [
+        'UPDATE ai_batches SET settled_at = now(), billed_usd = 30, billed_at_estimate = true WHERE batch_id =',
+        param(expired.batchId),
+      ]);
+      let held = await aiBatchHoldEstimate(
+        querier,
+        run.automationId,
+        'openai/gpt-4o-mini',
+        19,
+        worstCase,
+      );
+      assert.strictEqual(held, 380, 'twice $0.01, for 19 requests');
+      assert.strictEqual(
+        await aiBatchHoldEstimate(
+          querier,
+          run.automationId,
+          'anthropic/claude-sonnet-4.6',
+          19,
+          worstCase,
+        ),
+        worstCase,
+        'a model the automation’s batches haven’t been billed for has no history',
+      );
+
+      // The batch reserves its worst case on the cap, and fits the run's
+      // estimate at what it holds, so it asks the balance nothing.
+      let runsHeld = () =>
+        creditsHeldByRunsInFlight(querier, {
+          actsAs: OWNER,
+          excludeRunId: randomUUID(),
+        });
+      let reserved = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: run.id,
+        credits: worstCase,
+        cap: 60_000,
+        held,
+      });
+      assert.strictEqual(reserved.kind, 'reserved');
+      let reservationId =
+        reserved.kind === 'reserved' ? reserved.reservationId : '';
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.aiCreditsReserved,
+        worstCase,
+        'the cap counts the worst case',
+      );
+      let before = await runsHeld();
+      await recordAIBatch(dbAdapter, {
+        batchId: `batch_${randomUUID()}`,
+        runId: run.id,
+        actsAs: run.actsAs,
+        realm: run.realm,
+        automationId: run.automationId,
+        model: 'openai/gpt-4o-mini',
+        requestCount: 19,
+        estimatedUsd: 10,
+        runAIReservation: reservationId,
+        reservedCredits: worstCase,
+        heldCredits: held,
+        deadline: new Date(Date.now() + 3600 * 1000),
+        expiresAt: null,
+        state: 'validating',
+      });
+      assert.strictEqual(await runAICreditsCommitted(querier, run.id), held);
+      assert.true(
+        (await runsHeld()) < before,
+        'once recorded, the batch counts at what it holds',
+      );
+      let settledBefore = await creditsHeldByUnsettledAIBatches(querier, {
+        actsAs: OWNER,
+      });
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET credit_hold_released_at = now() WHERE id =',
+        param(run.id),
+      ]);
+      assert.strictEqual(
+        (await creditsHeldByUnsettledAIBatches(querier, { actsAs: OWNER })) -
+          settledBefore,
+        held,
+        'between passes, the batch holds its estimate, not its worst case',
+      );
+    });
+
+    test('a run admitted before runs recorded an AI estimate keeps the hold it was admitted with, and reserves without a balance check', async function (assert) {
+      await fund(OWNER, 600);
+      let run = await newRun(SPENDING, { trigger: 'nightly' });
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'running', attempt = 3 WHERE id =",
+        param(run.id),
+      ]);
+      // Its ceiling counted its whole AI cap, and it recorded no estimate.
+      await holdAutomationRunCredits(dbAdapter, run.id, 3, 505);
+      let querier = dbAdapterQuerier(dbAdapter);
+      let held = () =>
+        creditsHeldByRunsInFlight(querier, {
+          actsAs: OWNER,
+          excludeRunId: randomUUID(),
+        });
+      let reserved = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: run.id,
+        credits: 400,
+        cap: 500,
+      });
+      assert.strictEqual(
+        reserved.kind,
+        'reserved',
+        'its reservation isn’t checked against a balance its own hold already takes',
+      );
+      assert.strictEqual(await held(), 505, 'and doesn’t add to its hold');
+    });
+
+    test('a run resuming after its own batch is held to that batch once, while another run’s batch still counts', async function (assert) {
+      let hold = Math.ceil(
+        runCostCeiling({ ...BATCHED_CAPS, aiCredits: 0 }, testPricing())
+          .totalCredits,
+      );
+      let minimum = Math.max(
+        hold,
+        testPricing().values.minimumBalanceFloorCredits,
+      );
+      await switchOn(BATCHED);
+      // The run's first pass submitted a batch that reserved 900 credits on
+      // its AI spending cap, and the run waits on it, holding nothing itself.
+      let waiting = await waitOnBatch(
+        await newRun(BATCHED, { trigger: 'nightly' }),
+      );
+      await query(dbAdapter, [
+        'UPDATE ai_batches SET reserved_credits = 900 WHERE run_id =',
+        param(waiting.id),
+      ]);
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET ai_credits_reserved = 900 WHERE id =',
+        param(waiting.id),
+      ]);
+      // Another run finished meanwhile, so the next pass has an estimate,
+      // 200, below the batch.
+      let finished = await newRun(BATCHED, { trigger: 'nightly' });
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'complete', finished_at = now(), ai_credits_spent = 100 WHERE id =",
+        param(finished.id),
+      ]);
+      let querier = dbAdapterQuerier(dbAdapter);
+      assert.strictEqual(
+        await creditsHeldByUnsettledAIBatches(querier, { actsAs: OWNER }),
+        900,
+        'between passes, the batch holds what it reserved',
+      );
+
+      // A monthly limit below the batch's reservation: the batch is part of
+      // the run its first pass was admitted for, so it doesn't count against
+      // the limit again when the run resumes.
+      await query(dbAdapter, [
+        `UPDATE automations SET caps_snapshot = caps_snapshot || jsonb_build_object('monthlyCredits', 500) WHERE automation_id =`,
+        param(waiting.automationId),
+      ]);
+
+      // Exactly the run's minimum plus its batch: the batch counts against
+      // the balance once.
+      await fund(OWNER, minimum + 900);
+      let result = await attempt(await pendAgain(waiting), {
+        reservationId: 8,
+        checks: spending(),
+      });
+      assert.strictEqual(
+        result.state,
+        'complete',
+        `the resuming run is admitted on its minimum plus its batch: ${JSON.stringify(result)}`,
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, waiting.id))?.aiHoldCredits,
+        900,
+        'the pass holds its batch, not the smaller estimate',
+      );
+
+      // A batch of another run of the same payer still holds against a new
+      // run.
+      let other = await newRun(BATCHED, { trigger: 'nightly' });
+      await submittedBatch(other, 900);
+      let next = await newRun(BATCHED, { trigger: 'nightly' });
+      result = await attempt(next, { checks: spending() });
+      assert.strictEqual(
+        result.reason,
+        'insufficient-credits',
+        'another run’s unsettled batch counts against a run’s minimum',
       );
     });
 
@@ -3159,6 +4553,7 @@ module(basename(import.meta.filename), function (hooks) {
         'complete',
         '1,500 held is under the 2,000 cap',
       );
+      await reserveAI(next, 1_000);
       let over = await newRun(BATCHED, { trigger: 'nightly' });
       result = await attempt(over, { checks: spending({ now }) });
       assert.strictEqual(
@@ -3168,7 +4563,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, over.id))?.errorMessage,
-        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 1 run in flight has reserved 1,005 credits, the most it can cost, and 1 run waiting for batched AI has reserved 1,500 credits (a batch reserves twice the most its requests could cost). Runs start again once Boxel charges that run and the batches settle, if what they cost leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 1 run in flight holds 1,005 credits, what it is likely to cost, and 1 run waiting for batched AI holds 1,500 credits (what a batch is likely to be billed, from what the automation’s recent batches billed, or the most it could cost before any has been billed). Runs start again once Boxel charges that run and the batches settle, if what they cost leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
         'the refusal names both the run in flight and the waiting batch',
       );
     });
@@ -3177,15 +4572,17 @@ module(basename(import.meta.filename), function (hooks) {
       let now = Date.UTC(2026, 10, 16, 12) / 1000;
       await switchOn(SPENDING);
       await fund(OWNER, 10_000);
-      // Each admitted run holds its 505-credit ceiling until Boxel charges it.
+      // Each admitted run holds its ceiling and the 500 credits its AI
+      // reserved, 505 in all, until Boxel charges it.
       let admitted: AutomationRun[] = [];
       for (let i = 0; i < 4; i++) {
         let run = await newRun(SPENDING, { trigger: 'nightly' });
         let result = await attempt(run, { checks: spending({ now }) });
         assert.strictEqual(result.state, 'complete', `run ${i + 1} fits`);
+        await reserveAI(run, 500);
         admitted.push(run);
       }
-      // A run whose AI charges reached its ceiling holds nothing more.
+      // A run whose AI charges reached what it holds holds nothing more.
       await charge(OWNER, 505, now - 60, {
         kind: 'ai',
         realm: ri(realm.url),
@@ -3196,7 +4593,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, capped.id))?.errorMessage,
-        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent 505 credits this month, but 3 runs in flight have reserved 1,515 credits, the most they can cost. Runs start again once Boxel charges those runs, if what they cost leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent 505 credits this month, but 3 runs in flight hold 1,515 credits, what they are likely to cost. Runs start again once Boxel charges those runs, if what they cost leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
         'the refusal counts only the runs that still hold credits',
       );
     });
@@ -3218,12 +4615,12 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, capped.id))?.errorMessage,
-        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent 600 credits this month, but 1 run waiting for batched AI has reserved 1,500 credits (a batch reserves twice the most its requests could cost). Runs start again once the batches settle, if what they cost leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent 600 credits this month, but 1 run waiting for batched AI holds 1,500 credits (what a batch is likely to be billed, from what the automation’s recent batches billed, or the most it could cost before any has been billed). Runs start again once the batches settle, if what they cost leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
         'a batch below the limit clears when it settles',
       );
     });
 
-    test('a credit cap that only batches’ reservations reach says the limit is below what the batches reserve, in whole credits', async function (assert) {
+    test('a credit cap that only batches’ holds reach says the limit is below what the batches hold, in whole credits', async function (assert) {
       let now = Date.UTC(2026, 10, 16, 12) / 1000;
       await switchOn(BATCHED);
       await fund(OWNER, 10_000);
@@ -3240,8 +4637,8 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, refused.id))?.errorMessage,
-        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 2 runs waiting for batched AI have reserved 3,829 credits (a batch reserves twice the most its requests could cost). The monthly limit is below what the waiting batches reserve, so no run starts until the batches settle. A monthly limit of about 4,900 credits would probably fit better. A realm administrator should raise the limit in this automation and then resume the automation.',
-        'whole credits, what reserves them and why, and a limit that fits: 3,829 reserved (rounded up) and one 1,005-credit run, rounded up to a hundred',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 2 runs waiting for batched AI hold 3,829 credits (what a batch is likely to be billed, from what the automation’s recent batches billed, or the most it could cost before any has been billed). The monthly limit is below what the waiting batches hold, so no run starts until the batches settle. A monthly limit of about 3,900 credits would probably fit better. A realm administrator should raise the limit in this automation and then resume the automation.',
+        'whole credits, what holds them and why, and a limit that fits: 3,829 held (rounded up) and one 5-credit run, its AI unmeasured, rounded up to a hundred',
       );
 
       // One run's batches alone reserve more than the limit, beside a
@@ -3261,7 +4658,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, again.id))?.errorMessage,
-        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 2 runs waiting for batched AI have reserved 2,401 credits (a batch reserves twice the most its requests could cost). The monthly limit is below what one waiting run’s batches reserve (about 2,101 credits), so no run starts until the batches settle. A monthly limit of about 3,500 credits would probably fit better. A realm administrator should raise the limit in this automation and then resume the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 2 runs waiting for batched AI hold 2,401 credits (what a batch is likely to be billed, from what the automation’s recent batches billed, or the most it could cost before any has been billed). The monthly limit is below what one waiting run’s batches hold (about 2,101 credits), so no run starts until the batches settle. A monthly limit of about 2,500 credits would probably fit better. A realm administrator should raise the limit in this automation and then resume the automation.',
       );
     });
 
@@ -3369,7 +4766,7 @@ module(basename(import.meta.filename), function (hooks) {
       await assertRefused(assert, run, result, calls, 'pricing-unavailable');
     });
 
-    test('a run holds its ceiling, less the AI the ledger charged it, until its charge releases the hold', async function (assert) {
+    test('a run holds its ceiling and the AI it reserved and spent, less the AI the ledger charged it, until its charge releases the hold', async function (assert) {
       let querier = dbAdapterQuerier(dbAdapter);
       let held = (excludeRunId: string = randomUUID()) =>
         creditsHeldByRunsInFlight(querier, { actsAs: OWNER, excludeRunId });
@@ -3390,7 +4787,7 @@ module(basename(import.meta.filename), function (hooks) {
         0,
         'a run not yet admitted holds nothing',
       );
-      await holdAutomationRunCredits(dbAdapter, run.id, 7, 505);
+      await holdAutomationRunCredits(dbAdapter, run.id, 7, 505, 0);
       assert.strictEqual(await held(), 505);
       assert.strictEqual(
         await held(run.id),
@@ -3399,12 +4796,21 @@ module(basename(import.meta.filename), function (hooks) {
       );
 
       await query(dbAdapter, [
-        'UPDATE automation_runs SET ai_credits_spent = 120 WHERE id =',
+        'UPDATE automation_runs SET ai_credits_reserved = 85 WHERE id =',
         param(run.id),
       ]);
       assert.strictEqual(
         await held(),
-        505,
+        590,
+        'AI the run has reserved adds to its hold',
+      );
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET ai_credits_reserved = 0, ai_credits_spent = 205 WHERE id =',
+        param(run.id),
+      ]);
+      assert.strictEqual(
+        await held(),
+        710,
         'AI the run recorded but the ledger never charged (a cost that couldn’t be learned) stays held',
       );
       await charge(OWNER, 120, Math.floor(Date.now() / 1000), {
@@ -3414,8 +4820,19 @@ module(basename(import.meta.filename), function (hooks) {
       });
       assert.strictEqual(
         await held(),
-        385,
+        590,
         'AI the ledger charged is out of the balance already, so it isn’t held twice',
+      );
+      await charge(OWNER, 85, Math.floor(Date.now() / 1000), {
+        kind: 'batched_ai',
+        realm: ri(realm.url),
+        runId: run.id,
+        batchId: `batch_${randomUUID()}`,
+      });
+      assert.strictEqual(
+        await held(),
+        505,
+        'and neither is a batch of the run that the ledger charged',
       );
 
       // Canceled while its tab still runs: no tab time is on the row yet.
@@ -3425,7 +4842,7 @@ module(basename(import.meta.filename), function (hooks) {
       ]);
       assert.strictEqual(
         await held(),
-        385,
+        505,
         'a run that ended keeps its hold until its charge releases it',
       );
       await query(dbAdapter, [

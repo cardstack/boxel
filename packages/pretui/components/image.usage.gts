@@ -12,18 +12,22 @@ const PHOTO =
   );
 const BROKEN = 'data:image/png;base64,AAAA';
 const FIT_OPTIONS = ['cover', 'contain'];
+const POSITION_OPTIONS = ['center', 'top', 'bottom', 'left', 'right', 'center 30%'];
 
 export class ImageUsage extends Component {
   fitOptions = FIT_OPTIONS;
+  positionOptions = POSITION_OPTIONS;
   @tracked alt = 'Estate hills at dawn';
   @tracked ratio = '16 / 9';
   @tracked fit = 'cover';
+  @tracked position = 'center';
   @tracked preview = true;
   @tracked broken = false;
   @tracked useFallback = false;
   setAlt = (v: string) => (this.alt = v);
   setRatio = (v: string) => (this.ratio = v);
   setFit = (v: string) => (this.fit = v);
+  setPosition = (v: string) => (this.position = v);
   setPreview = (v: boolean) => (this.preview = v);
   setBroken = (v: boolean) => (this.broken = v);
   setUseFallback = (v: boolean) => (this.useFallback = v);
@@ -33,12 +37,17 @@ export class ImageUsage extends Component {
   get fallback() {
     return this.useFallback ? PHOTO : undefined;
   }
+  // left unset at the default, so a knob on an ancestor would still apply
+  get positionArg() {
+    return this.position === 'center' ? undefined : this.position;
+  }
   get fitArg() {
     return this.fit as 'cover' | 'contain';
   }
   get usage() {
     let bits = [`@src={{this.photo}}`, `@alt='${this.alt}'`, `@ratio='${this.ratio}'`];
     if (this.fit !== 'cover') bits.push(`@fit='${this.fit}'`);
+    if (this.position !== 'center') bits.push(`@position='${this.position}'`);
     if (this.useFallback) bits.push('@fallback={{this.placeholder}}');
     if (this.preview) bits.push('@preview={{true}}');
     return `<Image ${bits.join(' ')} />`;
@@ -56,6 +65,7 @@ export class ImageUsage extends Component {
             @alt={{this.alt}}
             @ratio={{this.ratio}}
             @fit={{this.fitArg}}
+            @position={{this.positionArg}}
             @fallback={{this.fallback}}
             @preview={{this.preview}}
             @bordered={{true}}
@@ -83,6 +93,14 @@ export class ImageUsage extends Component {
           @options={{this.fitOptions}}
           @defaultValue='cover'
           @onInput={{this.setFit}}
+        />
+        <Args.String
+          @name='position'
+          @value={{this.position}}
+          @options={{this.positionOptions}}
+          @defaultValue='center'
+          @description='Where the picture sits in the frame, as a CSS object-position; under cover, which part survives the crop.'
+          @onInput={{this.setPosition}}
         />
         <Args.Bool
           @name='preview'
@@ -112,6 +130,14 @@ export class ImageUsage extends Component {
         <Args.Action @name='onStatusChange' @description='loading, loaded or error, whenever it changes.' />
         <Args.Yield @name='fallback' @description='What shows when every source has failed.' />
       </:api>
+      <:cssVars as |Css|>
+        <Css.Basic
+          @name='pretui-image-position'
+          @type='string'
+          @defaultValue='center'
+          @description='The object-position the img reads. @position sets it on the img; set it on an ancestor to give a whole grid of thumbnails one crop.'
+        />
+      </:cssVars>
     </FreestyleUsage>
     <style scoped>
       .img-demo {

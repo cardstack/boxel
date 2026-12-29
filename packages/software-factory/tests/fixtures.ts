@@ -166,6 +166,7 @@ const DEFAULT_METADATA_FILE_TIMEOUT_MS = 240_000;
 // real-time signal — without these lines a 5-minute hang looks
 // identical to a slow-but-progressing setup.
 const METADATA_FILE_HEARTBEAT_MS = 30_000;
+const RELEASE_PORT_WARN_MS = 10_000;
 
 // `chars` not `bytes` because `string.length` / `slice()` operate on
 // UTF-16 code units. The realm child's logs are ASCII in practice, but
@@ -278,7 +279,25 @@ async function startRealmProcess(
   // before spawning the child. The realm child will bind to them in the
   // next few milliseconds; we reacquire the holders inside `stop()` below
   // after the child has exited so the ports stay ours between tests.
-  await testWorkerPortSet.releaseRealmServerPorts();
+  //
+  // Releasing a holder is normally instant. A slow one means something kept
+  // a connection to the held port open, and every second of it comes out of
+  // this fixture's setup budget before the realm child is even spawned (the
+  // metadata-file heartbeat below doesn't start until then). Report it while
+  // it is happening, since a release that never returns would otherwise
+  // leave no trace.
+  let releaseStartedAt = Date.now();
+  let releaseWarning = setInterval(() => {
+    log.warn(
+      `realm-fixture: still releasing realm-server port ${testWorkerPortSet.realmServerPort} ` +
+        `after ${Date.now() - releaseStartedAt}ms; the realm child can't spawn until it is free`,
+    );
+  }, RELEASE_PORT_WARN_MS);
+  try {
+    await testWorkerPortSet.releaseRealmServerPorts();
+  } finally {
+    clearInterval(releaseWarning);
+  }
   let child: ReturnType<typeof spawn> | undefined;
   let metadata: {
     realmDir: string;

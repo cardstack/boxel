@@ -4,8 +4,7 @@ import { action } from '@ember/object';
 import Component from '@glimmer/component';
 
 import Check from '@cardstack/boxel-icons/check';
-
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 
 import PillMenu from '@cardstack/host/components/pill-menu';
 import scrollIntoViewModifier from '@cardstack/host/modifiers/scroll-into-view';

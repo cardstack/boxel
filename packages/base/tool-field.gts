@@ -5,7 +5,7 @@ import { AbsoluteCodeRefField } from './code-ref';
 import { JsonField } from './json-field';
 import StringField from './string';
 import CommandIcon from '@cardstack/boxel-icons/square-chevron-right';
-import { Pill } from '@cardstack/boxel-ui/components';
+import { Chip } from '@cardstack/pretui/components/chip';
 import { buildCommandFunctionName } from '@cardstack/runtime-common';
 
 // A single tool attached to a skill: an absolute code reference plus the
@@ -74,24 +74,24 @@ export class ToolField extends FieldDef {
           </div>
           {{#if @model.requiresApproval}}
             <div>
-              <Pill class='tool-label'>Requires Approval</Pill>
+              <Chip @label='Requires Approval' />
             </div>
           {{/if}}
         </div>
       </div>
       <style scoped>
         .tool-compact {
-          --muted-color: color-mix(in lab, var(--muted) 60%, var(--foreground));
+          --_tool-muted: color-mix(in lab, var(--muted) 60%, var(--foreground));
           display: flex;
           gap: var(--boxel-sp-3xs);
           padding: var(--boxel-sp-xs);
-          background-color: var(--card, var(--boxel-light));
-          color: var(--card-foreground, var(--boxel-dark));
-          border: 1px solid var(--border, var(--boxel-border-color));
-          border-radius: var(--radius, var(--boxel-border-radius));
+          background-color: var(--card);
+          color: var(--card-foreground);
+          border: 1px solid var(--border);
+          border-radius: var(--boxel-border-radius);
         }
         .tool-icon {
-          color: var(--muted-color, var(--boxel-400));
+          color: var(--_tool-muted);
           flex-shrink: 0;
         }
         .tool-info {
@@ -101,7 +101,7 @@ export class ToolField extends FieldDef {
           flex-direction: column;
           gap: var(--boxel-sp-3xs);
           padding-left: var(--boxel-sp-2xs);
-          border-left: 3px solid var(--muted-color, var(--boxel-400));
+          border-left: 3px solid var(--_tool-muted);
         }
         .tool-title {
           font-size: var(--boxel-font-size-sm);
@@ -110,14 +110,10 @@ export class ToolField extends FieldDef {
         .tool-meta {
           font-size: var(--boxel-font-size-xs);
           font-weight: 500;
-          color: var(--muted-foreground, var(--boxel-700));
+          color: var(--muted-foreground);
         }
         .tool-path {
-          word-break: break-all;
-        }
-        .tool-label {
-          font-size: var(--boxel-font-size-2xs);
-          letter-spacing: var(--boxel-lsp-lg);
+          overflow-wrap: break-word;
         }
       </style>
     </template>

@@ -52,11 +52,13 @@ import * as InviteUserToRoomToolModule from './invite-user-to-room';
 import * as InvokeCardOperationToolModule from './invoke-card-operation';
 import * as LintAndFixToolModule from './lint-and-fix';
 import * as ListRealmKeySharesToolModule from './list-realm-key-shares';
+import * as ListWaitingAutomationApprovalsToolModule from './list-waiting-automation-approvals';
 import * as ListingBuildToolModule from './listing-action-build';
 import * as MigrateSkillToolModule from './migrate-skill';
 import * as MountHostURLToolModule from './mount-host-url';
 import * as OneShotLlmRequestToolModule from './one-shot-llm-request';
 import * as OpenAiAssistantRoomToolModule from './open-ai-assistant-room';
+import * as OpenCardHistoryToolModule from './open-card-history';
 import * as OpenCreateListingModalToolModule from './open-create-listing-modal';
 import * as OpenInInteractModeModule from './open-in-interact-mode';
 import * as OpenSecureWindowToolModule from './open-secure-window';
@@ -324,6 +326,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
   );
   shimHostToolModule(
     virtualNetwork,
+    'open-card-history',
+    OpenCardHistoryToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
     'create-and-open-submission-workflow-card',
     CreateAndOpenSubmissionWorkflowCard,
   );
@@ -357,6 +364,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
     virtualNetwork,
     'list-realm-key-shares',
     ListRealmKeySharesToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
+    'list-waiting-automation-approvals',
+    ListWaitingAutomationApprovalsToolModule,
   );
   shimHostToolModule(
     virtualNetwork,
@@ -571,12 +583,14 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   InvokeCardOperationToolModule.default,
   LintAndFixToolModule.default,
   ListRealmKeySharesToolModule.default,
+  ListWaitingAutomationApprovalsToolModule.default,
   GetKeyShareUsageToolModule.default,
   ListingBuildToolModule.default,
   CreateListingPRRequestToolModule.default,
   OneShotLlmRequestToolModule.default,
   OpenAiAssistantRoomToolModule.default,
   OpenCreateListingModalToolModule.default,
+  OpenCardHistoryToolModule.default,
   CreateAndOpenSubmissionWorkflowCard.default,
   CreateSubmissionWorkflowToolModule.default,
   RetrySubmissionWorkflowToolModule.default,

@@ -9,11 +9,11 @@
 // @starting-style (Motion Rule: encodes open state; reduced-motion gets the
 // end state).
 //
-// Pretui — overlay plumbing shared by Popup, Dialog, Drawer and Popover:
-// placement aliases, the measuring anchor modifier, the open-arg aliases and
-// the native <dialog> modal behaviour. Not a component.
+// Pretui — overlay plumbing shared by Popup, Dialog, Drawer,
+// CommandPalette, and Popover: placement aliases, the measuring anchor modifier,
+// the open-arg aliases, and the native <dialog> modal behavior. Not a component.
 import { modifier } from 'ember-modifier';
-import { firstDefined } from '../pretui-primitives';
+import { emit, firstDefined } from '../pretui-primitives';
 
 export type PopupPlacement =
   | 'top'
@@ -237,13 +237,22 @@ export const anchorTo = modifier(
         el.style.transformOrigin = 'top left';
         el.style.transform = `scale(${settledScale})`;
       }
-      if (matchWidth) {
-        el.style.minWidth = `${anchor.getBoundingClientRect().width}px`;
-      }
       // A popover the browser hid has no box to measure. It's placed again
       // when `inTopLayer` shows it again.
       if (el.popover && !el.matches(':popover-open')) {
         return;
+      }
+      // The anchor's width is measured on screen, and `min-width` applies in
+      // the panel's own CSS pixels, which a scaled ancestor and `scale`
+      // scale again, so it's divided by the scale the panel paints at.
+      if (matchWidth) {
+        let anchorWidth = anchor.getBoundingClientRect().width;
+        let minWidth = anchorWidth / paintedScale(el, anchor, settledScale);
+        // Writing an unchanged width on every scroll would force a second
+        // layout before the placement below measures the panel.
+        if (!(Math.abs(parseFloat(el.style.minWidth) - minWidth) < 0.01)) {
+          el.style.minWidth = `${minWidth}px`;
+        }
       }
       let { width, height } = settledSize(el, settledScale);
       let p = positionPopup(
@@ -264,15 +273,63 @@ export const anchorTo = modifier(
       window.removeEventListener('scroll', apply, true);
       window.removeEventListener('resize', apply);
       el.removeEventListener(SHOWN_AGAIN, apply);
-      // A run that still scales sets the transform again, so a scale that
-      // returns to 1 leaves none behind to misplace the panel.
+      // A run that still scales, or still matches width, sets these again,
+      // so a scale that returns to 1 leaves no transform behind to misplace
+      // the panel, and `matchWidth` turned off leaves no minimum width.
       if (scale !== undefined && scale !== 1) {
         el.style.removeProperty('transform');
         el.style.removeProperty('transform-origin');
       }
+      if (matchWidth) {
+        el.style.removeProperty('min-width');
+      }
     };
   },
 );
+
+// How many screen pixels one of the panel's CSS pixels paints as once it
+// settles: its scaled ancestors' scale times its own `scale`.
+function paintedScale(
+  el: HTMLElement,
+  anchor: HTMLElement,
+  settledScale: number,
+) {
+  let scale = settledSize(el, settledScale).width / layoutWidth(el);
+  if (scale > 0 && Number.isFinite(scale)) {
+    return scale;
+  }
+  // An empty panel has no width to measure, and one that opens from
+  // `scale: 0` paints none. In the top layer no ancestor scales it. A panel
+  // rendered in place has its anchor's scaled ancestors, so it takes the
+  // anchor's scale.
+  if (el.matches(':popover-open')) {
+    return settledScale;
+  }
+  let anchorScale = anchor.getBoundingClientRect().width / layoutWidth(anchor);
+  return (
+    (anchorScale > 0 && Number.isFinite(anchorScale) ? anchorScale : 1) *
+    settledScale
+  );
+}
+
+// The element's border-box width before any transform, unrounded, unlike
+// `offsetWidth`. An inline box's `width` is `auto`, so it takes
+// `offsetWidth`.
+function layoutWidth(el: HTMLElement) {
+  let style = getComputedStyle(el);
+  let width = parseFloat(style.width);
+  if (Number.isNaN(width)) {
+    return el.offsetWidth;
+  }
+  if (style.boxSizing !== 'border-box') {
+    width +=
+      parseFloat(style.paddingLeft) +
+      parseFloat(style.paddingRight) +
+      parseFloat(style.borderLeftWidth) +
+      parseFloat(style.borderRightWidth);
+  }
+  return width;
+}
 
 // The panel's box at the scale it settles at. A panel measured mid-way
 // through an opening transition reads smaller than it will be, and stays
@@ -313,8 +370,112 @@ function individualScale(value: string): [number, number] {
 // ember-basic-dropdown reads @renderInPlace.
 export const POPUPS_IN_PLACE = 'pretui-popups-in-place';
 
+// The open modals in the order they opened, each with the element that had
+// focus before it opened and the one that last had focus inside it.
+const openModals = new Map<
+  HTMLDialogElement,
+  { opener: Element | null; focused?: HTMLElement }
+>();
+
+const noteFocus = (e: Event) => {
+  let modal = openModals.get(e.currentTarget as HTMLDialogElement);
+  if (modal) {
+    modal.focused = e.target as HTMLElement;
+  }
+};
+
+// Moving an open modal in the document, as a keyed list does when it
+// reorders, takes it out of the top layer: it keeps `open`, but the page
+// behind it is live again and focus drops to the body, with no event and no
+// change of size to observe. A mutation callback runs before the next paint.
+let moveWatcher: MutationObserver | undefined;
+
+function openModal(el: HTMLDialogElement) {
+  // So that one the browser closed goes to the end when it opens again.
+  openModals.delete(el);
+  openModals.set(el, { opener: document.activeElement });
+  el.addEventListener('focusin', noteFocus);
+  el.showModal();
+  moveWatcher ??= new MutationObserver(restoreMovedModals);
+  moveWatcher.observe(document, { childList: true, subtree: true });
+}
+
+function restoreMovedModals() {
+  for (let el of openModals.keys()) {
+    if (!el.isConnected) {
+      openModals.delete(el);
+    }
+  }
+  if (!openModals.size) {
+    moveWatcher?.disconnect();
+  }
+  let modals = [...openModals].filter(([el]) => el.open);
+  let firstMoved = modals.findIndex(([el]) => !el.matches(':modal'));
+  if (firstMoved === -1) {
+    return;
+  }
+  // showModal() puts a dialog on top, so the ones opened after a moved one are
+  // shown again too, to stay above it. All of them come down first: while one
+  // is up, an opener outside it is inert and can't take focus. One that didn't
+  // move still has its scroll positions and its open popovers, which being
+  // shown again would reset and cover.
+  let affected = modals.slice(firstMoved).map(([el, { opener, focused }]) => ({
+    el,
+    opener,
+    focused,
+    scrolls: el.matches(':modal')
+      ? [el, ...el.querySelectorAll('*')].map((node) => ({
+          node,
+          top: node.scrollTop,
+          left: node.scrollLeft,
+        }))
+      : [],
+    popovers: [...el.querySelectorAll<HTMLElement>(':popover-open')],
+  }));
+  for (let { el } of [...affected].reverse()) {
+    takeDown(el);
+  }
+  for (let { el, opener, focused, scrolls, popovers } of affected) {
+    // showModal() returns focus on close to whatever has it now.
+    (opener as HTMLElement | null)?.focus({ preventScroll: true });
+    el.showModal();
+    // Document order puts a submenu back above its parent menu.
+    for (let popover of popovers) {
+      popover.hidePopover();
+      popover.showPopover();
+    }
+    focused?.focus();
+    // Written even when it reads the same: WebKit reports the old position until
+    // its next layout, then resets it.
+    for (let { node, top, left } of scrolls) {
+      node.scrollTo({ top, left, behavior: 'instant' });
+    }
+    // It was already open, so neither it nor a popover in it plays its opening
+    // transition again.
+    for (let animation of el.getAnimations({ subtree: true })) {
+      if (animation instanceof CSSTransition) {
+        animation.cancel();
+      }
+    }
+  }
+}
+
+function takeDown(el: HTMLDialogElement) {
+  if (!el.matches(':modal')) {
+    // close() would fire a `close` event.
+    el.removeAttribute('open');
+    return;
+  }
+  // The caller didn't close it, so its listeners don't hear that it closed.
+  el.addEventListener('close', (e) => e.stopImmediatePropagation(), {
+    capture: true,
+    once: true,
+  });
+  el.close();
+}
+
 // Keeps the native <dialog>'s modal state in sync with the controlled @open
-// arg, and owns its 'cancel' (Escape) and 'click' (backdrop) listeners —
+// arg, and owns its 'cancel' (Escape) and backdrop press and click listeners —
 // attached here rather than with {{on}} because the lint rule
 // no-invalid-interactive rejects template listeners on <dialog>. showModal()
 // promotes to the top layer: focus trap, Escape, ::backdrop, and stacking
@@ -322,22 +483,84 @@ export const POPUPS_IN_PLACE = 'pretui-popups-in-place';
 export const modalBehavior = modifier(
   (
     el: HTMLDialogElement,
-    [open, onCancel, onClick]: [
+    [open, onCancel, onPress, onClick]: [
       boolean | undefined,
+      (e: Event) => void,
       (e: Event) => void,
       (e: Event) => void,
     ],
   ) => {
     if (open && !el.open) {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
+      openModal(el);
+    } else if (!open) {
+      // The browser may have closed it already.
+      openModals.delete(el);
+      if (el.open) {
+        el.close();
+      }
     }
     el.addEventListener('cancel', onCancel);
+    // Capture, so content that stops the event's propagation can't hide it, and
+    // pointerdown, because content that prevents it gets no mousedown.
+    el.addEventListener('pointerdown', onPress, true);
     el.addEventListener('click', onClick);
     return () => {
       el.removeEventListener('cancel', onCancel);
+      el.removeEventListener('pointerdown', onPress, true);
       el.removeEventListener('click', onClick);
     };
   },
 );
+
+/** The args a modal layer takes for opening and closing. */
+export type ModalArgs = OpenArgs & {
+  onClose?: () => void;
+  onOpenChange?: (open: boolean) => void;
+  dismissible?: boolean;
+};
+
+/**
+ * The open state and dismissal every modal layer shares, handed to
+ * `modalBehavior` as its listeners. Escape and a backdrop click both ask the
+ * caller to close through `@onClose` and `@onOpenChange(false)`, or do nothing
+ * when `@dismissible` is false; the platform never closes the element itself.
+ */
+export class ModalDismiss {
+  constructor(private args: () => ModalArgs) {}
+  get open() {
+    return resolveOpen(this.args());
+  }
+  get dismissible() {
+    return this.args().dismissible ?? true;
+  }
+  private requestClose() {
+    let args = this.args();
+    emit([args.onClose]);
+    emit([args.onOpenChange], false);
+  }
+  onCancel = (e: Event) => {
+    // Escape. Keep the element controlled: never let the platform close it
+    // out from under the @open arg.
+    e.preventDefault();
+    if (this.dismissible) {
+      this.requestClose();
+    }
+  };
+  private pressedInside = false;
+  onPress = (e: Event) => {
+    this.pressedInside = e.target !== e.currentTarget;
+  };
+  onClick = (e: Event) => {
+    // The inner wrapper covers the whole dialog, so a click that targets the
+    // <dialog> itself is a click on the ::backdrop or a drag across the
+    // dialog's edge. A drag that started inside, such as a text selection,
+    // doesn't dismiss.
+    if (
+      this.dismissible &&
+      e.target === e.currentTarget &&
+      !this.pressedInside
+    ) {
+      this.requestClose();
+    }
+  };
+}

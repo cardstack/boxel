@@ -1,0 +1,1049 @@
+{
+  "apiVersion": "dashboard.grafana.app/v1beta1",
+  "kind": "Dashboard",
+  "metadata": {
+    "annotations": {
+      "grafana.app/folder": "defd2d156sav4d"
+    },
+    "name": "boxel-realm-history"
+  },
+  "spec": {
+    "annotations": {
+      "list": []
+    },
+    "description": "realm-historian's recording, backlog and background work, from the boxel:realm-history log channel.",
+    "editable": true,
+    "fiscalYearStartMonth": 0,
+    "graphTooltip": 1,
+    "links": [],
+    "panels": [
+      {
+        "type": "row",
+        "title": "Liveness",
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 0
+        },
+        "panels": [],
+        "id": 1
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "stat",
+        "title": "Task starts (1h)",
+        "description": "Starts of a realm-historian task. A start that isn't a deploy is a restart.",
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 0,
+          "y": 1
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "short"
+          },
+          "overrides": []
+        },
+        "options": {
+          "colorMode": "none",
+          "graphMode": "area",
+          "reduceOptions": {
+            "calcs": ["lastNotNull"],
+            "fields": "",
+            "values": false
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "sum(count_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"start\" [1h])) or vector(0)",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "id": 2
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "stat",
+        "title": "Realms stalled (1h)",
+        "description": "Recorders that stalled a realm: its events wait until it is unstalled.",
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 6,
+          "y": 1
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "short"
+          },
+          "overrides": []
+        },
+        "options": {
+          "colorMode": "none",
+          "graphMode": "area",
+          "reduceOptions": {
+            "calcs": ["lastNotNull"],
+            "fields": "",
+            "values": false
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "sum(count_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"stalled\" | realm=~\".*${realm}.*\" [1h])) or vector(0)",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "id": 3
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "stat",
+        "title": "Oldest unrecorded event",
+        "description": "From each task's sample, once a minute: how long ago the oldest event its realms haven't recorded happened. For liveness when no task runs, use the SQL in the realm-historian README.",
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 12,
+          "y": 1
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "options": {
+          "colorMode": "none",
+          "graphMode": "area",
+          "reduceOptions": {
+            "calcs": ["lastNotNull"],
+            "fields": "",
+            "values": false
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "max(max_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"sample\" | unwrap oldestUnrecordedMs [5m])) or vector(0)",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "id": 4
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "stat",
+        "title": "Visibility horizon age",
+        "description": "How long the oldest transaction holding the journal's horizon has been open. No event written after it is read until it ends.",
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 18,
+          "y": 1
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "ms"
+          },
+          "overrides": []
+        },
+        "options": {
+          "colorMode": "none",
+          "graphMode": "area",
+          "reduceOptions": {
+            "calcs": ["lastNotNull"],
+            "fields": "",
+            "values": false
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "max(max_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"sample\" | unwrap horizonAgeMs [5m])) or vector(0)",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "id": 5
+      },
+      {
+        "type": "row",
+        "title": "Recording",
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 5
+        },
+        "panels": [],
+        "id": 6
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Revisions by subject (5m)",
+        "description": "Revisions committed. `unattributed` and `gap` revisions record writes the journal missed or made while recording was off.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 6
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "short",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "sum by (subject) (count_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" [5m]))",
+            "legendFormat": "{{subject}}",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "id": 7
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Recording lag",
+        "description": "From a group's first write to its revision.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 6
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "ms",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.5, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" | unwrap lagMs [5m]) by ()",
+            "legendFormat": "p50",
+            "queryType": "range",
+            "refId": "A"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.95, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" | unwrap lagMs [5m]) by ()",
+            "legendFormat": "p95",
+            "queryType": "range",
+            "refId": "B"
+          }
+        ],
+        "id": 8
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Capture latency",
+        "description": "Per revision, the slowest of its events: from the write to its bytes being read from disk.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 14
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "ms",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.5, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" | unwrap captureMsMax [5m]) by ()",
+            "legendFormat": "p50",
+            "queryType": "range",
+            "refId": "A"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.95, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" | unwrap captureMsMax [5m]) by ()",
+            "legendFormat": "p95",
+            "queryType": "range",
+            "refId": "B"
+          }
+        ],
+        "id": 9
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Commit duration and events per revision",
+        "description": "Building the trees and the commit and moving HEAD and the cursor; and how many writes a revision groups.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 14
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "short",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.95, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" | unwrap commitMs [5m]) by ()",
+            "legendFormat": "commit p95 (ms)",
+            "queryType": "range",
+            "refId": "A"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "avg_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" | unwrap events [5m]) by ()",
+            "legendFormat": "events per revision",
+            "queryType": "range",
+            "refId": "B"
+          }
+        ],
+        "id": 10
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Lost writes and partial entries (5m)",
+        "description": "Paths whose writes a newer write replaced before capture: the lost-write rate, counted in paths.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 22
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "short",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "sum(sum_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" | unwrap superseded [5m]))",
+            "legendFormat": "superseded paths",
+            "queryType": "range",
+            "refId": "A"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "sum(count_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" | partial=\"true\" [5m]))",
+            "legendFormat": "partial events",
+            "queryType": "range",
+            "refId": "B"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "sum(sum_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" | unwrap sizeOnly [5m]))",
+            "legendFormat": "size-only entries",
+            "queryType": "range",
+            "refId": "C"
+          }
+        ],
+        "id": 11
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Journal backlog by realm",
+        "description": "Events each realm's history doesn't hold yet, from the tasks' samples.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 22
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "short",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "max by (realm) (max_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"backlog\" | realm=~\".*${realm}.*\" | unwrap events [5m]))",
+            "legendFormat": "{{realm}}",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "id": 12
+      },
+      {
+        "type": "row",
+        "title": "Background work",
+        "collapsed": false,
+        "gridPos": {
+          "h": 1,
+          "w": 24,
+          "x": 0,
+          "y": 30
+        },
+        "panels": [],
+        "id": 13
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Maintenance passes by outcome (1h)",
+        "description": "Passes done, failed or aborted, and maintain jobs skipped or unavailable, by what made them due.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 31
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "short",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "sum by (outcome) (count_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"maintenance\" | realm=~\".*${realm}.*\" [1h]))",
+            "legendFormat": "{{outcome}}",
+            "queryType": "range",
+            "refId": "A"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "sum by (dueBy, outcome) (count_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"background\" | realm=~\".*${realm}.*\" | job=\"maintain\" | outcome!=\"ran\" [1h]))",
+            "legendFormat": "{{dueBy}} {{outcome}}",
+            "queryType": "range",
+            "refId": "B"
+          }
+        ],
+        "id": 14
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Maintenance step durations (p95)",
+        "description": "Each step of a completed pass.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 31
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "ms",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.95, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"maintenance\" | realm=~\".*${realm}.*\" | unwrap repackMs [1h]) by ()",
+            "legendFormat": "repack",
+            "queryType": "range",
+            "refId": "A"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.95, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"maintenance\" | realm=~\".*${realm}.*\" | unwrap commitGraphMs [1h]) by ()",
+            "legendFormat": "commitGraph",
+            "queryType": "range",
+            "refId": "B"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.95, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"maintenance\" | realm=~\".*${realm}.*\" | unwrap pruneMs [1h]) by ()",
+            "legendFormat": "prune",
+            "queryType": "range",
+            "refId": "C"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.95, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"maintenance\" | realm=~\".*${realm}.*\" | unwrap updateServerInfoMs [1h]) by ()",
+            "legendFormat": "updateServerInfo",
+            "queryType": "range",
+            "refId": "D"
+          }
+        ],
+        "id": 15
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Repo size by realm",
+        "description": "Sampled after each completed pass.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 39
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "bytes",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "max by (realm) (max_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"maintenance\" | realm=~\".*${realm}.*\" | outcome=\"done\" | unwrap packBytes [6h]))",
+            "legendFormat": "{{realm}} packed",
+            "queryType": "range",
+            "refId": "A"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "max by (realm) (max_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"maintenance\" | realm=~\".*${realm}.*\" | outcome=\"done\" | unwrap looseBytes [6h]))",
+            "legendFormat": "{{realm}} loose",
+            "queryType": "range",
+            "refId": "B"
+          }
+        ],
+        "id": 16
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Background work due longest",
+        "description": "Kinds due on a realm for 5 minutes or more without running. A warning is logged at 3 hours.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 39
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "ms",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "max by (realm, job) (max_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"due\" | realm=~\".*${realm}.*\" | unwrap dueMs [5m]))",
+            "legendFormat": "{{job}} {{realm}}",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "id": 17
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Reconcile, sweep and retention durations (p95)",
+        "description": "",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 47
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "ms",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.95, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"reconcile\" | realm=~\".*${realm}.*\" | unwrap durationMs [1h]) by ()",
+            "legendFormat": "reconcile",
+            "queryType": "range",
+            "refId": "A"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.95, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"sweep\" | realm=~\".*${realm}.*\" | unwrap durationMs [1h]) by ()",
+            "legendFormat": "sweep walk",
+            "queryType": "range",
+            "refId": "B"
+          },
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "quantile_over_time(0.95, {service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"retention\" | unwrap durationMs [1h]) by ()",
+            "legendFormat": "retention",
+            "queryType": "range",
+            "refId": "C"
+          }
+        ],
+        "id": 18
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "type": "timeseries",
+        "title": "Revisions past the commit-graph",
+        "description": "Revisions HEAD reached that the commit-graph didn't hold when a pass started.",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 47
+        },
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "short",
+            "custom": {
+              "drawStyle": "line",
+              "lineWidth": 1,
+              "fillOpacity": 10,
+              "spanNulls": true
+            }
+          },
+          "overrides": []
+        },
+        "options": {
+          "legend": {
+            "displayMode": "list",
+            "placement": "bottom",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "expr": "max by (realm) (max_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"maintenance\" | realm=~\".*${realm}.*\" | unwrap revisionsPastCommitGraph [1h]))",
+            "legendFormat": "{{realm}}",
+            "queryType": "range",
+            "refId": "A"
+          }
+        ],
+        "id": 19
+      }
+    ],
+    "preload": false,
+    "refresh": "5m",
+    "schemaVersion": 41,
+    "tags": ["realm-history", "boxel"],
+    "templating": {
+      "list": [
+        {
+          "hide": 2,
+          "name": "env",
+          "query": "__ENV__",
+          "skipUrlSync": true,
+          "type": "constant"
+        },
+        {
+          "current": {
+            "text": "",
+            "value": ""
+          },
+          "description": "Substring match on the realm URL; empty = all realms.",
+          "hide": 0,
+          "name": "realm",
+          "options": [
+            {
+              "selected": true,
+              "text": "",
+              "value": ""
+            }
+          ],
+          "query": "",
+          "type": "textbox"
+        }
+      ]
+    },
+    "time": {
+      "from": "now-6h",
+      "to": "now"
+    },
+    "timepicker": {},
+    "timezone": "",
+    "title": "Realm History"
+  }
+}

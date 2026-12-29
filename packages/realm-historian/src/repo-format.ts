@@ -5,17 +5,31 @@
 // size-only entry, the shape a large appended file takes when its content is
 // not kept.
 
-import { execFile } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { SYSTEM_AUTHOR, TRAILERS } from '@cardstack/runtime-common';
+import { logger, SYSTEM_AUTHOR, TRAILERS } from '@cardstack/runtime-common';
 import {
   BLOB_MODE,
   isDotGitName,
   type Identity,
+  NULL_OBJECT_ID,
   type ObjectStore,
 } from './git-objects.ts';
+
+const log = logger('realm-historian:repo-format');
 
 const execFileAsync = promisify(execFile);
 
@@ -31,46 +45,214 @@ export function repoPath(historyRoot: string, realmId: string): string {
 // allowed size (50 MB for video), so a blob read whole always fits.
 export const GIT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 
+// How long a git that was sent SIGTERM has to exit before it is sent SIGKILL.
+const KILL_AFTER_MS = 5_000;
+
 // Runs a git command against the repo and returns its standard output as
 // bytes, so blob content and NUL-separated listings come back unaltered.
-// Aborting `signal` sends git SIGTERM, on which git removes its lock files,
-// and rejects with an `AbortError`.
+// Aborting `signal` stops git and every process it started, and rejects
+// with an `AbortError`. With a signal, git runs in a process group of its
+// own, which the abort sends SIGTERM, and SIGKILL `KILL_AFTER_MS` later if
+// any of it is still running, as git blocked on a slow file system can be:
+// SIGTERM to `git repack` alone leaves the `git pack-objects` it runs
+// writing. On SIGTERM git removes its lock files, and on SIGKILL it can't,
+// so `writeCommitGraph` removes the lock an aborted write took.
+// `pack-objects` leaves its `tmp_pack_*` file, which `git prune` removes
+// once it passes its expiry, and `repack` has no handler of its own, so it
+// can leave a pack, or only its index, under a `.tmp-*` name, which the next
+// maintenance pass replaces once it is an hour old.
 export async function runGit(
   gitDir: string,
   args: string[],
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<Buffer> {
-  let { stdout } = await execFileAsync(
-    'git',
-    [`--git-dir=${gitDir}`, ...args],
-    {
-      encoding: 'buffer',
-      maxBuffer: GIT_MAX_BUFFER_BYTES,
-      signal,
-    },
-  );
-  return stdout;
+  signal?.throwIfAborted();
+  let command = [`--git-dir=${gitDir}`, ...args];
+  return await new Promise<Buffer>((resolve, reject) => {
+    let child = spawn('git', command, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: signal !== undefined,
+    });
+    let stdout: Buffer[] = [];
+    let length = 0;
+    let stderr: Buffer[] = [];
+    let failure: Error | undefined;
+    let settled = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    let send = (killSignal: NodeJS.Signals) => {
+      try {
+        if (signal) {
+          process.kill(-child.pid!, killSignal);
+        } else {
+          child.kill(killSignal);
+        }
+      } catch {
+        // It has already exited.
+      }
+    };
+    let stop = () => {
+      send('SIGTERM');
+      killTimer ??= setTimeout(() => send('SIGKILL'), KILL_AFTER_MS);
+      killTimer.unref();
+    };
+    let settle = (code: number | null, killedBy: NodeJS.Signals | null) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      // `close` comes once git has exited and every process holding its
+      // output has closed it. The gits it starts, such as `pack-objects`,
+      // inherit its stderr, so by then its group has exited and the group's
+      // id may be reused.
+      clearTimeout(killTimer);
+      signal?.removeEventListener('abort', stop);
+      if (signal?.aborted) {
+        reject(
+          Object.assign(
+            new Error('The operation was aborted', { cause: signal.reason }),
+            { name: 'AbortError', code: 'ABORT_ERR' },
+          ),
+        );
+      } else if (failure) {
+        reject(failure);
+      } else if (code !== 0) {
+        let text = Buffer.concat(stderr).toString();
+        reject(
+          Object.assign(
+            new Error(`Command failed: git ${command.join(' ')}\n${text}`),
+            {
+              code: code ?? killedBy,
+              stdout: Buffer.concat(stdout),
+              stderr: text,
+            },
+          ),
+        );
+      } else {
+        resolve(Buffer.concat(stdout));
+      }
+    };
+    child.stdout.on('data', (chunk: Buffer) => {
+      length += chunk.byteLength;
+      if (length > GIT_MAX_BUFFER_BYTES) {
+        failure ??= new Error(
+          `git ${args.join(' ')} wrote more than ${GIT_MAX_BUFFER_BYTES} bytes`,
+        );
+        stop();
+      } else {
+        stdout.push(chunk);
+      }
+    });
+    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+    child.on('error', (error) => {
+      failure ??= error;
+      settle(null, null);
+    });
+    child.on('close', settle);
+    signal?.addEventListener('abort', stop, { once: true });
+  });
 }
 
-// Creates an empty bare repo at `gitDir`, or leaves an existing one alone.
+// A repo that isn't in the SHA-256 object format, such as one recorded
+// before realm-historian wrote SHA-256 repos. Nothing is written into it:
+// its objects and the ones realm-historian writes can't share a repo.
+export class ObjectFormatError extends Error {
+  constructor(gitDir: string) {
+    super(`${gitDir} is not a SHA-256 repo, so it isn't written to`);
+    this.name = 'ObjectFormatError';
+  }
+}
+
+const REPO_CONFIG =
+  '[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n';
+const SHA256_FORMAT_LINE = /^\s*objectformat\s*=\s*sha256\s*$/im;
+
+// Creates an empty bare SHA-256 repo at `gitDir`, or leaves an existing one
+// alone, and throws `ObjectFormatError` when the existing one is in another
+// object format. `config` is written last, once `HEAD` and the directories
+// git needs are in place, so a repo with `config` is one git can read
+// (`isMaintained`, the reader).
 export async function initRepo(gitDir: string): Promise<void> {
   await mkdir(join(gitDir, 'objects', 'info'), { recursive: true });
   await mkdir(join(gitDir, 'objects', 'pack'), { recursive: true });
   await mkdir(join(gitDir, 'refs', 'heads'), { recursive: true });
   await mkdir(join(gitDir, 'refs', 'tags'), { recursive: true });
-  await writeFile(join(gitDir, 'HEAD'), `ref: ${MAIN_REF}\n`, {
-    flag: 'wx',
-  }).catch(ignoreExisting);
-  await writeFile(
-    join(gitDir, 'config'),
-    '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n',
-    { flag: 'wx' },
-  ).catch(ignoreExisting);
+  await createWhole(join(gitDir, 'HEAD'), `ref: ${MAIN_REF}\n`);
+  await createWhole(join(gitDir, 'config'), REPO_CONFIG);
+  if (await isInOtherObjectFormat(gitDir)) {
+    throw new ObjectFormatError(gitDir);
+  }
 }
 
-function ignoreExisting(error: any): void {
-  if (error?.code !== 'EEXIST') {
+// Whether `gitDir` holds a repo in an object format other than SHA-256, such
+// as one recorded before realm-historian wrote SHA-256 repos. False when
+// there is no repo yet.
+export async function isInOtherObjectFormat(gitDir: string): Promise<boolean> {
+  let config: string;
+  try {
+    config = await readFile(join(gitDir, 'config'), 'utf8');
+  } catch (error: any) {
+    if (error?.code === 'ENOENT') {
+      return false;
+    }
     throw error;
+  }
+  return !SHA256_FORMAT_LINE.test(config);
+}
+
+// Whether the git on PATH reads and writes SHA-256 repos, found by making
+// one in a temporary directory. A process that runs git on history repos
+// checks this when it starts, and reads and writes no history without it
+// (ADR 034 §1.7).
+export async function gitSupportsSha256(): Promise<boolean> {
+  let directory: string | undefined;
+  try {
+    directory = await mkdtemp(join(tmpdir(), 'realm-history-sha256-'));
+    let gitDir = join(directory, 'probe.git');
+    await execFileAsync('git', [
+      'init',
+      '--quiet',
+      '--bare',
+      '--object-format=sha256',
+      gitDir,
+    ]);
+    let { stdout } = await execFileAsync('git', [
+      `--git-dir=${gitDir}`,
+      'rev-parse',
+      '--show-object-format',
+    ]);
+    return stdout.trim() === 'sha256';
+  } catch (error) {
+    log.error('could not make a SHA-256 repo to probe git with', error);
+    return false;
+  } finally {
+    if (directory) {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+}
+
+// Creates `path` with `content` unless it exists, so that it appears whole or
+// not at all: written under a temporary name, then linked into place, which
+// fails on an existing file as an exclusive create does. An empty file, which
+// a process killed between creating a file and writing it leaves, and which
+// git reads as no repo at all, is replaced.
+async function createWhole(path: string, content: string): Promise<void> {
+  if (((await stat(path).catch(() => undefined))?.size ?? 0) > 0) {
+    return;
+  }
+  let temp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  await writeFile(temp, content, { flag: 'wx' });
+  try {
+    await link(temp, path);
+  } catch (error: any) {
+    if (error?.code !== 'EEXIST') {
+      throw error;
+    }
+    if ((await stat(path)).size === 0) {
+      await rename(temp, path);
+    }
+  } finally {
+    await unlink(temp).catch(() => {});
   }
 }
 
@@ -108,7 +290,7 @@ export async function updateMain(
     'update-ref',
     MAIN_REF,
     newId,
-    oldId ?? '0'.repeat(40),
+    oldId ?? NULL_OBJECT_ID,
   ]);
 }
 
@@ -364,7 +546,7 @@ export function formatIncludesSuperseded({
 export function parseIncludesSuperseded(
   value: string,
 ): IncludedSuperseded | undefined {
-  let match = /^([0-9a-f]{40}) (.+)$/.exec(value);
+  let match = /^([0-9a-f]{64}) (.+)$/.exec(value);
   return match ? { revision: match[1], path: match[2] } : undefined;
 }
 

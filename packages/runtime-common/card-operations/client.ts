@@ -114,10 +114,6 @@ export interface OperationsAnswer {
 // The one thing this module cannot do for itself. The host implements it over
 // its authenticated fetch; a test implements it to see what a call emits.
 //
-// `defaultWritableRealm` sits here rather than arriving separately because a
-// class-scoped create has no instance to take a realm from, and the realm one
-// defaults to is a property of the session the transport already speaks for.
-//
 // `search` is the other way an operation is carried out, and it is optional
 // because it is the one an environment can genuinely lack: a saved search runs
 // on the search engine and answers with a live resource, which is a host's to
@@ -144,7 +140,6 @@ export interface OperationsTransport {
       skipIndexWait?: boolean;
     },
   ): Promise<OperationsAnswer>;
-  defaultWritableRealm(): string | undefined;
   search?: OperationsSearch;
 }
 
@@ -546,6 +541,10 @@ export interface OperationsOptions {
   // default, in which case the realm waits for the write's own pass — for a
   // few seconds at most, past which it answers as if this were set.
   skipIndexWait?: boolean;
+  // The id a write is sent with, which the realm stamps on the index event
+  // it produces. A host that sends writes for someone else, such as the AI
+  // assistant, names the write by it. Each write mints its own otherwise.
+  clientRequestId?: string;
 }
 
 export interface OperationsEnvironment {
@@ -586,14 +585,26 @@ const SCOPE: Readonly<Record<BaseOperation, 'instance' | 'type'>> = {
   query: 'type',
   // Invocable in both scopes; see `carriesMember`.
   callApi: 'instance',
+  readHistory: 'instance',
+  readAtRevision: 'instance',
+  dryRunRevert: 'instance',
+  revertHistory: 'instance',
 };
 
-// The behaviors reached somewhere other than a batch, which therefore have no
-// member at all: stored bytes are served by the card source and byte routes.
-// Their absence is the API — a member that only ever threw would be a name
-// TypeScript has to hide and a caller can only reach through a cast, which
-// says less than not being there.
-const REACHED_ELSEWHERE: readonly BaseOperation[] = ['readSource'];
+// The behaviors reached somewhere other than a card's or file's bucket, which
+// therefore have no member at all: stored bytes are served by the card source
+// and byte routes, and a realm's history is read by path, through an
+// `/_operations` entry that names the path, never through the card a path
+// holds. Their absence is the API — a member that only ever threw would be a
+// name TypeScript has to hide and a caller can only reach through a cast,
+// which says less than not being there.
+const REACHED_ELSEWHERE: readonly BaseOperation[] = [
+  'readSource',
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
+];
 
 // A base behavior with no declaration on it runs whatever the realm's own
 // executor does, and a transform's executor runs a program — which a batch
@@ -679,8 +690,8 @@ export function buildOperations(
 }
 
 export interface InvokeOptions {
-  // Where a class-scoped call lands. An instance-scoped call runs in the realm
-  // that holds its target, so it takes no realm.
+  // Where a class-scoped call lands, which it must name. An instance-scoped
+  // call runs in the realm that holds its target, so it takes no realm.
   realm?: string | URL;
   // Links to cards that already exist, for a create, as JSON:API
   // relationships. A link to a card the same batch mints is made by passing
@@ -700,7 +711,7 @@ async function invokeOne(
   let realmURL =
     subject.scope === 'instance'
       ? instanceRealm(subject, name)
-      : writableRealm(env, options.realm, name);
+      : classRealm(options.realm, name, info.declared);
   let entry: WireInvocation = {
     op: 'invoke',
     'boxel:name': name,
@@ -718,14 +729,17 @@ async function invokeOne(
   }
   let optimistic = optimisticCandidate(subject, info, name, entry);
   let skipIndexWait = isWrite(info.base) && env.options?.skipIndexWait;
+  let clientRequestId =
+    travelsAsWrite(info.base) && env.options?.clientRequestId;
   let answer = await env.transport.send(
     realmURL,
     travelsAsWrite(info.base) ? 'POST' : 'QUERY',
     { 'boxel:operations': [entry] },
-    optimistic || skipIndexWait
+    optimistic || skipIndexWait || clientRequestId
       ? {
           ...(optimistic ? { optimistic } : {}),
           ...(skipIndexWait ? { skipIndexWait: true } : {}),
+          ...(clientRequestId ? { clientRequestId } : {}),
         }
       : undefined,
   );
@@ -1155,24 +1169,26 @@ function instanceRealm(subject: InstanceSubject, name: string): string {
   return realmHref(subject.realmURL);
 }
 
-// Where a class-scoped call lands: the realm the caller named, or the realm
-// the session writes to by default — the same realm a card created through the
-// store lands in when nothing says otherwise.
-function writableRealm(
-  env: OperationsEnvironment,
+// Where a class-scoped call lands: the realm the caller named. There is no
+// default. Card code can't know what else is on screen or which realm a session
+// writes to, so a default would land the card somewhere its author couldn't
+// predict. A declared create can be called on a card instead,
+// `operations(this.args.model)`, to run in that card's own realm; the plain
+// `create` is carried only by the class, so it names its realm.
+function classRealm(
   realm: string | URL | undefined,
   name: string,
+  declared: boolean,
 ): string {
-  if (realm) {
-    return realmHref(realm);
-  }
-  let fallback = env.transport.defaultWritableRealm();
-  if (!fallback) {
+  if (!realm) {
     throw new Error(
-      `operation "${name}" targets a type rather than an instance, so it needs a realm to run in, and could not find a writable realm`,
+      `operation "${name}" targets a type rather than a card, so it needs to be told which realm to run in: pass { realm }` +
+        (declared
+          ? `, or call it on a card, as operations(card), to run in that card's realm`
+          : ''),
     );
   }
-  return realmHref(fallback);
+  return realmHref(realm);
 }
 
 // A realm's URL names a directory and a batch is sent to a path under it, so a
@@ -1434,16 +1450,18 @@ async function sendBatch(
   // because the caller asked for its answer in a shape nothing can read.
   let projection = projectionOf(root.batch, returned, 'an atomic() builder');
   let skipIndexWait = root.writes && env.options?.skipIndexWait;
+  let clientRequestId = root.writes && env.options?.clientRequestId;
   let answer = await env.transport.send(
     root.batch.realmURL,
     root.writes ? 'POST' : 'QUERY',
     { 'boxel:operations': root.members.map((member) => member.wire) },
-    root.batch.adopted.length || skipIndexWait
+    root.batch.adopted.length || skipIndexWait || clientRequestId
       ? {
           ...(root.batch.adopted.length
             ? { adopted: [...root.batch.adopted] }
             : {}),
           ...(skipIndexWait ? { skipIndexWait: true } : {}),
+          ...(clientRequestId ? { clientRequestId } : {}),
         }
       : undefined,
   );

@@ -11,6 +11,7 @@ import Provider, { type Adapter, type AdapterPayload } from 'oidc-provider';
 import type { DBAdapter } from '@cardstack/runtime-common';
 import {
   endGrant,
+  logReuse,
   GRANT_STATE_COLUMNS,
   grantUsable,
   type GrantState,
@@ -23,7 +24,7 @@ import {
   OAuthProviderAdapter,
   SessionAdapter,
 } from './objects.ts';
-import { logOAuthEvent, networkOf, pseudonym } from './events.ts';
+import { networkOf } from './events.ts';
 import { grantEndReasonOnRoute, TokenAdapter } from './tokens.ts';
 import { isDynamicClientId } from './dynamic-client-id.ts';
 import { DEVICE_CODE_GRANT_TYPE } from './pre-registered-clients.ts';
@@ -236,15 +237,11 @@ class GrantAdapter extends OAuthProviderAdapter {
           : grantType === DEVICE_CODE_GRANT_TYPE
             ? ('device code' as const)
             : ('authorization code' as const);
-      logOAuthEvent(
-        'info',
-        {
-          event: 'reuse',
-          what,
-          grant: pseudonym(id),
-          network: Provider.ctx ? networkOf(Provider.ctx) : undefined,
-        },
-        `${what} reused`,
+      await logReuse(
+        this.#dbAdapter,
+        what,
+        id,
+        Provider.ctx ? networkOf(Provider.ctx) : undefined,
       );
     }
   }

@@ -58,6 +58,7 @@ export async function fetchCardTypeSummary({
   } catch (e) {
     throw new Error(
       `Could not reach ${url}: ${e instanceof Error ? e.message : String(e)}`,
+      { cause: e },
     );
   }
   let text = await response.text();

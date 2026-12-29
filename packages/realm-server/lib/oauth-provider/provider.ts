@@ -1,5 +1,7 @@
 import { MCP_TOOLS } from '@cardstack/mcp-server/src/tools';
-import type { McpTool } from '@cardstack/mcp-server/src/types';
+import type { McpResource, McpTool } from '@cardstack/mcp-server/src/types';
+import { withMcpProbe } from '../mcp-probe.ts';
+import type { RealmServerMcpCaller } from '../mcp-telemetry.ts';
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
 import Provider, { errors, interactionPolicy } from 'oidc-provider';
@@ -58,10 +60,10 @@ import {
   type GrantTerms,
 } from './grants.ts';
 import {
-  CHECKS_PROPERTY,
   clientIdForLogs,
   clientMetadataDocuments,
   DOCUMENT_CACHE_SECONDS,
+  EXTRA_CLIENT_PROPERTIES,
   MAX_DOCUMENT_BYTES,
   type ClientMetadataDocuments,
 } from './client-metadata-document.ts';
@@ -241,6 +243,9 @@ export interface OAuthProviderService {
   resourceController(resource: OAuthResource): Koa.Middleware;
   // The tools the MCP server at `/mcp` serves (`handlers/handle-mcp.ts`).
   mcpTools: readonly McpTool[];
+  // The resources it serves, and with them the `resources` capability. Empty
+  // unless the probe is on (`lib/mcp-probe.ts`).
+  mcpResources: readonly McpResource<RealmServerMcpCaller>[];
 }
 
 export interface ConsentRouteDeps {
@@ -272,6 +277,7 @@ export function startOAuthProvider({
   testOnlyResources,
   testOnlyDocumentOrigins,
   testOnlyMcpTools = [],
+  mcpProbe,
 }: {
   serverURL: URL;
   config: OAuthProviderConfig;
@@ -293,6 +299,9 @@ export function startOAuthProvider({
   testOnlyDocumentOrigins?: ReadonlyMap<string, string>;
   // Tools a test adds to the MCP server's own.
   testOnlyMcpTools?: readonly McpTool[];
+  // Serves the MCP probe at `/mcp` (`lib/mcp-probe.ts`), whose page loads the
+  // app's built files from `assetsURL`. Unset, it isn't served.
+  mcpProbe?: { assetsURL: URL };
 }): OAuthProviderService {
   if (!secureOriginURL) {
     throw new OAuthProviderConfigError(
@@ -364,13 +373,22 @@ export function startOAuthProvider({
   // The token and revocation endpoints count failures in the same buckets,
   // so one alert watches both.
   let tokenFailureAlert = failureAlert(tokenLimit);
+  let mcpTools = [...MCP_TOOLS, ...testOnlyMcpTools];
+  let mcp = mcpProbe
+    ? withMcpProbe(mcpTools, {
+        serverURL,
+        assetsURL: mcpProbe.assetsURL,
+        dbAdapter,
+      })
+    : { tools: mcpTools, resources: [] };
   return {
     provider,
     issuer,
     registry,
     resourceController: (resource) =>
       oauthResourceController({ dbAdapter, issuer, resource }),
-    mcpTools: [...MCP_TOOLS, ...testOnlyMcpTools],
+    mcpTools: mcp.tools,
+    mcpResources: mcp.resources,
     handleAuthorization: authorizationHandler({
       provider,
       registry,
@@ -652,7 +670,7 @@ export function createOAuthProvider({
           // Run for every client the library builds: Boxel's checks apply
           // only to one identified by a metadata document.
           extraClientMetadata: {
-            properties: [CHECKS_PROPERTY],
+            properties: EXTRA_CLIENT_PROPERTIES,
             validator: (
               ctx: KoaContextWithOIDC | undefined,
               key: string,
@@ -896,12 +914,17 @@ export function createOAuthProvider({
     let network = refresh ? undefined : networkMatchOf(ctx.req);
     let clientId = ctx.oidc.client?.clientId;
     let grantId = ctx.oidc.entities.Grant?.jti;
+    // A code exchange names the grant's user, as its row's `user_id`
+    // (`accountId`, `adapter.ts`), so an alert can count the users whose
+    // exchanges came from another network. A refresh names none.
+    let userId = refresh ? undefined : ctx.oidc.entities.Grant?.accountId;
     logOAuthEvent(
       'info',
       {
         event: refresh ? 'token-refreshed' : 'token-issued',
         client: clientId ? clientIdForLogs(clientId) : 'unknown',
         grant: grantId ? pseudonym(grantId) : undefined,
+        user: userId ? pseudonym(userId) : undefined,
         networkMatch: network,
       },
       `token ${refresh ? 'refreshed' : 'issued'}: client ${clientId}${

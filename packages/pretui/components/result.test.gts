@@ -75,6 +75,21 @@ module('Pretui | components/result', function (hooks) {
     assert.strictEqual(status('.t-c'), 'info');
   });
 
+  test("a Result writes its status's ink for a caller's icon, info by default", async function (assert) {
+    await render(<template>
+      <div data-test-default><Result @title='Default' /></div>
+      <div data-test-not-found><Result @status='404' /></div>
+      <div data-test-server-error><Result @status='500' /></div>
+    </template>);
+    let ink = (sel: string) =>
+      (document.querySelector(`${sel} [data-test-pretui-result]`) as HTMLElement).style.getPropertyValue(
+        '--pretui-result-ink',
+      );
+    assert.strictEqual(ink('[data-test-default]'), 'var(--info-ink)');
+    assert.strictEqual(ink('[data-test-not-found]'), 'var(--info-ink)');
+    assert.strictEqual(ink('[data-test-server-error]'), 'var(--destructive-ink)');
+  });
+
   test('no title, no heading: a tone status without a title renders none', async function (assert) {
     await render(<template><Result @status='info' /></template>);
     assert.notOk(heading());

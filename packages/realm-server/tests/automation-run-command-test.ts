@@ -87,6 +87,7 @@ const THROWS = 'automation/throws';
 const SLOW = 'automation/slow';
 const SPINS = 'automation/spins';
 const LOGS = 'automation/logs';
+const OVER_WRITES = 'automation/over-writes';
 
 module(basename(import.meta.filename), function (hooks) {
   let realm: Realm;
@@ -127,6 +128,20 @@ module(basename(import.meta.filename), function (hooks) {
       [`${SPINS}-script.js`]: [
         `await realm.fs.writeText('out/before-cancel.txt', 'staged, never lands');`,
         `while (true) {}`,
+      ].join('\n'),
+      ...automationFixture({
+        operations: [],
+        path: OVER_WRITES,
+        caps: { writes: 1 },
+      }),
+      [`${OVER_WRITES}-script.js`]: [
+        `await realm.fs.writeText('out/under-cap.txt', 'staged, never lands');`,
+        `try {`,
+        `  await realm.fs.writeText('out/over-cap.txt', 'refused');`,
+        `} catch (e) {`,
+        `  console.log('caught the refusal');`,
+        `}`,
+        `return 'ok';`,
       ].join('\n'),
       ...automationFixture({ operations: [], path: LOGS }),
       [`${LOGS}-script.js`]: [
@@ -346,6 +361,28 @@ module(basename(import.meta.filename), function (hooks) {
       await readFile('out/before-cancel.txt'),
       undefined,
       'what it staged never landed',
+    );
+  });
+
+  test('a script that catches the refusal of a write past its writes cap is ended at the cap, and nothing it staged lands', async function (assert) {
+    let run = await runAutomation(OVER_WRITES, 600);
+    assert.strictEqual(
+      run.state,
+      'error',
+      'the run ends in error rather than completing',
+    );
+    assert.strictEqual(run.errorReason, 'hit-a-cap');
+    assert.strictEqual(run.errorMessage, 'The run hit its writes cap');
+    assert.strictEqual(run.commitStartedAt, null, 'no commit was claimed');
+    assert.strictEqual(
+      await readFile('out/under-cap.txt'),
+      undefined,
+      'the write it staged under the cap never landed',
+    );
+    assert.strictEqual(
+      await readFile('out/over-cap.txt'),
+      undefined,
+      'the refused write never landed',
     );
   });
 

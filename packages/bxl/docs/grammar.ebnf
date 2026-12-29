@@ -26,7 +26,7 @@ Program             = Expr ;
 Expr                = IfExpr | PipeExpr ;
 IfExpr              = "if", Expr, "then", Expr,
                       { "elif", Expr, "then", Expr },
-                      "else", Expr, "end" ;
+                      [ "else", Expr ], "end" ;  (* no else: else . *)
 
 PipeExpr            = OrExpr, { "|", OrExpr } ;
 OrExpr              = AndExpr, { "or", AndExpr } ;

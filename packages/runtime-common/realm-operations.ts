@@ -296,7 +296,8 @@ interface HostURLResource {
 
 // The reason that a realm-server refusal gives. The server sends a refusal as
 // `{"errors": [...]}`, where each error is a string or a JSON:API error
-// object. A body that is not such a document is the reason itself.
+// object, whose `detail` or `title` is its reason. Several reasons are joined
+// with "; ". A body that is not such a document is the reason itself.
 export function refusalReason(body: string): string {
   try {
     let errors: unknown = JSON.parse(body)?.errors;
@@ -406,6 +407,71 @@ export const checkHostURLHomePage: RealmOperation<
   let response = await hostURLRequest(client, url.href, { method: 'GET' });
   let json = (await response.json()) as {
     data: { attributes: HostURLHomePage };
+  };
+  return json.data.attributes;
+};
+
+// What the Host URLs dialog can open to visitors who aren't signed in, as
+// `GET /_host-urls/visitor-access` reports it. See `lib/visitor-access.ts` in
+// the realm server.
+export type VisitorAccessOption = 'linked';
+
+export interface VisitorAccessRule {
+  targetType: { module: string; name: string };
+  paths: string[];
+  grants: { operation: 'read' | 'query' | 'readSource'; where?: string }[];
+  // Marks the rule as one the Host URLs dialog wrote.
+  source: 'host-urls-dialog';
+}
+
+export interface VisitorAccessCard {
+  id: string;
+  title?: string;
+}
+
+export interface VisitorAccessPreview {
+  opened: VisitorAccessCard[];
+  openedCount: number;
+  private: VisitorAccessCard[];
+  privateCount: number;
+  refusedLinks: { from: string; to: string }[];
+  // The files, such as images, the rules open, by their path in the realm.
+  files: string[];
+  fileCount: number;
+  truncated: boolean;
+  unjudgedGrants: number;
+}
+
+export interface VisitorAccessReport {
+  homeCardId?: string;
+  redirectTo?: string;
+  everyoneCanRead: boolean;
+  policyCard?: string;
+  policyCardInRealm: boolean;
+  options: Partial<
+    Record<
+      VisitorAccessOption,
+      { rules: VisitorAccessRule[]; preview: VisitorAccessPreview }
+    >
+  >;
+}
+
+export interface VisitorAccessInput {
+  realmURL: string;
+}
+
+// Asks what the Host URLs dialog can open to visitors who aren't signed in,
+// with `GET /_host-urls/visitor-access?realm=`. Only the realm's
+// administrators may ask.
+export const visitorAccess: RealmOperation<
+  VisitorAccessInput,
+  VisitorAccessReport
+> = async (client, input) => {
+  let url = new URL(`${hostURLEndpoint(client)}/visitor-access`);
+  url.searchParams.set('realm', ensureTrailingSlash(input.realmURL));
+  let response = await hostURLRequest(client, url.href, { method: 'GET' });
+  let json = (await response.json()) as {
+    data: { attributes: VisitorAccessReport };
   };
   return json.data.attributes;
 };
@@ -614,6 +680,42 @@ export const fetchPublishabilityReport: RealmOperation<
     violations: attributes.violations ?? [],
     warningTypes: attributes.warningTypes ?? [],
   };
+};
+
+// --- fetchSettledPublishabilityReport --------------------------------------
+
+export interface FetchSettledPublishabilityReportInput extends FetchPublishabilityReportInput {
+  // How long to keep asking while indexing is the only thing the report holds
+  // against the realm. The last report is returned at the deadline.
+  timeoutMs: number;
+  pollIntervalMs?: number;
+}
+
+// The publishability report a gate should decide on. The endpoint stops
+// waiting for indexing at its read budget and answers `index-pending` when a
+// pass is still in flight, which says nothing about whether the realm can be
+// published. A caller that has just written, such as a push followed by a
+// publish, would otherwise be refused for its own pass, so this asks again
+// until the realm's passes settle or the deadline passes. That includes a
+// pending report that lists violations: the pass may be the one that fixes
+// them.
+export const fetchSettledPublishabilityReport: RealmOperation<
+  FetchSettledPublishabilityReportInput,
+  RealmPublishabilityReport
+> = async (client, input) => {
+  let deadline = Date.now() + input.timeoutMs;
+  let pollIntervalMs =
+    input.pollIntervalMs ?? DEFAULT_READINESS_POLL_INTERVAL_MS;
+  for (;;) {
+    let report = await fetchPublishabilityReport(client, input);
+    let remaining = deadline - Date.now();
+    if (!report.warningTypes?.includes('index-pending') || remaining <= 0) {
+      return report;
+    }
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(pollIntervalMs, remaining)),
+    );
+  }
 };
 
 // --- fetchPublishProgress --------------------------------------------------

@@ -39,6 +39,15 @@
       "@cardstack/boxel-host/tools/*": ["../host/app/tools/*"],
       "@cardstack/boxel-host/commands/*": ["../host/app/tools/*"],
       "@cardstack/boxel-host/lib/*": ["../host/app/lib/*"],
+      "@cardstack/boxel-host/components/card-container": [
+        "../host/app/components/card-container"
+      ],
+      "@cardstack/boxel-host/components/realm-icon": [
+        "../host/app/components/realm-icon"
+      ],
+      "@cardstack/boxel-host/components/broken-link": [
+        "../host/app/components/broken-link"
+      ],
       "@cardstack/boxel-ui": ["../boxel-ui"],
       "@cardstack/boxel-ui/*": ["../boxel-ui/*"],
       "@cardstack/choreo-player": ["../choreo-player/src/index.ts"],

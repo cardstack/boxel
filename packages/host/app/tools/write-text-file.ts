@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import {
   RealmPaths,
   rri,
@@ -108,6 +110,12 @@ export default class WriteTextFileTool extends HostBaseTool<
         this.network.virtualNetwork.toURL(finalFileId),
         input.content,
         saveType,
+        {
+          clientRequestId: this.aiWriteClientRequestId(
+            'write-text-file',
+            `${saveType}:${uuidv4()}`,
+          ),
+        },
       );
     }
 

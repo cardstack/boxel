@@ -1,8 +1,13 @@
 import {
   click,
+  fillIn,
+  find,
   findAll,
+  focus,
+  rerender,
   settled,
   triggerEvent,
+  triggerKeyEvent,
   waitFor,
   waitUntil,
 } from '@ember/test-helpers';
@@ -1338,10 +1343,10 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     assert.dom(WORKSPACE_A_PINS).doesNotExist();
   });
 
-  async function savedPins(count: number) {
+  async function savedPins(count: number, card = 'index') {
     let source = await (
       await (getService('network') as NetworkService).authedFetch(
-        `${realmURL}index.json`,
+        `${realmURL}${card}.json`,
         { headers: { Accept: SupportedMimeType.CardSource } },
       )
     ).json();
@@ -2125,6 +2130,375 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     ]);
     await waitFor('[data-test-door-unpin="2"]');
     assert.dom('[data-test-door-unpin="2"]').exists();
+  });
+
+  test("the Workspace Home's pin chooser shows its realm as fixed and opens its type dropdown above the modal", async function (assert) {
+    await mainRealm.write('roadmap.json', JSON.stringify(cardJSON('Roadmap')));
+    // The Home draws the pin row, and its "Pin a card…" tile, once a pin exists.
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './roadmap' } },
+        }),
+      ),
+    );
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}index`, format: 'isolated' }]],
+    });
+
+    await click('[data-test-door-add]');
+    await waitFor('[data-test-card-chooser-modal]');
+
+    // The tool pins a card to its own realm's workspace, so the chooser stays
+    // locked to this workspace and says so instead of offering a dropdown.
+    assert
+      .dom('[data-test-realm-picker-fixed-name]')
+      .hasText('Workspace A', 'the realm shows as fixed to this workspace');
+    assert
+      .dom('[data-test-realm-picker] [data-test-boxel-picker-trigger]')
+      .doesNotExist('the fixed realm offers no dropdown');
+
+    // The label is a tab stop that only reveals the URL, for keyboard users;
+    // `focus` throws on an element that can't take focus.
+    await focus(
+      '[data-test-realm-picker-fixed] [data-test-realm-url-tooltip-trigger]',
+    );
+    assert
+      .dom('[data-test-tooltip-content] [data-test-realm-url-tooltip]')
+      .hasAnyText('keyboard focus on the fixed realm shows its URL');
+
+    await click('[data-test-type-picker] [data-test-boxel-picker-trigger]');
+    await waitFor('[data-test-boxel-picker-option-row]');
+    let row = find('[data-test-boxel-picker-option-row]');
+    if (!row) {
+      throw new Error('the type menu rendered no option rows');
+    }
+    // elementFromPoint only sees the viewport, so keep the check about stacking.
+    row.scrollIntoView({ block: 'nearest' });
+    // The menu portals outside the modal at the modal's z-index; it has to
+    // paint above the modal, or it opens hidden behind it.
+    let { left, top, width, height } = row.getBoundingClientRect();
+    let hit = document.elementFromPoint(left + width / 2, top + height / 2);
+    assert.true(
+      row.contains(hit),
+      'the open type menu is the topmost element where it is drawn',
+    );
+  });
+
+  const PINS_SETTING = '[data-test-links-to-many="entryPoints"]';
+
+  // Opens the card's edit view with these cards linked as its pins.
+  async function editPins(
+    links: string[],
+    card = 'index',
+    beforeVisit?: () => void,
+  ) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write('roadmap.json', JSON.stringify(cardJSON('Roadmap')));
+    await mainRealm.write(
+      `${card}.json`,
+      JSON.stringify(
+        workspaceIndexJSON(
+          Object.fromEntries(
+            links.map((self, i) => [`entryPoints.${i}`, { links: { self } }]),
+          ),
+        ),
+      ),
+    );
+    beforeVisit?.();
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}${card}`, format: 'edit' }]],
+    });
+    await waitFor(`${PINS_SETTING} [data-test-add-new]`);
+  }
+
+  // Serves the Workspace card without its pinned cards, so each pin loads with
+  // a request of its own, which `answer` can hold or fail.
+  function loadPinsApart(answer: (url: string) => Promise<Response | null>) {
+    let { virtualNetwork } = getService('network') as NetworkService;
+    let handler = async (request: Request) => {
+      if (/\/(roadmap|style-guide)\.json(\?|$)/.test(request.url)) {
+        return await answer(request.url);
+      }
+      if (
+        request.method !== 'GET' ||
+        request.url !== `${realmURL}index` ||
+        request.headers.has('x-test-pass')
+      ) {
+        return null;
+      }
+      let headers = new Headers(request.headers);
+      headers.set('x-test-pass', 'true');
+      let response = await virtualNetwork.fetch(request.url, { headers });
+      let { included: _included, ...doc } = await response.json();
+      return new Response(JSON.stringify(doc), response);
+    };
+    virtualNetwork.mount(handler, { prepend: true });
+    return () => virtualNetwork.unmount(handler);
+  }
+
+  test("the Workspace edit view's pin chooser offers only this realm's unpinned cards, not the Workspace card", async function (assert) {
+    await editPins(['./roadmap', './missing']);
+
+    await click(`${PINS_SETTING} [data-test-add-new]`);
+    await waitFor(`[data-test-item-button="${realmURL}notes"]`);
+
+    assert
+      .dom(`[data-test-realm-picker-fixed-name="${realmURL}"]`)
+      .exists('the chooser is fixed to this realm');
+    assert
+      .dom('[data-test-realm-picker] [data-test-boxel-picker-trigger]')
+      .doesNotExist('no other realm can be chosen');
+    assert
+      .dom(`[data-test-item-button="${realmURL}index"]`)
+      .doesNotExist('the Workspace card is not offered');
+    assert
+      .dom(`[data-test-item-button="${realmURL}roadmap"]`)
+      .doesNotExist('a pinned card is not offered again');
+
+    await click(`[data-test-item-button="${realmURL}notes"]`);
+    await click('[data-test-card-chooser-go-button]');
+
+    assert.deepEqual(await savedPins(4), [
+      './roadmap',
+      './missing',
+      './notes',
+      undefined,
+    ]);
+  });
+
+  test("the Workspace edit view doesn't pin the Workspace card when its URL is pasted in the chooser", async function (assert) {
+    await editPins(['./roadmap']);
+
+    await click(`${PINS_SETTING} [data-test-add-new]`);
+    await waitFor(`[data-test-item-button="${realmURL}notes"]`);
+    await click(`[data-test-item-button="${realmURL}notes"]`);
+    await fillIn(
+      '[data-test-card-chooser-modal] [data-test-search-field]',
+      `${realmURL}index`,
+    );
+    await waitFor(`[data-test-item-button="${realmURL}index"]`);
+    await click(`[data-test-item-button="${realmURL}index"]`);
+    await click('[data-test-card-chooser-go-button]');
+
+    assert.deepEqual(await savedPins(3), ['./roadmap', './notes', undefined]);
+  });
+
+  test('the Workspace edit view lists and removes a pin from another realm, a self-pin and one whose card is missing', async function (assert) {
+    await editPins([
+      `${catalogRealmURL}style-guide`,
+      './index',
+      './missing',
+      './notes',
+    ]);
+    const REMOVE = `${PINS_SETTING} [data-test-remove]`;
+    await waitUntil(() => findAll(REMOVE).length === 4);
+    await waitFor(`${PINS_SETTING} [data-test-broken-link-state]`);
+    assert.dom(PINS_SETTING).includesText('Style Guide');
+
+    await click(`${PINS_SETTING} [data-test-remove="0"]`);
+    assert.deepEqual(await savedPins(4), [
+      './index',
+      './missing',
+      './notes',
+      undefined,
+    ]);
+    assert
+      .dom(`${PINS_SETTING} [data-test-remove="0"]`)
+      .isFocused("focus moves to the pin now in the removed one's place");
+
+    await click(`${PINS_SETTING} [data-test-remove="0"]`);
+    assert.deepEqual(await savedPins(3), ['./missing', './notes', undefined]);
+
+    const HANDLE = `${PINS_SETTING} [data-test-pretui-reorder-handle]`;
+    await focus(HANDLE);
+    await triggerKeyEvent(HANDLE, 'keydown', 'ArrowDown');
+    await click(`${PINS_SETTING} [data-test-remove="1"]`);
+    assert.deepEqual(await savedPins(2), ['./missing', undefined]);
+    assert
+      .dom(`${PINS_SETTING} [data-test-remove="0"]`)
+      .isFocused('focus moves to the previous pin when the last is removed');
+    assert
+      .dom(HANDLE)
+      .hasProperty('tabIndex', 0, 'the list keeps its tab stop');
+
+    await click(REMOVE);
+    assert.deepEqual(await savedPins(1), [undefined]);
+    assert.dom(REMOVE).doesNotExist();
+    assert
+      .dom(`${PINS_SETTING} [data-test-add-new]`)
+      .isFocused('focus moves to "Add cards" when no pin is left');
+  });
+
+  test('the Workspace edit view removes the pin being moved, not the one saved in that place', async function (assert) {
+    await editPins(['./roadmap', './notes', './missing']);
+    const HANDLE = `${PINS_SETTING} [data-test-pretui-reorder-handle]`;
+    await waitUntil(() => findAll(HANDLE).length === 3);
+
+    await focus(HANDLE);
+    await triggerKeyEvent(HANDLE, 'keydown', 'Enter');
+    await triggerKeyEvent(document.activeElement!, 'keydown', 'ArrowDown');
+    await click(
+      `${PINS_SETTING} [data-test-item="1"] [data-test-remove="1"][aria-label="Remove Roadmap"]`,
+    );
+
+    assert.deepEqual(await savedPins(3), ['./notes', './missing', undefined]);
+    assert.deepEqual(
+      findAll(HANDLE).map((handle) => [
+        handle.getAttribute('aria-label'),
+        handle.getAttribute('aria-pressed'),
+      ]),
+      [
+        ['Reorder Notes, position 1 of 2', 'false'],
+        [`Reorder ${realmURL}missing, position 2 of 2`, 'false'],
+      ],
+      'the list shows the pins left, none of them grabbed',
+    );
+    assert.dom(`${PINS_SETTING} [data-test-remove="0"]`).isFocused();
+  });
+
+  test("the Workspace edit view keeps a pin's move going while the pinned cards load", async function (assert) {
+    let load!: () => void;
+    let loading = new Promise<void>((resolve) => (load = resolve));
+    let held = new Set<string>();
+    let restore: (() => void) | undefined;
+    const HANDLE = `${PINS_SETTING} [data-test-pretui-reorder-handle]`;
+    let handles = () =>
+      findAll(HANDLE).map((handle) => [
+        handle.getAttribute('aria-label'),
+        handle.getAttribute('aria-pressed'),
+      ]);
+    // Dispatched directly: the test helpers wait for the held loads.
+    let press = async (key: string) => {
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
+      await rerender();
+    };
+    let edit = editPins(
+      ['./roadmap', './notes', `${catalogRealmURL}style-guide`],
+      'index',
+      () => {
+        restore = loadPinsApart(async (url) => {
+          held.add(url);
+          await loading;
+          return null;
+        });
+      },
+    );
+    try {
+      await waitUntil(() => findAll(HANDLE).length === 3 && held.size === 2, {
+        timeout: 10000,
+      });
+      (find(HANDLE) as HTMLElement).focus();
+      await press('Enter');
+      await press('ArrowDown');
+      assert.deepEqual(
+        handles()[1],
+        ['Reorder ./roadmap, position 2 of 3', 'true'],
+        'the pin is moved before its card loads',
+      );
+    } finally {
+      load();
+      await edit;
+      await settled();
+      restore?.();
+    }
+
+    assert.deepEqual(
+      handles(),
+      [
+        ['Reorder Notes, position 1 of 3', 'false'],
+        ['Reorder Roadmap, position 2 of 3', 'true'],
+        ['Reorder Style Guide, position 3 of 3', 'false'],
+      ],
+      'the pin is still being moved once the cards load',
+    );
+    assert
+      .dom(`${PINS_SETTING} [data-test-item="1"]`)
+      .includesText('Roadmap', 'its row shows the loaded card');
+    await triggerKeyEvent(document.activeElement!, 'keydown', 'Enter');
+    let [first, second] = await savedPins(2);
+    assert.deepEqual([first, second], ['./notes', './roadmap']);
+  });
+
+  test("the Workspace edit view doesn't pin a card twice when its pin failed to load", async function (assert) {
+    let restore: (() => void) | undefined;
+    try {
+      await editPins(['./roadmap'], 'index', () => {
+        restore = loadPinsApart(
+          async () =>
+            new Response(
+              JSON.stringify({ errors: [{ status: 500, title: 'Down' }] }),
+              { status: 500 },
+            ),
+        );
+      });
+      await waitFor(`${PINS_SETTING} [data-test-broken-link-state="error"]`);
+    } finally {
+      restore?.();
+    }
+
+    await click(`${PINS_SETTING} [data-test-add-new]`);
+    await waitFor(`[data-test-item-button="${realmURL}notes"]`);
+    assert
+      .dom(`[data-test-item-button="${realmURL}roadmap"]`)
+      .doesNotExist('the card is not offered again');
+
+    // A pasted URL gets past the chooser's filter.
+    await click(`[data-test-item-button="${realmURL}notes"]`);
+    await fillIn(
+      '[data-test-card-chooser-modal] [data-test-search-field]',
+      `${realmURL}roadmap`,
+    );
+    await waitFor(`[data-test-item-button="${realmURL}roadmap"]`);
+    await click(`[data-test-item-button="${realmURL}roadmap"]`);
+    await click('[data-test-card-chooser-go-button]');
+
+    assert.deepEqual(await savedPins(3), ['./roadmap', './notes', undefined]);
+  });
+
+  test('the Workspace edit view reorders pins from the keyboard and keeps one whose card is missing', async function (assert) {
+    await editPins(['./roadmap', './missing', './notes']);
+    const HANDLE = `${PINS_SETTING} [data-test-pretui-reorder-handle]`;
+    await waitUntil(() => findAll(HANDLE).length === 3);
+
+    await focus(HANDLE);
+    await triggerKeyEvent(HANDLE, 'keydown', 'Enter');
+    await triggerKeyEvent(document.activeElement!, 'keydown', 'ArrowDown');
+    await triggerKeyEvent(document.activeElement!, 'keydown', 'Enter');
+
+    assert.deepEqual(await savedPins(3), ['./missing', './roadmap', './notes']);
+    assert
+      .dom(document.activeElement)
+      .hasAria('label', /^Reorder Roadmap, position 2 of 3$/);
+
+    await triggerKeyEvent(document.activeElement!, 'keydown', 'Enter');
+    await triggerKeyEvent(document.activeElement!, 'keydown', 'ArrowDown');
+    await triggerKeyEvent(document.activeElement!, 'keydown', 'Escape');
+
+    assert
+      .dom(document.activeElement)
+      .hasAria(
+        'label',
+        /^Reorder Roadmap, position 2 of 3$/,
+        'Escape cancels the move and stays in the edit view',
+      );
+  });
+
+  test("adding a pin in the edit view of a Workspace card that isn't the realm's index pins to that card", async function (assert) {
+    await editPins(['./roadmap'], 'side-workspace');
+
+    await click(`${PINS_SETTING} [data-test-add-new]`);
+    await waitFor(`[data-test-item-button="${realmURL}notes"]`);
+    await click(`[data-test-item-button="${realmURL}notes"]`);
+    await click('[data-test-card-chooser-go-button]');
+
+    assert.deepEqual(await savedPins(2, 'side-workspace'), [
+      './roadmap',
+      './notes',
+    ]);
   });
 
   test("the code mode preview's menu pins a card to its workspace", async function (assert) {

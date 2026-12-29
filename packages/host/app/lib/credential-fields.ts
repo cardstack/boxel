@@ -228,9 +228,9 @@ export function credentialFieldsURL(
 }
 
 // Whether an origin names the user's own machine, as the filter in front of a
-// deployed secure origin sees it: any mention of `localhost` or `127.0.0.1`,
+// deployed secure origin sees it (the account list's URL asks the same): any mention of `localhost` or `127.0.0.1`,
 // including a `*.localhost` host, and the IPv6 loopback address.
-function isOnThisMachine(origin: string): boolean {
+export function isOnThisMachine(origin: string): boolean {
   return /localhost|127\.0\.0\.1|\[::1\]/i.test(origin);
 }
 

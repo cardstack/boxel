@@ -935,8 +935,10 @@ export function printMutationAst(node: ExpressionAst): string {
       if (node.operator === 'and' || node.operator === 'or') {
         return `${left} ${node.operator} ${right}`;
       }
-      // `a--1` would not read back as `a - -1`.
-      return `${left}${node.operator}${right.startsWith('-') ? ' ' : ''}${right}`;
+      // `a--1` would not read back as `a - -1`, nor `a?//b` as `a? // b`.
+      const before = left.endsWith('?') && node.operator === '//' ? ' ' : '';
+      const after = right.startsWith('-') ? ' ' : '';
+      return `${left}${before}${node.operator}${after}${right}`;
     }
     case 'index': {
       const onIdentity = node.expr.type === 'identity';

@@ -1,12 +1,16 @@
 // Entry point of the lint thread. On start the thread loads every engine,
 // posting `{ engineStage }` as each step completes and `{ ready }` once all
-// are loaded. The worker process sends one `{ id, source, filename }` request
-// at a time and gets back `{ id, result }`, or `{ id, error }` when the
-// engines threw. While a lint runs, the thread posts `{ id, pass }` as each of
-// its passes completes.
+// are loaded. The worker process sends a `LintThreadRequest` for each lint and
+// gets back `{ id, result }`, or `{ id, error }` when the engines threw. While a
+// lint runs, the thread posts `{ id, pass }` as each of its passes completes; a
+// check is a single pass and posts none.
 import { parentPort } from 'node:worker_threads';
 
+import type { ImportedTargets } from '../definition-resolver/imported-targets.ts';
+import type { LintCheck } from '../lint-headers.ts';
+
 import {
+  checkDefinitions,
   lintOne,
   loadEngines,
   type EngineStage,
@@ -17,6 +21,9 @@ export interface LintThreadRequest {
   id: number;
   source: string;
   filename: string;
+  importedTargets?: ImportedTargets;
+  check?: LintCheck;
+  final?: boolean;
 }
 
 // A step of the thread's start: when it completed (epoch ms), and the CPU time
@@ -57,13 +64,28 @@ let enginesLoaded = loadEngines((stage) => {
 
 parentPort?.on(
   'message',
-  async ({ id, source, filename }: LintThreadRequest) => {
+  async ({
+    id,
+    source,
+    filename,
+    importedTargets,
+    check,
+    final,
+  }: LintThreadRequest) => {
     let response: LintThreadResponse;
     try {
       await enginesLoaded;
       response = {
         id,
-        result: await lintOne(source, filename, (pass) => post({ id, pass })),
+        result: check
+          ? await checkDefinitions(source, filename, importedTargets)
+          : await lintOne(
+              source,
+              filename,
+              (pass) => post({ id, pass }),
+              importedTargets,
+              final,
+            ),
       };
     } catch (e) {
       response = {

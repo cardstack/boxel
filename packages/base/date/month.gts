@@ -1,56 +1,74 @@
 import { FieldDef, Component, field, contains } from '../card-api';
 import NumberField from '../number';
 import { action } from '@ember/object';
-import { formatDateTime, not } from '@cardstack/boxel-ui/helpers';
-import { BoxelSelect } from '@cardstack/boxel-ui/components';
+import { fieldLabel } from '../helpers/field-label';
+import { formatDateTime } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
+import { Field } from '@cardstack/pretui/components/field';
+import { Select } from '@cardstack/pretui/components/select';
+import type { SelectOption } from '@cardstack/pretui/components/select';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import CalendarIcon from '@cardstack/boxel-icons/calendar';
 
-class MonthFieldEdit extends Component<typeof MonthField> {
-  months = [
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December',
-  ];
+const MONTH_OPTIONS: SelectOption[] = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+].map((name, index) => ({ value: String(index + 1), label: name }));
 
-  get monthOptions() {
-    return this.months.map((name, index) => ({
-      value: index + 1,
-      label: name,
-    }));
+class MonthFieldEdit extends Component<typeof MonthField> {
+  // The form labels the field with an element that names no control, so the
+  // picker gets a hidden label in the words the form shows.
+  get label() {
+    return fieldLabel(this.args.fieldName, 'Month');
   }
 
+  // '' rather than undefined, which would leave the Select showing its last
+  // pick once the value is cleared
   get selectedMonth() {
-    const value = this.args.model?.value;
-    return this.monthOptions.find((opt) => opt.value === value) || null;
+    let value = this.args.model?.value;
+    return value == null ? '' : String(value);
   }
 
   @action
-  updateValue(option: { value: number; label: string } | null) {
-    this.args.model.value = option?.value ?? undefined;
+  updateValue(value: string) {
+    this.args.model.value = Number(value);
   }
 
   <template>
-    <BoxelSelect
-      @options={{this.monthOptions}}
-      @selected={{this.selectedMonth}}
-      @onChange={{this.updateValue}}
-      @placeholder='Select month'
-      @dropdownClass='month-dropdown'
-      @disabled={{not @canEdit}}
-      data-test-month-select
-      as |option|
-    >
-      {{option.label}}
-    </BoxelSelect>
+    <Field @reserveMessage={{false}} class='month-field-edit'>
+      <:default as |controlId|>
+        <VisuallyHidden>
+          <label for={{controlId}}>{{this.label}}</label>
+        </VisuallyHidden>
+        <Select
+          @controlId={{controlId}}
+          @options={{MONTH_OPTIONS}}
+          @value={{this.selectedMonth}}
+          @onValueChange={{this.updateValue}}
+          @placeholder='Select month'
+          @disabled={{not @canEdit}}
+          data-test-month-select
+        />
+      </:default>
+    </Field>
+
+    <style scoped>
+      /* the app's full control size, beside the edit form's other inputs */
+      .month-field-edit {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+    </style>
   </template>
 }
 

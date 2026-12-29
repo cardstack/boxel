@@ -30,6 +30,7 @@ TASK_MEMORY_MB=$(node -e '
 ' 2>/dev/null)
 
 NODE_NO_WARNINGS=1 \
+  UV_THREADPOOL_SIZE="${UV_THREADPOOL_SIZE:-16}" \
   NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" \
   REALM_SERVER_MATRIX_USERNAME=realm_server \
   MATRIX_SERVER_NAME=boxel.ai \
@@ -39,6 +40,7 @@ NODE_NO_WARNINGS=1 \
   --allPriorityCount="${WORKER_ALL_PRIORITY_COUNT:-1}" \
   --highPriorityCount="${WORKER_HIGH_PRIORITY_COUNT:-0}" \
   --automationCount="${WORKER_AUTOMATION_PRIORITY_COUNT:-0}" \
+  --shadowIndexCount="${WORKER_SHADOW_INDEX_COUNT:-0}" \
   ${TASK_MEMORY_MB:+--taskMemoryMb="$TASK_MEMORY_MB"} \
   --prerendererUrl='http://boxel-prerender-manager.boxel-production-internal:4222' \
   --matrixURL='https://matrix.boxel.ai' \

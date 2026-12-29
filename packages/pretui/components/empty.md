@@ -29,7 +29,7 @@ EmptyState's. No APG pattern governs it. The title is a `<div>` styled as a head
 
 ## Theming
 
-EmptyState's tokens: `--canvas` (the recess, deliberately not `--card`), `--primary` (the texture tint), `--font-serif` and `--text-heading` (title), `--muted-foreground` and `--text-ui-md` (message), `--radius-surface`, `--space-2`, `--space-3`, `--space-6`, `--space-9` (at `@size='s'` the padding is a fixed `1rem` and the title reads `--boxel-font-size`). A theme must define `--font-serif` and keep `--canvas` distinguishable from `--card`. Nothing is themed under an Empty name.
+EmptyState's tokens: `--canvas` (the recess, deliberately not `--card`) with `--foreground` (the ink for the title and message), `--primary` (the texture tint), the heading role's `--boxel-heading-font-family`, `--boxel-heading-font-size`, `--boxel-heading-font-weight`, `--boxel-heading-line-height` and `--boxel-heading-letter-spacing` (title), `--boxel-font-size-xs` (message), `--radius`, and `--boxel-sp-2xs/xs/lg/3xl` (at `@size='s'` the padding is `--boxel-sp` and the title reads `--boxel-font-size`). A theme must keep `--canvas` distinguishable from `--card`. Nothing is themed under an Empty name.
 
 ## React ecosystem
 

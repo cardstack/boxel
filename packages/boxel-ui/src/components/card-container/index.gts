@@ -45,13 +45,13 @@ const CardContainer: TemplateOnlyComponent<Signature> = <template>
     >
       {{yield}}
       {{#if @cssImports.length}}
-        {{! template-lint-disable require-scoped-style  }}
+        {{! template-lint-disable require-scoped-style no-dynamic-style-content }}
         <style>
           {{#each @cssImports as |url|}}
             @import url('{{sanitizeHtml url}}');
           {{/each}}
         </style>
-        {{! template-lint-enable require-scoped-style  }}
+        {{! template-lint-enable require-scoped-style no-dynamic-style-content }}
       {{/if}}
       {{#if @themeCss}}
         {{! template-lint-disable require-scoped-style  }}

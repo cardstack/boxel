@@ -1,23 +1,21 @@
-import type Koa from 'koa';
+import type { StripeEvent } from '@cardstack/billing/stripe-webhook-handlers';
+import type { ServiceRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   fetchRequestFromContext,
   setContextResponse,
 } from '../middleware/index.ts';
-import stripeWebhookHandler from '@cardstack/billing/stripe-webhook-handlers';
-import type { CreateRoutesArgs } from '../routes.ts';
+import { serverTarget, type ServeCodec } from '../realm-procedures/http.ts';
 
-export default function handleStripeWebhookRequest({
-  dbAdapter,
-  sendEvent,
-}: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    let request = await fetchRequestFromContext(ctxt);
-
-    let response = await stripeWebhookHandler({
-      dbAdapter,
-      request,
-      sendMatrixEvent: sendEvent,
-    });
-    await setContextResponse(ctxt, response);
-  };
-}
+// `POST /_stripe-webhook`: the codec `serve` runs `applyStripeEvent` with,
+// once `stripeAuthorization` has checked the delivery's signature over its
+// body, which is the event. It answers `ok`, as Stripe expects.
+export const stripeWebhookCodec: ServeCodec<
+  StripeEvent,
+  undefined,
+  ServiceRequester
+> = {
+  target: serverTarget,
+  input: async (ctxt) =>
+    JSON.parse(await (await fetchRequestFromContext(ctxt)).text()),
+  encode: (ctxt) => setContextResponse(ctxt, new Response('ok')),
+};

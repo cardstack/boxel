@@ -4,7 +4,7 @@
 #
 # Usage:
 #   ./scripts/tail-logs.sh --env local|staging|production
-#                          --service realm-server|worker|prerender|prerender-manager|synapse
+#                          --service realm-server|worker|prerender|prerender-manager|realm-historian|synapse
 #                         [--realm <name>]
 #                         [--worker-id <id>]
 #                         [--filter <substring>]      # LogQL line-filter (|=)
@@ -24,6 +24,7 @@
 #   ./scripts/tail-logs.sh --env local --service realm-server
 #   ./scripts/tail-logs.sh --env staging --service realm-server --since 1h --regex 'error|exception'
 #   ./scripts/tail-logs.sh --env staging --service worker --worker-id abc123 --filter 'job_id=42'
+#   ./scripts/tail-logs.sh --env staging --service realm-historian --since 1h --filter 'shard'
 #   ./scripts/tail-logs.sh --env production --service synapse --since 30m --confirm
 set -eo pipefail
 

@@ -44,39 +44,42 @@ function planRowToPlan(row: Record<string, PgPrimitive>): Plan {
   } as Plan;
 }
 
-export async function insertStripeEvent(
-  dbAdapter: DBAdapter,
-  event: StripeEvent,
-) {
-  try {
-    let { valueExpressions, nameExpressions } = asExpressions({
-      stripe_event_id: event.id,
-      event_type: event.type,
-      event_data: event.data,
-    });
-    await query(
-      dbAdapter,
-      insert('stripe_events', nameExpressions, valueExpressions),
-    );
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes('duplicate key value')
-    ) {
-      let stripeEvent = await getStripeEventById(dbAdapter, event.id);
-      if (stripeEvent?.is_processed) {
-        throw new Error('Stripe event already processed');
-      }
-    }
-    throw error;
+// Records a Stripe event at the start of the transaction that handles it. The
+// handler marks it processed in the same transaction, so a recorded event is
+// always a processed one, and a delivery of an event already recorded is a
+// duplicate. ON CONFLICT keeps the duplicate from aborting the transaction,
+// and makes a concurrent delivery of the same event wait for the first one's
+// transaction to end.
+export async function insertStripeEvent(db: Queryable, event: StripeEvent) {
+  let { valueExpressions, nameExpressions } = asExpressions({
+    stripe_event_id: event.id,
+    event_type: event.type,
+    event_data: event.data,
+  });
+  let inserted = await querierFor(db)([
+    'INSERT INTO stripe_events',
+    ...addExplicitParens(separatedByCommas(nameExpressions)),
+    'VALUES',
+    ...addExplicitParens(separatedByCommas(valueExpressions)),
+    'ON CONFLICT (stripe_event_id) DO NOTHING RETURNING stripe_event_id',
+  ] as Expression);
+  if (inserted.length > 0) {
+    return;
   }
+  let stripeEvent = await getStripeEventById(db, event.id);
+  if (stripeEvent?.is_processed) {
+    throw new Error('Stripe event already processed');
+  }
+  throw new Error(
+    `Stripe event ${event.id} was recorded but never marked processed; reconcile it by hand`,
+  );
 }
 
 export async function getPlanByStripeId(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   stripePlanId: string,
 ): Promise<Plan | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM plans WHERE stripe_plan_id = `,
     param(stripePlanId),
   ]);
@@ -117,14 +120,14 @@ export async function updateUserStripeCustomerId(
 }
 
 export async function updateUserStripeCustomerEmail(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   stripeCustomerId: string,
   stripeCustomerEmail: string,
 ) {
   let { valueExpressions, nameExpressions } = asExpressions({
     stripe_customer_email: stripeCustomerEmail,
   });
-  await query(dbAdapter, [
+  await querierFor(db)([
     ...update('users', nameExpressions, valueExpressions),
     ` WHERE stripe_customer_id = `,
     param(stripeCustomerId),
@@ -132,10 +135,10 @@ export async function updateUserStripeCustomerEmail(
 }
 
 export async function getUserById(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   userId: string,
 ): Promise<User | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM users WHERE id = `,
     param(userId),
   ]);
@@ -155,10 +158,10 @@ export async function getUserById(
 }
 
 export async function getUserByStripeId(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   stripeCustomerId: string,
 ): Promise<User | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM users WHERE stripe_customer_id = `,
     param(stripeCustomerId),
   ]);
@@ -200,7 +203,7 @@ export async function getUserByMatrixUserId(
 }
 
 export async function insertSubscriptionCycle(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   subscriptionCycle: {
     subscriptionId: string;
     periodStart: number;
@@ -213,8 +216,7 @@ export async function insertSubscriptionCycle(
     period_end: subscriptionCycle.periodEnd,
   });
 
-  let result = await query(
-    dbAdapter,
+  let result = await querierFor(db)(
     insert('subscription_cycles', nameExpressions, valueExpressions),
   );
 
@@ -227,7 +229,7 @@ export async function insertSubscriptionCycle(
 }
 
 export async function insertSubscription(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   subscription: {
     user_id: string;
     plan_id: string;
@@ -244,8 +246,7 @@ export async function insertSubscription(
     stripe_subscription_id: subscription.stripe_subscription_id,
   });
 
-  let result = await query(
-    dbAdapter,
+  let result = await querierFor(db)(
     insert('subscriptions', nameExpressions, valueExpressions),
   );
 
@@ -329,10 +330,10 @@ async function insertLedgerEntries(
 }
 
 export async function addToCreditsLedger(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   ledgerEntry: NewLedgerEntry,
 ) {
-  await insertLedgerEntries(dbAdapter, [ledgerEntry]);
+  await insertLedgerEntries(db, [ledgerEntry]);
 }
 
 // The identity of a charge that is written at most once: its kind and
@@ -341,8 +342,13 @@ export async function addToCreditsLedger(
 // The payer is not part of it: a run, a batch, or an automation's storage for
 // one day is charged once, to whoever pays when it is first charged. A retry
 // after the payer changes (an automation resumed by another direct writer)
-// reads as `already-charged` and bills no one a second time.
-function chargeIdentity(charge: SpendCharge): string | undefined {
+// reads as `already-charged` and bills no one a second time. File traffic is
+// the exception: each person owes their own part of a day's, so `userId` is
+// part of its identity.
+function chargeIdentity(
+  charge: SpendCharge,
+  userId: string,
+): string | undefined {
   switch (charge.kind) {
     case 'ai':
       return undefined;
@@ -353,12 +359,18 @@ function chargeIdentity(charge: SpendCharge): string | undefined {
       return `${charge.kind}:${charge.runId}:${charge.batchId}`;
     case 'storage':
       return `${charge.kind}:${charge.automationId}:${charge.day}`;
+    case 'file_traffic':
+      return `${charge.kind}:${charge.automationId}:${charge.day}:${userId}`;
   }
 }
 
-async function isCharged(q: Querier, charge: SpendCharge): Promise<boolean> {
+async function isCharged(
+  q: Querier,
+  charge: SpendCharge,
+  userId: string,
+): Promise<boolean> {
   let columns = ledgerColumns({
-    userId: '',
+    userId,
     creditAmount: 0,
     creditType: 'extra_credit_used',
     subscriptionCycleId: null,
@@ -366,9 +378,10 @@ async function isCharged(q: Querier, charge: SpendCharge): Promise<boolean> {
   });
   // `=` and `IS NULL` per column, never `IS NOT DISTINCT FROM`, which no index
   // serves: this way the lookup is an index scan on
-  // `credits_ledger_charge_once_idx`. The kind is written as a literal (it is
-  // one of the closed set `chargeIdentity` accepts) so the planner can match
-  // the index's partial predicate.
+  // `credits_ledger_charge_once_idx`, or on
+  // `credits_ledger_file_traffic_once_idx` for file traffic. The kind is
+  // written as a literal (it is one of the closed set `chargeIdentity`
+  // accepts) so the planner can match the index's partial predicate.
   let match = (column: string, value: string | null): Expression =>
     value === null
       ? [` AND ${column} IS NULL`]
@@ -379,6 +392,9 @@ async function isCharged(q: Querier, charge: SpendCharge): Promise<boolean> {
     ...match('batch_id', columns.batch_id),
     ...match('automation_id', columns.automation_id),
     ...match('charge_day', columns.charge_day),
+    ...(charge.kind === 'file_traffic'
+      ? match('user_id', columns.user_id)
+      : []),
     ` LIMIT 1`,
   ] as Expression);
   return rows.length > 0;
@@ -568,7 +584,7 @@ export async function recordPricingVersion(
 export interface CostCoverage {
   chargeKind: Extract<
     LedgerChargeKind,
-    'run' | 'run_indexing' | 'storage' | 'ai' | 'batched_ai'
+    'run' | 'run_indexing' | 'storage' | 'file_traffic' | 'ai' | 'batched_ai'
   >;
   // The version that priced a metered charge, or the version of the process
   // that wrote an AI charge; null when the charge records none.
@@ -713,11 +729,8 @@ export async function getUnbilledAIBatches(
   }));
 }
 
-export async function getStripeEventById(
-  dbAdapter: DBAdapter,
-  stripeEventId: string,
-) {
-  let results = await query(dbAdapter, [
+export async function getStripeEventById(db: Queryable, stripeEventId: string) {
+  let results = await querierFor(db)([
     `SELECT * FROM stripe_events WHERE stripe_event_id = `,
     param(stripeEventId),
   ]);
@@ -879,20 +892,20 @@ export async function getMostRecentSubscriptionCycle(
 }
 
 export async function markStripeEventAsProcessed(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   stripeEventId: string,
 ) {
-  await query(dbAdapter, [
+  await querierFor(db)([
     `UPDATE stripe_events SET is_processed = TRUE WHERE stripe_event_id = `,
     param(stripeEventId),
   ]);
 }
 
 export async function getSubscriptionByStripeSubscriptionId(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   stripeSubscriptionId: string,
 ): Promise<Subscription | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM subscriptions WHERE stripe_subscription_id = `,
     param(stripeSubscriptionId),
   ]);
@@ -910,7 +923,7 @@ export async function getSubscriptionByStripeSubscriptionId(
 }
 
 export async function updateSubscription(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   subscriptionId: string,
   params: {
     status: string;
@@ -922,7 +935,7 @@ export async function updateSubscription(
     ended_at: params.endedAt,
   });
 
-  await query(dbAdapter, [
+  await querierFor(db)([
     ...update('subscriptions', nameExpressions, valueExpressions),
     `WHERE id =`,
     param(subscriptionId),
@@ -930,10 +943,10 @@ export async function updateSubscription(
 }
 
 export async function getPlanById(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   planId: string,
 ): Promise<Plan | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM plans WHERE id = `,
     param(planId),
   ]);
@@ -946,10 +959,10 @@ export async function getPlanById(
 }
 
 export async function getPlanByMonthlyPrice(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   monthlyPrice: number,
 ): Promise<Plan | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM plans WHERE monthly_price = `,
     param(monthlyPrice),
   ]);
@@ -962,16 +975,16 @@ export async function getPlanByMonthlyPrice(
 }
 
 export async function expireRemainingPlanAllowanceInSubscriptionCycle(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   userId: string,
   subscriptionCycleId: string,
 ) {
-  let creditsToExpire = await sumUpCreditsLedger(dbAdapter, {
+  let creditsToExpire = await sumUpCreditsLedger(db, {
     creditType: ['plan_allowance', 'plan_allowance_used'],
     subscriptionCycleId,
   });
 
-  await addToCreditsLedger(dbAdapter, {
+  await addToCreditsLedger(db, {
     userId: userId,
     creditAmount: -creditsToExpire,
     creditType: 'plan_allowance_expired',
@@ -1015,12 +1028,12 @@ export async function spendCredits(
   charge: SpendCharge = { kind: 'ai' },
   usage: ChargeUsage = {},
 ): Promise<SpendResult> {
-  if (charge.kind === 'storage' && !isCalendarDay(charge.day)) {
+  if ('day' in charge && !isCalendarDay(charge.day)) {
     throw new Error(
-      `a storage charge's day must be a YYYY-MM-DD date, got ${charge.day}`,
+      `a ${charge.kind} charge's day must be a YYYY-MM-DD date, got ${charge.day}`,
     );
   }
-  let identity = chargeIdentity(charge);
+  let identity = chargeIdentity(charge, userId);
   if (identity === undefined) {
     return await writeSpend(dbAdapter, userId, creditsToSpend, charge, usage);
   }
@@ -1032,7 +1045,7 @@ export async function spendCredits(
           param(`credits-ledger-charge:${identity}`),
           `, 0))`,
         ]);
-        if (await isCharged(tx, charge)) {
+        if (await isCharged(tx, charge, userId)) {
           return 'already-charged';
         }
         return await writeSpend(tx, userId, creditsToSpend, charge, usage);

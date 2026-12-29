@@ -1,0 +1,561 @@
+---
+name: node-index-diagnosis
+description: >-
+  Operate and diagnose the Node indexer from its telemetry. Applies to stage 1
+  of the Indexing Speed Up rollout (shadow): the browser indexer is the
+  indexer of record, and the Node indexer runs beside it as the `shadow_index`
+  queue job, off the indexing critical path. Covers the job (an index pass
+  enqueues it after it commits, for the URLs it indexed; it confirms the
+  pass's commit on the `realm_index_commits` ledger; pending jobs coalesce
+  per realm, capped in size; it never
+  writes `boxel_index` and never blocks or fails a pass), its worker lane (the
+  shadow tier, priority -1, below every other lane's floor, claimed only by
+  shadow-index workers started with `--shadowIndexCount`), the per-environment
+  flag (`SHADOW_INDEX=true` on the worker), the `shadow_index` table (one row
+  per URL checked: verdict, reason, Node row, mismatching paths, both
+  indexers' per-card costs), the `shadow_definitions` table (each definition's
+  latest parity verdict: `match`, `mismatch` or `rejected`, with reason codes,
+  differing paths and its translation status), the BXL codemod's dry run (the
+  `codemod-dry-run` job and its `realm_codemods` table: each realm's state,
+  report and the history of what was applied), shadow lag (from a pass's commit
+  to the shadow's verdict), the `boxel:node-index` log channel, and the shadow
+  panels of the "Indexing speedup" Grafana dashboard. Answers: is the shadow on
+  in this environment and is anything running it; why no shadow rows appear
+  for a realm or a card; why shadow jobs pile up; how far behind the shadow
+  is; what verdicts and reasons a realm's cards get and what the browser cost
+  per card is; why a definition mismatched the browser-built one, or was
+  rejected, and where; which definitions have no verdict yet; where a realm
+  stands with the codemod, why the codemod left a definition unconverted, and how
+  to start a dry run; where a slow Node row spent its time
+  (`diagnostics.nodeVisit`); how to reproduce and read a row-parity failure in
+  an indexing test ("both indexers give the same rows for the fixture"), and
+  what may go in its known-gaps list. Until the job runs the Node producer every
+  checked URL records verdict `rejected` with reason
+  `node-producer-unavailable`. For staging and
+  production it layers on `aws-access` (AWS session, read-only database over
+  SSM, Loki auth) and `tail-logs` (the Loki wrapper). Use when someone asks
+  about the shadow indexer, `shadow_index` rows or jobs, definition parity,
+  `shadow_definitions`, a failing row-parity test, `testRowParity`,
+  `knownGaps`, shadow lag, the shadow-index lane, the codemod, a
+  codemod dry run, `realm_codemods`, or the
+  `SHADOW_INDEX` and `SHADOW_DEFINITIONS` flags.
+---
+
+# Node index diagnosis
+
+**This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes, per-definition routing and readiness all get sections then.
+
+Until the job runs the Node producer, the job records every URL it checks as verdict `rejected` with reason `node-producer-unavailable`, so the plumbing can be observed end to end before there is anything to compare. A realm full of `rejected` rows is the expected state today, not a fault.
+
+For staging and production, read `aws-access` first (the AWS session, the SSM port-forward to the read-only database as `claude_readonly_user`, the Loki auth); `tail-logs` wraps the Loki queries below. `shadow_index` and `shadow_definitions` are readable by `readonly_role` like every other public table.
+
+## How the shadow runs
+
+- **Trigger.** Once an index pass (from-scratch or incremental) has committed, it publishes a `shadow_index` job carrying the URLs it indexed and the pass's `{ jobId, passId }`. Render-only dependents, whose index rows the pass leaves alone, are not sent. A pass that never commits (handed off or failed) publishes nothing, and a pass publishes once however many validation rounds it runs before committing. The publish is fire-and-forget: a pass never waits on it, and a publish that throws is logged (`failed to enqueue shadow_index job`) and dropped.
+- **Ledger check.** Before checking, the job confirms each spawning pass's `pass_id` is on `realm_index_commits`. Since the publish follows the commit, this returns at once in practice. It still waits (heartbeating) if a pass isn't there yet, or stops waiting when that pass's job stops running without committing, and then proceeds against what is committed. This is the same wait the `prerender_html` job uses (`awaitSpawningPasses`).
+- **Coalescing.** Shadow jobs run in the per-realm group `shadow-index:<realmURL>`, one at a time. A publish joins the realm's pending job, merging URLs and spawning passes (`coalescedPublishes` counts the joins). It never joins a running job; it queues behind it. The pending job is capped at 100,000 URLs and 100 spawning passes, so a realm whose shadow jobs go unclaimed doesn't grow one job without bound: URLs past the cap are dropped and counted in `droppedUrls`, and only the newest 100 passes are kept.
+- **Lane.** Jobs publish at `shadowIndexPriority` = -1. Every other lane floors at 0 or above, and regular workers don't register the job type, so only a shadow-index worker (`--shadowIndexCount` on the worker manager, `--shadowIndexOnly` on the worker) ever runs one, and that worker runs nothing else. With no shadow-index workers, shadow jobs queue unclaimed and indexing is unaffected.
+- **Flag.** `SHADOW_INDEX=true` in the worker's environment turns the enqueue on. Unset or anything else, no pass enqueues a shadow job. It is read when the worker boots, so changing it takes a worker restart (a deploy). The worker manager passes its environment to its workers.
+- **Definition builds.** With `SHADOW_DEFINITIONS=true` on the shadow-index worker, off by default, the job then builds the Node definition entries of the modules among its URLs (`builder = 'node'` rows in `modules`; `indexing-diagnostics`, Mode T, says how to read them). The job's `boxel:node-index` line then also carries `definitions` (entries read or built), `definitionErrors` (how many hold an error), `definitionsFailed` (modules it could store no entry for on two tries; the `node-definitions` log channel says why) and `definitionsMs`. A module that fails to build never fails the job.
+- **Definition parity.** The same flag has the job then compare each of those definitions with the one a prerender tab builds, and record a verdict in `shadow_definitions` (see "Definition verdicts"). The tab's side is the module's `builder = 'tab'` entry in `modules`. When the cache has none, the job asks the prerender server to build it at priority -1, which every other render in a tab queue goes ahead of, and stores it as any reader's lookup would. A module whose verdicts are current is passed over without a tab build ("Which verdicts are current", below), and modules with a trusted definition whose sources changed are checked first.
+- **Isolation.** The job reads `boxel_index` and `realm_index_commits` and writes only `shadow_index` and, when definition builds are on, `shadow_definitions` and entries in `modules`: Node ones, and the tab ones the cache lacked or that a parity check rebuilt. Those tab entries are the ones every reader uses. A tab build that didn't finish (a timeout, a crash, a 502, 503 or 504) stores nothing, and no error is stored over a good entry, so a reader never gets an error that only the check caused, and one that another process's edit overtakes is discarded. A failed or timed-out job (`jobs.status = 'rejected'`) affects nothing but its own rows.
+- **Retention.** Each job deletes its realm's `shadow_index` rows older than 28 days. `shadow_definitions` has no such window: a definition keeps its latest verdict until it is checked again, and each job deletes its realm's verdicts on modules the realm no longer has. Deleting a realm deletes its rows in both tables and cancels its shadow jobs. A cancelled job that was recording verdicts at that moment can still commit a few rows for the deleted realm; nothing later deletes them, and they are harmless.
+
+Turning the shadow on in an environment takes both halves: `SHADOW_INDEX=true` on the workers, and at least one shadow-index worker. The staging and production start scripts pass `--shadowIndexCount` from `WORKER_SHADOW_INDEX_COUNT` (default 0), so set that in the task definition beside `SHADOW_INDEX`. The worker manager's startup log and readiness JSON (`shadowIndexWorkers`) report the count. **A shadow-index worker takes memory from the indexing workers in its task**: the worker manager divides the task's memory evenly across every worker it starts (`workerHeapLimitMb`), shadow workers included, so one shadow worker added to a task of two cuts each indexing worker's heap by about a third. Raise the task's memory with the count, keeping each worker's heap where it was (`prerender-sizing` has the arithmetic). Locally, `WORKER_SHADOW_INDEX_COUNT=1 SHADOW_INDEX=true mise run dev` does both.
+
+## The `shadow_index` table
+
+One row per URL a job checked, appended.
+
+| Column                         | Meaning                                                                                                                               |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `realm_url`, `url`             | The card or file checked. One row per URL; for a card the `instance` row is the one read                                              |
+| `job_id`                       | The `shadow_index` job that checked it                                                                                                |
+| `verdict`, `reason`            | `match`, `mismatch`, `superseded`, `timeout` or `rejected`, with a reason code. Today always `rejected` / `node-producer-unavailable` |
+| `node_row`                     | The row the Node indexer produced; null when it produced none                                                                         |
+| `differences`                  | Mismatching column and JSON path per difference, with its allowed-difference code; paths and codes only, never values                 |
+| `browser_generation`           | Generation of the committed `boxel_index` row the check read                                                                          |
+| `browser_cost_ms`              | That row's index visit round trip, `diagnostics.indexVisitClientMs.indexVisit`: the browser indexer's per-card cost                   |
+| `node_cost_ms`                 | The Node indexer's time from reading the file to having the row; null today                                                           |
+| `indexer_version`              | The Node indexer's build hash; null today                                                                                             |
+| `pass_id`, `pass_committed_at` | The pass that wrote the committed row (`diagnostics.passId`) and its ledger `committed_at`                                            |
+| `checked_at`                   | When the job recorded the verdict, epoch ms                                                                                           |
+
+**Shadow lag** for a row is `checked_at - pass_committed_at`: from the commit of the pass that wrote the row to the shadow's verdict on it.
+
+## Answering the usual questions
+
+### Is the shadow on, and is anything running it?
+
+Shadow jobs exist only when the flag is on, and they finish only when a shadow-index worker runs:
+
+```sql
+SELECT status, count(*), min(created_at), max(finished_at)
+  FROM jobs
+ WHERE job_type = 'shadow_index' AND created_at > now() - interval '1 day'
+ GROUP BY status;
+```
+
+- **No rows at all:** the flag is off (`SHADOW_INDEX` not `true` on the workers), or no index pass ran. Check the worker's environment in the task definition.
+- **Only `unfulfilled`, growing:** the flag is on but no shadow-index worker is running. A shadow backlog never shows in `/_queue-status`, whose `pending` leaves shadow jobs out because no other worker can claim them. Check the worker manager's `--shadowIndexCount`, and the worker boot line `starting worker ... (shadow index only)` in the worker logs.
+- **`rejected` jobs:** the job failed. Read `jobs.result` for the error and `job_reservations.completion_reason` for how the attempt ended. Indexing is unaffected either way.
+
+### Why has a card no shadow rows?
+
+Work through, in order: the flag (above); whether a committed pass indexed the URL since the shadow was turned on (only indexed URLs are checked; render-only dependents and deletions never are); whether that pass's shadow job is still pending (`args->'urls'` holds the URL); and whether the URL had a live committed row when the job ran (a URL a later pass deleted is skipped).
+
+```sql
+SELECT id, status, created_at, finished_at, args->'coalescedPublishes' AS joined,
+       jsonb_array_length(args->'urls') AS urls
+  FROM jobs
+ WHERE job_type = 'shadow_index'
+   AND concurrency_group = 'shadow-index:<realmURL>'
+   AND args->'urls' ? '<cardURL>'
+ ORDER BY id DESC LIMIT 5;
+```
+
+### How far behind is the shadow?
+
+Lag over the last hour, per realm:
+
+```sql
+SELECT realm_url, count(*),
+       percentile_cont(0.5)  WITHIN GROUP (ORDER BY checked_at - pass_committed_at) AS p50_lag_ms,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY checked_at - pass_committed_at) AS p95_lag_ms
+  FROM shadow_index
+ WHERE checked_at > (extract(epoch FROM now()) * 1000 - 3600 * 1000)
+   AND pass_committed_at IS NOT NULL
+ GROUP BY realm_url ORDER BY p95_lag_ms DESC;
+```
+
+Growing lag with a deep queue of pending shadow jobs means the shadow-index lane is undersized for the write rate. Coalescing keeps about one pending job per realm, so a long queue spread over many realms is the usual shape. Pending depth:
+
+```sql
+SELECT count(*) AS pending, min(created_at) AS oldest
+  FROM jobs WHERE job_type = 'shadow_index' AND status = 'unfulfilled';
+```
+
+### What verdicts does a realm get, and what does the browser pay per card?
+
+```sql
+SELECT verdict, reason, count(*),
+       percentile_cont(0.5)  WITHIN GROUP (ORDER BY browser_cost_ms) AS p50_browser_ms,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY browser_cost_ms) AS p95_browser_ms
+  FROM shadow_index
+ WHERE realm_url = '<realmURL>'
+   AND checked_at > (extract(epoch FROM now()) * 1000 - 24 * 3600 * 1000)
+ GROUP BY verdict, reason ORDER BY count(*) DESC;
+```
+
+The latest verdict per URL, which is what a backlog reads:
+
+```sql
+SELECT DISTINCT ON (url) url, verdict, reason, checked_at
+  FROM shadow_index WHERE realm_url = '<realmURL>'
+ ORDER BY url, checked_at DESC;
+```
+
+## The dashboard's shadow panels
+
+The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the Boxel Status folder) has four rows on the shadow, below the browser indexer's own (`indexing-diagnostics`, Mode S). The Realm picker limits them all. A panel's query is under its menu, Inspect, Query.
+
+| Row                                     | Panel                                            | What it answers, and from what                                                                                                                                                                                                                                                           |
+| --------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shadow: per-card cost ratio             | Browser cost over Node cost, per card            | How many times faster Node was: percentiles of `browser_cost_ms / node_cost_ms` per card. The target is a p50 of 300x. `Ratio p5` is the slow end: 95% of cards beat it                                                                                                                  |
+|                                         | Cost ratio by realm, by definition               | Where the ratio is worst, lowest median first, with both costs. `cards` says how much a ratio rests on. The definition is the card's own type, `boxel_index.types->>0`                                                                                                                   |
+| Shadow: row verdicts                    | Row verdicts over time                           | Every check, by `verdict`, bucketed by `checked_at`                                                                                                                                                                                                                                      |
+|                                         | Row verdicts by reason, by realm, by definition  | What the latest checks said. `match_rate` is matches over matches, mismatches and timeouts, since a timeout counts as a mismatch                                                                                                                                                         |
+|                                         | Most frequent mismatching paths                  | Which row, column and path to fix first: `differences` entries of mismatched rows that have no `code`, with list positions as `*`. For the two dependency columns the path is the module, card or file only one side depends on                                                          |
+|                                         | Intended differences                             | `differences` entries that have a `code`, which the comparison allows. `matching` counts the rows that matched otherwise. Five of the codes supersede a row instead: `off-snapshot-read`, `stale-cross-realm-read`, `stale-same-realm-read`, `unreadable-under-policy`, `error-row-read` |
+| Shadow: definition verdicts and backlog | Definition verdicts by reason, mismatching paths | How many definitions have each verdict and reason, and each differing path, over the chosen realms. The queries under "Definition verdicts" below group by translation status and count differences, so their numbers differ                                                             |
+|                                         | Backlog, by reason and by cards affected         | What keeps cards on the browser: `rejected` definitions, with the cards whose own type is one                                                                                                                                                                                            |
+| Shadow: lag and overhead                | Shadow lag, over time and by realm               | `checked_at - pass_committed_at`; the query under "How far behind is the shadow?"                                                                                                                                                                                                        |
+|                                         | Shadow jobs waiting                              | Unfinished `shadow_index` jobs right now, and the age of the oldest                                                                                                                                                                                                                      |
+|                                         | Write-to-queryable p95 on and off, overhead      | Whether the shadow slows the browser indexer: `enqueueToCommitMs` of incremental passes that ran with the shadow on, beside those with it off                                                                                                                                            |
+
+What to know before reading them:
+
+- **The cost ratio is empty, and every row verdict is `rejected`, until the job runs the Node producer.**
+- **The ratio counts `match` and `mismatch` only.** A timeout or a rejection has no cost to compare. It also needs a live card row to find the definition, so files and deleted cards drop out.
+- **Row panels take each URL's latest check in the range**, except those over time and on lag, which take every check. The definition and backlog panels ignore the time range: `shadow_definitions` keeps only the latest verdict.
+- **The backlog's Realm picker limits definitions, not cards.** `cards` counts cards of any realm. A rejected field definition shows 0 cards, because the card definitions using it are rejected too and carry the count.
+- **`from_catalog` means the reason's `module` is in the catalog**, whether the definition is there or only reaches it. A catalog card copied into another realm counts as that realm's own, since nothing records the copy.
+- **`current` counts the definition verdicts that hold for a Node entry now in `modules`**: one with the hashes the verdict was checked against ("Which verdicts are current", below). A restart or a deploy drops it until the entries are built again, which changes no verdict. A definition the new version can build stays `rejected`, and its cards stay in the backlog, until a shadow job reaches its module again.
+- **A pass counts as run with the shadow on** when any part of it, from its enqueue to its end, overlaps a `shadow_index` job in the environment, from a minute before that job's enqueue until its worker finished. No table records the flag. A job no worker ever claimed counts only at its enqueue, so with the flag on and no shadow-index worker, passes read as off once jobs only join the waiting one: nothing is running to slow them.
+- **To judge a switch**, pick a range that spans it with like traffic on both sides; a busier day moves the overhead numbers too. `per_file` is `visitLoopMs / filesIndexed`, which leaves the queue out.
+
+## Where a slow Node row spent its time
+
+The Node producer (`NodeIndexVisitProducer`, `packages/runtime-common/node-indexer/index-visit.ts`) reports a breakdown of each file it visits as `diagnostics.nodeVisit` (`NodeIndexVisitTimings`). The browser's rows have none. No index pass or shadow job runs the producer yet, so no deployed row holds one. The `.node.json` files of a row-parity test's dump (below) are where to read one today.
+
+| Key                                  | Meaning                                                                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `totalMs`                            | From the start of the file's read to the row being ready                                                                             |
+| `fileReadMs`                         | Reading the file. `diagnostics.indexVisitReadMs` splits it                                                                           |
+| `definitionsMs`                      | Looking up definitions and the modules behind them                                                                                   |
+| `definitionHits`, `definitionMisses` | Definitions that were ready, from the cache or an earlier visit of the pass, and those the visit waited to have built                |
+| `evaluationMs`                       | Running the formulas of the card's computed fields, and of the linked cards' that it reads                                           |
+| `evaluations`, `memoHits`            | Computed fields evaluated, and reads of one that an earlier evaluation in the pass answered                                          |
+| `linksMs`, `linkLoads`               | Reading linked cards and files and checking the links nothing reads, and how many were read, without those an earlier visit had read |
+| `fileExtractMs`                      | The file row's extract                                                                                                               |
+
+The phases don't overlap: `linksMs` leaves out the linked cards' definitions, and `evaluationMs` leaves out the links and definitions a formula waited for. The rest of `totalMs` is reading the card's stored fields, serializing it, its search doc and its dependencies.
+
+For the rows an index pass writes with the Node producer, slowest first:
+
+```sql
+SELECT url, type,
+       (v->>'totalMs')::numeric AS total_ms, (v->>'fileReadMs')::numeric AS file_read_ms,
+       (v->>'definitionsMs')::numeric AS definitions_ms, v->>'definitionMisses' AS built,
+       (v->>'evaluationMs')::numeric AS evaluation_ms, v->>'evaluations' AS evaluations, v->>'memoHits' AS memo_hits,
+       (v->>'linksMs')::numeric AS links_ms, v->>'linkLoads' AS link_loads,
+       (v->>'fileExtractMs')::numeric AS file_extract_ms
+  FROM boxel_index, LATERAL (SELECT diagnostics->'nodeVisit' AS v) AS visit
+ WHERE realm_url = '<realmURL>' AND v IS NOT NULL
+ ORDER BY total_ms DESC LIMIT 20;
+```
+
+A card's `instance` and `file` rows come from one visit and hold the same breakdown. Read the largest phase:
+
+- **`definitionsMs` with `definitionMisses` above 0:** the pass's first card of a type pays for building its definitions. With 0 misses, the time went to reading definitions or modules the cache already held.
+- **`linksMs` with a high `linkLoads`:** the card's formulas or searchable routes read many cards. With a low count, one read was slow, which for a card on another server is a request to it.
+- **`evaluationMs`:** a formula is expensive, or many run. Evaluation runs on the worker's own thread, so other work there is in it too.
+- **None of them:** the card has many stored fields or a large search doc.
+
+## A row-parity failure in an indexing test
+
+The realm-server test files that index a fixture's cards to check what a pass writes have a test named `both indexers give the same rows for the fixture`. `grep -rl 'testRowParity(' packages/realm-server/tests` lists them. The capture, endpoint and shadow-job suites mostly don't, since they test what is done with a row. The test is added by `testRowParity` (`packages/realm-server/tests/helpers/row-parity.ts`). It visits every file of the fixture's realm with the browser producer and with the Node one, compares the results as the shadow does, and fails on any difference the test file doesn't list. It is stricter than the shadow in one way: a module that only the browser has in a card's deps is a difference unless it is an npm package, even when Node has it in its render edge. It compares visits, before anything is written, so it says nothing about the shadow job or its tables.
+
+### Reproduce it
+
+1. Build the host from your checkout (`pnpm build` in `packages/host`) and start the test stack from it (`mise run test-services:realm-server`). The browser side renders in the host at `BOXEL_HOST_URL`, `https://localhost:4200` by default. Another checkout's host there, or an old build, gives differences that aren't real. `curl -sk https://localhost:4200/ | grep -o 'assets/main-[^"]*'` must name a file in your `packages/host/dist`.
+2. From `packages/realm-server`, run the failing file's comparison and keep both results:
+
+   ```bash
+   ROW_PARITY_DUMP=/tmp/parity TEST_FILES=read-index-drain-test \
+     QUNIT_FILTER='both indexers give' pnpm test 2>&1 | tee /tmp/parity.log
+   ```
+
+   For a module set up with `mode: 'before'`, filter by the module's name instead, as `QUNIT_FILTER='indexing (read only)'` does. QUnit skips a module's `after` hook when a filter leaves out some of its tests, so its server keeps the port and the next module fails with `EADDRINUSE`.
+
+3. Read the failure. `actual.differences` has a line for each difference, by row, column and path, with which indexer has a dep and the error each gave. `actual.allowed` has the codes of the allowed differences. The values are in `/tmp/parity`, as `<file>.browser.json` and `<file>.node.json`, with `/` in a path written `__`:
+
+   ```bash
+   cd /tmp/parity
+   diff <(jq -S '.card.deps | map(select(contains("glimmer-scoped") | not)) | sort' person.json.browser.json) \
+        <(jq -S '.card.deps | sort' person.json.node.json)
+   ```
+
+   The diff also shows what the comparison allows, such as npm packages that only the browser has. A card that failed has its error, with its deps, under `.card.error.error`. A file row is under `.fileExtract`. Files of the same name in two fixtures overwrite each other, so run one test file at a time.
+
+### Settle it
+
+Find out which side is wrong before you list anything.
+
+- **Node is wrong:** fix the Node producer (`packages/runtime-common/node-indexer`), with a test beside its others. A bug is never a known gap.
+- **`allowed` has a code the test doesn't expect:** when the fixture really has what the code describes (`AllowedDifferenceCode` in `index-runner/compare-index-results.ts` defines each), add the file to `expectedCodes`.
+- **A module that only templates use is in the browser's deps alone:** Node keeps it in its render edge by design. Check that no field type or formula uses the module, then name it in `isRenderEdgeOnly`, as `prerender-html-route-change-test.ts` does.
+- **The browser is wrong, or Node can't do it by design:** add the file to `knownGaps`, with why and the exact lines. `sharesNameWithModule` makes the entry for a card named like its module, `home.json` beside `home.gts`.
+- **`failedReads` isn't empty:** a link's realm didn't answer. When the fixture links to a server that doesn't exist, add the link to `unansweredLinks`. Otherwise the run was at fault: check that the test stack is up.
+
+A listed gap that changes or goes away fails the test too, so take its entry out when it closes.
+
+A new test file that indexes cards to check what a pass writes calls `testRowParity` after its setup. Pass `write` to give a fixture without cards some. In a module set up with `mode: 'before'`, call it after the module's other tests, since it writes to the realm's permissions.
+
+## Definition verdicts
+
+`shadow_definitions` has one row per definition: its latest verdict. A definition is compared on what a `Definition` says (kind, code ref, display name, fields, operations). What only the Node builder's has, such as formulas and icons, isn't compared.
+
+| Column                            | Meaning                                                                                                                       |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `realm_url`, `module_url`, `name` | The realm that holds the module, the module's URL without its extension (`modules.file_alias`), and the export                |
+| `verdict`                         | `match`, `mismatch` or `rejected`                                                                                             |
+| `reasons`                         | The codes behind the verdict, each once: what differs for a `mismatch`, why the translation is rejected for a `rejected`      |
+| `differences`                     | `{ path, code }` for each path that differs; never what either side holds there. A `rejected` definition can have them too    |
+| `translation`                     | `{ status }`: `authored`, `translated` with its `fields`, or `rejected` with its `reasons`. Null when Node has no definition  |
+| `indexer_version`                 | The build hash of the Node indexer that was checked                                                                           |
+| `confirmed_versions`              | Other `indexer_version`s found to build the checked sources the same way; `[]` after each check                               |
+| `node_built_at`                   | `created_at` of the Node entry in `modules` that was checked                                                                  |
+| `source_hash`                     | Hash of the sources the Node build read: the module and every module its definitions reach, by content hash, base realm aside |
+| `platform_hash`                   | Hash of the base realm's modules the Node build read, which change only with a deploy                                         |
+| `definition_hash`                 | Hash of what parity covers in the Node builder's definition, `types` included. Null when Node has no definition               |
+| `builder_changed_version`         | The `indexer_version` that built a different definition from the same sources; null otherwise                                 |
+| `job_id`, `checked_at`            | The `shadow_index` job, and when, epoch ms                                                                                    |
+
+Each definition in a Node entry in `modules` carries the same two hashes, `sourceHash` and `definitionHash`, in `definitions`. A verdict on an export that only the tab's entry has records the module's `source_hash`. A verdict without hashes was recorded before verdicts had them.
+
+**Which verdicts are current.** A verdict holds while the module's Node entry has the hashes it was checked against and the same translation outcome: nothing parity covers, and none of the sources read, changed since. That survives what clears `modules` without changing a definition: a realm server start, the post-deployment step, a full reindex and a new `indexer_version` that builds the same definitions. A change to the base realm's modules (`platform_hash`) makes a verdict not current, since the tab may now build the definition differently, but leaves the definition trusted while it is due a check. A shadow job passes over a module whose verdicts are all current. For a Node entry that holds an error, or no definitions, the hashes say nothing, so its verdicts are current only for the entry they name in `node_built_at`. An edit to a module in another realm drops neither side's entry for a module that reaches it, so an entry and its verdict can both predate one until something builds the entry again.
+
+### When is a definition trusted?
+
+ADR 075 records this rule and why. A definition is trusted, so Node's definition can be used in place of the browser's, when its last verdict is `match` and Node can express its current source, so its translation isn't `rejected`. `definitionTrust` in `runtime-common/node-definitions/definition-trust.ts` answers it for each definition of a Node entry, comparing the entry's hashes with the verdict's:
+
+| What changed since the verdict                        | Answer                                                                                    |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Nothing                                               | Trusted; the verdict is current                                                           |
+| The sources (an edit to the module or one it reaches) | Trusted, and **due a check**: an edit doesn't wait for the shadow                         |
+| Only the base realm's modules (a deploy)              | Trusted, and **due a check**: the tab may now build it differently                        |
+| The sources, and the version that built it            | Not trusted, `new-builder`, until checked: the edit could hide a builder change           |
+| The definition, from the same sources                 | Not trusted, `builder-changed`: a new `indexer_version` changed it, so it can change many |
+| Node now rejects the definition                       | Not trusted, `rejected`, at once                                                          |
+
+A definition with no verdict, or one without hashes, isn't trusted (`never-checked`), and neither is one whose verdict is `mismatch` or `rejected`. A `builder-changed` definition is recorded in `builder_changed_version` when it is found, so a later edit doesn't bring the trust back; the next verdict clears it. That mark binds only the version that made it, so after a rollback, or during a rolling deploy, the version that was checked still trusts the definition. A new version that builds a definition the same way from the sources that were checked adds itself to `confirmed_versions`, so later edits keep the trust under it, as under the version that was checked. The base realm's modules are left out of `source_hash`: they change only with a deploy, so a definition a deploy changes reads as `builder-changed`, not as an edit. When the check of an edit finds a difference, the verdict becomes `mismatch` and the definition stops being trusted. Until that check, a bug in the Node builder can reach readers: that is the cost of not making authors wait for the browser after each edit.
+
+Definitions a realm has verdicts on that aren't trusted, and why. A definition with no row was never checked. A `match` can also be untrusted because the Node entry now rejects it or a new version builds it differently, which the second query below finds:
+
+```sql
+SELECT d.module_url, d.name,
+       CASE WHEN d.builder_changed_version IS NOT NULL THEN 'builder-changed'
+            WHEN d.verdict <> 'match' THEN d.verdict
+            ELSE 'never-checked' END AS reason,
+       d.builder_changed_version, to_timestamp(d.checked_at / 1000) AS checked_at
+  FROM shadow_definitions d
+ WHERE d.realm_url = '<realmURL>'
+   AND (d.builder_changed_version IS NOT NULL OR d.verdict <> 'match'
+        OR d.source_hash IS NULL OR d.definition_hash IS NULL)
+ ORDER BY reason, d.module_url, d.name;
+```
+
+Matches whose Node entry differs from what was checked: `due` when the sources changed (still trusted, unless the entry's `indexer_version` is not the verdict's, which is `new-builder`), `rejected` when Node now rejects it, `builder-changed` when the same sources give another definition (found and recorded the next time anything asks). Add `AND m.indexer_version = '<indexer_version>'` to look at one version's entries:
+
+```sql
+SELECT d.module_url, d.name, m.indexer_version,
+       CASE WHEN e.value->'definition'->'translation'->>'status' = 'rejected' THEN 'rejected'
+            WHEN e.value->>'sourceHash' <> d.source_hash
+             AND m.indexer_version <> d.indexer_version THEN 'new-builder'
+            WHEN e.value->>'sourceHash' <> d.source_hash THEN 'due'
+            ELSE 'builder-changed' END AS state,
+       to_timestamp(d.checked_at / 1000) AS checked_at,
+       to_timestamp(m.created_at::bigint / 1000) AS built_at
+  FROM shadow_definitions d
+  JOIN modules m
+    ON m.builder = 'node' AND m.file_alias = d.module_url
+   AND m.resolved_realm_url = d.realm_url
+ CROSS JOIN LATERAL jsonb_each(m.definitions) AS e(key, value)
+ WHERE d.realm_url = '<realmURL>' AND d.verdict = 'match'
+   AND d.builder_changed_version IS DISTINCT FROM m.indexer_version
+   AND d.definition_hash IS NOT NULL
+   AND right(e.key, length(d.name) + 1) = '/' || d.name
+   AND (e.value->>'sourceHash' <> d.source_hash
+        OR e.value->>'definitionHash' <> d.definition_hash
+        OR e.value->'definition'->'translation'->>'status' = 'rejected')
+ ORDER BY state, d.module_url, d.name;
+```
+
+A definition stays due until a shadow job reaches its module, which happens when an index pass indexes the module. How long that takes is shadow lag ("How far behind is the shadow?").
+
+### What verdicts do a realm's definitions get?
+
+```sql
+SELECT d.verdict, d.translation->>'status' AS translation, count(*),
+       count(*) FILTER (WHERE EXISTS (
+         SELECT 1 FROM modules m, jsonb_each(m.definitions) AS e(key, value)
+          WHERE m.builder = 'node' AND m.file_alias = d.module_url
+            AND m.resolved_realm_url = d.realm_url
+            AND right(e.key, length(d.name) + 1) = '/' || d.name
+            AND e.value->>'sourceHash' = d.source_hash
+            AND e.value->>'definitionHash' = d.definition_hash
+            AND (coalesce(e.value->'definition'->'translation'->>'status', '') = 'rejected')
+                = (d.verdict = 'rejected'))) AS current
+  FROM shadow_definitions d
+ WHERE d.realm_url = '<realmURL>'
+ GROUP BY 1, 2 ORDER BY 3 DESC;
+```
+
+### Why did a definition mismatch?
+
+```sql
+SELECT d.name, diff->>'code' AS code, diff->>'path' AS path,
+       d.indexer_version, to_timestamp(d.checked_at / 1000) AS checked_at
+  FROM shadow_definitions d, jsonb_array_elements(d.differences) AS diff
+ WHERE d.realm_url = '<realmURL>' AND d.module_url = '<module URL without its extension>'
+ ORDER BY d.name, path;
+```
+
+A `path` is in the definition, with each field's own definition under the field's name: `fields.author.searchable`. It is empty when the whole definition is on one side only.
+
+| Code                                                                                                | What differs                                                                              |
+| --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `kind`, `code-ref`, `display-name`, `operations`                                                    | That part of the definition                                                               |
+| `missing-field`, `extra-field`                                                                      | A field only the tab's definition has, or only Node's                                     |
+| `field-kind`, `field-type`, `is-primitive`, `is-computed`, `serializer-name`, `searchable`, `query` | That part of a field: `contains` or `linksTo`, the card or field type it holds, and so on |
+| `missing-in-node`, `missing-in-browser`                                                             | The module's other entry has no such export                                               |
+| `node-error`, `browser-error`                                                                       | The other side built the definition, and this one answered with an error                  |
+
+Before a mismatch is recorded, both entries are built again, the Node one both before and after the tab's. If the definition reaches another realm (the base realm aside), a mismatch or a match counts only once a tab has built it after dropping the modules it holds, since an edit in another realm drops neither side's entry and two old entries can agree. If the two Node builds differ, an edit landed in between and the module is counted unchecked. So a `mismatch` doesn't come from entries of different ages, though an edit in another realm after the check can outdate it. A `node-error` already on record is recorded again without another tab build. To see the two values, read both entries: `indexing-diagnostics`, Mode T, "One module's entries side by side", with `definitions` added to its columns; it also says how to read a Node entry's error.
+
+The most frequent differences across realms:
+
+```sql
+SELECT diff->>'code' AS code, regexp_replace(diff->>'path', '^fields\.[^.\[]+', 'fields.*') AS path,
+       count(*) AS differences, count(DISTINCT d.realm_url) AS realms
+  FROM shadow_definitions d, jsonb_array_elements(d.differences) AS diff
+ WHERE d.verdict = 'mismatch'
+ GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;
+```
+
+### Why was a definition rejected?
+
+```sql
+SELECT d.name, reason->>'code' AS code, reason->>'field' AS field,
+       reason->'at' AS reached_through, reason->>'module' AS module, reason->'span' AS span
+  FROM shadow_definitions d, jsonb_array_elements(d.translation->'reasons') AS reason
+ WHERE d.realm_url = '<realmURL>' AND d.module_url = '<module URL without its extension>'
+   AND d.verdict = 'rejected'
+ ORDER BY d.name;
+```
+
+`field` is the definition's field that leads to the reason, and `module` and `span` (character offsets) are where in the source it sits. `indexing-diagnostics`, Mode T, says where each code is explained. The backlog, by reason:
+
+```sql
+SELECT reason AS code, count(*) AS definitions, count(DISTINCT realm_url) AS realms
+  FROM shadow_definitions, jsonb_array_elements_text(reasons) AS reason
+ WHERE verdict = 'rejected'
+ GROUP BY 1 ORDER BY 2 DESC;
+```
+
+### Why has a definition no verdict?
+
+Work through, in order: `SHADOW_DEFINITIONS=true` on the shadow-index worker; whether a shadow job has had the module among its URLs, or a module of another realm that reaches it, since the flag was turned on; whether both sides failed to build it, which leaves nothing to compare and keeps any verdicts it had, so a syntax error saved and then fixed loses none (the `modules` rows hold the errors); and whether the check couldn't finish. The last is counted in `definitionsUnchecked` on the job's log line. It means a tab build didn't finish, a tab couldn't rebuild a module whose cached entry was good, or an edit landed during the check. The next job that reaches the module tries again. When something threw, the `node-definitions` log channel says what (`could not check the definitions of <module>`).
+
+## The codemod's dry run
+
+The BXL codemod rewrites a realm's JavaScript `computeVia` bodies as BXL formulas and comments what it can't convert. The `codemod-dry-run` job runs it over one realm without writing to the realm, and stores the outcome in `realm_codemods`. Nothing starts one but an operator.
+
+### Start a dry run
+
+```bash
+boxel realm-server codemod dry-run --realm-server <url> --realm <realmURL>
+boxel realm-server codemod dry-run --realm-server <url> --all
+```
+
+The command signs an operator token for `codemod` with the realm secret seed (`BOXEL_REALM_SECRET_SEED`, or its prompt) and calls `POST /_codemod/dry-runs`. It answers once the runs are queued. Starting one again replaces the realm's report.
+
+Jobs run at the system priority in two concurrency groups, `codemod-dry-run:0` and `codemod-dry-run:1`, so at most two run at once. A realm's URL decides its group. A job runs the first realm of `args.realmURLs` and queues one job for the rest, so a run of every realm shows as at most two pending jobs with shrinking lists. A realm started by name goes to the front of its group's pending list; the rest of a run, and a run of every realm, go to the back.
+
+```sql
+SELECT id, concurrency_group, status, created_at, finished_at, args->'realmURLs'->>0 AS realm,
+       jsonb_array_length(args->'realmURLs') - 1 AS realms_after, result
+  FROM jobs WHERE job_type = 'codemod-dry-run' ORDER BY id DESC LIMIT 20;
+```
+
+A `rejected` job is a realm whose files couldn't be read, or whose run failed or was cancelled; `result` holds the error. The realm keeps the row of its last run, and the rest of the list goes on.
+
+### The `realm_codemods` table
+
+One row per realm that has had a dry run. Deleting the realm deletes it.
+
+| Column               | Meaning                                                                                                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `state`              | See below                                                                                                                                                                                                          |
+| `skip_reason`        | Why a `skipped` realm was skipped                                                                                                                                                                                  |
+| `report`             | The codemod's report: outcomes, reason codes, counts, module URLs and hashes, never source or card values. `files` has the `contentHash` of each file read and whether it would be `changed`. Null when skipped    |
+| `translator_version` | The version of the codemod that ran: the worker's `indexer_version`, which covers the translator, then a hash of `runtime-common/codemod`. A row with another value than the newest rows have came from other code |
+| `job_id`             | The job that ran it                                                                                                                                                                                                |
+| `dry_run_at`         | When it ran, epoch ms                                                                                                                                                                                              |
+| `applied`            | What was applied to the realm. A dry run never changes it                                                                                                                                                          |
+
+### What state is a realm in?
+
+```sql
+SELECT state, skip_reason, translator_version, to_timestamp(dry_run_at / 1000) AS dry_run_at,
+       report->'summary' AS summary
+  FROM realm_codemods WHERE realm_url = '<realmURL>';
+```
+
+| State              | Meaning                                                                                                                                                                                         |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reported`         | The codemod has something to convert or comment, or found something it can only report                                                                                                          |
+| `converted`        | The codemod was applied, and nothing is left                                                                                                                                                    |
+| `partly-converted` | The codemod was applied, and what is left it can't convert                                                                                                                                      |
+| `nothing-to-do`    | No definition needs the codemod                                                                                                                                                                 |
+| `skipped`          | The realm wasn't read: `repo-backed` (a bootstrap realm, whose files are converted in their repo), `archived`, or `no-local-owner` (no account on this homeserver owns it, so none can read it) |
+
+No row means no dry run has finished for the realm. A row describes the realm's files as they were at `dry_run_at`. Published copies have rows of their own.
+
+**A `converted` field or state doesn't prove that values stay the same.** It says the translator found nothing it can't express. A formula can still give another value than the JavaScript did, mostly for an input the card leaves unset. The report lists the converted fields where no guard prevents that, with the `kind` of difference: `date`, `number`, `comparison` and `sort` for a wrong value that looks right, such as 0 (1970) for `new Date(this.due).getTime()`, and `text` for "null" in place of "undefined".
+
+```sql
+SELECT d->>'module' AS module, d->>'definition' AS definition, f->>'field' AS field,
+       e->>'kind' AS kind, e->>'module' AS because_of
+  FROM realm_codemods c,
+       jsonb_array_elements(c.report->'definitions') AS d,
+       jsonb_array_elements(d->'fields') AS f,
+       jsonb_array_elements(f->'differsWhenEmpty') AS e
+ WHERE c.realm_url = '<realmURL>';
+```
+
+Only a report from before the codemod is applied lists these fields: once they are formulas, a dry run has nothing to convert and doesn't check them. A report whose fields have no `differsWhenEmpty` was stored before the codemod checked, so no rows from it says nothing. Run the dry run again for that realm. "Where a translation can still differ" in the `bxl-engine` skill's `references/translator-reasons.md` has the other cases.
+
+### Why wasn't a definition converted?
+
+```sql
+SELECT d->>'module' AS module, d->>'definition' AS definition, d->>'outcome' AS outcome,
+       f->>'field' AS field, r->>'code' AS code, r->>'module' AS because_of
+  FROM realm_codemods c,
+       jsonb_array_elements(c.report->'definitions') AS d,
+       LATERAL (SELECT NULL::jsonb AS f, d->'reasons' AS reasons
+                UNION ALL
+                SELECT f, f->'reasons' FROM jsonb_array_elements(d->'fields') AS f) AS part,
+       jsonb_array_elements(part.reasons) AS r
+ WHERE c.realm_url = '<realmURL>' AND d->>'definition' = '<name>';
+```
+
+A reason with no `field` is about the definition itself. `because_of` is the module the cause is in, when that isn't the definition's own. A definition that isn't in the report needs nothing, or is in a file the codemod couldn't read: look for the file in `report->'skipped'`. `module-not-writable` means the field calls a function in another realm that needs a BXL version first; `report->'convertFirst'` lists those functions by realm. The other codes are explained in `packages/runtime-common/codemod/reason-messages.ts` and `realm-report.ts`.
+
+The most frequent reasons across realms:
+
+```sql
+SELECT reason.key AS code, sum(reason.value::int) AS definitions, count(*) AS realms
+  FROM realm_codemods, jsonb_each_text(report->'summary'->'reasons') AS reason
+ GROUP BY 1 ORDER BY 2 DESC;
+```
+
+## The `boxel:node-index` log channel
+
+Each shadow job that succeeds emits one `shadow-job` JSON line, on the worker (`service="worker"`). A failed job emits none; find it in `jobs` with `status = 'rejected'`. With definition builds on, each verdict a job records also emits a `definition-verdict` line, as it is recorded.
+
+The `shadow-job` line:
+
+| Field                                                               | Meaning                                                                                           |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `event`                                                             | `shadow-job`                                                                                      |
+| `realmURL`, `jobId`                                                 | The realm and the job                                                                             |
+| `urls`, `recorded`                                                  | URLs given, verdicts recorded                                                                     |
+| `rejected`, `reason`                                                | Verdicts recorded as `rejected`, and why                                                          |
+| `spawningPasses`, `uncommittedPasses`                               | Passes waited on, and those the wait stopped on without seeing a commit                           |
+| `coalescedPublishes`                                                | Publishes merged into the job while it was pending                                                |
+| `droppedUrls`                                                       | URLs dropped by the pending job's 100,000-URL cap; nonzero means the lane fell behind             |
+| `spawnGateMs`                                                       | Time waiting for the spawning passes to commit                                                    |
+| `lagMs`                                                             | From the latest spawning pass's commit to the verdicts; absent when none committed                |
+| `definitionMatches`, `definitionMismatches`, `definitionRejections` | Definition verdicts the job recorded; absent, as the next two are, when definition builds are off |
+| `definitionsCurrent`                                                | Modules passed over without a tab build because their verdicts are current                        |
+| `definitionsUnchecked`                                              | Modules whose definitions couldn't be compared, those neither side can build included             |
+| `parityMs`                                                          | Time spent comparing definitions, waiting on tab builds included                                  |
+
+The `definition-verdict` line has `realmURL`, `module` and `name`, `verdict`, `reasons`, `translation` (its status), `differences` (the first 20, each as `<code> <path>`), `differenceCount`, `jobId` and `indexerVersion`. `realmURL` is the realm that holds the module, which can differ from the job's.
+
+Each codemod dry run that stores its outcome emits one `codemod-dry-run` line: `realmURL`, `jobId`, `state`, `skipReason` when skipped, otherwise the report's counts (`definitionsConverted`, `definitionsPartlyConverted`, `definitionsCommented`, `definitionsNotConverted`, `fieldsConverted`, `fieldsLeft`, `reasons` by code, `filesToChange`, `filesUnread`), `translatorVersion` and `dryRunMs`.
+
+```bash
+packages/observability/scripts/tail-logs.sh --env staging --service worker \
+  --filter 'boxel:node-index' --since 1h --no-follow
+```
+
+In Grafana Explore, keep the line filter ahead of the JSON parse, and unwrap the firelens wrapper in deployed environments:
+
+```logql
+{service="worker", env="$env"} |= "boxel:node-index" | json
+  | line_format "{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}" | json
+  | channel="boxel:node-index" | event="shadow-job"
+```
+
+For definitions that mismatch, end it with `event="definition-verdict" | verdict="mismatch"`.
+
+A job whose wait stopped on a pass also logs a warning naming the pass: `shadow_index for <realm>: spawning index job <id> stopped running without committing pass <passId>`. Since a pass publishes only after it commits, this should be rare; seeing it means the ledger row for a committed pass went missing, for example because the realm was being deleted.
+
+## Hand-offs
+
+- **`aws-access`**: prerequisite for any staging or production query.
+- **`tail-logs`**: the Loki wrapper used above.
+- **`indexing-diagnostics`**: the browser indexer's side of the dashboard (Mode S) and of a row, including `diagnostics.indexVisitClientMs`, which `browser_cost_ms` copies, and the `modules` entries a definition verdict compares (Mode T).

@@ -52,14 +52,20 @@ allow_profile_lookup_over_federation: false
 
 # Rejects an invite between two end users who share no realm (ADR 011 §1.5,
 # §1.6) by asking the realm server, which holds the grants. The realm server
-# reads the same secret from MATRIX_INVITE_CHECK_SECRET. An invite from or to
+# reads the same secret from MATRIX_MODULE_SECRET. An invite from or to
 # a service user is allowed without asking.
 modules:
   - module: boxel_invite_check.BoxelInviteCheck
     config:
       realm_server_url: "{{INVITE_CHECK_REALM_SERVER_URL}}"
       shared_secret: "shhh! it's a secret"
-# The realm server the module calls terminates TLS with a locally issued
+  # Adds the `ai.boxel.login.handoff` login type an account switch signs in
+  # with (ADR 061), redeeming its token with the same realm server and secret.
+  - module: boxel_handoff.BoxelHandoff
+    config:
+      realm_server_url: "{{INVITE_CHECK_REALM_SERVER_URL}}"
+      shared_secret: "shhh! it's a secret"
+# The realm server the modules call terminates TLS with a locally issued
 # development certificate this container doesn't trust, so Synapse's outbound
 # HTTP client skips certificate verification. Development and test only: a
 # deployed homeserver reaches a realm server with a public certificate and
@@ -131,7 +137,8 @@ disable_msisdn_registration: false
 registration_shared_secret: "{{REGISTRATION_SECRET}}"
 registrations_require_3pid:
   - email
-registration_requires_token: true
+# Anyone may register without an invite code, as on the deployed homeservers.
+registration_requires_token: false
 report_stats: false
 macaroon_secret_key: "{{MACAROON_SECRET_KEY}}"
 form_secret: "{{FORM_SECRET}}"

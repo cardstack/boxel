@@ -186,11 +186,18 @@ export async function startStubVendor({
         let body = Buffer.alloc(Math.max(bytes, 2), 'a');
         body[0] = 0x22;
         body[body.length - 1] = 0x22;
-        res.writeHead(200, {
-          'content-type': 'application/json',
-          'content-length': String(body.length),
-        });
-        res.end(body);
+        // Answered after `ms`, when given, so calls sent together overlap.
+        let timer = setTimeout(
+          () => {
+            res.writeHead(200, {
+              'content-type': 'application/json',
+              'content-length': String(body.length),
+            });
+            res.end(body);
+          },
+          numberParam(url, 'ms', 0),
+        );
+        res.on('close', () => clearTimeout(timer));
       } else if (url.pathname === '/gzip-bomb') {
         let bytes = numberParam(url, 'bytes', 1024 * 1024);
         let compressed = zlib.gzipSync(Buffer.alloc(bytes));

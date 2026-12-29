@@ -27,6 +27,8 @@ export interface RoomAnalysis {
   // the call. A search the host refused still counts: it is the route the
   // model chose.
   realmSearches: Record<string, number>;
+  // Requests the host ran and answered as applied, by tool name.
+  appliedToolCalls: Record<string, number>;
   failedToolCalls: { name: string; reason: string }[];
   // Requests the host never answered: the signature of a stuck host.
   unansweredToolCalls: number;
@@ -76,6 +78,19 @@ export interface RoomAnalysis {
   filesWritten: string[];
   showCardIds: string[];
   lastBotBody: string;
+  // Every reply that handed the turn back to the user (text and no tool
+  // call), and every run-realm-code call that asks the user with realm.ask,
+  // with the prompt it answered (one-based). `asks` is set when the reply's
+  // closing paragraphs ask a question, ask the user to say what to do ("Let
+  // me know which part to build next") or offer the next step ("I can do that
+  // next, if you'd like"), and always for realm.ask: the reply stopped for the
+  // user, whatever it asked about. `line` is the line that asked, or the
+  // reply's last line when none did.
+  turnEndings: {
+    prompt: number;
+    asks: boolean;
+    line: string;
+  }[];
 }
 
 const BOXEL_MESSAGE_MSGTYPE = 'app.boxel.message';
@@ -92,6 +107,28 @@ const WRITE_TOOL =
 // path in their second argument.
 const REALM_CODE_WRITE =
   /realm\.(?:fs\.(?:(?:writeText|replace|writeBytes|(delete))\(\s*|(?:copy|download)\(\s*(?:(['"`])[^'"`]*\2|[^,()]+)\s*,\s*)|cards\.update\(\s*)(?:(['"`])([^'"`]+)\3)?/g;
+// A line that asks the user something or offers the next step. Markdown
+// emphasis, a closing quote or an emoji can follow the question mark, and a
+// sentence can follow it on the same line. "If you'd like" and "if you want"
+// count only beside an offer of the assistant's own ("I can add them, if you
+// want"), so an instruction such as "Open the log if you want to see it"
+// doesn't.
+const ASKS_USER =
+  /\?[^\p{L}\p{N}\s]*(?:\s|$)|\b(?:want me to|shall i|should i|would you like|do you want|let me know|tell me (?:which|what|whether|how))\b|\bi(?: can|'ll| will| could)\b.*\bif you(?:'d| would)? (?:like|want)\b|\bif you(?:'d| would)? (?:like|want)\b.*\bi(?: can|'ll| will| could)\b/iu;
+const REALM_ASK = /\brealm\.ask\s*\(/;
+
+// The line of a reply's closing paragraphs that asks the user something, if
+// any. The closing paragraphs are the last two blank-line-separated blocks,
+// so a question followed by a closing remark or by a list of options counts.
+function askingLine(body: string): string | undefined {
+  let paragraphs = body.trim().split(/\n\s*\n/);
+  return paragraphs
+    .slice(-2)
+    .join('\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => ASKS_USER.test(line));
+}
 const REALM_SEARCH = /realm\.(cards|entries)\.search\(/g;
 // A realm.fs.readText call with a literal path.
 const REALM_CODE_READ = /realm\.fs\.readText\(\s*(['"`])([^'"`]+)\1/g;
@@ -159,6 +196,7 @@ export function analyzeRoom(
     cacheWindowTurns: 0,
     toolCalls: {},
     realmSearches: {},
+    appliedToolCalls: {},
     failedToolCalls: [],
     unansweredToolCalls: 0,
     emptyBotReplies: 0,
@@ -175,6 +213,7 @@ export function analyzeRoom(
     filesWritten: [],
     showCardIds: [],
     lastBotBody: '',
+    turnEndings: [],
   };
 
   // Each applied read with the turn that asked for it, to compare with
@@ -294,6 +333,14 @@ export function analyzeRoom(
     if (body) {
       result.lastBotBody = body;
     }
+    if (body.trim() && toolNames.length === 0) {
+      let asking = askingLine(body);
+      result.turnEndings.push({
+        prompt: result.readsByPrompt.length,
+        asks: asking !== undefined,
+        line: asking ?? body.trim().split('\n').at(-1)!.trim(),
+      });
+    }
 
     for (let request of content[TOOL_REQUESTS_KEY] ?? []) {
       let name: string = request.name ?? 'unknown';
@@ -301,7 +348,10 @@ export function analyzeRoom(
       let outcome = toolResults.get(request.id);
       if (!outcome) {
         result.unansweredToolCalls++;
-      } else if (outcome.key !== 'applied') {
+      } else if (outcome.key === 'applied') {
+        result.appliedToolCalls[name] =
+          (result.appliedToolCalls[name] ?? 0) + 1;
+      } else {
         result.failedToolCalls.push({ name, reason: outcome.reason });
       }
       // A read whose result wasn't applied never reached the model.
@@ -341,6 +391,13 @@ export function analyzeRoom(
         }
         if (typeof code === 'string' && code.search(REALM_CODE_WRITE) !== -1) {
           result.firstWriteRequestTurn ??= result.turns;
+        }
+        if (typeof code === 'string' && REALM_ASK.test(code)) {
+          result.turnEndings.push({
+            prompt: result.readsByPrompt.length,
+            asks: true,
+            line: 'realm.ask',
+          });
         }
         let realmLabel = searchRealmLabel(args.attributes?.realm ?? args.realm);
         for (let match of typeof code === 'string'

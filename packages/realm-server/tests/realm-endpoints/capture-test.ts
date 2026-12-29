@@ -71,7 +71,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     test('HEAD is not admitted to the capture route', async function (assert) {
-      // checkPermission exempts HEAD from auth realm-wide, so if this route
+      // The permission decision exempts HEAD from auth realm-wide, so if this route
       // answered HEAD it would hand unauthenticated callers an existence /
       // size / content-hash oracle over a private realm's captures. The
       // dispatch is GET-only; a HEAD falls through to the generic handlers

@@ -14,7 +14,7 @@
 // pointer identifies the entry rather than merely the node it sits under.
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { SharedTests } from '../helpers/index.ts';
-import { InvalidQueryError, assertQuery } from '../query.ts';
+import { InvalidQueryError, MAX_FILTER_DEPTH, assertQuery } from '../query.ts';
 
 const sampleRef = {
   module: 'http://localhost:4201/test/person' as RealmResourceIdentifier,
@@ -347,6 +347,48 @@ const tests = Object.freeze({
         err instanceof InvalidQueryError &&
         /sort\[0\]\/on: type is not valid/.test(err.message),
       'a malformed on beside _matchRelevance is still rejected',
+    );
+  },
+
+  'assertQuery bounds how deeply a filter nests': async (assert) => {
+    // A filter `levels` deep whose deepest branch sits in the last entry of
+    // each `any` or `every`, behind a shallow first entry, so a depth walk
+    // that followed only first entries would miss it.
+    let nested = (levels: number) => {
+      let filter: any = { eq: { status: 'open' } };
+      for (let level = 2; level <= levels; level++) {
+        let wrapper = ['not', 'any', 'every'][level % 3];
+        filter =
+          wrapper === 'not'
+            ? { not: filter }
+            : { [wrapper]: [{ eq: { status: 'closed' } }, filter] };
+      }
+      return filter;
+    };
+
+    try {
+      assertQuery({ filter: nested(MAX_FILTER_DEPTH) });
+      assert.ok(true, `a filter ${MAX_FILTER_DEPTH} levels deep is accepted`);
+    } catch (err) {
+      assert.ok(false, `unexpected throw: ${(err as Error).message}`);
+    }
+    assert.throws(
+      () => assertQuery({ filter: nested(MAX_FILTER_DEPTH + 1) }),
+      (err: Error) =>
+        err instanceof InvalidQueryError &&
+        /filter: a filter may nest at most 10 levels deep/.test(err.message),
+      'a filter one level deeper is rejected',
+    );
+
+    // Deep enough that validating it by recursion overflows the call stack.
+    let deep: any = { eq: { status: 'open' } };
+    for (let i = 0; i < 50000; i++) {
+      deep = { not: deep };
+    }
+    assert.throws(
+      () => assertQuery({ filter: deep }),
+      (err: Error) => err instanceof InvalidQueryError,
+      'a filter nested thousands deep is rejected as an invalid query rather than overflowing the stack',
     );
   },
 } as SharedTests<{}>);

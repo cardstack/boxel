@@ -519,6 +519,9 @@ export async function raceAgainstDrain<T>(
 export function buildPrerenderApp(options: {
   serverURL: string;
   maxPages?: number;
+  // The memory of the task this server runs in, in MiB, when the deployment
+  // names it (`--taskMemoryMb`).
+  taskMemoryMB?: number;
   // Default true. False keeps the page pool from sending the manager
   // affinity-eviction notices for a server that never registered.
   registerWithManager?: boolean;
@@ -558,6 +561,7 @@ export function buildPrerenderApp(options: {
     maxPages,
     serverURL: options.serverURL,
     registerWithManager: options.registerWithManager,
+    taskMemoryMB: options.taskMemoryMB,
   });
 
   // One reaction on the shutdown promise for the whole process. Requests take
@@ -650,6 +654,7 @@ export function buildPrerenderApp(options: {
     affinityValue: string;
     realm: string;
     url: string;
+    separateTab?: boolean;
   };
 
   type RunCommandRouteArgs = RouteBaseArgs & {
@@ -659,6 +664,7 @@ export function buildPrerenderApp(options: {
     command: string;
     commandInput?: unknown;
     timeoutMs?: number;
+    tabWaitMs?: number;
   };
 
   type CaptureRouteArgs = RouteBaseArgs & {
@@ -751,6 +757,7 @@ export function buildPrerenderApp(options: {
               url: rawUrl as string,
               auth: rawAuth as string,
               renderOptions,
+              ...(attrs.separateTab === true ? { separateTab: true } : {}),
               ...(priority !== undefined ? { priority } : {}),
             },
       missing,
@@ -804,6 +811,7 @@ export function buildPrerenderApp(options: {
     let commandValue = isNonEmptyString(command) ? command : undefined;
     let priority = parsePriority(attrs);
     let timeoutMs = commandTimeoutMs(attrs.timeoutMs);
+    let tabWaitMs = commandTimeoutMs(attrs.tabWaitMs);
     return {
       args:
         missing.length > 0
@@ -817,6 +825,7 @@ export function buildPrerenderApp(options: {
               renderOptions,
               ...(priority !== undefined ? { priority } : {}),
               ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              ...(tabWaitMs !== undefined ? { tabWaitMs } : {}),
             },
       missing,
       missingMessage:
@@ -1182,8 +1191,17 @@ export function buildPrerenderApp(options: {
           command: args.command,
           commandInput: args.commandInput as Record<string, unknown> | null,
           ...(args.priority !== undefined ? { priority: args.priority } : {}),
-          ...(args.timeoutMs !== undefined
-            ? { opts: { timeoutMs: args.timeoutMs } }
+          ...(args.timeoutMs !== undefined || args.tabWaitMs !== undefined
+            ? {
+                opts: {
+                  ...(args.timeoutMs !== undefined
+                    ? { timeoutMs: args.timeoutMs }
+                    : {}),
+                  ...(args.tabWaitMs !== undefined
+                    ? { tabWaitMs: args.tabWaitMs }
+                    : {}),
+                },
+              }
             : {}),
           signal,
         }),
@@ -1419,6 +1437,7 @@ export function buildPrerenderApp(options: {
               source: rawCardSource.source,
               realmURL: rawCardSource.realmURL,
               lastModified: rawCardSource.lastModified,
+              ...linkedSourcesOf(rawCardSource.linked),
             }
           : undefined;
       if (rawCardSource && !cardSource) {
@@ -1878,6 +1897,9 @@ async function unregisterWithManager(serverURL: string) {
 export function createPrerenderHttpServer(options?: {
   maxPages?: number;
   port?: number;
+  // The memory of the task this server runs in, in MiB, when the deployment
+  // names it (`--taskMemoryMb`).
+  taskMemoryMB?: number;
   // Default true. Gates the process-wide uncaughtException AND
   // unhandledRejection handlers, both of which call process.exit(1). In tests
   // pass false so the qunit runner isn't torn down before teardown hooks can
@@ -1932,6 +1954,7 @@ export function createPrerenderHttpServer(options?: {
     getWarmedHostShellGeneration: () => warmedHostShellGeneration,
     awaitHostShellRecycle: () => hostShellRecycle,
     maxPages: options?.maxPages,
+    taskMemoryMB: options?.taskMemoryMB,
     serverURL,
     registerWithManager,
     isDraining: () => draining,
@@ -2202,4 +2225,23 @@ export function createPrerenderHttpServer(options?: {
     }
   });
   return server;
+}
+
+// The linked cards' sources a visit carries, each held to the same ceiling as
+// the card's own. One that isn't a string, or is over it, is left out, and the
+// render reads that card for itself.
+function linkedSourcesOf(raw: unknown): { linked?: Record<string, string> } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  let linked: Record<string, string> = {};
+  for (let [id, source] of Object.entries(raw)) {
+    if (
+      typeof source === 'string' &&
+      source.length <= MAX_STASHED_CARD_SOURCE_LENGTH
+    ) {
+      linked[id] = source;
+    }
+  }
+  return Object.keys(linked).length > 0 ? { linked } : {};
 }

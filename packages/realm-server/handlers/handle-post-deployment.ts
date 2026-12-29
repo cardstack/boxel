@@ -1,74 +1,26 @@
-import type Koa from 'koa';
-import {
-  SupportedMimeType,
-  systemInitiatedPriority,
-} from '@cardstack/runtime-common';
-import { FULL_REINDEX_JOB_TIMEOUT_SEC } from '@cardstack/runtime-common/tasks/full-reindex';
-import {
-  sendResponseForUnauthorizedRequest,
-  setContextResponse,
-} from '../middleware/index.ts';
-import type { CreateRoutesArgs } from '../routes.ts';
-import { boxelUIChecker } from '../lib/boxel-ui-change-checker.ts';
-import { getFullReindexRealmUrls } from '../lib/full-reindex-realm-urls.ts';
+import { SupportedMimeType } from '@cardstack/runtime-common';
+import type { ServiceRequester } from '@cardstack/runtime-common/realm-procedures/requester';
+import { setContextResponse } from '../middleware/index.ts';
+import { serverTarget, type ServeCodec } from '../realm-procedures/http.ts';
+import type { PostDeployment } from '../realm-procedures/procedures/post-deployment.ts';
 
-export default function handlePostDeployment({
-  assetsURL,
-  dbAdapter,
-  definitionLookup,
-  queue,
-  realmServerSecretSeed,
-  reportHostShell,
-}: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    if (ctxt.request.headers.authorization !== realmServerSecretSeed) {
-      sendResponseForUnauthorizedRequest(ctxt, 'Unauthorized');
-      return;
-    }
-
-    // This hook fires after the deploy reports the service stable, so the new
-    // host shell is live and load-balancer-routable. Re-report the host-shell
-    // token to the prerender manager from here so the fleet's recycle signal
-    // reflects the now-serving shell, closing the rolling-deploy window where
-    // the boot-time report could precede the new task receiving traffic.
-    // Fire-and-forget — best-effort, must not affect the hook's response.
-    void reportHostShell?.();
-
-    await definitionLookup.clearAllDefinitions();
-
-    let boxelUiChangeCheckerResult =
-      await boxelUIChecker.compareCurrentBoxelUIChecksum(assetsURL);
-
-    if (
-      boxelUiChangeCheckerResult.currentChecksum !==
-      boxelUiChangeCheckerResult.previousChecksum
-    ) {
-      let realmUrls = await getFullReindexRealmUrls(dbAdapter);
-
-      // A deploy's reindex: no realm's users asked for it, so no realm's pass
-      // announces anything to its subscribers (see
-      // `fromScratchAnnounces`).
-      await queue.publish<void>({
-        jobType: `full-reindex`,
-        concurrencyGroup: `full-reindex-group`,
-        timeout: FULL_REINDEX_JOB_TIMEOUT_SEC,
-        priority: systemInitiatedPriority,
-        args: {
-          realmUrls,
-          realmEvents: false,
-        },
-      });
-
-      boxelUIChecker.writeCurrentBoxelUIChecksum(
-        boxelUiChangeCheckerResult.currentChecksum,
-      );
-    }
-
+// `POST /_post-deployment`: the codec `serve` runs `runPostDeployment` with,
+// once `deployAuthorization` has identified the deploy. It answers what the
+// hook did as pretty-printed JSON, always 200: a failed hook fails the whole
+// release (ADR 063 §1.6).
+export const postDeploymentCodec: ServeCodec<
+  Record<string, never>,
+  PostDeployment,
+  ServiceRequester
+> = {
+  target: serverTarget,
+  input: async () => ({}),
+  async encode(ctxt, result) {
     await setContextResponse(
       ctxt,
-      new Response(JSON.stringify(boxelUiChangeCheckerResult, null, 2), {
+      new Response(JSON.stringify(result, null, 2), {
         headers: { 'content-type': SupportedMimeType.JSON },
       }),
     );
-  };
-}
+  },
+};

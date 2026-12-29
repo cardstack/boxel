@@ -179,6 +179,7 @@ export default class CredentialFields extends Component<Signature> {
                 @value={{entry.value}}
                 @invalid={{if entry.error true false}}
                 @errorMessage={{entry.error}}
+                @announceErrors={{true}}
                 @onInput={{this.input entry.name}}
                 {{on 'blur' (this.blur entry.name)}}
                 {{on 'change' (this.change entry.name)}}
@@ -208,6 +209,7 @@ export default class CredentialFields extends Component<Signature> {
                 @value={{entry.value}}
                 @invalid={{if entry.error true false}}
                 @errorMessage={{entry.error}}
+                @announceErrors={{true}}
                 @onInput={{this.input entry.name}}
                 {{on 'blur' (this.blur entry.name)}}
                 {{on 'change' (this.change entry.name)}}
@@ -331,12 +333,6 @@ export default class CredentialFields extends Component<Signature> {
          frame, as the app's FieldContainer keeps around its own inputs. */
       .control {
         padding: var(--boxel-outline-width);
-      }
-
-      /* The settings modal's and the change-email modal's fields show an
-         invalid input by its border alone. */
-      .profile-field :deep(.invalid) {
-        box-shadow: none;
       }
     </style>
   </template>

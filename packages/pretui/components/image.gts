@@ -7,6 +7,7 @@ import { on } from '@ember/modifier';
 import { modifier } from 'ember-modifier';
 import { AspectRatio } from './aspect-ratio';
 import { Dialog } from './dialog';
+import { cssDeclaration, cssStyleFrom } from '../pretui-css';
 
 export type ImageStatus = 'loading' | 'loaded' | 'error';
 
@@ -33,6 +34,12 @@ export interface ImageSignature {
     ratio?: number | string;
     /** `cover` (default) crops to the frame; `contain` letterboxes. */
     fit?: 'cover' | 'contain';
+    /**
+     * Where the picture sits in the frame, as a CSS `object-position`
+     * (`'top'`, `'center 30%'`). Default `center`. Under `cover` it picks which
+     * part survives the crop; also the `--pretui-image-position` knob.
+     */
+    position?: string;
     /** Intrinsic pixel size; also the ratio when `@ratio` is absent. */
     width?: number;
     height?: number;
@@ -99,6 +106,9 @@ export class Image extends Component<ImageSignature> {
     }
     let { width, height } = this.args;
     return width && height ? `${width} / ${height}` : '4 / 3';
+  }
+  get imgStyle() {
+    return cssStyleFrom([cssDeclaration('--pretui-image-position', this.args.position)]);
   }
   get alt(): string {
     return (this.args.alt ?? '').trim();
@@ -198,6 +208,7 @@ export class Image extends Component<ImageSignature> {
             class='pretui-image-img'
             src={{this.currentSrc}}
             alt=''
+            style={{this.imgStyle}}
             width={{@width}}
             height={{@height}}
             loading={{if @loading @loading 'lazy'}}
@@ -213,6 +224,7 @@ export class Image extends Component<ImageSignature> {
           class='pretui-image-img'
           src={{this.currentSrc}}
           alt={{this.alt}}
+          style={{this.imgStyle}}
           width={{@width}}
           height={{@height}}
           loading={{if @loading @loading 'lazy'}}
@@ -248,6 +260,7 @@ export class Image extends Component<ImageSignature> {
           inline-size: 100%;
           block-size: 100%;
           object-fit: cover;
+          object-position: var(--pretui-image-position, center);
           opacity: 1;
           transition: opacity var(--pretui-dur-enter, 220ms) var(--pretui-ease-enter, ease-out);
         }

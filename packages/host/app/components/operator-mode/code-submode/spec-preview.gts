@@ -13,9 +13,9 @@ import { TrackedObject } from 'tracked-built-ins';
 import {
   BoxelButton,
   BoxelSelect,
-  RealmIcon,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
+
 import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
@@ -35,6 +35,7 @@ import {
 } from '@cardstack/runtime-common';
 
 import CardRenderer from '@cardstack/host/components/card-renderer';
+import RealmIcon from '@cardstack/host/components/realm-icon';
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 
 import { urlForRealmLookup } from '@cardstack/host/lib/utils';

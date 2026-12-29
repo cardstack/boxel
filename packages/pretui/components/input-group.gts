@@ -1,5 +1,6 @@
 // Pretui — InputGroup: boxel-ui's input group in Pretui cloth.
 import Component from '@glimmer/component';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { BoxelInputGroup } from '@cardstack/boxel-ui/components';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';

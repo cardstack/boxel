@@ -83,19 +83,20 @@ Skills appear under each plugin's namespace — `/boxel-cli:<name>` and
 
 Hand-authored / generated from the Commander tree by `pnpm build:plugin`. These document the `boxel` CLI itself.
 
-| Skill                             | Use it for                                                                                           |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `/boxel-cli:boxel-file-structure` | File and directory naming rules, `adoptsFrom` module paths, link relationship semantics.             |
-| `/boxel-cli:realm-sync`           | `boxel realm sync/watch/push/pull/create/remove/list` — moving files between local disk and a realm. |
-| `/boxel-cli:realm-history`        | `boxel realm history/wait-for-ready/cancel-indexing` — inspecting and steering realm indexing.       |
-| `/boxel-cli:file-ops`             | `boxel file read/write/list/delete/lint/touch` — single-file operations against a realm.             |
-| `/boxel-cli:search`               | `boxel search` — federated search across realms.                                                     |
-| `/boxel-cli:profile`              | `boxel profile list/add/switch/remove/migrate` — managing realm-server credentials.                  |
-| `/boxel-cli:browser-sign-in`      | `boxel browse` — signing a browser in as a profile, including hosts on local or custom origins.      |
+| Skill                             | Use it for                                                                                                                      |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `/boxel-cli:boxel-file-structure` | File and directory naming rules, `adoptsFrom` module paths, link relationship semantics.                                        |
+| `/boxel-cli:realm-sync`           | `boxel realm sync/watch/push/pull/create/remove/list` — moving files between local disk and a realm.                            |
+| `/boxel-cli:realm-history`        | `boxel realm history/show/revert/wait-for-ready/cancel-indexing` — a realm's revisions, undoing changes, and steering indexing. |
+| `/boxel-cli:file-ops`             | `boxel file read/write/list/delete/lint/touch` — single-file operations against a realm.                                        |
+| `/boxel-cli:runner-calls`         | The `boxel` command for each `realm.*` call the Boxel skills show in scripts, and how it behaves differently.                   |
+| `/boxel-cli:search`               | `boxel search` — federated search across realms.                                                                                |
+| `/boxel-cli:profile`              | `boxel profile list/add/switch/remove/migrate` — managing realm-server credentials.                                             |
+| `/boxel-cli:browser-sign-in`      | `boxel browse` — signing a browser in as a profile, including hosts on local or custom origins.                                 |
 
 ### Skills from `cardstack/boxel-skills`
 
-Authored in [`cardstack/boxel-skills`](https://github.com/cardstack/boxel-skills) and installed as the `boxel-skills` plugin (`/boxel-skills:<name>`). Its [`index.md`](https://github.com/cardstack/boxel-skills/blob/main/index.md) lists every skill. The release users get is the `ref` of the `boxel-skills` entry in the repo-root `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`; move both together to ship a newer release.
+Authored in [`cardstack/boxel-skills`](https://github.com/cardstack/boxel-skills) and installed as the `boxel-skills` plugin (`/boxel-skills:<name>`). Its [`index.md`](https://github.com/cardstack/boxel-skills/blob/main/index.md) lists every skill. The release users get is the `ref` of the `boxel-skills` entry in the repo-root `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`; AGENTS.md's "Boxel skills pin" paragraph says what else moves with them.
 
 ## Versioning
 
@@ -116,12 +117,14 @@ PRs touching `packages/boxel-cli/**` must have a title that matches the conventi
 
 Scopes are allowed and ignored for bump-level purposes (`feat(profile): …` → minor).
 
+While the npm version is on 0.x, a breaking change bumps the minor over the last stable release instead of the major, so a `!` title never moves `package.json` to 1.0.0. `plugin.json` is past 0.x and still takes the major.
+
 ### Surface scoping
 
 Each version file only bumps if the PR touched its surface:
 
 - **`package.json` (npm)** bumps if the PR touched `src/`, `api.ts`, `scripts/build.ts`, or `package.json`.
-- **`plugin.json`** bumps if the PR touched `plugin/` or `scripts/build-plugin.ts`, **or if the on-`main` regen step produced a diff in `plugin/skills/`** (e.g. a new CLI command added in `src/` triggers a synopsis regen, which counts as a plugin-surface change).
+- **`plugin.json`** bumps if the PR touched `plugin/`, `scripts/build-plugin.ts` or `scripts/runner-map.ts`, **or if the on-`main` regen step produced a diff in `plugin/skills/`** (e.g. a new CLI command added in `src/` triggers a synopsis regen, which counts as a plugin-surface change).
 
 | Change                                                              | `package.json` | `plugin.json`                       |
 | ------------------------------------------------------------------- | -------------- | ----------------------------------- |
@@ -130,7 +133,7 @@ Each version file only bumps if the PR touched its surface:
 | CLI bug fix without Commander surface change (`fix:` in `src/lib/`) | bump (patch)   | —                                   |
 | `chore:` / `docs:` housekeeping                                     | —              | —                                   |
 
-Moving the `boxel-skills` pin touches only the repo-root marketplace files, so it bumps neither version: Claude Code keys the `boxel-skills` plugin on the pinned commit, and Codex on the `version` in boxel-skills' own `.codex-plugin/plugin.json`.
+Moving the `boxel-skills` pin touches only repo-root files (the marketplaces and AGENTS.md's "Boxel skills pin" steps), so it bumps neither version: Claude Code keys the `boxel-skills` plugin on the pinned commit, and Codex on the `version` in boxel-skills' own `.codex-plugin/plugin.json`.
 
 ## Releasing
 

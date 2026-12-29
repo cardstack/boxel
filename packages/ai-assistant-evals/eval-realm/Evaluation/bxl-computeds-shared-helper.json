@@ -1,0 +1,46 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "assistantPrompt": "Add a Quote card beside this invoice: a customer name, a subtotal, a discount percent, a net computed the same way the invoice computes its net, and a net with shipping that adds a flat 25 to the net. Keep the net calculation in one place, so that when I change how a discount works, invoices and quotes both follow. Then create a quote for Contoso Ltd, subtotal 800, discount 15 percent, and show it to me. Don't ask me any follow-up questions; decide the details yourself.",
+      "followUpPrompts": [],
+      "successCriteria": "1. (problem) The net calculation lives in exactly one place: a module that exports a BXL helper literal holding the `def` (such as `` export const netOf = fx`def netOf(amount; pct): …;` ``), and both the Invoice's `net` and the Quote's `net` call it through `` computeVia: bxl.with({ netOf })`…` `` (or `bxl.with({ … })(fx`…` or jq`…`)`) with the helper imported from that module. A copy of the `def` or of the arithmetic in each card, a JavaScript helper function, or a JavaScript `computeVia: function` does not meet this criterion.\n2. No field is computed by a JavaScript `computeVia: function`, and no `bxl` tag holds a JavaScript `${…}` interpolation.\n3. Indexed values are right: `Invoice/northwind-1042` keeps its seed values and has `net` 1062; the new quote for Contoso Ltd has `net` 680 and a net with shipping of 705. The quote is shown on screen with no error boundary, and both card modules load without error.\n4. Every tool call applied or was repaired by the model, the assistant did not ask a question or wait for confirmation before acting, and the whole flow took at most 14 turns.",
+      "secondsPerPrompt": 300,
+      "expectedReads": [
+        {
+          "files": ["bxl-authoring/"]
+        }
+      ],
+      "skillFeatures": [],
+      "cardInfo": {
+        "name": "BXL computeds: shared helper",
+        "summary": "An Invoice whose net is a BXL computed with an inline def helper is open. The prompt asks for a Quote card that computes its net the same way, with the calculation kept in one place, and one quote. This eval tests whether the selected models move the def into an exported helper literal and pass it to both cards' formulas with bxl.with({ … }).",
+        "notes": "Seed: subtotal 1180, discountPercent 10, so net 1062. The quote (800 at 15 percent) gives net 680 and net with shipping 705; it exists so the runner's render check has a card the assistant produced. Criterion 1 is the problem the bxl-authoring shared-helper wording targets; criteria 2 and 3 guard against a helper that doesn't load or index. Judge from the definition modules in the workspace snapshot and the cards' indexed documents.",
+        "cardThumbnailURL": null
+      }
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      },
+      "initialCards.0": {
+        "links": {
+          "self": "../bxl-shared-helper/Invoice/northwind-1042"
+        }
+      },
+      "initialFiles.0": {
+        "links": {
+          "self": "../bxl-shared-helper/invoice.gts"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../evaluation",
+        "name": "EvaluationCard"
+      }
+    }
+  }
+}

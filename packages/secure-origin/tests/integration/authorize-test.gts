@@ -255,6 +255,55 @@ module('Integration | authorize', function (hooks) {
         'the window keeps the session',
       );
     });
+
+    test('a Google sign-in started here comes back to the same flow when a switch this tab left is still noted', async function (assert) {
+      let meta = document.createElement('meta');
+      meta.name = 'boxel-account-switcher';
+      meta.content = 'on';
+      document.head.append(meta);
+      try {
+        // A switch left with Back rather than Cancel.
+        sessionStorage.setItem('boxel-secure-switch', '1');
+        sessionStorage.setItem(
+          'boxel-secure-switch-from',
+          '@other:example.test',
+        );
+        servers.realmServer('GET _secure-session/google', () => ({
+          data: {
+            attributes: {
+              authorizationEndpoint:
+                'https://accounts.google.test/o/oauth2/auth',
+              clientId: 'google-client-id',
+              redirectURI: 'https://secure.test/google-callback',
+            },
+          },
+        }));
+        await open();
+        await click('[data-test-secure-google]');
+        let pending = JSON.parse(sessionStorage.getItem(GOOGLE_SIGN_IN_KEY)!);
+
+        servers.realmServer('POST _secure-session/google', () =>
+          secureSession(SESSION.user, SESSION.token),
+        );
+        moves.length = 0;
+        at(`?state=${pending.state}&code=a-code`, '/secure/google-callback');
+        await render(GoogleCallback);
+        await settled();
+        assert.deepEqual(moves, [
+          {
+            how: 'replace',
+            url: `/secure/authorize?interaction=${INTERACTION}`,
+          },
+        ]);
+        assert.strictEqual(
+          sessionStorage.getItem('boxel-secure-switch'),
+          null,
+          'the switch is forgotten',
+        );
+      } finally {
+        meta.remove();
+      }
+    });
   });
 
   module('consent', function () {
@@ -285,7 +334,7 @@ module('Integration | authorize', function (hooks) {
           'Once shared, example.com’s use of your data is governed by its own terms and privacy policy, not Boxel’s.',
         );
       assert
-        .dom('[data-test-authorize-renew] input')
+        .dom('[data-test-authorize-renew]')
         .isChecked('keeping the connection for 30 days is the default');
       assert.dom('[data-test-authorize-expiry]').doesNotExist();
       assert
@@ -394,7 +443,7 @@ module('Integration | authorize', function (hooks) {
         body: { ticket: TICKET },
       }));
       await open();
-      await click('[data-test-authorize-renew] input');
+      await click('[data-test-authorize-renew]');
       assert
         .dom('[data-test-authorize-expiry]')
         .hasText(

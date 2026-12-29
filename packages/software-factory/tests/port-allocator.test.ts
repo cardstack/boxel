@@ -192,6 +192,53 @@ module('port-allocator', function () {
     }
   });
 
+  test('a client connected to a held port does not stall release()', async function (assert) {
+    // The compat proxy can retry a request against the realm-server port
+    // after the realm child has exited and the holder has re-bound it. The
+    // next test's release() must still free the port promptly, and the
+    // client must be refused rather than left waiting for a response.
+    let reservation = await allocateTestWorkerPortSet(0);
+    let port = reservation.realmServerPort;
+    let abort = new AbortController();
+    try {
+      let startedAt = Date.now();
+      let outcome = fetch(`http://127.0.0.1:${port}/_standby`, {
+        signal: abort.signal,
+      }).then(
+        (response) => `status ${response.status}`,
+        () =>
+          abort.signal.aborted
+            ? 'aborted'
+            : `refused after ${Date.now() - startedAt}ms`,
+      );
+      // Give the client time to connect before the holder is released.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      let released = await Promise.race([
+        reservation.releaseRealmServerPorts().then(() => true),
+        new Promise<boolean>((resolve) =>
+          setTimeout(() => resolve(false), 3_000),
+        ),
+      ]);
+      assert.true(released, 'release() resolves while a client was connected');
+      assert.false(await isListeningOn(port), 'port is free after release()');
+
+      let result = await Promise.race([
+        outcome,
+        new Promise<string>((resolve) =>
+          setTimeout(() => resolve('still waiting'), 3_000),
+        ),
+      ]);
+      assert.true(
+        result.startsWith('refused'),
+        `the client is refused promptly, got: ${result}`,
+      );
+    } finally {
+      abort.abort();
+      await reservation.stop();
+    }
+  });
+
   test('stop() releases all holders (port becomes free)', async function (assert) {
     let reservation = await allocateTestWorkerPortSet(0);
     let ports = [

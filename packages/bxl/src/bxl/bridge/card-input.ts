@@ -40,7 +40,10 @@
 //
 // Absent both, the field-aware paths degrade rather than throw.
 
-import { checkRuntimeBudget } from '../../jqtools/evaluate/runtimeState.ts';
+import {
+  checkRuntimeBudget,
+  LAZY_VIEW_TARGET,
+} from '../../jqtools/evaluate/runtimeState.ts';
 
 export type GetFieldsFn = (
   instance: unknown,
@@ -55,7 +58,7 @@ export type GetFieldsFn = (
 >;
 
 export const GET_FIELDS_KEY = '__cardstackGetFields' as const;
-const GET_FIELDS_BRIDGE = Symbol.for('cardstack.getFields');
+export const GET_FIELDS_BRIDGE = Symbol.for('cardstack.getFields');
 const IS_BASE_INSTANCE = Symbol.for('isBaseInstance');
 
 function getCardstackGetFields(): GetFieldsFn | undefined {
@@ -110,8 +113,10 @@ export function safeFieldMap(
  */
 export const MAX_CARD_INPUT_DEPTH = 256;
 
-/** Hands the lazy view's raw target back; see the get trap below. */
-const MATERIALIZED_TARGET = Symbol('bxl.materializedCardInputTarget');
+// Hands the lazy view's raw target back; see the get trap below. It lives
+// with the runtime limits, which count a view as one slot instead of reading
+// its fields.
+const MATERIALIZED_TARGET = LAZY_VIEW_TARGET;
 
 /**
  * Whether a value is the lazy view over a card graph. Lazy views only
@@ -142,6 +147,23 @@ interface AncestorEntry {
 
 function isCard(value: object): boolean {
   return GET_FIELDS_BRIDGE in value || IS_BASE_INSTANCE in value;
+}
+
+/**
+ * The card or field value a builtin was handed, or `undefined` when it isn't
+ * one. A value that reached the program through the lazy view is read
+ * through to its raw target, so the builtin sees the instance itself, with
+ * its class and symbol-keyed state, rather than the facade.
+ */
+export function cardBehind(value: unknown): object | undefined {
+  if (value === null || typeof value !== 'object') {
+    return undefined;
+  }
+  const target =
+    ((value as Record<symbol, unknown>)[MATERIALIZED_TARGET] as
+      | object
+      | undefined) ?? value;
+  return isCard(target) ? target : undefined;
 }
 
 function idOf(value: object): unknown {

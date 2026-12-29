@@ -6,6 +6,8 @@ import base from '@cardstack/choreo-eslint-config';
 import { defineConfig, globalIgnores } from 'eslint/config';
 import globals from 'globals';
 
+import { boxel } from '../../eslint/shared.mjs';
+
 export default defineConfig([
   globalIgnores([
     'out/**',
@@ -14,6 +16,10 @@ export default defineConfig([
     'realm/asset/**',
   ]),
   base,
+  {
+    files: ['realm/**/*.ts', 'realm/**/*.gts'],
+    extends: [boxel.configs.definitions],
+  },
   {
     // realm test files run under `boxel test`, which serves them the test
     // helpers alongside the cards they test

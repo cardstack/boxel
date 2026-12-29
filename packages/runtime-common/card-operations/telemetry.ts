@@ -1,5 +1,6 @@
 import type { ActingUserFailure } from './types.ts';
 import { logger } from '../log.ts';
+import { callIdField } from '../realm-procedures/call-telemetry.ts';
 import type { BaseOperation, OperationErrorCode } from './types.ts';
 
 // ============================================================================
@@ -76,6 +77,11 @@ export type OperationOutcome =
 
 export interface OperationPerfEvent extends OperationDiagnostics {
   realmURL: string;
+  // The id the procedure call this execution ran in shares with its other
+  // lines (`withCallId`). Absent for a call that has none: every call that
+  // didn't come through `/mcp`. The capability, policy-decision,
+  // snapshot-read and search-scope records carry it too.
+  callId?: string;
   // The authenticated caller, as `actor()` resolves it. Null where the
   // invocation named none.
   actor: string | null;
@@ -100,6 +106,7 @@ export function setOperationPerfSink(
 let operationPerfLog: ReturnType<typeof logger> | undefined;
 
 export function emitOperationPerf(event: OperationPerfEvent): void {
+  event = { ...event, ...callIdField() };
   if (operationPerfSink) {
     operationPerfSink(event);
     return;
@@ -172,6 +179,8 @@ export class OperationReadTally {
 export interface CapabilityCheckEvent {
   kind: 'capability-check';
   realmURL: string;
+  // As on `OperationPerfEvent`.
+  callId?: string;
   // The authenticated caller, as `actor()` resolves it. Null where the request
   // authenticated nobody.
   actor: string | null;
@@ -182,6 +191,9 @@ export interface CapabilityCheckEvent {
   allowed: number;
   conditional: number;
   denied: number;
+  // How many `grantedPaths` questions the request asked. `totalMs` includes
+  // answering them.
+  pathQuestions: number;
   totalMs: number;
 }
 
@@ -196,11 +208,56 @@ export function setCapabilityCheckSink(
 let capabilityCheckLog: ReturnType<typeof logger> | undefined;
 
 export function emitCapabilityCheck(event: CapabilityCheckEvent): void {
+  event = { ...event, ...callIdField() };
   if (capabilityCheckSink) {
     capabilityCheckSink(event);
     return;
   }
   (capabilityCheckLog ??= logger(OPERATIONS_CHANNEL)).info(
+    JSON.stringify({ channel: OPERATIONS_CHANNEL, ...event }),
+  );
+}
+
+// ============================================================================
+// Per-request telemetry for the lint route's policy admission.
+//
+// The lint route admits a verified user the realm ACL refused only where the
+// realm's policy lets them update at least one module
+// (`RouteOptions.admitsOnlyModuleWriters`). That decision is the policy's, so
+// it is logged on this channel as the gate's decisions are, and an operator
+// tracing why a policy-only writer can't lint finds a line either way. A
+// caller the ACL admits, or one who isn't signed in, never reaches the policy
+// here and writes no line. Which paths the policy granted is not recorded.
+// ============================================================================
+
+export interface LintAdmissionEvent {
+  kind: 'lint-admission';
+  realmURL: string;
+  // The verified user the realm ACL refused.
+  actor: string;
+  admitted: boolean;
+  // The policy couldn't be read far enough to answer, so the caller was
+  // refused as the ACL refuses them.
+  policyUnreadable: boolean;
+  totalMs: number;
+}
+
+let lintAdmissionSink: ((event: LintAdmissionEvent) => void) | undefined;
+
+export function setLintAdmissionSink(
+  sink: ((event: LintAdmissionEvent) => void) | undefined,
+): void {
+  lintAdmissionSink = sink;
+}
+
+let lintAdmissionLog: ReturnType<typeof logger> | undefined;
+
+export function emitLintAdmission(event: LintAdmissionEvent): void {
+  if (lintAdmissionSink) {
+    lintAdmissionSink(event);
+    return;
+  }
+  (lintAdmissionLog ??= logger(OPERATIONS_CHANNEL)).info(
     JSON.stringify({ channel: OPERATIONS_CHANNEL, ...event }),
   );
 }
@@ -230,6 +287,8 @@ export function emitCapabilityCheck(event: CapabilityCheckEvent): void {
 export interface PolicySnapshotReadEvent {
   kind: 'policy-snapshot-read';
   realmURL: string;
+  // As on `OperationPerfEvent`.
+  callId?: string;
   // The caller the predicate was judged for, as `actor()` resolves it. Null
   // where the request authenticated nobody.
   actor: string | null;
@@ -264,6 +323,7 @@ export function setPolicySnapshotReadSink(
 let policySnapshotReadLog: ReturnType<typeof logger> | undefined;
 
 export function emitPolicySnapshotRead(event: PolicySnapshotReadEvent): void {
+  event = { ...event, ...callIdField() };
   if (policySnapshotReadSink) {
     policySnapshotReadSink(event);
     return;
@@ -332,6 +392,7 @@ export type PolicyDecisionReason =
   | 'non-grantable'
   | 'query-lane'
   | 'authorization-infrastructure'
+  | 'automation-script'
   | 'unmatchable-target'
   | 'no-grant'
   | 'outside-paths'
@@ -346,6 +407,8 @@ export type PolicyDecisionReason =
 export interface PolicyDecisionEvent {
   kind: 'policy-decision';
   realmURL: string;
+  // As on `OperationPerfEvent`.
+  callId?: string;
   // The caller the gate decided for, as `actor()` resolves it. Null where the
   // request authenticated nobody.
   actor: string | null;
@@ -400,6 +463,7 @@ export function setPolicyDecisionSink(
 let policyDecisionLog: ReturnType<typeof logger> | undefined;
 
 export function emitPolicyDecision(event: PolicyDecisionEvent): void {
+  event = { ...event, ...callIdField() };
   if (policyDecisionSink) {
     policyDecisionSink(event);
     return;
@@ -424,12 +488,17 @@ export function emitPolicyDecision(event: PolicyDecisionEvent): void {
 export interface PolicySearchScopeEvent {
   kind: 'policy-search-scope';
   realmURL: string;
+  // As on `OperationPerfEvent`.
+  callId?: string;
   actor: string | null;
   // The named query, or `query` for an ad-hoc search.
   operation: string;
   // The anchor types the search names, as `module/name`, comma-separated.
   types: string;
-  transport: 'search' | 'federated-search' | 'envelope' | 'explain';
+  // The surface the search arrived on: a realm's `_search`, the realm
+  // server's `_federated-search`, the operations envelope, an explain, or
+  // a connector tool through `/mcp`.
+  transport: 'search' | 'federated-search' | 'envelope' | 'explain' | 'mcp';
   outcome: 'scoped' | 'none' | 'failed';
   // The rules and grants that contributed a filter, comma-separated in policy
   // order. Empty for anything but `scoped`.
@@ -452,6 +521,7 @@ export function setPolicySearchScopeSink(
 let policySearchScopeLog: ReturnType<typeof logger> | undefined;
 
 export function emitPolicySearchScope(event: PolicySearchScopeEvent): void {
+  event = { ...event, ...callIdField() };
   if (policySearchScopeSink) {
     policySearchScopeSink(event);
     return;

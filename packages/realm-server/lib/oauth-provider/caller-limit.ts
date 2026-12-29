@@ -30,11 +30,19 @@ import {
   type RateLimitStore,
   type TokenBucketLimit,
 } from '@cardstack/runtime-common';
-import { logOAuthEvent } from './events.ts';
+import {
+  logOAuthEvent,
+  type RateLimitAlertFacts,
+  type RateLimitAlertName,
+} from './events.ts';
 
-export interface CallerLimit {
+// The buckets that count a caller by where it calls from.
+export interface CallerPlaceLimit {
   perAddress: AnonymousRateLimit;
   perNetwork: AnonymousRateLimit;
+}
+
+export interface CallerLimit extends CallerPlaceLimit {
   overall: AnonymousRateLimit;
   // How many of the overall bucket's tokens may be taken before Boxel warns.
   // Below `overall.requests`.
@@ -109,14 +117,19 @@ export type CallerLimitOutcome =
 
 // Takes one from the caller's address, network and overall buckets, in that
 // order, each kept under `counter`. `address` is the `CLIENT_IP_HEADER`
-// value. With `overall: false` the overall bucket is left alone, for a request
-// that shares a caller's allowance but none of the ceiling over everyone.
+// value. With `overall: false`, or a limit that has no overall bucket, none is
+// taken from it, for a request that shares a caller's allowance but none of
+// the ceiling over everyone. A request that counts as `cost` takes that many
+// from each bucket, or the whole bucket where it holds fewer.
 export async function takeFromCallerLimit(
   store: RateLimitStore,
   counter: string,
   address: string | undefined,
-  limit: CallerLimit,
-  { overall: takeOverall = true }: { overall?: boolean } = {},
+  limit: CallerLimit | CallerPlaceLimit,
+  {
+    overall: takeOverall = true,
+    cost = 1,
+  }: { overall?: boolean; cost?: number } = {},
 ): Promise<CallerLimitOutcome> {
   let parsed = address ? parseIP(address) : undefined;
   if (!parsed) {
@@ -125,6 +138,7 @@ export async function takeFromCallerLimit(
   let byAddress = await store.take(
     counterKey(counter, 'address', rateLimitKey(parsed)),
     tokenBucket(limit.perAddress),
+    Math.min(cost, limit.perAddress.requests),
   );
   if (!byAddress.admitted) {
     return refusal(byAddress);
@@ -132,16 +146,18 @@ export async function takeFromCallerLimit(
   let byNetwork = await store.take(
     counterKey(counter, 'network', networkRateLimitKey(parsed)),
     tokenBucket(limit.perNetwork),
+    Math.min(cost, limit.perNetwork.requests),
   );
   if (!byNetwork.admitted) {
     return refusal(byNetwork);
   }
-  if (!takeOverall) {
+  if (!takeOverall || !('overall' in limit)) {
     return { admitted: true, busy: false };
   }
   let overall = await store.take(
     counterKey(counter, 'all'),
     tokenBucket(limit.overall),
+    Math.min(cost, limit.overall.requests),
   );
   if (!overall.admitted) {
     return refusal(overall);
@@ -154,23 +170,29 @@ export async function takeFromCallerLimit(
 
 const ALERT_INTERVAL_MS = 60_000;
 
+export interface OperatorAlertOptions {
+  now?: () => number;
+  warn?: (message: string, facts: RateLimitAlertFacts) => void;
+}
+
 // A warning to operators, raised at most once a minute per process however
 // often it is asked for, so a flood makes one warning a minute, not one per
-// request.
+// request. The warning is a `rate-limit-alert` event naming the limit and its
+// numbers, with the message as its sentence.
 export class OperatorAlert {
   #now: () => number;
-  #warn: (message: string) => void;
+  #warn: (message: string, facts: RateLimitAlertFacts) => void;
   #lastWarnedAt: number | undefined;
 
   constructor({
     now = Date.now,
     warn = warnOperators,
-  }: { now?: () => number; warn?: (message: string) => void } = {}) {
+  }: OperatorAlertOptions = {}) {
     this.#now = now;
     this.#warn = warn;
   }
 
-  raise(message: string): void {
+  raise(facts: RateLimitAlertFacts, message: string): void {
     let now = this.#now();
     if (
       this.#lastWarnedAt !== undefined &&
@@ -179,25 +201,28 @@ export class OperatorAlert {
       return;
     }
     this.#lastWarnedAt = now;
-    this.#warn(message);
+    this.#warn(message, facts);
   }
 }
 
 // Warns while requests arrive faster than the alert mark, so a sustained
 // flood is noticed long before the overall bucket refuses anyone. `describe`
 // words the warning from the limit's numbers only: no address, network or
-// client detail.
+// client detail. `name` says which limit it is.
 export class CallerLimitAlert {
   #limit: CallerLimit;
+  #name: RateLimitAlertName;
   #describe: (limit: CallerLimit) => string;
   #alert: OperatorAlert;
 
   constructor(
     limit: CallerLimit,
+    name: RateLimitAlertName,
     describe: (limit: CallerLimit) => string,
-    options: { now?: () => number; warn?: (message: string) => void } = {},
+    options: OperatorAlertOptions = {},
   ) {
     this.#limit = limit;
+    this.#name = name;
     this.#describe = describe;
     this.#alert = new OperatorAlert(options);
   }
@@ -206,12 +231,20 @@ export class CallerLimitAlert {
     if (!outcome.admitted || !outcome.busy) {
       return;
     }
-    this.#alert.raise(this.#describe(this.#limit));
+    this.#alert.raise(
+      {
+        limit: this.#name,
+        alertMark: this.#limit.alertAfter,
+        refusedAt: this.#limit.overall.requests,
+        windowSeconds: this.#limit.overall.windowSeconds,
+      },
+      this.#describe(this.#limit),
+    );
   }
 }
 
-function warnOperators(message: string) {
-  logOAuthEvent('warn', { event: 'rate-limit-alert' }, message);
+function warnOperators(message: string, facts: RateLimitAlertFacts) {
+  logOAuthEvent('warn', { event: 'rate-limit-alert', ...facts }, message);
   Sentry.captureMessage(message, 'warning');
 }
 

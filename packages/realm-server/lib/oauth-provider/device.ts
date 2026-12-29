@@ -190,6 +190,7 @@ export function deviceAuthorizationHandler({
 }): Koa.Middleware {
   let alert = new CallerLimitAlert(
     limit,
+    'flows-started',
     ({ overall, alertAfter }) =>
       `more than ${alertAfter} OAuth flows started within ${overall.windowSeconds} seconds; ` +
       `starting one is refused for everyone at ${overall.requests}`,
@@ -370,6 +371,7 @@ export function deviceHandlers(deps: DeviceDeps): {
 } {
   let alert = new CallerLimitAlert(
     deps.limit.caller,
+    'device-codes-entered',
     ({ overall, alertAfter }) =>
       `more than ${alertAfter} device codes entered within ${overall.windowSeconds} seconds; ` +
       `entering one is refused for everyone at ${overall.requests}`,

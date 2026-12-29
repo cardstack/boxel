@@ -59,36 +59,34 @@ export class Fieldset extends Component<FieldsetSignature> {
         </legend>
       {{/if}}
       {{#if @description}}
-        <p class='pretui-fieldset-desc' id={{this.descId}}>{{@description}}</p>
+        <p class='pretui-fieldset-desc' id={{this.descId}} data-test-pretui-fieldset-desc>{{@description}}</p>
       {{/if}}
-      <div class='pretui-fieldset-body'>{{yield}}</div>
+      <div class='pretui-fieldset-body' data-test-pretui-fieldset-body>{{yield}}</div>
     </fieldset>
     <style scoped>
       @layer PretComponent {
         .pretui-fieldset {
-          --fs-gap: var(--space-3, 0.5rem);
-          --fs-text: var(--text-ui-md, 0.78rem);
-          --fs-small: var(--text-ui-sm, 0.72rem);
-          --fs-strong: var(--weight-strong, 600);
+          --_fieldset-gap: var(--pretui-fieldset-gap, var(--boxel-sp-xs));
           margin: 0;
           padding: 0;
           border: 0;
           min-inline-size: 0;
           display: flex;
           flex-direction: column;
-          gap: var(--fs-gap);
-          font-size: var(--fs-text);
+          gap: var(--_fieldset-gap);
         }
         .pretui-fieldset-legend {
           margin: 0;
           padding: 0;
-          font-weight: var(--fs-strong);
+          font-size: var(--boxel-ui-label-font-size);
+          font-weight: 600;
           color: var(--foreground);
         }
-        /* a <legend> is laid out outside the flex flow, so its spacing is its own */
-        .pretui-fieldset-legend + .pretui-fieldset-desc,
-        .pretui-fieldset-legend + .pretui-fieldset-body {
-          margin-block-start: calc(var(--fs-gap) * 0.75);
+        /* a <legend> is laid out outside the flex flow, so its spacing is its own;
+           a hidden legend takes none */
+        .pretui-fieldset-legend:not([data-hidden='true']) + .pretui-fieldset-desc,
+        .pretui-fieldset-legend:not([data-hidden='true']) + .pretui-fieldset-body {
+          margin-block-start: calc(var(--_fieldset-gap) * 0.75);
         }
         .pretui-fieldset-legend[data-hidden='true'] {
           position: absolute;
@@ -100,20 +98,20 @@ export class Fieldset extends Component<FieldsetSignature> {
         }
         .pretui-fieldset-desc {
           margin: 0;
-          font-size: var(--fs-small);
+          font-size: var(--boxel-caption-font-size);
           color: var(--muted-foreground);
         }
         .pretui-fieldset-body {
           display: flex;
           flex-direction: column;
-          gap: var(--fs-gap);
+          gap: var(--_fieldset-gap);
           min-inline-size: 0;
         }
         .pretui-fieldset[data-orientation='horizontal'] .pretui-fieldset-body {
           flex-direction: row;
           flex-wrap: wrap;
           align-items: center;
-          column-gap: calc(var(--fs-gap) * 2);
+          column-gap: calc(var(--_fieldset-gap) * 2);
         }
         .pretui-fieldset:disabled .pretui-fieldset-legend {
           color: var(--muted-foreground);

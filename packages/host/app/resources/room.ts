@@ -16,6 +16,7 @@ import {
   isCardInstance,
   logger,
   rri,
+  stringifyErrorForLog,
   type LooseSingleCardDocument,
 } from '@cardstack/runtime-common';
 
@@ -36,6 +37,7 @@ import {
   APP_BOXEL_REALM_SERVER_EVENT_MSGTYPE,
   APP_BOXEL_REASONING_CONTENT_KEY,
   APP_BOXEL_TOOL_REQUESTS_KEY,
+  APP_BOXEL_ACTIVE_LLM,
   APP_BOXEL_LLM_MODE,
   DEFAULT_FALLBACK_MODEL_ID,
   type AppBoxelResponseStreamContent,
@@ -143,6 +145,18 @@ export type RoomSkill = {
   isActive: boolean;
 };
 
+// A room setting the server has stored. `olderEventIds` are the state events
+// known to come before it: while sync shows one of them, the setting is still on
+// its way. Any other event is this one or, normally, a newer one.
+interface SavedSetting<T> {
+  value: T;
+  olderEventIds: ReadonlySet<string | undefined>;
+}
+
+// How long an Ask/Act switch the server accepted holds back messages while it
+// waits for sync to deliver the event.
+const LLM_MODE_SYNC_TIMEOUT_MS = 10_000;
+
 const responseStreamLog = logger('matrix:response-stream');
 
 // ember-concurrency carries no test-waiter integration, so a room's processing
@@ -186,6 +200,15 @@ export class RoomResource extends Resource<Args> {
   // that updates immediately after the user selects the LLM.
   @tracked private llmBeingActivated: string | undefined;
   @tracked private llmModeBeingActivated: LLMMode | undefined;
+  // A model write may still change the room, so `activeLLM` can be out of date.
+  private hasUnconfirmedLLMWrite = false;
+  @tracked private failedLLM: string | undefined;
+  // Saved on the server, but sync may not have delivered the event yet.
+  @tracked private savedLLM: SavedSetting<string> | undefined;
+  @tracked private savedLLMMode: SavedSetting<LLMMode> | undefined;
+  @tracked private failedLLMMode:
+    | { mode: LLMMode; isRoomModeKnown: boolean }
+    | undefined;
   @service declare private matrixService: MatrixService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private toolService: ToolService;
@@ -229,6 +252,8 @@ export class RoomResource extends Resource<Args> {
     this.roomId = undefined;
     this.llmBeingActivated = undefined;
     this.llmModeBeingActivated = undefined;
+    this.savedLLM = undefined;
+    this.savedLLMMode = undefined;
   }
 
   get isProcessing() {
@@ -331,7 +356,7 @@ export class RoomResource extends Resource<Args> {
         this.matrixService.cacheContentHashIfNeeded(event);
       }
     } catch (e) {
-      throw new Error(`Error loading room ${e}`);
+      throw new Error(`Error loading room ${e}`, { cause: e });
     } finally {
       roomProcessingWaiter.endAsync(waiterToken);
     }
@@ -570,8 +595,40 @@ export class RoomResource extends Resource<Args> {
 
   get activeLLM(): string {
     return (
-      this.llmBeingActivated ?? this.resolveActiveLLMKey() ?? this.defaultLLM
+      this.llmBeingActivated ??
+      this.undelivered(APP_BOXEL_ACTIVE_LLM, this.savedLLM) ??
+      this.resolveActiveLLMKey() ??
+      this.defaultLLM
     );
+  }
+
+  // `before` is the state event sync had delivered when the save started, and
+  // `eventId` the saved event, unknown when its response never came.
+  private savedSetting<T>(
+    value: T,
+    before: string | undefined,
+    eventId?: string,
+  ): SavedSetting<T> {
+    let ids = this.matrixRoom?.savedStateEventIds ?? [];
+    let olderEventIds = new Set([
+      before,
+      ...(eventId ? ids.slice(0, ids.lastIndexOf(eventId)) : ids),
+    ]);
+    // The server answers a save that changes nothing with the event it has.
+    if (eventId) {
+      olderEventIds.delete(eventId);
+    }
+    return { value, olderEventIds };
+  }
+
+  // The saved value, until sync delivers its event or a newer one.
+  private undelivered<T>(
+    eventType: string,
+    saved: SavedSetting<T> | undefined,
+  ) {
+    return saved?.olderEventIds.has(this.matrixRoom?.stateEventId(eventType))
+      ? saved.value
+      : undefined;
   }
 
   get activeInputModalities(): string[] | undefined {
@@ -619,14 +676,38 @@ export class RoomResource extends Resource<Args> {
     return usedLLMsFromEvents(this.events);
   }
 
+  // A save that failed here can still land later, and then there is no error.
+  get llmSwitchError(): string | undefined {
+    let errors: string[] = [];
+    if (this.failedLLM && this.failedLLM !== this.activeLLM) {
+      errors.push("Couldn't switch models. Try again.");
+    }
+    if (this.failedLLMMode && this.failedLLMMode.mode !== this.activeLLMMode) {
+      let [wanted, other] =
+        this.failedLLMMode.mode === 'ask' ? ['Ask', 'Act'] : ['Act', 'Ask'];
+      errors.push(
+        this.failedLLMMode.isRoomModeKnown
+          ? `Couldn't switch to ${wanted}. This chat is still in ${other}. Try again.`
+          : `Couldn't confirm the switch to ${wanted}. This chat may be in Act. Try again.`,
+      );
+    }
+    return errors.join(' ') || undefined;
+  }
+
+  clearLLMSwitchError() {
+    this.failedLLM = undefined;
+    this.failedLLMMode = undefined;
+  }
+
   activateLLMTask = restartableTask(async (key: string) => {
+    this.failedLLM = undefined;
     // The key is one of the picker's options, which come from the card that is
     // active now. The key and the model's configuration both resolve against
     // this card: a card that loads while this runs may not have the key, or
     // may configure the same model differently.
     let systemCard = this.matrixService.systemCard;
     await this.processing;
-    if (this.activeLLM === key) {
+    if (!this.hasUnconfirmedLLMWrite && this.activeLLM === key) {
       return;
     }
     this.llmBeingActivated = key;
@@ -659,28 +740,37 @@ export class RoomResource extends Resource<Args> {
         }
       }
 
-      await this.matrixService.sendActiveLLMEvent(
+      this.hasUnconfirmedLLMWrite = true;
+      let before = this.matrixRoom.stateEventId(APP_BOXEL_ACTIVE_LLM);
+      let eventId = await this.matrixService.sendActiveLLMEvent(
         this.matrixRoom.roomId,
         modelId,
         config,
         { systemCard },
       );
-      let remainingRetries = 20;
-      while (this.matrixRoom.activeLLM !== modelId && remainingRetries > 0) {
-        await timeout(50);
-        remainingRetries--;
-      }
-      if (remainingRetries === 0) {
-        throw new Error('Failed to activate LLM');
-      }
+      this.savedLLM = this.savedSetting(key, before, eventId);
+      this.hasUnconfirmedLLMWrite = false;
+    } catch (e) {
+      // A message waiting behind this save still goes out, on the model the
+      // room is on: the picker shows that model again, and a failed setting
+      // must not hold back or lose what the user wrote.
+      console.error(`Failed to switch models: ${stringifyErrorForLog(e)}`);
+      this.failedLLM = key;
     } finally {
       this.llmBeingActivated = undefined;
     }
   });
 
   get activeLLMMode(): LLMMode {
+    return this.llmModeBeingActivated ?? this.roomLLMMode;
+  }
+
+  // The room's mode, leaving out a switch that is still being saved.
+  private get roomLLMMode(): LLMMode {
     return (
-      this.llmModeBeingActivated ?? this.matrixRoom?.activeLLMMode ?? 'ask'
+      this.undelivered(APP_BOXEL_LLM_MODE, this.savedLLMMode) ??
+      this.matrixRoom?.activeLLMMode ??
+      'ask'
     );
   }
 
@@ -725,29 +815,94 @@ export class RoomResource extends Resource<Args> {
     return this.activateLLMModeTask.isRunning;
   }
 
+  get isSendingMessage() {
+    return Boolean(this.matrixRoom?.messageSendsInFlight);
+  }
+
+  // Resolves once no Ask/Act switch is pending, to false when the one that was
+  // failed: a message that waited for it must not be sent. Not for a task to
+  // await `activateLLMModeTask.last` itself, since cancelling that task would
+  // cancel the switch too.
+  async llmModeSwitchSettled(): Promise<boolean> {
+    return (
+      !this.isActivatingLLMMode || Boolean(await this.activateLLMModeTask.last)
+    );
+  }
+
+  // Resolves to whether the room is in `mode`. No message may be submitted
+  // while this runs: the toggle already shows `mode`, and if the save fails, a
+  // message meant for Ask would run in Act, where tools don't wait for approval.
   activateLLMModeTask = restartableTask(async (mode: LLMMode) => {
-    await this.processing;
-    if (this.activeLLMMode === mode) {
-      return;
-    }
+    this.failedLLMMode = undefined;
     this.llmModeBeingActivated = mode;
     try {
-      if (!this.matrixRoom) {
-        throw new Error('matrixRoom is required to activate LLM mode');
+      await this.processing;
+      if (this.roomLLMMode === mode) {
+        return true;
       }
-      await this.matrixService.sendLLMModeEvent(this.matrixRoom.roomId, mode);
-      let remainingRetries = 20;
-      while (this.matrixRoom.activeLLMMode !== mode && remainingRetries > 0) {
+      let roomId = this.roomId!;
+      let before = this.matrixRoom?.stateEventId(APP_BOXEL_LLM_MODE);
+      let eventId: string | undefined;
+      try {
+        eventId = await this.matrixService.sendLLMModeEvent(roomId, mode);
+      } catch (e) {
+        console.error(
+          `Failed to switch to ${mode}: ${stringifyErrorForLog(e)}`,
+        );
+        // The server may have stored the mode even so.
+        let roomMode = await this.readLLMMode(roomId);
+        if (roomMode !== mode) {
+          this.failedLLMMode = { mode, isRoomModeKnown: Boolean(roomMode) };
+          return false;
+        }
+      }
+      let saved = this.savedSetting(mode, before, eventId);
+      this.savedLLMMode = saved;
+      // The server already has the mode, so a message sent after this limit
+      // still runs in it, and `savedLLMMode` keeps the toggle on it. An event
+      // from another device doesn't end the wait, since it may be the older one.
+      // When ours still hasn't come by the limit, sync skipped it for a newer one.
+      let deadline = Date.now() + LLM_MODE_SYNC_TIMEOUT_MS;
+      while (
+        !this.isLLMModeDelivered(saved, eventId) &&
+        Date.now() < deadline
+      ) {
         await timeout(50);
-        remainingRetries--;
       }
-      if (remainingRetries === 0) {
-        throw new Error('Failed to activate LLM mode');
-      }
+      return this.roomLLMMode === mode;
     } finally {
       this.llmModeBeingActivated = undefined;
     }
   });
+
+  private isLLMModeDelivered(
+    saved: SavedSetting<LLMMode>,
+    eventId: string | undefined,
+  ) {
+    let current = this.matrixRoom?.stateEventId(APP_BOXEL_LLM_MODE);
+    if (saved.olderEventIds.has(current)) {
+      return false;
+    }
+    return eventId
+      ? current === eventId ||
+          // A newer event can replace ours within one sync.
+          Boolean(this.matrixRoom?.events.some((e) => e.event_id === eventId))
+      : this.matrixRoom?.activeLLMMode === saved.value;
+  }
+
+  // The mode the server has for the room, or undefined when it can't be read.
+  private async readLLMMode(roomId: string): Promise<LLMMode | undefined> {
+    try {
+      let content = await this.matrixService.getStateEventSafe(
+        roomId,
+        APP_BOXEL_LLM_MODE,
+      );
+      return content?.mode === 'act' ? 'act' : 'ask';
+    } catch (e) {
+      console.error(`Failed to read the mode: ${stringifyErrorForLog(e)}`);
+      return undefined;
+    }
+  }
 
   private async loadRoomMemberEvent(
     roomId: string,

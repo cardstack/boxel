@@ -2,6 +2,7 @@ import type { User } from '@cardstack/runtime-common';
 import {
   type DBAdapter,
   type Plan,
+  type Querier,
   type Subscription,
   type SubscriptionCycle,
   retry,
@@ -22,8 +23,6 @@ import {
   updateSubscription as updateSubscriptionQuery,
 } from '../billing-queries.ts';
 import type { StripeInvoicePaymentSucceededWebhookEvent } from './index.ts';
-import type { PgAdapter } from '@cardstack/postgres';
-import { TransactionManager } from '@cardstack/postgres';
 import { ProrationCalculator } from '../proration-calculator.ts';
 
 function getInvoiceSubscriptionPeriod(
@@ -57,10 +56,8 @@ export async function handlePaymentSucceeded(
   event: StripeInvoicePaymentSucceededWebhookEvent,
 ): Promise<void> {
   // We want a transaction so we don't reach an inconsistent DB state if something breaks in the middle of this function
-  let txManager = new TransactionManager(dbAdapter as PgAdapter);
-
-  await txManager.withTransaction(async () => {
-    await insertStripeEvent(dbAdapter, event);
+  await dbAdapter.withTransaction(async (txQuery) => {
+    await insertStripeEvent(txQuery, event);
 
     let productId = event.data.object.lines.data.find(
       (line) => line.amount >= 0, // We are only interested in the product of the invoice line where the amount is 0 (free plan) or positive (paid plans). There could be other lines with negative amounts, for example credits (in money) for unused time on previous plans.
@@ -70,7 +67,7 @@ export async function handlePaymentSucceeded(
       throw new Error('No valid product found in payment event');
     }
 
-    let plan = await getPlanByStripeId(dbAdapter, productId);
+    let plan = await getPlanByStripeId(txQuery, productId);
     if (!plan) {
       throw new Error(`No plan found for product id: ${productId}`);
     }
@@ -86,7 +83,7 @@ export async function handlePaymentSucceeded(
     // it is not guaranteed that the user will have a stripe customer id until we get to here. That's why we want to retry
     // a couple of times with a delay in between.
     let user = await retry(
-      () => getUserByStripeId(dbAdapter, event.data.object.customer),
+      () => getUserByStripeId(txQuery, event.data.object.customer),
       { retries: 5, delayMs: 1000 },
     );
 
@@ -102,7 +99,7 @@ export async function handlePaymentSucceeded(
       | 'subscription_update' = event.data.object.billing_reason;
 
     if (billingReason === 'subscription_create') {
-      await createSubscription(dbAdapter, {
+      await createSubscription(txQuery, {
         user,
         plan,
         creditAllowance: plan.creditsIncluded,
@@ -112,22 +109,22 @@ export async function handlePaymentSucceeded(
       });
     } else if (billingReason === 'subscription_cycle') {
       await createSubscriptionCycle(
-        dbAdapter,
+        txQuery,
         user,
         plan,
         periodStart,
         periodEnd,
       );
     } else if (billingReason === 'subscription_update') {
-      await updateSubscription(dbAdapter, user, plan, event);
+      await updateSubscription(txQuery, user, plan, event);
     }
 
-    await markStripeEventAsProcessed(dbAdapter, event.id);
+    await markStripeEventAsProcessed(txQuery, event.id);
   });
 }
 
 async function createSubscription(
-  dbAdapter: DBAdapter,
+  txQuery: Querier,
   {
     user,
     plan,
@@ -144,7 +141,7 @@ async function createSubscription(
     event: StripeInvoicePaymentSucceededWebhookEvent;
   },
 ) {
-  let subscription = await insertSubscription(dbAdapter, {
+  let subscription = await insertSubscription(txQuery, {
     user_id: user.id,
     plan_id: plan.id,
     started_at: periodStart,
@@ -152,13 +149,13 @@ async function createSubscription(
     stripe_subscription_id: event.data.object.subscription,
   });
 
-  let subscriptionCycle = await insertSubscriptionCycle(dbAdapter, {
+  let subscriptionCycle = await insertSubscriptionCycle(txQuery, {
     subscriptionId: subscription.id,
     periodStart,
     periodEnd,
   });
 
-  await addToCreditsLedger(dbAdapter, {
+  await addToCreditsLedger(txQuery, {
     userId: user.id,
     creditAmount: creditAllowance,
     creditType: 'plan_allowance',
@@ -167,13 +164,13 @@ async function createSubscription(
 }
 
 async function updateSubscription(
-  dbAdapter: DBAdapter,
+  txQuery: Querier,
   user: User,
   plan: Plan,
   event: StripeInvoicePaymentSucceededWebhookEvent,
 ) {
   let existingActiveSubscription = await getCurrentActiveSubscription(
-    dbAdapter,
+    txQuery,
     user.id,
   );
 
@@ -184,7 +181,7 @@ async function updateSubscription(
   }
 
   let currentCycle = await getMostRecentSubscriptionCycle(
-    dbAdapter,
+    txQuery,
     existingActiveSubscription.id,
   );
   if (!currentCycle) {
@@ -194,7 +191,7 @@ async function updateSubscription(
   }
 
   let currentPlan = await getPlanById(
-    dbAdapter,
+    txQuery,
     existingActiveSubscription.planId,
   );
   let newPlan = plan;
@@ -208,7 +205,7 @@ async function updateSubscription(
   let isDowngrade = currentPlan.monthlyPrice > newPlan.monthlyPrice;
 
   if (isDowngrade) {
-    await handlePlanDowngrade(dbAdapter, {
+    await handlePlanDowngrade(txQuery, {
       user,
       currentCycle,
       newPlan,
@@ -216,7 +213,7 @@ async function updateSubscription(
       event,
     });
   } else {
-    await handlePlanUpgrade(dbAdapter, {
+    await handlePlanUpgrade(txQuery, {
       user,
       currentPlan,
       currentCycle,
@@ -228,14 +225,14 @@ async function updateSubscription(
 }
 
 async function createSubscriptionCycle(
-  dbAdapter: DBAdapter,
+  txQuery: Querier,
   user: { id: string },
   plan: Plan,
   periodStart: number,
   periodEnd: number,
 ) {
   let currentActiveSubscription = await getCurrentActiveSubscription(
-    dbAdapter,
+    txQuery,
     user.id,
   );
 
@@ -246,7 +243,7 @@ async function createSubscriptionCycle(
   }
 
   let currentSubscriptionCycle = await getMostRecentSubscriptionCycle(
-    dbAdapter,
+    txQuery,
     currentActiveSubscription.id,
   );
 
@@ -257,18 +254,18 @@ async function createSubscriptionCycle(
   }
 
   await expireRemainingPlanAllowanceInSubscriptionCycle(
-    dbAdapter,
+    txQuery,
     user.id,
     currentSubscriptionCycle.id,
   );
 
-  let newSubscriptionCycle = await insertSubscriptionCycle(dbAdapter, {
+  let newSubscriptionCycle = await insertSubscriptionCycle(txQuery, {
     subscriptionId: currentActiveSubscription.id,
     periodStart,
     periodEnd,
   });
 
-  await addToCreditsLedger(dbAdapter, {
+  await addToCreditsLedger(txQuery, {
     userId: user.id,
     creditAmount: plan.creditsIncluded,
     creditType: 'plan_allowance',
@@ -279,7 +276,7 @@ async function createSubscriptionCycle(
 // When users downgrade their plan, Stripe will apply that change at the end of the current billing period (because we configured it that way in the customer portal settings)
 // This means we don't have to prorate the change, we can just create a new subscription with the new plan's allowance
 async function handlePlanDowngrade(
-  dbAdapter: DBAdapter,
+  txQuery: Querier,
   {
     user,
     currentCycle,
@@ -298,17 +295,17 @@ async function handlePlanDowngrade(
   let newPeriodEnd = event.data.object.period_end;
 
   await expireRemainingPlanAllowanceInSubscriptionCycle(
-    dbAdapter,
+    txQuery,
     user.id,
     currentCycle.id,
   );
 
-  await updateSubscriptionQuery(dbAdapter, existingActiveSubscription.id, {
+  await updateSubscriptionQuery(txQuery, existingActiveSubscription.id, {
     status: 'ended_due_to_plan_change',
     endedAt: newPeriodStart,
   });
 
-  await createSubscription(dbAdapter, {
+  await createSubscription(txQuery, {
     user,
     plan: newPlan,
     creditAllowance: newPlan.creditsIncluded,
@@ -319,7 +316,7 @@ async function handlePlanDowngrade(
 }
 
 async function handlePlanUpgrade(
-  dbAdapter: DBAdapter,
+  txQuery: Querier,
   {
     user,
     currentPlan,
@@ -336,7 +333,7 @@ async function handlePlanUpgrade(
     event: StripeInvoicePaymentSucceededWebhookEvent;
   },
 ) {
-  let currentAllowance = await sumUpCreditsLedger(dbAdapter, {
+  let currentAllowance = await sumUpCreditsLedger(txQuery, {
     creditType: ['plan_allowance', 'plan_allowance_used'],
     subscriptionCycleId: currentCycle.id,
   });
@@ -349,17 +346,17 @@ async function handlePlanUpgrade(
   });
 
   await expireRemainingPlanAllowanceInSubscriptionCycle(
-    dbAdapter,
+    txQuery,
     user.id,
     currentCycle.id,
   );
 
-  await updateSubscriptionQuery(dbAdapter, existingActiveSubscription.id, {
+  await updateSubscriptionQuery(txQuery, existingActiveSubscription.id, {
     status: 'ended_due_to_plan_change',
     endedAt: proration.periodStart,
   });
 
-  await createSubscription(dbAdapter, {
+  await createSubscription(txQuery, {
     user,
     plan: newPlan,
     creditAllowance: proration.creditsToAdd,

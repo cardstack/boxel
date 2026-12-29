@@ -247,6 +247,9 @@ export interface AutomationConfirmation {
   monthlyCredits: number | null;
   // The realm server's estimate of a month's credits.
   estimatedCredits?: number;
+  // True when no run of the automation has spent on AI yet, so
+  // `estimatedCredits` leaves AI out.
+  aiUnmeasured?: boolean;
   // Credits one run may cost at most.
   perRunCredits?: number;
   switchedOn?: boolean;
@@ -424,6 +427,8 @@ export async function loadAutomationConfirmation(
     return confirmation;
   }
   confirmation.estimatedCredits = credits;
+  confirmation.aiUnmeasured =
+    estimate.attributes.estimate?.aiUnmeasured === true;
   confirmation.perRunCredits = perRun;
   confirmation.switchedOn = estimate.attributes.switchedOn === true;
   return confirmation;
@@ -626,7 +631,8 @@ export async function automationRunReport(
         timings: report_.timings,
         cost: report_.cost,
         writes: typeof writes.count === 'number' ? writes.count : 0,
-        // A complete Preview's files, `{ path, size }` each.
+        // A complete Preview's files, `{ path, size, realm?, removed? }`
+        // each.
         ...(writes.staged ? { stagedFiles: writes.staged } : {}),
         ...(writes.stagedReplacedBy
           ? { stagedFilesReplacedBy: writes.stagedReplacedBy }
@@ -634,6 +640,8 @@ export async function automationRunReport(
         // A Run now's saved paths, in its own workspace and in each other
         // workspace it writes.
         ...(writes.committed ? { committedPaths: writes.committed } : {}),
+        // The paths a Run now removed in its own workspace.
+        ...(writes.removed ? { removedPaths: writes.removed } : {}),
         ...(writes.committedRealms
           ? { committedRealms: writes.committedRealms }
           : {}),

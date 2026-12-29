@@ -166,8 +166,6 @@ function clampInt(
  * Only `http:` and `https:` become a real anchor. Everything else — including
  * `javascript:`, `data:`, and anything unparseable — renders as inert text.
  */
-// a const, not an inline `!/…/` literal: content-tag misreads the negated
-// form and drops the template
 const HTTP_URL = /^https?:\/\//i;
 
 export function qrSafeHref(value: string | undefined): string | undefined {

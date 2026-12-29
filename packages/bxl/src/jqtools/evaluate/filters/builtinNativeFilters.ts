@@ -2,6 +2,7 @@ import {
   assertNumber,
   assertString,
   captureGroupNames,
+  countSplitPieces,
   createItem,
   delPaths,
   has,
@@ -13,16 +14,25 @@ import {
   range,
   sort,
   toString,
-  transformRegExpMatch,
+  jqRegexMatch,
   Type,
   typeOf,
 } from '../utils/utils.ts';
-import type { NativeFilter } from './lib/nativeFilter.ts';
-import { wrapBareNativeFilters } from './lib/nativeFilter.ts';
+import type { Item, ItemIterator } from '../utils/utils.ts';
+import type { FilterArgument, NativeFilter } from './lib/nativeFilter.ts';
+import {
+  closureNativeFilters,
+  wrapBareNativeFilters,
+} from './lib/nativeFilter.ts';
 import { notImplementedError } from '../evaluateErrors.ts';
 import { compare } from '../compare.ts';
-import { JqArgumentError, JqEvaluateError } from '../../errors.ts';
+import {
+  JqArgumentError,
+  JqEvaluateError,
+  JqValueError,
+} from '../../errors.ts';
 import { getPath } from '../utils/getPath.ts';
+import { compileRegex, regexMatches, regexTest } from '../utils/regex.ts';
 import { setPath } from '../utils/setPath.ts';
 import { applyNamedFormat } from '../applyFormat.ts';
 import {
@@ -33,11 +43,56 @@ import {
   strptime as strptimeValue,
 } from '../dateTime.ts';
 import {
+  chargeAllocation,
+  chargeCreated,
+  chargeJsonEncoding,
+  chargeSort,
+  chargeWork,
+  checkRuntimeBudget,
   emitDebugMessage,
   emitStderrChunk,
   halt,
+  sizeOfNumberArray,
+  sizeOfStringArray,
   snapshotForDiagnostics,
 } from '../runtimeState.ts';
+
+type TreeStep = { emit: Item } | { visit: Item };
+
+// Walks the values a recursive jq builtin produces, depth first and in the
+// order its jq definition emits them, on a stack held in an array. `expand`
+// describes one level of the recursion: `emit` outputs a value, and `visit`
+// recurses into one before the rest of the level continues. This evaluator
+// runs jq recursion on the JS call stack, which overflows within a few hundred
+// levels; walking it here leaves each iteration to the step budget instead.
+function* depthFirst(
+  root: Item,
+  expand: (item: Item) => Iterator<TreeStep>,
+): ItemIterator {
+  const stack = [expand(root)];
+  try {
+    while (stack.length > 0) {
+      checkRuntimeBudget();
+      const step = stack[stack.length - 1].next();
+      if (step.done) {
+        stack.pop();
+      } else if ('emit' in step.value) {
+        yield step.value.emit;
+      } else {
+        stack.push(expand(step.value.visit));
+      }
+    }
+  } finally {
+    // A consumer such as `limit` can stop early; close every level still open.
+    for (const level of stack) level.return?.();
+  }
+}
+
+// What `if cond then … end` branches on, one output of `cond` at a time, so a
+// branch runs before `cond` produces its next output, as in jq.
+function* conditions(cond: FilterArgument, item: Item): Generator<boolean> {
+  for (const output of cond(item)) yield isTrue(output.value);
+}
 
 // A bad format directive is the caller's format, not their input; say so
 // instead of blaming the datetime.
@@ -63,14 +118,19 @@ function containsValue(haystack: unknown, needle: unknown): boolean {
           containsValue((haystack as Record<string, unknown>)[key], value),
       );
     case Type.array:
-      return (needle as unknown[]).every((needleItem) =>
-        (haystack as unknown[]).some((haystackItem) =>
+      // A work unit for each comparison it may make, as a native sort is.
+      return (needle as unknown[]).every((needleItem) => {
+        chargeWork((haystack as unknown[]).length);
+        return (haystack as unknown[]).some((haystackItem) =>
           containsValue(haystackItem, needleItem),
-        ),
-      );
+        );
+      });
     case Type.string: {
       const haystackString = haystack as string;
       const needleString = needle as string;
+      // `includes` scans the haystack, which a long array of needles can
+      // repeat many times within one call.
+      chargeWork(haystackString.length >> 6);
       return needleString.length === 0 || haystackString.includes(needleString);
     }
     default:
@@ -432,6 +492,15 @@ function besselY1(x: number): number {
   return Math.sqrt(0.636619772 / x) * (Math.sin(xx) * p + z * Math.cos(xx) * q);
 }
 
+/**
+ * Charges a Bessel recurrence before it runs, since its length is the order
+ * it is given. An iteration takes 6 to 18ns, measured on Node 24, and a work
+ * unit about 50ns.
+ */
+function chargeRecurrence(iterations: number): void {
+  if (iterations > 0) chargeWork(Math.ceil(iterations / 4));
+}
+
 /** Bessel J of integer order n via stable recurrence (Miller's algorithm). */
 function besselJn(n: number, x: number): number {
   n = Math.trunc(n);
@@ -442,6 +511,7 @@ function besselJn(n: number, x: number): number {
   const ax = Math.abs(x);
   const tox = 2 / ax;
   if (ax > n) {
+    chargeRecurrence(n);
     let bjm = besselJ0(ax);
     let bj = besselJ1(ax);
     for (let j = 1; j < n; j++) {
@@ -452,6 +522,7 @@ function besselJn(n: number, x: number): number {
     return x < 0 && n & 1 ? -bj : bj;
   } else {
     const m = 2 * Math.floor((n + Math.floor(Math.sqrt(40 * n))) / 2);
+    chargeRecurrence(m);
     let jsum = 0;
     let bjp = 0;
     let bj = 1;
@@ -483,6 +554,7 @@ function besselYn(n: number, x: number): number {
   if (n === 0) return besselY0(x);
   if (n === 1) return besselY1(x);
   if (x <= 0) return Number.NaN;
+  chargeRecurrence(n);
   const tox = 2 / x;
   let bym = besselY0(x);
   let by = besselY1(x);
@@ -521,11 +593,65 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
   *'path/1'(_input, value) {
     yield createItem(value.path);
   },
+  // jq defines these recursively, once per iteration. Each keeps its jq
+  // definition's output order and laziness, which the comment above each
+  // gives.
+  ...closureNativeFilters({
+    // def until(cond; next): def _until: if cond then . else (next|_until) end; _until;
+    *'until/2'(input, cond, next) {
+      yield* depthFirst(input, function* (item) {
+        for (const done of conditions(cond, item)) {
+          if (done) {
+            yield { emit: item };
+          } else {
+            for (const following of next(item)) yield { visit: following };
+          }
+        }
+      });
+    },
+    // def while(cond; update): def _while: if cond then ., (update|_while) else empty end; _while;
+    *'while/2'(input, cond, update) {
+      yield* depthFirst(input, function* (item) {
+        for (const going of conditions(cond, item)) {
+          if (going) {
+            yield { emit: item };
+            for (const following of update(item)) yield { visit: following };
+          }
+        }
+      });
+    },
+    // def repeat(exp): def _repeat: exp, _repeat; _repeat;
+    *'repeat/1'(input, exp) {
+      for (;;) {
+        checkRuntimeBudget();
+        yield* exp(input);
+      }
+    },
+    // def recurse(f): def r: ., (f | r); r;
+    *'recurse/1'(input, f) {
+      yield* depthFirst(input, function* (item) {
+        yield { emit: item };
+        for (const child of f(item)) yield { visit: child };
+      });
+    },
+    // def recurse(f; cond): def r: ., (f | select(cond) | r); r;
+    *'recurse/2'(input, f, cond) {
+      yield* depthFirst(input, function* (item) {
+        yield { emit: item };
+        for (const child of f(item)) {
+          for (const keep of conditions(cond, child)) {
+            if (keep) yield { visit: child };
+          }
+        }
+      });
+    },
+  }),
   ...wrapBareNativeFilters({
     *'_negate/0'(input: unknown) {
       yield -assertNumber(input);
     },
     *'_group_by_impl/1'(input: any[], ref: any[][]) {
+      chargeSort(input.length);
       const items = input
         .map((value, i) => ({ value, ref: ref[i] }))
         .sort((a, b) => compare(a.ref, b.ref));
@@ -551,23 +677,29 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       returnOnlyBoolean: boolean,
     ) {
       const str = assertString(input);
-      const r = new RegExp(regex, (flags ?? '') + 'd');
+      // jq accepts a repeated flag, and `gsub/3` adds `g` to the caller's
+      // flags.
+      const compiled = compileRegex(
+        assertString(regex),
+        [...new Set(flags ?? '')].join(''),
+      );
+      if (returnOnlyBoolean && !compiled.global) {
+        yield regexTest(compiled, str);
+        return;
+      }
       const names = captureGroupNames(regex);
-
-      if (flags && flags.includes('g')) {
-        const m = Array.from(str.matchAll(r));
+      const matches = [];
+      for (const match of regexMatches(compiled, str)) {
         if (returnOnlyBoolean) {
-          yield m.length !== 0;
-        } else {
-          yield m.map((match) => transformRegExpMatch(match, names));
+          yield true;
+          return;
         }
-      } else {
-        const m = str.match(r);
-        if (returnOnlyBoolean) {
-          yield !!m;
-        } else if (m) {
-          yield [transformRegExpMatch(m, names)];
-        }
+        matches.push(chargeCreated(jqRegexMatch(str, match, names)));
+      }
+      if (returnOnlyBoolean) {
+        yield false;
+      } else if (compiled.global || matches.length > 0) {
+        yield matches;
       }
     },
     *'_max_by_impl/1'(input: any[], ref: any[][]) {
@@ -604,6 +736,7 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield input[bestIndex];
     },
     *'_sort_by_impl/1'(input: any[], ref: any[][]) {
+      chargeSort(input.length);
       yield input
         .map((item, i) => ({ item, ref: ref[i] }))
         .sort((a, b) => compare(a.ref, b.ref))
@@ -712,7 +845,7 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield 1 - erfApprox(assertNumber(input));
     },
     *'error/0'(input: unknown) {
-      throw new JqEvaluateError(toString(input));
+      throw new JqValueError(input, toString(input));
     },
     *'exp/0'(input: unknown) {
       yield applyUnaryMath(input, Math.exp);
@@ -724,7 +857,10 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield applyUnaryMath(input, (value) => 2 ** value);
     },
     *'explode/0'(input: unknown) {
-      yield Array.from(assertString(input)).map((char) => char.codePointAt(0)!);
+      const str = assertString(input);
+      // One number per character: many times the string's own size.
+      chargeAllocation(sizeOfNumberArray(str.length));
+      yield Array.from(str).map((char) => char.codePointAt(0)!);
     },
     *'expm1/0'(input: unknown) {
       yield Math.expm1(assertNumber(input));
@@ -985,6 +1121,12 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield logb(assertNumber(input));
     },
     *'ltrimstr/1'(input: unknown, left: unknown) {
+      // Blank stays blank, so a following `// "default"` still applies. jq
+      // 1.8 raises an error here.
+      if (input === null || input === undefined) {
+        yield null;
+        return;
+      }
       const str = assertString(input);
       const prefix = assertString(left);
       yield str.startsWith(prefix) ? str.slice(prefix.length) : str;
@@ -1083,6 +1225,12 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield roundHalfAwayFromZero(assertNumber(input));
     },
     *'rtrimstr/1'(input: unknown, right: unknown) {
+      // Blank stays blank, so a following `// "default"` still applies. jq
+      // 1.8 raises an error here.
+      if (input === null || input === undefined) {
+        yield null;
+        return;
+      }
       const str = assertString(input);
       const suffix = assertString(right);
       yield str.endsWith(suffix)
@@ -1125,10 +1273,17 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       // The input can be a live card array (where an in-place sort would
       // mutate card state and fire its change subscribers) or a read-only
       // lazy view that rejects writes outright.
+      chargeSort((input as unknown[]).length);
       yield [...(input as unknown[])].sort(compare);
     },
     *'split/1'(input, split) {
-      yield assertString(input).split(assertString(split));
+      const str = assertString(input);
+      const separator = assertString(split);
+      // Up to one string per character, so the size is checked first.
+      chargeAllocation(
+        sizeOfStringArray(countSplitPieces(str, separator), str.length),
+      );
+      yield str.split(separator);
     },
     *'sqrt/0'(input: unknown) {
       yield applyUnaryMath(input, Math.sqrt);
@@ -1199,6 +1354,7 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       );
     },
     *'tojson/0'(input: unknown) {
+      chargeJsonEncoding(input);
       const encoded = JSON.stringify(input);
       if (encoded === undefined) {
         throw new JqEvaluateError('Value cannot be serialized as JSON');

@@ -1,6 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 import { join } from 'node:path';
-import { chromeSandboxEnabled } from '@cardstack/runtime-common/chrome-sandbox';
+import { playwrightChromeLaunchOptions } from '@cardstack/runtime-common/installed-chrome';
+
+import { HOST_URL, RELAX_BROWSER_CERTIFICATE_CHECKS } from './eval-config.ts';
 
 // run-eval.ts points this at a per-session directory; a plain `pnpm eval:models`
 // writes to eval-results/.
@@ -20,8 +22,10 @@ export default defineConfig({
   workers: Number(process.env.EVAL_WORKERS ?? 5),
   retries: 0,
   // One model can legitimately take several minutes (reads, writes, the
-  // correctness check). The spec bounds a run itself; this is the backstop.
-  timeout: 20 * 60_000,
+  // correctness check). The spec bounds a run itself with EVAL_MAX_MINUTES;
+  // this is the backstop, so it stays above that bound.
+  timeout:
+    Math.max(20, Number(process.env.EVAL_MAX_MINUTES ?? 15) + 10) * 60_000,
   expect: { timeout: 30_000 },
   reporter: [
     ['list'],
@@ -36,8 +40,8 @@ export default defineConfig({
   ],
   outputDir: join(RESULTS_DIR, 'artifacts'),
   use: {
-    baseURL: process.env.EVAL_HOST_URL ?? 'https://localhost:4200',
-    ignoreHTTPSErrors: true,
+    baseURL: HOST_URL,
+    ignoreHTTPSErrors: RELAX_BROWSER_CERTIFICATE_CHECKS,
     trace: 'retain-on-failure',
     screenshot: 'off',
     video: 'off',
@@ -50,10 +54,15 @@ export default defineConfig({
         ...devices['Desktop Chrome'],
         viewport: { width: 1600, height: 1000 },
         launchOptions: {
-          // The browser runs model-written card code. The sandbox is off only
-          // on Linux, for the reasons `chromeSandboxEnabled` gives.
-          chromiumSandbox: chromeSandboxEnabled(),
-          args: ['--ignore-certificate-errors', '--allow-insecure-localhost'],
+          // The browser runs model-written card code, so it is the installed
+          // Chrome when there is one, with the sandbox off only on Linux, for
+          // the reasons `chromeSandboxEnabled` gives.
+          ...playwrightChromeLaunchOptions(),
+          // Chrome ignores `--ignore-certificate-errors` for localhost unless
+          // `--allow-insecure-localhost` comes with it.
+          args: RELAX_BROWSER_CERTIFICATE_CHECKS
+            ? ['--ignore-certificate-errors', '--allow-insecure-localhost']
+            : [],
         },
       },
     },

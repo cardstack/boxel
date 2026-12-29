@@ -284,7 +284,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(count, 0, 'no code is stored');
     });
 
-    test('a client registering for the device-code grant is refused', async function (assert) {
+    test('a client registering for the device-code grant is registered without it, and may not start one', async function (assert) {
       let response = await supertest(server!)
         .post('/_oauth-provider/reg')
         .set('Host', OAUTH_TEST_SERVER_URL.host)
@@ -296,8 +296,15 @@ module(basename(import.meta.filename), function (hooks) {
             grant_types: ['authorization_code', DEVICE_CODE_GRANT_TYPE],
           }),
         );
-      assert.strictEqual(response.status, 400);
-      assert.strictEqual(response.body.error, 'invalid_client_metadata');
+      assert.strictEqual(response.status, 201, JSON.stringify(response.body));
+      assert.deepEqual(response.body.grant_types, ['authorization_code']);
+      let started = await authorizeDevice({
+        client_id: response.body.client_id,
+        scope: BOXEL_API_SCOPES,
+        resource: BOXEL_API,
+      });
+      assert.strictEqual(started.status, 400);
+      assert.strictEqual(started.body.error, 'unauthorized_client');
     });
 
     test('a request must name one resource the provider serves, its scopes, and nothing else', async function (assert) {
@@ -778,8 +785,8 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(refused?.flow, 'device');
     });
 
-    test('a device code exchanged again is a reuse event naming its grant', async function (assert) {
-      let { session } = await user();
+    test('a device code exchanged again is a reuse event naming its grant, its client and its user', async function (assert) {
+      let { session, id: userId } = await user();
       let device = await startDeviceSignIn();
       await decide(device.user_code, session);
       assert.strictEqual((await poll(device.device_code)).status, 200);
@@ -792,6 +799,8 @@ module(basename(import.meta.filename), function (hooks) {
       let [reuse] = eventsNamed(events, 'reuse');
       assert.strictEqual(reuse?.what, 'device code');
       assert.strictEqual(reuse?.grant, pseudonym(id));
+      assert.strictEqual(reuse?.client, BOXEL_CLI_CLIENT_ID);
+      assert.strictEqual(reuse?.user, pseudonym(userId));
       assert.strictEqual(
         eventsNamed(events, 'grant-ended')[0]?.reason,
         'reuse',

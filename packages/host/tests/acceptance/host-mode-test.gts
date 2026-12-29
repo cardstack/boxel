@@ -45,6 +45,9 @@ import {
   setupAuthEndpoints,
   setupUserSubscription,
   realmConfigCardJSON,
+  setupRealmCacheTeardown,
+  withCachedRealmSetup,
+  type RealmContents,
 } from '../helpers';
 import { viewCardDemoCardSource } from '../helpers/cards/view-card-demo';
 import { setupMockMatrix } from '../helpers/mock-matrix';
@@ -94,9 +97,24 @@ class StubRoutingHostModeService extends StubHostModeService {
       {
         path: '/test/blog',
         redirectTo: 'https://boxel.example/posts',
-        statusCode: 301,
+        statusCode: 302,
       },
     ];
+  }
+}
+
+// The card the realm's config names for a page that is not found arrives on
+// the same config meta tag, so stub the getter that reads it.
+class StubNotFoundCardHostModeService extends StubHostModeService {
+  get notFoundCardId() {
+    return `${testHostModeRealmURL}site-not-found`;
+  }
+}
+
+// The card for a page whose card failed arrives the same way.
+class StubErrorCardHostModeService extends StubHostModeService {
+  get errorCardId() {
+    return `${testHostModeRealmURL}site-error`;
   }
 }
 
@@ -270,9 +288,14 @@ module('Acceptance | host mode tests', function (hooks) {
   hooks.afterEach(function () {
     linkHrefTo = undefined;
   });
+  // Only the `link clicks` module uses the posts and the link page, so only
+  // its realm holds them. That module sets this in its `before` hook. QUnit
+  // runs all `before` hooks ahead of the `beforeEach` that sets up the realm.
+  let withLinkPage = false;
 
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
+  setupRealmCacheTeardown(hooks);
   setupOnSave(hooks);
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
@@ -337,6 +360,52 @@ module('Acceptance | host mode tests', function (hooks) {
               margin: 0;
               padding: 20px;
               color: white;
+            }
+          </style>
+        </template>
+      };
+    }
+
+    // An error page as a site's author would write one.
+    class SiteError extends CardDef {
+      static displayName = 'Site Error';
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div data-test-site-error>
+            <h1>This page did not load.</h1>
+            <p>Try again in a minute.</p>
+          </div>
+        </template>
+      };
+    }
+
+    // A not-found page as a site's author would write one.
+    class SiteNotFound extends CardDef {
+      static displayName = 'Site Not Found';
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div class='site-not-found' data-test-site-not-found>
+            <h1>We looked everywhere.</h1>
+            <p>That page is not on this site.</p>
+            <a href='/'>Back to the home page</a>
+          </div>
+          <style scoped>
+            .site-not-found {
+              height: 100%;
+              display: flex;
+              flex-direction: column;
+              align-items: center;
+              justify-content: center;
+              gap: var(--boxel-sp);
+              background-color: var(--background);
+              color: var(--foreground);
+            }
+            h1,
+            p {
+              margin: 0;
+            }
+            a {
+              color: var(--primary);
             }
           </style>
         </template>
@@ -519,6 +588,8 @@ module('Acceptance | host mode tests', function (hooks) {
             >Non-ASCII</a>
             <a data-test-link='by-hand' href='{{this.realm}}by-name/Mango'>By
               hand</a>
+            {{! The app path of the by-hand link's address. }}
+            <a data-test-link='relative' href='/test/by-name/Mango'>Relative</a>
             <a data-test-link='own-url' href='{{this.realm}}Pet/mango'>Own URL</a>
             <a data-test-link='fixed' href='{{this.realm}}terms'>Fixed</a>
             <a
@@ -575,7 +646,74 @@ module('Acceptance | host mode tests', function (hooks) {
       };
     }
 
-    await setupAcceptanceTestRealm({
+    let linkPageContents: RealmContents = {
+      'post.gts': { Post },
+      'link-page.gts': { LinkPage },
+      'Post/trail-runner.json': {
+        data: {
+          attributes: { slug: 'trail-runner' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'Post/twin-a.json': {
+        data: {
+          attributes: { slug: 'twin' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'Post/twin-b.json': {
+        data: {
+          attributes: { slug: 'twin' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'Post/jose.json': {
+        data: {
+          attributes: { slug: 'josé' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'LinkPage/index.json': {
+        data: {
+          relationships: {
+            post: {
+              links: { self: `${testHostModeRealmURL}Post/trail-runner` },
+            },
+            twin: {
+              links: { self: `${testHostModeRealmURL}Post/twin-b` },
+            },
+          },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}link-page`,
+              name: 'LinkPage',
+            },
+          },
+        },
+      },
+    };
+
+    let realmOptions: Parameters<typeof setupAcceptanceTestRealm>[0] = {
       realmURL: testHostModeRealmURL,
       mockMatrixUtils,
       permissions: {
@@ -583,67 +721,28 @@ module('Acceptance | host mode tests', function (hooks) {
       },
       contents: {
         ...SYSTEM_CARD_FIXTURE_CONTENTS,
+        ...(withLinkPage ? linkPageContents : {}),
         'pet.gts': { Pet },
-        'post.gts': { Post },
-        'link-page.gts': { LinkPage },
-        'Post/trail-runner.json': {
+        'site-not-found.gts': { SiteNotFound },
+        'site-error.gts': { SiteError },
+        'site-error.json': {
           data: {
-            attributes: { slug: 'trail-runner' },
+            attributes: {},
             meta: {
               adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
+                module: `${testHostModeRealmURL}site-error`,
+                name: 'SiteError',
               },
             },
           },
         },
-        'Post/twin-a.json': {
+        'site-not-found.json': {
           data: {
-            attributes: { slug: 'twin' },
+            attributes: {},
             meta: {
               adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
-              },
-            },
-          },
-        },
-        'Post/twin-b.json': {
-          data: {
-            attributes: { slug: 'twin' },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
-              },
-            },
-          },
-        },
-        'Post/jose.json': {
-          data: {
-            attributes: { slug: 'josé' },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
-              },
-            },
-          },
-        },
-        'LinkPage/index.json': {
-          data: {
-            relationships: {
-              post: {
-                links: { self: `${testHostModeRealmURL}Post/trail-runner` },
-              },
-              twin: {
-                links: { self: `${testHostModeRealmURL}Post/twin-b` },
-              },
-            },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}link-page`,
-                name: 'LinkPage',
+                module: `${testHostModeRealmURL}site-not-found`,
+                name: 'SiteNotFound',
               },
             },
           },
@@ -840,7 +939,15 @@ module('Acceptance | host mode tests', function (hooks) {
           iconURL: '/test-fixtures/realm-images/boxel-logo.png',
         }),
       },
-    });
+    };
+
+    // The realm is indexed once per module and restored from a snapshot for
+    // each later test. A realm that also holds the link page has a cache key
+    // of its own.
+    await withCachedRealmSetup(
+      withLinkPage ? 'with link page' : 'without link page',
+      () => setupAcceptanceTestRealm(realmOptions),
+    );
 
     setActiveRealms([testHostModeRealmURL]);
   });
@@ -900,20 +1007,26 @@ module('Acceptance | host mode tests', function (hooks) {
       .dom(`[data-test-host-mode-card="${testHostModeRealmURL}index"]`)
       .exists();
     assert.strictEqual(getPageTitle(), 'Test Workspace B');
-    assert.dom('[data-test-host-mode-content]').hasClass('is-wide');
+    assert
+      .dom('[data-test-host-mode-primary-card]')
+      .hasStyle(
+        { 'border-radius': '0px' },
+        'the card is drawn full width, with no rounded corners',
+      );
 
     await percySnapshot(assert);
   });
 
   test('host mode fetches the card head from the search API and injects it', async function (assert) {
-    // The published page talks to its realm server directly (cookie creds), so
-    // the head prefetch goes through the global fetch rather than the virtual
-    // network. Intercept the head query, assert its shape, and answer with a
-    // entry doc whose `html` resource carries the head markup so the
-    // injection path is exercised end-to-end.
+    // The head prefetch goes to the realm server through the global fetch
+    // rather than the virtual network. Intercept the head query, assert where
+    // it went and its shape, and answer with an entry doc whose `html`
+    // resource carries the head markup so the injection path is exercised
+    // end-to-end.
     let cardUrl = `${testHostModeRealmURL}Pet/mango`;
     let htmlId = `${cardUrl}#head#${testHostModeRealmURL}pet/Pet`;
     let capturedHeadQuery: any;
+    let capturedHeadSearchURL: string | undefined;
     let realFetch = globalThis.fetch;
     globalThis.fetch = async (input: any, init?: any) => {
       let url = typeof input === 'string' ? input : (input?.url ?? '');
@@ -921,6 +1034,7 @@ module('Acceptance | host mode tests', function (hooks) {
         let body = JSON.parse(init.body);
         if (body?.filter?.eq?.htmlQuery) {
           capturedHeadQuery = body;
+          capturedHeadSearchURL = url;
           return new Response(
             JSON.stringify({
               data: [
@@ -965,6 +1079,15 @@ module('Acceptance | host mode tests', function (hooks) {
 
     try {
       await visit('/test/Pet/mango.json');
+
+      // A realm mounted at `/` on its host URL owns `/_federated-search`
+      // there, so the head search must not go to the host URL's origin.
+      assert.ok(capturedHeadSearchURL, 'the head search was sent');
+      assert.notStrictEqual(
+        new URL(capturedHeadSearchURL ?? 'about:blank').origin,
+        new URL(testHostModeRealmURL).origin,
+        'searches the realm server, not the host URL',
+      );
 
       // The request is the head query: html-only fieldset, the `head`
       // htmlQuery, scoped to the visited card.
@@ -1077,6 +1200,45 @@ module('Acceptance | host mode tests', function (hooks) {
     assert.dom('[data-test-host-loading]').doesNotExist();
 
     store.get = originalGet;
+  });
+
+  test('visiting a card the realm refuses the visitor shows not found rather than an error', async function (assert) {
+    // A realm with a policy answers a visitor's read of a card it refuses,
+    // or of one that isn't there, with 401.
+    let refusedCardURL = `${testHostModeRealmURL}Pet/private`;
+    let refuse = async (request: Request) =>
+      request.method === 'GET' &&
+      request.url.replace(/\.json$/, '') === refusedCardURL
+        ? new Response(
+            JSON.stringify({
+              errors: [
+                {
+                  status: 401,
+                  code: 'actor-required',
+                  title: 'Authentication required',
+                },
+              ],
+            }),
+            {
+              status: 401,
+              headers: { 'content-type': 'application/vnd.api+json' },
+            },
+          )
+        : null;
+    let { virtualNetwork } = getService('network');
+    virtualNetwork.mount(refuse, { prepend: true });
+    try {
+      await visit('/test/Pet/private');
+
+      await waitFor('[data-test-host-mode-404]');
+      assert
+        .dom('[data-test-host-mode-404]')
+        .containsText('This page could not be found.');
+      assert.dom('[data-test-card-error]').doesNotExist();
+      assert.strictEqual(getPageTitle(), `Card not found: ${refusedCardURL}`);
+    } finally {
+      virtualNetwork.unmount(refuse);
+    }
   });
 
   test('visiting a card whose dependency is missing surfaces the error rather than a 404', async function (assert) {
@@ -1742,6 +1904,13 @@ module('Acceptance | host mode tests', function (hooks) {
       await visit('/test/Whitepaper/index.json');
       await waitFor('[data-test-whitepaper]');
 
+      assert.false(
+        fakeContainer.isConnected,
+        'the stored page is gone once the app has drawn the page',
+      );
+      assert
+        .dom('[data-boxel-drawing-behind-stored-page]')
+        .doesNotExist("the app's draw of the page shows");
       assert.dom('[data-host-mode-card-scroll-container]').exists();
       let cardContainer = document.querySelector(
         '[data-host-mode-card-scroll-container]',
@@ -1757,6 +1926,208 @@ module('Acceptance | host mode tests', function (hooks) {
       end.remove();
       fakeContainer.remove();
     }
+  });
+
+  test('the stored page stays until the page has loaded, and goes when the visitor leaves', async function (assert) {
+    let start = document.createElement('div');
+    start.id = 'boxel-isolated-start';
+    let end = document.createElement('div');
+    end.id = 'boxel-isolated-end';
+    let storedPage = document.createElement('div');
+    storedPage.innerHTML = '<button data-test-stored-button>Stored</button>';
+    document.body.append(start, storedPage, end);
+
+    // A fetch the page is still waiting on, such as a card's own request.
+    let heldURL = `${testHostModeRealmURL}held-request`;
+    let release = new Deferred<void>();
+    let holdRequest = async (request: Request) => {
+      if (request.url !== heldURL) {
+        return null;
+      }
+      await release.promise;
+      return new Response('{}');
+    };
+    let network = getService('network');
+    network.virtualNetwork.mount(holdRequest, { prepend: true });
+
+    try {
+      // Through the loader, as a card's own `import.meta.loader.fetch` goes.
+      let held = getService('loader-service').loader.fetch(heldURL);
+      (
+        document.querySelector('[data-test-stored-button]') as HTMLElement
+      ).focus();
+      let visiting = visit('/test/Whitepaper/index.json');
+      await waitUntil(() =>
+        document.querySelector(
+          '[data-boxel-drawing-behind-stored-page] [data-test-whitepaper]',
+        ),
+      );
+      assert.true(
+        storedPage.isConnected,
+        'the stored page shows while a fetch the page made is unanswered',
+      );
+      let drawing = document.querySelector(
+        '[data-boxel-drawing-behind-stored-page]',
+      ) as HTMLElement;
+      assert.strictEqual(
+        getComputedStyle(drawing).position,
+        'absolute',
+        "the app's hidden draw takes no room in the stored page's flow",
+      );
+      assert.true(drawing.inert, "the app's hidden draw takes no input");
+
+      // The visitor goes to another page while the wait goes on.
+      let leaving = getService('router').transitionTo('/test/Pet/mango.json');
+      assert.false(
+        storedPage.isConnected,
+        'the stored page goes as soon as the visitor leaves',
+      );
+      assert
+        .dom('[data-boxel-drawing-behind-stored-page]')
+        .doesNotExist("the app's draw shows");
+      assert
+        .dom('[data-host-mode-primary-card]')
+        .isFocused('focus on the stored page moves to the page');
+
+      release.fulfill();
+      await held;
+      await leaving;
+      await visiting;
+      assert.dom('[data-test-pet-isolated="Mango"]').exists();
+    } finally {
+      network.virtualNetwork.unmount(holdRequest);
+      start.remove();
+      end.remove();
+      storedPage.remove();
+    }
+  });
+
+  module("with a not-found card in the realm's config", function (hooks) {
+    hooks.beforeEach(function (this) {
+      useHostModeService(this, StubNotFoundCardHostModeService);
+    });
+
+    test("a path that holds no card shows the realm's not-found card", async function (assert) {
+      await visit('/test/products/agsdshjdshj');
+
+      await waitFor('[data-test-host-mode-not-found-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-not-found-card="${testHostModeRealmURL}site-not-found"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-site-not-found]')
+        .containsText('That page is not on this site.');
+      assert.strictEqual(
+        currentURL(),
+        '/test/products/agsdshjdshj',
+        'the address stays the one the visitor opened',
+      );
+      assert.false(
+        getPageTitle().startsWith('Card not found'),
+        `the title is not the platform's (${getPageTitle()})`,
+      );
+      assert
+        .dom('[data-test-host-mode-404]')
+        .doesNotExist("the platform's not-found page does not show");
+    });
+
+    test("a stacked card that is not found keeps the platform's not-found view", async function (assert) {
+      let missingCardId = `${testHostModeRealmURL}Pet/nobody`;
+      let hostModeStackValue = encodeURIComponent(
+        JSON.stringify([missingCardId]),
+      );
+      await visit(`/test/Pet/mango.json?hostModeStack=${hostModeStackValue}`);
+
+      let stackItem = `[data-test-host-mode-stack-item="${missingCardId}"]`;
+      await waitFor(`${stackItem} [data-test-host-mode-404]`);
+      assert.dom(`${stackItem} [data-test-host-mode-404]`).exists();
+      assert
+        .dom('[data-test-host-mode-not-found-card]')
+        .doesNotExist("the realm's not-found card is only for the page");
+    });
+  });
+
+  module("with an error card in the realm's config", function (hooks) {
+    hooks.beforeEach(function (this) {
+      useHostModeService(this, StubErrorCardHostModeService);
+    });
+
+    test("a card that fails to render shows the realm's error card", async function (assert) {
+      await visit('/test/BrokenCard/broken.json');
+
+      await waitFor('[data-test-host-mode-error-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-error-card="${testHostModeRealmURL}site-error"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-site-error]')
+        .containsText('This page did not load.');
+      assert.strictEqual(
+        currentURL(),
+        '/test/BrokenCard/broken.json',
+        'the address stays the one the visitor opened',
+      );
+      assert.false(
+        getPageTitle().startsWith('Error rendering'),
+        `the title is not the platform's (${getPageTitle()})`,
+      );
+      assert
+        .dom('[data-test-card-error]')
+        .doesNotExist("the platform's error view does not show");
+    });
+
+    // The realm's document for a card reports the card's current render
+    // error next to the card's data. The test realm records a template that
+    // throws as an index error, so the store's report is set here.
+    test("a card that loads while its render is recorded as failed shows the realm's error card", async function (assert) {
+      let store = getService('store') as StoreService;
+      let mangoId = `${testHostModeRealmURL}Pet/mango`;
+      let peekRenderError = store.peekRenderError.bind(store);
+      store.peekRenderError = (id: string) =>
+        id.replace(/\.json$/, '') === mangoId
+          ? { status: 500, message: 'the template failed' }
+          : peekRenderError(id);
+
+      await visit('/test/Pet/mango.json');
+
+      await waitFor('[data-test-host-mode-error-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-error-card="${testHostModeRealmURL}site-error"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-host-mode-card]')
+        .doesNotExist('the failed card does not render in its place');
+      assert.strictEqual(currentURL(), '/test/Pet/mango.json');
+    });
+
+    test("a path that holds no card keeps the platform's not-found view", async function (assert) {
+      await visit('/test/Pet/nobody.json');
+
+      await waitFor('[data-test-host-mode-404]');
+      assert
+        .dom('[data-test-host-mode-error-card]')
+        .doesNotExist('the error card is not the 404 page');
+    });
+
+    test("a stacked card that fails keeps the platform's error view", async function (assert) {
+      let brokenCardId = `${testHostModeRealmURL}BrokenCard/broken`;
+      let hostModeStackValue = encodeURIComponent(
+        JSON.stringify([brokenCardId]),
+      );
+      await visit(`/test/Pet/mango.json?hostModeStack=${hostModeStackValue}`);
+
+      let stackItem = `[data-test-host-mode-stack-item="${brokenCardId}"]`;
+      await waitFor(`${stackItem} [data-test-card-error]`);
+      assert
+        .dom('[data-test-host-mode-error-card]')
+        .doesNotExist("the realm's error card is only for the page");
+    });
   });
 
   module('with redirect routing rules', function (hooks) {
@@ -2193,6 +2564,14 @@ module('Acceptance | host mode tests', function (hooks) {
       let searches = () => lookups.filter((l) => l.endsWith('_search')).length;
       let pageURL: string;
 
+      hooks.before(function () {
+        withLinkPage = true;
+      });
+
+      hooks.after(function () {
+        withLinkPage = false;
+      });
+
       hooks.beforeEach(async function () {
         leftToBrowser = [];
         globalThis.addEventListener('click', stopNavigation);
@@ -2284,6 +2663,25 @@ module('Acceptance | host mode tests', function (hooks) {
         assert.strictEqual(currentURL(), '/test/by-name/Mango');
         assert.strictEqual(searches(), 1, 'the route searched once');
         assert.deepEqual(leftToBrowser, []);
+      });
+
+      test('a page that simulates host mode takes a link on its own origin as a link to the site', async function (assert) {
+        // Host submode's preview serves the site on the app's origin with
+        // `?hostModeOrigin=`, so a link the page resolves against itself
+        // lands on the app's origin.
+        Object.defineProperty(
+          getService('host-mode-service'),
+          'simulatingHostMode',
+          {
+            get: () => true,
+          },
+        );
+
+        await click(link('relative'));
+
+        assert.dom(mango).exists();
+        assert.deepEqual(leftToBrowser, [], 'the app took the click');
+        assert.strictEqual(window.location.href, pageURL, 'no page load');
       });
 
       test("a link written by hand to a routed link's address opens the same card", async function (assert) {

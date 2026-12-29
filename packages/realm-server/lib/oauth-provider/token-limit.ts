@@ -2,9 +2,14 @@
 // sees a request.
 //
 // - Per grant: every code and refresh exchange counts against the grant it
-//   names. A connection refreshes about every 10 minutes, so the default
-//   allows ten times that. Not per address or per client: a hosted client
-//   refreshes every user's tokens from a few server addresses.
+//   names. The default bucket has the shape of the MCP server's bucket for a
+//   connection's tool calls (`rate.call` in `@cardstack/mcp-server`'s
+//   `limits.ts`): 60 at once, refilling one a second. Some clients, ChatGPT
+//   among them, refresh before every tool call, however new their access
+//   token, so a refresh is refused no sooner than the tool call it comes
+//   with would be, except within a second of connecting, while the token the
+//   code exchange took refills. Not per address or per client: a hosted
+//   client refreshes every user's tokens from a few server addresses.
 // - Failed attempts, for requests that name no code or refresh token the
 //   provider issued to the client they name, name a code without the
 //   verifier its PKCE challenge needs or with another redirect URI, don't
@@ -76,7 +81,7 @@ import {
 import { browserOriginAllowed } from './client-cors.ts';
 import { clientIdForLogs } from './client-metadata-document.ts';
 import { logOAuthEvent, networkOf, pseudonym } from './events.ts';
-import { endGrant } from './grants.ts';
+import { endGrant, grantParties, logReuse } from './grants.ts';
 import {
   callerNetwork,
   compareNetworks,
@@ -114,7 +119,7 @@ export interface TokenLimit {
 }
 
 export const DEFAULT_TOKEN_LIMIT: TokenLimit = Object.freeze({
-  perGrant: Object.freeze({ requests: 60, windowSeconds: 3600 }),
+  perGrant: Object.freeze({ requests: 60, windowSeconds: 60 }),
   failures: Object.freeze({
     perAddress: Object.freeze({ requests: 60, windowSeconds: 600 }),
     perNetwork: Object.freeze({ requests: 300, windowSeconds: 600 }),
@@ -126,7 +131,7 @@ export const DEFAULT_TOKEN_LIMIT: TokenLimit = Object.freeze({
 // Comma-separated named parts, each optional, with the default for any left
 // out: `grant` as `requests/windowSeconds`, and the failures limit's parts as
 // `parseCallerLimit` reads them, for example
-// `grant=60/3600,address=60/600,network=300/600,all=3000/600,alert=1500`.
+// `grant=60/60,address=60/600,network=300/600,all=3000/600,alert=1500`.
 // Undefined when a part is unknown, repeated or malformed.
 export function parseTokenLimit(spec: string): TokenLimit | undefined {
   let perGrant: AnonymousRateLimit = DEFAULT_TOKEN_LIMIT.perGrant;
@@ -173,6 +178,7 @@ export function tokenLimitFormat(): string {
 export function failureAlert(limit: TokenLimit): CallerLimitAlert {
   return new CallerLimitAlert(
     limit.failures,
+    'failed-token-requests',
     ({ overall, alertAfter }) =>
       `more than ${alertAfter} failed OAuth token or revocation requests within ${overall.windowSeconds} seconds; ` +
       `they are refused for everyone at ${overall.requests}`,
@@ -274,16 +280,11 @@ export function tokenHandler({
       if (!taken.admitted) {
         if (exchange.reused) {
           // What the library does with a reuse it sees.
-          logOAuthEvent(
-            'info',
-            {
-              event: 'reuse',
-              what:
-                exchange.what === 'code' ? 'authorization code' : exchange.what,
-              grant: pseudonym(exchange.grantId),
-              network: networkOf(ctxt),
-            },
-            `${exchange.what} reused`,
+          await logReuse(
+            dbAdapter,
+            exchange.what === 'code' ? 'authorization code' : exchange.what,
+            exchange.grantId,
+            networkOf(ctxt),
           );
           await endGrant(dbAdapter, exchange.grantId, 'reuse');
           return answer(400, {
@@ -313,6 +314,7 @@ export function tokenHandler({
         );
         if (refusesNetworkMatch(networkCheck, match)) {
           let clientId = param('client_id')!;
+          let parties = await grantParties(dbAdapter, exchange.grantId);
           await endGrant(dbAdapter, exchange.grantId, 'network');
           // A caller with no failures left is answered 429 by `charge`,
           // which logs it; its grant is ended all the same.
@@ -327,6 +329,8 @@ export function tokenHandler({
               client: clientIdForLogs(clientId),
               network: networkOf(ctxt),
               networkMatch: match,
+              grant: pseudonym(exchange.grantId),
+              user: parties?.user,
             },
             `token refused: invalid_grant, client ${clientId}, network ${match}`,
           );

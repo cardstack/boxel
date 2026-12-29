@@ -13,7 +13,10 @@ const {
   writeJSONSync,
 } = fsExtra;
 import { dirSync } from 'tmp';
-import { TRANSPILER_PACKAGES } from '@cardstack/runtime-common/transpile';
+import {
+  TRANSPILER_PACKAGES,
+  TRANSPILER_SOURCE_FILES,
+} from '@cardstack/runtime-common/transpile';
 import {
   SELF_CONTAINED_PACKAGES,
   transpilerIdentity,
@@ -201,6 +204,29 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('changes when a transpiler source file in runtime-common changes', function (assert) {
+      let root = dirSync({ unsafeCleanup: true }).name;
+      let app = join(root, 'app');
+      let plugin = installStorePackage(root, 'plugin@1.0.0', 'plugin');
+      linkInto(app, 'plugin', plugin);
+      let source = join(root, 'loader-plugin.ts');
+      writeFileSync(source, 'export const version = 1;');
+
+      let identity = () =>
+        transpilerIdentity({
+          fromDir: app,
+          packages: ['plugin'],
+          sourceFiles: [source],
+        });
+      let before = identity();
+      writeFileSync(source, 'export const version = 2;');
+      assert.notStrictEqual(
+        identity(),
+        before,
+        'editing the source changes it, with the packages unchanged',
+      );
+    });
+
     test('records a dependency that is not installed, and refuses a listed package that is not installed', function (assert) {
       let root = dirSync({ unsafeCleanup: true }).name;
       let app = join(root, 'app');
@@ -237,6 +263,11 @@ module(basename(import.meta.filename), function () {
           `${name}, which ${basename(file)} loads, is in TRANSPILER_PACKAGES`,
         );
       }
+      assert.deepEqual(
+        [...files].map((file) => basename(file)).sort(),
+        [...TRANSPILER_SOURCE_FILES].sort(),
+        'TRANSPILER_SOURCE_FILES lists transpile.ts and every file it loads',
+      );
     });
 
     test('leaves out only the dependencies of packages whose transpiler code imports nothing', function (assert) {

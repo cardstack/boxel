@@ -3,6 +3,7 @@ import type {
   Expression,
   Querier,
   RealmResourceIdentifier,
+  VirtualNetwork,
 } from '@cardstack/runtime-common';
 import {
   addExplicitParens,
@@ -17,6 +18,7 @@ import { forgetDeletedReadRealm } from '@cardstack/runtime-common/automations';
 import { forgetDeletedRealmCommits } from '@cardstack/runtime-common/run-overlay';
 import { indexingConcurrencyGroup } from '@cardstack/runtime-common/jobs/indexing';
 import { prerenderHtmlConcurrencyGroup } from '@cardstack/runtime-common/jobs/prerender-html';
+import { shadowIndexConcurrencyGroup } from '@cardstack/runtime-common/jobs/shadow-index';
 import { laneFamilyPredicate } from '@cardstack/runtime-common/jobs/lane-family';
 import fsExtra from 'fs-extra';
 const { pathExistsSync, readdirSync, removeSync } = fsExtra;
@@ -60,6 +62,43 @@ export function collectAllFilePaths(realmPath: string): string[] {
   return allPaths;
 }
 
+// Deletes the realm's `module_transpile_cache` rows for files that are no
+// longer in `realmPath`. A republish swaps in the new files as a whole, which
+// reports no file as removed, and the full reindex after it keeps the realm's
+// rows (see `Realm#dropAllTranspiledModuleCacheEntries`), so a module the new
+// files leave out would keep its compiled code in the table. A row for a file
+// that is gone is never served, as no validator is built for it, so a plain
+// DELETE is safe here where a changed file needs a tombstone.
+export async function removeTranspiledModulesOfMissingFiles(args: {
+  dbAdapter: DBAdapter;
+  realmURL: string;
+  realmPath: string;
+}): Promise<void> {
+  let { dbAdapter, realmURL, realmPath } = args;
+  let q = dbAdapterQuerier(dbAdapter);
+  let present = new Set(
+    collectAllFilePaths(realmPath).map((path) => new URL(path, realmURL).href),
+  );
+  let rows = (await q([
+    `SELECT canonical_path FROM module_transpile_cache WHERE realm_url =`,
+    param(realmURL),
+  ])) as { canonical_path: string }[];
+  let missing = rows
+    .map(({ canonical_path }) => canonical_path)
+    .filter((path) => !present.has(path));
+  if (missing.length === 0) {
+    return;
+  }
+  await q([
+    `DELETE FROM module_transpile_cache WHERE realm_url =`,
+    param(realmURL),
+    `AND canonical_path IN`,
+    ...(addExplicitParens(
+      separatedByCommas(missing.map((path) => [param(path)])),
+    ) as Expression),
+  ]);
+}
+
 // Phase 3 PR 2: handlers stop touching mount state. This util is a
 // pure FS removal — `rm -rf` against the realm directory. The realm-
 // registry DELETE that the caller performs in the same transaction
@@ -87,17 +126,23 @@ export async function removeRealmDatabaseArtifacts(args: {
   dbAdapter: DBAdapter;
   realmURL: string;
   querier?: Querier;
+  // Spells the realm as automation rows and snapshots name it, which can
+  // differ from the URL it is served at.
+  virtualNetwork: Pick<VirtualNetwork, 'unresolveURL'>;
 }): Promise<RealmResourceIdentifier[]> {
-  let { dbAdapter, realmURL, querier } = args;
+  let { dbAdapter, realmURL, querier, virtualNetwork } = args;
+  let realmId = ri(virtualNetwork.unresolveURL(realmURL));
   let q = querier ?? dbAdapterQuerier(dbAdapter);
-  // Both of the realm's job lane families must be drained, every lane of
+  // Each of the realm's job lane families must be drained, every lane of
   // each: a surviving prerender_html job would run against whatever realm
   // later occupies this URL and stamp this realm's (higher) generation into
   // its prerendered_html rows, silently pinning them against the monotonic
-  // swap guard until the new realm's generation catches up.
+  // swap guard until the new realm's generation catches up. The realm's
+  // shadow_index jobs go too, since nothing is left for them to check.
   for (let laneFamily of [
     indexingConcurrencyGroup(realmURL),
     prerenderHtmlConcurrencyGroup(realmURL),
+    shadowIndexConcurrencyGroup(realmURL),
   ]) {
     let cancelled = await cancelRunningJobsInLaneFamily(
       dbAdapter,
@@ -137,6 +182,13 @@ export async function removeRealmDatabaseArtifacts(args: {
     ]);
   }
   await q([`DELETE FROM modules WHERE resolved_realm_url =`, param(realmURL)]);
+  // A full reindex keeps these rows (see
+  // `Realm#dropAllTranspiledModuleCacheEntries`), so without this a deleted
+  // realm's compiled code would stay in the table.
+  await q([
+    `DELETE FROM module_transpile_cache WHERE realm_url =`,
+    param(realmURL),
+  ]);
   await q([
     `DELETE FROM boxel_index_pending WHERE realm_url =`,
     param(realmURL),
@@ -160,6 +212,11 @@ export async function removeRealmDatabaseArtifacts(args: {
     `DELETE FROM realm_index_commits WHERE realm_url =`,
     param(realmURL),
   ]);
+  await q([`DELETE FROM shadow_index WHERE realm_url =`, param(realmURL)]);
+  await q([
+    `DELETE FROM shadow_definitions WHERE realm_url =`,
+    param(realmURL),
+  ]);
   await q([`DELETE FROM realm_file_meta WHERE realm_url =`, param(realmURL)]);
   await q([`DELETE FROM realm_metadata WHERE url =`, param(realmURL)]);
   // A deleted realm's shares serve no one, and kept, they would resume for a
@@ -172,12 +229,12 @@ export async function removeRealmDatabaseArtifacts(args: {
   // Its automation runs too: a run is found by its automation, trigger and
   // slot, so a realm later made at the same URL would otherwise find the
   // deleted realm's finished run where it means to start a new one.
-  await q([`DELETE FROM automation_runs WHERE realm =`, param(realmURL)]);
+  await q([`DELETE FROM automation_runs WHERE realm =`, param(realmId)]);
   // And its switched-on automations, so a realm later made at the same URL
   // starts with none on, paid for by no one.
   let removedAutomations = (await q([
     `DELETE FROM automations WHERE realm =`,
-    param(realmURL),
+    param(realmId),
     `RETURNING automation_id`,
   ])) as { automation_id: string }[];
   // And their history of changes, which outlives an automation switched off
@@ -198,7 +255,7 @@ export async function removeRealmDatabaseArtifacts(args: {
   await q([`DELETE FROM automation_files WHERE realm_url =`, param(realmURL)]);
   await q([
     `DELETE FROM automation_storage_days WHERE realm =`,
-    param(realmURL),
+    param(realmId),
   ]);
   // And the realm from every decided commit of a run in another realm that
   // hasn't written it yet, with the files those runs staged for it, so the
@@ -208,5 +265,5 @@ export async function removeRealmDatabaseArtifacts(args: {
   // And the realm from the snapshots of the automations in other realms whose
   // runs read it, so a realm later made at the same URL isn't read by an
   // automation whose payer agreed to reading this one.
-  return await forgetDeletedReadRealm(q, ri(realmURL));
+  return await forgetDeletedReadRealm(q, realmId);
 }

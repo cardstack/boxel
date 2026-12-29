@@ -386,6 +386,22 @@ module(basename(import.meta.filename), function () {
       assert.true(error.detail?.includes('no "query" filter'), error.detail);
     });
 
+    test('a target whose query nests too deep to walk is refused', async function (assert) {
+      // Deep enough that finding the target by recursion overflows the stack.
+      let query: Record<string, unknown> = { eq: { 'item.status': 'open' } };
+      for (let i = 0; i < 50000; i++) {
+        query = { not: query };
+      }
+      let error = await refusal(() =>
+        parse(invoke({ 'boxel:target': { query } })),
+      );
+      assert.strictEqual(error.status, 400);
+      assert.true(
+        error.detail?.includes('nests more than 64 levels deep'),
+        error.detail,
+      );
+    });
+
     test('a target carrying a member the realm does not read is refused', async function (assert) {
       // `expects` for `expect` is the typo that matters: read past, it would
       // leave the entry quietly demanding exactly one match.

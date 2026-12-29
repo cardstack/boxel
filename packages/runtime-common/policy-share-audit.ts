@@ -113,14 +113,22 @@ export interface PolicyAuditOptions {
   oauthCaller?: true;
 }
 
-export function policyAuditOptionsFor(
-  request: Request,
+// The confirmation a request's headers carry, if any.
+export function policyAuditConfirmation(headers: {
+  get(name: string): string | null;
+}): string | null {
+  return headers.get(POLICY_AUDIT_CONFIRMATION_HEADER)?.trim() || null;
+}
+
+// What a write that may change a policy carries, from the confirmation its
+// call sent (`policyAuditConfirmation`).
+export function policyAuditOptions(
+  confirmation: string | null,
   actor: string | null | undefined,
   { oauthCaller = false }: { oauthCaller?: boolean } = {},
 ): PolicyAuditOptions {
   return {
-    confirmation:
-      request.headers.get(POLICY_AUDIT_CONFIRMATION_HEADER)?.trim() || null,
+    confirmation,
     actor: actor ?? null,
     ...(oauthCaller ? { oauthCaller: true as const } : {}),
   };

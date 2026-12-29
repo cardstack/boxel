@@ -155,4 +155,11 @@ describe('describeViolations (publishability gate message)', () => {
     expect(message).toContain('https://realm/test/4');
     expect(message).not.toContain('https://realm/test/5');
   });
+
+  it('says a report answered while the realm was indexing is not decided yet', () => {
+    let message = describeViolations([], ['index-pending']);
+    expect(message).toContain('still indexing');
+    expect(message).not.toContain('--force');
+    expect(message).not.toContain('violation');
+  });
 });

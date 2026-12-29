@@ -431,6 +431,7 @@ export function parseSearchQuery(
   } catch (err) {
     throw new Error(
       `Invalid JSON in --query: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
     );
   }
 

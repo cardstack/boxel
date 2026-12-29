@@ -114,6 +114,19 @@ export const legacyRenderTimeout: SerializedError = {
   message: 'Render timed-out after 60000 ms',
   additionalErrors: null,
 };
+// A refusal of the render's expired session as a row stored it before the
+// `sessionExpired` marker.
+export const legacySessionExpiry: SerializedError = {
+  status: 401,
+  title: 'Unauthorized',
+  message: 'unable to fetch http://test-realm/test/note: Token expired',
+  additionalErrors: null,
+};
+// The same for a session that was revoked.
+export const legacySessionRevocation: SerializedError = {
+  ...legacySessionExpiry,
+  message: 'unable to fetch http://test-realm/test/note: Session revoked',
+};
 // A card whose template throws.
 export const genuineError: SerializedError = {
   status: 500,
@@ -219,6 +232,22 @@ export interface TransientRenderFixture {
   dropRenderings(name: string): Promise<void>;
 }
 
+// Records a pass's job as the queue leaves it once the pass has finished. The
+// sweep reads a row whose failing job is gone as past its retries, as the
+// job-queue cleanup leaves it, so a test's failures need their job. Its args
+// name no URL, so the sweep doesn't count it as a retry that died.
+export async function recordFinishedPass(
+  adapter: PgAdapter,
+  jobId: number,
+  jobType: 'incremental-index' | 'prerender_html',
+): Promise<void> {
+  await adapter.execute(
+    `INSERT INTO jobs (id, job_type, args, status, timeout, finished_at)
+       VALUES ($1, $2, '{}'::jsonb, 'resolved', 60, NOW())`,
+    { bind: [jobId, jobType] },
+  );
+}
+
 export function setupTransientRenderFixture(
   hooks: NestedHooks,
 ): TransientRenderFixture {
@@ -268,11 +297,10 @@ export function setupTransientRenderFixture(
     await closeTestPgAdapter(adapter);
   });
 
-  async function age(ageMs: number | undefined) {
+  // Without an age, a day: past every backoff.
+  async function age(ageMs = 24 * 60 * 60 * 1000) {
     await adapter.execute(
-      ageMs === undefined
-        ? `UPDATE prerendered_html SET rendered_at = 0`
-        : `UPDATE prerendered_html SET rendered_at = (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - ${ageMs}`,
+      `UPDATE prerendered_html SET rendered_at = (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - ${ageMs}`,
     );
   }
 
@@ -291,6 +319,7 @@ export function setupTransientRenderFixture(
         `SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM jobs`,
       )) as { next_id: number | string }[];
       jobId = Math.max(jobId, Number(next_id));
+      let passJobId = jobId++;
       await runPrerenderHtmlPass({
         realmURL: new URL(testRealm),
         changes: names.map((name) => ({
@@ -306,9 +335,9 @@ export function setupTransientRenderFixture(
         virtualNetwork,
         reader: stubReader(),
         prerenderer: stubPrerenderer(outcomes),
-        auth: 'test-auth',
+        auth: () => 'test-auth',
         jobInfo: {
-          jobId: jobId++,
+          jobId: passJobId,
           reservationId: 1,
           priority: 0,
           queueWaitMs: null,
@@ -317,6 +346,7 @@ export function setupTransientRenderFixture(
         },
         dbAdapter: adapter,
       });
+      await recordFinishedPass(adapter, passJobId, 'prerender_html');
     },
     async search() {
       let { results } = await engine.search(

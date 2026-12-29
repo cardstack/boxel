@@ -826,6 +826,20 @@ module('Acceptance | automation edit format', function (hooks) {
     }
   });
 
+  test('a run may save at most 10,000 files', async function (assert) {
+    await openEdit();
+    let limits = section('Limits');
+    assert.strictEqual(
+      messageOf('Saves', limits),
+      'Files and cards a run may create or change, up to 10,000',
+    );
+    await fillIn(inputOf('Saves', limits), '50000');
+    await waitForSave(
+      (d) => d.attributes.caps.writes === 10_000,
+      'a higher limit, which Boxel would refuse at switch-on, becomes 10,000',
+    );
+  });
+
   test('an empty run limit is an error, and one credit limit is enough', async function (assert) {
     await openEdit();
     let limits = section('Limits');

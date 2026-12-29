@@ -1951,7 +1951,7 @@ module(basename(import.meta.filename), function () {
         virtualNetwork,
         reader: stubReader(new Map([[cardURL, cardJSON]])),
         prerenderer,
-        auth: 'test-auth',
+        auth: () => 'test-auth',
         jobInfo: jobInfo(),
       });
 
@@ -2546,11 +2546,40 @@ module(basename(import.meta.filename), function () {
           virtualNetwork,
           reader: stubReader(new Map([[cardURL, cardSource]])),
           prerenderer: visitRecordingPrerenderer(opts.visited),
-          auth: 'test-auth',
+          auth: () => 'test-auth',
           jobInfo: jobInfo(),
           dbAdapter: adapter,
         };
       }
+
+      test('each visit renders with the sessions current when it starts', async function (assert) {
+        let otherURL = `${testRealm}other-card.json`;
+        let args = passArgs({ spawningIndexPasses: [], visited: [] });
+        let asked = 0;
+        let used: string[] = [];
+        await runPrerenderHtmlPass({
+          ...args,
+          changes: [
+            ...args.changes,
+            { url: otherURL, operation: 'update' as const },
+          ],
+          reader: stubReader(
+            new Map([
+              [cardURL, cardSource],
+              [otherURL, cardSource],
+            ]),
+          ),
+          auth: () => `sessions-${++asked}`,
+          prerenderer: {
+            ...args.prerenderer,
+            async prerenderVisit(visit) {
+              used.push(visit.auth);
+              return await args.prerenderer.prerenderVisit(visit);
+            },
+          },
+        });
+        assert.deepEqual(used, ['sessions-1', 'sessions-2']);
+      });
 
       test("a peer's commit does not release the visits; the spawning pass's commit does", async function (assert) {
         await commitIndexPass({
@@ -2916,7 +2945,7 @@ module(basename(import.meta.filename), function () {
             ]),
           ),
           prerenderer: abortingPrerenderer('mango'),
-          auth: 'test-auth',
+          auth: () => 'test-auth',
           jobInfo: jobInfo(),
         });
 
@@ -2992,7 +3021,7 @@ module(basename(import.meta.filename), function () {
           // Every visit fails: there is no last-known-good rendering to
           // protect, so instance-ness comes from re-parsing the source.
           prerenderer: abortingPrerenderer(''),
-          auth: 'test-auth',
+          auth: () => 'test-auth',
           jobInfo: jobInfo(),
         });
 
@@ -3037,7 +3066,7 @@ module(basename(import.meta.filename), function () {
           virtualNetwork,
           reader: stubReader(new Map([[url, '{"hello":"world"}']])),
           prerenderer: abortingPrerenderer('mango'),
-          auth: 'test-auth',
+          auth: () => 'test-auth',
           jobInfo: jobInfo(),
         });
 
@@ -3079,7 +3108,7 @@ module(basename(import.meta.filename), function () {
           virtualNetwork,
           reader: stubReader(new Map([[url, cardJSON()]])),
           prerenderer,
-          auth: 'test-auth',
+          auth: () => 'test-auth',
           jobInfo: jobInfo(),
         });
 
@@ -3208,7 +3237,7 @@ module(basename(import.meta.filename), function () {
           virtualNetwork,
           reader,
           prerenderer: fileRenderingPrerenderer,
-          auth: 'test-auth',
+          auth: () => 'test-auth',
           jobInfo: jobInfo(),
           writtenFileRereadDelaysMs: rereadDelaysMs,
         };
@@ -3414,7 +3443,7 @@ module(basename(import.meta.filename), function () {
             ]),
           ),
           prerenderer: scopeRecordingPrerenderer(scopes),
-          auth: 'test-auth',
+          auth: () => 'test-auth',
           jobInfo: opts.info,
         });
         return scopes;
@@ -3609,7 +3638,7 @@ module(basename(import.meta.filename), function () {
           virtualNetwork,
           reader: stubReader(new Map([[url, source]])),
           prerenderer: cardSourceRecordingPrerenderer(recorded),
-          auth: 'test-auth',
+          auth: () => 'test-auth',
           jobInfo: jobInfo(),
         });
         return recorded;
@@ -3720,7 +3749,7 @@ module(basename(import.meta.filename), function () {
             ]),
           ),
           prerenderer: stubPrerenderer((url) => visited.push(url)),
-          auth: 'test-auth',
+          auth: () => 'test-auth',
           jobInfo: info,
           onProgress: (event) => events.push(event),
           ...noPreWarmDeps,
@@ -3783,7 +3812,7 @@ module(basename(import.meta.filename), function () {
           virtualNetwork,
           reader: stubReader(new Map([[`${testRealm}a.txt`, 'alpha']])),
           prerenderer,
-          auth: 'test-auth',
+          auth: () => 'test-auth',
           jobInfo: jobInfo(),
           onProgress: (event) => events.push(event),
           ...noPreWarmDeps,

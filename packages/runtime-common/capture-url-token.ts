@@ -59,7 +59,7 @@ export const CAPTURE_URL_TOKEN_SCOPE = 'read-capture';
  * family-specific suffix, never the bare seed.
  *
  * The bare seed is the realm-server's session key. `jwtMiddleware` and
- * `multiRealmAuthorization` authenticate a bearer by verifying its signature
+ * `identifyFederatedCaller` authenticate a bearer by verifying its signature
  * against that seed and checking session revocation — they read no `scope`
  * and require no particular claims — so a capture token signed with it would
  * be a full realm-server session (`/_user`, `/_create-realm`,

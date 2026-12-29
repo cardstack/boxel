@@ -21,11 +21,11 @@ import MarkdownField from './markdown';
 import {
   FieldContainer,
   Pill,
-  RealmIcon,
   BoxelInput,
   BoxelButton,
   BasicFitted,
 } from '@cardstack/boxel-ui/components';
+import RealmIcon from '@cardstack/boxel-host/components/realm-icon';
 import {
   getMenuItems,
   codeRefWithAbsoluteIdentifier,

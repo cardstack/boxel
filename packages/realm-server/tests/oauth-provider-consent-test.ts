@@ -428,7 +428,7 @@ module(basename(import.meta.filename), function (hooks) {
         ),
         [
           'See the cards and files in your workspaces.',
-          'Create, change and delete cards and files, upload files, and create workspaces.',
+          'Create, change and delete cards and files, upload files, create workspaces, and run actions cards offer.',
         ],
         "the /mcp scopes' consent sentences",
       );

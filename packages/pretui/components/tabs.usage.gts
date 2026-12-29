@@ -1,8 +1,9 @@
 // Pretui — Tabs usage page.
 import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
+import { uniqueId } from '@ember/helper';
 import { FreestyleUsage } from './freestyle-usage';
-import { Tabs } from './tabs';
+import { Tabs, tabIdFor } from './tabs';
 
 // ── Tabs ← tabbed-header/usage.gts ───────────────────────────────────────
 
@@ -21,6 +22,22 @@ const TAB_IDS = [
   'sample-apps',
   'favorites',
 ];
+const PANEL_OPTIONS = [
+  { value: 'overview', label: 'Overview' },
+  { value: 'activity', label: 'Activity' },
+  { value: 'settings', label: 'Settings' },
+];
+const PANEL_TITLE = 'Tabs in a header, with a panel you render';
+const PANEL_USAGE = `<header>
+  <h3>Project</h3>
+  <Tabs @options={{this.options}} @value={{this.active}}
+    @onValueChange={{this.select}} @panelId={{this.panelId}}
+    @label='Project' @overflow='scroll' />
+</header>
+<section role='tabpanel' id={{this.panelId}}
+  aria-labelledby={{tabIdFor this.panelId this.active}} tabindex='0'>
+  …
+</section>`;
 
 // Dropped knobs: headerTitle / headerIcon / sideContent (Tabs has no title
 // row — pair with Toolbar for that); headerBackgroundColor (color comes from
@@ -36,6 +53,8 @@ export class TabsUsage extends GlimmerComponent {
   get overflowArg(): 'scroll' | undefined {
     return this.overflow === 'scroll' ? 'scroll' : undefined;
   }
+  @tracked active = 'overview';
+  select = (v: string) => (this.active = v);
   get usage() {
     let overflow = this.overflowArg ? ` @overflow='${this.overflowArg}'` : '';
     return `<Tabs @options={{this.options}} @defaultValue='${this.defaultValue}' @label='${this.label}'${overflow}>
@@ -93,6 +112,11 @@ export class TabsUsage extends GlimmerComponent {
           @options={{OVERFLOW_OPTIONS}}
           @onInput={{this.setOverflow}}
         />
+        <Args.String
+          @name='panelId'
+          @description='Id of a tab panel you render elsewhere on the page; every tab points aria-controls at it. Label that panel from the active tab with the exported tabIdFor(panelId, value). With a block, it names the panel Tabs renders.'
+          @hideControls={{true}}
+        />
         <Args.Action
           @name='onValueChange'
           @description='Action to be called when a tab is clicked; receives the picked value.'
@@ -104,6 +128,44 @@ export class TabsUsage extends GlimmerComponent {
         />
       </:api>
     </FreestyleUsage>
+    {{! FreestyleUsage leaves @name to the page header, so the second
+        example's title is ours to render }}
+    <h2 class='tabs-usage-title'>{{PANEL_TITLE}}</h2>
+    <FreestyleUsage
+      @name={{PANEL_TITLE}}
+      @description='The tabs sit in a header and switch a content area rendered elsewhere. @panelId points every tab’s aria-controls at that area, and tabIdFor labels it from the active tab, so a screen reader announces which tab it belongs to. Give the panel an id unique on the page, and keep it next after the tab list in focus order.'
+      @source={{PANEL_USAGE}}
+    >
+      <:example>
+        {{! the viewport's grid and breakpoint modes render the example more
+            than once, so each copy needs its own panel id }}
+        {{#let (uniqueId) as |panelId|}}
+          <div class='tabs-host'>
+            <header class='tabs-header'>
+              <h3 class='tabs-title'>Project</h3>
+              <Tabs
+                @options={{PANEL_OPTIONS}}
+                @value={{this.active}}
+                @onValueChange={{this.select}}
+                @panelId={{panelId}}
+                @label='Project'
+                @overflow='scroll'
+              />
+            </header>
+            <section
+              role='tabpanel'
+              id={{panelId}}
+              aria-labelledby={{tabIdFor panelId this.active}}
+              tabindex='0'
+              class='tabs-panel'
+            >
+              <p class='tabs-note'>Showing
+                <b>{{this.active}}</b>, rendered outside Tabs.</p>
+            </section>
+          </div>
+        {{/let}}
+      </:example>
+    </FreestyleUsage>
     <style scoped>
       .tabs-host {
         width: 100%;
@@ -113,6 +175,24 @@ export class TabsUsage extends GlimmerComponent {
         margin: 0;
         font-size: var(--text-ui-md, 12.5px);
         color: var(--muted-foreground);
+      }
+      .tabs-usage-title {
+        margin: var(--boxel-sp-xl) 0 var(--boxel-sp-xs);
+      }
+      .tabs-header {
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-xs);
+      }
+      .tabs-title {
+        font-size: var(--boxel-font-size-sm);
+        font-weight: 600;
+      }
+      .tabs-panel {
+        margin-top: var(--boxel-sp);
+        padding: var(--boxel-sp);
+        border: 1px solid var(--border);
+        border-radius: var(--boxel-border-radius);
       }
       .tabs-note b {
         color: var(--foreground);

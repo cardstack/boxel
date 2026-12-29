@@ -143,7 +143,7 @@ export async function fetchRealmPermissions(
 }
 
 /**
- * One user's effective permissions in one realm — what `Realm#checkPermission`
+ * One user's effective permissions in one realm — what `Realm#decide`
  * will compute for them, so this is the set to mint a session token from.
  *
  * Needs only the database and the paired homeserver's server name, so it
@@ -584,17 +584,22 @@ export async function fetchUserPermissions(
 export interface ReachableRealm {
   url: string;
   archived: boolean;
+  // What the user may do there: the permissions the realm enforces for them
+  // (`effectiveRealmPermissions`), or, in an archived realm, their own row's,
+  // which apply once it is restored. The user's, not a credential's: a
+  // caller whose credential caps them holds them to its ceiling itself.
+  actions: RealmAction[];
 }
 
 // Which of `realmURLs` the user can still open on this realm server, in the
-// order given, each marked archived or not. A realm counts while the
-// permissions it enforces for the user (`effectiveRealmPermissions`: their
-// own row, `*` and `users`) include read or write. An archived realm is
-// sealed, so it counts only for a user whose own row can write it, who may
-// restore it, as `fetchArchivedRealmsForAdministrator` decides. Published
-// snapshots don't count, and nor does a realm with no permission rows here:
-// one that was deleted, which loses them all, or one another realm server
-// serves.
+// order given, each marked archived or not and with what the user may do
+// there. A realm counts while the permissions it enforces for the user
+// (`effectiveRealmPermissions`: their own row, `*` and `users`) include read
+// or write. An archived realm is sealed, so it counts only for a user whose
+// own row can write it, who may restore it, as
+// `fetchArchivedRealmsForAdministrator` decides. Published snapshots don't
+// count, and nor does a realm with no permission rows here: one that was
+// deleted, which loses them all, or one another realm server serves.
 export async function fetchReachableRealms(
   dbAdapter: DBAdapter,
   {
@@ -653,8 +658,9 @@ export async function fetchReachableRealms(
       continue;
     }
     if (realm.archived) {
-      if (realm.permissions[userId]?.includes('write')) {
-        reachable.push({ url, archived: true });
+      let own = realm.permissions[userId] ?? [];
+      if (own.includes('write')) {
+        reachable.push({ url, archived: true, actions: own });
       }
       continue;
     }
@@ -665,7 +671,7 @@ export async function fetchReachableRealms(
       hasAccount,
     );
     if (actions.includes('read') || actions.includes('write')) {
-      reachable.push({ url, archived: false });
+      reachable.push({ url, archived: false, actions });
     }
   }
   return reachable;
@@ -700,6 +706,38 @@ export async function fetchRealmsNamingPolicy(
        AND realms.realm_url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL)`,
   ])) as { realm_url: string }[];
   return rows.map(({ realm_url }) => realm_url);
+}
+
+// The permissions a render as `userId` carries sessions for, by realm, so the
+// cross-realm modules and cards it loads resolve: every realm the user may
+// read, the world-readable ones included, and each realm that names a policy,
+// with the user's effective permissions there, possibly none. A render tab
+// never signs in to a realm on its own, so a policy realm's session is the one
+// the realm's own sign-in would hand the user, and its ACL and policy judge
+// the render's requests as the user's own. The realm being rendered carries
+// `target.permissions`, the effective set the realm itself enforces: the
+// per-user enumeration reads each realm's own row and its `*` row without
+// unioning them, and never consults `users` rows.
+export async function fetchRenderPermissions(
+  dbAdapter: DBAdapter,
+  userId: string,
+  matrixServerName: string,
+  target: { realm: string; permissions: RealmAction[] },
+): Promise<RealmPermissions> {
+  let permissions: RealmPermissions = await fetchUserPermissions(dbAdapter, {
+    userId,
+    includePublicRealms: true,
+  });
+  for (let realm of await fetchRealmsNamingPolicy(dbAdapter)) {
+    permissions[realm] = await fetchEffectiveRealmPermissions(
+      dbAdapter,
+      new URL(realm),
+      userId,
+      matrixServerName,
+    );
+  }
+  permissions[target.realm] = target.permissions;
+  return permissions;
 }
 
 export async function fetchCatalogRealms(dbAdapter: DBAdapter) {

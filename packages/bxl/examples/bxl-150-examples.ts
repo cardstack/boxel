@@ -656,7 +656,7 @@ export const bxlExamples: BxlExample[] = [
     name: 'first two row skus',
     expression: '"Line Item"[row 1..2].SKU',
     expected: ['PAPER-01', 'BRAND-RED'],
-    compiled: '[(.lineItems) as $__seq | $__seq[0:2][].sku]',
+    compiled: '[((.lineItems) as $__seq | $__seq[0:2])[].sku]',
   },
   {
     id: 52,
@@ -664,7 +664,7 @@ export const bxlExamples: BxlExample[] = [
     name: 'middle row skus',
     expression: '"Line Item"[row 2..4].SKU',
     expected: ['BRAND-RED', 'COPY-03', 'COPY-04'],
-    compiled: '[(.lineItems) as $__seq | $__seq[1:4][].sku]',
+    compiled: '[((.lineItems) as $__seq | $__seq[1:4])[].sku]',
   },
   {
     id: 53,
@@ -672,7 +672,7 @@ export const bxlExamples: BxlExample[] = [
     name: 'last two via canonical slice',
     expression: '"Line Item"[4:6].SKU',
     expected: ['SRV-01', 'HARD-02'],
-    compiled: '[(.lineItems) as $__seq | $__seq[4:6][].sku]',
+    compiled: '[((.lineItems) as $__seq | $__seq[4:6])[].sku]',
   },
   {
     id: 54,
@@ -680,7 +680,7 @@ export const bxlExamples: BxlExample[] = [
     name: 'first three quantities',
     expression: '"Line Item"[row 1..3].Quantity',
     expected: [2, 5, 3],
-    compiled: '[(.lineItems) as $__seq | $__seq[0:3][].quantity]',
+    compiled: '[((.lineItems) as $__seq | $__seq[0:3])[].quantity]',
   },
   {
     id: 55,
@@ -688,7 +688,7 @@ export const bxlExamples: BxlExample[] = [
     name: 'service rows totals by range',
     expression: '"Line Item"[row 4..5]."Line Total"',
     expected: [18, 15],
-    compiled: '[(.lineItems) as $__seq | $__seq[3:5][].lineTotal]',
+    compiled: '[((.lineItems) as $__seq | $__seq[3:5])[].lineTotal]',
   },
   {
     id: 56,
@@ -696,7 +696,7 @@ export const bxlExamples: BxlExample[] = [
     name: 'payment first two amounts',
     expression: 'Payment[row 1..2].Amount',
     expected: [30, 25],
-    compiled: '[(.payments) as $__seq | $__seq[0:2][].amount]',
+    compiled: '[((.payments) as $__seq | $__seq[0:2])[].amount]',
   },
   {
     id: 57,
@@ -704,7 +704,7 @@ export const bxlExamples: BxlExample[] = [
     name: 'shipment first two carriers',
     expression: 'Shipment[row 1..2].Carrier',
     expected: ['UPS', 'FedEx'],
-    compiled: '[(.shipments) as $__seq | $__seq[0:2][].carrier]',
+    compiled: '[((.shipments) as $__seq | $__seq[0:2])[].carrier]',
   },
   {
     id: 58,
@@ -712,7 +712,7 @@ export const bxlExamples: BxlExample[] = [
     name: 'line items canonical slice length',
     expression: '"Line Item"[1:4] | length',
     expected: 3,
-    compiled: '[(.lineItems) as $__seq | $__seq[1:4][]] | length',
+    compiled: '((.lineItems) as $__seq | $__seq[1:4]) | length',
   },
   {
     id: 59,
@@ -720,7 +720,7 @@ export const bxlExamples: BxlExample[] = [
     name: 'payment range length',
     expression: 'Payment[row 1..3] | length',
     expected: 3,
-    compiled: '[(.payments) as $__seq | $__seq[0:3][]] | length',
+    compiled: '((.payments) as $__seq | $__seq[0:3]) | length',
   },
   {
     id: 60,
@@ -728,7 +728,7 @@ export const bxlExamples: BxlExample[] = [
     name: 'shipment range days',
     expression: 'Shipment[row 1..2].Days',
     expected: [2, 5],
-    compiled: '[(.shipments) as $__seq | $__seq[0:2][].days]',
+    compiled: '[((.shipments) as $__seq | $__seq[0:2])[].days]',
   },
   {
     id: 61,

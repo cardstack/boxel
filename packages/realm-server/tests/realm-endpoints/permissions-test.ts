@@ -87,7 +87,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     }
 
     // A permission grant must reach a signed-in user's running session without
-    // a reload. `patchRealmPermissions` pushes `realms-list-updated` into each
+    // a reload. A permissions PATCH pushes `realms-list-updated` into each
     // affected user's session DM room; the host re-runs `_realm-auth` on it.
     // Grant a user who has an established session room and assert the push
     // lands there.
@@ -439,7 +439,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
-      test("cannot remove the realm owner's read from PATCH /_permissions", async function (assert) {
+      test('cannot remove read from the user the realm is indexed as from PATCH /_permissions', async function (assert) {
         let response = await request
           .patch('/_permissions')
           .set('Accept', 'application/vnd.api+json')
@@ -692,6 +692,41 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             bob: ['read', 'write'],
           },
           'permissions are correct',
+        );
+      });
+
+      test('receive 400 error on a JSON null body', async function (assert) {
+        let response = await request
+          .patch('/_permissions')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/vnd.api+json')
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, 'mary', [
+              'read',
+              'write',
+              'realm-owner',
+            ])}`,
+          )
+          .send('null');
+
+        assert.strictEqual(
+          response.status,
+          400,
+          `HTTP 400 status: ${response.text}`,
+        );
+        assert.strictEqual(
+          response.body.errors[0].message,
+          'The request body was missing permissions',
+        );
+        let permissions = await fetchRealmPermissions(dbAdapter, testRealmURL);
+        assert.deepEqual(
+          permissions,
+          {
+            mary: ['read', 'write', 'realm-owner'],
+            bob: ['read', 'write'],
+          },
+          'permissions are unchanged',
         );
       });
 

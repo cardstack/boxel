@@ -32,6 +32,10 @@ import {
   type MisreadingType,
 } from './policy.ts';
 import { lowerQueryOperation } from './query.ts';
+import {
+  noteGateDecision,
+  type GateOutcome,
+} from '../realm-procedures/call-telemetry.ts';
 
 // ============================================================================
 // What a realm's policy contributes to a search.
@@ -112,7 +116,11 @@ import { lowerQueryOperation } from './query.ts';
 // carries a policy card or the config card the row links to. Nothing here
 // narrows it. How far a grant reaches past its rows is an authoring
 // constraint rather than an enforced boundary: a named query may declare a
-// narrower `links`, and an ad-hoc search serves the full closure.
+// narrower `links`, and an ad-hoc search serves the full closure. The one
+// exception is a caller who isn't signed in: their search leaves out each
+// linked card in the realm they may not read or whose code they may not
+// load, and every relationship naming one (ADR 062 §1.5,
+// `SearchOpts.anonymousVisitor`).
 // ============================================================================
 
 // What a policy says about one caller's query. A realm the caller reads
@@ -207,6 +215,15 @@ export class RealmAuthorityPolicyScopeError extends Error {
 // Each call is recorded on `boxel:operations` as one `policy-search-scope`
 // line: the realm, the grants that contributed a filter, and how long judging
 // them took (see `SearchScopeRecording`).
+const SCOPE_GATE_OUTCOME: Record<
+  PolicySearchScopeEvent['outcome'],
+  GateOutcome
+> = {
+  scoped: 'allow',
+  none: 'deny',
+  failed: 'error',
+};
+
 export async function policyQueryScope(
   core: OperationCore,
   invocation: {
@@ -224,6 +241,13 @@ export async function policyQueryScope(
   let record = (outcome: PolicySearchScopeEvent['outcome']) => {
     if (invocation.advisory) {
       return;
+    }
+    // The procedure call the search runs in reports this judgment on its own
+    // line, as the gate's: a scope that admits some cards as an allow, one
+    // that admits none as a denial, and a failure as a fault. An explain
+    // decides nothing for the call it runs in.
+    if (!invocation.hypothetical) {
+      noteGateDecision(SCOPE_GATE_OUTCOME[outcome], elapsedMs(started));
     }
     recordSafely('policy-search-scope', () =>
       emitPolicySearchScope({

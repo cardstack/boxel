@@ -296,6 +296,11 @@ describe('realm push (integration)', () => {
     expect(checkpoints[0].source).toBe('local');
     expect(checkpoints[0].message).toContain('2 files');
     expect(checkpoints[0].message).toContain('~2');
+    // The implicit checkpoint says once that local checkpoints are going away.
+    expect(
+      res.stderr.split('Local checkpoints in .boxel-history/ are deprecated')
+        .length - 1,
+    ).toBe(1);
   });
 
   it('incremental push skips unchanged files and only checkpoints the changed one', async () => {
@@ -1478,6 +1483,46 @@ describe('realm push (integration)', () => {
       'utf8',
     );
     expect(manifestAfter).toBe(manifestBefore);
+  });
+
+  it('names the card the realm refuses over a type that does not exist, and why', async () => {
+    let realmUrl = await createTestRealm();
+    let localDir = makeLocalDir();
+    let card = (module: string, name: string) =>
+      JSON.stringify(
+        {
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: { adoptsFrom: { module, name } },
+          },
+        },
+        null,
+        2,
+      );
+    writeLocalFile(
+      localDir,
+      'Note/atomic-ok.json',
+      card('@cardstack/base/card-api', 'CardDef'),
+    );
+    writeLocalFile(
+      localDir,
+      'Ghost/atomic-bad.json',
+      card('../ghost', 'Ghost'),
+    );
+
+    let res = await runPush(localDir, realmUrl);
+    // pushCommand exits 2 on any upload error.
+    expect(res.exitCode).toBe(2);
+    expect(res.stderr).toContain('Atomic upload failed: 422');
+    expect(res.stderr).toMatch(
+      /Ghost\/atomic-bad\.json: Invalid card document\n\s+Resource \S+Ghost\/atomic-bad\.json uses Ghost from "\S+\/ghost", which this realm can't load/,
+    );
+    // The batch is refused before any card in it is written.
+    expect(await remoteFileExists(realmUrl, 'Note/atomic-ok.json')).toBe(false);
+    expect(await remoteFileExists(realmUrl, 'Ghost/atomic-bad.json')).toBe(
+      false,
+    );
   });
 
   it('records text successes in manifest when binary partially fails', async () => {

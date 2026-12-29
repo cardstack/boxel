@@ -1446,6 +1446,39 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
+  test('a query grant whose filter nests deeper than a search accepts records why and is left out', async function (assert) {
+    // Each `| not` nests the comparison one filter level deeper, so 9 of them
+    // compile to a filter 10 levels deep, as deep as a search accepts.
+    let negated = (count: number) =>
+      `.status == "published"${' | not'.repeat(count)}`;
+    await writeTo(
+      org,
+      'policies/education.json',
+      policyCard([
+        { operation: 'query', where: negated(9) },
+        { operation: 'query', where: negated(10) },
+      ]),
+    );
+    let policy = await compiled();
+    let issues = issuesOf(policy) ?? [];
+    assert.deepEqual(
+      issues.map(({ code, path }) => [code, path]),
+      [['policy-not-filterable', 'rules[0].grants[1].where']],
+      'only the grant one level too deep records an issue',
+    );
+    assert.true(
+      issues[0]?.message.includes('nested more than 10 levels deep'),
+      issues[0]?.message,
+    );
+    let [atBound, pastBound] = policy?.rules[0]?.grants ?? [];
+    assert.notStrictEqual(atBound?.filter, undefined, 'the first compiles');
+    assert.strictEqual(
+      pastBound?.filter,
+      undefined,
+      'the second admits no search',
+    );
+  });
+
   test('a query grant with no search filter for a caller who is not signed in opens nothing to them', async function (assert) {
     await writeTo(
       org,

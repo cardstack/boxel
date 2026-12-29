@@ -5,15 +5,20 @@ import {
   SERVER_MAX_IN_FLIGHT_SEARCHES,
 } from '@cardstack/runtime-common';
 
-// Admission gate for the realm-server's search endpoints (`/_search`,
-// `/_federated-search`). A search that assembles its own result document holds
-// tens of MB of heap while it does, and the process is a single event loop, so
-// the number of such computations running at once is what decides whether the
-// heap survives a burst. The gate bounds it: up to `limit` searches hold a
-// slot at once, arrivals above that wait up to a bounded time for a slot in
-// FIFO order, and a request still waiting when its time is up is shed — the
-// middleware answers 429 + Retry-After without having parsed a body or
-// touched the index, so a shed costs the process almost nothing. A request
+// Admission gate for the realm-server's searches: a realm's `/_search`,
+// through the request middleware, and the search procedures
+// (`/_federated-search` and `/mcp`'s searches), through their Limits step. A
+// search that assembles its own result document holds tens of MB of heap
+// while it does, and the process is a single event loop, so the number of
+// such computations running at once is what decides whether the heap
+// survives a burst. The gate bounds it: up to `limit` searches hold a slot at
+// once, arrivals above that wait up to a bounded time for a slot in FIFO
+// order, and a request still waiting when its time is up is shed with 429 +
+// Retry-After before it touches the index. A realm's `/_search` is shed
+// before its body is read; a procedure's search only once its caller is
+// identified and cleared, which parses its body and, for a federated search,
+// maps its host URLs. Both are far cheaper than the search they stand in
+// for. A request
 // that the live-search cache serves from another request's computation hands
 // its slot back as soon as the cache decides so, so in steady state the slots
 // are held by computations plus the requests briefly between admission and

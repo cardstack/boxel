@@ -551,6 +551,7 @@ export async function finishInSecureWindow(
       if (e instanceof SsoTimeoutError) {
         throw new Error(
           `The Boxel page in your browser wasn't finished in time, so ${what} wasn't confirmed. Run it again to start over`,
+          { cause: e },
         );
       }
       throw e;

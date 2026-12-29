@@ -7,7 +7,13 @@ import type {
   QueuePublisher,
   RunCommandResponse,
 } from '@cardstack/runtime-common';
+import type { TaskArgs } from '@cardstack/runtime-common/tasks';
+import {
+  runCommand as runCommandTask,
+  type RunCommandArgs,
+} from '@cardstack/runtime-common/tasks/run-command';
 import type { GitHubClient } from '../lib/github.ts';
+import type { LintOutcome } from '../lib/pr-listing/lint-submission-files.ts';
 import { CommandRunner, makeEnqueueRunCommand } from '../lib/command-runner.ts';
 import {
   PrListingWorkflowHandler,
@@ -22,6 +28,8 @@ const passThroughLint: LintSubmissionFilesFn = async (files) => ({
     contents: f.contents ?? '',
   })),
   lintErrors: [],
+  lintWarnings: [],
+  lintWarningCount: 0,
   fixedFileCount: 0,
   lintRanOutOfMemory: false,
 });
@@ -162,6 +170,7 @@ module('command runner', () => {
           realmUsername: '@alice:localhost',
           runAs: '@alice:localhost',
           dedupeKey: null,
+          realms: null,
           command: '@cardstack/boxel-host/commands/show-card/default',
           commandInput: { cardId: 'http://localhost:4201/test/Person/1' },
         },
@@ -169,6 +178,211 @@ module('command runner', () => {
       'publishes expected run-command payload',
     );
     assert.deepEqual(result, queueJobDoneResult, 'returns queue job result');
+  });
+
+  test('runs a bot command with the realms its registration names, holding a session for a named private realm', async (assert) => {
+    let publishedJobs: { args: RunCommandArgs }[] = [];
+    let queuePublisher: QueuePublisher = {
+      publish: async (job: unknown) => {
+        publishedJobs.push(job as { args: RunCommandArgs });
+        return {
+          id: 1,
+          done: Promise.resolve({ status: 'ready', cardResultString: '{}' }),
+        } as any;
+      },
+      destroy: async () => {},
+    };
+    // Alice can write the realm the trigger names and read her private
+    // notes realm, which the registration names.
+    let permissionRows = [
+      {
+        username: '@alice:localhost',
+        realm_url: 'http://localhost:4201/test/',
+        read: true,
+        write: true,
+        realm_owner: true,
+      },
+      {
+        username: '@alice:localhost',
+        realm_url: 'http://localhost:4201/alice-notes/',
+        read: true,
+        write: false,
+        realm_owner: false,
+      },
+    ];
+    let dbAdapter = {
+      kind: 'pg',
+      notify: async () => {},
+      isClosed: false,
+      execute: async (sql: string, opts?: ExecuteOptions) => {
+        if (sql.includes('FROM bot_commands WHERE bot_id =')) {
+          return [
+            {
+              command_filter: {
+                type: 'matrix-event',
+                event_type: 'app.boxel.bot-trigger',
+                content_type: 'summarize-notes',
+              },
+              command: '@cardstack/catalog/commands/summarize-notes/default',
+              realms: ['http://localhost:4201/alice-notes/'],
+            },
+          ];
+        }
+        if (sql.includes('FROM bot_registrations WHERE id =')) {
+          return [{ username: '@alice:localhost' }];
+        }
+        if (/SELECT EXISTS \(SELECT 1 FROM users/i.test(sql)) {
+          return [{ user_exists: false }];
+        }
+        let realmURL = opts?.bind?.[0];
+        if (/WHERE realm_url =/i.test(sql) && typeof realmURL === 'string') {
+          return permissionRows.filter((row) => row.realm_url === realmURL);
+        }
+        return [];
+      },
+      close: async () => {},
+      getColumnNames: async () => [],
+      withWriteLock: async (_url, fn) => fn(undefined),
+      withFileWriteLocks: async (_url, _paths, fn) => fn(() => {}),
+      withUserCostLock: async (_userId, fn) => fn(),
+      withTransaction: async (fn) => fn(async () => []),
+    } as DBAdapter;
+
+    let commandRunner = new CommandRunner(dbAdapter, queuePublisher);
+    await commandRunner.maybeEnqueueCommand(
+      '@alice:localhost',
+      {
+        type: 'summarize-notes',
+        realm: 'http://localhost:4201/test/',
+        userId: '@alice:localhost',
+        input: { noteId: 'http://localhost:4201/alice-notes/Note/1' },
+      },
+      'bot-registration-1',
+    );
+
+    assert.strictEqual(publishedJobs.length, 1, 'published one job');
+    assert.deepEqual(
+      publishedJobs[0].args.realms,
+      ['http://localhost:4201/alice-notes/'],
+      'the job names the realms the registration names',
+    );
+
+    // The worker runs the job: its tab holds a session for the private realm
+    // the registration names.
+    let mintedPermissions: Record<string, unknown> | undefined;
+    let ranCommand: { commandInput?: Record<string, any> | null } | undefined;
+    let task = runCommandTask({
+      dbAdapter,
+      queuePublisher,
+      indexWriter: {} as any,
+      prerenderer: {
+        prerenderModule: async () => {
+          throw new Error('not used');
+        },
+        prerenderVisit: async () => {
+          throw new Error('not used');
+        },
+        runCommand: async (args) => {
+          ranCommand = args;
+          return { status: 'ready', cardResultString: '{}' };
+        },
+      },
+      definitionLookup: {} as any,
+      virtualNetwork: {} as any,
+      log: {
+        debug: () => {},
+        info: () => {},
+        warn: () => {},
+        error: () => {},
+        trace: () => {},
+      } as any,
+      matrixURL: 'http://localhost:8008',
+      matrixServerName: 'localhost',
+      getReader: () => ({}) as any,
+      getAuthedFetch: async () => fetch,
+      createPrerenderAuth: (_userId, permissions) => {
+        mintedPermissions = permissions;
+        return 'signed-auth-token';
+      },
+      reportStatus: () => {},
+    } as TaskArgs);
+    let result = await task({
+      ...publishedJobs[0].args,
+      jobInfo: { id: 1 } as any,
+    });
+
+    assert.strictEqual(result.status, 'ready', 'the command ran');
+    assert.deepEqual(mintedPermissions, {
+      'http://localhost:4201/test/': ['read', 'write', 'realm-owner'],
+      'http://localhost:4201/alice-notes/': ['read'],
+    });
+    assert.deepEqual(ranCommand?.commandInput?.accessibleRealms, [
+      'http://localhost:4201/test/',
+      'http://localhost:4201/alice-notes/',
+    ]);
+  });
+
+  test("a trigger another user sends runs without the realms the registration's owner names", async (assert) => {
+    let publishedJobs: { args: RunCommandArgs }[] = [];
+    let queuePublisher: QueuePublisher = {
+      publish: async (job: unknown) => {
+        publishedJobs.push(job as { args: RunCommandArgs });
+        return {
+          id: 1,
+          done: Promise.resolve({ status: 'ready', cardResultString: '{}' }),
+        } as any;
+      },
+      destroy: async () => {},
+    };
+    let dbAdapter = {
+      kind: 'pg',
+      notify: async () => {},
+      isClosed: false,
+      execute: async (sql: string) => {
+        if (sql.includes('FROM bot_commands WHERE bot_id =')) {
+          return [
+            {
+              command_filter: {
+                type: 'matrix-event',
+                event_type: 'app.boxel.bot-trigger',
+                content_type: 'summarize-notes',
+              },
+              command: '@cardstack/catalog/commands/summarize-notes/default',
+              realms: ['http://localhost:4201/alice-notes/'],
+            },
+          ];
+        }
+        if (sql.includes('FROM bot_registrations WHERE id =')) {
+          return [{ username: '@alice:localhost' }];
+        }
+        return [];
+      },
+      close: async () => {},
+      getColumnNames: async () => [],
+      withWriteLock: async (_url, fn) => fn(undefined),
+      withFileWriteLocks: async (_url, _paths, fn) => fn(() => {}),
+      withUserCostLock: async (_userId, fn) => fn(),
+      withTransaction: async (fn) => fn(async () => []),
+    } as DBAdapter;
+
+    let commandRunner = new CommandRunner(dbAdapter, queuePublisher);
+    await commandRunner.maybeEnqueueCommand(
+      '@bob:localhost',
+      {
+        type: 'summarize-notes',
+        realm: 'http://localhost:4201/bob-work/',
+        userId: '@bob:localhost',
+        input: { noteId: 'http://localhost:4201/bob-work/Note/1' },
+      },
+      'bot-registration-1',
+    );
+
+    assert.strictEqual(publishedJobs.length, 1, 'published one job');
+    assert.strictEqual(
+      publishedJobs[0].args.realms,
+      null,
+      "the job names none of the owner's realms",
+    );
   });
 
   test('handles pr-listing-create with branch, commit, and PR', async (assert) => {
@@ -381,11 +595,17 @@ module('command runner', () => {
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/patch-card-instance/default',
         commandInput: {
           cardId: submissionCardUrl,
           patch: {
-            attributes: { lintStatus: 'in-progress', lintErrors: [] },
+            attributes: {
+              lintStatus: 'in-progress',
+              lintErrors: [],
+              lintWarnings: [],
+              lintWarningCount: null,
+            },
           },
         },
       },
@@ -398,6 +618,7 @@ module('command runner', () => {
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/patch-card-instance/default',
         commandInput: {
           cardId: submissionCardUrl,
@@ -405,6 +626,8 @@ module('command runner', () => {
             attributes: {
               lintStatus: 'passed',
               lintErrors: [],
+              lintWarnings: [],
+              lintWarningCount: 0,
               lintFixedCount: 0,
             },
           },
@@ -419,6 +642,7 @@ module('command runner', () => {
         realmUsername: SUBMISSION_BOT_USER_ID,
         runAs: SUBMISSION_BOT_USER_ID,
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/catalog/commands/create-pr-card/default',
         commandInput: {
           realm: SUBMISSION_REALM_URL,
@@ -443,6 +667,7 @@ module('command runner', () => {
         realmUsername: SUBMISSION_BOT_USER_ID,
         runAs: SUBMISSION_BOT_USER_ID,
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/fetch-card-json/default',
         commandInput: { cardIdentifier: prCardUrl },
       },
@@ -455,6 +680,7 @@ module('command runner', () => {
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/fetch-card-json/default',
         commandInput: { cardIdentifier: submissionCardUrl },
       },
@@ -467,6 +693,7 @@ module('command runner', () => {
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/patch-card-instance/default',
         commandInput: {
           cardId: submissionCardUrl,
@@ -490,6 +717,7 @@ module('command runner', () => {
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/patch-card-instance/default',
         commandInput: {
           cardId: submissionCardUrl,
@@ -1217,8 +1445,15 @@ module('command runner', () => {
         );
       assert.deepEqual(
         patchAttrs[0],
-        { prCreationError: null, failedStep: null },
-        'retry clears the stale error before running the steps',
+        {
+          prCreationError: null,
+          failedStep: null,
+          lintStatus: 'pending',
+          lintErrors: [],
+          lintWarnings: [],
+          lintWarningCount: null,
+        },
+        'retry clears the stale error and lint findings before running the steps',
       );
       assert.strictEqual(createdBranches.length, 1, 'creates GitHub branch');
       assert.strictEqual(branchWrites.length, 1, 'writes files to branch');
@@ -1599,6 +1834,8 @@ module('command runner', () => {
         contents: f.contents ?? '',
       })),
       lintErrors: [lintError],
+      lintWarnings: [],
+      lintWarningCount: 0,
       fixedFileCount: 0,
       lintRanOutOfMemory: false,
     });
@@ -1743,12 +1980,22 @@ module('command runner', () => {
       );
     assert.deepEqual(
       patchAttrs[0],
-      { lintStatus: 'in-progress', lintErrors: [] },
+      {
+        lintStatus: 'in-progress',
+        lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: null,
+      },
       'lint marked in-progress before running',
     );
     assert.deepEqual(
       patchAttrs[1],
-      { lintStatus: 'failed', lintErrors: [lintError] },
+      {
+        lintStatus: 'failed',
+        lintErrors: [lintError],
+        lintWarnings: [],
+        lintWarningCount: 0,
+      },
       'lint failure and errors recorded on the workflow card',
     );
     let failurePatch = patchAttrs[patchAttrs.length - 1];
@@ -1756,6 +2003,186 @@ module('command runner', () => {
       failurePatch.failedStep,
       'lint',
       'failedStep tagged as lint',
+    );
+  });
+
+  test('each lint run replaces the definition warnings on the workflow card', async (assert) => {
+    let workflowCardUrl =
+      'http://localhost:4201/test/SubmissionWorkflowCard/abc-123';
+    let prCardUrl = 'http://localhost:4201/submissions/PrCard/pr-1';
+    let warning = (line: number) => ({
+      file: 'component.gts',
+      line,
+      message: 'Write this as a BXL formula.',
+      referenceUrl: 'https://example.com/reference#js-compute',
+    });
+    let outcome = (overrides: Partial<LintOutcome>): LintOutcome => ({
+      passed: true,
+      fixedFiles: [],
+      lintErrors: [],
+      lintWarnings: [],
+      lintWarningCount: 0,
+      fixedFileCount: 0,
+      lintRanOutOfMemory: false,
+      ...overrides,
+    });
+
+    // The workflow card as the patches leave it.
+    let card: Record<string, unknown> = {
+      roomId: '!abc123:localhost',
+      branchName: 'a1b2c3-my-listing',
+    };
+    let lintFields = () => ({
+      lintStatus: card.lintStatus,
+      lintErrors: card.lintErrors,
+      lintWarnings: card.lintWarnings,
+      lintWarningCount: card.lintWarningCount,
+    });
+
+    let patches: Record<string, unknown>[] = [];
+    let collects = true;
+    let lint: () => LintOutcome;
+    let duringLint: unknown;
+    let handler = new PrListingWorkflowHandler({
+      submissionBotUserId: SUBMISSION_BOT_USER_ID,
+      enqueueRunCommand: async ({ command, commandInput }) => {
+        let ready = (attributes: object): RunCommandResponse => ({
+          status: 'ready',
+          cardResultString: JSON.stringify({ data: { attributes } }),
+        });
+        if (command.endsWith('/collect-submission-files/default')) {
+          if (!collects) {
+            return {
+              status: 'error',
+              error: 'could not collect',
+              cardResultString: null,
+            };
+          }
+          return ready({
+            allFileContents: [{ filename: 'component.gts', contents: '' }],
+          });
+        }
+        if (command.endsWith('/fetch-card-json/default')) {
+          return ready({
+            document: {
+              data: {
+                attributes: card,
+                relationships: {
+                  listing: { links: { self: '../Listing/1' } },
+                  prCard: { links: { self: prCardUrl } },
+                },
+              },
+            },
+          });
+        }
+        if (command.endsWith('/patch-card-instance/default')) {
+          let { patch } = commandInput as {
+            patch: { attributes?: Record<string, unknown> };
+          };
+          Object.assign(card, patch.attributes);
+          patches.push(patch.attributes ?? {});
+        }
+        return { status: 'ready', cardResultString: null };
+      },
+      githubClient: {
+        createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+        writeFileToBranch: async () => ({ commitSha: 'def456' }),
+        writeFilesToBranch: async () => ({ commitSha: 'def456' }),
+        openPullRequest: async () => ({
+          number: 1,
+          html_url: 'https://example/pr/1',
+        }),
+      },
+      lintSubmissionFiles: async () => {
+        duringLint = lintFields();
+        return lint();
+      },
+      linkCheckDelayMs: 0,
+    });
+    let retry = () =>
+      handler.handle('@alice:localhost', {
+        type: 'pr-listing-retry',
+        realm: 'http://localhost:4201/test/',
+        userId: '@alice:localhost',
+        input: { workflowCardUrl },
+      });
+
+    lint = () =>
+      outcome({
+        passed: false,
+        lintErrors: ['component.gts:3:7 [some-rule] Fix this'],
+        lintWarnings: [warning(5), warning(9)],
+        lintWarningCount: 2,
+      });
+    await assert.rejects(retry(), /Lint failed with 1 unfixable error/);
+    assert.deepEqual(
+      lintFields(),
+      {
+        lintStatus: 'failed',
+        lintErrors: ['component.gts:3:7 [some-rule] Fix this'],
+        lintWarnings: [warning(5), warning(9)],
+        lintWarningCount: 2,
+      },
+      'a failure records its errors and its warnings',
+    );
+
+    collects = false;
+    await assert.rejects(retry(), /could not collect/);
+    assert.deepEqual(
+      { ...lintFields(), failedStep: card.failedStep },
+      {
+        lintStatus: 'pending',
+        lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: null,
+        failedStep: 'collect-files',
+      },
+      'a retry that fails before it lints shows no earlier findings',
+    );
+    collects = true;
+
+    lint = () => {
+      throw new Error('lint job timed out');
+    };
+    await assert.rejects(retry(), /lint job timed out/);
+    assert.deepEqual(
+      duringLint,
+      {
+        lintStatus: 'in-progress',
+        lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: null,
+      },
+      'a retry clears the last run’s warnings before it lints',
+    );
+    // The patch itself, because the card was already cleared.
+    assert.deepEqual(
+      patches.findLast((patch) => patch.lintStatus === 'failed'),
+      {
+        lintStatus: 'failed',
+        lintErrors: ['lint job timed out'],
+        lintWarnings: [],
+        lintWarningCount: null,
+      },
+      'a lint that crashes records no warnings',
+    );
+
+    lint = () => outcome({ lintWarnings: [warning(5)], lintWarningCount: 73 });
+    await retry();
+    assert.deepEqual(
+      lintFields(),
+      {
+        lintStatus: 'passed',
+        lintErrors: [],
+        lintWarnings: [warning(5)],
+        lintWarningCount: 73,
+      },
+      'a pass records its warnings, and how many there were',
+    );
+    assert.strictEqual(
+      card.prCreationError,
+      null,
+      'warnings don’t stop the submission',
     );
   });
 
@@ -1773,6 +2200,8 @@ module('command runner', () => {
           contents: f.contents ?? '',
         })),
         lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: 0,
         fixedFileCount: 0,
         lintRanOutOfMemory: false,
       };
@@ -1981,6 +2410,8 @@ module('command runner', () => {
         contents: 'export const x = 1; // fixed',
       })),
       lintErrors: [],
+      lintWarnings: [],
+      lintWarningCount: 0,
       fixedFileCount: 1,
       lintRanOutOfMemory: false,
     });
@@ -2156,7 +2587,13 @@ module('command runner', () => {
       .find((attrs) => attrs?.lintStatus === 'passed');
     assert.deepEqual(
       passedPatch,
-      { lintStatus: 'passed', lintErrors: [], lintFixedCount: 1 },
+      {
+        lintStatus: 'passed',
+        lintErrors: [],
+        lintWarnings: [],
+        lintWarningCount: 0,
+        lintFixedCount: 1,
+      },
       'lintFixedCount recorded and a prior run’s errors cleared, so a passing card never carries stale findings',
     );
   });

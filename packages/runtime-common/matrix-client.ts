@@ -436,6 +436,27 @@ export class MatrixClient {
     return memberships;
   }
 
+  // A user's display name as their profile holds it now, or undefined when
+  // they set none, have no profile, or the homeserver doesn't answer.
+  async getDisplayName(userId: string): Promise<string | undefined> {
+    try {
+      let response = await this.request(
+        `_matrix/client/v3/profile/${encodeURIComponent(userId)}/displayname`,
+        'GET',
+        { signal: AbortSignal.timeout(MATRIX_WRITE_TIMEOUT_MS) },
+      );
+      if (!response.ok) {
+        return undefined;
+      }
+      let json = (await response.json()) as { displayname?: unknown };
+      return typeof json.displayname === 'string' && json.displayname
+        ? json.displayname
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async inviteUser(roomId: string, userId: string) {
     await this.changeMembership(roomId, 'invite', userId);
   }
@@ -666,6 +687,7 @@ export class MatrixClient {
     } catch (e) {
       throw new Error(
         `unable to parse response from ${url}, response was not JSON: ${text}`,
+        { cause: e },
       );
     }
     if (!json || !response.ok) {
@@ -730,6 +752,7 @@ export class MatrixClient {
       }
       throw new Error(
         `unable to parse response from ${path}, response was not JSON: ${text}`,
+        { cause: e },
       );
     }
     if (!json || !response.ok) {
@@ -777,6 +800,7 @@ export class MatrixClient {
     } catch (e) {
       throw new Error(
         `unable to parse response from ${this.matrixURL.href}_matrix/client/v3/account/whoami, response was not JSON: ${text}`,
+        { cause: e },
       );
     }
     if (!json || !response.ok) {

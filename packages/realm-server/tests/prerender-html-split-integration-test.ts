@@ -10,6 +10,8 @@ import {
   prerenderedHtmlRowFor,
   settlePrerenderHtmlJobs,
 } from './helpers/indexing.ts';
+import { testRowParity } from './helpers/row-parity.ts';
+import type { PgAdapter } from '@cardstack/postgres';
 
 const testRealm = new URL('http://127.0.0.1:4445/test/');
 
@@ -100,6 +102,8 @@ module(basename(import.meta.filename), function (hooks) {
       realm = r;
     },
   });
+
+  testRowParity(() => ({ realm, dbAdapter: testDbAdapter as PgAdapter }));
 
   interface PrerenderHtmlJobRow {
     id: number;

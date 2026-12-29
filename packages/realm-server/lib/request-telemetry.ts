@@ -100,6 +100,9 @@ export const OAUTH_DISCOVERY_PATH = '/.well-known/oauth-authorization-server';
 export const OAUTH_PROTECTED_RESOURCE_PATH =
   '/.well-known/oauth-protected-resource';
 export const MCP_RESOURCE_PATH = '/mcp';
+// Where the homeserver's `boxel_handoff` module redeems a hand-off token, which
+// its body carries (ADR 061 §1.2).
+export const HANDOFF_REDEEM_PATH = '/_handoff-redeem';
 
 // The OAuth routes: the provider's and the MCP resource's. Telemetry about a
 // request to one keeps no address of the caller's, since a network can be
@@ -127,6 +130,7 @@ const keyRoutePaths = [
   OAUTH_PATH,
   OAUTH_PROVIDER_PATH,
   OAUTH_SIGN_IN_TOKEN_PATH,
+  HANDOFF_REDEEM_PATH,
 ];
 
 // The operator routes that store a system key, and everything beneath them.

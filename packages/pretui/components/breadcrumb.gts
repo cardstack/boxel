@@ -32,7 +32,8 @@ export class Breadcrumb<T extends CrumbSpec = CrumbSpec> extends Component<Bread
   <template>
     <nav class='pretui-breadcrumb' aria-label='Breadcrumb' data-test-pretui-breadcrumb ...attributes>
       <ol>
-        {{#each @items as |item index|}}
+        {{! keyed by where it leads: only a linked crumb can hold focus }}
+        {{#each @items key='href' as |item index|}}
           <li data-test-pretui-breadcrumb-item={{index}}>
             {{#if index}}<span class='sep' aria-hidden='true' data-test-pretui-breadcrumb-sep>/</span>{{/if}}
             {{#if (this.isLast index)}}

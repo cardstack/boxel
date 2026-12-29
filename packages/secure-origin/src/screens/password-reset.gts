@@ -55,6 +55,7 @@ export const ForgotPasswordForm: TemplateOnlyComponent<ForgotPasswordFormSignatu
           autocomplete='email'
           @type='text'
           @errorMessage={{@emailError}}
+          @announceErrors={{true}}
           @invalid={{if @emailError true false}}
           @value={{@email}}
           @onInput={{@onEmailInput}}

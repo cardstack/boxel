@@ -168,77 +168,23 @@ export async function walkRealm({
   let bytesRead = 0;
 
   let sweepFile = async (path: string): Promise<void> => {
-    let opened = await openRealmFile(join(directory, path));
-    if (!opened) {
-      return;
-    }
-    let { handle } = opened;
-    let { size } = opened;
-    try {
-      let known = recorded.get(path);
-      let fingerprint: string;
-      let bytes: Uint8Array | undefined;
+    let swept = await sweepPath({
+      directory,
+      path,
+      store,
+      known: recorded.get(path),
+      sizeOnlyAboveBytes,
+      sizeOnlyThresholdBytes,
+    });
+    if (swept.fingerprinted) {
       files++;
-      if (size <= CONTENT_HASH_WHOLE_LIMIT_BYTES) {
-        bytes = await readAll(handle, size);
-        bytesRead += bytes.byteLength;
-        size = bytes.byteLength;
-        fingerprint = computeContentHash(bytes);
-      } else {
-        fingerprint = await computeContentHashFromRanges(
-          size,
-          async (start, length) => {
-            let range = await readRange(handle, start, length);
-            bytesRead += range.byteLength;
-            if (range.byteLength < length) {
-              throw new ShortReadError(path);
-            }
-            return range;
-          },
-        );
-      }
+    }
+    bytesRead += swept.bytesRead;
+    if (swept.present) {
       present.add(path);
-      if (known?.contentHash === fingerprint && known.size === size) {
-        return;
-      }
-      if (
-        size > sizeOnlyAboveBytes ||
-        (known &&
-          known.size > sizeOnlyThresholdBytes &&
-          (await isTree(store, known.objectId)))
-      ) {
-        let id = await writeSizeOnlyEntry(store, { size, fingerprint });
-        changes.set(path, {
-          path,
-          entry: { mode: TREE_MODE, id },
-          fingerprint,
-          size,
-        });
-        return;
-      }
-      if (!bytes) {
-        bytes = await readAll(handle, size);
-        bytesRead += bytes.byteLength;
-        fingerprint = computeContentHash(bytes);
-        size = bytes.byteLength;
-      }
-      let { id } = await store.writeBlob(bytes);
-      changes.set(path, {
-        path,
-        entry: { mode: BLOB_MODE, id },
-        fingerprint,
-        size,
-      });
-    } catch (error) {
-      if (error instanceof ShortReadError) {
-        // The write that changed it is recorded by its own event, or by the
-        // next sweep.
-        present.add(path);
-        return;
-      }
-      throw error;
-    } finally {
-      await handle.close();
+    }
+    if (swept.change) {
+      changes.set(path, swept.change);
     }
   };
 
@@ -280,9 +226,111 @@ export async function walkRealm({
   return { changes, files, bytesRead };
 }
 
+export interface SweepPathOptions {
+  directory: string;
+  path: string;
+  store: ObjectStore;
+  // What is recorded for the path, if anything.
+  known: RecordedPath | undefined;
+  sizeOnlyAboveBytes?: number;
+  sizeOnlyThresholdBytes?: number;
+}
+
+export interface SweptPath {
+  // Whether a regular file is at the path, or it is left as recorded because
+  // it changed size while it was fingerprinted.
+  present: boolean;
+  // The blob or size-only entry written for the file, when it differs from
+  // what is recorded.
+  change?: SweptChange;
+  // Whether a regular file was fingerprinted, and how many bytes were read.
+  fingerprinted: boolean;
+  bytesRead: number;
+}
+
+// Fingerprints the file at one path of a realm directory and compares it
+// with what is recorded, writing its blob or size-only entry when it
+// differs, as a walk does for each file it finds.
+export async function sweepPath({
+  directory,
+  path,
+  store,
+  known,
+  sizeOnlyAboveBytes = DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
+  sizeOnlyThresholdBytes = CONTENT_HASH_WHOLE_LIMIT_BYTES,
+}: SweepPathOptions): Promise<SweptPath> {
+  let opened = await openRealmFile(join(directory, path));
+  if (!opened) {
+    return { present: false, fingerprinted: false, bytesRead: 0 };
+  }
+  let { handle } = opened;
+  let { size } = opened;
+  let bytesRead = 0;
+  try {
+    let fingerprint: string;
+    let bytes: Uint8Array | undefined;
+    if (size <= CONTENT_HASH_WHOLE_LIMIT_BYTES) {
+      bytes = await readAll(handle, size);
+      bytesRead += bytes.byteLength;
+      size = bytes.byteLength;
+      fingerprint = computeContentHash(bytes);
+    } else {
+      fingerprint = await computeContentHashFromRanges(
+        size,
+        async (start, length) => {
+          let range = await readRange(handle, start, length);
+          bytesRead += range.byteLength;
+          if (range.byteLength < length) {
+            throw new ShortReadError(path);
+          }
+          return range;
+        },
+      );
+    }
+    let unchanged = { present: true, fingerprinted: true, bytesRead };
+    if (known?.contentHash === fingerprint && known.size === size) {
+      return unchanged;
+    }
+    if (
+      size > sizeOnlyAboveBytes ||
+      (known &&
+        known.size > sizeOnlyThresholdBytes &&
+        (await isTree(store, known.objectId)))
+    ) {
+      let id = await writeSizeOnlyEntry(store, { size, fingerprint });
+      return {
+        ...unchanged,
+        change: { path, entry: { mode: TREE_MODE, id }, fingerprint, size },
+      };
+    }
+    if (!bytes) {
+      bytes = await readAll(handle, size);
+      bytesRead += bytes.byteLength;
+      fingerprint = computeContentHash(bytes);
+      size = bytes.byteLength;
+    }
+    let { id } = await store.writeBlob(bytes);
+    return {
+      present: true,
+      fingerprinted: true,
+      bytesRead,
+      change: { path, entry: { mode: BLOB_MODE, id }, fingerprint, size },
+    };
+  } catch (error) {
+    if (error instanceof ShortReadError) {
+      // The write that changed it is recorded by its own event, or by the
+      // next sweep.
+      return { present: true, fingerprinted: true, bytesRead };
+    }
+    throw error;
+  } finally {
+    await handle.close();
+  }
+}
+
 // Whether a walk looks at a path: one history can hold, and not a partial
 // write's staging file.
-function isSweptPath(path: string): boolean {
+export function isSweptPath(path: string): boolean {
   return (
     unrecordableReason(path) === undefined &&
     !path.endsWith(PARTIAL_WRITE_SUFFIX)

@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TRANSPILER_PACKAGES } from '@cardstack/runtime-common/transpile';
+import {
+  TRANSPILER_PACKAGES,
+  TRANSPILER_SOURCE_FILES,
+} from '@cardstack/runtime-common/transpile';
 
 // A short value that changes whenever an installed package that can change
 // what `transpileJS` makes from a given source changes. The realm puts it in
@@ -24,12 +27,33 @@ import { TRANSPILER_PACKAGES } from '@cardstack/runtime-common/transpile';
 // A package in `packages` that isn't installed is an error. A dependency of
 // one that isn't installed is recorded as such, since pnpm leaves out an
 // optional dependency built for another platform.
+//
+// It also covers the files in runtime-common that `transpileJS` runs
+// (`TRANSPILER_SOURCE_FILES`), by a hash of each, so a change to our own
+// compiler code changes it too.
 export function transpilerIdentity(
-  opts: { fromDir?: string; packages?: readonly string[] } = {},
+  opts: {
+    fromDir?: string;
+    packages?: readonly string[];
+    // Absolute paths. Defaults to `TRANSPILER_SOURCE_FILES` in runtime-common.
+    sourceFiles?: readonly string[];
+  } = {},
 ): string {
   let fromDir = opts.fromDir ?? runtimeCommonDir();
   let packages = opts.packages ?? TRANSPILER_PACKAGES;
-  let entries = transpilerPackageEntries(fromDir, packages);
+  let sourceFiles =
+    opts.sourceFiles ??
+    TRANSPILER_SOURCE_FILES.map((file) => join(runtimeCommonDir(), file));
+  let entries = [
+    ...transpilerPackageEntries(fromDir, packages),
+    ...sourceFiles.map(
+      (file) =>
+        `source ${basename(file)} ${createHash('sha256')
+          .update(readFileSync(file))
+          .digest('hex')
+          .slice(0, 12)}`,
+    ),
+  ];
   return createHash('sha256')
     .update(entries.join('\n'))
     .digest('hex')

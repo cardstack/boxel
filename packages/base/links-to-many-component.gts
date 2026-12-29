@@ -28,12 +28,8 @@ import {
   PermissionsConsumer,
   getBoxComponent,
 } from './field-component';
-import {
-  BrokenLinkTemplate,
-  Button,
-  IconButton,
-  Pill,
-} from '@cardstack/boxel-ui/components';
+import { Button, IconButton, Pill } from '@cardstack/boxel-ui/components';
+import BrokenLink from '@cardstack/boxel-host/components/broken-link';
 import { restartableTask } from 'ember-concurrency';
 import type { CardErrorJSONAPI } from '@cardstack/runtime-common';
 import {
@@ -66,6 +62,7 @@ import {
 } from '@cardstack/boxel-ui/modifiers';
 
 import { action } from '@ember/object';
+import { removeItemLabel, sortItemLabel } from './contains-many-component';
 import { initSharedState } from './shared-state';
 
 interface Signature {
@@ -316,7 +313,7 @@ class LinksToManyStandardEditor extends GlimmerComponent<LinksToManyStandardEdit
                   @width='18px'
                   @height='18px'
                   class='sort'
-                  aria-label='Sort'
+                  aria-label={{sortItemLabel @field entry.index}}
                   data-test-sort-card
                   data-test-sort={{entry.index}}
                 />
@@ -326,14 +323,14 @@ class LinksToManyStandardEditor extends GlimmerComponent<LinksToManyStandardEdit
                   @height='20px'
                   class='remove'
                   {{on 'click' (fn @remove entry.index)}}
-                  aria-label='Remove'
+                  aria-label={{removeItemLabel @field entry.index}}
                   data-test-remove-card
                   data-test-remove={{entry.index}}
                 />
               {{/if}}
               {{#if entry.broken}}
                 <CardCrudFunctionsConsumer as |crud|>
-                  <BrokenLinkTemplate
+                  <BrokenLink
                     @brokenUrl={{entry.broken.reference}}
                     @errorDoc={{entry.broken.errorDoc}}
                     @state={{entry.broken.kind}}
@@ -430,6 +427,7 @@ class LinksToManyStandardEditor extends GlimmerComponent<LinksToManyStandardEdit
           var(--boxel-box-shadow);
       }
       .add-new {
+        --icon-color: currentColor;
         gap: var(--boxel-sp-3xs);
         width: fit-content;
         margin-left: calc(var(--boxel-icon-med) + var(--boxel-sp-xs));
@@ -441,6 +439,7 @@ class LinksToManyStandardEditor extends GlimmerComponent<LinksToManyStandardEdit
       .sort {
         cursor: move;
         cursor: grab;
+        fill: currentColor;
         --boxel-icon-button-width: var(--boxel-icon-med);
         --boxel-icon-button-height: var(--boxel-icon-med);
         display: inline-flex;
@@ -498,7 +497,7 @@ class LinksToManyCompactEditor extends GlimmerComponent<LinksToManyCompactEditor
             {{#if broken}}
               <Pill class='item-pill' data-test-pill-item={{i}}>
                 <CardCrudFunctionsConsumer as |crud|>
-                  <BrokenLinkTemplate
+                  <BrokenLink
                     @brokenUrl={{broken.reference}}
                     @errorDoc={{broken.errorDoc}}
                     @state={{broken.kind}}
@@ -518,7 +517,7 @@ class LinksToManyCompactEditor extends GlimmerComponent<LinksToManyCompactEditor
                   @height='10px'
                   class='remove-item-button'
                   {{on 'click' (fn @remove i)}}
-                  aria-label='Remove'
+                  aria-label={{removeItemLabel @field i}}
                   data-test-remove-card
                   data-test-remove={{i}}
                 />
@@ -538,7 +537,7 @@ class LinksToManyCompactEditor extends GlimmerComponent<LinksToManyCompactEditor
                     @height='10px'
                     class='remove-item-button'
                     {{on 'click' (fn @remove i)}}
-                    aria-label='Remove'
+                    aria-label={{removeItemLabel @field i}}
                     data-test-remove-card
                     data-test-remove={{i}}
                   />
@@ -595,6 +594,7 @@ class LinksToManyCompactEditor extends GlimmerComponent<LinksToManyCompactEditor
         --pill-border-color: var(--muted-foreground, var(--boxel-600));
       }
       .compact-add-new {
+        --icon-color: currentColor;
         gap: var(--boxel-sp-3xs);
       }
     </style>
@@ -758,7 +758,7 @@ export function getLinksToManyComponent({
                     {{#let (get brokenSlots i) as |broken|}}
                       {{#if broken}}
                         <CardCrudFunctionsConsumer as |crud|>
-                          <BrokenLinkTemplate
+                          <BrokenLink
                             @brokenUrl={{broken.reference}}
                             @errorDoc={{broken.errorDoc}}
                             @state={{broken.kind}}

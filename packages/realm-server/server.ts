@@ -18,14 +18,11 @@ import {
   type DBAdapter,
   type QueuePublisher,
   type MediaCacheAdapter,
-  DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-  DEFAULT_CARD_SIZE_LIMIT_BYTES,
-  DEFAULT_FILE_SIZE_LIMIT_BYTES,
-  DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
   WRITE_CONTEXT_HEADERS,
 } from '@cardstack/runtime-common';
 import fsExtra from 'fs-extra';
 const { ensureDirSync } = fsExtra;
+import { sizeLimitsFromEnv } from './lib/size-limits.ts';
 import {
   httpLogging,
   instanceIdHeader,
@@ -45,7 +42,13 @@ import {
 import { extractSupportedMimeType } from '@cardstack/runtime-common/router';
 import * as Sentry from '@sentry/node';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import type Router from '@koa/router';
 import { createRoutes } from './routes.ts';
+import {
+  describeRoutes,
+  routeFor as routeOnRouter,
+  type RouteDescription,
+} from './lib/route-guards.ts';
 import { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import type { LiveSearchCache } from './live-search-cache.ts';
 import { createSendEvent } from '@cardstack/runtime-common/send-event';
@@ -321,6 +324,7 @@ function buildHttp2SecureServer(
   } catch (e) {
     throw new Error(
       `Unable to read TLS cert/key (${certFile}, ${keyFile}): ${(e as Error).message}`,
+      { cause: e },
     );
   }
   let tlsServer: http2.Http2SecureServer;
@@ -332,6 +336,7 @@ function buildHttp2SecureServer(
   } catch (e) {
     throw new Error(
       `Unable to construct HTTPS/h2 server (malformed cert?): ${(e as Error).message}`,
+      { cause: e },
     );
   }
   // Tear down wedged h2 sessions so a hung browser fetch rejects (and retries)
@@ -722,7 +727,7 @@ export class RealmServer {
   private grafanaSecret: string;
   private grafanaIdentity: GrafanaIdentityVerifier | undefined;
   private aiBotDelegationSecret: string | undefined;
-  private matrixInviteCheckSecret: string | undefined;
+  private matrixModuleSecret: string | undefined;
 
   private realmsRootPath: string;
   private dbAdapter: DBAdapter;
@@ -763,11 +768,16 @@ export class RealmServer {
   private searchCache: JobScopedSearchCache;
   private liveSearchCache: LiveSearchCache | undefined;
   private linkShapePolicy: LinkShapePolicy | undefined;
+  private accountSetupCallerLimit: CallerLimit | undefined;
   private clientAddress: ReturnType<typeof clientAddressSettingsFromEnv>;
   private secureOrigin: SecureOrigin | undefined;
+  private accountSwitcherEnabled: boolean;
   private googleSignIn: GoogleSignInConfig | undefined;
+  private connectEnabled: boolean;
   private oauthProvider: OAuthProviderService | undefined;
   private cachedApp: ReturnType<RealmServer['buildApp']> | undefined;
+  // Built with the app, by `buildApp`.
+  private appRouter: Router | undefined;
 
   constructor({
     serverURL,
@@ -780,7 +790,7 @@ export class RealmServer {
     grafanaSecret,
     grafanaURL,
     aiBotDelegationSecret,
-    matrixInviteCheckSecret,
+    matrixModuleSecret,
     realmsRootPath,
     dbAdapter,
     queue,
@@ -802,9 +812,12 @@ export class RealmServer {
     liveSearchCache,
     linkShapePolicy,
     clientAddress: clientAddressSettings,
+    accountSetupCallerLimit,
     secureOriginURL,
     secureOriginAppOrigins = [],
+    accountSwitcherEnabled = false,
     googleSignIn,
+    connectEnabled = false,
     oauthProvider,
     oauthNewClientLimit,
     oauthUnconnectedClientCap,
@@ -815,6 +828,7 @@ export class RealmServer {
     __testOnlyOAuthResources,
     __testOnlyOAuthDocumentOrigins,
     __testOnlyMcpTools,
+    mcpProbe = false,
   }: {
     serverURL: URL;
     realms: Realm[];
@@ -827,7 +841,7 @@ export class RealmServer {
     // The Grafana whose ID tokens operator actions are checked against.
     grafanaURL?: string;
     aiBotDelegationSecret?: string;
-    matrixInviteCheckSecret?: string;
+    matrixModuleSecret?: string;
     realmsRootPath: string;
     dbAdapter: DBAdapter;
     queue: QueuePublisher;
@@ -879,6 +893,8 @@ export class RealmServer {
     // How the caller's address is worked out from each request. Unset, read
     // from the environment (see `clientAddressSettingsFromEnv`).
     clientAddress?: ReturnType<typeof clientAddressSettingsFromEnv>;
+    // The caller limit on first-time account setups. Unset, `ACCOUNT_SETUP_LIMIT`.
+    accountSetupCallerLimit?: CallerLimit;
     // Where the secure origin's page shell is served (see
     // `lib/secure-origin.ts`). Requests to its host are answered by the
     // secure origin alone. Unset, this server has no secure origin.
@@ -886,9 +902,15 @@ export class RealmServer {
     // Origins of app pages, besides `serverURL`'s, that may frame the secure
     // origin's credential fields (the host's own dev server, in development).
     secureOriginAppOrigins?: string[];
+    // Keeps other accounts on the secure origin and switches between them
+    // (`ACCOUNT_SWITCHER_ENABLED`). Off, hand-off tokens aren't minted and
+    // the secure origin keeps one account.
+    accountSwitcherEnabled?: boolean;
     // The Google client the secure window signs in with (see
     // `lib/google-sign-in.ts`). Unset, it offers only a password.
     googleSignIn?: GoogleSignInConfig;
+    // Turns Boxel Connect on (see `lib/boxel-connect.ts`). Off unless set.
+    connectEnabled?: boolean;
     // Turns on Boxel's OAuth provider (see `lib/oauth-provider/`), whose
     // pages are on the secure origin, so it needs `secureOriginURL` too.
     // Unset, the provider is off and none of its routes are served.
@@ -923,6 +945,8 @@ export class RealmServer {
     // Tools a test adds to the MCP server at `/mcp`. main.ts never passes
     // it: the server's tools are declared in `@cardstack/mcp-server`.
     __testOnlyMcpTools?: readonly McpTool[];
+    // Serves the MCP probe at `/mcp` (`lib/mcp-probe.ts`). Off unless set.
+    mcpProbe?: boolean;
   }) {
     if (!matrixRegistrationSecret && !getRegistrationSecret) {
       throw new Error(
@@ -933,24 +957,17 @@ export class RealmServer {
     ensureDirSync(realmsRootPath);
 
     this.serverURL = serverURL;
-    this.cardSizeLimitBytes = Number(
-      process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
-    );
-    this.fileSizeLimitBytes = Number(
-      process.env.FILE_SIZE_LIMIT_BYTES ?? DEFAULT_FILE_SIZE_LIMIT_BYTES,
-    );
-    this.audioSizeLimitBytes = Number(
-      process.env.AUDIO_SIZE_LIMIT_BYTES ?? DEFAULT_AUDIO_SIZE_LIMIT_BYTES,
-    );
-    this.videoSizeLimitBytes = Number(
-      process.env.VIDEO_SIZE_LIMIT_BYTES ?? DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
-    );
+    let sizeLimits = sizeLimitsFromEnv();
+    this.cardSizeLimitBytes = sizeLimits.card;
+    this.fileSizeLimitBytes = sizeLimits.file;
+    this.audioSizeLimitBytes = sizeLimits.audio;
+    this.videoSizeLimitBytes = sizeLimits.video;
     this.virtualNetwork = virtualNetwork;
     this.matrixClient = matrixClient;
 
     this.realmSecretSeed = realmSecretSeed;
     this.aiBotDelegationSecret = aiBotDelegationSecret;
-    this.matrixInviteCheckSecret = matrixInviteCheckSecret;
+    this.matrixModuleSecret = matrixModuleSecret;
     this.realmServerSecretSeed = realmServerSecretSeed;
     this.grafanaSecret = grafanaSecret;
     this.grafanaIdentity = grafanaURL
@@ -998,9 +1015,12 @@ export class RealmServer {
     this.searchCache = searchCache ?? new JobScopedSearchCache(dbAdapter);
     this.liveSearchCache = liveSearchCache;
     this.linkShapePolicy = linkShapePolicy;
+    this.accountSetupCallerLimit = accountSetupCallerLimit;
     this.clientAddress =
       clientAddressSettings ?? clientAddressSettingsFromEnv(process.env);
     this.googleSignIn = googleSignIn;
+    this.accountSwitcherEnabled = accountSwitcherEnabled;
+    this.connectEnabled = connectEnabled;
     this.secureOrigin = secureOriginURL
       ? createSecureOrigin(
           secureOriginURL,
@@ -1014,7 +1034,11 @@ export class RealmServer {
               ]),
             ],
           },
-          { realmServerURL: serverURL, matrixURL: matrixClient.matrixURL },
+          {
+            realmServerURL: serverURL,
+            matrixURL: matrixClient.matrixURL,
+            accountSwitcher: accountSwitcherEnabled,
+          },
         )
       : undefined;
     if (oauthProvider) {
@@ -1038,6 +1062,7 @@ export class RealmServer {
         testOnlyResources: __testOnlyOAuthResources,
         testOnlyDocumentOrigins: __testOnlyOAuthDocumentOrigins,
         testOnlyMcpTools: __testOnlyMcpTools,
+        ...(mcpProbe ? { mcpProbe: { assetsURL } } : {}),
       });
     }
   }
@@ -1046,8 +1071,25 @@ export class RealmServer {
     return (this.cachedApp ??= this.buildApp());
   }
 
+  // Every route the realm server registers, with the guard it is registered
+  // behind (see `lib/route-guards.ts`).
+  routeDescriptions(): RouteDescription[] {
+    return describeRoutes(this.builtRouter());
+  }
+
+  // The route a request with this method and path is dispatched to.
+  routeFor(method: string, path: string): RouteDescription | undefined {
+    return routeOnRouter(this.builtRouter(), method, path);
+  }
+
+  private builtRouter(): Router {
+    // Building the app builds its router.
+    void this.app;
+    return this.appRouter!;
+  }
+
   private buildApp() {
-    let { serveIndex, serveHostApp } = createServeIndex({
+    let { serveIndex, serveHostApp, hostAppShell } = createServeIndex({
       serverURL: this.serverURL,
       assetsURL: this.assetsURL,
       realms: this.realms,
@@ -1056,6 +1098,7 @@ export class RealmServer {
       matrixClient: this.matrixClient,
       getIndexHTML: this.getIndexHTML,
       virtualNetwork: this.virtualNetwork,
+      hostURLDomains: this.hostURLDomains,
       cardSizeLimitBytes: this.cardSizeLimitBytes,
       fileSizeLimitBytes: this.fileSizeLimitBytes,
       audioSizeLimitBytes: this.audioSizeLimitBytes,
@@ -1185,7 +1228,7 @@ export class RealmServer {
       .use(convertAcceptHeaderQueryParam)
       .use(methodOverrideSupport)
       .use(
-        createRoutes({
+        (this.appRouter = createRoutes({
           dbAdapter: this.dbAdapter,
           definitionLookup: this.definitionLookup,
           mediaCacheAdapter: this.mediaCacheAdapter,
@@ -1197,9 +1240,11 @@ export class RealmServer {
           grafanaSecret: this.grafanaSecret,
           grafanaIdentity: this.grafanaIdentity,
           aiBotDelegationSecret: this.aiBotDelegationSecret,
-          matrixInviteCheckSecret: this.matrixInviteCheckSecret,
+          matrixModuleSecret: this.matrixModuleSecret,
+          accountSwitcherEnabled: this.accountSwitcherEnabled,
           virtualNetwork: this.virtualNetwork,
           serveHostApp,
+          hostAppShell,
           serveIndex,
           serveFromRealm,
           sendEvent,
@@ -1221,10 +1266,12 @@ export class RealmServer {
           searchCache: this.searchCache,
           liveSearchCache: this.liveSearchCache,
           linkShapePolicy: this.linkShapePolicy,
+          accountSetupCallerLimit: this.accountSetupCallerLimit,
           secureOriginURL: this.secureOrigin?.url,
           googleSignIn: this.googleSignIn,
+          connectEnabled: this.connectEnabled,
           oauthProvider: this.oauthProvider,
-        }),
+        })).routes(),
       )
       .use(
         proxyAsset('/auth-service-worker.js', this.assetsURL, {

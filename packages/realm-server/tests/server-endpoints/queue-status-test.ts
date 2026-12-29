@@ -33,6 +33,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         await insertJob(dbAdapter, {
           job_type: 'test-job',
         });
+        // Not counted: only the shadow-index lane claims it.
+        await insertJob(dbAdapter, {
+          job_type: 'shadow_index',
+        });
         await insertJob(dbAdapter, {
           job_type: 'test-job',
           status: 'resolved',

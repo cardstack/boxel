@@ -51,6 +51,7 @@
 // ./emoji-data/README.md.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
+import { guidFor } from '@ember/object/internals';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { modifier } from 'ember-modifier';
@@ -82,14 +83,6 @@ const DEFAULT_RECENT_LIMIT = 18;
 const PAGE_ROWS = 5;
 /** How long the query must be still before the result count is announced. */
 const ANNOUNCE_DELAY = 700;
-
-let uid = 0;
-/** Deterministic per-instance id source. A counter, not Math.random, because
- * randomness breaks indexing determinism. */
-function nextId(): string {
-  uid += 1;
-  return 'pretui-emoji-' + uid;
-}
 
 // ── Modifiers ────────────────────────────────────────────────────────────
 
@@ -219,7 +212,7 @@ interface Cell {
 }
 
 export class EmojiPicker extends Component<EmojiPickerSignature> {
-  private guid = nextId();
+  private guid = 'pretui-emoji-' + guidFor(this);
 
   @tracked private status: Status = 'loading';
   @tracked private index: EmojiIndex | undefined;

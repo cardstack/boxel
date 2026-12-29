@@ -2,13 +2,15 @@
 status: proposed
 date: 2026-11-06
 scope:
+  - packages/realm-server/realm-procedures/requester.ts
   - packages/realm-server/lib/oauth-provider/**
   - packages/realm-server/handlers/handle-oauth-provider-*.ts
   - packages/realm-server/handlers/handle-mcp.ts
   - packages/realm-server/handlers/handle-request-forward.ts
+  - packages/realm-server/realm-procedures/procedures/request-forward.ts
   - packages/realm-server/handlers/handle-openrouter-passthrough.ts
   - packages/realm-server/middleware/index.ts
-  - packages/realm-server/middleware/multi-realm-authorization.ts
+  - packages/realm-server/middleware/identify-federated-caller.ts
   - packages/realm-server/routes.ts
   - packages/realm-server/lib/request-telemetry.ts
   - packages/realm-server/tests/oauth-provider-*
@@ -19,8 +21,12 @@ scope:
   - packages/runtime-common/oauth-tab-token.ts
   - packages/realm-server/lib/oauth-tab-token.ts
   - packages/realm-server/handlers/handle-run-command.ts
+  - packages/realm-server/realm-procedures/procedures/run-command.ts
   - packages/realm-server/handlers/handle-capture.ts
+  - packages/realm-server/realm-procedures/procedures/capture.ts
+  - packages/realm-server/realm-procedures/procedures/prerender-module.ts
   - packages/realm-server/handlers/handle-search.ts
+  - packages/realm-server/realm-procedures/procedures/search-entries.ts
   - packages/runtime-common/jobs/capture.ts
   - packages/runtime-common/tasks/capture.ts
   - packages/host/app/utils/realm-sessions.ts
@@ -121,9 +127,11 @@ router selected, never the request. A route that checks its caller another way, 
 operator token, a shared secret, or a session token it verifies itself, never
 reaches a controller, and so refuses OAuth tokens. `/mcp` is one route for
 every tool, so the MCP server at `/mcp` MUST admit a tool call only when the
-tool, where it is defined, names a scope the token holds, and MUST refuse any
-other with `403 insufficient_scope`, logged as the controller logs that
-refusal. A tool that names no scope MUST NOT be served. A
+tool, where it is defined, names a scope the token holds or a scope one it
+holds includes, and MUST refuse any other with `403 insufficient_scope`,
+logged as the controller logs that refusal. A scope whose realm permission is
+`write` includes each scope whose realm permission is `read`, since a `write`
+ceiling reads as well; no other scope includes another. A tool that names no scope MUST NOT be served. A
 `403 insufficient_scope` challenge MUST name the scopes the token holds as
 well as the ones that would admit the route. When no scope would admit the
 route, or the token's own purpose is what refused it, the challenge MUST name
@@ -200,7 +208,7 @@ flood within the limit can't reach it.
 A resource MUST check an OAuth token only through the provider's shared
 lookup. Only its controller MAY call the lookup, and it MUST call it at most
 once per request. `/mcp`'s controller is its entry point. The Boxel API's
-controllers are `Realm.#admitOAuthToken`, `multiRealmAuthorization` and
+controllers are `Realm.#admitOAuthToken`, `identifyFederatedCaller` and
 `jwtMiddleware`. A route that checks a session token itself, such as
 `/_download-realm`, MUST refuse an OAuth token. The lookup MUST be called from
 the controller itself, not from a helper that such a route and the controller
@@ -228,31 +236,42 @@ except for what `boxel:sign-in-as-you` hands out (§1.6).
 A session the realm server mints in process for work a route starts, such as
 publishing a realm, is not an exchange when it never reaches the caller, nor
 any code the caller chose, and acts only for that work. A route that runs code
-the caller chose, such as running a command or capturing a card, MUST hand
+the caller chose, such as running a command, capturing a card or checking a
+module, MUST hand
 that code no credential but tab tokens, and MUST NOT be mapped otherwise. A
 realm's own render of code a caller may have written, such as indexing it,
 MUST hold only read-only render sessions in a tab that never changes hands
 (ADR 051).
 
-A tab token names the user and the OAuth grant, never the OAuth token or its
+A tab token names the user, the OAuth grant and the resource the grant was
+checked against when the work started, never the OAuth token or its
 hash. It MUST be signed under a key no other verifier accepts, and MUST expire
 when the work it was minted for is given up on. Each call that carries one
 MUST be judged as the OAuth caller its grant names, after the lookup's grant
-checks, read on that call. It MUST then meet the route map, the scope ceiling
-and §1.6 as an OAuth token does. A realm that can't admit a tab token, because it can't verify it (such as one
-another realm server minted) or the grant it names fails the grant checks
-there, MUST judge it as a session that doesn't verify, which gains nothing a
-request with no credential lacks. A tab token for work that only reads, such as
-a capture, MUST allow reading only, whatever its grant allows. A realm-server
+checks against the resource it names, read on that call. It MUST then meet
+that resource's route map and scope ceiling, and §1.6, as an OAuth token
+does. The Boxel API's controllers MUST be the controllers of a tab token,
+whatever resource it names. A resource whose grants may start a tab's work
+MUST map the routes the tab reaches; where no controller of those routes looks
+up that resource's access tokens, only its tab tokens reach them. A realm MUST
+judge a tab token it can't admit as a session that doesn't verify: one it
+can't verify (such as one another realm server minted), one naming a resource
+the realm has no map for, or one whose grant fails the grant checks there. Such
+a token gains nothing a request with no credential lacks. A tab token for work that only reads, such as
+a capture or a module check, MUST allow reading only, whatever its grant allows. A realm-server
 route MUST refuse a tab token, except the federated reads a tab makes through
-`multiRealmAuthorization`, and the routes that spend AI credits (§1.6), which
-MUST refuse a capture's tab token and judge a command's as above. The tab MUST hold nothing but its tab tokens,
+`identifyFederatedCaller`, and the routes that spend AI credits (§1.6), which
+MUST refuse the tab token of work that only reads and judge a command's as
+above. The tab MUST hold nothing but its tab tokens,
 and those only in memory. It MAY give one to its browser context's auth
 service worker for the one request the worker asks about, so its images draw,
 and the worker MUST NOT keep it. The tab MUST NOT share a browser context with
-any other render's tab. Its tab, page and browser context MUST NOT pass to another
-render, nor be taken from one, even when the prerender pool has no fresh tab
-to give.
+any other render's tab. Its tab, page and browser context MUST NOT pass to a
+render under another grant or another credential, nor be taken from one, even
+when the prerender pool has no fresh tab to give. Renders of one grant's
+read-only work on one realm, its captures and module checks, MAY share a tab,
+since each holds the same read-only tab tokens and reaches nothing the others
+can't.
 
 ### 1.6. What an OAuth token never reaches
 
@@ -260,7 +279,11 @@ A verified caller MUST NOT carry `secureSession` (ADR 005 §1.2). An entry
 MUST NOT map a scope to key management, reads included, to a route that needs a
 secure session, to a route that mints a token or a signed URL other than the
 Matrix sign-in route below, or to a route that changes a realm's permissions.
-Creating a realm, which writes only its
+Reading the state of an automation's key approvals, which a realm's
+`_automation-status` shows only to a direct writer (each slot's share label,
+key owner, suspension and approval, never a key's value), is not key
+management: it changes no key or share, and shows the token no more than its
+user sees on the automation's card. Creating a realm, which writes only its
 creator's own permissions on a realm that didn't exist, doesn't change a
 realm's permissions. Nor does publishing one: it writes read for everyone
 only on the published copy, a separate read-only realm it creates, and the
@@ -416,7 +439,7 @@ boxel-cli calls realm and realm-server routes directly, so the Boxel API's
 controllers accept OAuth tokens where they accept session tokens. Coming out
 with the same user keeps realm permissions the only source of authority (ADR
 006). Binding each token to one resource bounds what a stolen token reaches:
-an `/mcp` token is refused on every realm route, and only Boxel's own apps get
+an `/mcp` access token is refused on every realm route, and only Boxel's own apps get
 a token for the whole API.
 
 The resources ship with the provider, and each needs a controller in code that
@@ -443,7 +466,8 @@ scopes the challenge names, and a new grant never adds to an older one
 (§1.3): a challenge naming only the route's scopes would trade the old grant
 for one that holds less. A challenge naming none says that no sign-in can
 help, as at a route that needs the realm's administer permission, or for a
-capture's token, which never writes whatever its grant holds.
+capture's or a module check's token, which never writes whatever its grant
+holds.
 
 The library builds the URLs it publishes, and sets its cookies, from whatever
 host a request names. The realm server also answers for published sites,
@@ -460,7 +484,8 @@ credits costs them money, so consent names spending on a line of its own and
 a stolen token that may change workspaces can't drain the balance. Only Boxel's
 own apps may ask for it, since an openly registered app is named on consent
 only by its domain. A command an OAuth app runs may spend through its tab,
-since the app could spend directly with the same grant, but a capture only
+since the app could spend directly with the same grant, but a capture or a
+module check only
 reads.
 
 Some of what Boxel's own apps do needs the user's Matrix sign-in: opening the
@@ -483,14 +508,16 @@ the day it lasts bounds that. A grant with this scope holds what the user's own 
 so the reasons below for keeping those sessions out of a prerender tab don't
 protect it: a capture its app asks for with such a session renders with it.
 
-Running a command or capturing a card renders in a prerender tab, which runs
+Running a command, capturing a card or checking a module renders in a
+prerender tab, which runs
 code the caller may have written, so whatever the tab holds can reach the
 caller. With the user's sessions there, an OAuth token would buy a day-long
 session that administers every realm the user can reach and that
 disconnecting the app doesn't end. A tab token reaches no further than the
-OAuth token behind it: the same routes, scopes and permissions, ended by the
-same disconnect. What code in the tab can do until it expires, the caller
-could already do with the token. A render's search is served markup a live
+grant behind it: the same scopes and realm permissions, on the routes its
+resource maps, ended by the same disconnect. What code in the tab can do
+until it expires, the grant's own resource already lets the caller do or
+read. A render's search is served markup a live
 caller isn't, because that markup becomes stored HTML the embedding card's
 own declarations govern. A tab marks every request it sends as a render's,
 and an access token's caller sets their own headers, so neither is trusted
@@ -640,6 +667,13 @@ it, and the provider warns before it does.
 - **One tab token for every realm.** The host looks up a session by realm, and
   a token for any realm would be sent to any URL the tab takes for a realm,
   including realms on other servers.
+- **A tab token that names no resource, admitted on any resource its grant
+  holds.** Which route map and ceiling apply would depend on what the grant
+  holds rather than on the work that minted the token, and a grant holding
+  two resources would reach the wider of the two.
+- **Judging every tab token by the Boxel API's route map.** An `/mcp` grant's
+  tab would reach whatever the Boxel API's scope of the same name maps, by a
+  coincidence of scope names, not by what `/mcp`'s consent describes.
 - **Only `/mcp` accepts OAuth tokens.** boxel-cli could not sign in with
   OAuth, since it calls realm and realm-server routes directly.
 - **One resource derived from the server's URL.** A second resource would need

@@ -2,6 +2,8 @@
 import Component from '@glimmer/component';
 import { htmlSafe } from '@ember/template';
 import { resolveTone } from '../pretui-primitives';
+import type { PretuiTone } from '../pretui-primitives';
+import { TONE_HUES, TONE_INKS } from '../internal/corner-mark';
 
 export type ResultStatus =
   | 'success'
@@ -22,16 +24,16 @@ const STATUSES: readonly ResultStatus[] = [
   '500',
 ];
 
-// An HTTP code is a status, not a tone, but it still needs a hue: a missing
+// An HTTP code is a status, not a tone, but it still takes a tone's hue: a missing
 // page is information, a refused one a warning, a server failure danger.
-const HUES: Record<ResultStatus, string> = {
-  success: 'var(--success)',
-  info: 'var(--pretui-info)',
-  warning: 'var(--warning)',
-  danger: 'var(--destructive)',
-  '403': 'var(--warning)',
-  '404': 'var(--pretui-info)',
-  '500': 'var(--destructive)',
+const STATUS_TONES: Record<ResultStatus, PretuiTone> = {
+  success: 'success',
+  info: 'info',
+  warning: 'warning',
+  danger: 'danger',
+  '403': 'warning',
+  '404': 'info',
+  '500': 'danger',
 };
 
 const GLYPHS: Record<ResultStatus, string> = {
@@ -103,7 +105,8 @@ export class Result extends Component<ResultSignature> {
     return GLYPHS[this.status];
   }
   get hueStyle() {
-    return htmlSafe(`--pretui-result-hue: ${HUES[this.status]}`);
+    let tone = STATUS_TONES[this.status];
+    return htmlSafe(`--pretui-result-hue: ${TONE_HUES[tone]}; --pretui-result-ink: ${TONE_INKS[tone]}`);
   }
 
   <template>
@@ -152,7 +155,7 @@ export class Result extends Component<ResultSignature> {
           display: grid;
           place-items: center;
           margin-block-end: var(--space-2, 0.375rem);
-          color: var(--pretui-result-hue);
+          color: var(--pretui-result-ink);
         }
         .pretui-result-glyph {
           display: grid;

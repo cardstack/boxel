@@ -210,6 +210,11 @@ export class DateTimePicker extends Component<DateTimePickerSignature> {
           color: var(--muted-foreground);
         }
         .pretui-datetime-panel {
+          /* the panel's time input keeps its own size inside a form that
+             sizes its fields */
+          --pretui-row-h: initial;
+          --pretui-field-h: initial;
+          --pretui-field-font-size: initial;
           display: grid;
           gap: var(--space-3, 0.5rem);
         }

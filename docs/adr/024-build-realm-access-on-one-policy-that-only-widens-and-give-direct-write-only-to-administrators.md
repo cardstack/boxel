@@ -12,6 +12,8 @@ scope:
   - packages/runtime-common/serializers/policy-predicate.ts
   - packages/realm-server/lib/realm-policy-pointer.ts
   - packages/realm-server/handlers/handle-search.ts
+  - packages/realm-server/realm-procedures/procedures/search-entries.ts
+  - packages/realm-server/lib/anonymous-search-admission.ts
   - packages/bxl/src/bxl/profiles/function-safety.ts
 ---
 

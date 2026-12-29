@@ -9,7 +9,6 @@ import { runCreditHoldCounts, type CreditHold } from './automation-runs.ts';
 import { CREDITS_PER_USD } from './constants.ts';
 import type { DBAdapter } from './db.ts';
 import {
-  addExplicitParens,
   param,
   query,
   separatedByCommas,
@@ -49,8 +48,9 @@ export interface AIBatch {
   // output-token limit at the model's listed batch price.
   estimatedUsd: number;
   // The reservation the batch holds on the submitting run's AI spending cap,
-  // at twice its requests' worst case at the normal price, for the settle job
-  // to settle when the batch ends.
+  // its requests' worst case at the batch price plus their worst case at the
+  // normal price (ADR 067 §1.1), for the settle job to settle when the batch
+  // ends.
   runAIReservation: string;
   // The credits that reservation holds. Null on a row recorded without them
   // (see `creditsHeldByUnsettledAIBatches` for what such a row holds).
@@ -138,6 +138,9 @@ export interface NewAIBatch {
   estimatedUsd: number;
   runAIReservation: string;
   reservedCredits: number;
+  // What the batch holds against its payer's balance (`aiBatchHoldEstimate`),
+  // no more than `reservedCredits`. Its whole reservation when absent.
+  heldCredits?: number;
   deadline: Date;
   expiresAt: Date | null;
   state: string;
@@ -151,12 +154,8 @@ export interface NewAIBatch {
 // `ai-batch-settle.ts` in realm-server), since only it holds the platform's
 // OpenRouter key and the billing functions.
 export interface AIBatchSettlement {
-  // `onProgress` is called as the pass makes progress, after each batch and
-  // each page of OpenRouter's batch list.
-  settle(opts?: {
-    now?: Date;
-    onProgress?: () => void;
-  }): Promise<AIBatchSettlementResult>;
+  // `onProgress` is called as the pass makes progress, after each batch.
+  settle(opts?: { onProgress?: () => void }): Promise<AIBatchSettlementResult>;
   // Reads from OpenRouter the status of each open batch a run waits on and
   // records it, so the minute tick starts the run's next pass once its batch
   // has ended even when OpenRouter's completion webhook never arrived (ADR
@@ -177,32 +176,38 @@ export interface AIBatchWaitingCheckResult {
 }
 
 // What a settle pass did: batches it billed (`settled`), batches still
-// running (`open`), batches it couldn't read or bill this pass (`failed`),
-// and batches OpenRouter lists with no row that it found for the first time
-// (`unrecorded`).
+// running (`open`), and batches it couldn't read or bill this pass
+// (`failed`).
 export interface AIBatchSettlementResult {
   settled: number;
   open: number;
   failed: number;
-  unrecorded: number;
 }
 
 // The credits held by unsettled batches: those billed to `actsAs` (the
 // balance check), or those of `automationId` that runs other than Previews
-// and Run nows submitted (the credit caps). A batch is billed only once it
-// ends, so from submit until the settle job bills it, a batch holds what it
-// reserved on its run's AI spending cap: twice its requests' worst case at
-// the normal price, once for the batch and once for the requests the run's
-// next pass sends at the normal price when it misses its deadline (ADR 030
-// §1.4).
+// and Run nows submitted (the credit caps), other than `excludeRunId`'s
+// when one is named. A batch is billed only once it ends, so from submit
+// until the settle job bills it, a batch holds a pessimistic estimate of its
+// bill (`held_credits`, `aiBatchHoldEstimate`), not what it reserved on its
+// run's AI spending cap: its requests' worst case at the batch price, plus
+// their worst case at the normal price for the requests the run's next pass
+// sends when it misses its deadline (ADR 067 §1.1). A batch recorded without
+// `held_credits` holds what it reserved. A run's batches together hold
+// no more than the estimate of its AI its admission held
+// (`ai_hold_credits`), while what the run has spent and reserved is within
+// that estimate (ADR 067 §1.2).
 //
-// A row recorded without `reserved_credits` holds the reservation its run's
+// A row recorded without either holds the reservation its run's
 // row still names (`ai_reservations`). A row whose reservation is gone too
 // holds twice its estimate. The estimate is the most the batch can be
-// billed, so twice it covers the batch's own bill with headroom. When the
-// run's next pass sends the requests at the normal price, the batch gives
-// back the half it held for them, and the requests hold their own
-// reservations on the run's AI spending cap.
+// billed, so twice it covers the batch's own bill with headroom.
+//
+// The admission of a run's next pass names that run in `excludeRunId` for
+// the credit caps: its batches are part of the run that check already let
+// start (ADR 067 §1.3). For the balance it names the run when the pass will
+// hold an estimate of the run's AI, which covers its batches; a pass with no
+// estimate counts them, since its hold doesn't.
 //
 // A batch stops holding `AI_BATCH_HOLD_SECONDS` after it was submitted. By
 // then OpenRouter has deleted its results (a `410`, 30 days after submit),
@@ -212,9 +217,9 @@ export interface AIBatchSettlementResult {
 // longer keeps the payer short or takes from the automation's caps.
 //
 // While the submitting run's own credit hold counts
-// (`creditsHeldByRunsInFlight`), that hold already covers the batch: the
-// run's cost ceiling includes its AI spending cap, which the batch's
-// reservation counts against. So a batch holds only once its run's hold has
+// (`creditsHeldByRunsInFlight`), that hold already covers the batch: it
+// counts what the run has reserved on its AI spending cap, the batch's
+// reservation included. So a batch holds only once its run's hold has
 // stopped counting, or its run's row is gone.
 // 30 days until OpenRouter deletes a batch's results, and a day of slack for
 // the settle pass that bills the `410`.
@@ -222,9 +227,10 @@ export const AI_BATCH_HOLD_SECONDS = 31 * 24 * 60 * 60;
 
 export async function creditsHeldByUnsettledAIBatches(
   querier: Querier,
-  filter:
+  filter: (
     | { actsAs: string; automationId?: undefined }
-    | { automationId: RealmResourceIdentifier; actsAs?: undefined },
+    | { automationId: RealmResourceIdentifier; actsAs?: undefined }
+  ) & { excludeRunId?: string },
 ): Promise<number> {
   return (await creditHoldOfUnsettledAIBatches(querier, filter)).credits;
 }
@@ -238,13 +244,16 @@ export interface BatchCreditHold extends CreditHold {
 
 export async function creditHoldOfUnsettledAIBatches(
   querier: Querier,
-  filter:
+  filter: (
     | { actsAs: string; automationId?: undefined }
-    | { automationId: RealmResourceIdentifier; actsAs?: undefined },
+    | { automationId: RealmResourceIdentifier; actsAs?: undefined }
+  ) & { excludeRunId?: string },
 ): Promise<BatchCreditHold> {
   let [row] = await querier([
     'SELECT COALESCE(SUM(held), 0) AS held, COUNT(run_id) AS runs, COALESCE(MAX(held), 0) AS largest FROM (',
-    'SELECT b.run_id, SUM(COALESCE(b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
+    // Each batch holds what it recorded holding (`held_credits`), or, for a
+    // batch recorded before batches did, what it reserved.
+    'SELECT b.run_id, SUM(COALESCE(b.held_credits, b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
     param(2 * CREDITS_PER_USD),
     ')) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
     'WHERE b.settled_at IS NULL',
@@ -259,6 +268,9 @@ export async function creditHoldOfUnsettledAIBatches(
           'AND r.trigger IS DISTINCT FROM',
           param(MANUAL_RUN_TRIGGER),
         ]) as Expression),
+    ...((filter.excludeRunId !== undefined
+      ? ['AND b.run_id IS DISTINCT FROM', param(filter.excludeRunId)]
+      : []) as Expression),
     'AND NOT',
     ...runCreditHoldCounts('r'),
     'GROUP BY b.run_id) per_run',
@@ -268,6 +280,50 @@ export async function creditHoldOfUnsettledAIBatches(
     runs: Number(row?.runs ?? 0),
     largestRun: Number(row?.largest ?? 0),
   };
+}
+
+// How many of an automation's latest billed batches a batch's hold is
+// estimated from, and how far above the most any of them billed per request.
+export const AI_BATCH_HOLD_HISTORY = 20;
+export const AI_BATCH_HOLD_FACTOR = 2;
+
+// A pessimistic estimate of what a batch of `requestCount` requests will be
+// billed, held against its payer's balance in place of `reserved`, its worst
+// case (ADR 067 §1.2): `AI_BATCH_HOLD_FACTOR` times the most any of the
+// automation's last `AI_BATCH_HOLD_HISTORY` billed batches to `model` cost
+// per request, whoever's run sent them, times `requestCount`, and no more than
+// `reserved`. A batch billed at its estimate because it expired without a
+// reported cost isn't read. `reserved` when no batch of the automation to
+// that model has been billed yet, so a switch to a dearer model doesn't
+// estimate from the cheaper one's bills.
+//
+// A request's worst case counts its whole output limit, which for a request
+// that may write 128,000 tokens is about a hundred times what it is billed.
+export async function aiBatchHoldEstimate(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+  model: string,
+  requestCount: number,
+  reserved: number,
+): Promise<number> {
+  let [row] = await querier([
+    'SELECT MAX(per_request) AS largest, COUNT(*) AS billed FROM (SELECT billed_usd / request_count AS per_request FROM ai_batches WHERE automation_id =',
+    param(automationId),
+    'AND model =',
+    param(model),
+    'AND settled_at IS NOT NULL AND billed_usd IS NOT NULL AND billed_at_estimate IS NOT TRUE',
+    'ORDER BY settled_at DESC LIMIT',
+    param(AI_BATCH_HOLD_HISTORY),
+    ') recent',
+  ] as Expression);
+  if (!(Number(row?.billed ?? 0) > 0)) {
+    return reserved;
+  }
+  let largest = Number(row?.largest ?? 0);
+  return Math.min(
+    Math.ceil(largest * AI_BATCH_HOLD_FACTOR * requestCount * CREDITS_PER_USD),
+    reserved,
+  );
 }
 
 export function isFinalAIBatchState(state: string): boolean {
@@ -304,7 +360,7 @@ export async function recordAIBatch(
     );
   }
   let [created] = await query(dbAdapter, [
-    'WITH created AS (INSERT INTO ai_batches (batch_id, run_id, acts_as, realm, automation_id, model, request_count, milestone, estimated_usd, run_ai_reservation, reserved_credits, deadline, expires_at, state, submitted_at) VALUES (',
+    'WITH created AS (INSERT INTO ai_batches (batch_id, run_id, acts_as, realm, automation_id, model, request_count, milestone, estimated_usd, run_ai_reservation, reserved_credits, held_credits, deadline, expires_at, state, submitted_at) VALUES (',
     param(batch.batchId),
     ',',
     param(batch.runId),
@@ -326,6 +382,8 @@ export async function recordAIBatch(
     param(batch.runAIReservation),
     ',',
     param(batch.reservedCredits),
+    ',',
+    param(batch.heldCredits ?? null),
     ',',
     param(batch.deadline.toISOString()),
     ',',
@@ -535,8 +593,9 @@ export async function dropFinishedAIBatchRequests(
 export const AI_BATCH_UNREADABLE_BACKOFF_SECONDS = [60, 300, 900, 3600];
 
 // Records that a run's pass couldn't read the results of its batch, which
-// completed, and when the tick may start the run's next pass again
-// (`retry_at`), each time later than the last.
+// completed, or couldn't reach the realm server for the run's journal at
+// all, and when the tick may start the run's next pass again (`retry_at`),
+// each time later than the last.
 export async function recordAIBatchUnreadable(
   dbAdapter: DBAdapter,
   batchId: string,
@@ -625,116 +684,6 @@ export async function recordAIBatchSettled(
   return row ? batchFromRow(row) : undefined;
 }
 
-// A batch OpenRouter lists with no `ai_batches` row.
-export interface UnrecordedAIBatch {
-  batchId: string;
-  model: string | null;
-  status: string | null;
-  requestCount: number | null;
-  costUsd: number | null;
-  createdAt: Date | null;
-}
-
-// Records the batches OpenRouter lists that have no `ai_batches` row, in one
-// statement, and returns the ones not recorded before, so each is reported
-// once. A batch with an `ai_batches` row by the time this runs is left out.
-export async function recordUnrecordedAIBatches(
-  dbAdapter: DBAdapter,
-  batches: UnrecordedAIBatch[],
-): Promise<UnrecordedAIBatch[]> {
-  if (batches.length === 0) {
-    return [];
-  }
-  let values: Expression = separatedByCommas(
-    batches.map(
-      (batch) =>
-        addExplicitParens(
-          separatedByCommas([
-            [param(batch.batchId)],
-            [param(batch.model)],
-            [param(batch.status)],
-            ['CAST(', param(batch.requestCount), 'AS integer)'],
-            ['CAST(', param(batch.costUsd), 'AS numeric)'],
-            [
-              'CAST(',
-              param(batch.createdAt ? batch.createdAt.toISOString() : null),
-              'AS timestamptz)',
-            ],
-          ]),
-        ) as Expression,
-    ),
-  ) as Expression;
-  let rows = await query(dbAdapter, [
-    'INSERT INTO unrecorded_ai_batches (batch_id, model, status, request_count, cost_usd, created_at)',
-    'SELECT * FROM (VALUES',
-    ...values,
-    ') AS listed (batch_id, model, status, request_count, cost_usd, created_at)',
-    'WHERE NOT EXISTS (SELECT 1 FROM ai_batches b WHERE b.batch_id = listed.batch_id)',
-    'ON CONFLICT (batch_id) DO NOTHING RETURNING batch_id',
-  ]);
-  let inserted = new Set(rows.map((row) => String(row.batch_id)));
-  return batches.filter((batch) => inserted.has(batch.batchId));
-}
-
-// Marks resolved, as `recorded`, every unrecorded batch that has an
-// `ai_batches` row after all: one a submit slower than the reconciliation's
-// grace period leaves behind, or one an operator recorded. Returns how many
-// it resolved.
-export async function resolveRecordedAIBatches(
-  dbAdapter: DBAdapter,
-): Promise<number> {
-  let rows = await query(dbAdapter, [
-    "UPDATE unrecorded_ai_batches u SET resolved_at = now(), resolution = 'recorded' WHERE resolved_at IS NULL",
-    'AND EXISTS (SELECT 1 FROM ai_batches b WHERE b.batch_id = u.batch_id) RETURNING batch_id',
-  ]);
-  return rows.length;
-}
-
-// An `unrecorded_ai_batches` row: a batch OpenRouter listed with no
-// `ai_batches` row, when the settle job found it, and how it was resolved.
-// `resolution` is `recorded` once an `ai_batches` row names the batch, or the
-// reason an operator gave for dismissing it.
-export interface UnrecordedAIBatchRecord extends UnrecordedAIBatch {
-  foundAt: string;
-  resolvedAt: string | null;
-  resolution: string | null;
-}
-
-export async function getUnrecordedAIBatch(
-  dbAdapter: DBAdapter,
-  batchId: string,
-): Promise<UnrecordedAIBatchRecord | undefined> {
-  let [row] = await query(dbAdapter, [
-    'SELECT * FROM unrecorded_ai_batches WHERE batch_id =',
-    param(batchId),
-  ]);
-  return row ? unrecordedFromRow(row) : undefined;
-}
-
-// Resolves an unrecorded batch an operator decided nothing should bill, such
-// as a batch another environment that shares the OpenRouter workspace
-// submitted, with the reason they gave. Returns the row as resolved, or
-// undefined when there is no such batch or it is already resolved.
-export async function dismissUnrecordedAIBatch(
-  dbAdapter: DBAdapter,
-  batchId: string,
-  reason: string,
-): Promise<UnrecordedAIBatchRecord | undefined> {
-  if (reason.trim() === '' || reason.trim() === 'recorded') {
-    throw new Error(
-      `dismissing a batch takes a reason other than "recorded", not "${reason}"`,
-    );
-  }
-  let [row] = await query(dbAdapter, [
-    'UPDATE unrecorded_ai_batches SET resolved_at = now(), resolution =',
-    param(reason.trim()),
-    'WHERE batch_id =',
-    param(batchId),
-    'AND resolved_at IS NULL RETURNING *',
-  ]);
-  return row ? unrecordedFromRow(row) : undefined;
-}
-
 // Records that an operator chose not to bill a settled batch whose charge
 // drew nothing, with the reason they gave. The ledger is checked in the same
 // statement, so a batch charged meanwhile isn't written off. Returns the
@@ -760,21 +709,121 @@ export async function writeOffAIBatch(
   return row ? batchFromRow(row) : undefined;
 }
 
-function unrecordedFromRow(
-  row: Record<string, PgPrimitive>,
-): UnrecordedAIBatchRecord {
-  return {
-    batchId: String(row.batch_id),
-    model: row.model == null ? null : String(row.model),
-    status: row.status == null ? null : String(row.status),
-    requestCount: row.request_count == null ? null : Number(row.request_count),
-    costUsd: row.cost_usd == null ? null : Number(row.cost_usd),
-    createdAt:
-      row.created_at == null ? null : new Date(row.created_at as string),
-    foundAt: iso(row.found_at)!,
-    resolvedAt: iso(row.resolved_at),
-    resolution: row.resolution == null ? null : String(row.resolution),
-  };
+// A batch submit in flight to OpenRouter: an `ai_batch_submits` row. The
+// submit handler writes it before it sends the submit, and drops it once the
+// outcome is known. One the handler never got back to is a submit cut off by
+// a process stop, which may have left a batch the platform pays for with no
+// `ai_batches` row; the settle job reports it (`claimStoppedAIBatchSubmits`).
+export interface AIBatchSubmit {
+  // The reservation the batch takes on its run's AI spending cap, which the
+  // batch's `ai_batches` row names once it is written.
+  runAIReservation: string;
+  runId: string;
+  actsAs: string;
+  realm: RealmIdentifier;
+  automationId: RealmResourceIdentifier;
+  model: string;
+  requestCount: number;
+  estimatedUsd: number;
+  // ISO time the submit was sent.
+  sentAt: string;
+  // ISO time the handler stops waiting for OpenRouter's answer: its outbound
+  // total timeout from `sentAt`.
+  answerBy: string;
+}
+
+export async function recordAIBatchSubmit(
+  dbAdapter: DBAdapter,
+  submit: Omit<AIBatchSubmit, 'sentAt' | 'answerBy'> & { answerBy: Date },
+): Promise<void> {
+  await query(dbAdapter, [
+    'INSERT INTO ai_batch_submits (run_ai_reservation, run_id, acts_as, realm, automation_id, model, request_count, estimated_usd, answer_by) VALUES (',
+    param(submit.runAIReservation),
+    ',',
+    param(submit.runId),
+    ',',
+    param(submit.actsAs),
+    ',',
+    param(submit.realm),
+    ',',
+    param(submit.automationId),
+    ',',
+    param(submit.model),
+    ',',
+    param(submit.requestCount),
+    ',',
+    param(submit.estimatedUsd),
+    ',',
+    param(submit.answerBy.toISOString()),
+    '::timestamptz)',
+  ]);
+}
+
+// Drops the record of a submit whose outcome is known: OpenRouter refused
+// it, it never left, or its batch's `ai_batches` row is written.
+export async function dropAIBatchSubmit(
+  dbAdapter: DBAdapter,
+  runAIReservation: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    'DELETE FROM ai_batch_submits WHERE run_ai_reservation =',
+    param(runAIReservation),
+  ]);
+}
+
+// Records that a submit whose outcome is unknown was reported to Sentry, so
+// the settle job doesn't report it again.
+export async function recordAIBatchSubmitReported(
+  dbAdapter: DBAdapter,
+  runAIReservation: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    'UPDATE ai_batch_submits SET reported_at = COALESCE(reported_at, now()) WHERE run_ai_reservation =',
+    param(runAIReservation),
+  ]);
+}
+
+// Claims, for reporting, each submit whose handler stopped waiting before
+// `answeredBefore`, that nothing has reported, and whose batch has no
+// `ai_batches` row: a submit its handler never got back to. Each is stamped reported as it is claimed, so it is
+// returned once, even to passes that run at the same time. It first drops
+// the records it no longer needs: each one whose `ai_batches` row exists,
+// and each reported one sent before `forgetBefore`.
+export async function claimStoppedAIBatchSubmits(
+  dbAdapter: DBAdapter,
+  {
+    answeredBefore,
+    forgetBefore,
+    limit,
+  }: { answeredBefore: Date; forgetBefore: Date; limit: number },
+): Promise<AIBatchSubmit[]> {
+  await query(dbAdapter, [
+    'DELETE FROM ai_batch_submits s WHERE EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_ai_reservation = s.run_ai_reservation)',
+    'OR (s.reported_at IS NOT NULL AND s.sent_at <',
+    param(forgetBefore.toISOString()),
+    '::timestamptz)',
+  ]);
+  let rows = await query(dbAdapter, [
+    'UPDATE ai_batch_submits SET reported_at = now() WHERE run_ai_reservation IN (',
+    'SELECT s.run_ai_reservation FROM ai_batch_submits s WHERE s.reported_at IS NULL AND s.answer_by <',
+    param(answeredBefore.toISOString()),
+    '::timestamptz AND NOT EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_ai_reservation = s.run_ai_reservation)',
+    'ORDER BY s.answer_by LIMIT',
+    param(limit),
+    'FOR UPDATE SKIP LOCKED) AND reported_at IS NULL RETURNING *',
+  ]);
+  return rows.map((row) => ({
+    runAIReservation: String(row.run_ai_reservation),
+    runId: String(row.run_id),
+    actsAs: String(row.acts_as),
+    realm: row.realm as RealmIdentifier,
+    automationId: row.automation_id as RealmResourceIdentifier,
+    model: String(row.model),
+    requestCount: Number(row.request_count),
+    estimatedUsd: Number(row.estimated_usd),
+    sentAt: iso(row.sent_at)!,
+    answerBy: iso(row.answer_by)!,
+  }));
 }
 
 function finalStatesList() {
@@ -1129,7 +1178,7 @@ export async function recordAIBatchResultsRead(
 // A pass that may batch can still send requests at the normal price: those
 // waiting together that name different models, those past the journal's
 // size, a batch the realm server refuses at submit (such as one whose
-// reservation of twice its worst case would pass `aiCredits`), and a late
+// reservation would pass `aiCredits`), and a late
 // batch's requests. Each of those is named by a log line of its own, and
 // gives no reason here.
 export type UnbatchedAIReason =

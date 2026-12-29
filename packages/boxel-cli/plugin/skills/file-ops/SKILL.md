@@ -33,6 +33,34 @@ Touch is cheap. Reach for it when you suspect indexing didn't pick up a recent c
 
 `boxel file lint` runs the realm's lint endpoint against a file. It catches Boxel-specific issues that generic TypeScript linters miss (bad `adoptsFrom` paths, wrong `linksTo` vs `contains`, missing fitted format). Use it before pushing new card definitions.
 
+`boxel lint --realm <realm-url>` runs the same lint over every module in the realm, or over one with a path: `boxel lint <path> --realm <realm-url>`.
+
+### Card definition problems
+
+Messages from `@cardstack/boxel/definition-syntax` name a form in a card or field definition that the platform can't read without running the module, such as a JavaScript `computeVia`. Each ends with a reason code and a link to its entry in the [authoring reference](https://github.com/cardstack/boxel/blob/main/docs/card-definition-syntax.md), which has the fix.
+
+- **Their lines are the file's own,** in both commands, even when the file isn't formatted. Messages from every other rule give the line after autofix and formatting, which can differ.
+- **`[fixable]` marks one that `boxel file lint --fix` repairs.** The last line of the output gives the command. For a local file, include `--file <local-path>`, or the fix goes to the copy in the realm. `--fix` also applies every other autofix and formats the file, then lists what is left at the lines of the file it saved. Read that list: a repaired formula can show a further problem that its string form hid. `--json` never writes, even with `--fix`.
+- **They are warnings or errors depending on the realm server's rollout stage.** Warnings leave the exit code at 0. Errors make it 1, except with `boxel file lint --json`, which exits 0 whenever the lint ran: read `messages` there.
+- **`--json`** gives each one's `code`, `url` and `fixable`, and the result's `stage`: `shadow` means the rule is off, `browser-fallback` that it warns, and `node-only` that it errors. So a clean result at `shadow` says nothing about the definitions. With neither `stage` nor `definitionsNotChecked`, the realm server is too old to check a file as written: the lines are those after autofix, and problems autofix repairs aren't listed.
+- **"couldn't be checked as written"** on stderr (`definitionsNotChecked` in the JSON) gives the reason, usually a missing platform import, such as `field`, or a name imported twice. The file isn't clean then, even beside `No lint issues found`. Any definition problem still listed for the file is at its line after autofix. Fix the reason first (`--fix` repairs both), then lint again.
+- **"checked without the modules they import"** on stderr (`importsNotChecked` in the JSON) means the realm server gave up on looking up what the file imports, so a problem with a parent, field type or BXL helper from another module may be missing. The note isn't itself a problem to fix, but the file isn't known to be clean either: lint it again in a moment.
+
+## After you write
+
+- `boxel file write` has saved the file when it exits 0. Never write the same file again because a check failed or is pending.
+- `boxel file write` doesn't lint. Before writing a `.gts` or `.ts`, run `boxel file lint <path> --realm <realm-url> --file <local-file> --fix`, which fixes what it can in the local file, then fix what it still reports.
+- Check the write with the client request id it printed: `boxel realm indexing-errors --realm <realm-url> --touched-by <client-request-id>`. The first line says `clean`, `errors` (listed), `pending` (still indexing), `index-failed`, `incomplete` or `no-index-pass`; see "Checking one write" in [`/boxel-cli:indexing-errors`](../indexing-errors/SKILL.md#checking-one-write).
+- On `pending`, run the same check again right away. It waits for the indexing itself, 10 seconds by default and up to 50 with `--wait`.
+- On `index-failed`, the file is saved but its index job failed; the line gives the reason. Don't write the same file again: show the user the reason, and once the cause is fixed, index it again. For a `.gts` or `.json` file, run `boxel file touch <path> --realm <realm-url>`. Touch skips every other extension, so write a `.ts` or other text file again with a small change, such as a blank line at the end: the realm doesn't index a write that changes nothing.
+- On `no-index-pass`, check the id and the realm. A write that changed nothing isn't indexed, so it has no index job either.
+- On `incomplete`, the report followed only part of the indexing. Run `boxel realm indexing-errors --realm <realm-url>` without `--touched-by` to check the whole realm.
+- On `errors`, read each file it names with `boxel file read`, fix it from that text, write it, and check that write. After three rounds, stop and show the user what remains.
+- A `.gts` change reindexes every card of that type and everything that imports it, so its check takes longer and errors can appear on cards you didn't touch.
+- Search can miss what you just wrote. Read it by path with `boxel file read`, or run `boxel realm wait-for-ready` before `boxel search`.
+- No write checks what the file holds first: it replaces it. When someone else may edit the file, read it right before you write.
+- If the command fails without an answer from the realm, such as a dropped connection, the write may have landed. Read the file before writing it again.
+
 <!-- generated:commands:start -->
 
 ## Commands

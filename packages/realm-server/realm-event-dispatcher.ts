@@ -646,6 +646,8 @@ export class RealmEventDispatcher {
 //   event is sent, so the newer one carries everything the older one did. A
 //   script that reports many tasks quickly then costs one send per run while
 //   the line is busy, not one per report.
+// - Two `host_urls` events merge into one. The event carries nothing but the
+//   realm, and a subscriber reads the realm's info again on it.
 //
 // Completion events (`incremental`, `full`) and `prerender_html` carry what a
 // subscriber reconciles per event — request ids, versions, generations — and
@@ -680,6 +682,9 @@ export function coalesce(
     next.eventName === 'job' &&
     queued.runId === next.runId
   ) {
+    return next;
+  }
+  if (queued.eventName === 'host_urls' && next.eventName === 'host_urls') {
     return next;
   }
   return undefined;

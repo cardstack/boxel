@@ -23,7 +23,7 @@ Drawer's placements are logical, so `end` is on the left in RTL. It has no `top`
 
 ## Accessibility
 
-Identical to Drawer: APG **Dialog (Modal)**. A drawer is a dialog with geometry. `showModal()` supplies the focus trap, Escape, `::backdrop`, inert background and stacking. `@label` is the only labelling route, so pass it as well as any `<:title>`.
+Identical to Drawer: APG **Dialog (Modal)**. A drawer is a dialog with geometry. `showModal()` supplies the focus trap, Escape, `::backdrop`, inert background and stacking. The accessible name comes from `@label` or, without it, from the `<:title>` block through `aria-labelledby`.
 
 ## Theming
 
@@ -37,5 +37,5 @@ Identical to Drawer: `--pretui-drawer-size`, `--card`, `--foreground`, `--muted-
 | MUI `anchor="left"`           | `@placement='start'`           |
 | Ant `placement="bottom"`      | `@placement='bottom'`          |
 | `open` / `onClose`            | `@open` / `@onClose`           |
-| `SheetTitle`                  | `<:title>` plus `@label`       |
+| `SheetTitle`                  | `<:title>` or `@label`         |
 | MUI `variant="permanent"`     | **SplitPanes**, not a drawer   |

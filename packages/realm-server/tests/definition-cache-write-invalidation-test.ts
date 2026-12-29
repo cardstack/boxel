@@ -186,9 +186,8 @@ module(basename(import.meta.filename), function () {
       });
 
       test('a batch write invalidates every module it contains', async function (assert) {
-        // Modules only. A batch that mixes in an instance flushes the modules
-        // written so far to the index before serializing it, and that flush
-        // waits on a worker this realm deliberately does not have.
+        // Modules only, so every recorded call is a drop the write path made
+        // for a module, with no card serialization looking a definition up.
         await realm.writeMany(
           new Map([
             ['person.gts', personV1],

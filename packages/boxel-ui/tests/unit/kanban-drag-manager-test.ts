@@ -1,7 +1,7 @@
 import {
   type KanbanColumnConfig,
-  type KanbanPlacement,
   KanbanDragManager,
+  type KanbanPlacement,
 } from '@cardstack/boxel-ui/components';
 import { settled } from '@ember/test-helpers';
 import { module, test } from 'qunit';

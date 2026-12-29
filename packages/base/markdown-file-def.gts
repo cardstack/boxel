@@ -1,16 +1,13 @@
 import {
-  byteStreamToUint8Array,
-  extensionOfIdentifier,
-  nameWithoutExtension,
   extractCardReferenceUrls,
   extractFileReferenceUrls,
-  FRONTMATTER_DIAGNOSTICS_SYMBOL,
-  FRONTMATTER_FILE_META_VALUE_SYMBOL,
-  FRONTMATTER_PARSE_ERROR_SYMBOL,
   identifyCard,
-  type FrontmatterParseError,
   type ToolContext,
 } from '@cardstack/runtime-common';
+import {
+  extractMarkdownAttributes,
+  type FrontmatterMapping,
+} from '@cardstack/runtime-common/file-extract/markdown';
 import MarkdownIcon from '@cardstack/boxel-icons/align-box-left-middle';
 import type { BaseDefComponent } from './card-api';
 import {
@@ -23,111 +20,34 @@ import {
   field,
   linksToMany,
 } from './card-api';
-import {
-  FileContentMismatchError,
-  FileDef,
-  type ByteStream,
-  type SerializedFile,
-} from './file-api';
+import { FileDef, type ByteStream, type SerializedFile } from './file-api';
 import { MarkdownPreview } from './file-formats/markdown-preview';
-import { FrontmatterField } from './frontmatter-field';
+import {
+  FrontmatterField,
+  type FromFrontmatterContext,
+} from './frontmatter-field';
 import {
   frontmatterFieldForKind,
   isKnownFrontmatterKind,
 } from './frontmatter-kinds';
-import { parseFrontmatter } from './frontmatter-parse';
 
-// Channel for routing per-field meta (e.g. the concrete subclass of a
-// polymorphic field) from `extractAttributes` to the index resource builder,
-// without it leaking into the flat `search_doc`. The host file extractor reads
-// the same global symbol. See `file-def-attributes-extractor.ts`.
-const fileFieldMetaSymbol = Symbol.for('boxel:file-field-meta');
-
-// Best-effort structured view of a YAML parse failure. The `yaml` library
-// throws a `YAMLParseError` carrying `linePos` (`[{ line, col }, …]`); read it
-// defensively so a non-YAMLParseError still yields a usable message.
-function toFrontmatterParseError(err: unknown): FrontmatterParseError {
-  let message =
-    err instanceof Error ? err.message : `Frontmatter parse failed: ${err}`;
-  let pos = (err as { linePos?: Array<{ line?: number; col?: number }> })
-    ?.linePos?.[0];
-  return {
-    message,
-    ...(typeof pos?.line === 'number' ? { line: pos.line } : {}),
-    ...(typeof pos?.col === 'number' ? { column: pos.col } : {}),
-  };
-}
-
-const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown']);
-const EXCERPT_MAX_LENGTH = 500;
-
-function normalizeMarkdown(markdown: string): string {
-  return markdown.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-}
-
-// content-tag misparses backticks inside regex literals in .gts files
-const FENCED_CODE_RE = new RegExp('```[\\s\\S]*?```', 'g');
-const INLINE_CODE_RE = new RegExp('`([^`]+)`', 'g');
-
-function stripMarkdown(text: string): string {
-  return text
-    .replace(FENCED_CODE_RE, '')
-    .replace(INLINE_CODE_RE, '$1')
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/^\s*#{1,6}\s+/gm, '')
-    .replace(/^\s*>\s?/gm, '')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/[*_~]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function truncateExcerpt(text: string): string {
-  if (text.length <= EXCERPT_MAX_LENGTH) {
-    return text;
+// Maps the parsed frontmatter through the FrontmatterField subclass its
+// `boxel.kind` names, which only it knows the schema of.
+async function mapFrontmatter(
+  frontmatter: Record<string, unknown>,
+  kind: string | undefined,
+  context: FromFrontmatterContext,
+): Promise<FrontmatterMapping> {
+  let frontmatterFieldClass = frontmatterFieldForKind(kind);
+  let result = await frontmatterFieldClass.fromFrontmatter(
+    frontmatter,
+    context,
+  );
+  if (!isKnownFrontmatterKind(kind)) {
+    return result;
   }
-  return `${text.slice(0, EXCERPT_MAX_LENGTH - 3).trimEnd()}...`;
-}
-
-function extractTitle(markdown: string, fallback: string): string {
-  let normalized = normalizeMarkdown(markdown);
-  for (let line of normalized.split('\n')) {
-    let match = line.match(/^\s*#{1,6}\s+(.+?)\s*#*\s*$/);
-    if (match?.[1]) {
-      let title = stripMarkdown(match[1]);
-      if (title) {
-        return title;
-      }
-    }
-  }
-  return fallback;
-}
-
-const HEADING_RE = /^\s*#{1,6}\s+/;
-
-function extractExcerpt(markdown: string): string {
-  let normalized = normalizeMarkdown(markdown);
-  let paragraphs = normalized.split(/\n\s*\n/);
-  for (let paragraph of paragraphs) {
-    let trimmed = paragraph.trim();
-    if (!trimmed) {
-      continue;
-    }
-    let lines = trimmed.split('\n');
-    let hasNonHeading = lines.some((line) => !HEADING_RE.test(line));
-    if (!hasNonHeading) {
-      continue;
-    }
-    let withoutHeadings = lines
-      .filter((line) => !HEADING_RE.test(line))
-      .join(' ');
-    let excerpt = stripMarkdown(withoutHeadings);
-    if (excerpt) {
-      return truncateExcerpt(excerpt);
-    }
-  }
-  return '';
+  let adoptsFrom = identifyCard(frontmatterFieldClass);
+  return adoptsFrom ? { ...result, adoptsFrom } : result;
 }
 
 function markdownTitle(
@@ -277,125 +197,7 @@ export class MarkdownDef extends FileDef {
       frontmatter?: Record<string, unknown>;
     }>
   > {
-    let extension = extensionOfIdentifier(url);
-    if (!MARKDOWN_EXTENSIONS.has(extension)) {
-      throw new FileContentMismatchError(
-        `Expected markdown file extension, got "${extension || 'none'}"`,
-      );
-    }
-
-    let bytesPromise: Promise<Uint8Array> | undefined;
-    let memoizedStream = async () => {
-      bytesPromise ??= byteStreamToUint8Array(await getStream());
-      return bytesPromise;
-    };
-
-    let base = await super.extractAttributes(url, memoizedStream, options);
-    let bytes = await memoizedStream();
-    let markdown = new TextDecoder().decode(bytes);
-    let fallbackTitle = nameWithoutExtension(base.name ?? '');
-
-    let frontmatterData: Record<string, unknown> = {};
-    let body = markdown;
-    let frontmatterParseError: FrontmatterParseError | undefined;
-    try {
-      let parsed = parseFrontmatter(normalizeMarkdown(markdown));
-      frontmatterData = parsed.data;
-      body = parsed.body;
-    } catch (err) {
-      // Invalid YAML: index the markdown without frontmatter rather than fail
-      // the whole file, but capture the failure so it surfaces via indexing
-      // diagnostics (CS-11548) instead of silently dropping whatever the
-      // frontmatter declared (e.g. a skill's commands). Routed out-of-band via
-      // `FRONTMATTER_PARSE_ERROR_SYMBOL`, picked up by the host file extractor.
-      frontmatterParseError = toFrontmatterParseError(err);
-      console.warn(
-        `[markdown-file-def] frontmatter parse failed for ${url}:`,
-        err,
-      );
-    }
-
-    let attributes: SerializedFile<{
-      title: string;
-      excerpt: string;
-      content: string;
-      lineCount: number;
-      cardReferenceUrls: string[];
-      fileReferenceUrls: string[];
-      kind?: string;
-      frontmatter?: Record<string, unknown>;
-    }> = {
-      ...base,
-      title: extractTitle(body, fallbackTitle),
-      excerpt: extractExcerpt(body),
-      // The body with any frontmatter block stripped — what the markdown /
-      // isolated / embedded paths render. The parsed frontmatter lives in
-      // `frontmatter.rawContent`, and the verbatim file is always served from
-      // the realm, so nothing is lost.
-      content: body,
-      // Counted over the rendered body, not the frontmatter; a trailing newline
-      // shouldn't inflate it and empty content is zero lines.
-      lineCount: body ? body.replace(/\n$/, '').split('\n').length : 0,
-      cardReferenceUrls: extractCardReferenceUrls(body, url),
-      fileReferenceUrls: extractFileReferenceUrls(body, url),
-    };
-
-    // Boxel-specific frontmatter is namespaced under `boxel:`; generic
-    // top-level keys (shared with Claude Code) never trigger Boxel behavior.
-    let boxelNamespace =
-      frontmatterData.boxel &&
-      typeof frontmatterData.boxel === 'object' &&
-      !Array.isArray(frontmatterData.boxel)
-        ? (frontmatterData.boxel as Record<string, unknown>)
-        : undefined;
-    let kind =
-      typeof boxelNamespace?.kind === 'string'
-        ? boxelNamespace.kind
-        : undefined;
-    if (kind !== undefined) {
-      attributes.kind = kind; // direct, indexed, searchable
-    }
-
-    // `boxel.kind` selects the FrontmatterField subclass; the subclass maps the
-    // parsed frontmatter into its own field value (the base keeps the raw copy)
-    // and produces any index-time enrichment of it (e.g. a skill's generated
-    // tool definitions). MarkdownDef stays ignorant of any kind's schema. A
-    // recognized kind is recorded so the field rehydrates as that subclass on
-    // read; the enriched copy and any diagnostics findings ride out-of-band on
-    // the same symbol channels the parse error uses, so neither leaks into the
-    // flat `search_doc`.
-    if (Object.keys(frontmatterData).length > 0) {
-      let frontmatterFieldClass = frontmatterFieldForKind(kind);
-      let frontmatterResult = await frontmatterFieldClass.fromFrontmatter(
-        frontmatterData,
-        { fileURL: url, toolContext: options.toolContext },
-      );
-      attributes.frontmatter = frontmatterResult.attributes;
-      let bag = attributes as Record<PropertyKey, unknown>;
-      if (frontmatterResult.fileMetaAttributes) {
-        bag[FRONTMATTER_FILE_META_VALUE_SYMBOL] =
-          frontmatterResult.fileMetaAttributes;
-      }
-      if (frontmatterResult.diagnostics) {
-        bag[FRONTMATTER_DIAGNOSTICS_SYMBOL] = frontmatterResult.diagnostics;
-      }
-      if (isKnownFrontmatterKind(kind)) {
-        let adoptsFrom = identifyCard(frontmatterFieldClass);
-        if (adoptsFrom) {
-          bag[fileFieldMetaSymbol] = {
-            frontmatter: { adoptsFrom },
-          };
-        }
-      }
-    }
-
-    if (frontmatterParseError) {
-      (attributes as Record<PropertyKey, unknown>)[
-        FRONTMATTER_PARSE_ERROR_SYMBOL
-      ] = frontmatterParseError;
-    }
-
-    return attributes;
+    return extractMarkdownAttributes(url, getStream, options, mapFrontmatter);
   }
 }
 

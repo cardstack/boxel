@@ -1,10 +1,11 @@
-// AuthButton: Pret UI's Button, full width and as tall as a touch target, as
+// AuthButton: Pret UI's Button, full width and at the tall button size, as
 // every button on the sign-in screens is. It paints from the theme's
 // `--boxel-button-*` variables, which the sign-in screens' themes set, over
 // Pret UI's own treatment, so the screens keep their look: a pill, the
 // heavier type, no shadow, and the theme's colors for each variant and for
-// a disabled button. A link that looks like a button is drawn by giving it
-// `@href`.
+// a disabled button. Its label is at Pret UI's `l` size, 14px, the small
+// size other buttons use. A link that looks like a button is drawn by giving
+// it `@href`.
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 import { Button } from '@cardstack/pretui/components/button';
@@ -32,6 +33,7 @@ const AuthButton: TemplateOnlyComponent<Signature> = <template>
   <Button
     class='auth-btn auth-btn-{{if @variant @variant "default"}}'
     @variant={{pretVariant @variant}}
+    @size='l'
     @href={{@href}}
     @disabled={{@disabled}}
     @loading={{@loading}}
@@ -41,7 +43,7 @@ const AuthButton: TemplateOnlyComponent<Signature> = <template>
   <style scoped>
     /* Unlayered, so it wins over Pret UI's PretComponent layer. */
     .auth-btn {
-      --pretui-button-h: var(--boxel-button-touch);
+      --pretui-button-h: var(--boxel-button-tall);
       --pretui-button-px: var(--boxel-sp-lg);
       --pretui-button-radius: var(--boxel-button-border-radius, 100px);
       width: 100%;
@@ -50,8 +52,7 @@ const AuthButton: TemplateOnlyComponent<Signature> = <template>
       background-color: var(--auth-btn-bg);
       color: var(--auth-btn-fg);
       box-shadow: none;
-      font: 600 var(--boxel-font);
-      font-family: inherit;
+      font-weight: 600;
       letter-spacing: var(--boxel-lsp-xs);
     }
     .auth-btn-default {

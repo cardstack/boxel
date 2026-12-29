@@ -43,8 +43,9 @@ export type AIBatchEstimateResult =
       ok: true;
       estimate: AIBatchEstimate;
       // The batch's worst case at the model's own listed price, in credits:
-      // what a run's AI spending cap counts its requests at, twice over
-      // (ADR 030 §1.4).
+      // what its requests cost when they fall back to the normal price after
+      // the batch misses its deadline. A run's AI spending cap counts a batch
+      // at this plus `estimate.usd` (ADR 067 §1.1).
       listedCredits: number;
     }
   | {
@@ -64,7 +65,7 @@ export async function estimateAIBatch(
 ): Promise<AIBatchEstimateResult> {
   let { listed, batch } = await listedPrices(dbAdapter, modelsRealmURL, model);
   // The model's own listing is required even when it has a batch listing:
-  // the run's cap counts each batched request at the normal price.
+  // the run's cap counts each batched request's fallback at the normal price.
   if (!listed) {
     return {
       ok: false,

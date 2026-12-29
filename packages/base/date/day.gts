@@ -1,8 +1,12 @@
 import { FieldDef, Component, field, contains } from '../card-api';
 import NumberField from '../number';
 import { action } from '@ember/object';
-import { BoxelSelect } from '@cardstack/boxel-ui/components';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { fieldLabel } from '../helpers/field-label';
+import { not } from '@cardstack/pretui/helpers';
+import { Field } from '@cardstack/pretui/components/field';
+import { Select } from '@cardstack/pretui/components/select';
+import type { SelectOption } from '@cardstack/pretui/components/select';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import CalendarDaysIcon from '@cardstack/boxel-icons/calendar-days';
 
 // Helper function to get ordinal suffix for a number (1st, 2nd, 3rd, etc.)
@@ -16,43 +20,53 @@ function getOrdinalSuffix(value: number): string {
   return value + (suffixes[lastDigit] || 'th');
 }
 
+const DAY_OPTIONS: SelectOption[] = Array.from({ length: 31 }, (_, i) => ({
+  value: String(i + 1),
+  label: String(i + 1),
+}));
+
 class DayFieldEdit extends Component<typeof DayField> {
-  get dayOptions() {
-    return Array.from({ length: 31 }, (_, i) => ({
-      value: i + 1,
-      label: `${i + 1}`,
-    }));
+  // The form labels the field with an element that names no control, so the
+  // picker gets a hidden label in the words the form shows.
+  get label() {
+    return fieldLabel(this.args.fieldName, 'Day');
   }
 
+  // '' rather than undefined, which would leave the Select showing its last
+  // pick once the value is cleared
   get selectedDay() {
-    const value = this.args.model?.value;
-    return this.dayOptions.find((opt) => opt.value === value) || null;
+    let value = this.args.model?.value;
+    return value == null ? '' : String(value);
   }
 
   @action
-  updateValue(option: { value: number; label: string } | null) {
-    this.args.model.value = option?.value ?? undefined;
+  updateValue(value: string) {
+    this.args.model.value = Number(value);
   }
 
   <template>
-    <BoxelSelect
-      @options={{this.dayOptions}}
-      @selected={{this.selectedDay}}
-      @onChange={{this.updateValue}}
-      @placeholder='Select day (1-31)'
-      @dropdownClass='day-dropdown'
-      @disabled={{not @canEdit}}
-      class='day-select'
-      data-test-day-select
-      as |option|
-    >
-      {{option.label}}
-    </BoxelSelect>
+    <Field @reserveMessage={{false}} class='day-field-edit'>
+      <:default as |controlId|>
+        <VisuallyHidden>
+          <label for={{controlId}}>{{this.label}}</label>
+        </VisuallyHidden>
+        <Select
+          @controlId={{controlId}}
+          @options={{DAY_OPTIONS}}
+          @value={{this.selectedDay}}
+          @onValueChange={{this.updateValue}}
+          @placeholder='Select day (1-31)'
+          @disabled={{not @canEdit}}
+          data-test-day-select
+        />
+      </:default>
+    </Field>
 
     <style scoped>
-      .day-select {
-        min-width: 100px;
-        width: 100%;
+      /* the app's full control size, beside the edit form's other inputs */
+      .day-field-edit {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
       }
     </style>
   </template>

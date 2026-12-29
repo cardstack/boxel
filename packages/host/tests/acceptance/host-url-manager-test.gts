@@ -1,105 +1,29 @@
 import { click, fillIn, waitFor } from '@ember/test-helpers';
 
-import { CardsGrid } from '@cardstack/base/cards-grid';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 import { TrackedObject } from 'tracked-built-ins';
-
-import { baseRealm } from '@cardstack/runtime-common';
 
 import ENV from '@cardstack/host/config/environment';
 import type RealmService from '@cardstack/host/services/realm';
 import { HostURLRequestError } from '@cardstack/host/services/realm-server';
 
 import {
-  SYSTEM_CARD_FIXTURE_CONTENTS,
   realmConfigCardJSON,
-  setupAcceptanceTestRealm,
-  setupLocalIndexing,
-  setupOnSave,
-  setupRealmCacheTeardown,
   testRealmURL,
   visitOperatorMode,
-  withCachedRealmSetup,
 } from '../helpers';
-import { FakeHostURLs, SPACE_URL, VIEWABLE } from '../helpers/fake-host-urls';
-import { setupFeatureFlag } from '../helpers/feature-flags';
-import { setupMockMatrix } from '../helpers/mock-matrix';
-import { setupApplicationTest } from '../helpers/setup';
+
+import { SPACE_URL, VIEWABLE } from '../helpers/fake-host-urls';
+import { openManager, setupHostURLManager } from '../helpers/host-url-manager';
 import { TEST_CLOCK_INSTANT } from '../helpers/test-clock';
+
+import type { FakeHostURLs } from '../helpers/fake-host-urls';
 
 // The UI builds site-name URLs from these domains, which are the same in the
 // test build.
 const spaceDomain = ENV.publishedRealmBoxelSpaceDomain;
 const siteDomain = ENV.publishedRealmBoxelSiteDomain;
-
-const personCardSource = `
-  import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
-  import StringField from "@cardstack/base/string";
-  export class Person extends CardDef {
-    static displayName = 'Person';
-    @field firstName = contains(StringField);
-    static isolated = class Isolated extends Component<typeof this> {
-      <template><p><@fields.firstName /></p></template>
-    };
-  }
-`;
-
-// Sets up a host URL manager module: the app, a test realm with this realm
-// config, and a fake of the host URL endpoints. Returns the fake.
-function setupHostURLManager(hooks: NestedHooks, realmJSON: string) {
-  setupApplicationTest(hooks);
-  setupLocalIndexing(hooks);
-  setupOnSave(hooks);
-  setupRealmCacheTeardown(hooks);
-  setupFeatureFlag(hooks, 'hostModeV2');
-
-  let mockMatrixUtils = setupMockMatrix(hooks, {
-    loggedInAs: '@testuser:localhost',
-    activeRealms: [baseRealm.url, testRealmURL],
-  });
-
-  let state = { fake: undefined as unknown as FakeHostURLs };
-
-  hooks.beforeEach(async function () {
-    await withCachedRealmSetup(async () => {
-      await setupAcceptanceTestRealm({
-        mockMatrixUtils,
-        contents: {
-          ...SYSTEM_CARD_FIXTURE_CONTENTS,
-          'index.json': new CardsGrid(),
-          'realm.json': realmJSON,
-          'person.gts': personCardSource,
-          'Person/1.json': {
-            data: {
-              type: 'card',
-              attributes: { firstName: 'A' },
-              meta: { adoptsFrom: { module: '../person', name: 'Person' } },
-            },
-          },
-        },
-      });
-    });
-    state.fake = new FakeHostURLs();
-    state.fake.install();
-  });
-
-  hooks.afterEach(function () {
-    state.fake.restore();
-  });
-
-  return state;
-}
-
-async function openManager() {
-  await visitOperatorMode({
-    submode: 'host',
-    trail: [`${testRealmURL}Person/1.json`],
-  });
-  await click('[data-test-publish-realm-button]');
-  await waitFor('[data-test-host-url-manager]');
-  await waitFor('[data-test-visibility-note]');
-}
 
 module('Acceptance | host URL manager', function (hooks) {
   let state = setupHostURLManager(
@@ -132,7 +56,7 @@ module('Acceptance | host URL manager', function (hooks) {
     assert.dom('[data-test-home-page-viewable]').exists();
     assert
       .dom('[data-test-visibility-note]')
-      .containsText('the realm’s owner rendered it');
+      .containsText('the workspace’s owner rendered it');
   });
 
   test('with no card open, the Host URLs button is disabled, so it can’t act on a fallback realm', async function (assert) {
@@ -348,7 +272,7 @@ module('Acceptance | host URL manager', function (hooks) {
     await click(`[data-test-unmount-host-url="${SPACE_URL}"]`);
     assert
       .dom(`[data-test-confirm-unmount="${SPACE_URL}"]`)
-      .containsText('stops serving this realm at once');
+      .containsText('stops serving this workspace at once');
     assert.dom('[data-test-new-canonical-note]').doesNotExist();
     await click('[data-test-confirm-unmount-button]');
     await waitFor('[data-test-no-host-urls]');
@@ -480,7 +404,7 @@ module('Acceptance | host URL manager', function (hooks) {
     }
   });
 
-  test('when visitors who are not signed in can’t view the home page, says why and blocks mounting until a grant', async function (assert) {
+  test('when visitors who are not signed in can’t view the home page, says why and blocks mounting until something is opened to them', async function (assert) {
     fake.homePage = {
       homeCardId: `${testRealmURL}index`,
       homeCardReadable: false,
@@ -488,31 +412,23 @@ module('Acceptance | host URL manager', function (hooks) {
       unloadableModules: [{ url: `${testRealmURL}home`, status: 401 }],
       anonymousCanView: false,
     };
-    let realmService = getService('realm') as RealmService;
-    let originalGrant = realmService.grantPublicRead;
-    let granted = 0;
-    realmService.grantPublicRead = async () => {
-      granted++;
-      fake.homePage = VIEWABLE;
-    };
-    try {
-      await openManager();
-      assert.dom('[data-test-home-page-not-viewable]').exists();
-      assert
-        .dom('[data-test-unloadable-modules]')
-        .containsText(`${testRealmURL}home`);
-      assert.dom('[data-test-mount="boxel-space"]').isDisabled();
+    await openManager();
+    assert.dom('[data-test-home-page-not-viewable]').exists();
+    assert
+      .dom('[data-test-unloadable-modules]')
+      .containsText(`${testRealmURL}home`);
+    assert.dom('[data-test-mount="boxel-space"]').isDisabled();
 
-      await click('[data-test-grant-public-read]');
-      await waitFor('[data-test-home-page-viewable]');
-      assert.strictEqual(granted, 1);
-      assert.dom('[data-test-mount="boxel-space"]').isNotDisabled();
-    } finally {
-      realmService.grantPublicRead = originalGrant;
-    }
+    await waitFor('[data-test-visitor-access-current]');
+    await click('[data-test-pretui-radio-option="everyone"] input');
+    fake.homePage = VIEWABLE;
+    await click('[data-test-visitor-access-save]');
+    await waitFor('[data-test-home-page-viewable]');
+    assert.true(fake.calls.includes('everyone can read'));
+    assert.dom('[data-test-mount="boxel-space"]').isNotDisabled();
   });
 
-  test('when the realm’s root redirects, says so and offers no public-read grant', async function (assert) {
+  test('when the realm’s root redirects, says so and offers no choice of what visitors see', async function (assert) {
     fake.homePage = {
       homeCardId: `${testRealmURL}index`,
       homeCardReadable: true,
@@ -527,8 +443,8 @@ module('Acceptance | host URL manager', function (hooks) {
       .containsText('https://example.test/elsewhere');
     assert.dom('[data-test-mount="boxel-space"]').isDisabled();
     assert
-      .dom('[data-test-grant-public-read]')
-      .doesNotExist('a public-read grant would not stop the redirect');
+      .dom('[data-test-visitor-access]')
+      .doesNotExist('opening the realm would not stop the redirect');
   });
 
   test('lists the sites published with v1, each with Remove only', async function (assert) {

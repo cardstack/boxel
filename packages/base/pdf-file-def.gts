@@ -1,11 +1,11 @@
-import { byteStreamToUint8Array } from '@cardstack/runtime-common';
 import FileTypePdfIcon from '@cardstack/boxel-icons/file-type-pdf';
 import { FileDef, contains, field } from './card-api';
 import type { ByteStream, SerializedFile } from './file-api';
 import { DocumentInfoField } from './file-formats/metadata-fields';
 import { PDF_FAMILY_CAPTURES } from './file-formats/pdf-captures';
 import { PdfViewer } from './file-formats/pdf-viewer';
-import { extractPdfMetadata, type DocumentInfo } from './pdf-meta-extractor';
+import { extractPdfAttributes } from '@cardstack/runtime-common/file-extract/document';
+import type { DocumentInfo } from './pdf-meta-extractor';
 import type { FilePreviewComponent } from './file-formats/file-preview-stage';
 
 // The PDF family. The four shared shells mount a native page viewer (embedded
@@ -16,13 +16,6 @@ import type { FilePreviewComponent } from './file-formats/file-preview-stage';
 // The metadata field and the icon live here rather than in `card-api` so only
 // realms that actually hold PDFs pay for the modules, matching how
 // `ImageDef`/`AudioDef` keep their own fields off every card's dependency graph.
-
-// A PDF over this size is not read for metadata: the Info dictionary and page
-// tree are tiny, but reaching them means scanning the file (and inflating its
-// object streams), and a large PDF's bytes are mostly page content this never
-// needs. The page viewer still works — the browser streams the file itself — so
-// only the inspector's page/title facts are skipped.
-const PDF_METADATA_MAX_BYTES = 32 * 1024 * 1024;
 
 export class PdfDef extends FileDef {
   static displayName = 'PDF Document';
@@ -57,50 +50,7 @@ export class PdfDef extends FileDef {
     getStream: () => Promise<ByteStream>,
     options: { contentHash?: string; contentSize?: number } = {},
   ): Promise<SerializedFile<{ documentInfo?: DocumentInfo }>> {
-    // Buffer the file at most once: `super.extractAttributes` may read the
-    // stream to compute the content hash/size, and the metadata sniff needs the
-    // same bytes — so both go through one memoized read rather than each
-    // re-fetching the file.
-    let bytesPromise: Promise<Uint8Array> | undefined;
-    let memoizedStream = async () => {
-      bytesPromise ??= byteStreamToUint8Array(await getStream());
-      return bytesPromise;
-    };
-
-    let base = await super.extractAttributes(url, memoizedStream, options);
-
-    // A known oversize file skips the read entirely rather than buffering it to
-    // then reject it.
-    if (
-      options.contentSize !== undefined &&
-      options.contentSize > PDF_METADATA_MAX_BYTES
-    ) {
-      return base;
-    }
-
-    let bytes: Uint8Array;
-    try {
-      bytes = await memoizedStream();
-    } catch {
-      // A stream that won't read is not a reason to fail the whole extract; the
-      // base file identity is already gathered.
-      return base;
-    }
-
-    if (bytes.byteLength > PDF_METADATA_MAX_BYTES) {
-      return base;
-    }
-
-    // A non-PDF throws `FileContentMismatchError` here, which propagates so the
-    // extract framework falls back to a plain FileDef rather than indexing a
-    // broken document. A real PDF with no Info dictionary (or an encrypted one)
-    // returns a partial result instead, which adds no attribute when empty.
-    let parsed = await extractPdfMetadata(bytes);
-
-    return {
-      ...base,
-      ...(Object.keys(parsed).length > 0 ? { documentInfo: parsed } : {}),
-    };
+    return extractPdfAttributes(url, getStream, options);
   }
 }
 

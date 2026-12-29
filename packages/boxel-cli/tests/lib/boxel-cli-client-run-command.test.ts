@@ -7,10 +7,16 @@ const REALM_SERVER_URL = 'http://localhost:4201/';
 const REALM_URL = 'http://localhost:4201/test/';
 const COMMAND = '@cardstack/boxel-host/commands/get-card-type-schema/default';
 
-function clientAnswering(respond: () => Promise<Response>): BoxelCLIClient {
+function clientAnswering(
+  respond: () => Promise<Response>,
+  onRequest?: (init: RequestInit | undefined) => void,
+): BoxelCLIClient {
   return new BoxelCLIClient({
     getActiveProfile: () => null,
-    authedRealmServerFetch: () => respond(),
+    authedRealmServerFetch: (_url: string, init?: RequestInit) => {
+      onRequest?.(init);
+      return respond();
+    },
     signInAgainCommand: () => 'boxel profile add',
     oauthScope: () => undefined,
   } as unknown as ProfileManager);
@@ -48,5 +54,27 @@ describe('BoxelCLIClient.runCommand result', () => {
       status: 'error',
       error: 'run-command HTTP 503: realm is not ready',
     });
+  });
+
+  it('sends the realms it names, and none when it names none', async () => {
+    let bodies: any[] = [];
+    let client = clientAnswering(
+      async () =>
+        new Response(
+          JSON.stringify({ data: { attributes: { status: 'ready' } } }),
+          { status: 201 },
+        ),
+      (init) => bodies.push(JSON.parse(String(init?.body))),
+    );
+
+    await client.runCommand(REALM_SERVER_URL, REALM_URL, COMMAND, undefined, {
+      realms: ['http://localhost:4201/other/'],
+    });
+    await client.runCommand(REALM_SERVER_URL, REALM_URL, COMMAND);
+
+    expect(bodies[0].data.attributes.realms).toEqual([
+      'http://localhost:4201/other/',
+    ]);
+    expect('realms' in bodies[1].data.attributes).toBe(false);
   });
 });

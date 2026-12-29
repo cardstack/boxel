@@ -14,17 +14,19 @@ import { Chip } from '@cardstack/pretui/components/chip';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Menu as PretMenu } from '@cardstack/pretui/components/menu';
 import { Spinner } from '@cardstack/pretui/components/spinner';
+import { eq, gt, or } from '@cardstack/pretui/helpers';
 
 import perform from 'ember-concurrency/helpers/perform';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
 
-import { BoxelDropdown, Menu, RealmIcon } from '@cardstack/boxel-ui/components';
-import { cn, cssVar, eq, gt, or } from '@cardstack/boxel-ui/helpers';
+import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
 import { Star, StarFilled } from '@cardstack/boxel-ui/icons';
 
 import type { RealmIdentifier } from '@cardstack/runtime-common';
+
+import RealmIcon from '@cardstack/host/components/realm-icon';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import { urlDisplayText } from '@cardstack/host/lib/realm-utils';
@@ -220,7 +222,7 @@ export default class Workspace extends Component<Signature> {
                   >{{this.workspace.name}}</span>
                 </button>
               </RealmURLTooltip>
-              {{#if this.workspace.hasPublishedRealms}}
+              {{#if this.workspace.isHosted}}
                 <HostedPill class='desk-live' data-test-workspace-hosted />
               {{/if}}
             </div>
@@ -267,7 +269,7 @@ export default class Workspace extends Component<Signature> {
                 {{/each}}
               </span>
             </div>
-            {{#if this.workspace.hasPublishedRealms}}
+            {{#if this.workspace.isHosted}}
               <div class='desk-host-line'>
                 <span class='desk-host-dot' aria-hidden='true'></span>
                 <span>Hosted at</span>
@@ -275,19 +277,19 @@ export default class Workspace extends Component<Signature> {
                     UI Button, which is for standalone actions. }}
                 <a
                   class='desk-host-link'
-                  href={{this.workspace.primaryPublishedURL}}
+                  href={{this.workspace.primarySiteURL}}
                   target='_blank'
                   rel='noopener noreferrer'
-                  title={{this.workspace.primaryPublishedURL}}
+                  title={{this.workspace.primarySiteURL}}
                   data-test-desk-host-link={{@realmIdentifier}}
                 ><span
                     class='desk-host-url'
-                  >{{this.workspace.displayPublishedURL}}</span>
+                  >{{this.workspace.displaySiteURL}}</span>
                   <span aria-hidden='true'>↗</span><span class='boxel-sr-only'>
                     (opens in a new tab)</span></a>
                 {{! The other sites in a menu, which stays on screen where a
                     tooltip can't. }}
-                {{#if (gt this.workspace.publishedRealmURLs.length 1)}}
+                {{#if (gt this.workspace.siteURLs.length 1)}}
                   <PretMenu
                     @items={{this.extraHostMenuItems}}
                     @label='More hosted sites'
@@ -298,10 +300,10 @@ export default class Workspace extends Component<Signature> {
                       <Button
                         class='desk-host-more'
                         @appearance='link'
-                        aria-label={{this.extraPublishedLabel}}
+                        aria-label={{this.extraSiteLabel}}
                         {{on 'click' toggle}}
                         data-test-desk-host-more={{@realmIdentifier}}
-                      >+{{this.extraPublishedCount}}</Button>
+                      >+{{this.extraSiteCount}}</Button>
                     </:trigger>
                   </PretMenu>
                 {{/if}}
@@ -396,54 +398,57 @@ export default class Workspace extends Component<Signature> {
             {{/if}}
           </IconButton>
         </div>
-        {{! The options menu uses BoxelDropdown: Pret UI's Menu takes items
-            alone, with no room for the dates under them. }}
         <div class='menu-btn'>
-          <BoxelDropdown @contentClass='workspace-menu-dropdown'>
-            <:trigger as |bindings|>
+          <PretMenu
+            @items={{this.workspace.menuItems}}
+            @align='end'
+            @label='Options'
+          >
+            <:trigger as |_open toggle|>
               <IconButton
                 @label='Options'
                 @appearance='plain'
-                {{bindings}}
+                {{on 'click' toggle}}
                 {{this.workspace.captureMenuTrigger}}
                 data-test-workspace-menu-trigger={{@realmIdentifier}}
               >
                 <DotsHorizontal class='control-icon' width='16' height='16' />
               </IconButton>
             </:trigger>
-            <:content as |dd|>
-              <Menu
-                @items={{this.workspace.menuItems}}
-                @closeMenu={{dd.close}}
-              />
+            <:footer>
+              {{#if this.automationNoticeCount}}
+                <Chip
+                  @tone='attention'
+                  @appearance='soft'
+                  class='menu-notice'
+                  data-test-workspace-menu-automation-notices={{this.automationNoticeCount}}
+                >
+                  {{this.automationNoticeCount}}
+                  {{this.automationNoticeLabel}}
+                  in Realm Settings
+                </Chip>
+              {{/if}}
               {{#if
                 (or this.workspace.updatedAtLabel this.workspace.createdAtLabel)
               }}
-                <div
+                <span
                   class='menu-footer'
                   data-test-workspace-menu-footer={{@realmIdentifier}}
                 >
                   {{#if this.workspace.updatedAtLabel}}
-                    <span
-                      class='menu-footer-value'
-                    >{{this.workspace.updatedAtLabel}}</span>
+                    <span>{{this.workspace.updatedAtLabel}}</span>
                   {{/if}}
                   {{#if this.workspace.createdAtLabel}}
-                    <span class='menu-footer-row'>
-                      <span class='menu-footer-label'>Created</span>
-                      <span
-                        class='menu-footer-value'
-                      >{{this.workspace.createdAtLabel}}</span>
-                    </span>
+                    <span>Created {{this.workspace.createdAtLabel}}</span>
                   {{/if}}
-                </div>
+                </span>
               {{/if}}
-            </:content>
-          </BoxelDropdown>
+            </:footer>
+          </PretMenu>
         </div>
 
         {{#unless (eq @variant 'desk')}}
-          {{#if this.workspace.hasPublishedRealms}}
+          {{#if this.workspace.isHosted}}
             {{! A tile wears its site's address as a chin; a row folds it
                 to a globe beside the menu. }}
             <div class='host-menu'>
@@ -471,11 +476,11 @@ export default class Workspace extends Component<Signature> {
                     />
                     <span
                       class='host-trigger-url'
-                    >{{this.workspace.displayPublishedURL}}</span>
-                    {{#if (gt this.workspace.publishedRealmURLs.length 1)}}
+                    >{{this.workspace.displaySiteURL}}</span>
+                    {{#if (gt this.workspace.siteURLs.length 1)}}
                       <span
                         class='host-trigger-more'
-                      >+{{this.extraPublishedCount}}</span>
+                      >+{{this.extraSiteCount}}</span>
                     {{/if}}
                   </button>
                 </:trigger>
@@ -536,8 +541,9 @@ export default class Workspace extends Component<Signature> {
           </div>
         {{/unless}}
       </div>
-      {{! Sent out of the workspace so a size container around it can't trap
-          these fixed-position modals. }}
+      {{! Sent out of the workspace list: an open modal dialog whose
+          ancestor moves leaves the top layer, and the list re-sorts
+          whenever a workspace in it updates. }}
       {{#if this.workspace.showDeleteModal}}
         <ToElsewhere
           @named='modal-elsewhere'
@@ -713,6 +719,7 @@ export default class Workspace extends Component<Signature> {
         left: var(--_workspace-control-inset);
       }
       .menu-btn {
+        --pretui-menu-icon-color: var(--popover-foreground);
         right: var(--_workspace-control-inset);
       }
       .workspace.is-selected :is(.favorite-btn, .menu-btn),
@@ -1298,23 +1305,23 @@ export default class Workspace extends Component<Signature> {
         flex-shrink: 0;
       }
 
+      /* A sentence, so it wraps where a chip's one line would run past the
+         menu, such as at a large text size. */
+      .menu-notice {
+        --pretui-chip-height: auto;
+        padding-block: var(--boxel-sp-6xs);
+        white-space: normal;
+      }
+      /* Inside the menu's footer, which draws the rule above it; under the
+         automation notice count when there is one. */
       .menu-footer {
-        position: relative;
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-5xs);
-        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-        border-top: 1px solid var(--border);
-      }
-      .menu-footer-row {
-        display: flex;
-        align-items: center;
-        gap: var(--boxel-sp-6xs);
-      }
-      .menu-footer-label,
-      .menu-footer-value {
         color: var(--muted-foreground);
-        font-size: var(--boxel-font-size-2xs);
+      }
+      .menu-footer:not(:first-child) {
+        margin-block-start: var(--boxel-sp-xs);
       }
     </style>
   </template>
@@ -1382,27 +1389,27 @@ export default class Workspace extends Component<Signature> {
     return Boolean(this.args.isSelected && this.args.selectionActive);
   }
 
-  private get extraPublishedCount() {
-    return Math.max(this.workspace.publishedRealmURLs.length - 1, 0);
+  private get extraSiteCount() {
+    return Math.max(this.workspace.siteURLs.length - 1, 0);
   }
 
   // Starts with the visible "+N", so the name contains what's on screen.
-  private get extraPublishedLabel() {
-    return `+${this.extraPublishedCount} more hosted ${pluralize('site', this.extraPublishedCount)}`;
+  private get extraSiteLabel() {
+    return `+${this.extraSiteCount} more hosted ${pluralize('site', this.extraSiteCount)}`;
   }
 
   private get hostTriggerLabel() {
-    return `Hosted at ${this.workspace.displayPublishedURL}`;
+    return `Hosted at ${this.workspace.displaySiteURL}`;
   }
 
   private get hostMenuItems(): MenuEntry[] {
-    return this.siteMenuItems(this.workspace.publishedRealmURLs);
+    return this.siteMenuItems(this.workspace.siteURLs);
   }
 
   // A desk links its primary site beside the "+N", so its menu holds the
   // other sites alone, as many as the "+N" says.
   private get extraHostMenuItems(): MenuEntry[] {
-    return this.siteMenuItems(this.workspace.publishedRealmURLs.slice(1));
+    return this.siteMenuItems(this.workspace.siteURLs.slice(1));
   }
 
   private siteMenuItems(urls: string[]): MenuEntry[] {
@@ -1412,7 +1419,7 @@ export default class Workspace extends Component<Signature> {
         label: 'Launch in new window',
         items: urls.map((url) => ({
           label: urlDisplayText(url),
-          onSelect: () => this.workspace.openPublishedRealm(url),
+          onSelect: () => this.workspace.openSite(url),
         })),
       },
     ];

@@ -25,6 +25,7 @@ import {
   realmURL,
   clickScopeOption,
   markHosted,
+  markMounted,
   nameFromTip,
   descriptionOf,
   pressKey,
@@ -331,6 +332,29 @@ module('Acceptance | dashboard', function (hooks) {
       .exists('a hosted workspace stays');
   });
 
+  test('Hosted keeps a workspace mounted at a host URL that was never published', async function (assert) {
+    let matrixService = getService('matrix-service') as MatrixService;
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    matrixService.workspaceFavorites = [realmURL];
+    markMounted(realmURL, [
+      { url: 'https://workspace-a.boxel.site/', isCanonical: true },
+    ]);
+    await settled();
+
+    await clickScopeOption('hosted');
+
+    let tile = '[data-test-workspace-list] [data-test-workspace="Workspace A"]';
+    assert.dom(tile).exists('a mounted workspace is hosted');
+    assert
+      .dom(`${tile} [data-test-host-trigger]`)
+      .hasAttribute('aria-label', 'Hosted at workspace-a.boxel.site');
+    let desk = '[data-test-favorites-list] [data-test-workspace="Workspace A"]';
+    assert.dom(`${desk} [data-test-workspace-hosted]`).exists();
+    assert
+      .dom(`${desk} [data-test-desk-host-link]`)
+      .hasAttribute('href', 'https://workspace-a.boxel.site/');
+  });
+
   test('under Hosted, a section with nothing in it at all says so instead of pointing at All', async function (assert) {
     await visitOperatorMode({ workspaceChooserOpened: true });
     let realmServer = getService('realm-server') as any;
@@ -493,6 +517,59 @@ module('Acceptance | dashboard', function (hooks) {
     }
   });
 
+  test("a hosted tile's site menu leads with its canonical host URL, then its other host URLs, then its published copies", async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    markHosted(realmURL, {
+      'https://published.example.com/': String(Date.now()),
+    });
+    markMounted(realmURL, [
+      { url: 'https://other.boxel.site/', isCanonical: false },
+      { url: 'https://canonical.boxel.site/', isCanonical: true },
+    ]);
+    await settled();
+
+    let tile =
+      '[data-test-workspace-recent-list] [data-test-workspace="Workspace A"]';
+    let menuItems = `${tile} [data-test-pretui-menu-panel] [role="menuitem"]`;
+    assert
+      .dom(`${tile} [data-test-host-trigger]`)
+      .hasText(/canonical\.boxel\.site\s*\+2/);
+
+    await click(`${tile} [data-test-host-trigger]`);
+    assert.deepEqual(
+      findAll(menuItems).map((item) => item.textContent?.trim()),
+      ['canonical.boxel.site', 'other.boxel.site', 'published.example.com'],
+    );
+    await click(`${tile} [data-test-host-trigger]`);
+
+    // Another host URL marked canonical leads once the info says so.
+    markMounted(realmURL, [
+      { url: 'https://other.boxel.site/', isCanonical: true },
+      { url: 'https://canonical.boxel.site/', isCanonical: false },
+    ]);
+    await settled();
+
+    let windowOpen = stubWindowOpen(window);
+    try {
+      await click(`${tile} [data-test-host-trigger]`);
+      assert.deepEqual(
+        findAll(menuItems).map((item) => item.textContent?.trim()),
+        ['other.boxel.site', 'canonical.boxel.site', 'published.example.com'],
+      );
+
+      await click(findAll(menuItems)[0]);
+      assert.deepEqual(windowOpen.calls, [
+        {
+          url: 'https://other.boxel.site/',
+          target: '_blank',
+          features: 'noopener,noreferrer',
+        },
+      ]);
+    } finally {
+      windowOpen.restore();
+    }
+  });
+
   test("a desk's Hosted at link points at its most recently published site in a new tab", async function (assert) {
     let matrixService = getService('matrix-service') as MatrixService;
     await visitOperatorMode({ workspaceChooserOpened: true });
@@ -590,7 +667,7 @@ module('Acceptance | dashboard', function (hooks) {
       reindexError = message;
       await visitOperatorMode({ workspaceChooserOpened: true });
       await click(`${TILE} [data-test-workspace-menu-trigger]`);
-      await click('[data-test-boxel-menu-item-text="Re-index"]');
+      await click('[data-test-pretui-menu-item="Re-index"]');
       await waitFor(`${TILE} [data-test-reindex-error]`);
     }
 
@@ -629,7 +706,7 @@ module('Acceptance | dashboard', function (hooks) {
     await click(
       '[data-test-workspace-list] [data-test-workspace="Workspace A"] [data-test-workspace-menu-trigger]',
     );
-    await click('[data-test-boxel-menu-item-text="Realm Settings"]');
+    await click('[data-test-pretui-menu-item="Realm Settings"]');
 
     assert.dom('[data-test-dashboard]').doesNotExist();
     assert.false(operatorModeState().workspaceChooserOpened);
@@ -671,7 +748,7 @@ module('Acceptance | dashboard', function (hooks) {
       await click(
         '[data-test-workspace-list] [data-test-workspace="Workspace A"] [data-test-workspace-menu-trigger]',
       );
-      await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+      await click('[data-test-pretui-menu-item="Archive Workspace"]');
       await click('[data-test-confirm-archive-button]');
       assert
         .dom('[data-test-workspace-list] [data-test-workspace="Workspace A"]')
@@ -766,7 +843,7 @@ module('Acceptance | dashboard', function (hooks) {
 
     async function archiveRemovedWorkspace() {
       await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-      await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+      await click('[data-test-pretui-menu-item="Archive Workspace"]');
       await click('[data-test-confirm-archive-button]');
       // The row goes before the archive returns; the Archived list is
       // filled last, so the dashboard's handling of it follows from here.
@@ -780,7 +857,7 @@ module('Acceptance | dashboard', function (hooks) {
 
     async function deleteRemovedWorkspace() {
       await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-      await click('[data-test-boxel-menu-item-text="Delete Workspace"]');
+      await click('[data-test-pretui-menu-item="Delete Workspace"]');
       await click('[data-test-confirm-delete-button]');
       await waitUntil(
         () =>
@@ -863,6 +940,26 @@ module('Acceptance | dashboard', function (hooks) {
       assert.dom('[data-test-dashboard]').exists('the dashboard stays open');
     }
 
+    // With nothing left open, the current realm falls back to the workspace
+    // last opened, which must not be the one just removed.
+    async function assertRemovedWorkspaceIsNotCurrent(assert: Assert) {
+      await waitUntil(
+        () =>
+          operatorModeState().getOpenCardIds().length === 0 &&
+          operatorModeState().state.codePath === null,
+        { timeout: 5000, timeoutMessage: 'the removed workspace is left' },
+      );
+      let state = operatorModeState();
+      assert.strictEqual(state.state.submode, 'interact');
+      assert.strictEqual(state.openRealmURL, undefined, 'no realm is open');
+      assert.notStrictEqual(state.realmURL, removedRealmURL);
+      assert.notStrictEqual(
+        state.getWritableRealmURL()?.href,
+        removedRealmURL,
+        'it is not the writable realm',
+      );
+    }
+
     test('Catalogs stays after Workspaces once fewer than three workspaces are left', async function (assert) {
       await visitOperatorMode({
         workspaceChooserOpened: true,
@@ -920,20 +1017,22 @@ module('Acceptance | dashboard', function (hooks) {
       await assertLeftRemovedWorkspace(assert);
     });
 
-    test('deleting it in code mode clears the stacks and the code path', async function (assert) {
+    test('deleting it in code mode clears the stacks, the code path and the current realm', async function (assert) {
       await visitCodeModeInRemovedWorkspace(assert);
 
       await deleteRemovedWorkspace();
 
       await assertLeftRemovedWorkspace(assert);
+      await assertRemovedWorkspaceIsNotCurrent(assert);
     });
 
-    test('archiving it in code mode clears the stacks and the code path', async function (assert) {
+    test('archiving it in code mode clears the stacks, the code path and the current realm', async function (assert) {
       await visitCodeModeInRemovedWorkspace(assert);
 
       await archiveRemovedWorkspace();
 
       await assertLeftRemovedWorkspace(assert);
+      await assertRemovedWorkspaceIsNotCurrent(assert);
     });
 
     test('deleting it clears the stacks when it is the current realm', async function (assert) {
@@ -1003,7 +1102,7 @@ module('Acceptance | dashboard', function (hooks) {
         });
 
         await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-        await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+        await click('[data-test-pretui-menu-item="Archive Workspace"]');
         await click('[data-test-confirm-archive-button]');
       } finally {
         registerRealmServerRoute(archivedRoute);
@@ -1057,7 +1156,7 @@ module('Acceptance | dashboard', function (hooks) {
         });
 
         await click(`[data-test-workspace-menu-trigger="${removedRealmURL}"]`);
-        await click('[data-test-boxel-menu-item-text="Archive Workspace"]');
+        await click('[data-test-pretui-menu-item="Archive Workspace"]');
         // Not awaited: the click settles only once the held request
         // returns.
         let confirmed = click('[data-test-confirm-archive-button]');
@@ -1084,6 +1183,79 @@ module('Acceptance | dashboard', function (hooks) {
       assert.false(
         operatorModeState().workspaceChooserOpened,
         'the dashboard stays closed',
+      );
+    });
+
+    test('deleting it after opening it from the dashboard leaves no current realm', async function (assert) {
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      await operatorModeState().openWorkspace(removedRealmURL);
+      operatorModeState().openWorkspaceChooser();
+      await settled();
+      assert.strictEqual(operatorModeState().realmURL, removedRealmURL);
+
+      await deleteRemovedWorkspace();
+
+      await assertRemovedWorkspaceIsNotCurrent(assert);
+    });
+
+    test('deleting it after opening its published copy leaves no current realm', async function (assert) {
+      const publishedCopyURL = 'http://test-realm/testuser/published-copy/';
+      await setupAcceptanceTestRealm({
+        realmURL: publishedCopyURL,
+        mockMatrixUtils,
+        permissions: { '*': ['read'] },
+        contents: workspaceContents('Published Copy'),
+      });
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      // Deleting a workspace deletes its published copies with it.
+      markHosted(removedRealmURL, { [publishedCopyURL]: String(Date.now()) });
+      await operatorModeState().openWorkspace(publishedCopyURL);
+      // With nothing else open, the copy is current as the one last opened.
+      operatorModeState().clearStacks();
+      await operatorModeState().updateCodePath(null);
+      operatorModeState().openWorkspaceChooser();
+      await settled();
+      assert.strictEqual(operatorModeState().realmURL, publishedCopyURL);
+
+      await deleteRemovedWorkspace();
+
+      await waitUntil(() => operatorModeState().openRealmURL === undefined, {
+        timeout: 5000,
+        timeoutMessage: 'no realm is open',
+      });
+      let state = operatorModeState();
+      assert.strictEqual(state.state.submode, 'interact');
+      assert.notStrictEqual(state.realmURL, publishedCopyURL);
+    });
+
+    test('deleting it off screen after opening it from the dashboard leaves no current realm', async function (assert) {
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      await operatorModeState().openWorkspace(removedRealmURL);
+      // As switching from code mode back to interact mode does.
+      await operatorModeState().updateCodePath(null);
+      // As opening a card from the dashboard's catalog shelf does.
+      operatorModeState().openCardInInteractMode(`${keptRealmURL}Person/1`);
+      operatorModeState().openWorkspaceChooser();
+      await settled();
+      assert.strictEqual(operatorModeState().realmURL, keptRealmURL);
+
+      await deleteRemovedWorkspace();
+      await settled();
+      assert.deepEqual(
+        operatorModeState().getOpenCardIds(),
+        [`${keptRealmURL}Person/1`],
+        'the other workspace’s card stays open',
+      );
+
+      operatorModeState().clearStacks();
+      await settled();
+      let state = operatorModeState();
+      assert.strictEqual(state.openRealmURL, undefined, 'no realm is open');
+      assert.notStrictEqual(state.realmURL, removedRealmURL);
+      assert.notStrictEqual(
+        state.getWritableRealmURL()?.href,
+        removedRealmURL,
+        'it is not the writable realm',
       );
     });
   });

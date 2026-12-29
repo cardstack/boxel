@@ -13,11 +13,7 @@ import { dropTask } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 
-import {
-  BoxelDropdown,
-  ContextButton,
-  Menu,
-} from '@cardstack/boxel-ui/components';
+import { BoxelDropdown, Menu } from '@cardstack/boxel-ui/components';
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
 
 import { IconCode } from '@cardstack/boxel-ui/icons';
@@ -25,9 +21,11 @@ import { IconCode } from '@cardstack/boxel-ui/icons';
 import { hasExecutableExtension } from '@cardstack/runtime-common';
 
 import RestorePatchedFileModal from '@cardstack/host/components/ai-assistant/restore-file-modal';
+import ContextButton from '@cardstack/host/components/context-button';
 import type CardService from '@cardstack/host/services/card-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
+import type ToolService from '@cardstack/host/services/tool-service';
 
 import type { FileDef } from '@cardstack/base/file-api';
 
@@ -41,6 +39,7 @@ export default class AttachedFileDropdownMenu extends Component<{
   @service declare operatorModeStateService: OperatorModeStateService;
   @service declare matrixService: MatrixService;
   @service declare cardService: CardService;
+  @service declare toolService: ToolService;
   @tracked isRestorePatchedFileModalOpen = false;
   @tracked fileContent: string | null = null;
   @action private openInCodeMode() {
@@ -106,6 +105,7 @@ export default class AttachedFileDropdownMenu extends Component<{
     if (content === null) {
       return;
     }
+    let roomId = this.matrixService.currentRoomId;
 
     await this.cardService.saveSource(
       new URL(
@@ -115,7 +115,18 @@ export default class AttachedFileDropdownMenu extends Component<{
       ),
       content,
       'bot-patch',
-      { resetLoader: hasExecutableExtension(this.args.file.sourceUrl!) },
+      {
+        resetLoader: hasExecutableExtension(this.args.file.sourceUrl!),
+        // The restore undoes the assistant's changes from within the room,
+        // so the realm records it as the room's AI write, like the changes
+        // it undoes.
+        clientRequestId: roomId
+          ? this.toolService.aiAssistantWriteClientRequestId({
+              action: 'restore',
+              roomId,
+            })
+          : undefined,
+      },
     );
 
     this.isRestorePatchedFileModalOpen = false;
@@ -157,7 +168,7 @@ export default class AttachedFileDropdownMenu extends Component<{
       <:trigger as |bindings|>
         <ContextButton
           @size='extra-small'
-          @label='file options'
+          @label='File options'
           @icon='context-menu-vertical'
           data-test-attached-file-dropdown-button={{@file.name}}
           data-test-copy-file-content={{this.fileContent}}

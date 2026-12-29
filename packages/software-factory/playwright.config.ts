@@ -7,8 +7,10 @@ import { chromeSandboxEnabled } from '@cardstack/runtime-common/chrome-sandbox';
 // `software-factory:harness:support=debug` records each serve:support
 // bring-up step's start and elapsed time in the child's output, so a failed
 // global setup shows which step consumed the wait.
+// `software-factory:harness:port-holder=info` reports each connection a
+// held port resets, so a client that keeps reaching a held port shows up.
 const defaultPlaywrightLogLevels =
-  '*=warn,software-factory:playwright=info,software-factory:playwright:support=info,software-factory:playwright:cache=info,software-factory:harness:support=debug,render-desync=info,prerenderer-chrome=none';
+  '*=warn,software-factory:playwright=info,software-factory:playwright:support=info,software-factory:playwright:cache=info,software-factory:harness:support=debug,software-factory:harness:port-holder=info,render-desync=info,prerenderer-chrome=none';
 process.env.LOG_LEVELS ??= defaultPlaywrightLogLevels;
 
 const realmPort = Number(process.env.TEST_HARNESS_REALM_PORT ?? 4205);

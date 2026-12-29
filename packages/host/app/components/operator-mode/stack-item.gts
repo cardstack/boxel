@@ -12,25 +12,22 @@ import { tracked, cached } from '@glimmer/tracking';
 import DeselectIcon from '@cardstack/boxel-icons/deselect';
 import Maximize from '@cardstack/boxel-icons/maximize';
 import SelectAllIcon from '@cardstack/boxel-icons/select-all';
+import { not } from '@cardstack/pretui/helpers';
 import { provide, consume } from 'ember-provide-consume-context';
 import { motion } from 'glimmer-motion';
 
 import pluralize from 'pluralize';
 import { TrackedSet } from 'tracked-built-ins';
 
-import {
-  CardContainer,
-  CardHeader,
-  LoadingIndicator,
-  SelectionCheckmark,
-} from '@cardstack/boxel-ui/components';
+import { CardHeader, LoadingIndicator } from '@cardstack/boxel-ui/components';
+
 import {
   MenuDivider,
   MenuItem,
   getContrastColor,
   type MenuItemOptions,
 } from '@cardstack/boxel-ui/helpers';
-import { cn, cssVar, optional, not } from '@cardstack/boxel-ui/helpers';
+import { cn, cssVar, optional } from '@cardstack/boxel-ui/helpers';
 
 import { IconLink, IconTrash } from '@cardstack/boxel-ui/icons';
 
@@ -54,9 +51,11 @@ import {
   localId as localIdSymbol,
   CardContextName,
   CardCrudFunctionsContextName,
-  getMenuItems,
   baseCardRef,
 } from '@cardstack/runtime-common';
+
+import CardContainer from '@cardstack/host/components/card-container';
+import SelectionCheckmark from '@cardstack/host/components/selection-checkmark';
 
 import {
   stackItemTypeToStoreReadType,
@@ -87,6 +86,7 @@ import type CardService from '../../services/card-service';
 import type NetworkService from '../../services/network';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type RealmService from '../../services/realm';
+import type RealmExtensionsService from '../../services/realm-extensions';
 import type StoreService from '../../services/store';
 import type WorkspacePinsService from '../../services/workspace-pins';
 import type {
@@ -150,6 +150,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
   @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
+  @service declare private realmExtensions: RealmExtensionsService;
   @service declare private store: StoreService;
   @service declare private workspacePins: WorkspacePinsService;
 
@@ -171,7 +172,9 @@ export default class OperatorModeStackItem extends Component<Signature> {
   @provide(PermissionsContextName)
   get permissions(): Permissions | undefined {
     if (this.url) {
-      return this.realm.permissions(this.url);
+      return this.isFileCard
+        ? this.realm.permissions(this.url)
+        : this.operatorModeStateService.cardPermissions(this.url);
     } else if (this.card?.[realmURL]) {
       return this.realm.permissions(this.card[realmURL]?.href);
     }
@@ -630,20 +633,28 @@ export default class OperatorModeStackItem extends Component<Signature> {
     }
 
     const items = this.actionFailures.menuItems(
-      this.card?.[getMenuItems]?.({
-        canEdit: this.url ? this.realm.canWrite(this.url as string) : false,
-        canDelete: this.url
-          ? this.operatorModeStateService.canDeleteCard(this.url as string)
-          : false,
-        cardCrudFunctions: this.cardCrudFunctions,
-        menuContext: 'interact',
-        toolContext: this.args.toolContext,
-        format: this.cardFormat,
-        useBaseTemplate: this.args.item.useBaseTemplate,
-        workspacePin: this.url
-          ? this.workspacePins.pinStateFor(rri(this.url))
-          : undefined,
-      }) ?? [],
+      this.card
+        ? this.realmExtensions.menuItems(this.card, {
+            canEdit: this.url
+              ? this.operatorModeStateService.canEditCard(this.url as string)
+              : false,
+            canDelete: this.url
+              ? this.operatorModeStateService.canDeleteCard(this.url as string)
+              : false,
+            canReadHistory: this.url
+              ? this.operatorModeStateService.canReadCardHistory(rri(this.url))
+              : false,
+            canOpenInCodeMode: this.codeSubmodeOffered,
+            cardCrudFunctions: this.cardCrudFunctions,
+            menuContext: 'interact',
+            toolContext: this.args.toolContext,
+            format: this.cardFormat,
+            useBaseTemplate: this.args.item.useBaseTemplate,
+            workspacePin: this.url
+              ? this.workspacePins.pinStateFor(rri(this.url))
+              : undefined,
+          })
+        : [],
       { subject: this.card?.cardTitle },
     );
 
@@ -744,7 +755,9 @@ export default class OperatorModeStackItem extends Component<Signature> {
       !this.isBuried &&
       !this.isEditing &&
       !this.isFileCard &&
-      this.realm.canWrite(this.card[realmURL].href)
+      (this.card.id
+        ? this.operatorModeStateService.canEditCard(this.card.id)
+        : this.realm.canWrite(this.card[realmURL].href))
     );
   }
 

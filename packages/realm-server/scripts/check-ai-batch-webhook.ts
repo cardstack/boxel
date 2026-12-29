@@ -10,10 +10,7 @@
 //   no secret           the platform secret isn't set
 //   no delivery seen    no log line names the probe batch
 //
-// A probe batch has no `ai_batches` row, so the settle job's reconcile pass in
-// every environment that shares the OpenRouter workspace reports it about 30
-// minutes later. The script prints the commands that dismiss it; `dismiss`
-// runs them.
+// A probe batch has no `ai_batches` row, so no environment bills it.
 //
 //   check <staging|production>
 //     OPENROUTER_API_KEY  a key of the OpenRouter workspace the platform
@@ -23,15 +20,11 @@
 //     --model <id>        the probe's model (default openai/gpt-4.1-mini). A
 //                         batch that fails or expires sends a webhook too.
 //
-//   dismiss <staging|production> <batch id>...
-//     GRAFANA_SECRET      the environment's Grafana secret
-//
 //   capture <callback url> [--model <id>]
 //     OPENROUTER_API_KEY  as for `check`
 //     Submits a probe batch whose `callback_url` is a request inbox (such as
 //     webhook.site) instead of a realm server, so the inbox shows the
-//     delivery's exact header and body for `verify-capture`. The probe needs
-//     the same cleanup as `check`'s.
+//     delivery's exact header and body for `verify-capture`.
 //
 //   verify-capture <header> <body file>
 //     Checks a captured delivery against a secret typed at a hidden prompt,
@@ -45,7 +38,6 @@ import {
   AI_BATCH_CALLBACK_PROBE_PARAM,
   AI_BATCH_WEBHOOK_LOG,
   OPENROUTER_BATCHES_URL,
-  UNRECORDED_AI_BATCH_MESSAGE,
   aiBatchCallbackURL,
   describeSignatureRefusal,
   openRouterBatchSubmitBody,
@@ -82,7 +74,6 @@ function usage(): never {
       'usage:',
       '  check-ai-batch-webhook.ts check <staging|production> [--model <id>]',
       '  check-ai-batch-webhook.ts capture <https callback url> [--model <id>]',
-      '  check-ai-batch-webhook.ts dismiss <staging|production> <batch id>...',
       '  check-ai-batch-webhook.ts verify-capture <header> <body file>',
     ].join('\n'),
   );
@@ -233,39 +224,6 @@ async function waitForDelivery(
   }
 }
 
-function dismissCommand(env: Environment, batchId: string): string {
-  let url = new URL(
-    '/_grafana-dismiss-unrecorded-ai-batch',
-    ENVIRONMENTS[env].serverURL,
-  );
-  url.searchParams.set('batch', batchId);
-  url.searchParams.set('reason', 'webhook signing-secret probe');
-  return `curl -X POST -H "Authorization: Bearer $GRAFANA_SECRET" '${url.href}'`;
-}
-
-function printCleanup(batchId: string) {
-  console.log(
-    [
-      '',
-      `Clean up probe batch ${batchId}. About 30 minutes after it was submitted, the`,
-      'reconcile pass in each environment that shares the OpenRouter workspace',
-      'records it in unrecorded_ai_batches and reports it to Sentry. Then, from',
-      'packages/realm-server:',
-      '',
-      ...(['staging', 'production'] as const).map(
-        (env) =>
-          `  GRAFANA_SECRET=<${env} Grafana secret> pnpm check-ai-batch-webhook dismiss ${env} ${batchId}`,
-      ),
-      '',
-      `The Sentry issue "${UNRECORDED_AI_BATCH_MESSAGE}"`,
-      `gets an event tagged ai-batch-id:${batchId} in each environment. That`,
-      'issue holds every unrecorded batch, so resolve it only once the',
-      "Automations dashboard's OpenRouter Batched AI with no record panel lists",
-      'no other unresolved batch in that environment.',
-    ].join('\n'),
-  );
-}
-
 async function check(env: Environment, model: string) {
   let apiKey = required('OPENROUTER_API_KEY');
   let { serverURL, logGroup } = ENVIRONMENTS[env];
@@ -293,23 +251,19 @@ async function check(env: Environment, model: string) {
   );
   let batchId = await submitProbe(apiKey, model, callbackURL);
   console.log(`  probe batch ${batchId}`);
-  try {
-    let status = await waitForFinalStatus(apiKey, batchId);
-    console.log(`  batch ended ${status}; reading ${logGroup}`);
-    let outcome = await waitForDelivery(logGroup, batchId, since);
-    console.log(`\n${env}: ${outcome.kind}`);
-    if ('line' in outcome) {
-      console.log(`  ${outcome.line.trim()}`);
-    }
-    if (outcome.kind === 'no delivery seen') {
-      console.log(
-        `  No line in ${logGroup} names ${batchId} within ${LOG_WAIT_MS / 60_000} minutes of the batch ending. Check AWS_PROFILE's access to the log group, and whether OpenRouter delivered at all (a callback_url to a webhook.site inbox shows it).`,
-      );
-    }
-    process.exitCode = outcome.kind === 'verified' ? 0 : 1;
-  } finally {
-    printCleanup(batchId);
+  let status = await waitForFinalStatus(apiKey, batchId);
+  console.log(`  batch ended ${status}; reading ${logGroup}`);
+  let outcome = await waitForDelivery(logGroup, batchId, since);
+  console.log(`\n${env}: ${outcome.kind}`);
+  if ('line' in outcome) {
+    console.log(`  ${outcome.line.trim()}`);
   }
+  if (outcome.kind === 'no delivery seen') {
+    console.log(
+      `  No line in ${logGroup} names ${batchId} within ${LOG_WAIT_MS / 60_000} minutes of the batch ending. Check AWS_PROFILE's access to the log group, and whether OpenRouter delivered at all (a callback_url to a webhook.site inbox shows it).`,
+    );
+  }
+  process.exitCode = outcome.kind === 'verified' ? 0 : 1;
 }
 
 async function capture(callbackURL: string, model: string) {
@@ -319,44 +273,10 @@ async function capture(callbackURL: string, model: string) {
   );
   let batchId = await submitProbe(apiKey, model, callbackURL);
   console.log(`  probe batch ${batchId}`);
-  try {
-    let status = await waitForFinalStatus(apiKey, batchId);
-    console.log(
-      `  batch ended ${status}. The inbox shows the delivery: save its body byte for byte and pass its X-OpenRouter-Signature to verify-capture.`,
-    );
-  } finally {
-    printCleanup(batchId);
-  }
-}
-
-async function dismiss(env: Environment, batchIds: string[]) {
-  let secret = required('GRAFANA_SECRET');
-  for (let batchId of batchIds) {
-    let url = new URL(
-      '/_grafana-dismiss-unrecorded-ai-batch',
-      ENVIRONMENTS[env].serverURL,
-    );
-    url.searchParams.set('batch', batchId);
-    url.searchParams.set('reason', 'webhook signing-secret probe');
-    let response = await fetch(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${secret}` },
-    });
-    console.log(
-      `${env} ${batchId}: ${response.status} ${await response.text()}`,
-    );
-    // 200 dismissed it, and 409 means it was resolved already. Anything else
-    // leaves the row open, so the command fails.
-    if (response.status === 200 || response.status === 409) {
-      continue;
-    }
-    process.exitCode = 1;
-    if (response.status === 404) {
-      console.log(
-        `  No unrecorded_ai_batches row: the reconcile pass records it about 30 minutes after the batch was submitted. Run again then, or by hand: ${dismissCommand(env, batchId)}`,
-      );
-    }
-  }
+  let status = await waitForFinalStatus(apiKey, batchId);
+  console.log(
+    `  batch ended ${status}. The inbox shows the delivery: save its body byte for byte and pass its X-OpenRouter-Signature to verify-capture.`,
+  );
 }
 
 // A pasted value can arrive wrapped in a terminal's bracketed-paste markers
@@ -498,14 +418,6 @@ async function main() {
       }
       await capture(rest[0], modelOption(rest));
       break;
-    case 'dismiss': {
-      let env = environment(rest[0]);
-      if (rest.length < 2) {
-        usage();
-      }
-      await dismiss(env, rest.slice(1));
-      break;
-    }
     case 'verify-capture':
       if (rest.length !== 2) {
         usage();

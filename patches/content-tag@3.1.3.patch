@@ -1,0 +1,189 @@
+diff --git a/pkg/node/content_tag.cjs b/pkg/node/content_tag.cjs
+index b4996fe08b040d40ebec0dfdd1a1431c2ba6cf11..e1247a12eeea3f1a91ba48bd6aa4cda26f3175cf 100644
+--- a/pkg/node/content_tag.cjs
++++ b/pkg/node/content_tag.cjs
+@@ -2,6 +2,45 @@
+ let imports = {};
+ imports['__wbindgen_placeholder__'] = module.exports;
+ let wasm;
++
++// A call that throws out of the wasm, rather than returning an error, leaves
++// the instance's stack pointer and heap as they were partway through the call,
++// and every later call into it fails too. Deeply nested source does this: it
++// overflows the wasm's stack, which traps. So the instance is replaced before
++// the next parse. `generation` counts the instances given up on. An object
++// belongs to the instance that made it, and its pointer means nothing in
++// another one.
++let generation = 0;
++let abandoned = false;
++
++function callWasm(call) {
++    try {
++        return call();
++    } catch (e) {
++        // Only marked here: the stack may be too full to instantiate anything.
++        generation++;
++        abandoned = true;
++        throw e;
++    }
++}
++
++function ensureWasm() {
++    if (abandoned) {
++        wasm = new WebAssembly.Instance(wasmModule, imports).exports;
++        module.exports.__wasm = wasm;
++        cachedDataViewMemory0 = null;
++        cachedUint8ArrayMemory0 = null;
++        wasm.__wbindgen_start();
++        abandoned = false;
++    }
++}
++
++function livePtr(obj) {
++    if (obj.__generation !== generation) {
++        throw new Error('content-tag: this result was lost when a later parse crashed');
++    }
++    return obj.__wbg_ptr;
++}
+ const { TextDecoder, TextEncoder } = require(`util`);
+ 
+ let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
+@@ -177,7 +216,7 @@ function handleError(f, args) {
+ 
+ const CodeMapPairFinalization = (typeof FinalizationRegistry === 'undefined')
+     ? { register: () => {}, unregister: () => {} }
+-    : new FinalizationRegistry(ptr => wasm.__wbg_codemappair_free(ptr >>> 0, 1));
++    : new FinalizationRegistry(held => held.generation === generation && wasm.__wbg_codemappair_free(held.ptr >>> 0, 1));
+ 
+ class CodeMapPair {
+ 
+@@ -185,7 +224,8 @@ class CodeMapPair {
+         ptr = ptr >>> 0;
+         const obj = Object.create(CodeMapPair.prototype);
+         obj.__wbg_ptr = ptr;
+-        CodeMapPairFinalization.register(obj, obj.__wbg_ptr, obj);
++        obj.__generation = generation;
++        CodeMapPairFinalization.register(obj, { ptr, generation }, obj);
+         return obj;
+     }
+ 
+@@ -198,7 +238,7 @@ class CodeMapPair {
+ 
+     free() {
+         const ptr = this.__destroy_into_raw();
+-        wasm.__wbg_codemappair_free(ptr, 0);
++        if (this.__generation === generation) wasm.__wbg_codemappair_free(ptr, 0);
+     }
+     /**
+      * @returns {string}
+@@ -207,7 +247,7 @@ class CodeMapPair {
+         let deferred1_0;
+         let deferred1_1;
+         try {
+-            const ret = wasm.__wbg_get_codemappair_code(this.__wbg_ptr);
++            const ret = wasm.__wbg_get_codemappair_code(livePtr(this));
+             deferred1_0 = ret[0];
+             deferred1_1 = ret[1];
+             return getStringFromWasm0(ret[0], ret[1]);
+@@ -221,7 +261,7 @@ class CodeMapPair {
+     set code(arg0) {
+         const ptr0 = passStringToWasm0(arg0, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+         const len0 = WASM_VECTOR_LEN;
+-        wasm.__wbg_set_codemappair_code(this.__wbg_ptr, ptr0, len0);
++        wasm.__wbg_set_codemappair_code(livePtr(this), ptr0, len0);
+     }
+     /**
+      * @returns {string}
+@@ -230,7 +270,7 @@ class CodeMapPair {
+         let deferred1_0;
+         let deferred1_1;
+         try {
+-            const ret = wasm.__wbg_get_codemappair_map(this.__wbg_ptr);
++            const ret = wasm.__wbg_get_codemappair_map(livePtr(this));
+             deferred1_0 = ret[0];
+             deferred1_1 = ret[1];
+             return getStringFromWasm0(ret[0], ret[1]);
+@@ -244,7 +284,7 @@ class CodeMapPair {
+     set map(arg0) {
+         const ptr0 = passStringToWasm0(arg0, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+         const len0 = WASM_VECTOR_LEN;
+-        wasm.__wbg_set_codemappair_map(this.__wbg_ptr, ptr0, len0);
++        wasm.__wbg_set_codemappair_map(livePtr(this), ptr0, len0);
+     }
+     /**
+      * @param {string} code
+@@ -257,7 +297,8 @@ class CodeMapPair {
+         const len1 = WASM_VECTOR_LEN;
+         const ret = wasm.codemappair_new(ptr0, len0, ptr1, len1);
+         this.__wbg_ptr = ret >>> 0;
+-        CodeMapPairFinalization.register(this, this.__wbg_ptr, this);
++        this.__generation = generation;
++        CodeMapPairFinalization.register(this, { ptr: this.__wbg_ptr, generation }, this);
+         return this;
+     }
+ }
+@@ -265,7 +306,7 @@ module.exports.CodeMapPair = CodeMapPair;
+ 
+ const PreprocessorFinalization = (typeof FinalizationRegistry === 'undefined')
+     ? { register: () => {}, unregister: () => {} }
+-    : new FinalizationRegistry(ptr => wasm.__wbg_preprocessor_free(ptr >>> 0, 1));
++    : new FinalizationRegistry(held => held.generation === generation && wasm.__wbg_preprocessor_free(held.ptr >>> 0, 1));
+ 
+ class Preprocessor {
+ 
+@@ -278,23 +319,37 @@ class Preprocessor {
+ 
+     free() {
+         const ptr = this.__destroy_into_raw();
+-        wasm.__wbg_preprocessor_free(ptr, 0);
++        if (this.__generation === generation) wasm.__wbg_preprocessor_free(ptr, 0);
+     }
+     constructor() {
+-        const ret = wasm.preprocessor_new();
+-        this.__wbg_ptr = ret >>> 0;
+-        PreprocessorFinalization.register(this, this.__wbg_ptr, this);
++        this.__init();
+         return this;
+     }
++    __init() {
++        ensureWasm();
++        const ret = callWasm(() => wasm.preprocessor_new());
++        this.__wbg_ptr = ret >>> 0;
++        this.__generation = generation;
++        PreprocessorFinalization.register(this, { ptr: this.__wbg_ptr, generation }, this);
++    }
++    __call(method, src, options) {
++        if (this.__generation !== generation) {
++            PreprocessorFinalization.unregister(this);
++            this.__init();
++        }
++        return callWasm(() => {
++            const ptr0 = passStringToWasm0(src, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
++            const len0 = WASM_VECTOR_LEN;
++            return wasm[method](this.__wbg_ptr, ptr0, len0, options);
++        });
++    }
+     /**
+      * @param {string} src
+      * @param {any} options
+      * @returns {CodeMapPair}
+      */
+     process(src, options) {
+-        const ptr0 = passStringToWasm0(src, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+-        const len0 = WASM_VECTOR_LEN;
+-        const ret = wasm.preprocessor_process(this.__wbg_ptr, ptr0, len0, options);
++        const ret = this.__call('preprocessor_process', src, options);
+         if (ret[2]) {
+             throw takeFromExternrefTable0(ret[1]);
+         }
+@@ -306,9 +361,7 @@ class Preprocessor {
+      * @returns {any}
+      */
+     parse(src, options) {
+-        const ptr0 = passStringToWasm0(src, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+-        const len0 = WASM_VECTOR_LEN;
+-        const ret = wasm.preprocessor_parse(this.__wbg_ptr, ptr0, len0, options);
++        const ret = this.__call('preprocessor_parse', src, options);
+         if (ret[2]) {
+             throw takeFromExternrefTable0(ret[1]);
+         }

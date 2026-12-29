@@ -27,6 +27,18 @@ import {
   sourceUsesValidationFunction,
 } from './validation-manifest.ts';
 
+/**
+ * Every lazily loaded builtin, as `NAME/arity` sets: the names a synchronous
+ * caller can count on once the host has run {@link loadAllFormulaExtensions}.
+ */
+export const LAZY_BUILTIN_FILTER_SETS: readonly ReadonlySet<string>[] = [
+  FORMULA_STATISTICAL_FILTERS,
+  FORMULA_BESSEL_FILTERS,
+  FORMULA_ENGINEERING_FILTERS,
+  FORMULA_FINANCIAL_FILTERS,
+  VALIDATION_FILTERS,
+];
+
 // Lazy chunks, one per usage persona:
 //   - formula-statistical (~164 KB) — jstat distributions
 //   - formula-bessel      (~11 KB)  — BESSELI/J/K/Y

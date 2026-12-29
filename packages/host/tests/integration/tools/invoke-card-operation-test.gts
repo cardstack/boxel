@@ -164,17 +164,10 @@ interface SentRequest {
   envelope: OperationsEnvelope;
 }
 
-// The realm this session would write to if nothing said otherwise. It is
-// deliberately not the realm the fixtures live in: a create that fell back to
-// the session default would be indistinguishable from one that took the target
-// card's realm if the two were the same value, which is what makes an
-// assertion about where a create was sent able to fail.
-const SESSION_DEFAULT_REALM = 'http://test-realm/somewhere-else/';
-
-// A third realm, so that a case asserting a caller-named realm was forwarded
-// stands on its own: were it the session default, a regression that forwarded
-// nothing at all would leave the recorded realm unchanged and the assertion
-// would still hold.
+// A realm the fixtures don't live in, so that a case asserting a caller-named
+// realm was forwarded stands on its own: were it the target card's realm, a
+// regression that forwarded nothing at all would leave the recorded realm
+// unchanged and the assertion would still hold.
 const REALM_NAMED_BY_CALLER = 'http://test-realm/named-by-the-caller/';
 
 const MEMBER = { module: `${testRealmURL}report`, name: 'Member' };
@@ -192,9 +185,6 @@ function recordingTransport(): { sent: SentRequest[] } {
           { data: { type: 'card', id: `${testRealmURL}minted`, meta: {} } },
         ],
       };
-    },
-    defaultWritableRealm() {
-      return SESSION_DEFAULT_REALM;
     },
   };
   (globalThis as any)._CARDSTACK_OPERATIONS_TRANSPORT = transport;
@@ -437,7 +427,7 @@ module('Integration | tools | invoke-card-operation', function (hooks) {
     assert.strictEqual(
       sent[0].realmURL,
       REALM_NAMED_BY_CALLER,
-      'to the realm the caller named, which is neither the realm holding the card nor the one this session writes to by default',
+      'to the realm the caller named, which is not the realm holding the card',
     );
   });
 
@@ -454,7 +444,7 @@ module('Integration | tools | invoke-card-operation', function (hooks) {
     assert.strictEqual(
       sent[0].realmURL,
       testRealmURL,
-      'to the realm holding the card, not the one this session writes to by default',
+      'to the realm holding the card',
     );
 
     let message = await refusal({
@@ -483,7 +473,7 @@ module('Integration | tools | invoke-card-operation', function (hooks) {
     assert.strictEqual(
       sent[0].realmURL,
       testRealmURL,
-      'to the realm holding the target card, not to the realm this session writes to by default',
+      'to the realm holding the target card',
     );
   });
 
@@ -670,7 +660,7 @@ module('Integration | tools | invoke-card-operation', function (hooks) {
     assert.strictEqual(
       sent[0].realmURL,
       REALM_NAMED_BY_CALLER,
-      'to the realm the caller named, which is not the one this session writes to by default',
+      'to the realm the caller named',
     );
     let [entry] = sent[0].envelope['boxel:operations'] as any[];
     assert.strictEqual(entry['boxel:name'], 'join', 'naming the operation');
@@ -702,21 +692,8 @@ module('Integration | tools | invoke-card-operation', function (hooks) {
     assert.strictEqual(sent.length, 0, 'and nothing was sent to any realm');
   });
 
-  test('a call reaches its operation through a card or a type, not both and not neither', async function (assert) {
+  test('a call reaches its operation through a card or a type, and is refused naming neither', async function (assert) {
     let { sent } = recordingTransport();
-
-    let both = await refusal({
-      cardId: `${testRealmURL}report-commented`,
-      type: MEMBER,
-      operation: 'join',
-      payload: { handle: 'both' },
-      realm: testRealmURL,
-    });
-    assert.true(
-      both.includes('exactly one of "cardId"'),
-      `naming both is refused: ${both}`,
-    );
-    assert.true(both.includes('not both'), `and says why: ${both}`);
 
     let neither = await refusal({
       operation: 'join',
@@ -724,11 +701,26 @@ module('Integration | tools | invoke-card-operation', function (hooks) {
       realm: testRealmURL,
     });
     assert.true(
-      neither.includes('exactly one of "cardId"'),
+      neither.includes('reached through "cardId"'),
       `naming neither is refused: ${neither}`,
     );
     assert.true(neither.includes('give one'), `and says why: ${neither}`);
     assert.strictEqual(sent.length, 0, 'and nothing was sent to the realm');
+  });
+
+  test('a card that loads is read as its own type, whatever type is named beside it', async function (assert) {
+    let result = await invoke({
+      cardId: `${testRealmURL}report-commented`,
+      type: MEMBER,
+      operation: 'addComment',
+      payload: { body: 'Beside another type' },
+    });
+
+    assert.strictEqual(
+      result.cardId,
+      `${testRealmURL}report-commented`,
+      'the operation its own type declares ran on the card',
+    );
   });
 
   test('a blank type is read as no type, so a call through a card still runs', async function (assert) {

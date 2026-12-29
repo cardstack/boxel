@@ -4,6 +4,7 @@ date: 2023-04-18
 retroactive: true
 recorded: 2026-10-19
 scope:
+  - packages/realm-server/realm-procedures/authorize-realms.ts
   - packages/postgres/migrations/*permission*
   - packages/runtime-common/realm.ts
   - packages/runtime-common/realm-permission-checker.ts
@@ -13,17 +14,23 @@ scope:
   - packages/realm-server/handlers/create-realm.ts
   - packages/realm-server/handlers/handle-realm-auth.ts
   - packages/realm-server/handlers/handle-create-session.ts
+  - packages/realm-server/realm-procedures/procedures/mint-realm-sessions.ts
+  - packages/realm-server/realm-procedures/procedures/create-server-session.ts
   - packages/realm-server/handlers/handle-delegate-session.ts
+  - packages/realm-server/realm-procedures/procedures/mint-delegated-session.ts
   - packages/realm-server/handlers/handle-upsert-realm-user-permission.ts
   - packages/realm-server/handlers/handle-remove-realm-user-permission.ts
   - packages/realm-server/handlers/handle-delete-realm.ts
+  - packages/realm-server/realm-procedures/procedures/delete-realm.ts
   - packages/realm-server/handlers/handle-publish-realm.ts
+  - packages/realm-server/realm-procedures/procedures/publish-realm.ts
   - packages/realm-server/handlers/handle-unpublish-realm.ts
+  - packages/realm-server/realm-procedures/procedures/unpublish-realm.ts
   - packages/realm-server/handlers/handle-unlisted-realm-path.ts
   - packages/realm-server/handlers/archive-realm-utils.ts
   - packages/realm-server/handlers/handle-archived-realms.ts
   - packages/realm-server/handlers/handle-publish-progress.ts
-  - packages/realm-server/middleware/multi-realm-authorization.ts
+  - packages/realm-server/middleware/identify-federated-caller.ts
   - packages/runtime-common/db-queries/realm-metadata-queries.ts
   - packages/host/app/services/realm.ts
   - packages/host/app/lib/workspace*.ts

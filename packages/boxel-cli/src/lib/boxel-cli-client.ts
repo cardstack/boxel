@@ -42,6 +42,8 @@ import {
   type IndexingErrorEntry,
   type BrokenLinkEntry,
   type BrokenLinkLike,
+  type WriteReportLike,
+  type WriteOutcomeLike,
 } from '../commands/realm/indexing-errors.ts';
 import { waitForReady as coreWaitForReady } from '../commands/realm/wait-for-ready.ts';
 import { getProfileManager, type ProfileManager } from './profile-manager.ts';
@@ -50,8 +52,28 @@ import { resolveRealmNetwork } from './resolve-realm-identifier.ts';
 import { describeFetchError } from './describe-fetch-error.ts';
 import { describeInsufficientScope } from './oauth-refusals.ts';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
+import {
+  dryRunRealmRevert,
+  findRealmRevision,
+  readRealmHistory,
+  revertRealmPath,
+  type RevertAnswer,
+  type RevertPlanAnswer,
+  type AtRevisionAnswer,
+  type HistoryAnswer,
+  type HistoryCallResult,
+  type ReadHistoryOptions,
+} from './realm-history.ts';
+import { readAtRevision as coreReadAtRevision } from '../commands/realm/show.ts';
 
 export type {
+  RevertAnswer,
+  RevertPlanAnswer,
+  AtRevisionAnswer,
+  HistoryAnswer,
+  HistoryCallResult,
+  ReadHistoryOptions,
   ReadResult,
   ListFilesResult,
   ReadTranspiledResult,
@@ -87,6 +109,16 @@ export interface CreateRealmResult {
 export interface PullOptions {
   /** Delete local files that don't exist in the realm (default: false). */
   delete?: boolean;
+  /** Report what the pull would do without writing anything. */
+  dryRun?: boolean;
+  /**
+   * Keep local files that changed since the last sync and pull the rest.
+   * Without this or `preferRemote`, a pull refuses when any local file it
+   * would overwrite changed since the last sync.
+   */
+  preferLocal?: boolean;
+  /** Overwrite local files that changed since the last sync. */
+  preferRemote?: boolean;
   /**
    * Mirror the realm's `skills/` directory into the surrounding checkout's
    * `.claude/skills/` so realm-authored skills are available to Claude Code
@@ -166,6 +198,8 @@ export type {
   IndexingErrorEntry,
   BrokenLinkEntry,
   BrokenLinkLike,
+  WriteReportLike,
+  WriteOutcomeLike,
 };
 
 export class BoxelCLIClient {
@@ -316,14 +350,22 @@ export class BoxelCLIClient {
    * Execute a Boxel host command on the realm server via the `_run-command`
    * endpoint, with the profile's realm-server token: a session on a profile
    * signed in with Matrix, the access token on one signed in with OAuth.
+   * The command's tab holds a session for `realmUrl` and for each realm in
+   * `options.realms`, and for no other realm the user can reach.
    */
   async runCommand(
     realmServerUrl: string,
     realmUrl: string,
     command: string,
     commandInput?: Record<string, unknown>,
+    options?: {
+      // Realms besides `realmUrl` the command holds a session for, each held
+      // to the profile user's permissions there.
+      realms?: string[];
+    },
   ): Promise<RunCommandResult> {
     let url = `${ensureTrailingSlash(realmServerUrl)}_run-command`;
+    let realms = options?.realms ?? [];
     let body = {
       data: {
         type: 'run-command',
@@ -331,6 +373,7 @@ export class BoxelCLIClient {
           realmURL: realmUrl,
           command,
           commandInput: commandInput ?? null,
+          ...(realms.length > 0 ? { realms } : {}),
         },
       },
     };
@@ -474,6 +517,74 @@ export class BoxelCLIClient {
   }
 
   /**
+   * List the revisions that changed `path` in a realm (a file, a directory
+   * ending in `/`, or `/` for the whole realm), newest first, with the writes
+   * not yet recorded. Needs write access to the realm, or a policy grant.
+   */
+  async readHistory(
+    realmUrl: RealmIdentifier,
+    path = '/',
+    options: Omit<ReadHistoryOptions, 'profileManager'> = {},
+  ): Promise<HistoryCallResult<HistoryAnswer>> {
+    return readRealmHistory(realmUrl, path, {
+      ...options,
+      profileManager: this.pm,
+    });
+  }
+
+  /**
+   * A file's content (UTF-8 text, or base64 when `binary`), or a directory's
+   * listing, as it was at `revision`.
+   */
+  async readAtRevision(
+    realmUrl: RealmIdentifier,
+    revision: string,
+    path: string,
+  ): Promise<HistoryCallResult<AtRevisionAnswer>> {
+    return coreReadAtRevision(realmUrl, revision, path, {
+      profileManager: this.pm,
+    });
+  }
+
+  /**
+   * One revision of a realm, with its diffs, by its id or an abbreviation.
+   */
+  async findRevision(realmUrl: RealmIdentifier, revision: string) {
+    return findRealmRevision(realmUrl, revision, { profileManager: this.pm });
+  }
+
+  /**
+   * Preview reverting `path` to `revision`: the files it would write, create
+   * and delete, with diffs and warnings, and the `previewToken` that applies
+   * exactly this plan. Writes nothing.
+   */
+  async dryRunRevert(
+    realmUrl: RealmIdentifier,
+    revision: string,
+    path = '/',
+  ): Promise<HistoryCallResult<RevertPlanAnswer>> {
+    return dryRunRealmRevert(realmUrl, revision, path, {
+      profileManager: this.pm,
+    });
+  }
+
+  /**
+   * Revert `path` to `revision` as one new revision, with the `previewToken`
+   * of a dry run, or `force` to revert over changes made since.
+   */
+  async revert(
+    realmUrl: RealmIdentifier,
+    revision: string,
+    path: string,
+    options: { previewToken: string; force?: false } | { force: true },
+  ): Promise<HistoryCallResult<RevertAnswer>> {
+    return revertRealmPath(realmUrl, revision, path, {
+      ...options,
+      profileManager: this.pm,
+    });
+  }
+
+  /**
    * Cancel all indexing jobs (running + pending) for a realm.
    */
   async cancelAllIndexingJobs(realmUrl: string): Promise<CancelIndexingResult> {
@@ -487,9 +598,20 @@ export class BoxelCLIClient {
    * List every card or module in a realm whose latest indexing attempt
    * errored. Returns the raw JSON-API document along with an `ok` flag for
    * transport-level failures.
+   *
+   * With `touchedBy`, the client request id `write()` returned, the report
+   * covers only that write's indexing, its dependents included, and
+   * `document.meta.write` says how it went. `waitMs` (0 to 50 000) is how
+   * long the realm waits for that indexing to finish.
    */
-  async realmIndexingErrors(realmUrl: string): Promise<IndexingErrorsResult> {
-    return coreIndexingErrors(realmUrl, { profileManager: this.pm });
+  async realmIndexingErrors(
+    realmUrl: string,
+    options: { touchedBy?: string; waitMs?: number } = {},
+  ): Promise<IndexingErrorsResult> {
+    return coreIndexingErrors(realmUrl, {
+      ...options,
+      profileManager: this.pm,
+    });
   }
 
   /**
@@ -577,6 +699,9 @@ export class BoxelCLIClient {
   ): Promise<PullResult> {
     return realmPull(realmUrl, localDir, {
       delete: options?.delete,
+      dryRun: options?.dryRun,
+      preferLocal: options?.preferLocal,
+      preferRemote: options?.preferRemote,
       claudeSkills: options?.claudeSkills,
       profileManager: this.pm,
     });

@@ -4,6 +4,7 @@ import { basename } from 'path';
 
 import {
   automationInitiatedPriority,
+  shadowIndexPriority,
   systemInitiatedPrerenderHtmlPriority,
   systemInitiatedPriority,
   userInitiatedPrerenderHtmlPriority,
@@ -18,6 +19,7 @@ const none = {
   automationCount: 0,
   systemIndexCount: 0,
   allPriorityCount: 0,
+  shadowIndexCount: 0,
 };
 
 module(basename(import.meta.filename), function () {
@@ -83,6 +85,7 @@ module(basename(import.meta.filename), function () {
           automationCount: 1,
           systemIndexCount: 1,
           allPriorityCount: 1,
+          shadowIndexCount: 1,
         }),
         [
           {
@@ -110,7 +113,36 @@ module(basename(import.meta.filename), function () {
             priority: systemInitiatedPrerenderHtmlPriority,
             indexJobsOnly: false,
           },
+          {
+            lane: 'shadow-index',
+            priority: shadowIndexPriority,
+            indexJobsOnly: false,
+            shadowIndexOnly: true,
+          },
         ],
+      );
+    });
+
+    test('a shadow-index worker claims below every other lane, and only shadow jobs', function (assert) {
+      assert.deepEqual(workerSpecs({ ...none, shadowIndexCount: 1 }), [
+        {
+          lane: 'shadow-index',
+          priority: shadowIndexPriority,
+          indexJobsOnly: false,
+          shadowIndexOnly: true,
+        },
+      ]);
+      let otherFloors = workerSpecs({
+        userIndexCount: 1,
+        highPriorityCount: 1,
+        automationCount: 1,
+        systemIndexCount: 1,
+        allPriorityCount: 1,
+        shadowIndexCount: 0,
+      }).map((spec) => spec.priority);
+      assert.true(
+        otherFloors.every((floor) => shadowIndexPriority < floor),
+        'no other lane claims a shadow job, so the shadow never takes a worker from indexing',
       );
     });
 
@@ -122,6 +154,7 @@ module(basename(import.meta.filename), function () {
           automationCount: 3,
           systemIndexCount: 0,
           allPriorityCount: 1,
+          shadowIndexCount: 0,
         }).length,
         6,
       );

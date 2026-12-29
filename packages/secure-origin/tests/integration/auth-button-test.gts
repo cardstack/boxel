@@ -14,6 +14,7 @@ const THEME = {
   '--boxel-button-disabled-foreground': 'rgb(129, 124, 147)',
   '--boxel-button-disabled-border': '1px solid rgb(68, 64, 81)',
   '--boxel-button-disabled-opacity': '1',
+  '--boxel-button-tall': '40px',
 };
 
 function paintTheme() {
@@ -74,6 +75,18 @@ module('Integration | AuthButton', function (hooks) {
       '1',
       'the label isn’t dimmed beside the spinner',
     );
+  });
+
+  test('it reads the tall height token, with its label at the l size', async function (assert) {
+    await render(
+      <template>
+        <AuthButton @variant='primary' data-test-btn>Sign In</AuthButton>
+      </template>,
+    );
+    let button = style('[data-test-btn]');
+    assert.strictEqual(button.fontSize, '14px', 'Pret UI’s l size');
+    assert.strictEqual(button.fontWeight, '600');
+    assert.strictEqual(button.height, '40px', 'from --boxel-button-tall');
   });
 
   test('given an address, it is a link', async function (assert) {

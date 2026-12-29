@@ -3,6 +3,7 @@ status: proposed
 date: 2026-11-13
 scope:
   - packages/realm-server/handlers/**
+  - packages/realm-server/realm-procedures/procedures/**
   - packages/realm-server/lib/**
   - packages/runtime-common/realm.ts
 ---

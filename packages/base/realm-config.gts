@@ -6,11 +6,10 @@ import {
   contains,
   containsMany,
   getComponent,
-  getRelationshipMembershipState,
   instanceRealmId,
   linksTo,
-  queryableValue,
   realmURL,
+  serialize,
   type CardContext,
   type CardCrudFunctions,
 } from './card-api';
@@ -33,9 +32,7 @@ import {
   PermissionsContextName,
   cardDefComputedFields,
   chooseCard,
-  DEFAULT_REDIRECT_STATUS,
-  findDuplicateRoutingPaths,
-  findRedirectCycles,
+  fieldSerializer,
   getField,
   getFieldIcon,
   isAbsoluteIdentifier,
@@ -43,35 +40,30 @@ import {
   isLocalId,
   isPrefixForm,
   RealmPaths,
-  REDIRECT_STATUS_CODES,
   realmPolicyRef,
   rri,
   subscribeToRealm,
-  validateRedirectTarget,
-  validateRoutingPath,
   type CodeRef,
   type CreateNewCard,
   type Permissions,
 } from '@cardstack/runtime-common';
 import { getCardDirectoryName } from '@cardstack/runtime-common/helpers/card-directory-name';
 import {
-  BoxelInput,
-  BoxelInputGroup,
-  BoxelSelect,
-  Button,
+  BoxelButton,
   FieldContainer,
   Header,
-  IconButton,
+  IconButton as BoxelIconButton,
   LoadingIndicator,
   Pill,
-  RadioInput,
 } from '@cardstack/boxel-ui/components';
-import { eq, not } from '@cardstack/boxel-ui/helpers';
-import {
-  IconMinusCircle,
-  IconPlus,
-  IconTrash,
-} from '@cardstack/boxel-ui/icons';
+import { eq, not } from '@cardstack/pretui/helpers';
+import { IconMinusCircle } from '@cardstack/boxel-ui/icons';
+import PlusIcon from '@cardstack/boxel-icons/plus';
+import TrashIcon from '@cardstack/boxel-icons/trash-2';
+import { Button } from '@cardstack/pretui/components/button';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
+import { Input } from '@cardstack/pretui/components/input';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import AlertTriangleIcon from '@cardstack/boxel-icons/alert-triangle';
 import CircleCheckIcon from '@cardstack/boxel-icons/circle-check';
@@ -93,6 +85,7 @@ import { startCase } from 'lodash-es';
 import type { FieldsTypeFor } from './card-api';
 import { isLiveRender } from './render-context';
 import RealmApiKeys from './realm-api-keys';
+import { HostRoutesEditor, RoutingRuleEditor } from './host-routes-editor';
 import RealmAutomations, {
   RealmAutomationNotices,
   type Automation,
@@ -108,9 +101,24 @@ class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
         <span class='redirect-target' data-test-redirect-target>
           {{@model.redirectTo}}
         </span>
+      {{else if @model.card}}
+        <span class='arrow' aria-hidden='true'>→</span>
+        <span class='redirect-target' data-test-card-pattern>
+          {{@model.card}}
+        </span>
+      {{else if @model.type.name}}
+        <span class='arrow' aria-hidden='true'>→</span>
+        <span data-test-route-type>{{@model.type.name}}</span>
       {{else if @model.instance}}
         <span class='arrow' aria-hidden='true'>→</span>
         <@fields.instance @format='atom' />
+      {{/if}}
+      {{#if @model.routes.length}}
+        <span class='children' data-test-route-children>
+          +
+          {{@model.routes.length}}
+          {{if (eq @model.routes.length 1) 'child route' 'child routes'}}
+        </span>
       {{/if}}
     </span>
     <style scoped>
@@ -121,278 +129,11 @@ class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
       }
       .path,
       .redirect-target {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
       }
-      .arrow {
+      .arrow,
+      .children {
         opacity: 0.6;
-      }
-    </style>
-  </template>
-}
-
-class RoutingRuleEdit extends Component<typeof RoutingRuleField> {
-  private kindItems: { id: 'card' | 'redirect'; text: string }[] = [
-    { id: 'card', text: 'Render a card' },
-    { id: 'redirect', text: 'Redirect' },
-  ];
-
-  private statusCodeOptions = [...REDIRECT_STATUS_CODES];
-
-  constructor(owner: Owner, args: any) {
-    super(owner, args);
-    // The path input renders an empty input alongside a fixed `/`
-    // accessory, so a rule with `path == null` is visually
-    // indistinguishable from one with `path === '/'`. Normalize unset
-    // paths to `/` on mount so the data matches what the user sees —
-    // unset paths have no runtime meaning anyway, and this lets the
-    // duplicate-path warning treat two visually-equal rules as the
-    // conflict they really are.
-    //
-    // The write is deferred past the current render: assigning
-    // synchronously would mutate inside the same tracked computation
-    // that's already read autoSaveState.isSaving via the saving
-    // indicator in the CardHeader, and Glimmer rejects read-then-write
-    // on a tracked cell within one computation.
-    if (this.args.model.path == null) {
-      queueMicrotask(() => {
-        if (this.isDestroying || this.isDestroyed) return;
-        if (this.args.model.path == null) {
-          this.args.model.path = '/';
-        }
-      });
-    }
-  }
-
-  get pathWarning(): string | undefined {
-    return validateRoutingPath(this.args.model.path);
-  }
-
-  // The stored path always carries a leading "/", but the input only
-  // ever shows what comes after it — the "/" is rendered as a fixed
-  // accessory in front of the input. Users can't backspace through it
-  // because it's not part of the editable text.
-  get pathInputValue(): string {
-    let raw = this.args.model.path ?? '';
-    return raw.startsWith('/') ? raw.slice(1) : raw;
-  }
-
-  @action
-  setPathFromInput(value: string) {
-    // Strip any extra leading slashes from typed/pasted input — the
-    // accessory already provides exactly one.
-    let trimmed = (value ?? '').replace(/^\/+/, '');
-    this.args.model.path = `/${trimmed}`;
-  }
-
-  // Which target editor is showing, derived from the data alone: a rule
-  // carrying a `redirectTo` is a redirect rule. `setKind` seeds an empty
-  // string when switching, which reads as a redirect (the field is unset
-  // as `undefined`, and `StringField` has no empty value that would
-  // blur the two) and so survives a reload. Deliberately not mirrored
-  // into component state: field writes notify Glimmer synchronously, so
-  // a copy would buy nothing and would go on shadowing the model after
-  // anything but this toggle changed it.
-  get kind(): 'card' | 'redirect' {
-    return this.args.model.redirectTo != null ? 'redirect' : 'card';
-  }
-
-  get isRedirect(): boolean {
-    return this.kind === 'redirect';
-  }
-
-  // Switching kind clears the other kind's target so a rule is never
-  // ambiguous (the read path prefers `redirectTo` when both are set,
-  // but only a hand-edited realm.json can get into that state).
-  @action
-  setKind(kind: 'card' | 'redirect') {
-    if (kind === 'redirect') {
-      this.args.model.instance = undefined;
-      if (this.args.model.redirectTo == null) {
-        this.args.model.redirectTo = '';
-      }
-    } else {
-      this.args.model.redirectTo = undefined;
-      this.args.model.statusCode = undefined;
-    }
-  }
-
-  get redirectToValue(): string {
-    return this.args.model.redirectTo ?? '';
-  }
-
-  @action
-  setRedirectTo(value: string) {
-    this.args.model.redirectTo = value ?? '';
-  }
-
-  get redirectWarning(): string | undefined {
-    return validateRedirectTarget(this.args.model.redirectTo);
-  }
-
-  get selectedStatusCode(): number {
-    return this.args.model.statusCode ?? DEFAULT_REDIRECT_STATUS;
-  }
-
-  @action
-  setStatusCode(code: number | null) {
-    if (code == null) {
-      return;
-    }
-    this.args.model.statusCode = code;
-  }
-
-  @action
-  statusCodeLabel(code: number): string {
-    return code === 301 ? '301 · permanent' : '302 · temporary';
-  }
-
-  // The chooser is locked to the consuming realm; pass it through
-  // explicitly rather than letting LinksToEditor read it from
-  // `RealmURLContext`. The context is only provided by the operator-mode
-  // stack item, so in code submode (where the realm config renders via
-  // the playground / spec preview, outside any stack item) `this.realmURL`
-  // in LinksToEditor is undefined and the chooser falls back to
-  // unscoped search across every realm. The field's own `[realmURL]`
-  // getter is populated by `propagateRealmContext` when the owning
-  // RealmConfig card loads, so it works in either submode.
-  get consumingRealm(): URL | undefined {
-    return this.args.model[realmURL];
-  }
-
-  <template>
-    <div class='routing-rule-edit' data-test-routing-rule-edit>
-      <div class='kind-toggle' data-test-routing-rule-kind>
-        {{! RadioInput names the group after itself when @name is absent,
-            which is what keeps each rule's pair of radios independent. }}
-        <RadioInput
-          @items={{this.kindItems}}
-          @groupDescription='Routing rule target'
-          @checkedId={{this.kind}}
-          @spacing='compact'
-          @hideBorder={{true}}
-          as |item|
-        >
-          <item.component @onChange={{fn this.setKind item.data.id}}>
-            {{item.data.text}}
-          </item.component>
-        </RadioInput>
-      </div>
-      <div class='row'>
-        <div class='path-cell'>
-          <BoxelInputGroup
-            @value={{this.pathInputValue}}
-            @onInput={{this.setPathFromInput}}
-            {{ignoredByPasswordManagers}}
-            data-test-path-input
-          >
-            <:before as |Accessories|>
-              <Accessories.Text>/</Accessories.Text>
-            </:before>
-          </BoxelInputGroup>
-        </div>
-        <span class='arrow' aria-hidden='true'>→</span>
-        {{#if this.isRedirect}}
-          <div class='redirect-cell'>
-            <BoxelInput
-              @value={{this.redirectToValue}}
-              @onInput={{this.setRedirectTo}}
-              @placeholder='/path or https://example.com/page'
-              {{ignoredByPasswordManagers}}
-              data-test-redirect-input
-            />
-            <div class='status-code-cell'>
-              <BoxelSelect
-                @options={{this.statusCodeOptions}}
-                @selected={{this.selectedStatusCode}}
-                @onChange={{this.setStatusCode}}
-                data-test-status-code-select
-                as |code|
-              >
-                {{this.statusCodeLabel code}}
-              </BoxelSelect>
-            </div>
-          </div>
-        {{else}}
-          <div class='instance-cell'>
-            <@fields.instance
-              @lockConsumingRealm={{true}}
-              @consumingRealm={{this.consumingRealm}}
-            />
-          </div>
-        {{/if}}
-      </div>
-      {{#if this.pathWarning}}
-        <div class='path-warning' role='status' data-test-path-warning>
-          {{this.pathWarning}}
-        </div>
-      {{/if}}
-      {{#if this.redirectWarning}}
-        <div class='path-warning' role='status' data-test-redirect-warning>
-          {{this.redirectWarning}}
-        </div>
-      {{/if}}
-    </div>
-    <style scoped>
-      .routing-rule-edit {
-        display: grid;
-        gap: var(--boxel-sp-xxs);
-      }
-      .row {
-        display: grid;
-        grid-template-columns: minmax(8rem, 14rem) auto 1fr;
-        align-items: center;
-        gap: var(--boxel-sp-sm);
-      }
-      /* Tighten the gap between the leading "/" accessory and the
-         editable text. BoxelInputGroup's accessory + input each carry
-         --boxel-input-group-padding-x on the inner-facing side, but
-         overriding the var on an ancestor is shadowed by the group's
-         own scoped CSS — so the actual consumer classes are
-         pierced directly. */
-      .path-cell :deep(.text-accessory) {
-        padding-right: 0;
-        /* Match the mono input text so the fixed leading "/" reads as part
-           of the same path string rather than a separate label. */
-        font-family: var(--boxel-font-family-mono, monospace);
-      }
-      .path-cell :deep(.form-control) {
-        padding-left: var(--boxel-sp-xxs);
-      }
-      .path-cell :deep(input) {
-        font-family: var(--boxel-font-family-mono, monospace);
-      }
-      .arrow {
-        color: var(--boxel-450);
-        font-size: var(--boxel-font-size);
-        user-select: none;
-      }
-      .instance-cell {
-        min-width: 0;
-      }
-      /* The target cell shares a 1fr track with the path input and the
-         card can render quite narrow (operator-mode stack item), so the
-         status picker stacks BELOW the target input rather than beside
-         it — side-by-side, their combined minimum width overflows the
-         rule container. min-width: 0 (cell and input) lets the track
-         shrink the URL input instead of pushing the row wider. */
-      .redirect-cell {
-        display: grid;
-        gap: var(--boxel-sp-xxs);
-        min-width: 0;
-      }
-      .redirect-cell :deep(input) {
-        font-family: var(--boxel-font-family-mono, monospace);
-        min-width: 0;
-      }
-      .status-code-cell {
-        justify-self: start;
-        min-width: 9rem;
-        max-width: 100%;
-      }
-      .path-warning {
-        font-size: var(--boxel-font-size-xs);
-        color: #92400e;
-        padding-left: var(--boxel-sp-xxs);
       }
     </style>
   </template>
@@ -404,9 +145,7 @@ class RoutingRuleEdit extends Component<typeof RoutingRuleField> {
 // and nowhere else. Extending `JsonField` gives it the same generated schema.
 export class RouteJsonField extends JsonField {
   static displayName = 'Route JSON';
-  static [queryableValue](value: any): any {
-    return value;
-  }
+  static [fieldSerializer] = 'route-json';
 }
 
 export class RoutingRuleField extends FieldDef {
@@ -429,7 +168,7 @@ export class RoutingRuleField extends FieldDef {
 
   @field statusCode = contains(NumberField, {
     description:
-      'HTTP status for a redirect rule: 301 (permanent) or 302 (temporary, the default)',
+      "On a card id template or field match route, 302 (or 301) makes the route an alias that redirects to the card's canonical address. Every redirect answers 302, so a redirect route needs none",
   });
 
   @field name = contains(StringField, {
@@ -439,7 +178,7 @@ export class RoutingRuleField extends FieldDef {
 
   @field card = contains(StringField, {
     description:
-      'Card id pattern the path resolves to, e.g. `./Person/:person_id`; each `:name` takes the value of the path parameter with that name',
+      'Card id pattern the path resolves to, e.g. `./Person/:person_id`; each `:name` takes the value of the path parameter with that name. On a rule whose path is `404` or `500`, the id of the card the site shows as that status page, e.g. `./not-found`',
   });
 
   @field type = contains(CodeRefField, {
@@ -473,7 +212,57 @@ export class RoutingRuleField extends FieldDef {
   );
 
   static atom = RoutingRuleAtom;
-  static edit = RoutingRuleEdit;
+  static edit = RoutingRuleEditor;
+
+  // A route is saved with only the keys it uses. The default serialization
+  // writes every field: null for an unset one, `{}` for an unset type and
+  // `[]` for no child routes, which buries the route in realm.json. A card
+  // PATCH replaces the `hostRoutingRules` array whole, so a key left out here
+  // is gone from the file, not kept from the stored route. A route's card
+  // link is the exception: links are keyed by the route's position, and the
+  // realm keeps a stored link the patch leaves out (see
+  // `mergeRelationships`). So every route names its link, and a route with
+  // no card names it as `"self": null`, which clears a link another route
+  // left at its position. The default serialization leaves out a link that
+  // was never set, so it is added here. Child routes come through this hook
+  // too, so the whole tree is compact and every route in it names its link.
+  // The Node indexer stores a route by the same rule without running this code,
+  // so a change here needs the same change to `compactRoute` in
+  // `packages/runtime-common/node-indexer/card-row.ts`.
+  static [serialize](
+    ...args: Parameters<(typeof FieldDef)[typeof serialize]>
+  ): any {
+    let resource = super[serialize](...args);
+    compactRoutingRule(resource?.attributes);
+    if (resource && !resource.relationships?.instance) {
+      resource.relationships = {
+        ...resource.relationships,
+        instance: { links: { self: null } },
+      };
+    }
+    return resource;
+  }
+}
+
+function compactRoutingRule(attributes: Record<string, unknown> | undefined) {
+  if (!attributes) {
+    return;
+  }
+  for (let [key, value] of Object.entries(attributes)) {
+    let unused =
+      value == null ||
+      (key === 'type' &&
+        typeof value === 'object' &&
+        !(value as { module?: unknown }).module &&
+        !(value as { name?: unknown }).name) ||
+      (key === 'routes' && Array.isArray(value) && value.length === 0) ||
+      ((key === 'match' || key === 'where') &&
+        typeof value === 'object' &&
+        Object.keys(value as object).length === 0);
+    if (unused) {
+      delete attributes[key];
+    }
+  }
 }
 
 // The JSON spelling of one setting's value, which is what the table shows and
@@ -699,7 +488,7 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
               <th scope='col'>Setting</th>
               <th scope='col'>Value</th>
               {{#if @canEdit}}
-                <th scope='col'><span class='visually-hidden'>Remove</span></th>
+                <th scope='col'><VisuallyHidden>Remove</VisuallyHidden></th>
               {{/if}}
             </tr>
           </thead>
@@ -707,25 +496,29 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
             {{#each this.displayRows key='id' as |row|}}
               <tr data-test-realm-setting-row={{row.index}}>
                 <td class='key-cell'>
-                  <BoxelInput
+                  <Input
                     @value={{row.key}}
                     @onInput={{fn this.setKey row.index}}
-                    @onChange={{this.commitKeys}}
                     @disabled={{not @canEdit}}
                     @placeholder='approver'
+                    aria-label='Setting name'
+                    {{on 'change' this.commitKeys}}
                     {{ignoredByPasswordManagers}}
                     data-test-setting-key={{row.index}}
                   />
                 </td>
                 <td class='value-cell'>
-                  <BoxelInput
-                    @value={{row.text}}
-                    @onInput={{fn this.setText row.index}}
-                    @disabled={{not @canEdit}}
-                    @placeholder={{this.valuePlaceholder}}
-                    {{ignoredByPasswordManagers}}
-                    data-test-setting-value={{row.index}}
-                  />
+                  <div class='value-input'>
+                    <Input
+                      @value={{row.text}}
+                      @onInput={{fn this.setText row.index}}
+                      @disabled={{not @canEdit}}
+                      @placeholder={{this.valuePlaceholder}}
+                      aria-label='Setting value'
+                      {{ignoredByPasswordManagers}}
+                      data-test-setting-value={{row.index}}
+                    />
+                  </div>
                   {{#if row.typeNote}}
                     <span
                       class='type-note'
@@ -739,11 +532,11 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
                 {{#if @canEdit}}
                   <td class='remove-cell'>
                     <IconButton
-                      @icon={{IconTrash}}
-                      @width='18px'
-                      @height='18px'
+                      @label='Remove setting'
+                      @icon={{TrashIcon}}
+                      @appearance='plain'
+                      class='remove-setting'
                       {{on 'click' (fn this.remove row.index)}}
-                      aria-label='Remove setting'
                       data-test-remove-setting={{row.index}}
                     />
                   </td>
@@ -779,12 +572,13 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
       {{/if}}
       {{#if @canEdit}}
         <Button
-          @kind='secondary'
-          @size='small'
+          @tone='neutral'
+          @appearance='outlined'
+          @size='s'
+          @icon={{PlusIcon}}
           {{on 'click' this.add}}
           data-test-add-setting
         >
-          <IconPlus width='12px' height='12px' role='presentation' />
           Add setting
         </Button>
       {{/if}}
@@ -794,6 +588,9 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
         display: grid;
         justify-items: start;
         gap: var(--boxel-sp-xs);
+        /* the app's full control size, as the rest of the edit form has */
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
       }
       .settings {
         width: 100%;
@@ -801,34 +598,40 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
         table-layout: fixed;
       }
       th {
-        text-align: left;
+        text-align: start;
         font-weight: 600;
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         letter-spacing: 0.06em;
         text-transform: uppercase;
         color: var(--muted-foreground);
-        padding-bottom: var(--boxel-sp-xxs);
+        padding-block-end: var(--boxel-sp-2xs);
       }
       td {
         vertical-align: top;
-        padding: var(--boxel-sp-xxs) var(--boxel-sp-xxs) var(--boxel-sp-xxs) 0;
+        padding-block: var(--boxel-sp-2xs);
+        padding-inline: 0 var(--boxel-sp-2xs);
       }
       .key-cell {
         width: 34%;
       }
       .remove-cell {
-        width: var(--boxel-icon-med);
-        padding-right: 0;
+        width: var(--boxel-form-control-height);
+        padding-inline-end: 0;
       }
-      .settings :deep(input) {
-        font-family: var(--boxel-font-family-mono, monospace);
-        min-width: 0;
+      /* as tall as the inputs in its row */
+      .remove-setting {
+        --pretui-button-h: var(--boxel-form-control-height);
+      }
+      /* Input sets its font to inherit, so the cell carries the mono face */
+      .key-cell,
+      .value-input {
+        font-family: var(--font-mono);
       }
       .type-note {
         display: block;
-        padding-top: var(--boxel-sp-5xs);
-        padding-left: var(--boxel-sp-xxs);
+        padding-block-start: var(--boxel-sp-5xs);
+        padding-inline-start: var(--boxel-sp-2xs);
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         color: var(--muted-foreground);
@@ -836,20 +639,11 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
       .settings-warning {
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
-        color: var(--boxel-warning-foreground, var(--muted-foreground));
-        padding-left: var(--boxel-sp-xxs);
+        color: var(--warning-ink);
+        padding-inline-start: var(--boxel-sp-2xs);
       }
       .empty {
-        margin: 0;
         color: var(--muted-foreground);
-      }
-      .visually-hidden {
-        position: absolute;
-        width: 0.0625rem;
-        height: 0.0625rem;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
       }
     </style>
   </template>
@@ -913,7 +707,7 @@ class RealmSettingsEmbedded extends Component<typeof RealmSettingsField> {
         font-weight: 600;
       }
       .value {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
       }
       .empty {
         margin: 0;
@@ -1314,7 +1108,7 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
         color: var(--foreground, var(--boxel-dark));
       }
       .issues code {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         background: var(--background, var(--boxel-light));
         padding: 0 var(--boxel-sp-5xs);
         border-radius: var(--boxel-border-radius-xs);
@@ -1488,7 +1282,7 @@ class PolicyCard extends GlimmerComponent<PolicyCardSignature> {
         display: contents;
       }
       .pointer {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         font-size: var(--boxel-font-size-2xs);
         color: var(--muted-foreground, var(--boxel-450));
         opacity: 0.75;
@@ -1531,13 +1325,20 @@ class PolicyCard extends GlimmerComponent<PolicyCardSignature> {
 // which is how long it shows as being created.
 const NEW_POLICY_SAVE_WAIT_MS = 30_000;
 
-// The id a realm gives a card it is sent with a local id, when the caller may
-// write the realm: the realm's URL, a directory named after the card's type,
-// and the local id. A realm names a card this way whether or not it has saved
-// it yet, so the pointer can name the card before it is there.
-function newCardIdOf(localId: string, ref: CodeRef, realm: URL): string {
+// The id a realm gives a card it is sent with a local id: the realm's URL, the
+// directory the create was aimed at (where a grant names one), a directory
+// named after the card's type, and the local id. A realm names a card this
+// way whether or not it has saved it yet, so the pointer can name the card
+// before it is there.
+function newCardIdOf(
+  localId: string,
+  ref: CodeRef,
+  realm: URL,
+  localDir: string | undefined,
+): string {
   let paths = new RealmPaths(realm);
-  return `${paths.url}${getCardDirectoryName(ref)}/${localId}`;
+  let dir = localDir ? `${localDir.replace(/^\/+|\/+$/g, '')}/` : '';
+  return `${paths.url}${dir}${getCardDirectoryName(ref)}/${localId}`;
 }
 
 interface PolicyPointerEditorSignature {
@@ -1590,10 +1391,12 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
     let createCard = this.cardCrudFunctions?.createCard;
     // Where the chooser creates a card, which it says only to the function
     // that creates it.
-    let created: { ref: CodeRef; realm: URL | undefined } | undefined;
+    let created:
+      | { ref: CodeRef; realm: URL | undefined; localDir: string | undefined }
+      | undefined;
     let createNewCard: CreateNewCard | undefined = createCard
       ? async (ref, relativeTo, opts) => {
-          created = { ref, realm: opts?.realmURL };
+          created = { ref, realm: opts?.realmURL, localDir: opts?.localDir };
           return await createCard(ref, relativeTo, opts);
         }
       : undefined;
@@ -1621,7 +1424,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
     // realm-prefixed id, so the pointer names the id the realm will give the
     // card, and the card shows as being created until it is saved.
     let expected = created?.realm
-      ? newCardIdOf(cardId, created.ref, created.realm)
+      ? newCardIdOf(cardId, created.ref, created.realm, created.localDir)
       : undefined;
     if (expected) {
       this.args.config.policy = expected;
@@ -1668,7 +1471,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
             />
           </div>
           {{#if this.canWrite}}
-            <IconButton
+            <BoxelIconButton
               @icon={{IconMinusCircle}}
               @width='20px'
               @height='20px'
@@ -1680,7 +1483,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
           {{/if}}
         </div>
       {{else if this.canWrite}}
-        <Button
+        <BoxelButton
           class='choose'
           @kind='secondary'
           @size='tall'
@@ -1689,7 +1492,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
           data-test-realm-config-policy-choose
         >
           Link Realm Policy
-        </Button>
+        </BoxelButton>
       {{else}}
         <p class='empty'>No policy.</p>
       {{/if}}
@@ -1757,8 +1560,7 @@ class RealmConfigEmbedded extends Component<typeof RealmConfig> {
       <span class='title'>{{@model.cardTitle}}</span>
       <span class='rule-count'>
         {{@model.hostRoutingRules.length}}
-        routing
-        {{if (eq @model.hostRoutingRules.length 1) 'rule' 'rules'}}
+        {{if (eq @model.hostRoutingRules.length 1) 'route' 'routes'}}
       </span>
     </div>
     <style scoped>
@@ -1823,40 +1625,13 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
     return Object.fromEntries(fields) as FieldsTypeFor<RealmConfig>;
   }
 
-  get duplicatePaths(): string[] {
-    return findDuplicateRoutingPaths(this.args.model.hostRoutingRules);
-  }
+  // A new top-level route: a fixed card route at the realm root, until the
+  // author gives it a path and a form.
+  createRoutingRule = (): RoutingRuleField =>
+    new RoutingRuleField({ path: '/' });
 
-  // Redirect rules that chain back on themselves. The realm drops these
-  // when it reads the config — a served loop would bounce visitors until
-  // the browser gave up — so the path silently stops routing until the
-  // owner breaks the ring.
-  get redirectLoopPaths(): string[] {
-    return findRedirectCycles(this.args.model.hostRoutingRules);
-  }
-
-  // Routing rules whose linked target card no longer exists. The
-  // `instance` linksTo resolves to a terminal broken-link state once the
-  // editor has tried to load it ('not-found' for a 404, 'error' for an
-  // upstream failure). Surfacing these lets the owner repair the rule
-  // before publishing — a dangling target otherwise degrades that routed
-  // path to a 404 placeholder on the published site.
-  get danglingRoutingRulePaths(): string[] {
-    let rules = this.args.model.hostRoutingRules ?? [];
-    let paths: string[] = [];
-    for (let rule of rules) {
-      if (!rule) {
-        continue;
-      }
-      let slot = getRelationshipMembershipState(
-        rule as unknown as CardDef,
-        'instance',
-      ).membership?.[0];
-      if (slot?.kind === 'not-found' || slot?.kind === 'error') {
-        paths.push(rule.path ?? '(no path)');
-      }
-    }
-    return paths;
+  get configRealmURL(): URL | undefined {
+    return this.args.model[realmURL];
   }
 
   // CardInfoTemplates.edit insists on a strict `CardDef` for `@model`;
@@ -1911,47 +1686,8 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
       {{#if this.displayFields}}
         <section class='own-display-fields'>
           {{#each-in this.displayFields as |key Field|}}
-            {{#if (eq key 'hostRoutingRules')}}
-              {{#if this.duplicatePaths.length}}
-                <div
-                  class='warning'
-                  role='status'
-                  data-test-duplicate-path-warning
-                >
-                  Duplicate paths:
-                  {{#each this.duplicatePaths as |p i|}}
-                    {{#if i}}, {{/if}}<code>{{p}}</code>
-                  {{/each}}
-                </div>
-              {{/if}}
-              {{#if this.danglingRoutingRulePaths.length}}
-                <div
-                  class='warning'
-                  role='status'
-                  data-test-dangling-routing-warning
-                >
-                  These paths point to a card that no longer exists:
-                  {{#each this.danglingRoutingRulePaths as |p i|}}
-                    {{#if i}}, {{/if}}<code>{{p}}</code>
-                  {{/each}}
-                </div>
-              {{/if}}
-              {{#if this.redirectLoopPaths.length}}
-                <div
-                  class='warning'
-                  role='status'
-                  data-test-redirect-loop-warning
-                >
-                  These redirects loop back on themselves and will not be
-                  applied:
-                  {{#each this.redirectLoopPaths as |p i|}}
-                    {{#if i}}, {{/if}}<code>{{p}}</code>
-                  {{/each}}
-                </div>
-              {{/if}}
-            {{/if}}
             <FieldContainer
-              @label={{startCase key}}
+              @label={{if (eq key 'hostRoutingRules') 'Routes' (startCase key)}}
               @icon={{if
                 (eq key 'policy')
                 this.policyIcon
@@ -1962,6 +1698,14 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
               {{#if (eq key 'policy')}}
                 <PolicyPointerEditor
                   @config={{this.config}}
+                  @context={{@context}}
+                />
+              {{else if (eq key 'hostRoutingRules')}}
+                <HostRoutesEditor
+                  @config={{this.config}}
+                  @realmURL={{this.configRealmURL}}
+                  @items={{@fields.hostRoutingRules}}
+                  @createRule={{this.createRoutingRule}}
                   @context={{@context}}
                 />
               {{else}}
@@ -2020,20 +1764,6 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
         padding: var(--realm-config-padding);
         background-color: var(--muted);
       }
-      .warning {
-        background: #fef3c7;
-        color: #78350f;
-        border: 1px solid #fcd34d;
-        border-radius: var(--boxel-border-radius-sm, 6px);
-        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-        font-size: var(--boxel-font-size-sm);
-      }
-      .warning code {
-        font-family: var(--boxel-font-family-mono, monospace);
-        background: rgba(0, 0, 0, 0.05);
-        padding: 0 4px;
-        border-radius: 3px;
-      }
     </style>
   </template>
 }
@@ -2063,7 +1793,7 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
       </header>
 
       <section class='section'>
-        <h2 class='section-title'>Host Routing Rules</h2>
+        <h2 class='section-title'>Routes</h2>
         {{#if @model.hostRoutingRules.length}}
           <ul class='rules' data-test-routing-rules>
             {{#each @fields.hostRoutingRules as |Rule|}}
@@ -2072,7 +1802,7 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
           </ul>
         {{else}}
           <p class='empty' data-test-routing-rules-empty>
-            No routing rules configured.
+            No routes yet.
           </p>
         {{/if}}
       </section>
@@ -2142,7 +1872,7 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
         gap: var(--boxel-sp-xxs);
       }
       .rule {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         font-size: var(--boxel-font-size-sm);
       }
       .empty {
@@ -2229,6 +1959,12 @@ export class RealmConfig extends CardDef {
     base: 'validate',
     nonGrantable: true,
   } satisfies OperationDeclaration;
+
+  // Read by the host, never run by the realm server (ADR 050).
+  @field realmExtensionModules = containsMany(CodeRefField, {
+    description:
+      "Modules that extend this realm's cards in the app, each a code ref to an export with the RealmExtension shape, such as a static provideMenuItems. A relative module resolves against this card",
+  });
 
   @field cardTitle = contains(StringField, {
     computeVia: function (this: RealmConfig) {

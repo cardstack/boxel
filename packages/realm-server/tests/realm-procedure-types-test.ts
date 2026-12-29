@@ -30,11 +30,19 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
+    test("a diagnostic session scoped to its card's realm is bound to that realm", async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
     test('a session the public path verified carries its issue time', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
     test('a delegated session the public path verified is bound to its realm', async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
+    test('a delegated session is bound to its realm, spelled with a trailing slash', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
@@ -138,7 +146,19 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
-    test('a posture is read as declared or computed from the input', async function (assert) {
+    test('a clearance names the requester Clear was given, without its credential', async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
+    test("an OAuth caller's clearance carries the ceiling Clear found", async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
+    test("a capture-URL token's call reads as the token's user", async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
+    test('a caller the policy admitted without a session is anonymous at its address', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
   });

@@ -39,6 +39,7 @@ import {
 import { installRealmServerAssertOwnRealmServerBypassPatch } from './helpers/prerender-page-patches.ts';
 import { FakeMediaCacheAdapter } from './helpers/fake-media-cache-adapter.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
+import { registerServedRealm } from './helpers/capture-route.ts';
 
 // ============================================================================
 // A capture a reader asks for renders with that reader's authority.
@@ -383,6 +384,7 @@ module(basename(import.meta.filename), function (hooks) {
     request = supertest(server);
     for (let realm of result.realms) {
       realms[realm.url] = realm;
+      await registerServedRealm(dbAdapter, realm.url);
     }
   }
 

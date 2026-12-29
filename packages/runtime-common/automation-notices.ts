@@ -9,7 +9,7 @@
 // the notice:
 //
 // 1. The row is paused for a reason a person has to act on (`repeated-failures`,
-//    `payer-lost-access`, `caps-raised`, `batched-ai-enabled`,
+//    `too-many-files`, `payer-lost-access`, `caps-raised`, `batched-ai-enabled`,
 //    `webhook-changed`, `webhook-owner-lost-access`, `realms-changed`,
 //    `realm-access-lost`, `read-realm-archived`, `read-realm-deleted`,
 //    `invalid-declaration`). A
@@ -21,7 +21,7 @@
 //    that refusal is what put the row in this wait, the notice carries that
 //    code and the operation refused, and for `share-suspended` the share.
 //    Otherwise the automation waits from its
-//    switch-on, or from an edit to its script, triggers, params or operations.
+//    switch-on, or from an edit to its capability or a raise of one of its caps.
 // 3. The row waits for credits.
 // 4. The automation's latest run of its own ended on a rejected credential and
 //    the credential is still broken (`CredentialNotices`, which asks the key,
@@ -39,6 +39,7 @@
 // directly. `forViewer` says whether the viewer is one of them; the console
 // and the badges count only those.
 
+import { fullestAutomationFolder } from './automation-files.ts';
 import {
   readAutomationFailures,
   type AutomationPauseReason,
@@ -62,7 +63,8 @@ import {
   type Expression,
   type Querier,
 } from './expression.ts';
-import type { RealmResourceIdentifier } from './realm-identifiers.ts';
+import { ri, type RealmResourceIdentifier } from './realm-identifiers.ts';
+import type { VirtualNetwork } from './virtual-network.ts';
 
 // The key approval refusals a notice names, with the operation refused. A
 // run refused `waiting-for-key-approval` was only enqueued before the wait
@@ -77,6 +79,7 @@ export const KEY_APPROVAL_NOTICE_REASONS = [
 // The pauses a person has to act on.
 export const NOTICE_PAUSE_REASONS = [
   'repeated-failures',
+  'too-many-files',
   'payer-lost-access',
   'caps-raised',
   'batched-ai-enabled',
@@ -173,6 +176,16 @@ export interface AutomationNotice {
   // `read-realm-archived` or `read-realm-deleted` notice, as the pause
   // recorded them.
   realms?: string[];
+  // The folder holding the most files the runs created, for a `too-many-files`
+  // notice, as the folder is now. `realm` is set when the folder is in another
+  // realm than the automation.
+  folder?: { path: string; files: number; realm?: string };
+}
+
+interface NoticeReader {
+  viewer: string;
+  virtualNetwork: VirtualNetwork;
+  credentialNotices?: CredentialNotices;
 }
 
 // The notice for each automation in `rows` that has one, as `viewer`, a direct
@@ -182,10 +195,7 @@ export interface AutomationNotice {
 export async function automationNotices(
   dbAdapter: DBAdapter,
   rows: AutomationRow[],
-  {
-    viewer,
-    credentialNotices,
-  }: { viewer: string; credentialNotices?: CredentialNotices },
+  { viewer, virtualNetwork, credentialNotices }: NoticeReader,
 ): Promise<Map<RealmResourceIdentifier, AutomationNotice>> {
   let notices = new Map<RealmResourceIdentifier, AutomationNotice>();
   if (rows.length === 0) {
@@ -203,6 +213,7 @@ export async function automationNotices(
   for (let row of rows) {
     let notice = await noticeFor(dbAdapter, querier, row, latest, {
       viewer,
+      virtualNetwork,
       credentialNotices,
     });
     if (notice) {
@@ -231,10 +242,7 @@ async function noticeFor(
   querier: Querier,
   row: AutomationRow,
   latest: Map<string, LatestRun>,
-  {
-    viewer,
-    credentialNotices,
-  }: { viewer: string; credentialNotices?: CredentialNotices },
+  { viewer, virtualNetwork, credentialNotices }: NoticeReader,
 ): Promise<AutomationNotice | undefined> {
   let last = latest.get(row.automationId);
   let credential = async () =>
@@ -289,6 +297,24 @@ async function noticeFor(
           ...paused(reason, 'direct-writers', true),
           realms: pausedRealms(row),
         };
+      case 'too-many-files': {
+        let folder = await fullestAutomationFolder(querier, row.automationId);
+        return {
+          ...paused(reason, 'payer', forPayer),
+          ...(folder
+            ? {
+                folder: {
+                  path: folder.path,
+                  files: folder.files,
+                  ...(ri(virtualNetwork.unresolveURL(folder.realmURL)) ===
+                  row.realm
+                    ? {}
+                    : { realm: folder.realmURL }),
+                },
+              }
+            : {}),
+        };
+      }
       default:
         return paused(reason, 'payer', forPayer);
     }
@@ -441,7 +467,7 @@ interface LatestRun {
 
 // Each automation's latest run of its own that ended complete or as an error,
 // made since the automation's switch-on or last resume (`scheduled_since`): a
-// run its triggers started or a batch's follow-up, never a Preview or a Run
+// run its triggers started, never a Preview or a Run
 // now, which act as the person who clicked. A canceled run is left out, since
 // a pause cancels the runs after the one that tells why it paused. Each comes
 // with the operation its admission refused and the share that refused it,

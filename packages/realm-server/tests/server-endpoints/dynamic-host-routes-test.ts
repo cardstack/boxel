@@ -3,17 +3,23 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import type { Test, SuperTest } from 'supertest';
 import {
+  DefinitionReadScope,
   HostRoutesReadError,
   param,
+  parseSearchEntryQueryFromPayload,
   query,
   rri,
+  searchEntryWireQueryFromQuery,
 } from '@cardstack/runtime-common';
 import type {
   CachingDefinitionLookup,
   LooseSingleCardDocument,
   Realm,
 } from '@cardstack/runtime-common';
-import { setupPermissionedRealmCached } from '../helpers/index.ts';
+import {
+  setupPermissionedRealmCached,
+  storeRealmRenderingAsPubliclyReadable,
+} from '../helpers/index.ts';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   HostRouteLookupError,
@@ -297,6 +303,92 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       return request.get(`${realmPath}${path}`).set('Accept', 'text/html');
     }
 
+    test('a search that takes its total from a short page reports the total a count gives', async function (assert) {
+      let posts = (size: number, number: number) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                type: { module: rri(`${realmURL.href}site`), name: 'Post' },
+              },
+              page: { size, number },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      // The realm has five posts. A page that is full, or empty past the
+      // last match, does not say how many matches there are, so its total
+      // comes from a count.
+      for (let [size, number, rows, name] of [
+        [10, 0, 5, 'a short first page'],
+        [2, 2, 1, 'a short later page'],
+        [2, 0, 2, 'a full page'],
+        [5, 0, 5, 'a full page that holds every match'],
+        [2, 5, 0, 'an empty page past the last match'],
+      ] as const) {
+        let counted = await testRealm.searchEntries(posts(size, number));
+        let fromPage = await testRealm.searchEntries(posts(size, number), {
+          totalFromShortPage: true,
+        });
+        assert.strictEqual(fromPage.data.length, rows, `${name}: its rows`);
+        assert.strictEqual(
+          counted.meta?.page?.total,
+          5,
+          `${name}: the counted total`,
+        );
+        assert.strictEqual(
+          fromPage.meta?.page?.total,
+          5,
+          `${name}: the total from the page`,
+        );
+      }
+    });
+
+    test('the searches that share a definition read scope share its reads', async function (assert) {
+      let postsWhere = (...conditions: { eq: Record<string, string> }[]) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                on: { module: rri(`${realmURL.href}site`), name: 'Post' },
+                every: conditions,
+              },
+              page: { size: 10 },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      let slug = { eq: { slug: 'hello' } };
+      let status = { eq: { status: 'published' } };
+      let definitionReadScope = new DefinitionReadScope();
+
+      let oneField = await testRealm.searchEntries(postsWhere(slug), {
+        definitionReadScope,
+      });
+      assert.strictEqual(oneField.meta?.page?.total, 2, 'one field');
+      let contexts = definitionReadScope.contexts.size;
+      let entries = definitionReadScope.entries.size;
+      assert.ok(contexts > 0, 'the search keeps lookup contexts in the scope');
+      assert.ok(entries > 0, 'the search keeps definitions in the scope');
+
+      // A second field is more definition lookups, in the same realm and
+      // modules: the scope already has what they read.
+      let twoFields = await testRealm.searchEntries(postsWhere(slug, status), {
+        definitionReadScope,
+      });
+      assert.strictEqual(twoFields.meta?.page?.total, 2, 'two fields');
+      assert.strictEqual(
+        definitionReadScope.contexts.size,
+        contexts,
+        'the second search adds no lookup context',
+      );
+      assert.strictEqual(
+        definitionReadScope.entries.size,
+        entries,
+        'the second search adds no definitions',
+      );
+    });
+
     test('a card id template serves its card', async function (assert) {
       let response = await page('people/robin');
       assert.strictEqual(response.status, 200);
@@ -372,9 +464,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test('a dynamic redirect answers its status and fills its target', async function (assert) {
+    test('a dynamic redirect written with 301 answers 302 and fills its target', async function (assert) {
       let response = await page('u/robin?utm_source=newsletter');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         response.headers['location'],
         `${realmURL.origin}${realmPath}people/robin?utm_source=newsletter`,
@@ -681,7 +773,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.true(served.text.includes('Served Post A'));
 
       let redirected = await generic('u/robin');
-      assert.strictEqual(redirected.status, 301, 'a dynamic redirect answers');
+      assert.strictEqual(redirected.status, 302, 'a dynamic redirect answers');
 
       let module = await generic('site');
       assert.strictEqual(module.status, 200, 'a module is still served');
@@ -821,7 +913,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     let testRealm: Realm;
     let definitionLookup: CachingDefinitionLookup;
 
-    // Aliases (`statusCode: 301`) in front of a nested field match, a field
+    // Aliases (written with `statusCode: 301`) in front of a nested field match, a field
     // match with a `where`, and a card id template the `where` sends drafts
     // to. Notes fit no route but their alias. A memo's canonical address is
     // its alias's own path, and a gadget's goes through its link to a
@@ -972,9 +1064,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       return request.get(`${aliasRealmPath}${path}`).set('Accept', 'text/html');
     }
 
-    test("an alias answers 301 to the card's field-match address", async function (assert) {
+    test("an alias answers 302 to the card's field-match address", async function (assert) {
       let response = await page('a/hello?utm_source=newsletter');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         response.headers.location,
         `${aliasRealmURL.origin}${aliasRealmPath}posts/hello?utm_source=newsletter`,
@@ -982,9 +1074,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test('an alias answers 301 to a nested address, its parent filled from the link', async function (assert) {
+    test('an alias answers 302 to a nested address, its parent filled from the link', async function (assert) {
       let response = await page('p/trail');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         new URL(response.headers.location).pathname,
         `${aliasRealmPath}c/shoes/trail-runner`,
@@ -996,7 +1088,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test("a card that fails the canonical route's where goes to the next route that fits", async function (assert) {
       let response = await page('a/draft');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         new URL(response.headers.location).pathname,
         `${aliasRealmPath}archive/draft`,
@@ -1019,7 +1111,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('an alias reads a value through a link, also when the search leaves out the linked cards', async function (assert) {
       let response = await page('gadget/boot');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         new URL(response.headers.location).pathname,
         `${aliasRealmPath}g/shoes/boot`,
@@ -1054,7 +1146,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       try {
         let degraded = await page('gadget/boot');
         assert.true(searches > 0, 'the canonical address was searched');
-        assert.strictEqual(degraded.status, 301);
+        assert.strictEqual(degraded.status, 302);
         assert.strictEqual(
           new URL(degraded.headers.location).pathname,
           `${aliasRealmPath}g/shoes/boot`,
@@ -1128,7 +1220,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       }
     });
 
-    test("the first alias request after the definitions cache is cleared answers 301 to the card's canonical address", async function (assert) {
+    test("the first alias request after the definitions cache is cleared answers 302 to the card's canonical address", async function (assert) {
       // What a server restart does: it clears the definitions cache, and the
       // realm boots on its existing index. The alias route needs no type,
       // but the card's canonical route is a field match.
@@ -1137,7 +1229,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       let response = await page('a/hello');
       assert.strictEqual(
         response.status,
-        301,
+        302,
         'the request waits for the route types',
       );
       assert.strictEqual(
@@ -1155,7 +1247,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.false(shared.text.includes('Served Second Trail Runner'));
 
       let first = await page('p/trail');
-      assert.strictEqual(first.status, 301, 'the first card redirects');
+      assert.strictEqual(first.status, 302, 'the first card redirects');
 
       let second = await page('p/trail2');
       assert.strictEqual(second.status, 200, 'the second card does not');
@@ -1187,7 +1279,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       (config.data.attributes!.hostRoutingRules as unknown[]).push({
         path: '/p/:id',
         card: './Post/:id',
-        statusCode: 301,
+        statusCode: 302,
       });
       return {
         ...fixture,
@@ -1266,6 +1358,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         param(SPACE_PREFIX),
         `, true, '@test-owner:localhost')`,
       ]);
+      // A host URL serves only the publicly readable prerender.
+      await storeRealmRenderingAsPubliclyReadable(dbAdapter, realmURL.href);
     });
 
     function page(path: string) {
@@ -1316,9 +1410,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test("an alias answers 301 to the card's canonical address under the prefix", async function (assert) {
+    test("an alias answers 302 to the card's canonical address under the prefix", async function (assert) {
       let response = await page('p/a?utm_source=newsletter');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         response.headers['location'],
         `${SPACE_HOST_URL}posts/hello?utm_source=newsletter`,
@@ -1327,7 +1421,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('a dynamic redirect fills its target under the prefix', async function (assert) {
       let response = await page('u/robin?utm_source=newsletter');
-      assert.strictEqual(response.status, 301);
+      assert.strictEqual(response.status, 302);
       assert.strictEqual(
         response.headers['location'],
         `${SPACE_HOST_URL}people/robin?utm_source=newsletter`,

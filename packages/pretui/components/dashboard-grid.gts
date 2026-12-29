@@ -1,6 +1,7 @@
 // Pretui — DashboardGrid: a drag-and-resize dashboard grid driven by layout data.
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
+import { guidFor } from '@ember/object/internals';
 import { htmlSafe } from '@ember/template';
 import type { SafeString } from '@ember/template';
 import { DashboardItem } from './dashboard-item';
@@ -118,11 +119,6 @@ const DEFAULT_BREAKPOINTS: readonly { w: number; c: number }[] = [
 ];
 const ZERO_WIDTH = '\u200B';
 
-// Deterministic per page load — `Math.random()` and `Date.now()` are
-// forbidden in a realm (they break indexing determinism), and a counter is
-// enough because the id only has to be unique within one document.
-let dashboardSeq = 0;
-
 export class DashboardGrid<T = unknown>
   extends Component<DashboardGridSignature<T>>
   implements DashboardGridHost
@@ -149,7 +145,7 @@ export class DashboardGrid<T = unknown>
   @tracked private mode: AdjustMode | null = null;
   @tracked private message = '';
 
-  readonly hintId = `pretui-dashboard-hint-${(dashboardSeq += 1)}`;
+  readonly hintId = `pretui-dashboard-hint-${guidFor(this)}`;
 
   get editable(): boolean {
     return this.args.editable !== false;

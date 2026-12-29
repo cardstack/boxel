@@ -21,11 +21,13 @@ import {
   type ResolvedBuiltinRegistry,
 } from '../registry/index.ts';
 import { resolveLazyBuiltinLibrariesForAst } from './lazy-formulas.ts';
+import { ROW_KEY_ARGS } from './row-key-args.ts';
 import {
   isMaterializedCardInput,
   unwrapMaterializedCardInput,
 } from './card-input.ts';
 import type { NativeRuntimeLimits } from '../../jqtools/evaluate/runtimeState.ts';
+import type { UndefinedReads } from '../../jqtools/evaluate/undefinedReads.ts';
 import {
   recordRuntimeOutput,
   HaltSignal,
@@ -54,6 +56,12 @@ export interface NativeDialectRun {
 
 export interface PreparedNativeRunOptions {
   runtimeLimits?: NativeRuntimeLimits;
+  /**
+   * Follows the `null`s that stand for JavaScript's `undefined` through the
+   * run. For a formula translated from JavaScript; the run takes the streaming
+   * evaluator, as only it carries more than a value from step to step.
+   */
+  undefinedReads?: UndefinedReads;
 }
 
 export interface PreparedNativeJq {
@@ -85,8 +93,12 @@ export interface ParsedNativeProgram {
 export class NativeJqDialectError extends Error {
   readonly phase: 'tokenize' | 'parse' | 'evaluate';
 
-  constructor(phase: 'tokenize' | 'parse' | 'evaluate', message: string) {
-    super(message);
+  constructor(
+    phase: 'tokenize' | 'parse' | 'evaluate',
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
     this.phase = phase;
     this.name = 'NativeJqDialectError';
   }
@@ -105,7 +117,9 @@ function wrapPhaseError(
       ? String((error as { message: unknown }).message)
       : String(error);
 
-  return new NativeJqDialectError(phase, message);
+  // The original error rides along as `cause`, so a caller can tell a
+  // runtime-limit abort from an error the program raised.
+  return new NativeJqDialectError(phase, message, { cause: error });
 }
 
 function compileProgram(program: string, options: NativeDialectOptions = {}) {
@@ -138,6 +152,17 @@ export function parseNativeJq(
   return parseNativeProgram(program, options, true);
 }
 
+/**
+ * `parseNativeJq` without the token list, for a caller that inspects the tree
+ * and then prepares it with `prepareParsedNativeJq`, and so never reads tokens.
+ */
+export function parseNativeJqForRuntime(
+  program: string,
+  options: NativeDialectOptions = {},
+): ParsedNativeProgram {
+  return parseNativeProgram(program, options, false);
+}
+
 function parseNativeProgram(
   program: string,
   options: NativeDialectOptions,
@@ -167,9 +192,11 @@ function runParsedNativeProgram(
   input: unknown,
   registry: ResolvedBuiltinRegistry,
   runtimeLimits?: NativeRuntimeLimits,
+  undefinedReads?: UndefinedReads,
 ): NativeDialectRun {
   const outputs: unknown[] = [];
-  const compiledScalar = runtimeLimits ? undefined : parsed.compiledScalar;
+  const compiledScalar =
+    runtimeLimits || undefinedReads ? undefined : parsed.compiledScalar;
   // Lazy card-input views only descend from a wrapped input, so plain
   // inputs (the general-purpose entry points) skip the output walk.
   const unwrapOutputs = isMaterializedCardInput(input);
@@ -178,7 +205,7 @@ function runParsedNativeProgram(
     const runtime = withRuntimeDiagnostics(() => {
       const values = compiledScalar
         ? [compiledScalar(input)]
-        : evaluateWithRegistry(parsed.ast, [input], registry);
+        : evaluateWithRegistry(parsed.ast, [input], registry, undefinedReads);
       for (const value of values) {
         // Outputs shed the lazy card-input view before anything sees
         // them — output accounting must cost what the caller receives,
@@ -280,76 +307,26 @@ function collectExcelContribFilterDeps(
   scope: DependencyScope,
   currentOrigin: DependencyOrigin,
 ) {
-  const addStringKeyFromArg = (rowsIndex: number, keyIndex: number) => {
-    if (
-      expressionOutputOrigin(node.args[rowsIndex], scope, currentOrigin) ===
+  const spec = Object.hasOwn(ROW_KEY_ARGS, node.name)
+    ? ROW_KEY_ARGS[node.name]
+    : undefined;
+  if (
+    !spec ||
+    expressionOutputOrigin(node.args[spec.rows], scope, currentOrigin) !==
       'root'
-    ) {
-      const key = stringLiteralValue(node.args[keyIndex]);
-      if (key) {
-        deps.add(key);
-      }
+  ) {
+    return;
+  }
+  for (const index of spec.keys) {
+    const key = stringLiteralValue(node.args[index]);
+    if (key) {
+      deps.add(key);
     }
-  };
-
-  const addCriteriaObjectKeys = (criteriaIndex: number) => {
-    if (expressionOutputOrigin(node.args[0], scope, currentOrigin) === 'root') {
-      for (const key of objectLiteralKeys(node.args[criteriaIndex])) {
-        deps.add(key);
-      }
+  }
+  if (spec.criteria !== undefined) {
+    for (const key of objectLiteralKeys(node.args[spec.criteria])) {
+      deps.add(key);
     }
-  };
-
-  switch (node.name) {
-    case 'COL/2':
-      addStringKeyFromArg(0, 1);
-      return;
-    case 'SUMIF_BY/4':
-    case 'AVERAGEIF_BY/4':
-      addStringKeyFromArg(0, 1);
-      addStringKeyFromArg(0, 2);
-      return;
-    case 'COUNTIF_BY/3':
-      addStringKeyFromArg(0, 1);
-      return;
-    case 'SUMIFS_BY/3':
-    case 'AVERAGEIFS_BY/3':
-      addStringKeyFromArg(0, 1);
-      addCriteriaObjectKeys(2);
-      return;
-    case 'COUNTIFS_BY/2':
-      addCriteriaObjectKeys(1);
-      return;
-    case 'LOOKUP_BY/4':
-      addStringKeyFromArg(0, 1);
-      addStringKeyFromArg(0, 3);
-      return;
-    case 'NPV_BY/3':
-      addStringKeyFromArg(1, 2);
-      return;
-    case 'IRR_BY/2':
-      addStringKeyFromArg(0, 1);
-      return;
-    case 'IRR_BY/3':
-      addStringKeyFromArg(0, 1);
-      return;
-    case 'XNPV_BY/4':
-      addStringKeyFromArg(1, 2);
-      addStringKeyFromArg(1, 3);
-      return;
-    case 'XIRR_BY/3':
-      addStringKeyFromArg(0, 1);
-      addStringKeyFromArg(0, 2);
-      return;
-    case 'XIRR_BY/4':
-      addStringKeyFromArg(0, 1);
-      addStringKeyFromArg(0, 2);
-      return;
-    case 'VLOOKUP_BY/4':
-    case 'VLOOKUP_BY/5':
-      addStringKeyFromArg(0, 1);
-      addStringKeyFromArg(0, 3);
-      return;
   }
 }
 
@@ -358,6 +335,13 @@ type DependencyOrigin = 'root' | 'derived' | 'unknown';
 interface DependencyScope {
   defs: Map<string, DefAst>;
   vars: Map<string, DependencyOrigin>;
+  /**
+   * Helper bodies already walked from this scope, by the origin they were
+   * walked with. A scope is never changed once walked from, so a second call
+   * to the same helper from it adds nothing; skipping it keeps the walk
+   * linear in the program instead of exponential in helper fan-out.
+   */
+  walkedDefs?: Map<DefAst, Set<DependencyOrigin>>;
 }
 
 function extendDependencyScope(scope: DependencyScope): DependencyScope {
@@ -365,6 +349,24 @@ function extendDependencyScope(scope: DependencyScope): DependencyScope {
     defs: new Map(scope.defs),
     vars: new Map(scope.vars),
   };
+}
+
+function markDefWalked(
+  scope: DependencyScope,
+  def: DefAst,
+  origin: DependencyOrigin,
+): boolean {
+  scope.walkedDefs ??= new Map();
+  let origins = scope.walkedDefs.get(def);
+  if (!origins) {
+    origins = new Set();
+    scope.walkedDefs.set(def, origins);
+  }
+  if (origins.has(origin)) {
+    return false;
+  }
+  origins.add(origin);
+  return true;
 }
 
 function bindDefArgs(scope: DependencyScope, args: ArgAst[]) {
@@ -529,7 +531,7 @@ function collectExpressionDeps(
       }
       collectExcelContribFilterDeps(node, deps, scope, currentOrigin);
       const localDef = scope.defs.get(node.name);
-      if (localDef) {
+      if (localDef && markDefWalked(scope, localDef, currentOrigin)) {
         const defScope = extendDependencyScope(scope);
         bindDefArgs(defScope, localDef.args);
         collectExpressionDeps(localDef.body, deps, defScope, currentOrigin);
@@ -687,7 +689,15 @@ function annotateBuiltinFilters(
     case 'def': {
       const nextDefs = new Set(localDefs);
       nextDefs.add(node.name);
-      annotateBuiltinFilters(node.body, registry, nextDefs);
+      // A filter parameter shadows a builtin of the same name in the body,
+      // so `def clampMin(val; floor): …` reads its argument, not `floor/0`.
+      const bodyDefs = new Set(nextDefs);
+      for (const arg of node.args) {
+        if (arg.type === 'filterArg') {
+          bodyDefs.add(arg.name);
+        }
+      }
+      annotateBuiltinFilters(node.body, registry, bodyDefs);
       return mark(annotateBuiltinFilters(node.next, registry, nextDefs));
     }
     case 'filter':
@@ -837,6 +847,7 @@ export function prepareNativeJqExpression(
         input,
         registry,
         runOptions.runtimeLimits ?? options.runtimeLimits,
+        runOptions.undefinedReads,
       );
     },
   };
@@ -878,6 +889,7 @@ export function prepareParsedNativeJq(
         input,
         registry,
         runOptions.runtimeLimits ?? options.runtimeLimits,
+        runOptions.undefinedReads,
       );
     },
   };
@@ -905,6 +917,7 @@ export async function prepareNativeJqAsync(
         input,
         registry,
         runOptions.runtimeLimits ?? options.runtimeLimits,
+        runOptions.undefinedReads,
       );
     },
   };

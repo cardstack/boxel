@@ -1,4 +1,6 @@
-import { createServer, type Server } from 'node:net';
+import type { Server } from 'node:net';
+
+import { listenPortHolder } from '@cardstack/realm-test-harness';
 
 // Port-allocation strategy for per-worker service blocks:
 //
@@ -124,26 +126,18 @@ export type TestWorkerPortReservation = TestWorkerPortSet & {
 };
 
 async function bindHolderSocket(port: number): Promise<Server | null> {
-  // Bind a `net.Server` to the given port and return it (still listening).
-  // Returns null if the port is already in use.
-  return await new Promise<Server | null>((resolvePromise, rejectPromise) => {
-    let s = createServer();
-    let onError = (error: NodeJS.ErrnoException) => {
-      s.close();
-      if (error.code === 'EADDRINUSE' || error.code === 'EACCES') {
-        resolvePromise(null);
-      } else {
-        rejectPromise(error);
-      }
-    };
-    s.once('error', onError);
-    s.listen(port, '127.0.0.1', () => {
-      s.off('error', onError);
-      // Swallow late errors so they don't become unhandled 'error' events.
-      s.on('error', () => {});
-      resolvePromise(s);
-    });
-  });
+  // Returns the listening holder, or null if the port is already in use.
+  // `listenPortHolder` resets every connection the holder accepts, so a
+  // client that reaches a held port can't stall `release()`.
+  try {
+    return await listenPortHolder(port, '127.0.0.1');
+  } catch (error) {
+    let code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EADDRINUSE' || code === 'EACCES') {
+      return null;
+    }
+    throw error;
+  }
 }
 
 async function closeHolderSocket(server: Server): Promise<void> {
@@ -201,7 +195,6 @@ export async function allocateTestWorkerPortSet(
   let baseSlot =
     (TEST_WORKER_RUN_OFFSET + testWorkerIndex) % TEST_WORKER_PORT_NUM_SLOTS;
   let maxAttempts = Math.min(100, TEST_WORKER_PORT_NUM_SLOTS);
-  let lastError: unknown;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     let slot =
       (baseSlot + attempt * TEST_WORKER_PORT_SEARCH_STRIDE) %
@@ -233,7 +226,6 @@ export async function allocateTestWorkerPortSet(
         continue;
       }
     } catch (error) {
-      lastError = error;
       await Promise.allSettled([
         compatHolder?.stop(),
         realmHolder?.stop(),
@@ -271,7 +263,6 @@ export async function allocateTestWorkerPortSet(
   }
 
   throw new Error(
-    `Unable to allocate a stable software-factory port block for testWorker ${testWorkerIndex} within [${TEST_WORKER_PORT_RANGE_START}, ${TEST_WORKER_PORT_RANGE_END})` +
-      (lastError ? ` — last error: ${(lastError as Error).message}` : ''),
+    `Unable to allocate a stable software-factory port block for testWorker ${testWorkerIndex} within [${TEST_WORKER_PORT_RANGE_START}, ${TEST_WORKER_PORT_RANGE_END})`,
   );
 }

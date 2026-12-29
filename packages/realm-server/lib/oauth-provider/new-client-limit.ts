@@ -19,6 +19,7 @@ import {
   takeFromCallerLimit,
   type CallerLimit,
   type CallerLimitOutcome,
+  type OperatorAlertOptions,
 } from './caller-limit.ts';
 import type { RateLimitStore } from '@cardstack/runtime-common';
 
@@ -63,12 +64,10 @@ export function takeNewClientDownload(
 }
 
 export class NewClientAlert extends CallerLimitAlert {
-  constructor(
-    limit: NewClientLimit,
-    options: { now?: () => number; warn?: (message: string) => void } = {},
-  ) {
+  constructor(limit: NewClientLimit, options: OperatorAlertOptions = {}) {
     super(
       limit,
+      'new-clients',
       ({ overall, alertAfter }) =>
         `more than ${alertAfter} new OAuth clients within ${overall.windowSeconds} seconds; ` +
         `registration is refused for everyone at ${overall.requests}`,

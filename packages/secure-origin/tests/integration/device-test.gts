@@ -313,7 +313,7 @@ module('Integration | device', function (hooks) {
     servers.realmServer(DECISION, () => ({ decision: 'allow' }));
     await open();
     await enter(USER_CODE);
-    await click('[data-test-authorize-renew] input');
+    await click('[data-test-authorize-renew]');
     await waitFor(ALLOW_READY);
     await click('[data-test-authorize-allow]');
     await settled();

@@ -165,12 +165,10 @@ async function request(url, { method = 'POST', body, token, signal } = {}) {
 /** @typedef {{ token: string, user: string, expiresAt: string }} Session */
 
 // Signs in with a password. `client` is 'window' for this window's own
-// session, 'cli' for a session handed to the CLI. `registrationToken` is the
-// invite code an account just created here registered with, which its first
-// sign-in to Boxel records.
+// session, 'cli' for a session handed to the CLI.
 export async function signInWithPassword(
   config,
-  { username, password, client, registrationToken },
+  { username, password, client },
 ) {
   let json = await request(new URL('_secure-session', config.realmServerURL), {
     body: {
@@ -180,7 +178,6 @@ export async function signInWithPassword(
           username,
           password,
           client,
-          ...(registrationToken ? { registrationToken } : {}),
         },
       },
     },
@@ -266,7 +263,15 @@ function base64url(bytes) {
 // session storage; `resume` is whatever the callback needs to carry on with,
 // or to start again from (which client, the CLI's listener, the username the
 // CLI named, and the OAuth flow the authorize page signs in for).
-export async function beginGoogleSignIn(google, resume) {
+//
+// `chooseAccount` asks Google to show its account chooser even when the
+// browser is signed in to one Google account, as adding another Boxel account
+// needs.
+export async function beginGoogleSignIn(
+  google,
+  resume,
+  { chooseAccount } = {},
+) {
   let state = randomToken();
   let nonce = randomToken();
   let codeVerifier = randomToken();
@@ -291,6 +296,9 @@ export async function beginGoogleSignIn(google, resume) {
   url.searchParams.set('nonce', nonce);
   url.searchParams.set('code_challenge', challenge);
   url.searchParams.set('code_challenge_method', 'S256');
+  if (chooseAccount) {
+    url.searchParams.set('prompt', 'select_account');
+  }
   return url.href;
 }
 
@@ -659,13 +667,24 @@ const LOGIN_TOKEN_RETRY_MS = 65 * 1000;
 // `signed-out`, and is forgotten if it is the window's own, as
 // `authorizedRequest` forgets one.
 export async function loginToken(config, session) {
+  return mintFor(config, session, '_secure-session/login-token');
+}
+
+// A single-use hand-off token for `session`'s account, which a switch of
+// accounts hands to the app in place of a login token (ADR 061 §1.1):
+// `{ handoffToken, deviceId, expiresInMs }`. Waits and refuses as
+// `loginToken` does. Minted only while the account switcher is on.
+export async function handoffToken(config, session) {
+  return mintFor(config, session, '_secure-session/handoff-token');
+}
+
+async function mintFor(config, session, path) {
   let deadline = Date.now() + LOGIN_TOKEN_RETRY_MS;
   for (;;) {
     try {
-      let json = await request(
-        new URL('_secure-session/login-token', config.realmServerURL),
-        { token: session.token },
-      );
+      let json = await request(new URL(path, config.realmServerURL), {
+        token: session.token,
+      });
       return json.data.attributes;
     } catch (e) {
       if (e.status === 401) {

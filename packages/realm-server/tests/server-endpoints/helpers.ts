@@ -28,13 +28,15 @@ import {
 export const testRealmURL = new URL(`http://127.0.0.1:${testPort(4445)}/test/`);
 
 // A Boxel API access token for `user`, as the OAuth provider stores one, on a
-// grant of its own (for a suite started with `oauthProvider: true`).
+// grant of its own (for a suite started with `oauthProvider: true`). The token
+// is for the Boxel API of the realm server at `origin`.
 export async function insertBoxelApiAccessToken(
   dbAdapter: PgAdapter,
   user: string,
   scope = 'boxel:read boxel:write',
+  { origin = testRealmURL.origin }: { origin?: string } = {},
 ): Promise<{ token: string; grantId: string }> {
-  let boxelApi = oauthIssuer(testRealmURL.origin);
+  let boxelApi = oauthIssuer(origin);
   let [{ id: userId }] = (await dbAdapter.execute(
     `INSERT INTO users (matrix_user_id) VALUES ($1)
        ON CONFLICT (matrix_user_id)
@@ -94,7 +96,7 @@ type ServerEndpointsTestOptions = {
   // The default makes the realm world-writable, which is what keeps most
   // endpoint tests from needing to mint anything. It also means a write
   // short-circuits before the Authorization header is read (see
-  // `Realm#checkPermission`), so a test whose subject is an authenticated
+  // `Realm#decide`), so a test whose subject is an authenticated
   // write has to narrow `'*'` to `['read']` and grant the writing user
   // explicitly, or it proves nothing about auth.
   permissions?: RealmPermissions;

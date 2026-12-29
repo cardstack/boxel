@@ -34,6 +34,22 @@ const PIN_IN_COMMAND =
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
+// A host test file, and a call that builds a test realm in it. The helpers'
+// own definitions aren't calls.
+const HOST_TEST = /(^|\/)packages\/host\/tests\//;
+const BUILDS_TEST_REALM =
+  /(?<!function\s+)\b(?:setupAcceptanceTestRealm|setupIntegrationTestRealm)\s*\(/;
+
+// The text an edit leaves in a file, as far as the hook can tell without
+// applying it: the file as it is, and the text the edit writes.
+function editedText({ file_path, content, new_string, edits }) {
+  let texts = [fileText(file_path), content, new_string];
+  if (Array.isArray(edits)) {
+    texts.push(...edits.map((edit) => edit?.new_string));
+  }
+  return texts.filter((text) => typeof text === 'string').join('\n');
+}
+
 // A pull request created or edited from the shell or the GitHub MCP tools.
 // Its description pairs it with a pull request in the other repository when it
 // has a `Merges before:` or `Merges after:` line, inline or in a --body-file;
@@ -951,6 +967,21 @@ const rules = [
         return 'opening or editing a boxel-catalog pull request';
       }
       return false;
+    },
+  },
+  {
+    skill: 'host-test-setup',
+    why: 'It says how a host test module indexes its realm once with withCachedRealmSetup, what stays per test, and where a fixture that only some tests use goes.',
+    matches({ tool_name, tool_input }) {
+      if (!EDIT_TOOLS.has(tool_name) || tool_name === 'NotebookEdit') {
+        return false;
+      }
+      let path = tool_input?.file_path ?? '';
+      return (
+        HOST_TEST.test(path) &&
+        BUILDS_TEST_REALM.test(editedText(tool_input ?? {})) &&
+        'editing a host test module that builds a test realm'
+      );
     },
   },
   uiLensRule('gts-component-conventions', { gtsOnly: true }),

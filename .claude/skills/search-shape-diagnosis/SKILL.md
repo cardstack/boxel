@@ -62,7 +62,7 @@ Every line is emitted by the realm-server, so `service="realm-server"` is comple
 Three things emit nothing at all, and the third is the one that bites:
 
 - a request whose query fails to parse (a malformed body, a bad field path) — it never became a search;
-- a request `multiRealmAuthorization` rejects;
+- a request `identifyFederatedCaller` or the realm server's Clear rejects;
 - **a search the admission gate sheds.** `searchAdmission` (`packages/realm-server/middleware/index.ts`) answers an over-ceiling search with a 429 _before_ the handler runs, and logs it on `realm:search-admission` instead.
 
 That last one means this channel counts **admitted** searches, not arriving ones. Under exactly the saturation it exists to explain, the missing lines are the excess — so pair any spike with the shed count or you will read a ceiling as a plateau.

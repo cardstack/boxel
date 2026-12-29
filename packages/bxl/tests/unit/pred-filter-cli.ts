@@ -92,14 +92,40 @@ const cases: FilterCase[] = [
     expression: '"Line Item"[#2..#last-1].SKU',
     expectedValue: ['BRAND-RED', 'COPY-03', 'COPY-04', 'SRV-01'],
     expectedJq:
-      '[(.lineItems) as $__seq | $__seq[1:(($__seq | length) - 1)][].sku]',
+      '[((.lineItems) as $__seq | $__seq[1:(($__seq | length) - 1)])[].sku]',
   },
   {
     name: '[#last-3..#last-1] yields forward end-anchored range',
     expression: '"Line Item"[#last-3..#last-1].SKU',
     expectedValue: ['COPY-03', 'COPY-04', 'SRV-01'],
     expectedJq:
-      '[(.lineItems) as $__seq | $__seq[(($__seq | length) - 4):(($__seq | length) - 1)][].sku]',
+      '[((.lineItems) as $__seq | $__seq[(($__seq | length) - 4):(($__seq | length) - 1)])[].sku]',
+  },
+  {
+    name: 'a slice keeps a string a string',
+    expression: 'Customer.Name[0:4]',
+    expectedValue: 'Acme',
+    expectedJq: '((.customer.name) as $__seq | $__seq[0:4])',
+  },
+  {
+    name: 'a range keeps a string a string',
+    expression: 'Customer.Name[#1..#4]',
+    expectedValue: 'Acme',
+  },
+  {
+    name: 'a positional selector after a slice picks from the slice',
+    expression: '"Line Item"[#2..#3][#first].SKU',
+    expectedValue: 'BRAND-RED',
+  },
+  {
+    name: 'a filter after a slice filters the slice',
+    expression: '"Line Item"[0:3][* ."Taxable"].SKU',
+    expectedValue: ['PAPER-01', 'COPY-03'],
+  },
+  {
+    name: 'a slice of a filtered list maps a following field',
+    expression: '"Line Item"[* ."Taxable"][0:2].SKU',
+    expectedValue: ['PAPER-01', 'COPY-03'],
   },
   {
     name: '[#1, #2, #4..#5] yields selector union in collection order',

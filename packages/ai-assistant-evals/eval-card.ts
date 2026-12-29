@@ -54,6 +54,11 @@ export interface Evaluation {
   // A conversation-only evaluation: the run passes when every prompt was sent
   // and nothing was written, with no card to render.
   expectsNoWrites: boolean;
+  // The runner makes the browser block every popup on Boxel's secure origin.
+  blockSecurePopups: boolean;
+  // The work is judged from the workspace snapshot: the run passes when every
+  // prompt was sent and a write was applied, with no card on screen.
+  judgedFromSnapshot: boolean;
   // The seed script (eval-seeds/) whose cards the run starts from. Its
   // contents are already listed in `initialFiles`, and its card lists merged
   // into the fields above.
@@ -210,6 +215,8 @@ export async function loadEvaluation(
     automationApprovals,
     confirmAutomations: attributes.confirmAutomations === true,
     expectsNoWrites: attributes.expectsNoWrites === true,
+    blockSecurePopups: attributes.blockSecurePopups === true,
+    judgedFromSnapshot: attributes.judgedFromSnapshot === true,
     seedScript,
     expectedReads,
     // An empty group can't be met or missed, so it is dropped.

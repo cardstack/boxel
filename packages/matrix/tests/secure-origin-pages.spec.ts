@@ -1,12 +1,7 @@
 import { expect, test } from './fixtures.ts';
 import type { Page, TestInfo } from '@playwright/test';
-import { appURL, secureOriginURL } from '../support/isolated-realm-server.ts';
-import {
-  REGISTRATION_TOKEN,
-  createSubscribedUser,
-  getSharedSQLExecutor,
-  updateSynapseUser,
-} from '../helpers/index.ts';
+import { secureOriginURL } from '../support/isolated-realm-server.ts';
+import { createSubscribedUser, updateSynapseUser } from '../helpers/index.ts';
 import {
   fillRegistration,
   followEmailLink,
@@ -20,8 +15,8 @@ import {
 // The secure origin's sign-in, account creation and password reset pages:
 // the app's own screens, drawn from the same components, on an origin card
 // code can't reach. These drive them in a real browser against real Synapse,
-// with its email going to smtp4dev. That Synapse asks for an invite code;
-// creating an account where it asks for none is
+// with its email going to smtp4dev. That Synapse asks for an invite code, which
+// the register page doesn't take, so creating an account is
 // with-synapse/test-without-registration-token/secure-origin-open-registration.spec.ts.
 
 async function snapshot(testInfo: TestInfo, page: Page, name: string) {
@@ -68,16 +63,14 @@ test.describe('The secure origin’s pages', () => {
       'Create a new Boxel account',
     );
 
-    // Focus starts in the first field; Sign In waits for both.
+    // Focus starts in the first field.
     await expect(username).toBeFocused();
     let submit = secure.locator('[data-test-secure-password-submit]');
-    await expect(submit).toBeDisabled();
+    await expect(submit).toBeEnabled();
     await secure.keyboard.type(user.username);
-    await expect(submit).toBeDisabled();
     await secure.keyboard.press('Tab');
     await expect(password).toBeFocused();
     await secure.keyboard.type('not-the-password');
-    await expect(submit).toBeEnabled();
     await secure.keyboard.press('Tab');
     await expect(
       secure.locator('[data-test-secure-forgot-password]'),
@@ -112,125 +105,6 @@ test.describe('The secure origin’s pages', () => {
     await expect(secure.locator('#secure-shell')).toBeEmpty();
   });
 
-  test('creates an account with an invite code, validating its email', async ({
-    page,
-  }, testInfo) => {
-    let username = uniqueName('secure-reg');
-    let email = `${username}@example.com`;
-    let secure = await openSecurePage(page, 'sign-in');
-    await secure.locator('[data-test-secure-register]').click();
-    await expect(secure).toHaveURL(/\/register(\?|#|$)/);
-    await expect(secure.getByLabel('Your Name')).toBeFocused();
-    await expect(secure.locator('[data-test-register-btn]')).toBeDisabled();
-    await expect(
-      secure.locator(
-        '[data-test-secure-field="username"] [data-test-input-group-suffix]',
-      ),
-    ).toHaveText('localhost');
-    await snapshot(testInfo, secure, 'secure-register-1-form');
-
-    await fillRegistration(secure, {
-      name: 'Secure Registrant',
-      email,
-      username,
-    });
-    await snapshot(testInfo, secure, 'secure-register-2-filled');
-    await secure.getByLabel('Confirm Password').press('Enter');
-
-    // Synapse requires an invite code here, as staging does.
-    let token = secure.getByLabel('Your invite code');
-    await expect(token).toBeVisible();
-    await expect(token).toBeFocused();
-    await snapshot(testInfo, secure, 'secure-register-3-invite');
-    await token.fill('not-an-invite-code');
-    await secure.keyboard.press('Enter');
-    await expect(
-      secure.locator(
-        '[data-test-secure-field="token"] [data-test-boxel-input-error-message]',
-      ),
-    ).toHaveText(
-      'This registration token does not exist or has exceeded its usage limit.',
-    );
-    await snapshot(testInfo, secure, 'secure-register-4-bad-invite');
-    await token.fill(REGISTRATION_TOKEN);
-    // The account's first sign-in fails once; trying again from the same page
-    // still records the invite code.
-    let failedOnce = false;
-    await secure.route(
-      new URL('/_secure-session', appURL).href,
-      async (route) => {
-        if (!failedOnce && route.request().method() === 'POST') {
-          failedOnce = true;
-          await route.fulfill({
-            status: 503,
-            contentType: 'application/vnd.api+json',
-            headers: { 'Access-Control-Allow-Origin': '*' },
-            json: {
-              errors: [
-                {
-                  status: '503',
-                  code: 'unavailable',
-                  detail:
-                    'signing in is unavailable right now; try again later',
-                },
-              ],
-            },
-          });
-          return;
-        }
-        await route.continue();
-      },
-    );
-    await secure.locator('[data-test-next-btn]').click();
-
-    await expect(secure.locator('[data-test-email-validation]')).toHaveText(
-      'Please check your email to complete registration',
-    );
-    await snapshot(testInfo, secure, 'secure-register-5-check-email');
-
-    let validated = await followEmailLink(secure, email, 'Verify Email');
-    // The link lands on the secure origin's own page.
-    expect(new URL(validated.url()).origin).toBe(
-      new URL(secureOriginURL).origin,
-    );
-    expect(new URL(validated.url()).pathname).toBe('/secure/verify-email');
-    await expect(
-      validated.locator('[data-test-email-validated]'),
-    ).toBeVisible();
-    await snapshot(testInfo, validated, 'secure-register-6-email-validated');
-
-    // The page that asked carries on by itself, and ends signed in, once the
-    // failed sign-in is tried again.
-    await expect(secure.locator('[data-test-secure-error]')).toHaveText(
-      'Signing in is unavailable right now; try again later.',
-      { timeout: 60000 },
-    );
-    await secure.locator('[data-test-secure-retry-sign-in]').click();
-    let user = await signedInUser(secure);
-    expect(user).toBe(`@${username}:localhost`);
-    await snapshot(testInfo, secure, 'secure-register-7-signed-in');
-
-    // Set up as the app's first sign-in sets an account up, with the invite
-    // code recorded against the new user.
-    let [record] = await getSharedSQLExecutor().executeSQL(
-      `SELECT matrix_registration_token, session_room_id FROM users WHERE matrix_user_id = '${user}'`,
-    );
-    expect(record?.matrix_registration_token).toBe(REGISTRATION_TOKEN);
-    expect(record?.session_room_id).toBeTruthy();
-
-    // The secure origin is signed in as the new account, so the app's sign-in
-    // goes there and comes straight back with the account's login token.
-    await page.goto(appURL);
-    await expect(
-      page.locator('[data-test-operator-mode-stack="0"]'),
-    ).toHaveCount(1, { timeout: 60_000 });
-    await expect(page.locator('[data-test-profile-icon-button]')).toBeVisible();
-    await page.locator('[data-test-profile-icon-button]').click();
-    await expect(page.locator('[data-test-profile-icon-handle]')).toHaveText(
-      user,
-    );
-  });
-
   test('creating an account checks each field as the app’s form does', async ({
     page,
   }) => {
@@ -240,16 +114,16 @@ test.describe('The secure origin’s pages', () => {
     // A field's error, under its input, or under the username's input group.
     let error = (field: string) =>
       secure.locator(
-        `${field} :is([data-test-boxel-input-error-message], [data-test-boxel-input-group-error-message])`,
+        `${field} :is([data-test-pretui-text-control-error], [data-test-boxel-input-group-error-message])`,
       );
 
+    // A field's error shows when it is left for another field.
     await secure.getByLabel('Your Name').focus();
-    await secure.getByLabel('Your Name').blur();
+    await secure.getByLabel('Email').focus();
     await expect(error('[data-test-secure-field="name"]')).toHaveText(
       'Your name is missing',
     );
-    await secure.getByLabel('Email').focus();
-    await secure.getByLabel('Email').blur();
+    await secure.getByLabel('Username').focus();
     await expect(error('[data-test-secure-field="email"]')).toHaveText(
       'Email address is missing',
     );
@@ -259,21 +133,23 @@ test.describe('The secure origin’s pages', () => {
       [taken.username, 'Username is already taken'],
     ]) {
       await secure.getByLabel('Username').fill(value);
-      await secure.getByLabel('Username').blur();
+      await secure.getByLabel('Password', { exact: true }).focus();
       await expect(error(usernameField)).toHaveText(message);
     }
     await secure.getByLabel('Password', { exact: true }).fill('short');
-    await secure.getByLabel('Password', { exact: true }).blur();
+    await secure.getByLabel('Confirm Password').focus();
     await expect(error('[data-test-secure-field="password"]')).toHaveText(
       'Password must be at least 8 characters long',
     );
     await secure.getByLabel('Password', { exact: true }).fill('longenough1');
     await secure.getByLabel('Confirm Password').fill('different1');
-    await secure.getByLabel('Confirm Password').blur();
+    await secure.getByLabel('Password', { exact: true }).focus();
     await expect(
       error('[data-test-secure-field="confirm-password"]'),
     ).toHaveText('Passwords do not match');
-    await expect(secure.locator('[data-test-register-btn]')).toBeDisabled();
+    // Create Account moves to the first field that is wrong.
+    await secure.locator('[data-test-register-btn]').click();
+    await expect(secure.getByLabel('Your Name')).toBeFocused();
 
     // An email address another account holds is refused.
     let heldEmail = `${taken.username}@example.com`;
@@ -315,7 +191,7 @@ test.describe('The secure origin’s pages', () => {
     await secure.getByLabel('Email Address').fill('nobody@example.com');
     await secure.locator('[data-test-reset-your-password-btn]').click();
     await expect(
-      secure.locator('[data-test-boxel-input-error-message]'),
+      secure.locator('[data-test-pretui-text-control-error]'),
     ).toHaveText('No account with the given email address exists');
 
     await secure.getByLabel('Email Address').fill(email);
@@ -342,10 +218,9 @@ test.describe('The secure origin’s pages', () => {
       .getByLabel('Enter New Password', { exact: true })
       .fill('short');
     await confirm.getByLabel('Re-Enter New Password').fill('short');
-    await confirm.getByLabel('Re-Enter New Password').blur();
     await expect(
-      confirm.locator('[data-test-reset-password-btn]'),
-    ).toBeDisabled();
+      confirm.getByText('Password must be at least 8 characters long'),
+    ).toBeVisible();
     await confirm
       .getByLabel('Enter New Password', { exact: true })
       .fill(newPassword);

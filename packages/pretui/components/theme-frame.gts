@@ -80,13 +80,15 @@ const ThemeControls: TemplateOnlyComponent<ThemeControlsSignature> = <template>
     data-test-pretui-theme-bar
     ...attributes
   >
-    <span class='pretui-theme-mode'>
+    {{! a label, so a click on either glyph toggles the switch }}
+    <label class='pretui-theme-mode'>
       <Sun
         class='pretui-theme-mode-icon'
         data-active={{unless @frame.isDarkMode 'true'}}
         width='14'
         height='14'
         aria-hidden='true'
+        data-test-pretui-theme-mode-sun
       />
       <Switch
         @checked={{@frame.isDarkMode}}
@@ -100,8 +102,9 @@ const ThemeControls: TemplateOnlyComponent<ThemeControlsSignature> = <template>
         width='14'
         height='14'
         aria-hidden='true'
+        data-test-pretui-theme-mode-moon
       />
-    </span>
+    </label>
     {{#if @frame.showThemeSelect}}
       <span class='pretui-theme-pick' data-test-pretui-theme-pick>
         <Select
@@ -132,6 +135,7 @@ const ThemeControls: TemplateOnlyComponent<ThemeControlsSignature> = <template>
         align-items: center;
         gap: var(--boxel-sp-2xs);
         color: var(--muted-foreground);
+        cursor: pointer;
       }
       .pretui-theme-mode-icon {
         flex: none;
@@ -251,16 +255,17 @@ export class ThemeFrame extends Component<ThemeFrameSignature> {
         class='pretui-theme-surface'
         data-boxel-theme-scope={{if this.themeCss this.themeScopeId}}
       >
-        {{! font imports of the ACTIVE theme, so a theme picked in the frame
-            loads its own fonts; same block boxel-ui CardContainer emits }}
+        {{! CSS imports of the ACTIVE theme, so a theme picked in the frame
+            loads its own stylesheets, fonts included; same block boxel-ui
+            CardContainer emits }}
         {{#if this.themeImports.length}}
-          {{! template-lint-disable require-scoped-style }}
+          {{! template-lint-disable require-scoped-style no-dynamic-style-content }}
           <style>
             {{#each this.themeImports as |url|}}
               @import url('{{sanitizeHtml url}}');
             {{/each}}
           </style>
-          {{! template-lint-enable require-scoped-style }}
+          {{! template-lint-enable require-scoped-style no-dynamic-style-content }}
         {{/if}}
         {{#if this.themeCss}}
           {{! template-lint-disable require-scoped-style }}

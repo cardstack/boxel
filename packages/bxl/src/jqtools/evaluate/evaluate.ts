@@ -20,6 +20,7 @@ import type {
   EvaluateOutput,
   Item,
   ItemIterator,
+  Path,
 } from './utils/utils.ts';
 import {
   access,
@@ -27,6 +28,7 @@ import {
   createItem,
   createSliceAccessor,
   deepClone,
+  delPaths,
   generateItems,
   generatePaths,
   generateValues,
@@ -42,14 +44,17 @@ import {
 } from './utils/utils.ts';
 import { generateObjects } from './generateObjects.ts';
 import { generateCombinations } from './generateCombinations.ts';
-import { JqEvaluateError } from '../errors.ts';
+import { JqEvaluateError, JqValueError } from '../errors.ts';
 import { applyFormat } from './applyFormat.ts';
 import { Parser } from '../parser/Parser.ts';
 import type { NativeFilter } from './filters/lib/nativeFilter.ts';
 import {
   getBareNativeFilter,
   isNativeFilter,
+  takesFilterArguments,
   type BareNativeFilter,
+  type ClosureNativeFilter,
+  type FilterArgument,
 } from './filters/lib/nativeFilter.ts';
 import {
   cannotSliceError,
@@ -62,13 +67,28 @@ import {
   isBinaryOperatorType,
 } from './utils/binaryOperator.ts';
 import { getPath } from './utils/getPath.ts';
+import { UNCOUNTED_DEF } from './filters/lib/parseBuiltinJqFilters.ts';
 import type { ResolvedBuiltinRegistry } from './filters/registry.ts';
 import { resolveCoreRegistry } from './filters/registry.ts';
-import { checkRuntimeBudget } from './runtimeState.ts';
+import {
+  chargeCreated,
+  chargeStringScan,
+  checkRuntimeBudget,
+  enterCall,
+  exitCall,
+  isRuntimeAbort,
+} from './runtimeState.ts';
+import type { UndefinedReads } from './undefinedReads.ts';
 
 interface Var<T = any> {
   scope: Environment | null;
   value: T;
+  // As on `Item`.
+  fromUndefined?: boolean;
+}
+
+function* chargeEach<T>(values: Iterable<T>): IterableIterator<T> {
+  for (const value of values) yield chargeCreated(value);
 }
 
 function cannotIterateError(value: any) {
@@ -149,9 +169,13 @@ export function* evaluateWithRegistry(
   ast: ProgAst,
   input: EvaluateInput,
   registry: ResolvedBuiltinRegistry,
+  undefinedReads?: UndefinedReads,
 ): EvaluateOutput {
-  const env = new Environment(null, registry);
-  yield* generateValues(env.evaluate(ast.expr, generateItems(input)));
+  const env = new Environment(null, registry, undefinedReads);
+  for (const item of env.evaluate(ast.expr, generateItems(input))) {
+    undefinedReads?.returned(item);
+    yield item.value;
+  }
 }
 
 /**
@@ -176,23 +200,106 @@ export function* evaluateItemsWithRegistry(
   );
 }
 
+// A jq function call's outputs, counted against `maxDepth` only while its body
+// runs: each `next()` is one level deeper on the JavaScript stack, and a call
+// suspended between lazy outputs holds no stack, so it doesn't count.
+class CallDepthIterator implements ItemIterator {
+  private readonly inner: ItemIterator;
+
+  constructor(inner: ItemIterator) {
+    this.inner = inner;
+  }
+
+  next(): IteratorResult<Item> {
+    enterCall();
+    try {
+      return this.inner.next();
+    } finally {
+      exitCall();
+    }
+  }
+
+  return(value?: unknown): IteratorResult<Item> {
+    return this.inner.return?.(value) ?? { done: true, value };
+  }
+
+  [Symbol.iterator](): ItemIterator {
+    return this;
+  }
+}
+
 class Environment {
   private readonly vars: Record<string, Var>;
   private parent: Environment | null;
   private readonly builtins: ResolvedBuiltinRegistry;
+  private readonly undefinedReads: UndefinedReads | undefined;
 
   constructor(
     parent: Environment | null = null,
     builtins: ResolvedBuiltinRegistry = parent?.builtins ??
       resolveCoreRegistry(),
+    undefinedReads: UndefinedReads | undefined = parent?.undefinedReads,
   ) {
     this.parent = parent;
     this.builtins = builtins;
+    this.undefinedReads = undefinedReads;
     this.vars = Object.create(this.parent ? this.parent.vars : null);
   }
 
   extend() {
     return new Environment(this, this.builtins);
+  }
+
+  // The item a variable gives, or a `null` written in the formula.
+  private boundItem(value: any, fromUndefined?: boolean): Item {
+    const item: Item = createItem(value);
+    if (this.undefinedReads && fromUndefined) {
+      item.fromUndefined = true;
+    }
+    return item;
+  }
+
+  private readStaticPath(item: Item, path: string[]): Item {
+    return this.undefinedReads
+      ? this.undefinedReads.readPath(item, path)
+      : createItem(
+          accessStaticStringPath(item.value, path),
+          appendStaticPath(item.path, path),
+        );
+  }
+
+  // `value`, which `container` holds at `key`.
+  private heldItem(container: any, path: Path, key: any, value: any): Item {
+    const item: Item = createItem(value, [...path, key]);
+    if (
+      this.undefinedReads &&
+      value == null &&
+      this.undefinedReads.isUndefined(container, key)
+    ) {
+      item.fromUndefined = true;
+    }
+    return item;
+  }
+
+  private readIndex(target: Item, index: any): Item {
+    return this.heldItem(
+      target.value,
+      target.path,
+      index,
+      access(target.value, index),
+    );
+  }
+
+  private readVar(name: string): Item {
+    const { value, fromUndefined } = this.getVar(name);
+    return this.boundItem(value, fromUndefined);
+  }
+
+  // A builtin's result, given the arguments it was called with.
+  private callResult(name: string, args: Item[], value: any): Item {
+    return this.undefinedReads
+      ? this.undefinedReads.called(name, args, value)
+      : createItem(value);
   }
 
   getVar(name: string): Var {
@@ -204,8 +311,15 @@ class Environment {
     throw notDefinedError(name);
   }
 
-  setVar(name: string, value: any, scope: Environment = this) {
-    this.vars[name] = { scope, value };
+  setVar(
+    name: string,
+    value: any,
+    scope: Environment = this,
+    fromUndefined?: boolean,
+  ) {
+    this.vars[name] = fromUndefined
+      ? { scope, value, fromUndefined }
+      : { scope, value };
   }
 
   getVarValue(name: string) {
@@ -219,7 +333,7 @@ class Environment {
       case 'num':
       case 'bool':
       case 'null':
-        return createItem(ast.value);
+        return this.boundItem(ast.value, ast.type === 'null');
       case 'str':
         if (!ast.interpolated) {
           return createItem(ast.value);
@@ -228,28 +342,19 @@ class Environment {
       case 'format':
         return createItem(applyFormat(ast, item.value));
       case 'var':
-        return createItem(this.getVarValue(ast.name));
+        return this.readVar(ast.name);
       case 'index':
         if (ast.staticPath) {
-          return createItem(
-            accessStaticStringPath(item.value, ast.staticPath),
-            appendStaticPath(item.path, ast.staticPath),
-          );
+          return this.readStaticPath(item, ast.staticPath);
         }
         if (hasSingleOutput(ast.expr)) {
           const target = this.evaluateSingle(ast.expr, item);
           if (typeof ast.index === 'string') {
-            return createItem(access(target.value, ast.index), [
-              ...target.path,
-              ast.index,
-            ]);
+            return this.readIndex(target, ast.index);
           }
           if (hasSingleOutput(ast.index)) {
             const index = this.evaluateSingle(ast.index, item);
-            return createItem(access(target.value, index.value), [
-              ...target.path,
-              index.value,
-            ]);
+            return this.readIndex(target, index.value);
           }
         }
         break;
@@ -290,6 +395,19 @@ class Environment {
     arity: number,
     item: Item,
   ): ItemIterator {
+    if (takesFilterArguments(nativeFilter)) {
+      const args: FilterArgument[] = ast.args
+        .slice(0, arity)
+        .map((arg) => (input: Item) => this.evaluate(arg, single(input)));
+      const closureFilter = nativeFilter as unknown as ClosureNativeFilter;
+      for (const nativeItem of closureFilter(item, ...args)) {
+        checkRuntimeBudget();
+        chargeCreated(nativeItem.value);
+        yield nativeItem;
+      }
+      return;
+    }
+
     const bareFilter = getBareNativeFilter(nativeFilter);
     if (bareFilter) {
       yield* this.evaluateBareNativeFilterCall(bareFilter, ast, arity, item);
@@ -297,21 +415,26 @@ class Environment {
     }
 
     if (arity === 0) {
+      chargeStringScan(item.value);
       for (const nativeItem of nativeFilter(item)) {
         checkRuntimeBudget();
+        chargeCreated(nativeItem.value);
         yield nativeItem;
       }
       return;
     }
 
-    const rootItem = createItem(item.value);
+    const rootItem = this.boundItem(item.value, item.fromUndefined);
 
     if (arity === 1) {
       const arg0 = this.evaluateFilterArg(ast.args[0], rootItem);
       for (const a0 of arg0) {
         checkRuntimeBudget();
+        chargeStringScan(item.value);
+        chargeStringScan(a0.value);
         for (const nativeItem of nativeFilter(item, a0)) {
           checkRuntimeBudget();
+          chargeCreated(nativeItem.value);
           yield nativeItem;
         }
       }
@@ -324,8 +447,12 @@ class Environment {
       for (const a0 of arg0) {
         for (const a1 of arg1) {
           checkRuntimeBudget();
+          chargeStringScan(item.value);
+          chargeStringScan(a0.value);
+          chargeStringScan(a1.value);
           for (const nativeItem of nativeFilter(item, a0, a1)) {
             checkRuntimeBudget();
+            chargeCreated(nativeItem.value);
             yield nativeItem;
           }
         }
@@ -340,8 +467,11 @@ class Environment {
     }
     for (const combination of generateCombinations(argSets)) {
       checkRuntimeBudget();
+      chargeStringScan(item.value);
+      for (const arg of combination) chargeStringScan(arg.value);
       for (const nativeItem of nativeFilter(item, ...combination)) {
         checkRuntimeBudget();
+        chargeCreated(nativeItem.value);
         yield nativeItem;
       }
     }
@@ -354,22 +484,25 @@ class Environment {
     item: Item,
   ): ItemIterator {
     if (arity === 0) {
+      chargeStringScan(item.value);
       for (const value of bareFilter(item.value)) {
         checkRuntimeBudget();
-        yield createItem(value);
+        yield createItem(chargeCreated(value));
       }
       return;
     }
 
-    const rootItem = createItem(item.value);
+    const rootItem = this.boundItem(item.value, item.fromUndefined);
 
     if (arity === 1) {
       const arg0 = this.evaluateFilterArg(ast.args[0], rootItem);
       for (const a0 of arg0) {
         checkRuntimeBudget();
+        chargeStringScan(item.value);
+        chargeStringScan(a0.value);
         for (const value of bareFilter(item.value, a0.value)) {
           checkRuntimeBudget();
-          yield createItem(value);
+          yield this.callResult(ast.name, [a0], chargeCreated(value));
         }
       }
       return;
@@ -381,9 +514,12 @@ class Environment {
       for (const a0 of arg0) {
         for (const a1 of arg1) {
           checkRuntimeBudget();
+          chargeStringScan(item.value);
+          chargeStringScan(a0.value);
+          chargeStringScan(a1.value);
           for (const value of bareFilter(item.value, a0.value, a1.value)) {
             checkRuntimeBudget();
-            yield createItem(value);
+            yield this.callResult(ast.name, [a0, a1], chargeCreated(value));
           }
         }
       }
@@ -397,20 +533,16 @@ class Environment {
     }
     for (const combination of generateCombinations(argSets)) {
       checkRuntimeBudget();
+      chargeStringScan(item.value);
+      for (const arg of combination) chargeStringScan(arg.value);
       for (const value of bareFilter(
         item.value,
         ...combination.map((arg) => arg.value),
       )) {
         checkRuntimeBudget();
-        yield createItem(value);
+        yield this.callResult(ast.name, combination, chargeCreated(value));
       }
     }
-  }
-
-  evaluateConditions(ast: ExpressionAst, input: ItemIterator) {
-    return Array.from(this.evaluate(ast, input)).map((item) =>
-      isTrue(item.value),
-    );
   }
 
   *evaluateForeach(
@@ -431,7 +563,7 @@ class Environment {
         for (const stepItem of stepItems) {
           checkRuntimeBudget();
           const scope = this.extend();
-          scope.setVar(ast.var, stepItem.value);
+          scope.setVar(ast.var, stepItem.value, scope, stepItem.fromUndefined);
           let empty = true;
           for (const update of scope.evaluate(ast.update, single(res))) {
             checkRuntimeBudget();
@@ -480,9 +612,13 @@ class Environment {
             checkRuntimeBudget();
             const right = this.evaluateSingle(ast.right, item);
             const left = this.evaluateSingle(ast.left, item);
-            yield createItem(
-              applyNormalBinaryOperator(ast.operator, left.value, right.value),
+            const value = applyNormalBinaryOperator(
+              ast.operator,
+              left.value,
+              right.value,
             );
+            this.undefinedReads?.joined(left.value, right.value, value);
+            yield createItem(value);
           }
           break;
         }
@@ -496,7 +632,12 @@ class Environment {
           } else if (
             isBinaryOperatorType(ast.operator, BinaryOperatorType.normal)
           ) {
-            yield* evaluateNormalBinaryOperator(ast.operator, left, right);
+            yield* evaluateNormalBinaryOperator(
+              ast.operator,
+              left,
+              right,
+              this.undefinedReads,
+            );
           } else if (
             isBinaryOperatorType(ast.operator, BinaryOperatorType.boolean)
           ) {
@@ -509,20 +650,28 @@ class Environment {
             isBinaryOperatorType(ast.operator, BinaryOperatorType.assignment)
           ) {
             if (ast.operator === '|=') {
+              // jq 1.7.1's `_modify`: each path is updated in turn from the
+              // value so far, and a path whose update yields nothing is
+              // deleted once every path has been visited, so deleting one
+              // array element doesn't shift the paths still to come.
               let out = item.value;
+              const deletions: Path[] = [];
               for (const path of generatePaths(left)) {
                 const relativePath = relativizePath(path, item.path);
-                let newValue = undefined;
+                let updated = false;
                 for (const valItem of this.evaluate(
                   ast.right,
-                  single(createItem(getPath(item.value, relativePath))),
+                  single(createItem(getPath(out, relativePath))),
                 )) {
-                  newValue = deepClone(valItem.value);
+                  out = setPath(out, relativePath, deepClone(valItem.value));
+                  updated = true;
                   break;
                 }
-                out = setPath(out, relativePath, newValue);
+                if (!updated) deletions.push(relativePath);
               }
-              yield createItem(out);
+              yield createItem(
+                deletions.length > 0 ? delPaths(out, deletions) : out,
+              );
             } else if (ast.operator === '=') {
               yield* evaluateSimpleAssignment(item, left, right);
             } else {
@@ -559,7 +708,7 @@ class Environment {
               .reverse();
             for (const combination of generateCombinations(parts)) {
               checkRuntimeBudget();
-              yield createItem(combination.reverse().join(''));
+              yield createItem(chargeCreated(combination.reverse().join('')));
             }
           } else {
             yield createItem(ast.value);
@@ -571,13 +720,13 @@ class Environment {
       case 'null':
         for (const _item of input) {
           checkRuntimeBudget();
-          yield createItem(ast.value);
+          yield this.boundItem(ast.value, ast.type === 'null');
         }
         break;
       case 'format':
         for (const item of input) {
           checkRuntimeBudget();
-          yield createItem(applyFormat(ast, item.value));
+          yield createItem(chargeCreated(applyFormat(ast, item.value)));
         }
         break;
       case 'filter':
@@ -608,15 +757,16 @@ class Environment {
               switch (argDefAst.type) {
                 case 'varArg':
                   argSets.push(
-                    collectValues(this.evaluate(argExprAst, single(item))),
+                    Array.from(this.evaluate(argExprAst, single(item))),
                   );
                   break;
                 case 'filterArg': {
-                  const def: DefAst = {
+                  const def: DefAst & { [UNCOUNTED_DEF]: true } = {
                     type: 'def',
                     name: argDefAst.name,
                     args: [],
                     body: argExprAst,
+                    [UNCOUNTED_DEF]: true,
                   };
                   argSets.push([def]);
                   break;
@@ -626,64 +776,60 @@ class Environment {
             for (const combination of generateCombinations(argSets)) {
               checkRuntimeBudget();
               const scope =
-                def.scope?.extend() ?? new Environment(null, this.builtins);
+                def.scope?.extend() ??
+                new Environment(null, this.builtins, this.undefinedReads);
               for (let i = 0; i < arity; i++) {
                 const argDefAst = def.value.args[i];
-                scope.setVar(argDefAst.name, combination[i], this);
-              }
-              yield* scope.evaluate(def.value.body, single(item));
-            }
-          }
-        }
-        break;
-      case 'if':
-        for (const item of input) {
-          checkRuntimeBudget();
-          const condResults: boolean[][] = [
-            this.evaluateConditions(ast.cond, single(item)),
-          ];
-          const expressions = [ast.then];
-
-          if (condResults[0].includes(false) && ast.elifs) {
-            for (const elif of ast.elifs) {
-              condResults.push(
-                this.evaluateConditions(elif.cond, single(item)),
-              );
-              expressions.push(elif.then);
-              if (!condResults[condResults.length - 1].includes(false)) break;
-            }
-          }
-          if (ast.else) expressions.push(ast.else);
-
-          const exprResults: Item[][] = [];
-          const getExprResult = (i: number) => {
-            if (!expressions[i]) return [];
-            if (!exprResults[i]) {
-              exprResults[i] = Array.from(
-                this.evaluate(expressions[i], single(item)),
-              );
-            }
-            return exprResults[i];
-          };
-
-          const generateBlock = function* (i: number): IterableIterator<any> {
-            if (condResults[i]) {
-              for (const condRes of condResults[i]) {
-                checkRuntimeBudget();
-                if (condRes) {
-                  yield* getExprResult(i);
+                if (argDefAst.type === 'varArg') {
+                  const { value, fromUndefined }: Item = combination[i];
+                  scope.setVar(argDefAst.name, value, this, fromUndefined);
                 } else {
-                  yield* generateBlock(i + 1);
+                  scope.setVar(argDefAst.name, combination[i], this);
                 }
               }
-            } else {
-              yield* getExprResult(i);
+              const body = scope.evaluate(def.value.body, single(item));
+              yield* (def.value as { [UNCOUNTED_DEF]?: true })[UNCOUNTED_DEF]
+                ? body
+                : new CallDepthIterator(body);
             }
-          };
-
-          yield* generateBlock(0);
+          }
         }
         break;
+      case 'if': {
+        // Lazy, as jq is: each output of a condition picks its branch before
+        // the condition produces the next one, and a branch yields each value
+        // as it comes, so `., break $out` emits `.` before it breaks. `elif`
+        // is an `if` nested in the `else`.
+        const branches = [
+          { cond: ast.cond, then: ast.then },
+          ...(ast.elifs ?? []),
+        ];
+        // A missing `else` means `else .`, as in jq 1.7 and later.
+        const otherwise: ExpressionAst = ast.else ?? { type: 'identity' };
+        const evaluateBranch = function* (
+          env: Environment,
+          i: number,
+          item: Item,
+        ): ItemIterator {
+          if (i >= branches.length) {
+            yield* env.evaluate(otherwise, single(item));
+            return;
+          }
+          for (const cond of env.evaluate(branches[i].cond, single(item))) {
+            checkRuntimeBudget();
+            if (isTrue(cond.value)) {
+              yield* env.evaluate(branches[i].then, single(item));
+            } else {
+              yield* evaluateBranch(env, i + 1, item);
+            }
+          }
+        };
+        for (const item of input) {
+          checkRuntimeBudget();
+          yield* evaluateBranch(this, 0, item);
+        }
+        break;
+      }
       case 'try':
         for (const item of input) {
           checkRuntimeBudget();
@@ -693,9 +839,10 @@ class Environment {
               yield val;
             }
           } catch (e: any) {
-            if (e instanceof BreakError) throw e;
+            if (e instanceof BreakError || isRuntimeAbort(e)) throw e;
             if (ast.catch) {
-              yield* this.evaluate(ast.catch, single(createItem(e.message)));
+              const caught = e instanceof JqValueError ? e.value : e.message;
+              yield* this.evaluate(ast.catch, single(createItem(caught)));
             }
           }
         }
@@ -706,7 +853,7 @@ class Environment {
       case 'var':
         for (const _item of input) {
           checkRuntimeBudget();
-          yield createItem(this.getVarValue(ast.name));
+          yield this.readVar(ast.name);
         }
         break;
       case 'varDeclaration':
@@ -720,23 +867,25 @@ class Environment {
             for (let i = 0; i < ast.destructuring.length; i++) {
               const destructuring = ast.destructuring[i];
               try {
-                for (const vars of this.destructureValue(
-                  val.value,
-                  destructuring,
-                )) {
+                for (const vars of this.destructure(val, destructuring)) {
                   checkRuntimeBudget();
                   const scope = this.extend();
                   for (const varName of allVarNames) {
                     scope.setVar(varName, null);
                   }
-                  for (const [varName, varValue] of Object.entries(vars)) {
-                    scope.setVar(varName, varValue);
+                  for (const [varName, held] of Object.entries(vars)) {
+                    scope.setVar(
+                      varName,
+                      held.value,
+                      scope,
+                      held.fromUndefined,
+                    );
                   }
                   yield* scope.evaluate(ast.next, single(item));
                 }
                 break;
               } catch (e) {
-                if (i + 1 >= ast.destructuring.length) {
+                if (isRuntimeAbort(e) || i + 1 >= ast.destructuring.length) {
                   throw e;
                 }
               }
@@ -780,10 +929,7 @@ class Environment {
         if (ast.staticPath) {
           for (const item of input) {
             checkRuntimeBudget();
-            yield createItem(
-              accessStaticStringPath(item.value, ast.staticPath),
-              appendStaticPath(item.path, ast.staticPath),
-            );
+            yield this.readStaticPath(item, ast.staticPath);
           }
           break;
         }
@@ -792,17 +938,11 @@ class Environment {
           for (const val of this.evaluate(ast.expr, single(item))) {
             checkRuntimeBudget();
             if (typeof ast.index === 'string') {
-              yield createItem(access(val.value, ast.index), [
-                ...val.path,
-                ast.index,
-              ]);
+              yield this.readIndex(val, ast.index);
             } else {
               for (const index of this.evaluate(ast.index, single(item))) {
                 checkRuntimeBudget();
-                yield createItem(access(val.value, index.value), [
-                  ...val.path,
-                  index.value,
-                ]);
+                yield this.readIndex(val, index.value);
               }
             }
           }
@@ -832,9 +972,15 @@ class Environment {
                 if (to !== undefined && typeOf(to.value) !== Type.number) {
                   throw invalidSliceIndicesError();
                 }
+                // A fractional bound widens the slice, as in jq: the start
+                // rounds down and the end rounds up.
                 const accessor = createSliceAccessor(
-                  from?.value ?? null,
-                  to?.value ?? null,
+                  from === undefined || from.value === null
+                    ? null
+                    : Math.floor(from.value),
+                  to === undefined || to.value === null
+                    ? null
+                    : Math.ceil(to.value),
                 );
                 yield createItem(access(val.value, accessor), [
                   ...val.path,
@@ -858,7 +1004,12 @@ class Environment {
               case 'array':
                 for (let i = 0; i < (value as unknown[]).length; i++) {
                   checkRuntimeBudget();
-                  yield createItem((value as unknown[])[i], [...basePath, i]);
+                  yield this.heldItem(
+                    value,
+                    basePath,
+                    i,
+                    (value as unknown[])[i],
+                  );
                 }
                 break;
               case 'object':
@@ -866,7 +1017,7 @@ class Environment {
                   value as Record<string, unknown>,
                 )) {
                   checkRuntimeBudget();
-                  yield createItem(entryValue, [...basePath, key]);
+                  yield this.heldItem(value, basePath, key, entryValue);
                 }
                 break;
               case 'null':
@@ -885,13 +1036,13 @@ class Environment {
               case 'array':
                 for (let i = 0; i < val.value.length; i++) {
                   checkRuntimeBudget();
-                  yield createItem(val.value[i], [...val.path, i]);
+                  yield this.heldItem(val.value, val.path, i, val.value[i]);
                 }
                 break;
               case 'object':
                 for (const [key, value] of Object.entries(val.value)) {
                   checkRuntimeBudget();
-                  yield createItem(value, [...val.path, key]);
+                  yield this.heldItem(val.value, val.path, key, value);
                 }
                 break;
               case 'null':
@@ -906,9 +1057,10 @@ class Environment {
         for (const item of input) {
           checkRuntimeBudget();
           if (ast.expr) {
-            yield createItem(
-              collectValues(this.evaluate(ast.expr, single(item))),
-            );
+            const elements = Array.from(this.evaluate(ast.expr, single(item)));
+            const list = elements.map((element) => element.value);
+            this.undefinedReads?.built(list, elements.entries());
+            yield createItem(chargeCreated(list));
           } else {
             yield createItem([]);
           }
@@ -917,18 +1069,47 @@ class Environment {
       case 'object':
         for (const item of input) {
           checkRuntimeBudget();
+          if (this.undefinedReads) {
+            // Each key and value kept as an item, so the object can be told
+            // which of its values were `undefined`.
+            const parts = ast.entries.flatMap(({ key, value }) => [
+              typeof key === 'string'
+                ? [createItem(key)]
+                : Array.from(this.evaluate(key, single(item))),
+              value === undefined
+                ? [this.readIndex(item, key)]
+                : Array.from(this.evaluate(value, single(item))),
+            ]);
+            for (const combination of generateCombinations(parts)) {
+              const entries: [string, Item][] = [];
+              for (let i = 0; i < combination.length; i += 2) {
+                entries.push([combination[i].value, combination[i + 1]]);
+              }
+              const object = Object.fromEntries(
+                entries.map(([key, { value }]) => [key, value]),
+              );
+              this.undefinedReads.built(
+                object,
+                Object.entries(Object.fromEntries(entries)),
+              );
+              yield createItem(chargeCreated(object));
+            }
+            continue;
+          }
           yield* generateItems(
-            generateObjects(
-              ast.entries.map(({ key, value }) => {
-                return [
-                  typeof key === 'string'
-                    ? [key]
-                    : collectValues(this.evaluate(key, single(item))),
-                  value === undefined
-                    ? [access(item.value, key)]
-                    : collectValues(this.evaluate(value, single(item))),
-                ];
-              }),
+            chargeEach(
+              generateObjects(
+                ast.entries.map(({ key, value }) => {
+                  return [
+                    typeof key === 'string'
+                      ? [key]
+                      : collectValues(this.evaluate(key, single(item))),
+                    value === undefined
+                      ? [access(item.value, key)]
+                      : collectValues(this.evaluate(value, single(item))),
+                  ];
+                }),
+              ),
             ),
           );
         }
@@ -936,9 +1117,9 @@ class Environment {
       case 'recursiveDescent':
         for (const item of input) {
           checkRuntimeBudget();
-          for (const value of recursiveDescent(item.value)) {
+          for (const descendant of recursiveDescent(item)) {
             checkRuntimeBudget();
-            yield createItem(value);
+            yield descendant;
           }
         }
         break;
@@ -972,13 +1153,15 @@ class Environment {
     }
   }
 
-  *destructureValue(
-    val: any,
+  *destructure(
+    item: Item,
     destructuring: DestructuringAst,
-  ): IterableIterator<Record<string, any>> {
+  ): IterableIterator<Record<string, Item>> {
+    const val = item.value;
+    const held = (key: any) => this.heldItem(val, item.path, key, val[key]);
     switch (destructuring.type) {
       case 'var':
-        yield { [destructuring.name]: val };
+        yield { [destructuring.name]: item };
         break;
       case 'arrayDestructuring': {
         if (typeOf(val) !== 'array') {
@@ -987,9 +1170,7 @@ class Environment {
           );
         }
         const results = destructuring.destructuring.map((_item, i) =>
-          Array.from(
-            this.destructureValue(val[i], destructuring.destructuring[i]),
-          ),
+          Array.from(this.destructure(held(i), destructuring.destructuring[i])),
         );
         for (const combination of generateCombinations(results)) {
           yield Object.assign({}, ...combination);
@@ -1007,7 +1188,7 @@ class Environment {
           if (entry.destructuring) {
             if (typeof entry.key === 'string') {
               return Array.from(
-                this.destructureValue(val[entry.key], entry.destructuring),
+                this.destructure(held(entry.key), entry.destructuring),
               );
             } else {
               const keys = collectValues(
@@ -1015,9 +1196,7 @@ class Environment {
               );
               return keys
                 .map((key) =>
-                  Array.from(
-                    this.destructureValue(val[key], entry.destructuring),
-                  ),
+                  Array.from(this.destructure(held(key), entry.destructuring)),
                 )
                 .flat();
             }
@@ -1025,9 +1204,8 @@ class Environment {
             const varName = entry.key.name;
             // Remove the initial $ sign to get the key
             const key = entry.key.name.substring(1);
-            const varValue = val[key];
 
-            return [{ [varName]: varValue }];
+            return [{ [varName]: held(key) }];
           }
         });
 

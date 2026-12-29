@@ -1,8 +1,7 @@
 import {
-  byteStreamToUint8Array,
-  extensionOfIdentifier,
-  nameWithoutExtension,
-} from '@cardstack/runtime-common';
+  extractCsvFileAttributes,
+  parseCsv,
+} from '@cardstack/runtime-common/file-extract/text';
 import { htmlSafe } from '@ember/template';
 import CsvIcon from '@cardstack/boxel-icons/csv';
 import GlimmerComponent from '@glimmer/component';
@@ -15,91 +14,14 @@ import {
   field,
 } from './card-api';
 import NumberField from './number';
-import {
-  FileContentMismatchError,
-  FileDef,
-  type ByteStream,
-  type SerializedFile,
-} from './file-api';
+import { FileDef, type ByteStream, type SerializedFile } from './file-api';
 import type { FilePreviewSignature } from './file-formats/file-preview-stage';
 import { fencedCodeBlock } from './markdown-helpers';
 
-const EXCERPT_MAX_LENGTH = 500;
 // An embedded cell shows the head of the table with a "… N more rows" note;
 // the isolated view shows the whole thing.
 const EMBEDDED_MAX_ROWS = 20;
 
-function truncateExcerpt(text: string): string {
-  if (text.length <= EXCERPT_MAX_LENGTH) {
-    return text;
-  }
-  return `${text.slice(0, EXCERPT_MAX_LENGTH - 3).trimEnd()}...`;
-}
-
-function parseCsv(text: string): string[][] {
-  let rows: string[][] = [];
-  let row: string[] = [];
-  let field = '';
-  let inQuotes = false;
-  let i = 0;
-
-  while (i < text.length) {
-    let ch = text[i];
-
-    if (inQuotes) {
-      if (ch === '"') {
-        if (i + 1 < text.length && text[i + 1] === '"') {
-          field += '"';
-          i += 2;
-        } else {
-          inQuotes = false;
-          i++;
-        }
-      } else {
-        field += ch;
-        i++;
-      }
-    } else {
-      if (ch === '"') {
-        inQuotes = true;
-        i++;
-      } else if (ch === ',') {
-        row.push(field);
-        field = '';
-        i++;
-      } else if (ch === '\r') {
-        row.push(field);
-        field = '';
-        rows.push(row);
-        row = [];
-        if (i + 1 < text.length && text[i + 1] === '\n') {
-          i += 2;
-        } else {
-          i++;
-        }
-      } else if (ch === '\n') {
-        row.push(field);
-        field = '';
-        rows.push(row);
-        row = [];
-        i++;
-      } else {
-        field += ch;
-        i++;
-      }
-    }
-  }
-
-  if (field || row.length > 0) {
-    row.push(field);
-    rows.push(row);
-  }
-
-  return rows;
-}
-
-// content-tag misparses angle brackets inside regex literals in .gts files,
-// so we use RegExp constructor instead.
 const AMP_RE = new RegExp('&', 'g');
 const LT_RE = new RegExp('<', 'g');
 const GT_RE = new RegExp('>', 'g');
@@ -115,8 +37,6 @@ function escapeHtml(unsafe: string): string {
     .replace(APOS_RE, '&#039;');
 }
 
-// content-tag misparses HTML tag literals in .gts files, so we build tags via
-// helpers instead of writing them out.
 function tag(name: string, content: string, attrs?: string): string {
   return attrs
     ? `<${name} ${attrs}>${content}</${name}>`
@@ -418,37 +338,7 @@ export class CsvFileDef extends FileDef {
       rowCount: number;
     }>
   > {
-    let extension = extensionOfIdentifier(url);
-    if (extension !== '.csv') {
-      throw new FileContentMismatchError(
-        `Expected .csv file extension, got "${extension || 'none'}"`,
-      );
-    }
-
-    let bytesPromise: Promise<Uint8Array> | undefined;
-    let memoizedStream = async () => {
-      bytesPromise ??= byteStreamToUint8Array(await getStream());
-      return bytesPromise;
-    };
-
-    let base = await super.extractAttributes(url, memoizedStream, options);
-    let bytes = await memoizedStream();
-    let csvText = new TextDecoder().decode(bytes);
-    let fallbackTitle = nameWithoutExtension(base.name ?? '');
-    let rows = parseCsv(csvText);
-    let columns = rows.length > 0 ? rows[0] : [];
-    let columnCount = columns.length;
-    let rowCount = rows.length > 0 ? rows.length - 1 : 0; // exclude header row
-
-    return {
-      ...base,
-      title: fallbackTitle,
-      excerpt: truncateExcerpt(csvText.trim()),
-      content: csvText,
-      columns,
-      columnCount,
-      rowCount,
-    };
+    return extractCsvFileAttributes(url, getStream, options);
   }
 }
 

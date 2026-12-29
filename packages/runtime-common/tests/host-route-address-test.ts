@@ -262,7 +262,7 @@ const tests: SharedTests<unknown> = Object.freeze({
     assert.deepEqual(
       outcome(lookup(rules, cards('Person/robin'))),
       { address: '/people/robin', route: '/people/:person_id' },
-      'the 301 alias and the redirect are skipped, and the template comes before the later fixed route',
+      'the alias and the redirect are skipped, and the template comes before the later fixed route',
     );
     assert.deepEqual(
       outcome(lookup(rules, cards('c/shoes/trail-runner'))),
@@ -284,13 +284,13 @@ const tests: SharedTests<unknown> = Object.freeze({
       {
         path: '/old/:person_id',
         card: './Person/:person_id',
-        statusCode: 301,
+        statusCode: 302,
       },
     ];
     assert.deepEqual(
       outcome(lookup(onlyAlias, cards('Person/robin'))),
       { reason: 'no-route', route: undefined },
-      'a card that only a 301 alias fits gets no address',
+      'a card that only an alias fits gets no address',
     );
   },
 

@@ -3,10 +3,11 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import Modifier from 'ember-modifier';
 import { consume } from 'ember-provide-consume-context';
 
-import { cn, eq } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import {
   type Filter,
@@ -122,6 +123,9 @@ interface Signature {
     // by default; the card choosers set this so file rows never surface.
     cardsOnly?: boolean;
     isCompact: boolean;
+    // True while the caller holds typed text back before searching it; the
+    // results show they are searching from the first keystroke.
+    isSearchPending?: boolean;
     handleSelect: (
       selection: string | NewCardArgs,
       kind?: SearchResultKind,
@@ -480,6 +484,7 @@ export default class PanelContent extends Component<Signature> {
                 @recentsResults={{recentsResults}}
                 @liveRecentCards={{liveRecentCards}}
                 @isCompact={{@isCompact}}
+                @isSearchPending={{@isSearchPending}}
                 @variant={{@variant}}
                 @showHeader={{this.showHeader}}
                 @searchKey={{@searchKey}}
@@ -515,6 +520,12 @@ export default class PanelContent extends Component<Signature> {
       </AdornContext>
     </div>
     <style scoped>
+      /* The grid view's column count sets how many results show, so the
+         width must not change when a scrollbar appears, or the two would
+         keep flipping each other. Compact and mini have no grid view. */
+      .search-sheet-content:not(.compact, .mini) {
+        scrollbar-gutter: stable;
+      }
       .search-sheet-content {
         display: flex;
         flex-direction: column;

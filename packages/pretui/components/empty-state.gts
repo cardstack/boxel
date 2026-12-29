@@ -91,9 +91,11 @@ export class EmptyState extends Component<EmptyStateSignature> {
         }
         .pretui-empty-title {
           position: relative;
-          font-family: var(--font-serif);
+          font-family: var(--boxel-heading-font-family);
           font-size: var(--boxel-heading-font-size);
           font-weight: var(--boxel-heading-font-weight);
+          line-height: var(--boxel-heading-line-height);
+          letter-spacing: var(--boxel-heading-letter-spacing);
         }
         .pretui-empty[data-size='s'] .pretui-empty-title {
           font-size: var(--boxel-font-size);

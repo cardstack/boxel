@@ -14,8 +14,8 @@ import {
   FieldContainer,
   IconButton,
   LoadingIndicator,
-  RealmIcon,
 } from '@cardstack/boxel-ui/components';
+
 import { IconX, IconPlus } from '@cardstack/boxel-ui/icons';
 
 import {
@@ -30,6 +30,7 @@ import {
 
 import ModalContainer from '@cardstack/host/components/modal-container';
 import { SelectedTypePill } from '@cardstack/host/components/operator-mode/create-file-modal';
+import RealmIcon from '@cardstack/host/components/realm-icon';
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import SearchResults from '@cardstack/host/components/search/search-results';
 import { Submodes } from '@cardstack/host/components/submode-switcher';

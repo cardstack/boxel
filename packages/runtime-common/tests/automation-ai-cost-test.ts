@@ -1,5 +1,6 @@
 import {
   aiRequestCostCeiling,
+  MIN_BYTES_PER_PROMPT_TOKEN,
   readOpenRouterModelPrice,
   TOOL_PROMPT_ALLOWANCE_TOKENS,
   type AIModelPrice,
@@ -223,6 +224,22 @@ const tests = Object.freeze({
       'unpriced-input',
       'an :online model',
     );
+    assert.strictEqual(
+      refusalOf(
+        { ...base, model: 'perplexity/sonar', messages: MESSAGES },
+        { ...PRICE, modelId: 'perplexity/sonar' },
+      ),
+      'unpriced-input',
+      'a model that searches the web on every request, even with a listed price',
+    );
+    assert.strictEqual(
+      refusalOf(
+        { ...base, model: 'google/gemini-helium', messages: MESSAGES },
+        { ...PRICE, modelId: 'google/gemini-helium' },
+      ),
+      'priced',
+      'a model that searches only when the body asks is priced',
+    );
     for (let part of [
       { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
       { type: 'file', file: { filename: 'a.pdf', file_data: 'x' } },
@@ -281,6 +298,43 @@ const tests = Object.freeze({
       'text output alone is priced',
     );
   },
+
+  'a request to a model that can output images is refused even when it asks for text':
+    async (assert) => {
+      let imageModel = readOpenRouterModelPrice({
+        modelId: 'google/gemini-3.1-flash-image',
+        contextLength: 65536,
+        pricing: { prompt: '0.0000005', completion: '0.000003' },
+        architecture: {
+          inputModalities: ['image', 'text'],
+          outputModalities: ['image', 'text'],
+        },
+      })!;
+      let request = {
+        model: imageModel.modelId,
+        max_tokens: 2048,
+        messages: MESSAGES,
+      };
+      assert.strictEqual(
+        refusalOf(request, imageModel),
+        'unpriced-input',
+        'the model returns images when the body sets no modalities',
+      );
+      let textModel = readOpenRouterModelPrice({
+        modelId: 'google/gemini-helium',
+        contextLength: 1_048_576,
+        pricing: { prompt: '0.0000005', completion: '0.000003' },
+        architecture: {
+          inputModalities: ['image', 'text'],
+          outputModalities: ['text'],
+        },
+      })!;
+      assert.strictEqual(
+        refusalOf({ ...request, model: textModel.modelId }, textModel),
+        'priced',
+        'a model that reads images but outputs only text is priced',
+      );
+    },
 
   'reads a model’s price from its OpenRouterModel card': async (assert) => {
     assert.deepEqual(
@@ -481,7 +535,7 @@ const tests = Object.freeze({
       assert,
       short.ceiling.credits,
       ceilingOf({ max_tokens: 1000, messages: MESSAGES }).ceiling.credits,
-      'a request whose input bound is under the threshold is priced at the base rates',
+      'a short request is priced at the base rates',
     );
 
     let atThreshold = {
@@ -494,25 +548,51 @@ const tests = Object.freeze({
     });
     let exactly: AIModelPrice = {
       ...tiered,
-      tiers: [{ ...tiered.tiers![0], minPromptTokens: bytes(thresholdBody) }],
+      tiers: [
+        {
+          ...tiered.tiers![0],
+          minPromptTokens: bytes(thresholdBody) / MIN_BYTES_PER_PROMPT_TOKEN,
+        },
+      ],
     };
     close(
       assert,
       ceilingOf(atThreshold, exactly).ceiling.credits,
       ceilingOf(atThreshold).ceiling.credits,
-      'an input bound equal to the threshold can’t cross it, since a tier charges only prompts longer than its threshold',
+      'a prompt that can be at most as long as the threshold can’t cross it, since a tier charges only prompts longer than its threshold',
+    );
+
+    // 250,000 bytes is more bytes than the threshold has tokens, but at least
+    // 1.5 bytes a token it is a prompt of at most about 167,000 tokens.
+    let fewerTokensThanBytes = ceilingOf(
+      {
+        max_tokens: 1000,
+        messages: [{ role: 'user', content: 'x'.repeat(250_000) }],
+      },
+      tiered,
+    );
+    assert.true(
+      fewerTokensThanBytes.ceiling.inputTokens > 200_000,
+      'the body has more bytes than the threshold has tokens',
+    );
+    close(
+      assert,
+      fewerTokensThanBytes.ceiling.credits,
+      (fewerTokensThanBytes.ceiling.inputTokens * 0.000003 + 1000 * 0.000015) *
+        1000,
+      'a request whose prompt can’t be longer than the threshold is priced at the base rates, with its input still counted a token per byte',
     );
 
     let long = ceilingOf(
       {
         max_tokens: 1000,
-        messages: [{ role: 'user', content: 'x'.repeat(200_000) }],
+        messages: [{ role: 'user', content: 'x'.repeat(400_000) }],
       },
       tiered,
     );
     assert.true(
-      long.ceiling.inputTokens >= 200_000,
-      'the input bound crosses the threshold',
+      long.ceiling.inputTokens / MIN_BYTES_PER_PROMPT_TOKEN > 200_000,
+      'the prompt can be longer than the threshold',
     );
     close(
       assert,

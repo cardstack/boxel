@@ -97,6 +97,10 @@ module('Unit | host-route-address', function (hooks) {
       new URL(resolvedBaseRealmURL),
     );
     virtualNetwork.addRealmMapping('@cardstack/base/', resolvedBaseRealmURL);
+    virtualNetwork.addRealmMapping(
+      '@cardstack/pretui/',
+      ENV.resolvedPretuiRealmURL,
+    );
     virtualNetwork.addImportMap('@cardstack/boxel-icons/', (rest) => {
       return `${ENV.iconsURL}/@cardstack/boxel-icons/v1/icons/${rest}.js`;
     });
@@ -351,7 +355,7 @@ module('Unit | host-route-address', function (hooks) {
     );
   });
 
-  test('a 301 alias is never canonical for a field match', function (assert) {
+  test('an alias is never canonical for a field match', function (assert) {
     let rules: RawHostRoutingRule[] = [
       {
         path: '/old/:slug',

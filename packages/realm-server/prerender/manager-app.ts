@@ -29,7 +29,12 @@ import {
 } from './prerender-constants.ts';
 import { randomUUID } from 'crypto';
 import { dispatcherForRequestTimeout } from './command-request-dispatcher.ts';
-import { fromAffinityKey, toAffinityKey } from './affinity.ts';
+import {
+  fromAffinityKey,
+  isRunAffinityKey,
+  routingAffinityKeyOf,
+  toAffinityKey,
+} from './affinity.ts';
 import type { AffinityType } from '@cardstack/runtime-common';
 import { withCredentialHeadersMasked } from '../lib/request-telemetry.ts';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
@@ -225,7 +230,11 @@ export function buildPrerenderManagerApp(options?: {
   chooseServerForAffinity: (
     affinityType: AffinityType,
     affinityValue: string,
-    options?: { exclude?: Iterable<string>; priority?: number },
+    options?: {
+      exclude?: Iterable<string>;
+      priority?: number;
+      auth?: string;
+    },
   ) => string | null;
 } {
   const app = new Koa<Koa.DefaultState, Koa.Context>();
@@ -236,6 +245,39 @@ export function buildPrerenderManagerApp(options?: {
     lastAccessByAffinity: new Map(),
   };
   let lastRegistrySnapshot: string | undefined;
+  // The automation runs this manager has sent to each server and not yet
+  // seen answered, by run affinity and then server. A server reports its run
+  // tab busy only on its next heartbeat, and runs of one realm and identity
+  // are often started together (several automations on one schedule), so
+  // routing counts the runs it has sent as well as the tab the server last
+  // reported.
+  const runsInFlight = new Map<string, Map<string, number>>();
+  function runsInFlightOn(affinityKey: string, url: string): number {
+    return runsInFlight.get(affinityKey)?.get(url) ?? 0;
+  }
+  function trackRunInFlight(affinityKey: string, url: string): () => void {
+    let byServer = runsInFlight.get(affinityKey);
+    if (!byServer) {
+      byServer = new Map();
+      runsInFlight.set(affinityKey, byServer);
+    }
+    byServer.set(url, (byServer.get(url) ?? 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      let servers = runsInFlight.get(affinityKey);
+      let count = (servers?.get(url) ?? 0) - 1;
+      if (count > 0) {
+        servers!.set(url, count);
+        return;
+      }
+      servers?.delete(url);
+      if (servers?.size === 0) {
+        runsInFlight.delete(affinityKey);
+      }
+    };
+  }
 
   const multiplex = Math.max(1, Number(process.env.PRERENDER_MULTIPLEX ?? 1));
   const proxyTimeoutMs = resolvePrerenderServerProxyTimeoutMs();
@@ -889,8 +931,14 @@ export function buildPrerenderManagerApp(options?: {
     incomingPriority: number,
   ): Candidate | undefined {
     let vacancy = info.affinityVacancy.get(affinityKey);
-    let warm = !!vacancy && vacancy.tabCount >= 1;
-    let idle = vacancy?.idle === true;
+    // A run this manager sent the server and hasn't seen answered holds, or
+    // waits for, the run affinity's one tab there, whatever the server's last
+    // heartbeat said.
+    let runsSent = isRunAffinityKey(affinityKey)
+      ? runsInFlightOn(affinityKey, url)
+      : 0;
+    let warm = (!!vacancy && vacancy.tabCount >= 1) || runsSent > 0;
+    let idle = vacancy?.idle === true && runsSent === 0;
     let bucket: 0 | 1 | 2;
     // Order matters: a warm-but-busy tab for the requested affinity must
     // classify as bucket 2 even when the server still has overall capacity
@@ -1016,9 +1064,11 @@ export function buildPrerenderManagerApp(options?: {
   function chooseServerForAffinity(
     affinityType: AffinityType,
     affinityValue: string,
-    options?: { exclude?: Iterable<string>; priority?: number },
+    options?: { exclude?: Iterable<string>; priority?: number; auth?: string },
   ): string | null {
-    let affinityKey = toAffinityKey({ affinityType, affinityValue });
+    let affinityKey = routingAffinityKeyOf(
+      toAffinityKey({ affinityType, affinityValue, auth: options?.auth }),
+    );
     cleanupAssignments();
     let exclude = new Set(options?.exclude ? [...options.exclude] : []);
     let incomingPriority =
@@ -1352,7 +1402,12 @@ export function buildPrerenderManagerApp(options?: {
         };
         return;
       }
-      let affinityKey = toAffinityKey({ affinityType, affinityValue });
+      // The request's auth decides its routing key only for an automation
+      // run, which routes by its run affinity (`routingAffinityKeyOf`).
+      let auth = typeof attrs.auth === 'string' ? attrs.auth : undefined;
+      let affinityKey = routingAffinityKeyOf(
+        toAffinityKey({ affinityType, affinityValue, auth }),
+      );
       clientAbortAffinity = affinityKey;
       if (registry.servers.size === 0 && discoveryWaitMs > 0) {
         let start = now();
@@ -1375,6 +1430,7 @@ export function buildPrerenderManagerApp(options?: {
         let target = chooseServerForAffinity(affinityType, affinityValue, {
           exclude: attempts,
           priority: incomingPriority,
+          auth,
         });
         if (!target) {
           log.debug(
@@ -1457,6 +1513,12 @@ export function buildPrerenderManagerApp(options?: {
               )
             : null;
         (drainPoll as any)?.unref?.();
+        // A server answers a command once it has run, so the run counts as
+        // in flight on its target until the response arrives or the attempt
+        // fails.
+        let runAnswered = isRunAffinityKey(affinityKey)
+          ? trackRunInFlight(affinityKey, target)
+          : undefined;
         const res = await fetch(targetURL, {
           method: 'POST',
           headers: {
@@ -1488,6 +1550,7 @@ export function buildPrerenderManagerApp(options?: {
           }
           return null as any;
         });
+        runAnswered?.();
         clearTimeout(timer as any);
         if (drainPoll) clearInterval(drainPoll as any);
         // Whether this target can be ruled out as having acted on the request.

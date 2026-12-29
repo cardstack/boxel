@@ -1,10 +1,16 @@
-import { click, find, findAll, triggerKeyEvent } from '@ember/test-helpers';
+import {
+  click,
+  find,
+  findAll,
+  triggerEvent,
+  triggerKeyEvent,
+} from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 
 import { TrackedObject } from 'tracked-built-ins';
 
-import type { RealmPermissions } from '@cardstack/runtime-common';
+import type { RealmHostURL, RealmPermissions } from '@cardstack/runtime-common';
 
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 
@@ -47,7 +53,16 @@ export async function clickScopeOption(value: 'all' | 'hosted') {
   await click(label);
 }
 
-// Publishing is what makes a workspace hosted.
+// Opens a workspace's options menu the way a pointer does. A press closes
+// any other open menu, and `click` sends no `pointerdown` to press with.
+export async function openWorkspaceMenu(realmIdentifier: string) {
+  let trigger = `[data-test-workspace-menu-trigger="${realmIdentifier}"]`;
+  await triggerEvent(trigger, 'pointerdown');
+  await click(trigger);
+}
+
+// Publishing a copy makes a workspace hosted, and so does mounting it at a
+// host URL (`markMounted`).
 export function markHosted(
   url: string,
   lastPublishedAt: Record<string, string> = {
@@ -59,6 +74,13 @@ export function markHosted(
     ...realmResource.info,
     lastPublishedAt,
   });
+}
+
+// Mounting a workspace at host URLs makes it hosted, as `/_federated-info`
+// reports them.
+export function markMounted(url: string, hostURLs: RealmHostURL[]) {
+  let realmResource = (getService('realm') as any).realms.get(url);
+  realmResource.info = new TrackedObject({ ...realmResource.info, hostURLs });
 }
 
 // A write to a workspace is what moves its update time.

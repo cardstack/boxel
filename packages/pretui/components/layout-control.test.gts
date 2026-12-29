@@ -1,4 +1,5 @@
 // Pretui — LayoutControl: the pure chooser, then folding into ⋯ in a render.
+import { tracked } from '@glimmer/tracking';
 import { module, test } from 'qunit';
 import { render, click, fillIn, triggerKeyEvent, waitUntil } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
@@ -238,6 +239,50 @@ module('Pretui | components/layout-control | folding', function (hooks) {
     await frames(10);
     assert.dom('[data-test-wide]').exists('back at its width, the slot is in the row again');
     assert.dom('[data-test-pretui-layout-control-more]').doesNotExist();
+  });
+
+  test('a slot whose content grows past the room while its form stays steps down', async function (assert) {
+    const FORMS = [
+      { name: 'row', minWidth: 10 },
+      { name: 'short', minWidth: 4 },
+    ];
+    const HOST = 'inline-size: 20rem';
+    // One flex item whose chips sit on one line: it widens as chips join,
+    // and the bar keeps its height, so the bar's own size never changes.
+    const ROW = 'flex: none; white-space: nowrap';
+    const ITEM = 'display: inline-block; inline-size: 8rem';
+    class State {
+      @tracked items = [1];
+    }
+    let state = new State();
+    await render(
+      <template>
+        <div style={{HOST}}>
+          <LayoutControl @controlHeight='2rem' as |lc|>
+            <lc.Slot @id='chips' @forms={{FORMS}} as |form|>
+              {{#if (eq form 'row')}}
+                <span style={{ROW}}>{{#each state.items}}<span style={{ITEM}} data-test-item>x</span>{{/each}}</span>
+              {{else}}
+                <span data-test-short>short</span>
+              {{/if}}
+            </lc.Slot>
+          </LayoutControl>
+        </div>
+      </template>,
+    );
+    let frames = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+    };
+    await waitUntil(() => document.querySelector('[data-test-item]'));
+    await frames(10);
+    assert.dom('[data-test-item]').exists({ count: 1 }, 'one 8rem item fits in 20rem');
+
+    // With no resize, the row grows to 24rem, past the bar's 20rem.
+    state.items = [1, 2, 3];
+    await waitUntil(() => document.querySelector('[data-test-short]'));
+    assert.dom('[data-test-item]').doesNotExist('the slot stepped to its shorter form');
   });
 
   test('children with fractional widths that fit at the bar width stay in the row', async function (assert) {

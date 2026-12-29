@@ -5,7 +5,8 @@ description: >-
   server's own telemetry — the `boxel:operations` JSON channel (`kind`-less
   execution lines for operations that run a program, plus `policy-decision`,
   `policy-search-scope`, `policy-compile`, `policy-snapshot-read`,
-  `capability-check` and `anonymous-request` records), the `realm:policy`
+  `capability-check`, `lint-admission` and `anonymous-request` records), the
+  `realm:policy`
   warnings (compile issues, predicate faults, withheld policy-card visits),
   and the "Policy Decisions" Grafana dashboard (uid `boxel-policy-decisions`).
   Answers the operator's questions rather than a realm owner's: (1) why did
@@ -31,7 +32,7 @@ description: >-
   operation built on `transform` refused, slow, or reading nothing — `outcome`
   / `code` / `totalMs` / read counts by tier / `missing[]`. Carries the traps:
   the `realm:policy` channel name is not on the line, no policy record carries
-  a correlation id, a policy refusal never writes an execution line, a pending
+  a correlation id (an `/mcp` call's carry a `callId`), a policy refusal never writes an execution line, a pending
   gate record is not a backlog, and the fault warning is rate-limited. For
   staging/prod this layers on `aws-access` and `tail-logs`; hand off to
   `policy-performance` for what a policy costs, to the boxel-skills
@@ -60,15 +61,16 @@ Two places, and they are read differently.
 
 **`boxel:operations`** — one flat JSON object per line, `channel: "boxel:operations"`, the same `| json` convention as `boxel:client-perf` and `boxel:search-shape`. Every shape is defined in `card-operations/telemetry.ts`; its comments are the authority on what a field means. Seven shapes share the channel, told apart by `kind`:
 
-| `kind`                 | one line per                                                                               | emitted from                             |
-| ---------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| _(absent)_             | execution of an operation built on `transform`: committed, or refused while staging        | `executors.ts`, `coordinator.ts`         |
-| `policy-decision`      | gate decision for a caller the ACL declined; for a write left to the lock, also the lock's | `gate.ts`                                |
-| `policy-search-scope`  | realm a search consulted only through its policy                                           | `policy-query.ts`                        |
-| `policy-compile`       | read of a realm's policy card by its cache — a compile or a revalidation                   | `policy.ts`                              |
-| `policy-snapshot-read` | evaluation of a predicate annotated `snapshot: true` (judged against the index row)        | `gate.ts`                                |
-| `capability-check`     | successful `POST <realm>/_capabilities` request                                            | `Realm#handleCapabilities` in `realm.ts` |
-| `anonymous-request`    | request from a caller who isn't signed in that reached a realm's anonymous admission       | `anonymous-admission.ts`                 |
+| `kind`                 | one line per                                                                               | emitted from                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| _(absent)_             | execution of an operation built on `transform`: committed, or refused while staging        | `executors.ts`, `coordinator.ts`                             |
+| `policy-decision`      | gate decision for a caller the ACL declined; for a write left to the lock, also the lock's | `gate.ts`                                                    |
+| `policy-search-scope`  | realm a search consulted only through its policy                                           | `policy-query.ts`                                            |
+| `policy-compile`       | read of a realm's policy card by its cache — a compile or a revalidation                   | `policy.ts`                                                  |
+| `policy-snapshot-read` | evaluation of a predicate annotated `snapshot: true` (judged against the index row)        | `gate.ts`                                                    |
+| `capability-check`     | successful capability check, by `POST <realm>/_capabilities` or over `/mcp`                | the `checkCapabilities` procedure in `check-capabilities.ts` |
+| `lint-admission`       | lint request from a verified user the ACL refused, admitted or refused by the policy       | `realm.ts` `#policyGrantsModuleUpdate`                       |
+| `anonymous-request`    | request from a caller who isn't signed in that reached a realm's anonymous admission       | `anonymous-admission.ts`                                     |
 
 **`realm:policy`** — plain-text warnings from the policy compiler and the gate, plus one from the search handler on `realm-server:search`. The logger name is **not printed on the line**: the realm server writes the bare message, so `|= "realm:policy"` matches nothing. Filter on the message text instead:
 
@@ -90,7 +92,7 @@ Each of these produces a believable wrong conclusion.
 
 ### 1. An absent decision line means the gate was never reached
 
-A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes), or by an archived realm's seal. It never means "the policy allowed it silently".
+A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes other than lint), or by an archived realm's seal. Lint (`QUERY <realm>/_lint`) is judged by the policy but writes a `lint-admission` line rather than a `policy-decision` one. It never means "the policy allowed it silently".
 
 ### 2. What the caller saw depends on `coarseDeclined`, not on the reason
 
@@ -103,9 +105,9 @@ The gate's reason is the same whoever asked; what the caller is told is not. `re
 
 The bold cell is why a 404 report from a non-reader always warrants a look at the fault lines: a policy fault and a denial are indistinguishable on the wire there. An unloadable policy is a 500 for everyone; for a non-reader it is answered before the target resolves, so the decision line's `base` and `targetType` are null.
 
-### 3. No policy record carries a correlation id or the target URL
+### 3. No policy record carries a correlation id or the target URL, and only an `/mcp` call's carry a call id
 
-The exception is `anonymous-request`, which carries `correlationId` and its `route` (method and path). `policy-decision` names `targetType`, never the card. The join from a user's request to its decision is `realmURL` + `actor` + the timestamp, cross-checked against `operation` and `route`. For the card itself, read the realm server's request lines (`--> <METHOD> <accept> <url>: <status> … dur=<n>ms`) at the same moment, or the fault line, which does name the card it judged. Execution lines do carry `target`.
+The exception is `anonymous-request`, which carries `correlationId` and its `route` (method and path). A call through `/mcp` is joinable too: its `policy-decision`, `policy-snapshot-read`, `policy-search-scope`, `capability-check` and execution records carry `callId`, which its `boxel:mcp` `tool-call` line and its `boxel:procedures` lines carry too (a write's `tool-call` line also names its `writeId`, the client request id its index pass carries). On a `boxel:procedures` line, `outcome: answered` with `gate: deny` is the bold cell above: a caller who may not read the realm, answered not found. Records of calls that didn't come through `/mcp` have none, except those of work an `/mcp` call started and left running, which keep its id. `policy-decision` names `targetType`, never the card. The join from a user's request to its decision is `realmURL` + `actor` + the timestamp, cross-checked against `operation` and `route`. For the card itself, read the realm server's request lines (`--> <METHOD> <accept> <url>: <status> … dur=<n>ms`) at the same moment, or the fault line, which does name the card it judged. Execution lines do carry `target`.
 
 ### 4. A policy refusal never writes an execution line
 
@@ -161,7 +163,7 @@ The fault line is plain text, so its filter needs no unwrap. `--no-follow` retur
 The fields that answer "why" (cost fields are `policy-performance`'s):
 
 - `outcome` — `allow`, `deny`, `error`, or `pending` (trap 5).
-- `reason` — `granted`; `pending`; a refusal before any predicate ran: `non-grantable` (the operation is declared `nonGrantable`, or is an explain or a validate), `query-lane` (a query, which only the search lane grants), `authorization-infrastructure` (the realm's policy card or config card, or any policy card), `unmatchable-target` (a card whose index row is an error row, a type for anything but `create`, a file for anything but `readSource`, or stored bytes no rule could type, such as a path that holds nothing or one the realm ignores, or a create whose card would land in a directory the realm ignores), `outside-paths` (grants name the operation, but none whose `paths`, and its rule's `paths`, cover the target's path; with no read of the target when it's refused before matching), `no-grant` (no rule on the type has a grant for the operation, or the realm names no policy at all), `reads-actor` (a grant opens the operation to a caller who isn't signed in, but the operation as the target's type declares it reads `actor()`); `predicate` (every matching grant's predicate ran and none held); `target-missing` (no index row); `stored-card-refused` (under the lock: the card is gone, stored as another type, or stored as a policy card); `policy-unavailable` (the policy did not compile); `predicate-threw`; `gate-failed` (anything else that threw).
+- `reason` — `granted`; `pending`; a refusal before any predicate ran: `non-grantable` (the operation is declared `nonGrantable`, or is an explain or a validate), `query-lane` (a query, which only the search lane grants), `authorization-infrastructure` (the realm's policy card or config card, or any policy card), `automation-script` (an update of the script file a switched-on automation names, paused or not, which only direct writers change, ADR 028 §1.2), `unmatchable-target` (a card whose index row is an error row, a type for anything but `create`, a file for anything but `readSource`, or stored bytes no rule could type, such as a path that holds nothing or one the realm ignores, or a create whose card would land in a directory the realm ignores), `outside-paths` (grants name the operation, but none whose `paths`, and its rule's `paths`, cover the target's path; with no read of the target when it's refused before matching), `no-grant` (no rule on the type has a grant for the operation, or the realm names no policy at all), `reads-actor` (a grant opens the operation to a caller who isn't signed in, but the operation as the target's type declares it reads `actor()`); `predicate` (every matching grant's predicate ran and none held); `target-missing` (no index row); `stored-card-refused` (under the lock: the card is gone, stored as another type, or stored as a policy card); `policy-unavailable` (the policy did not compile); `predicate-threw`; `gate-failed` (anything else that threw).
 - `rules` / `grants` — every rule matched on the target's type and every grant in them for the operation, comma-separated in policy order: what a denial was judged by. Empty `rules` means no rule governs the type; `rules` with empty `grants` means a rule governs it but grants nothing under that name.
 - `rule` / `grant` — the one that admitted the invocation; null on anything but an allow.
 - `tier` — `none` (no predicate ran), `stored` (the card's own source), `snapshot` (at least one read the index row).
@@ -195,7 +197,7 @@ None at that moment → trap 1: whatever refused them was not the policy. A 401,
 - `deny` / `no-grant` — the policy grants nothing for that operation on that type. If `rules` is empty, no rule names the type or a type it descends from, or the realm names no policy.
 - `deny` / `outside-paths` — grants name the operation, but their `paths` or their rule's `paths` don't cover the target. A target has to be under both. Compare the target's path with each rule's and grant's `paths` on the policy card; explain shows both, and which grants it fell outside.
 - `deny` / `predicate` — the listed grants matched and their predicates didn't hold for this actor and card. _Why_ they didn't hold is explain's question, not the logs'.
-- `deny` / `non-grantable`, `authorization-infrastructure`, `query-lane`, `unmatchable-target` — refused by design whatever the policy holds. `unmatchable-target` on a card usually means its index row is an error row; `indexing-diagnostics` reads that.
+- `deny` / `non-grantable`, `authorization-infrastructure`, `automation-script`, `query-lane`, `unmatchable-target` — refused by design whatever the policy holds. `unmatchable-target` on a card usually means its index row is an error row; `indexing-diagnostics` reads that.
 - `error` / `predicate-threw` — step 4.
 - `error` / `policy-unavailable` — the next investigation.
 - `deny` / `target-missing` — the index has no row for the card; it is a 404 to everyone, policy or not.
@@ -303,13 +305,15 @@ sum by (realmURL, coarseDeclined) (count_over_time(<ops> | kind="policy-decision
 
 A realm whose callers are all realm-authorized should sit at zero; lines from one mean the ACL-before-policy ordering broke, which is a correctness problem before it is a cost. A write left to the lock counts once here, as its `pending` record. `policy-performance` reads the same number as the multiplier on every per-decision cost.
 
-**Capability checks** — one `capability-check` line per successful `_capabilities` request, with counts only; the pairs a view asked about are deliberately not recorded. Fields: `realmURL`, `actor`, `coarseDeclined` (`none`, `writes` or `all` — a check from a realm-authorized caller reads `none` and reaches no policy), `pairs`, `allowed`, `conditional` (a create against a type, whose predicate can only run on the card it would mint), `denied`, `totalMs`. A malformed body, an over-cap list, or an archived realm's seal answers with no line.
+**Capability checks** — one `capability-check` line per successful capability check, whether `POST <realm>/_capabilities` or the `/mcp` `checkCapabilities` tool asked it, with counts only; the pairs a view asked about are deliberately not recorded. Fields: `realmURL`, `actor`, `coarseDeclined` (`none`, `writes` or `all` — a check from a realm-authorized caller reads `none` and reaches no policy), `pairs`, `allowed`, `conditional` (a create against a type, whose predicate can only run on the card it would mint), `denied`, `totalMs`. A malformed body, an over-cap list, or an archived realm's seal answers with no line.
 
 ```logql
 sum by (realmURL, coarseDeclined) (sum_over_time(<ops> | kind="capability-check" | unwrap pairs [5m]))
 ```
 
 A check is advisory: the gate decides again at invocation. A view showing a control the user then can't use is a check that answered from state that changed before the call, or a `conditional` pair.
+
+**Lint admissions** — one `lint-admission` line per `QUERY <realm>/_lint` from a verified user the realm ACL refused. Lint admits such a caller only where the policy grants them `update` on module source under some path (a grant on `GtsFileDef` or `TsFileDef`; one on `FileDef` reaches no module). Fields: `realmURL`, `actor`, `admitted`, `policyUnreadable` (the policy couldn't be read far enough to answer, so the caller got the ACL's refusal; a `could not read which modules the policy of …` warning names the error), `totalMs`. The paths granted are not recorded. A caller the ACL allows and a caller who isn't signed in never reach the policy here and write no line.
 
 ## Execution lines: a `transform` operation refused, slow, or reading nothing
 
@@ -458,7 +462,7 @@ From a laptop, narrow on `anonymous-request` with `tail-logs.sh --filter 'anonym
 
 ## When explain is the better tool
 
-The telemetry answers questions about traffic: who was refused, how often, under which part of which policy. It deliberately cannot answer "why did _this_ predicate fail for _this_ actor on _this_ card", because no line carries a predicate's source, a card's values, or the target of a decision. Explain can: it runs the gate for an actor it names against a target it names — against the policy in force or against a draft — and reports every rule matched, every grant considered, and each predicate's outcome, including a throw. Validate reports what a policy card compiles to, with each issue's full message.
+The telemetry answers questions about traffic: who was refused, how often, under which part of which policy. It deliberately cannot answer "why did _this_ predicate fail for _this_ actor on _this_ card", because no line carries a predicate's source, a card's values, or the target of a decision. Explain can: it runs the gate for an actor it names against a target it names — against the policy in force or against a draft — and reports every rule matched, every grant considered, and each predicate's outcome, including a throw. It also answers about a card type at a path where nothing is stored yet (`explainUnstored`): where a create would store its card, and whether a path-scoped grant covers it, which is the question behind most `outside-paths` refusals of a create. Validate reports what a policy card compiles to, with each issue's full message.
 
 So: use the logs to find the realm, the actor, the operation, the grant path and the time; then hand off to the boxel-skills **`realm-policy-authoring`** skill, which covers calling explain and validate and reading their answers. Explain decisions show up on this channel with `hypothetical: true` — that is your own explain, not a user's traffic.
 

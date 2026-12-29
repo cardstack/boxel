@@ -88,6 +88,7 @@ module('Unit | FileDef menu items', function (hooks) {
       canEdit: true,
       cardCrudFunctions: {},
       menuContext: 'interact',
+      canOpenInCodeMode: true,
       toolContext: {} as any,
     });
 
@@ -113,6 +114,7 @@ module('Unit | FileDef menu items', function (hooks) {
       canEdit: false,
       cardCrudFunctions: {},
       menuContext: 'interact',
+      canOpenInCodeMode: true,
       toolContext: {} as any,
     });
 
@@ -131,6 +133,27 @@ module('Unit | FileDef menu items', function (hooks) {
       texts.includes('Open in Code Mode'),
       'Open in Code Mode is available read-only',
     );
+  });
+
+  test('interact context omits Open in Code Mode when code mode cannot open the file', function (assert: Assert) {
+    let file = new DummyFile(
+      'https://example.com/realm/file-7.txt',
+    ) as unknown as FileDef;
+    let labelsWith = (canOpenInCodeMode: boolean) =>
+      getDefaultFileMenuItems(file, {
+        canEdit: false,
+        cardCrudFunctions: {},
+        menuContext: 'interact',
+        toolContext: {} as any,
+        canOpenInCodeMode,
+      }).map((i: MenuItemOptions) => i.label);
+
+    assert.deepEqual(labelsWith(true), [
+      'Copy File URL',
+      'Copy as Markdown',
+      'Open in Code Mode',
+    ]);
+    assert.deepEqual(labelsWith(false), ['Copy File URL', 'Copy as Markdown']);
   });
 
   test('code-mode-preview includes Copy File URL and Open in Interact Mode', function (assert: Assert) {
@@ -197,7 +220,7 @@ module('Unit | FileDef menu items', function (hooks) {
     );
   });
 
-  test('code-mode-playground omits Open in Code Mode (already in code submode)', function (assert: Assert) {
+  test('code-mode-playground omits Open in Code Mode', function (assert: Assert) {
     let file = new DummyFile(
       'https://example.com/realm/file-4.txt',
     ) as unknown as FileDef;

@@ -17,6 +17,7 @@ import {
 } from '@cardstack/runtime-common';
 
 import ENV from '@cardstack/host/config/environment';
+import { shimBundledPretui } from '@cardstack/host/lib/bundled-pretui';
 import { shimExternals } from '@cardstack/host/lib/externals';
 
 import { testRealmURL, p } from '../helpers';
@@ -51,10 +52,15 @@ module('Unit | instance-filter-matcher', function (hooks) {
       new URL(resolvedBaseRealmURL),
     );
     virtualNetwork.addRealmMapping('@cardstack/base/', resolvedBaseRealmURL);
+    virtualNetwork.addRealmMapping(
+      '@cardstack/pretui/',
+      ENV.resolvedPretuiRealmURL,
+    );
     virtualNetwork.addImportMap('@cardstack/boxel-icons/', (rest) => {
       return `${ENV.iconsURL}/@cardstack/boxel-icons/v1/icons/${rest}.js`;
     });
     shimExternals(virtualNetwork);
+    shimBundledPretui(virtualNetwork);
     let fetch = fetcher(virtualNetwork.fetch, [
       async (req, next) => {
         return (await maybeHandleScopedCSSRequest(req)) || next(req);

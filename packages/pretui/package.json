@@ -6,6 +6,7 @@
   "license": "MIT",
   "scripts": {
     "lint": "concurrently \"pnpm:lint:*(!fix)\" --names \"lint:\"",
+    "lint:eslint-config": "node --test scripts/eslint-config.test.mjs",
     "lint:hbs": "ember-template-lint .",
     "lint:hbs:fix": "ember-template-lint . --fix",
     "lint:js": "eslint . --ext .ts,.gts --cache",
@@ -14,7 +15,9 @@
     "lint:usage-proof": "node scripts/usage-proof.mjs"
   },
   "dependencies": {
+    "@floating-ui/dom": "catalog:",
     "ember-modifier": "^4.1.0",
+    "ember-modify-based-class-resource": "catalog:",
     "glimmer-motion": "workspace:*"
   },
   "devDependencies": {

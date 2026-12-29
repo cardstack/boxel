@@ -10,7 +10,7 @@
 //   §13  — JQ_KEYWORDS guard for the function-call branch
 //   §16  — mixed-syntax (PascalCase head + jq nested, vice versa)
 
-import { strictEqual } from 'node:assert';
+import { deepStrictEqual, strictEqual } from 'node:assert';
 import { compileBxl, evaluateBxl } from '../../src/index.ts';
 import type { ReadableSchema } from '../../src/index.ts';
 import {
@@ -273,6 +273,24 @@ check('every other call still resolves a quoted label', () => {
   // The exception is scoped to the keyed request-context builtins; the
   // label-resolving behavior everything else relies on is untouched.
   strictEqual(compiledWithSchema('UPPER("Name")'), 'UPPER(.name)');
+});
+
+// ---------------------------------------------------------------- def
+
+check('a PascalCase def parameter shadows the field it is spelled like', () => {
+  // Without a schema a PascalCase name reads as a field, so the parameter
+  // `Severity` would otherwise read the card's own severity.
+  const src = 'def tag(Severity): [Severity, Severity]; tag("x")';
+  strictEqual(
+    compiledNoSchema(src),
+    'def tag(Severity):[Severity, Severity]; tag("x")',
+  );
+  deepStrictEqual(evaluateBxl(src, baselinePatient).value, ['x', 'x']);
+});
+
+check('a PascalCase field that is not a parameter still reads the card', () => {
+  const src = 'def tag(Label): Label + ":" + Severity; tag("sev")';
+  strictEqual(evaluateBxl(src, baselinePatient).value, 'sev:Moderate');
 });
 
 // ----------------------------------------------------------------

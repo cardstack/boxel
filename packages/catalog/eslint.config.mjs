@@ -5,6 +5,7 @@ import {
   NODE_GLOBALS,
   NO_COMPILATION_REQUIRED_TS_SELECTORS,
   NO_UNUSED_VARS,
+  boxel,
   gtsBlock,
   rootConfig,
 } from '../../eslint/shared.mjs';
@@ -81,10 +82,17 @@ export default defineConfig([
     },
   },
   {
-    // ESLint 9 added this rule to `eslint:recommended`, and it reports
-    // catalog code. It is off here until the catalog's code is fixed.
+    // ESLint 10 added these to `eslint:recommended`, and they report catalog
+    // code. They are off here until the catalog's code is fixed.
     files: ['contents/**'],
-    rules: { 'no-constant-binary-expression': 'off' },
+    rules: {
+      'no-useless-assignment': 'off',
+      'preserve-caught-error': 'off',
+    },
+  },
+  {
+    files: ['contents/**/*.ts', 'contents/**/*.gts'],
+    extends: [boxel.configs.definitions],
   },
   {
     // Node tooling: this package's own, and the catalog's scripts.

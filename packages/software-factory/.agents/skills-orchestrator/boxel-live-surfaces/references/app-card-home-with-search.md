@@ -37,6 +37,7 @@ import {
 } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
 import TextAreaField from '@cardstack/base/text-area';
+import { bxl } from '@cardstack/bxl';
 import {
   codeRef,
   realmURL,
@@ -60,11 +61,7 @@ export class Surge extends CardDef {
   @field headlineMeet = linksTo(() => Meet); // optional spotlight pin
 
   @field cardTitle = contains(StringField, {
-    computeVia: function (this: Surge) {
-      return this.cardInfo?.name?.trim()?.length
-        ? this.cardInfo.name
-        : (this.welcome ?? 'SURGE');
-    },
+    computeVia: bxl`IF(LEN(TRIM(CardInfo.Name)) > 0, CardInfo.Name, Welcome // "SURGE")`,
   });
 
   static isolated = class Isolated extends Component<typeof Surge> {

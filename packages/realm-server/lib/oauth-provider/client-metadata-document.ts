@@ -91,6 +91,15 @@ const DOWNLOAD_WAIT_MS = 5000;
 // and the checks delete it from a document, so no client ever holds it.
 export const CHECKS_PROPERTY = 'boxel_checks';
 
+// The properties listed as `extraClientMetadata`. The library hands the
+// validator only the client metadata it recognises and these, so the
+// methods a document supports are listed for the checks to read. The checks
+// run for `CHECKS_PROPERTY` alone, and delete both from a document.
+export const EXTRA_CLIENT_PROPERTIES = [
+  CHECKS_PROPERTY,
+  'token_endpoint_auth_methods_supported',
+];
+
 // Whether a client ID names a metadata document rather than a registered
 // client, as the library decides it: any letter case of the scheme. The
 // library also checks the rest of the URL's form before it downloads.
@@ -361,13 +370,16 @@ export function clientMetadataDocuments({
 
   function validate(
     _ctx: KoaContextWithOIDC | undefined,
-    _key: string,
+    key: string,
     _value: unknown,
     metadata: Record<string, unknown>,
   ): void {
-    // A registered client met these checks when it registered, and is
-    // stored as they left it.
-    if (!isMetadataDocumentClientId(metadata.client_id)) {
+    // The checks run once per client, for `CHECKS_PROPERTY`. A registered
+    // client met them when it registered, and is stored as they left it.
+    if (
+      key !== CHECKS_PROPERTY ||
+      !isMetadataDocumentClientId(metadata.client_id)
+    ) {
       return;
     }
     let check = checkRegistration({ ...metadata }, { hosts, scopes });
