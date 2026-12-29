@@ -105,6 +105,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=shadow_index \
   --exclude-table-and-children=shadow_definitions \
   --exclude-table-and-children=realm_codemods \
+  --exclude-table-and-children=codemod_batches \
   --no-tablespaces \
   --no-table-access-method \
   --no-owner \

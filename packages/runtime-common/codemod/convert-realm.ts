@@ -80,6 +80,10 @@ export interface ConvertedFile {
   // have to be written first.
   realm: string;
   source: string;
+  // The other files, of any realm, that its fields were converted from, as far
+  // as its imports lead: one can hold a constant whose value a formula now has.
+  // `contentHash` is the hash of the text each was read with.
+  reliesOn: { moduleURL: string; realm: string; contentHash: string }[];
 }
 
 export interface RealmConversion {
@@ -309,6 +313,7 @@ export async function convertRealm({
               moduleURL: module.url,
               realm: module.realm,
               source: module.current.source,
+              reliesOn: modules.reliedOnBy(module.url),
             },
           ]
         : [],
@@ -606,6 +611,8 @@ class ModuleReader {
   #lookups = new Map<string, Promise<Lookup>>();
   #reading = new Map<string, Promise<ReadModule | Unread>>();
   #files = new Map<string, ReadFile>();
+  // The modules the translator got for each module's imports.
+  #imports = new Map<string, Set<string>>();
   // By module and specifier.
   #unreadImports = new Map<string, RealmReport['unreadImports'][number]>();
 
@@ -677,6 +684,8 @@ class ModuleReader {
     let identifier = realmModule(specifier, { moduleURL: from });
     let found = identifier ? await this.lookup(identifier) : 'non-realm';
     if (found instanceof ReadModule) {
+      let imports = this.#imports.get(from) ?? new Set();
+      this.#imports.set(from, imports.add(found.url));
       return found.current;
     }
     if (found !== 'non-realm') {
@@ -703,6 +712,19 @@ class ModuleReader {
   // A module read so far.
   at(url: string): ReadModule {
     return this.#files.get(url)!.module!;
+  }
+
+  // The other files the translator could reach from a module.
+  reliedOnBy(url: string): ConvertedFile['reliesOn'] {
+    let reached = new Set([url]);
+    for (let module of reached) {
+      this.#imports.get(module)?.forEach((other) => reached.add(other));
+    }
+    reached.delete(url);
+    return [...reached].sort().map((moduleURL) => {
+      let { realm, contentHash } = this.#files.get(moduleURL)!;
+      return { moduleURL, realm, contentHash };
+    });
   }
 
   files(): ReadFile[] {
