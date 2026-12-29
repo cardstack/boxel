@@ -18,15 +18,18 @@ description: >-
   differing paths and its translation status), the BXL codemod's dry run (the
   `codemod-dry-run` job and its `realm_codemods` table: each realm's state,
   report and the history of what was applied), shadow lag (from a pass's commit
-  to the shadow's verdict), and the `boxel:node-index` log channel. Answers: is the shadow on
+  to the shadow's verdict), the `boxel:node-index` log channel, and the shadow
+  panels of the "Indexing speedup" Grafana dashboard. Answers: is the shadow on
   in this environment and is anything running it; why no shadow rows appear
   for a realm or a card; why shadow jobs pile up; how far behind the shadow
   is; what verdicts and reasons a realm's cards get and what the browser cost
   per card is; why a definition mismatched the browser-built one, or was
   rejected, and where; which definitions have no verdict yet; where a realm
   stands with the codemod, why the codemod left a definition unconverted, and how
-  to start a dry run. Until the Node producer exists every checked URL records
-  verdict `rejected` with reason `node-producer-unavailable`. For staging and
+  to start a dry run; where a slow Node row spent its time
+  (`diagnostics.nodeVisit`). Until the job runs the Node producer every
+  checked URL records verdict `rejected` with reason
+  `node-producer-unavailable`. For staging and
   production it layers on `aws-access` (AWS session, read-only database over
   SSM, Loki auth) and `tail-logs` (the Loki wrapper). Use when someone asks
   about the shadow indexer, `shadow_index` rows or jobs, definition parity,
@@ -39,7 +42,7 @@ description: >-
 
 **This skill describes stage 1 (shadow).** The browser indexer writes every `boxel_index` row. The Node indexer runs only as the `shadow_index` job and records what it finds in the `shadow_index` table, and in `shadow_definitions` for definitions. Stage 2 (Node with browser fallback) and stage 3 (Node only) will change this skill: rows the Node indexer writes, per-definition routing and readiness all get sections then.
 
-Until the Node producer exists, the job records every URL it checks as verdict `rejected` with reason `node-producer-unavailable`, so the plumbing can be observed end to end before there is anything to compare. A realm full of `rejected` rows is the expected state today, not a fault.
+Until the job runs the Node producer, the job records every URL it checks as verdict `rejected` with reason `node-producer-unavailable`, so the plumbing can be observed end to end before there is anything to compare. A realm full of `rejected` rows is the expected state today, not a fault.
 
 For staging and production, read `aws-access` first (the AWS session, the SSM port-forward to the read-only database as `claude_readonly_user`, the Loki auth); `tail-logs` wraps the Loki queries below. `shadow_index` and `shadow_definitions` are readable by `readonly_role` like every other public table.
 
@@ -148,6 +151,73 @@ SELECT DISTINCT ON (url) url, verdict, reason, checked_at
   FROM shadow_index WHERE realm_url = '<realmURL>'
  ORDER BY url, checked_at DESC;
 ```
+
+## The dashboard's shadow panels
+
+The "Indexing speedup" Grafana dashboard (uid `boxel-indexing-speedup`, in the Boxel Status folder) has four rows on the shadow, below the browser indexer's own (`indexing-diagnostics`, Mode S). The Realm picker limits them all. A panel's query is under its menu, Inspect, Query.
+
+| Row                                     | Panel                                            | What it answers, and from what                                                                                                                                                                                                                                                           |
+| --------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shadow: per-card cost ratio             | Browser cost over Node cost, per card            | How many times faster Node was: percentiles of `browser_cost_ms / node_cost_ms` per card. The target is a p50 of 300x. `Ratio p5` is the slow end: 95% of cards beat it                                                                                                                  |
+|                                         | Cost ratio by realm, by definition               | Where the ratio is worst, lowest median first, with both costs. `cards` says how much a ratio rests on. The definition is the card's own type, `boxel_index.types->>0`                                                                                                                   |
+| Shadow: row verdicts                    | Row verdicts over time                           | Every check, by `verdict`, bucketed by `checked_at`                                                                                                                                                                                                                                      |
+|                                         | Row verdicts by reason, by realm, by definition  | What the latest checks said. `match_rate` is matches over matches, mismatches and timeouts, since a timeout counts as a mismatch                                                                                                                                                         |
+|                                         | Most frequent mismatching paths                  | Which row, column and path to fix first: `differences` entries of mismatched rows that have no `code`, with list positions as `*`. For the two dependency columns the path is the module, card or file only one side depends on                                                          |
+|                                         | Intended differences                             | `differences` entries that have a `code`, which the comparison allows. `matching` counts the rows that matched otherwise. Five of the codes supersede a row instead: `off-snapshot-read`, `stale-cross-realm-read`, `stale-same-realm-read`, `unreadable-under-policy`, `error-row-read` |
+| Shadow: definition verdicts and backlog | Definition verdicts by reason, mismatching paths | How many definitions have each verdict and reason, and each differing path, over the chosen realms. The queries under "Definition verdicts" below group by translation status and count differences, so their numbers differ                                                             |
+|                                         | Backlog, by reason and by cards affected         | What keeps cards on the browser: `rejected` definitions, with the cards whose own type is one                                                                                                                                                                                            |
+| Shadow: lag and overhead                | Shadow lag, over time and by realm               | `checked_at - pass_committed_at`; the query under "How far behind is the shadow?"                                                                                                                                                                                                        |
+|                                         | Shadow jobs waiting                              | Unfinished `shadow_index` jobs right now, and the age of the oldest                                                                                                                                                                                                                      |
+|                                         | Write-to-queryable p95 on and off, overhead      | Whether the shadow slows the browser indexer: `enqueueToCommitMs` of incremental passes that ran with the shadow on, beside those with it off                                                                                                                                            |
+
+What to know before reading them:
+
+- **The cost ratio is empty, and every row verdict is `rejected`, until the job runs the Node producer.**
+- **The ratio counts `match` and `mismatch` only.** A timeout or a rejection has no cost to compare. It also needs a live card row to find the definition, so files and deleted cards drop out.
+- **Row panels take each URL's latest check in the range**, except those over time and on lag, which take every check. The definition and backlog panels ignore the time range: `shadow_definitions` keeps only the latest verdict.
+- **The backlog's Realm picker limits definitions, not cards.** `cards` counts cards of any realm. A rejected field definition shows 0 cards, because the card definitions using it are rejected too and carry the count.
+- **`from_catalog` means the reason's `module` is in the catalog**, whether the definition is there or only reaches it. A catalog card copied into another realm counts as that realm's own, since nothing records the copy.
+- **`current` counts the definition verdicts still about the Node entry in `modules`** ("Which verdicts are current", below). A deploy drops it to 0: a definition the new version can build stays `rejected`, and its cards stay in the backlog, until a shadow job reaches its module again.
+- **A pass counts as run with the shadow on** when any part of it, from its enqueue to its end, overlaps a `shadow_index` job in the environment, from a minute before that job's enqueue until its worker finished. No table records the flag. A job no worker ever claimed counts only at its enqueue, so with the flag on and no shadow-index worker, passes read as off once jobs only join the waiting one: nothing is running to slow them.
+- **To judge a switch**, pick a range that spans it with like traffic on both sides; a busier day moves the overhead numbers too. `per_file` is `visitLoopMs / filesIndexed`, which leaves the queue out.
+
+## Where a slow Node row spent its time
+
+The Node producer (`NodeIndexVisitProducer`, `packages/runtime-common/node-indexer/index-visit.ts`) reports a breakdown of each file it visits as `diagnostics.nodeVisit` (`NodeIndexVisitTimings`). The browser's rows have none. No index pass or shadow job runs the producer yet, so no deployed row holds one; the parity test (`packages/realm-server/tests/node-index-visit-producer-test.ts`) is where to read one today.
+
+| Key                                  | Meaning                                                                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `totalMs`                            | From the start of the file's read to the row being ready                                                                             |
+| `fileReadMs`                         | Reading the file. `diagnostics.indexVisitReadMs` splits it                                                                           |
+| `definitionsMs`                      | Looking up definitions and the modules behind them                                                                                   |
+| `definitionHits`, `definitionMisses` | Definitions that were ready, from the cache or an earlier visit of the pass, and those the visit waited to have built                |
+| `evaluationMs`                       | Running the formulas of the card's computed fields, and of the linked cards' that it reads                                           |
+| `evaluations`, `memoHits`            | Computed fields evaluated, and reads of one that an earlier evaluation in the pass answered                                          |
+| `linksMs`, `linkLoads`               | Reading linked cards and files and checking the links nothing reads, and how many were read, without those an earlier visit had read |
+| `fileExtractMs`                      | The file row's extract                                                                                                               |
+
+The phases don't overlap: `linksMs` leaves out the linked cards' definitions, and `evaluationMs` leaves out the links and definitions a formula waited for. The rest of `totalMs` is reading the card's stored fields, serializing it, its search doc and its dependencies.
+
+For the rows an index pass writes with the Node producer, slowest first:
+
+```sql
+SELECT url, type,
+       (v->>'totalMs')::numeric AS total_ms, (v->>'fileReadMs')::numeric AS file_read_ms,
+       (v->>'definitionsMs')::numeric AS definitions_ms, v->>'definitionMisses' AS built,
+       (v->>'evaluationMs')::numeric AS evaluation_ms, v->>'evaluations' AS evaluations, v->>'memoHits' AS memo_hits,
+       (v->>'linksMs')::numeric AS links_ms, v->>'linkLoads' AS link_loads,
+       (v->>'fileExtractMs')::numeric AS file_extract_ms
+  FROM boxel_index, LATERAL (SELECT diagnostics->'nodeVisit' AS v) AS visit
+ WHERE realm_url = '<realmURL>' AND v IS NOT NULL
+ ORDER BY total_ms DESC LIMIT 20;
+```
+
+A card's `instance` and `file` rows come from one visit and hold the same breakdown. Read the largest phase:
+
+- **`definitionsMs` with `definitionMisses` above 0:** the pass's first card of a type pays for building its definitions. With 0 misses, the time went to reading definitions or modules the cache already held.
+- **`linksMs` with a high `linkLoads`:** the card's formulas or searchable routes read many cards. With a low count, one read was slow, which for a card on another server is a request to it.
+- **`evaluationMs`:** a formula is expensive, or many run. Evaluation runs on the worker's own thread, so other work there is in it too.
+- **None of them:** the card has many stored fields or a large search doc.
 
 ## Definition verdicts
 
@@ -376,4 +446,4 @@ A job whose wait stopped on a pass also logs a warning naming the pass: `shadow_
 
 - **`aws-access`**: prerequisite for any staging or production query.
 - **`tail-logs`**: the Loki wrapper used above.
-- **`indexing-diagnostics`**: the browser indexer's side of a row, including `diagnostics.indexVisitClientMs`, which `browser_cost_ms` copies, and the `modules` entries a definition verdict compares (Mode T).
+- **`indexing-diagnostics`**: the browser indexer's side of the dashboard (Mode S) and of a row, including `diagnostics.indexVisitClientMs`, which `browser_cost_ms` copies, and the `modules` entries a definition verdict compares (Mode T).

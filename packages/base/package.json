@@ -32,7 +32,6 @@
     "eslint-config-prettier": "catalog:",
     "eslint-plugin-ember": "catalog:",
     "eslint-plugin-prettier": "catalog:",
-    "fflate": "^0.8.2",
     "matrix-js-sdk": "catalog:",
     "prettier": "catalog:",
     "prettier-plugin-ember-template-tag": "catalog:",

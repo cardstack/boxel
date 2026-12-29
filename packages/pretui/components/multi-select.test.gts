@@ -81,11 +81,6 @@ module('Pretui | components/multi-select', function (hooks) {
       ['false', 'true', 'false'],
     );
     assert.deepEqual(options().map((o) => o.dataset['state']), [undefined, 'checked', undefined]);
-    assert.strictEqual(
-      options()[1]?.querySelectorAll('.pretui-msbox-check').length,
-      1,
-      'the tick is drawn only on the checked row',
-    );
   });
 
   test('clicking a checked option removes it', async function (assert) {

@@ -1,6 +1,10 @@
+import GlimmerComponent from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+import { on } from '@ember/modifier';
 import { StringField, Component, field, CardDef, contains } from './card-api';
-import { BoxelInput } from '@cardstack/boxel-ui/components';
-import { markdownEscape, not } from '@cardstack/boxel-ui/helpers';
+import { Input } from '@cardstack/pretui/components/input';
+import { not } from '@cardstack/pretui/helpers';
+import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 import { ignoredByPasswordManagers } from './components/password-managers';
 
 import ExternalLink from '@cardstack/boxel-icons/external-link';
@@ -11,22 +15,8 @@ export default class UrlField extends StringField {
   static displayName = 'Url';
 
   static edit = class Edit extends Component<typeof UrlField> {
-    get validationState() {
-      if (!this.args.model) {
-        // do not error before any input
-        return;
-      }
-      return isValidUrl(this.args.model) ? 'valid' : 'invalid';
-    }
     <template>
-      <BoxelInput
-        type='url'
-        value={{@model}}
-        @onInput={{@set}}
-        @disabled={{not @canEdit}}
-        @state={{this.validationState}}
-        {{ignoredByPasswordManagers}}
-      />
+      <UrlEditor @value={{@model}} @set={{@set}} @canEdit={{@canEdit}} />
     </template>
   };
 
@@ -65,6 +55,63 @@ export default class UrlField extends StringField {
     }
     <template>{{this.text}}</template>
   };
+}
+
+interface UrlEditorSignature {
+  Args: {
+    value: string | null;
+    set: (value: string) => void;
+    canEdit?: boolean;
+  };
+}
+
+// An entry is stored as typed; one that isn't a URL is only reported. The
+// report waits until the input first loses focus, so a URL isn't flagged on
+// its first letter, then follows each change. A stored value that isn't a
+// URL is reported straight away.
+class UrlEditor extends GlimmerComponent<UrlEditorSignature> {
+  @tracked private left = Boolean(
+    this.args.value && !isValidUrl(this.args.value),
+  );
+
+  get error() {
+    let value = this.args.value;
+    if (!this.left || !value || isValidUrl(value)) {
+      return undefined;
+    }
+    return 'Enter a valid URL, such as https://example.com.';
+  }
+
+  private leave = () => {
+    this.left = true;
+  };
+
+  <template>
+    <div class='url-field-edit'>
+      <Input
+        @type='url'
+        @value={{if @value @value ''}}
+        @onInput={{@set}}
+        @invalid={{if this.error true false}}
+        @errorMessage={{this.error}}
+        @announceErrors={{true}}
+        @disabled={{not @canEdit}}
+        {{on 'blur' this.leave}}
+        {{ignoredByPasswordManagers}}
+        data-test-url-input
+      />
+    </div>
+    <style scoped>
+      .url-field-edit {
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+      /* an invalid entry stays red while focused */
+      .url-field-edit:has([aria-invalid='true']) {
+        --ring: var(--destructive-ink);
+      }
+    </style>
+  </template>
 }
 
 export function isValidUrl(urlString: string): boolean {

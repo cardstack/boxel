@@ -16,6 +16,11 @@ import type {
   AutomationAdmissionChecks,
 } from '@cardstack/runtime-common/automation-admission';
 import { automationRef } from '@cardstack/runtime-common/automation-declaration';
+import {
+  setAutomationRunTelemetrySink,
+  type AutomationRunCapacityEvent,
+  type AutomationRunEvent,
+} from '@cardstack/runtime-common/automation-run-telemetry';
 import { runTokenSecret } from '@cardstack/runtime-common/run-token';
 import {
   createAutomationRun,
@@ -4388,6 +4393,22 @@ export function createJWT(
     },
     '7d',
   );
+}
+
+// Collects the telemetry events automation runs emit, until the test clears
+// the sink with `setAutomationRunTelemetrySink(undefined)`. A `capacity`
+// event belongs to no run: the test prerender server, which runs in this
+// process, emits one on a timer while it holds a run's tab, including a tab
+// an earlier test module's run left open. So it can arrive during any test,
+// and is left out.
+export function collectAutomationRunEvents() {
+  let events: Exclude<AutomationRunEvent, AutomationRunCapacityEvent>[] = [];
+  setAutomationRunTelemetrySink((event) => {
+    if (event.kind !== 'capacity') {
+      events.push(event);
+    }
+  });
+  return events;
 }
 
 // Where `automationFixture` puts its Automation card in a realm, relative

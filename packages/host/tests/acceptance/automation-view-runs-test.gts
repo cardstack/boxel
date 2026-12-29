@@ -1047,6 +1047,16 @@ module('Acceptance | automation view | runs', function (hooks) {
           .containsText(
             'Boxel didn’t start a run of Nightly import because the operation “fetch” now sends a different request than the one the payer approved.',
           );
+        assert
+          .dom(
+            '[data-test-automation-notice] [data-test-automation-approval-code]',
+          )
+          .hasText('K7-4QF', 'the notice shows the code the popup shows');
+        assert
+          .dom(
+            '[data-test-automation-notice] [data-test-automation-approval-line]',
+          )
+          .exists({ count: 2 }, 'and the changes');
         await click('[data-test-automation-notice-action="approve"]');
         assert.strictEqual(
           windowOpen.calls.length,

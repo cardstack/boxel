@@ -22,6 +22,10 @@ import {
   type PromptParts,
 } from '@cardstack/runtime-common/ai';
 import { buildChatCompletionRequest } from './chat-completion-request.ts';
+import {
+  logPromptFingerprint,
+  tryFingerprintRequest,
+} from './prompt-fingerprint.ts';
 import { collectUsedToolCallIds, toolCallIdsToCarry } from './tool-call-ids.ts';
 
 let log = logger('ai-bot:compaction');
@@ -360,9 +364,15 @@ async function summarize(opts: {
     opts.senderMatrixUserId,
     opts.botTools,
   );
+  let fingerprint = tryFingerprintRequest(request, opts.roomId);
   let completion = await opts.openai.chat.completions.create(request, {
     signal: opts.signal,
   });
+  logPromptFingerprint(
+    { roomId: opts.roomId, purpose: 'compaction' },
+    fingerprint,
+    completion,
+  );
   await opts.recordCost(
     (completion.usage as { cost?: number } | undefined)?.cost,
     completion.id,

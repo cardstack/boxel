@@ -1,8 +1,8 @@
 import {
-  byteStreamToUint8Array,
-  extensionOfIdentifier,
-  nameWithoutExtension,
-} from '@cardstack/runtime-common';
+  extractJsonFileAttributes,
+  kindOf,
+  type JsonValue,
+} from '@cardstack/runtime-common/file-extract/text';
 import { htmlSafe } from '@ember/template';
 import JsonIcon from '@cardstack/boxel-icons/json';
 import GlimmerComponent from '@glimmer/component';
@@ -14,16 +14,10 @@ import {
   contains,
   field,
 } from './card-api';
-import {
-  FileContentMismatchError,
-  FileDef,
-  type ByteStream,
-  type SerializedFile,
-} from './file-api';
+import { FileDef, type ByteStream, type SerializedFile } from './file-api';
 import type { FilePreviewSignature } from './file-formats/file-preview-stage';
 import { fencedCodeBlock } from './markdown-helpers';
 
-const EXCERPT_MAX_LENGTH = 500;
 // A very large document would otherwise render into megabytes of tree markup;
 // stop after this many nodes and show a truncation note. The embedded shell is
 // a fixed-height pane inside a collection, so it gets a much smaller budget —
@@ -56,44 +50,6 @@ function tag(name: string, content: string, attrs?: string): string {
 
 function spanWrap(cls: string, content: string): string {
   return tag('span', content, `class="${cls}"`);
-}
-
-function truncateExcerpt(text: string): string {
-  if (text.length <= EXCERPT_MAX_LENGTH) {
-    return text;
-  }
-  return `${text.slice(0, EXCERPT_MAX_LENGTH - 3).trimEnd()}...`;
-}
-
-type JsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | JsonValue[]
-  | { [key: string]: JsonValue };
-
-// 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null'
-function kindOf(value: unknown): string {
-  if (value === null) {
-    return 'null';
-  }
-  if (Array.isArray(value)) {
-    return 'array';
-  }
-  return typeof value;
-}
-
-// The top-level entry count: object keys, array items, or 0 for a scalar root.
-function entryCount(value: unknown): number {
-  let kind = kindOf(value);
-  if (kind === 'array') {
-    return (value as unknown[]).length;
-  }
-  if (kind === 'object') {
-    return Object.keys(value as object).length;
-  }
-  return 0;
 }
 
 function leafValueHtml(value: unknown, kind: string): string {
@@ -524,51 +480,7 @@ export class JsonFileDef extends FileDef {
       lineCount: number;
     }>
   > {
-    let extension = extensionOfIdentifier(url);
-    if (extension !== '.json') {
-      throw new FileContentMismatchError(
-        `Expected .json file extension, got "${extension || 'none'}"`,
-      );
-    }
-
-    let bytesPromise: Promise<Uint8Array> | undefined;
-    let memoizedStream = async () => {
-      bytesPromise ??= byteStreamToUint8Array(await getStream());
-      return bytesPromise;
-    };
-
-    let base = await super.extractAttributes(url, memoizedStream, options);
-    let bytes = await memoizedStream();
-    let text = new TextDecoder().decode(bytes);
-    let fallbackTitle = nameWithoutExtension(base.name ?? '');
-
-    // Parse once for the structural facts; invalid JSON keeps its content and
-    // reports an empty root rather than failing the whole file.
-    let rootType: string;
-    let keyCount: number;
-    try {
-      let parsed = JSON.parse(text) as JsonValue;
-      rootType = kindOf(parsed);
-      keyCount = entryCount(parsed);
-    } catch {
-      rootType = '';
-      keyCount = 0;
-    }
-
-    return {
-      ...base,
-      title: fallbackTitle || 'Untitled JSON',
-      excerpt: truncateExcerpt(text.trim()),
-      content: text,
-      rootType,
-      keyCount,
-      // Normalize CRLF/CR to LF first so the count is the same across newline
-      // styles; a trailing newline shouldn't inflate the count, and empty
-      // content is zero lines.
-      lineCount: text
-        ? text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').length
-        : 0,
-    };
+    return extractJsonFileAttributes(url, getStream, options);
   }
 }
 

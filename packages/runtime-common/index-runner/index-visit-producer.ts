@@ -1,4 +1,5 @@
 import type { DefinitionLookup } from '../definition-lookup.ts';
+import type { ByteStream } from '../stream.ts';
 import type {
   Batch,
   Diagnostics,
@@ -8,6 +9,7 @@ import type {
   RenderResponse,
   RenderVisitResponse,
 } from '../index.ts';
+import type { LinkedCardReader } from './linked-card-reader.ts';
 import {
   renderFileForIndexing,
   type IndexVisitFileRead,
@@ -17,7 +19,8 @@ import {
 // The pass reads the file before the seam and writes rows after it, for every
 // producer alike, so a producer returns only what differs between producers.
 // The browser producer visits a file by asking the prerender server to render
-// it in a tab.
+// it in a tab. The Node producer (`node-indexer/index-visit.ts`) computes the
+// result in this process.
 //
 // A producer never writes to the database, never enqueues jobs, and never
 // reads the visited file other than through its input.
@@ -43,9 +46,16 @@ export interface IndexVisitInput {
   // may have run ahead of the visit. A producer measures the visit's
   // critical-path overhead from here.
   claimedAt: number;
+  // Opens the visited file, for a producer that needs its bytes: the text in
+  // `fileRead` can't stand in for those of a file that isn't text.
+  openFile(): Promise<ByteStream>;
   // The pass's definition lookup. The browser producer's tab looks
-  // definitions up for itself.
+  // definitions up for itself, and the Node producer reads the definitions
+  // built in Node, which it is made with.
   definitions: DefinitionLookup;
+  // Where linked cards are read. Only the Node producer reads through it, so a
+  // pass that visits files in the browser gives none.
+  links?: LinkedCardReader;
   jobInfo: JobInfo;
   // The job's priority on the tier scale in `queue.ts`.
   priority: number;

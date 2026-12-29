@@ -1,5 +1,5 @@
 import type { SerializedError } from '../error.ts';
-import type { BrokenLinkSummary } from '../index.ts';
+import type { BrokenLinkSummary, Diagnostics } from '../index.ts';
 import type { LinkCheck } from './linked-card-reader.ts';
 import {
   isPrefixForm,
@@ -30,8 +30,8 @@ export type IndexResultVerdict =
 // The intended differences between the producers. Each is reported on its
 // difference and never folded silently into a match.
 export type AllowedDifferenceCode =
-  // The Node result is `null` where a JavaScript try/catch returned fallback
-  // text.
+  // The Node result is `null`, or its search doc has no value, where a
+  // JavaScript try/catch returned fallback text.
   | 'fallback-null'
   // The same, where the browser's fallback wasn't a literal the Node producer
   // could report, so the browser's value can't be checked against it.
@@ -99,6 +99,8 @@ export type IndexResultColumn =
   | 'deps'
   | 'relationship_deps'
   | 'diagnostics.brokenLinks'
+  // The file row's frontmatter findings.
+  | 'diagnostics'
   | 'error_doc'
   | 'source_content_hash';
 
@@ -786,6 +788,13 @@ function diffJSON(
           present === null
             ? { column, path: keyPath, nullVersusAbsent: true }
             : { column, path: keyPath };
+        // The search doc leaves out a value that a formula didn't find.
+        let code = inA
+          ? fallbackCode(allowances, `${column}:${keyPath}`, present)
+          : undefined;
+        if (code) {
+          difference.code = code;
+        }
         // A JavaScript computed that returned an `undefined` read gave
         // `undefined`, which the browser leaves out, where BXL gives `null`.
         if (
@@ -814,24 +823,34 @@ function diffJSON(
   // `fallback-null`: the Node producer nulled a field where the browser's
   // JavaScript caught an error and returned fallback text. It is verified
   // only when the browser holds the very text the `catch` returns.
-  let key = `${column}:${path}`;
-  let field = `${column}:${fieldPath}`;
-  let code: AllowedDifferenceCode | undefined;
-  if (typeof a === 'string' && b === null && allowances.fallbacks.has(key)) {
-    let fallback = allowances.fallbacks.get(key);
-    code =
-      fallback === undefined
-        ? 'fallback-null-unverified'
-        : fallback === a
-          ? 'fallback-null'
-          : undefined;
-  } else if (
-    readsUndefined(allowances, field) &&
+  let code =
+    b === null ? fallbackCode(allowances, `${column}:${path}`, a) : undefined;
+  if (
+    !code &&
+    readsUndefined(allowances, `${column}:${fieldPath}`) &&
     isUndefinedReadDivergence(a, b)
   ) {
     code = 'undefined-read';
   }
   out.push(code ? { column, path, code } : { column, path });
+}
+
+// The code for a field that has no value in the Node result and `text` in the
+// browser's, when the Node producer reported a fallback there that allows it.
+function fallbackCode(
+  { fallbacks }: FieldAllowances,
+  key: string,
+  text: unknown,
+): AllowedDifferenceCode | undefined {
+  if (typeof text !== 'string' || !fallbacks.has(key)) {
+    return undefined;
+  }
+  let fallback = fallbacks.get(key);
+  return fallback === undefined
+    ? 'fallback-null-unverified'
+    : fallback === text
+      ? 'fallback-null'
+      : undefined;
 }
 
 // What a search doc holds for a link it doesn't expand.
@@ -1078,6 +1097,9 @@ export interface ComparedFileResult {
   types: string[] | null;
   displayNames: string[] | null;
   deps: string[];
+  // What the extract found wrong with the file's frontmatter, as the row's
+  // `diagnostics` hold it.
+  frontmatterDiagnostics?: Partial<Diagnostics>;
 }
 
 // Compares two producers' file rows, which must match exactly: there are no
@@ -1113,6 +1135,11 @@ export function compareFileResults(
   diff('pristine_doc', browser.resource, node.resource);
   diff('types', browser.types, node.types);
   diff('display_names', browser.displayNames, node.displayNames);
+  diff(
+    'diagnostics',
+    browser.frontmatterDiagnostics,
+    node.frontmatterDiagnostics,
+  );
   let browserDeps = new Set(browser.deps);
   let nodeDeps = new Set(node.deps);
   for (let dep of [...new Set([...browserDeps, ...nodeDeps])].sort()) {

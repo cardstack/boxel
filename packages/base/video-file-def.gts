@@ -5,7 +5,12 @@ import { MediaEncodingField } from './file-formats/metadata-fields';
 import type { FilePreviewComponent } from './file-formats/file-preview-stage';
 import { VIDEO_FAMILY_CAPTURES } from './file-formats/video-captures';
 import { VideoPreview } from './file-formats/video-preview';
-import { displayDimensions, type VideoEncoding } from './video-metadata';
+
+export {
+  videoAttributes,
+  type SerializedVideoEncoding,
+  type VideoAttributes,
+} from '@cardstack/runtime-common/file-extract/video';
 
 // The video family. Like `AudioDef` it sits directly under `FileDef` and keeps
 // its metadata off `card-api`'s import graph, so only realms holding video pay
@@ -42,59 +47,3 @@ export class VideoDef extends FileDef {
 }
 
 export default VideoDef;
-
-// A `QuantityField` as it arrives over the wire.
-interface SerializedQuantity {
-  value: number;
-  unit?: string;
-}
-
-// `MediaEncodingField`'s wire shape for a video container. Shared with audio
-// because a container holds both streams and a file with sound has facts from
-// each side to report.
-export interface SerializedVideoEncoding {
-  container?: string;
-  videoCodec?: string;
-  audioCodec?: string;
-  frameRate?: SerializedQuantity;
-}
-
-export interface VideoAttributes {
-  duration?: number;
-  width?: number;
-  height?: number;
-  encoding?: SerializedVideoEncoding;
-}
-
-// Project a container reading onto the fields, applying rotation so the stored
-// dimensions become the presented ones.
-export function videoAttributes(
-  encoding: VideoEncoding | undefined,
-): VideoAttributes {
-  if (!encoding) {
-    return {};
-  }
-  let { width, height } = displayDimensions(encoding);
-  let serialized: SerializedVideoEncoding = {
-    ...(encoding.container === undefined
-      ? {}
-      : { container: encoding.container }),
-    ...(encoding.videoCodec === undefined
-      ? {}
-      : { videoCodec: encoding.videoCodec }),
-    ...(encoding.audioCodec === undefined
-      ? {}
-      : { audioCodec: encoding.audioCodec }),
-    ...(encoding.frameRate === undefined
-      ? {}
-      : { frameRate: { value: encoding.frameRate, unit: 'fps' } }),
-  };
-  return {
-    ...(encoding.durationSeconds === undefined
-      ? {}
-      : { duration: encoding.durationSeconds }),
-    ...(width === undefined ? {} : { width }),
-    ...(height === undefined ? {} : { height }),
-    ...(Object.keys(serialized).length > 0 ? { encoding: serialized } : {}),
-  };
-}

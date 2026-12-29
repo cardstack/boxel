@@ -67,7 +67,7 @@ export const Toast: TemplateOnlyComponent<ToastSignature> = <template>
         font-weight: 600;
       }
       /* a softer ink than the title: --muted-foreground isn't a guaranteed
-         pair on --popover (4.2:1 in dark), a mix of the surface's own ink is */
+         pair on --popover, a mix of the surface's own ink is */
       .pretui-toast-msg {
         color: color-mix(
           in oklch,

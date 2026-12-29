@@ -516,6 +516,33 @@ module('Integration | pretui components', function (hooks) {
     );
   });
 
+  test('a Menu keeps its popover text color where --foreground is reset', async function (assert) {
+    let noop = () => {};
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          {{! template-lint-disable no-inline-styles }}
+          <div
+            style='--popover: rgb(0, 0, 0); --popover-foreground: rgb(255, 255, 255); --foreground: rgb(0, 0, 0)'
+          >
+            <Menu
+              @open={{true}}
+              @items={{array (hash label='Open' onSelect=noop)}}
+            >
+              <:trigger>
+                <Button>Actions</Button>
+              </:trigger>
+            </Menu>
+          </div>
+        </template>
+      },
+    );
+
+    assert
+      .dom('[data-test-pretui-menu-panel] [role="menuitem"]')
+      .hasStyle({ color: 'rgb(255, 255, 255)' });
+  });
+
   test("a destructive Menu item takes the theme's -ink in light and dark", async function (assert) {
     let noop = () => {};
     await renderComponent(
@@ -527,7 +554,12 @@ module('Integration | pretui components', function (hooks) {
                 @open={{true}}
                 @items={{array
                   (hash label='Open' onSelect=noop)
-                  (hash label='Unpublish' destructive=true onSelect=noop)
+                  (hash
+                    label='Unpublish'
+                    icon='trash-2'
+                    destructive=true
+                    onSelect=noop
+                  )
                 }}
               >
                 <:trigger>
@@ -556,6 +588,11 @@ module('Integration | pretui components', function (hooks) {
         getComputedStyle(item).color,
         getComputedStyle(probe).color,
         `${theme}: the destructive item is --destructive-ink`,
+      );
+      assert.strictEqual(
+        getComputedStyle(item.querySelector('svg')!).color,
+        getComputedStyle(probe).color,
+        `${theme}: its icon matches its text`,
       );
     }
   });

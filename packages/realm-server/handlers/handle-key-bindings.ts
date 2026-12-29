@@ -756,10 +756,11 @@ export function handleRevokeKeyBinding(args: CreateRoutesArgs): Handler {
   });
 }
 
-// `GET /_key-bindings/waiting?realm=`: the route's codec around
+// `GET /_key-bindings/waiting?realm=&automation=`: the route's codec around
 // `waitingAutomationApprovals`
 // (`realm-procedures/procedures/waiting-automation-approvals.ts`), which
-// `serve` runs. The realm is named in prefix form or as its URL.
+// `serve` runs. The realm, and the one automation asked about when there is
+// one, are named in prefix form or as URLs.
 export function waitingAutomationApprovalsCodec(
   args: Pick<CreateRoutesArgs, 'virtualNetwork'>,
 ): ServeCodec<
@@ -770,12 +771,15 @@ export function waitingAutomationApprovalsCodec(
   return {
     target: callerTarget,
     async input(ctxt) {
-      let realm = ctxt.query.realm;
+      let { realm, automation } = ctxt.query;
       return {
         realm:
           typeof realm === 'string' && realm !== ''
             ? resolved(args.virtualNetwork, realm)
             : '',
+        ...(typeof automation === 'string' && automation !== ''
+          ? { automation: resolved(args.virtualNetwork, automation) }
+          : {}),
       };
     },
     async encode(ctxt, { realm, batch }) {
