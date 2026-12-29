@@ -28,13 +28,13 @@ import {
   FittedCard,
   KanbanColumnConfigSidebar,
   KanbanPlane,
-  ContextButton,
   Menu,
   Tooltip,
   type KanbanColumnConfig,
   type KanbanPlacement,
 } from '@cardstack/boxel-ui/components';
 import { bool, cn, cssVar, eq, MenuItem } from '@cardstack/boxel-ui/helpers';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Switch } from '@cardstack/pretui/components/switch';
 
 import BookOpen from '@cardstack/boxel-icons/book-open';
@@ -226,7 +226,7 @@ class IssueIsolated extends Component<typeof Issue> {
         </div>
         <div class='header-title-row'>
           <h1 class='issue-title'><@fields.cardTitle /></h1>
-          <ContextButton
+          <IconButton
             class='sidebar-toggle'
             @icon={{if
               this.showSidebar
@@ -234,9 +234,10 @@ class IssueIsolated extends Component<typeof Issue> {
               LayoutSidebarRightExpand
             }}
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
-            @variant='ghost'
-            @isToggle={{true}}
-            @isActive={{this.showSidebar}}
+            @appearance='plain'
+            @size='l'
+            @pressed={{this.showSidebar}}
+            @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -723,7 +724,7 @@ class IssueEdit extends Component<typeof Issue> {
           >
             <@fields.summary />
           </FieldContainer>
-          <ContextButton
+          <IconButton
             class='sidebar-toggle'
             @icon={{if
               this.showSidebar
@@ -731,9 +732,10 @@ class IssueEdit extends Component<typeof Issue> {
               LayoutSidebarRightExpand
             }}
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
-            @variant='ghost'
-            @isToggle={{true}}
-            @isActive={{this.showSidebar}}
+            @appearance='plain'
+            @size='l'
+            @pressed={{this.showSidebar}}
+            @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -1486,7 +1488,7 @@ class ProjectIsolated extends Component<typeof Project> {
         </div>
         <div class='header-chips'>
           <h1 class='project-title'><@fields.cardTitle /></h1>
-          <ContextButton
+          <IconButton
             class='sidebar-toggle'
             @icon={{if
               this.showSidebar
@@ -1494,9 +1496,10 @@ class ProjectIsolated extends Component<typeof Project> {
               LayoutSidebarRightExpand
             }}
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
-            @variant='ghost'
-            @isToggle={{true}}
-            @isActive={{this.showSidebar}}
+            @appearance='plain'
+            @size='l'
+            @pressed={{this.showSidebar}}
+            @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -2033,7 +2036,7 @@ class ProjectEdit extends Component<typeof Project> {
           >
             <@fields.projectName />
           </FieldContainer>
-          <ContextButton
+          <IconButton
             class='sidebar-toggle'
             @icon={{if
               this.showSidebar
@@ -2041,9 +2044,10 @@ class ProjectEdit extends Component<typeof Project> {
               LayoutSidebarRightExpand
             }}
             @label={{if this.showSidebar 'Collapse sidebar' 'Expand sidebar'}}
-            @variant='ghost'
-            @isToggle={{true}}
-            @isActive={{this.showSidebar}}
+            @appearance='plain'
+            @size='l'
+            @pressed={{this.showSidebar}}
+            @pressedTint={{false}}
             {{on 'click' this.toggleSidebar}}
           />
         </div>
@@ -3167,9 +3171,13 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
                 <:trigger as |bindings|>
                   <Tooltip @placement='top'>
                     <:trigger>
-                      <ContextButton
+                      <IconButton
                         @icon={{ListFilter}}
                         @label='Group by'
+                        @tone='primary'
+                        @appearance='plain'
+                        @size='l'
+                        title=''
                         {{bindings}}
                       />
                     </:trigger>
@@ -3216,7 +3224,7 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
             </FieldContainer>
             <Tooltip @placement='top'>
               <:trigger>
-                <ContextButton
+                <IconButton
                   class='configure-btn'
                   @icon={{Settings}}
                   @label={{if
@@ -3224,9 +3232,11 @@ class IssueTrackerIsolated extends Component<typeof IssueTracker> {
                     'Close config sidebar'
                     'Open config sidebar'
                   }}
-                  @variant='highlight'
-                  @isToggle={{true}}
-                  @isActive={{this.isSidebarOpen}}
+                  @tone='primary'
+                  @appearance='plain'
+                  @size='l'
+                  @pressed={{this.isSidebarOpen}}
+                  title=''
                   data-test-configure-columns-btn
                   {{on 'click' this.toggleSidebar}}
                 />

@@ -15,7 +15,6 @@ import {
 import BooleanField from '@cardstack/base/boolean';
 
 import {
-  ContextButton,
   KanbanColumnConfigSidebar,
   KanbanPlane,
   Tooltip,
@@ -25,6 +24,7 @@ import type {
   KanbanPlacement,
 } from '@cardstack/boxel-ui/components';
 import { cn, eq } from '@cardstack/boxel-ui/helpers';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Switch } from '@cardstack/pretui/components/switch';
 
 import Settings from '@cardstack/boxel-icons/settings';
@@ -237,7 +237,7 @@ class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
           {{/if}}
           <Tooltip @placement='bottom'>
             <:trigger>
-              <ContextButton
+              <IconButton
                 class='configure-btn'
                 @icon={{Settings}}
                 @label={{if
@@ -245,9 +245,11 @@ class KanbanBoardIsolated extends Component<typeof KanbanBoard> {
                   'Close config sidebar'
                   'Open config sidebar'
                 }}
-                @variant='highlight'
-                @isToggle={{true}}
-                @isActive={{this.isSidebarOpen}}
+                @tone='primary'
+                @appearance='plain'
+                @size='l'
+                @pressed={{this.isSidebarOpen}}
+                title=''
                 data-test-configure-columns-btn
                 {{on 'click' this.toggleSidebar}}
               />
