@@ -57,7 +57,10 @@ import {
   Pill,
 } from '@cardstack/boxel-ui/components';
 import { eq, not } from '@cardstack/pretui/helpers';
-import { IconMinusCircle } from '@cardstack/boxel-ui/icons';
+import {
+  IconMinusCircle,
+  WarningTriangleFilled,
+} from '@cardstack/boxel-ui/icons';
 import PlusIcon from '@cardstack/boxel-icons/plus';
 import TrashIcon from '@cardstack/boxel-icons/trash-2';
 import { Button } from '@cardstack/pretui/components/button';
@@ -1034,7 +1037,7 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
             class='standing-pill no-policy'
             data-test-realm-policy-status='unread-pointer'
           >
-            <:iconLeft><AlertTriangleIcon class='pill-icon' /></:iconLeft>
+            <:iconLeft><WarningTriangleFilled class='pill-icon' /></:iconLeft>
             <:default>No policy</:default>
           </Pill>
           <p class='standing-note'>
@@ -1091,7 +1094,7 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
       .no-policy {
         --boxel-pill-background-color: color-mix(
           in oklch,
-          var(--boxel-warning-100) 22%,
+          var(--boxel-warning-200) 22%,
           var(--background, var(--boxel-light))
         );
         --boxel-pill-font-color: var(--foreground, var(--boxel-dark));

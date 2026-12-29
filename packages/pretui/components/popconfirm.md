@@ -55,11 +55,11 @@ The caller's part: put a real control in the trigger block. The contract is appl
 
 ## Theming
 
-Read directly: `--popover` and `--popover-foreground` (the bubble), `--radius-surface`, `--space-2`, `--space-3`, `--space-4`, `--font-sans`, `--text-ui-md` and `--text-ui-sm`, `--muted-foreground` (the description line), `--warning` and `--pretui-on-warning` (the mark), `--pretui-shadow-overlay`, and the enter motion pair `--pretui-dur-enter` / `--pretui-ease-enter`.
+Read directly: `--popover` and `--popover-foreground` (the bubble), `--radius-surface`, `--boxel-sp-6xs` and `--boxel-sp-2xs` (between the mark, title and description), `--space-2`, `--space-4`, `--font-sans`, `--text-ui-md` and `--text-ui-sm`, `--muted-foreground` (the description line), `--warning` and `--warning-foreground` (the mark), `--pretui-shadow-overlay`, and the enter motion pair `--pretui-dur-enter` / `--pretui-ease-enter`.
 
 One knob of its own: `--pretui-popconfirm-max-width` (default `min(280px, 100vw - 16px)`). The buttons are the kit's **Button** at size `s`, so they take the theme's control tokens through it; the confirm's color is whatever `@tone` resolves to in the theme.
 
-Entry motion is `@starting-style` (opacity plus a 0.97 scale, 180ms) with a `prefers-reduced-motion` opt-out. The 15px warning disc and its 9px glyph are fixed.
+Entry motion is `@starting-style` (opacity plus a 0.97 scale, 180ms) with a `prefers-reduced-motion` opt-out. The 16px warning triangle is fixed. It sits in line with the title, and the description goes under both.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

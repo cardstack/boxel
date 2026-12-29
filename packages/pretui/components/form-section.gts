@@ -402,6 +402,7 @@ export class FormSection
         }
         .pretui-formsection-badge[data-severity='warning'] {
           --pretui-issue-hue: var(--pretui-issue-warning, var(--warning, var(--boxel-warning)));
+          color: var(--warning-ink);
         }
         .pretui-formsection-actions {
           margin-left: auto;

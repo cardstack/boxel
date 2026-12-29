@@ -146,6 +146,9 @@ export class Chip extends Component<ChipSignature> {
           --pretui-chip-tone: var(--warning);
 
           color: var(--warning-ink);
+          /* the ring is amber like the dot; the text carries the meaning, so it
+             doesn't need the ink's contrast */
+          box-shadow: inset 0 0 0 1px var(--pretui-chip-tone);
         }
         .pretui-chip[data-tone='danger'] {
           --pretui-chip-hue: var(--destructive);

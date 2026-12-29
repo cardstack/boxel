@@ -809,7 +809,7 @@
       ]
     },
     "shared.js": {
-      "bytes": 325637,
+      "bytes": 325646,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -1503,7 +1503,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 140611,
+      "bytes": 141246,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1559,6 +1559,10 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
+          "module": "components/1fb3f482b5.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
           "module": "components/346341db8e.css"
         },
         {
@@ -1587,11 +1591,7 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/919ac9890d.css"
-        },
-        {
-          "package": "@cardstack/pretui@0.0.0",
-          "module": "components/b2e0c6c378.css"
+          "module": "components/b14585c5e2.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -1928,14 +1928,8 @@
       ]
     },
     "shell.js": {
-      "bytes": 695628,
+      "bytes": 694987,
       "modules": [
-        {
-          "package": "@cardstack/boxel-icons@0.0.0",
-          "module": "dist/@cardstack/boxel-icons/v1/icons/alert-triangle.js",
-          "sha256": "841a407c161c735a3ae4082ff8ae1c8daba023fc1ae233168eba2bcc0809ff4a",
-          "size": 894
-        },
         {
           "package": "@cardstack/boxel-icons@0.0.0",
           "module": "dist/@cardstack/boxel-icons/v1/icons/app-window.js",
@@ -2161,8 +2155,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/alert.gts",
-          "sha256": "c13a5dcec38b734c776a11c58f5f50ce09dd86510e7ad5118ffd0d7669595d08",
-          "size": 2964
+          "sha256": "5306082f2c90e36a9d325876a245ea9ea665c3c656e7a46fa6d910d31e4198a4",
+          "size": 3058
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2185,7 +2179,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/chip.gts",
-          "sha256": "9a4ab497429c8d1315f4dadd5fdf5dca34da82453a1f6f6edcb2f65294e9df35",
+          "sha256": "38b202e7be252ed52370f89d08ad1ed69d855a34ba64e32c70b626023cc94894",
           "size": 1365
         },
         {

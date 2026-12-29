@@ -236,20 +236,21 @@ export class ErrorSummary extends Component<ErrorSummarySignature> {
           align-items: center;
           gap: 7px;
           min-width: 0;
-        }
-        .pretui-error-summary-glyph {
-          flex: none;
-          --icon-color: var(--pretui-issue-hue);
-          color: var(--pretui-issue-hue);
-        }
-        .pretui-error-summary-title {
-          font-size: var(--text-ui-md, 12.5px);
-          font-weight: 600;
+          /* the glyph shares the title's color: the hue alone is too dark on
+             the dark theme's tint */
           color: color-mix(
             in oklch,
             var(--foreground) 45%,
             var(--pretui-issue-hue)
           );
+        }
+        .pretui-error-summary-glyph {
+          flex: none;
+          --icon-color: currentColor;
+        }
+        .pretui-error-summary-title {
+          font-size: var(--text-ui-md, 12.5px);
+          font-weight: 600;
         }
         .pretui-error-summary-intro {
           margin: 0;
@@ -275,6 +276,7 @@ export class ErrorSummary extends Component<ErrorSummarySignature> {
         }
         .pretui-error-summary-row[data-severity='warning'] {
           --pretui-issue-hue: var(--pretui-issue-warning, var(--warning, var(--boxel-warning)));
+          color: var(--warning-ink);
         }
         .pretui-error-summary-row[data-severity='info'] {
           --pretui-issue-hue: var(--pretui-issue-info, var(--pretui-info, var(--boxel-blue)));

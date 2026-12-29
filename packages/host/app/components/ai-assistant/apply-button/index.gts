@@ -8,7 +8,7 @@ import {
   CheckMark,
   Exclamation,
   IconX,
-  Warning,
+  WarningTriangleFilled,
 } from '@cardstack/boxel-ui/icons';
 
 export type ApplyButtonState =
@@ -54,11 +54,11 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
     {{else if (eq @state 'applied')}}
       <CheckMark width='16' height='16' />
     {{else if (eq @state 'applied-with-error')}}
-      <Warning width='16' height='16' />
+      <WarningTriangleFilled width='20' height='20' />
     {{else if (eq @state 'failed')}}
       <Exclamation width='16' height='16' />
     {{else if (eq @state 'invalid')}}
-      <Exclamation width='16' height='16' />
+      <WarningTriangleFilled width='20' height='20' />
     {{else if (eq @state 'canceled')}}
       <IconX width='10' height='10' />
     {{else if (eq @state 'preparing')}}
@@ -224,8 +224,9 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
       width: 10px;
       height: 10px;
     }
-    .state-indicator.compact.applied-with-error svg {
-      margin-top: -1px;
+    .state-indicator.compact:is(.invalid, .applied-with-error) svg {
+      width: 1rem;
+      height: 1rem;
     }
     .state-indicator.failed {
       --icon-color: var(--boxel-light);
@@ -239,9 +240,9 @@ const AiAssistantApplyButton: TemplateOnlyComponent<Signature> = <template>
     }
     .state-indicator.invalid,
     .state-indicator.applied-with-error {
-      --icon-color: var(--boxel-light);
-      background-color: var(--boxel-warning-200);
-      border-color: var(--boxel-warning-200);
+      --icon-background-color: var(--boxel-warning-200);
+      /* the triangle is its own shape, so no disc behind it */
+      background-color: transparent;
     }
 
     @keyframes spin {
