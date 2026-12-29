@@ -1542,6 +1542,25 @@ for (const [program, tags] of statementCases) {
   );
 }
 
+// A parenthesized optional path before `//` must still read back as a `try`,
+// so the mutation profile refuses it. Glued as `.image?//"x"`, the stored text
+// held the destructuring operator `?//` instead, passed the profile check, and
+// failed only when the operation ran.
+for (const syntax of ['readable', 'solidified'] as const) {
+  throws(
+    () =>
+      prepareBxlMutation('.image = ((.image?) // "x");', {
+        schema: { fields: [] },
+        targetKind: 'card',
+        syntax,
+      }),
+    (error: unknown) =>
+      error instanceof BxlMutationError &&
+      /mutation-try-banned/.test(error.message),
+    `an optional path before // is refused at prepare (${syntax})`,
+  );
+}
+
 // A plan never shares structure with the host's context object, and a host
 // that reuses that object cannot change a plan already made. The isolation
 // comes from the planner copying every value on its way into the result — the
