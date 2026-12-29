@@ -261,14 +261,13 @@ boxel:
           'recipe.gts': `
             import { contains, field, linksTo, linksToMany, CardDef } from "@cardstack/base/card-api";
             import StringField from "@cardstack/base/string";
+            import { bxl, jq } from "@cardstack/bxl";
 
             export class Chef extends CardDef {
               static displayName = 'Chef';
               @field name = contains(StringField);
               @field cardTitle = contains(StringField, {
-                computeVia: function (this: Chef) {
-                  return this.name;
-                },
+                computeVia: bxl(jq\`.name\`),
               });
             }
 
@@ -279,23 +278,20 @@ boxel:
               @field chef = linksTo(Chef);
               @field helpers = linksToMany(Chef);
               @field cardTitle = contains(StringField, {
-                computeVia: function (this: Recipe) {
-                  return 'Recipe: ' + this.name;
-                },
+                computeVia: bxl(jq\`js_add("Recipe: "; .name)\`),
               });
             }
           `,
           'person.gts': `
             import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
             import StringField from "@cardstack/base/string";
+            import { bxl, jq } from "@cardstack/bxl";
 
             export class Person extends CardDef {
               @field firstName = contains(StringField);
               @field friend = linksTo(() => Person);
               @field cardTitle = contains(StringField, {
-                computeVia: function (this: Person) {
-                  return this.firstName;
-                },
+                computeVia: bxl(jq\`.firstName\`),
               });
             }
           `,

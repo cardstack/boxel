@@ -1,7 +1,7 @@
-// Pretui — FieldError: the message line under a field, one severity glyph per issue.
+// Pretui — FieldError: the message line under a field, one per issue.
 import Component from '@glimmer/component';
-import XIcon from '@cardstack/boxel-icons/x';
 import { Token } from './token';
+import { WarningTriangle } from '../internal/warning-triangle';
 import { normalizeSeverity } from '../internal/forms-core';
 import type { FormIssue, FormSeverity } from '../internal/forms-core';
 
@@ -24,11 +24,14 @@ import type { FormIssue, FormSeverity } from '../internal/forms-core';
 // message is still read whenever the field itself is focused because
 // FormField put its id in the control's aria-describedby.
 
-const SEVERITY_GLYPHS: Record<FormSeverity, string | typeof XIcon> = {
-  // Same glyph vocabulary as Alert and Cue, so a field message and a
-  // banner about the same thing read as one system.
-  error: XIcon,
-  warning: '!',
+// Cue's glyphs. An error has none, so it stays apart from a warning or info
+// without relying on color.
+const SEVERITY_GLYPHS: Record<
+  FormSeverity,
+  string | typeof WarningTriangle | undefined
+> = {
+  error: undefined,
+  warning: WarningTriangle,
   info: 'i',
 };
 
@@ -44,10 +47,6 @@ export interface FieldErrorSignature {
     announce?: boolean;
     /** Show `issue.ruleId` as a mono Token after the message (Law 3). */
     showRuleId?: boolean;
-    /** false drops the error glyph, for a caller whose control already
-     *  shows the error. Warnings and info keep theirs, so the severities
-     *  stay apart without relying on color. */
-    glyph?: boolean;
   };
   Element: HTMLDivElement;
 }
@@ -56,10 +55,7 @@ export class FieldError extends Component<FieldErrorSignature> {
   get severity(): FormSeverity {
     return normalizeSeverity(this.args.issue?.severity);
   }
-  get glyph(): string | typeof XIcon | undefined {
-    if (this.args.glyph === false && this.severity === 'error') {
-      return undefined;
-    }
+  get glyph() {
     return SEVERITY_GLYPHS[this.severity];
   }
   get glyphText() {
@@ -87,12 +83,7 @@ export class FieldError extends Component<FieldErrorSignature> {
           class='pretui-field-error-glyph'
           aria-hidden='true'
           data-test-pretui-field-error-glyph={{this.severity}}
-        >{{#if this.glyphIcon}}<this.glyphIcon
-              class='pretui-field-error-icon'
-              width='10'
-              height='10'
-              stroke-width='3.5'
-            />{{else}}{{this.glyphText}}{{/if}}</span>
+        >{{#if this.glyphIcon}}<this.glyphIcon width='16' height='16' />{{else}}{{this.glyphText}}{{/if}}</span>
       {{/if}}
       <span class='pretui-field-error-msg'>{{@issue.message}}</span>
       {{#if this.ruleId}}
@@ -103,10 +94,9 @@ export class FieldError extends Component<FieldErrorSignature> {
       /* above Token's layer, so these win by layer order, not file order */
       @layer PretComponent, PretComposite;
       @layer PretComposite {
-        /* Law 2 — one hue in, a complete treatment out. The severity picks the
-           hue; the recipe below is written once and reads it. */
+        /* The severity picks the text's ink and, where it has a glyph, the
+           hue that fills it. */
         .pretui-field-error {
-          --pretui-issue-hue: var(--pretui-issue-error, var(--destructive));
           /* the text is the severity's -ink, as on Input's error row */
           --_issue-ink: var(--destructive-ink);
           display: flex;
@@ -128,23 +118,21 @@ export class FieldError extends Component<FieldErrorSignature> {
         }
         .pretui-field-error-glyph {
           flex: none;
-          width: 13px;
-          height: 13px;
-          margin-top: 1.5px;
+          width: 1rem;
+          height: 1rem;
           border-radius: 50%;
           display: grid;
           place-items: center;
-          font-size: 8px;
+          font-size: var(--boxel-font-size-2xs);
           font-weight: 700;
           line-height: 1;
           background: var(--pretui-issue-hue);
           color: var(--pretui-on-neutral, var(--boxel-light));
         }
-        /* the icon's width/height attributes hold it before this CSS applies;
-           here it scales with the circle */
-        .pretui-field-error-icon {
-          inline-size: 78%;
-          block-size: 78%;
+        /* the triangle is its own shape, so no disc behind it */
+        .pretui-field-error[data-severity='warning'] .pretui-field-error-glyph {
+          background: none;
+          color: var(--pretui-issue-hue);
         }
         .pretui-field-error-msg {
           min-width: 0;

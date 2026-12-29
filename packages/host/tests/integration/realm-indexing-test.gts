@@ -14,6 +14,7 @@ import {
 import DateTimeField from '@cardstack/base/datetime';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 import { md5 } from 'super-fast-md5';
@@ -2294,9 +2295,7 @@ module(`Integration | realm indexing`, function (hooks) {
       @field firstName = contains(StringField);
       @field pet = linksTo(() => PetCard);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
     }
     class Appointment extends FieldDef {
@@ -2308,9 +2307,7 @@ module(`Integration | realm indexing`, function (hooks) {
       @field firstName = contains(StringField);
       @field appointment = contains(Appointment);
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: PetCard) {
-          return this.firstName;
-        },
+        computeVia: bxl(jq`.firstName`),
       });
       @field cardDescription = contains(StringField);
       @field cardThumbnailURL = contains(StringField);
@@ -2898,17 +2895,17 @@ module(`Integration | realm indexing`, function (hooks) {
       @field email = contains(StringField);
       @field posts = contains(NumberField);
       @field fullName = contains(StringField, {
-        computeVia: function (this: Person) {
-          return `${this.firstName ?? ''} ${this.lastName ?? ''}`;
-        },
+        computeVia: bxl(
+          jq`"\(js_string(if .firstName == null then "" else .firstName end)) \(js_string(if .lastName == null then "" else .lastName end))"`,
+        ),
       });
       @field cardTitle = contains(StringField, {
-        computeVia: function (this: Person) {
-          return `${this.firstName ?? ''} ${this.lastName ?? ''}`;
-        },
+        computeVia: bxl(
+          jq`"\(js_string(if .firstName == null then "" else .firstName end)) \(js_string(if .lastName == null then "" else .lastName end))"`,
+        ),
       });
       @field cardDescription = contains(StringField, {
-        computeVia: () => 'Person',
+        computeVia: bxl(jq`"Person"`),
       });
     }
     class Post extends FieldDef {
@@ -2927,12 +2924,10 @@ module(`Integration | realm indexing`, function (hooks) {
       @field sponsors = containsMany(StringField);
       @field posts = containsMany(Post);
       @field cardDescription = contains(StringField, {
-        computeVia: function (this: Booking) {
-          return this.venue;
-        },
+        computeVia: bxl(jq`.venue`),
       });
       @field cardThumbnailURL = contains(StringField, {
-        computeVia: () => null,
+        computeVia: bxl(jq`null`),
       });
     }
     let { realm } = await setupIntegrationTestRealm({
@@ -3478,12 +3473,10 @@ module(`Integration | realm indexing`, function (hooks) {
     class Note extends FieldDef {
       @field body = contains(StringField);
       @field mentionedIds = containsMany(StringField, {
-        computeVia: function (this: Note) {
-          return (this.body ?? '')
-            .split(/\s+/)
-            .filter((word) => word.startsWith('@'))
-            .map((word) => `${testRealmURL}Pet/${word.slice(1)}`);
-        },
+        // A formula can't interpolate `testRealmURL`, so it spells it out.
+        computeVia: bxl(
+          jq`[(.body // "") | split(" ")[] | select(startswith("@")) | "http://test-realm/test/Pet/\(.[1:])"]`,
+        ),
       });
       @field mentioned = linksToMany(() => Pet, {
         query: { filter: { in: { id: '$this.mentionedIds' } } },
@@ -3560,9 +3553,7 @@ module(`Integration | realm indexing`, function (hooks) {
       static displayName = 'IssueTracker';
       @field directIssues = linksToMany(() => Issue);
       @field localCards = linksToMany(() => Issue, {
-        computeVia: function (this: IssueTracker) {
-          return this.directIssues;
-        },
+        computeVia: bxl(jq`.directIssues`),
       });
     }
     let { realm } = await setupIntegrationTestRealm({
@@ -3660,14 +3651,10 @@ module(`Integration | realm indexing`, function (hooks) {
       static displayName = 'Board';
       @field tags = linksToMany(() => Tag);
       @field activeTags = linksToMany(() => Tag, {
-        computeVia: function (this: Board) {
-          return this.tags;
-        },
+        computeVia: bxl(jq`.tags`),
       });
       @field primaryTag = linksTo(() => Tag, {
-        computeVia: function (this: Board) {
-          return this.tags[0];
-        },
+        computeVia: bxl(jq`js_index(.tags; 0)`),
       });
     }
     let { realm } = await setupIntegrationTestRealm({
@@ -3740,19 +3727,15 @@ module(`Integration | realm indexing`, function (hooks) {
       @field project = linksTo(() => Project);
       @field directIssues = linksToMany(() => Issue);
       @field localCards = linksToMany(() => Issue, {
-        computeVia: function (this: IssueTracker) {
-          return this.directIssues;
-        },
+        computeVia: bxl(jq`.directIssues`),
       });
       @field cards = linksToMany(() => Issue, {
-        computeVia: function (this: IssueTracker) {
-          return this.project?.issues;
-        },
+        computeVia: bxl(
+          jq`if .project.issues == null then [] else .project.issues end`,
+        ),
       });
       @field cardCount = contains(NumberField, {
-        computeVia: function (this: IssueTracker) {
-          return this.cards.length;
-        },
+        computeVia: bxl(jq`js_length(.cards)`),
       });
     }
     let { realm } = await setupIntegrationTestRealm({
@@ -3878,9 +3861,7 @@ module(`Integration | realm indexing`, function (hooks) {
       // field decorator runs, so the target must already exist.
       @field rawIds = containsMany(StringField);
       @field mentionedIds = containsMany(StringField, {
-        computeVia: function (this: Note) {
-          return this.rawIds ?? [];
-        },
+        computeVia: bxl(jq`if .rawIds == null then [] else .rawIds end`),
       });
       // Targets CardDef, not a realm-local class: a cross-realm reference
       // points at a card whose type module lives in that other realm, so a

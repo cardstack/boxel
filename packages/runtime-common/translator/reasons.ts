@@ -69,7 +69,7 @@ export const TRANSLATOR_REASONS = {
   'nullable-separator':
     "`join` is given a separator that may be `null` or `undefined`, which JavaScript tells apart and BXL does not; `separator ?? ','` translates.",
   mutation:
-    "The body changes something other than a variable of its own: it assigns to a property, a constant, or a variable from inside a callback, deletes, pushes to a list something else may hold, sorts in place a list it didn't just build, or declares a `var` inside a block. `++` and `--` on a value that may not be a number count too. `[...list].sort()` translates.",
+    "The body changes something other than a variable of its own: it assigns to a constant, to a variable from inside a callback, or to a property other than one of a compound value it fills in and returns, deletes, pushes to a list something else may hold, sorts or reverses in place a list it didn't just build, or declares a `var` inside a block. `++` and `--` on a value that may not be a number count too. `[...list].sort()` and `[...list].reverse()` translate.",
   loop: 'The body has a loop other than `for…of` or `forEach`, or leaves one early with `return` or `break`, or uses `break` or a labeled `continue` elsewhere than at the end of a `switch` case.',
   'try-catch':
     'A `try` has a `finally` or a `catch` that does more than return a value, or its block can throw and either would not give `null` there or the `catch` returns something other than text or `null`.',

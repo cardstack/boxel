@@ -1,67 +1,81 @@
-// Pretui — PhoneInput: boxel-ui's formatted phone field in Pretui cloth.
-import Component from '@glimmer/component';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import { PhoneInput as BoxelPhoneInput } from '@cardstack/boxel-ui/components';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import type { NormalizePhoneFormatResult } from '@cardstack/boxel-ui/helpers';
-import { emit, firstDefined } from '../pretui-primitives';
-import type { ControlAliasArgs } from '../pretui-primitives';
-import { TYPED_FONT } from '../internal/extras';
-import { BoxelInputDress } from '../internal/boxel-input-dress';
+// Pretui — PhoneInput: a phone field that reports E.164 numbers.
+import { getAsYouType, parsePhoneNumber } from 'awesome-phonenumber';
+import { FieldDress } from '../internal/field-dress';
+import { TextControl } from '../internal/text-control';
+import { ValidatedControl } from '../internal/validated-control';
+import type {
+  EntryCheck,
+  ValidatedControlSignature,
+} from '../internal/validated-control';
 
-// Same wrap as EmailInput: boxel-ui's awesome-phonenumber machinery
-// (as-you-type formatting, E.164 normalization, region validation) intact,
-// Pretui cloth via the token channel. onChange's NormalizePhoneFormatResult
-// collapses to @onValidation(errorMessage | null); @onInput receives the
-// sanitized value boxel emits (E.164 when valid, trimmed digits otherwise).
+export type PhoneInputSignature = ValidatedControlSignature;
 
-export interface PhoneInputSignature {
-  Args: ControlAliasArgs & {
-    value?: string;
-    placeholder?: string;
-    disabled?: boolean;
-    required?: boolean;
-    controlId?: string;
-    onInput?: (value: string) => void;
-    onValidation?: (error: string | null) => void;
-  };
-  Element: HTMLDivElement;
-}
+// The region a number without a leading "+" is read in.
+const REGION = 'US';
 
-export class PhoneInput extends Component<PhoneInputSignature> {
-  get boxelValue() {
-    return this.args.value ?? null;
+export class PhoneInput extends ValidatedControl {
+  protected check(entry: string): EntryCheck {
+    let text = entry.trim();
+    if (!text) {
+      return {
+        value: '',
+        display: '',
+        error: this.required ? 'Enter a phone number' : null,
+      };
+    }
+
+    let hasCountryCode = text.startsWith('+');
+    let digits = text.replace(/\D/g, '');
+    let value = hasCountryCode ? `+${digits}` : digits;
+    let parsed = hasCountryCode
+      ? parsePhoneNumber(value)
+      : parsePhoneNumber(value, { regionCode: REGION });
+    if (parsed.valid) {
+      let { e164, international } = parsed.number;
+      return { value: e164, display: international, error: null };
+    }
+
+    let error =
+      'Enter a valid phone number. Numbers with a country code must start with "+"';
+    if (!digits) {
+      return { value: text, display: text, error };
+    }
+    if (parsed.possibility === 'too-short') {
+      error = 'Phone number is too short. Check for missing digits';
+    } else if (parsed.possibility === 'too-long') {
+      error = 'Phone number is too long. Check for extra digits';
+    } else if (
+      parsed.possibility === 'invalid-country-code' &&
+      hasCountryCode
+    ) {
+      error = 'Enter a valid country calling code';
+    }
+    return { value, display: getAsYouType(REGION).reset(value), error };
   }
-  get disabled() {
-    return firstDefined(this.args.disabled, this.args.isDisabled);
-  }
-  get required() {
-    return firstDefined(this.args.required, this.args.isRequired);
-  }
-  handleChange = (
-    value: string | null,
-    validation: NormalizePhoneFormatResult | null,
-    _ev: Event,
-  ) => {
-    emit(
-      [this.args.onInput, this.args.onChange, this.args.onValueChange],
-      value ?? '',
-    );
-    this.args.onValidation?.(
-      validation && !validation.ok ? validation.error.message : null,
-    );
-  };
   <template>
-    <BoxelInputDress data-test-pretui-phone-input ...attributes>
-      <BoxelPhoneInput
-        @value={{this.boxelValue}}
-        @onChange={{this.handleChange}}
-        @placeholder={{@placeholder}}
+    <FieldDress
+      @invalid={{this.invalid}}
+      @disabled={{this.disabled}}
+      @errorMessage={{this.errorMessage}}
+      @announceErrors={{true}}
+      data-state={{this.state}}
+      data-test-pretui-phone-input
+      as |field|
+    >
+      <TextControl
+        @id={{@controlId}}
+        @type='tel'
+        @value={{this.entry}}
+        @placeholder={{if @placeholder @placeholder 'Enter phone'}}
         @disabled={{this.disabled}}
         @required={{this.required}}
-        id={{@controlId}}
-        style={{TYPED_FONT}}
+        @field={{field}}
+        @describedBy={{@describedBy}}
+        @onInput={{this.handleInput}}
+        @onBlur={{this.handleBlur}}
+        {{this.followValue @value}}
+        ...attributes
       />
-    </BoxelInputDress>
+    </FieldDress>
   </template>
 }

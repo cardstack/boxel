@@ -275,6 +275,7 @@ module('Integration | tools | check-correctness', function (hooks) {
             @field name = contains(StringField);
             @field hasError = contains(BooleanField);
             @field boom = contains(StringField, {
+              // @js-compute-fixture: it throws, and a formula gives null instead of an error
               computeVia: function (this: Pet) {
                 if (this.hasError) {
                   throw new Error('Name cannot be "Bill"');
