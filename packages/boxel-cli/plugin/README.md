@@ -89,6 +89,7 @@ Hand-authored / generated from the Commander tree by `pnpm build:plugin`. These 
 | `/boxel-cli:realm-sync`           | `boxel realm sync/watch/push/pull/create/remove/list` — moving files between local disk and a realm.                            |
 | `/boxel-cli:realm-history`        | `boxel realm history/show/revert/wait-for-ready/cancel-indexing` — a realm's revisions, undoing changes, and steering indexing. |
 | `/boxel-cli:file-ops`             | `boxel file read/write/list/delete/lint/touch` — single-file operations against a realm.                                        |
+| `/boxel-cli:runner-calls`         | The `boxel` command for each `realm.*` call the Boxel skills show in scripts, and how it behaves differently.                   |
 | `/boxel-cli:search`               | `boxel search` — federated search across realms.                                                                                |
 | `/boxel-cli:profile`              | `boxel profile list/add/switch/remove/migrate` — managing realm-server credentials.                                             |
 | `/boxel-cli:browser-sign-in`      | `boxel browse` — signing a browser in as a profile, including hosts on local or custom origins.                                 |
@@ -123,7 +124,7 @@ While the npm version is on 0.x, a breaking change bumps the minor over the last
 Each version file only bumps if the PR touched its surface:
 
 - **`package.json` (npm)** bumps if the PR touched `src/`, `api.ts`, `scripts/build.ts`, or `package.json`.
-- **`plugin.json`** bumps if the PR touched `plugin/` or `scripts/build-plugin.ts`, **or if the on-`main` regen step produced a diff in `plugin/skills/`** (e.g. a new CLI command added in `src/` triggers a synopsis regen, which counts as a plugin-surface change).
+- **`plugin.json`** bumps if the PR touched `plugin/`, `scripts/build-plugin.ts` or `scripts/runner-map.ts`, **or if the on-`main` regen step produced a diff in `plugin/skills/`** (e.g. a new CLI command added in `src/` triggers a synopsis regen, which counts as a plugin-surface change).
 
 | Change                                                              | `package.json` | `plugin.json`                       |
 | ------------------------------------------------------------------- | -------------- | ----------------------------------- |

@@ -56,6 +56,18 @@ A profile must be active. If `boxel profile list` shows none, the user has to ru
 
 Reconcile with `boxel realm sync …`, or rerun the push with `--force` to replace the realm's copies. For a file the realm deleted, delete the local copy to accept the deletion. Push also stops with exit 1, uploading nothing, when it can't read the realm's modification times: retry, since without them it can't tell which files changed on the realm. A directory with no manifest (never pulled, or populated by `git clone`) can't tell the two kinds of change apart, so push uploads every file there and replaces what the realm has.
 
+## After you write
+
+- `boxel realm push` has saved every file it uploaded when it exits 0. Never push again because a check failed or is pending: a second push of the same files changes nothing.
+- The realm doesn't lint what you push. Before pushing a `.gts` or `.ts`, run `boxel file lint <path> --realm <realm-url> --file <local-file> --fix` on it, which fixes what it can in the local file, then fix what it still reports.
+- Check the push: run `boxel realm wait-for-ready --realm <realm-url>`, then `boxel realm indexing-errors --realm <realm-url>`. A push names no write to check, so the list covers the whole realm, older errors included: look for the files you pushed and the cards that use them.
+- Neither command reports an index job that was cancelled or gave up, so both can pass when the push's own index job failed. If a pushed card doesn't show up in `boxel search`, its index job may have failed.
+- `wait-for-ready` exits 1 at once when the realm's first index failed, with the reason. Waiting longer won't help: show the user the reason.
+- On errors, fix the files locally, push again, and check again. After three rounds, stop and show the user what remains.
+- A `.gts` change reindexes every card of that type and everything that imports it, so its check takes longer and errors can appear on cards you didn't touch.
+- Search can miss what you just pushed. Run `boxel realm wait-for-ready` before `boxel search`.
+- To check one file you change, write it with `boxel file write` instead, which can check that one write; see `/boxel-cli:file-ops`.
+
 ## Pushing without realm events (`--no-realm-events`)
 
 Every write to a realm normally broadcasts realm events to each session room subscribed to it. Open tabs use them to show that the realm is indexing, then reload the changed cards, modules and live searches. `push --no-realm-events` marks each write it sends so the realm server announces none of them. The files are still written and indexed, and the server's caches are still invalidated. Open tabs just aren't told, so they pick the new content up on their next page load.
