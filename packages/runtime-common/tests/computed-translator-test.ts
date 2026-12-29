@@ -4387,6 +4387,22 @@ const undefinedWhen: Record<
     input: {},
     when: ['pets'],
   },
+  'a reversed copy of an optional list': {
+    source: 'function () { return this.pets?.slice().reverse(); }',
+    input: {},
+    when: ['pets'],
+  },
+  'the first variable of a list that has a value': {
+    source:
+      'function () { let main; if (this.friend) { main = this.friend; } return [main].filter(Boolean)[0]; }',
+    input: {},
+    when: true,
+  },
+  'a test of whether an empty field is a list': {
+    source: 'function () { return Array.isArray(this.pets); }',
+    input: {},
+    when: undefined,
+  },
   'an item found in a list': {
     source: 'function () { return this.prices.find((price) => price.main); }',
     input: { prices: [] },
