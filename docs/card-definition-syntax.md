@@ -597,7 +597,7 @@ export class Order extends CardDef {
 
 `computeVia` is a BXL formula. A JavaScript function is rejected, and so is the name of a function or of a formula kept in a constant.
 
-From stage 2 on, lint reports every JavaScript function. The realm server first tries to translate the function to BXL, and can still index the definition in Node when that works. Don't rely on it: many functions don't translate, and a small edit can turn one that does into one that doesn't.
+Where lint checks definition syntax, it reports every JavaScript function, even one the realm server can translate to BXL. Don't rely on the translation: many functions don't translate, and a small edit can turn one that does into one that doesn't.
 
 **Allowed**
 
