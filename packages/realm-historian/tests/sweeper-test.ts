@@ -21,7 +21,12 @@ import {
   runGit,
   writeSizeOnlyEntry,
 } from '../src/repo-format.ts';
-import { sweepKind, walkRealm, type RecordedPath } from '../src/sweeper.ts';
+import {
+  STALE_READ_ATTEMPTS,
+  sweepKind,
+  walkRealm,
+  type RecordedPath,
+} from '../src/sweeper.ts';
 import { backfillKind } from '../src/backfill.ts';
 import type { RecordedRealm } from '../src/realms.ts';
 import {
@@ -29,6 +34,7 @@ import {
   insertRealm,
   setCursor,
   setupTestDatabase,
+  staleReadsAt,
   type TestRealm,
 } from './helpers.ts';
 
@@ -126,6 +132,43 @@ module('sweeper: walking a realm', (hooks) => {
         ]),
       ),
       { 'changed.json': BLOB_MODE, 'deleted.json': null, gone: null },
+    );
+  });
+
+  test('a file another client replaces during every read is left as recorded, not read as deleted, and one replaced once is read again', async (assert) => {
+    await write('busy.json', '{"v":2}');
+    await write('settled.json', '{"v":2}');
+    let restoreBusy = staleReadsAt(
+      join(realmDir, 'busy.json'),
+      STALE_READ_ATTEMPTS,
+    );
+    let restoreSettled = staleReadsAt(join(realmDir, 'settled.json'), 1);
+    let walk;
+    try {
+      walk = await walkRealm({
+        directory: realmDir,
+        store,
+        recorded: new Map([
+          ['busy.json', recordedAs('{"v":1}')],
+          ['settled.json', recordedAs('{"v":1}')],
+        ]),
+      });
+    } finally {
+      restoreSettled();
+      restoreBusy();
+    }
+    assert.deepEqual(
+      Object.fromEntries(
+        [...walk.changes].map(([path, change]) => [
+          path,
+          change.entry?.mode ?? null,
+        ]),
+      ),
+      { 'settled.json': BLOB_MODE },
+    );
+    assert.strictEqual(
+      walk.changes.get('settled.json')?.fingerprint,
+      computeContentHash(Buffer.from('{"v":2}')),
     );
   });
 

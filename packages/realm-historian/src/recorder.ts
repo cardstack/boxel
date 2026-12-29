@@ -15,7 +15,10 @@
 //    An appended change is read only up to the event's `size`, the bytes that
 //    write left. An appended change to a file above the size threshold is not
 //    read: it becomes a size-only entry, from the size and fingerprint the
-//    event carries.
+//    event carries. The read corrects for the NFS client's caches
+//    (`readRealmPath`): a file another write renamed over while it was read
+//    is read again, and a path its event added or modified that reads as
+//    missing is read again once its directories are revalidated.
 // 2. Check. The captured bytes' fingerprint is compared with the event's
 //    `contentHash`. A mismatch means a newer write replaced the path before it
 //    was captured. It is settled when the group closes, since a later event in
@@ -119,7 +122,6 @@
 // whether or not the realm has events in hand, and reaches the queue only
 // through a sweep it asks for.
 
-import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
   CONTENT_HASH_WHOLE_LIMIT_BYTES,
@@ -185,6 +187,7 @@ import { reconcileRealm } from './reconciler.ts';
 import { emitRealmHistory, msSince } from './telemetry.ts';
 import {
   readRealmFile,
+  STALE_READ_ATTEMPTS,
   walkRealm,
   type RecordedPath,
   type SweptChange,
@@ -1101,13 +1104,30 @@ export class Recorder implements ManagedRecorder {
         capturedAt,
       };
     }
-    let bytes = await readRealmFile(
-      join(this.#options.realm.directory, path),
-      appendedBytes,
-    );
-    if (bytes === null) {
-      return { path, status, entry: null, matched: status === 'D', capturedAt };
+    // A path its event added or modified should be there: one that reads as
+    // missing is read again once its directories are revalidated.
+    let read = await readRealmFile(this.#options.realm.directory, path, {
+      limit: appendedBytes,
+      revalidateMissing: status !== 'D',
+    });
+    if (read.status === 'replaced') {
+      // Another write renamed a newer file over the path during every
+      // attempt, so this write is superseded, and the newer one is captured
+      // from its own event.
+      log.warn(
+        `${path} of ${this.#options.realm.url} was replaced during each of ${STALE_READ_ATTEMPTS} reads; recording its write as superseded`,
+      );
     }
+    if (read.status !== 'read') {
+      return {
+        path,
+        status,
+        entry: null,
+        matched: read.status === 'missing' && status === 'D',
+        capturedAt,
+      };
+    }
+    let bytes = read.value;
     let fingerprint = computeContentHash(bytes);
     let { id } = await this.#store.writeBlob(bytes);
     return {

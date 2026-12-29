@@ -94,6 +94,10 @@ MUST make the file system revalidate the path's parent directory, for example
 by opening it, and read the path again before it records the path as absent.
 It MUST NOT rely on waiting out the client's cache, whose lifetime the mount
 decides (§4).
+When opening, reading or checking a path fails with `ESTALE`, because another
+client renamed a newer file over it, the recorder MUST open the path and read
+it again rather than stall the realm. When every attempt fails that way, it
+MUST record the path as superseded, since a newer write replaced it (§4).
 It MUST check the captured bytes against the event's `content-hash.ts`
 fingerprint. When they don't match and a newer event for the path exists, it
 MUST record the path as superseded, never under the earlier write's author.
@@ -168,7 +172,8 @@ outage. The realm server stays the only authorization point for history.
 
 Recording after the fact rests on three properties of a shared NFS file
 system: a file opened after its event shows that write or a later one, unless
-the client has cached the path as missing (§4), a reader survives a repack on
+the client has cached the path as missing or another client renames a file
+over it while it is read (§4), a reader survives a repack on
 another host, and a task that has lost its lease can't record an event twice. In December 2026 they were tested on staging,
 with realm-historian and the realm server on separate hosts sharing EFS. The
 mounts were NFS 4.1 through the EFS TLS helper with no attribute-cache
@@ -276,6 +281,17 @@ requirement on how a deployment mounts its file system. Requiring
 correctness rule in each deployment's infrastructure, outside the code and
 its tests.
 
+A read of an open file fails with `ESTALE` once another NFS client renames a
+newer file over it, and the open, or the stat after it, can fail the same
+way. In Gate 2's staging load runs in December 2026, an unhandled `ESTALE`
+stalled 3 of 6 recorded realms with contended writes to one path, and 4 of 6
+without them: under live load, while capturing a backlog after an outage,
+and minutes after maintenance. A stalled realm recorded nothing until someone
+reset it. Capture reads such a path again (§1.5), which shows the newer write
+or a later one, so the earlier write is recorded as superseded and the newer
+one from its own event. A sweep that meets the same leaves the path as
+recorded, for its event or the next sweep.
+
 A reader on another host can see a new HEAD before the objects it names. On
 staging this happened twice in 1,324 rounds, 0.3–0.4 s after the commit, and
 the next read 7 s later was clean. realm-historian makes each object durable
@@ -302,6 +318,7 @@ amend ADR 034 §1.7.
 - #6825–#6837, the Deck stack with `deckd`, kept unmerged as reference
   material; #6834 commits every save to history.
 - Luke Melia, December 2026: the capture fingerprint risk accepted.
+- Gate 2's staging load runs, December 2026: the realms `ESTALE` stalled.
 
 ## 6. Remediation
 

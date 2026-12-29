@@ -1,6 +1,9 @@
 // Each test module gets its own migrated database on the Postgres the `PG*`
 // variables name, created before each test and dropped after it.
 
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { dirname } from 'node:path';
 import { PgAdapter } from '@cardstack/postgres';
 import {
   dbAdapterQuerier,
@@ -269,4 +272,75 @@ export async function waitUntil(
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Replaces `open` from `node:fs/promises` for every module, until the
+// returned function restores what it replaced. Restore in the reverse order
+// of replacing.
+function replaceOpen(
+  replacement: (original: typeof fsPromises.open) => typeof fsPromises.open,
+): () => void {
+  let original = fsPromises.open;
+  fsPromises.open = replacement(original);
+  syncBuiltinESMExports();
+  return () => {
+    fsPromises.open = original;
+    syncBuiltinESMExports();
+  };
+}
+
+function fileSystemError(code: string, syscall: string, path: string): Error {
+  return Object.assign(new Error(`${code}: ${syscall} '${path}'`), {
+    code,
+    syscall,
+    path,
+  });
+}
+
+// Makes the next `times` reads of a file opened at `path` fail with
+// `ESTALE`, as an NFS client's read of an open file does once another client
+// renames a file over it. `beforeEach` runs before each failure, to make that
+// rename.
+export function staleReadsAt(
+  path: string,
+  times: number,
+  beforeEach?: () => Promise<void>,
+): () => void {
+  let left = times;
+  return replaceOpen(
+    (original) =>
+      (async (...args: Parameters<typeof original>) => {
+        let handle = await original(...args);
+        if (args[0] === path) {
+          let read = handle.read.bind(handle);
+          handle.read = (async (...readArgs: unknown[]) => {
+            if (left > 0) {
+              left--;
+              await beforeEach?.();
+              throw fileSystemError('ESTALE', 'read', path);
+            }
+            return await (read as (...a: unknown[]) => unknown)(...readArgs);
+          }) as typeof handle.read;
+        }
+        return handle;
+      }) as typeof original,
+  );
+}
+
+// Makes `path` open as missing, as an NFS client that has cached it as
+// missing does (`lookupcache=all`), until its parent directory is opened,
+// which makes the client revalidate the directory.
+export function cachedAsMissing(path: string): () => void {
+  let cached = true;
+  return replaceOpen(
+    (original) =>
+      (async (...args: Parameters<typeof original>) => {
+        if (args[0] === dirname(path)) {
+          cached = false;
+        } else if (args[0] === path && cached) {
+          throw fileSystemError('ENOENT', 'open', path);
+        }
+        return await original(...args);
+      }) as typeof original,
+  );
 }
