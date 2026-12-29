@@ -144,16 +144,16 @@ function makeCardsGrid(): Record<string, Record<string, unknown>> {
 }
 
 // The realm-index card under test. Pass `board`/`cardsGrid: false` to omit the
-// link and exercise the empty states.
+// link and exercise the empty states, or `name` to set the card's own name.
 function makeRealmIndex(
-  opts: { board?: boolean; cardsGrid?: boolean } = {},
+  opts: { board?: boolean; cardsGrid?: boolean; name?: string } = {},
 ): Record<string, Record<string, unknown>> {
-  let { board = true, cardsGrid = true } = opts;
+  let { board = true, cardsGrid = true, name } = opts;
   return {
     'overview.json': {
       data: {
         type: 'card',
-        attributes: {},
+        attributes: name === undefined ? {} : { cardInfo: { name } },
         relationships: {
           ...(board ? { board: { links: { self: boardId } } } : {}),
           ...(cardsGrid ? { cardsGrid: { links: { self: cardsGridId } } } : {}),
@@ -320,7 +320,7 @@ export function runTests() {
           mockMatrixUtils,
           contents: {
             ...SYSTEM_CARD_FIXTURE_CONTENTS,
-            ...makeRealmIndex({ board: false, cardsGrid: false }),
+            ...makeRealmIndex({ board: false, cardsGrid: false, name: '' }),
           },
         });
       });
@@ -332,6 +332,12 @@ export function runTests() {
         await waitFor('[data-test-setup-steps]');
 
         assert
+          .dom('[data-test-dashboard-title]')
+          .hasText(
+            'Unnamed Workspace',
+            'a dashboard whose name was cleared is titled with the realm name',
+          );
+        assert
           .dom('[data-test-setup-steps]')
           .exists('the setup roadmap is shown while no project exists');
         assert
@@ -341,13 +347,13 @@ export function runTests() {
           .dom('[data-test-setup-step="active"]')
           .exists('one step is marked active');
 
-        await click('[data-test-tab-label="Board"]');
+        await click('[data-test-pretui-tab="board"]');
         await waitFor('[data-test-board-empty]');
         assert
           .dom('[data-test-board-empty]')
           .containsText('No board yet', 'board empty state is shown');
 
-        await click('[data-test-tab-label="Artifacts"]');
+        await click('[data-test-pretui-tab="artifacts"]');
         await waitFor('[data-test-artifacts-empty]');
         assert
           .dom('[data-test-artifacts-empty]')

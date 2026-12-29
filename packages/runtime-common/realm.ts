@@ -5862,6 +5862,9 @@ export class Realm {
   #compileLog = logger('realm:transpile');
   #updateItems: UpdateItem[] = [];
   #flushUpdateEvents: Promise<void> | undefined;
+  // Set when the realm is unmounted. The file watcher's changes still queued
+  // then are dropped, since nothing serves the realm any more.
+  #unsubscribed = false;
   #recentWrites: Map<string, number> = new Map();
   #realmSecretSeed: string;
   #disableModuleCaching = false;
@@ -29245,7 +29248,16 @@ export class Realm {
             `failed to mint a loader epoch for ${this.url} after an external edit to ${tracked.url.href}; its index pass's definition phase drops its definitions again before other writes stage: ${stringifyErrorForLog(err)}`,
           );
         }
-        await this.#definitionLookup.invalidate(tracked.url.href);
+        // Caught like the mint above: the watcher doesn't await this
+        // callback, so a rejection here would end the process.
+        try {
+          await this.#definitionLookup.invalidate(tracked.url.href);
+        } catch (err: unknown) {
+          this.#modulesWithStaleDefinitions.add(tracked.url.href);
+          this.#log.error(
+            `failed to drop the definitions of ${tracked.url.href} after an external edit; its index pass's definition phase drops them again: ${stringifyErrorForLog(err)}`,
+          );
+        }
       }
 
       this.broadcastRealmEvent({
@@ -29270,28 +29282,71 @@ export class Realm {
   }
 
   unsubscribe() {
+    this.#unsubscribed = true;
+    this.#updateItems = [];
     this.#adapter.unsubscribe();
   }
 
-  private async drainUpdates() {
-    await this.#flushUpdateEvents;
-    let itemsDrained: () => void;
-    this.#flushUpdateEvents = new Promise((res) => (itemsDrained = res));
+  // Indexes the file watcher's queued changes, one at a time. The watcher
+  // calls it without awaiting it, so it must never reject: a rejection there
+  // is unhandled and ends the realm server's process, taking every other
+  // realm it serves down too. A change that fails to index is logged against
+  // the realm and the rest go on. A realm deleted while its changes wait,
+  // whose deletion removed the files the watcher reports, drops them.
+  //
+  // Each drain is chained behind the one before it, so `flushUpdateEvents()`
+  // resolves only once every queued change has been indexed.
+  private drainUpdates() {
+    this.#flushUpdateEvents = (
+      this.#flushUpdateEvents ?? Promise.resolve()
+    ).then(() => this.#drainQueuedUpdates());
+  }
+
+  async #drainQueuedUpdates() {
     let items = [...this.#updateItems];
     this.#updateItems = [];
     for (let { operation, url } of items) {
-      this.sendIndexInitiationEvent(url.href);
-      let { invalidations, generation, invalidatedTypes, sharedPass } =
-        await this.updateIndexAndCollectInvalidations([
-          { url, operation: operation === 'removed' ? 'delete' : 'update' },
-        ]);
-      this.broadcastIncrementalInvalidationEvent(invalidations, {
-        generation,
-        invalidatedTypes,
-        passes: [sharedPass],
-      });
+      if (this.#unsubscribed) {
+        break;
+      }
+      try {
+        this.sendIndexInitiationEvent(url.href);
+        let { invalidations, generation, invalidatedTypes, sharedPass } =
+          await this.updateIndexAndCollectInvalidations([
+            { url, operation: operation === 'removed' ? 'delete' : 'update' },
+          ]);
+        this.broadcastIncrementalInvalidationEvent(invalidations, {
+          generation,
+          invalidatedTypes,
+          passes: [sharedPass],
+        });
+      } catch (err: unknown) {
+        if (await this.#wasDeleted()) {
+          this.#log.info(
+            `${this.url} was deleted while the file watcher's changes to it waited to be indexed, so they are dropped`,
+          );
+          this.#updateItems = [];
+          break;
+        }
+        this.#log.error(
+          `failed to index the change to ${url.href} the file watcher reported in ${this.url}: ${stringifyErrorForLog(err)}`,
+        );
+      }
     }
-    itemsDrained!();
+  }
+
+  // Deleting a realm deletes its permission rows, and a realm that exists
+  // always has its owner's. A check that fails counts as not deleted.
+  async #wasDeleted(): Promise<boolean> {
+    try {
+      let permissions = await fetchRealmPermissions(
+        this.#dbAdapter,
+        new URL(this.url),
+      );
+      return Object.keys(permissions).length === 0;
+    } catch {
+      return false;
+    }
   }
 
   private sendIndexInitiationEvent(updatedFile: string) {

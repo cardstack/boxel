@@ -65,6 +65,7 @@ import { createMediaCacheAdapterFromEnv } from './media-cache/index.ts';
 import { finalizeChildReservationAsFailure } from './lib/finalize-child-fatal-failure.ts';
 import { receiveSecretsKeyring } from './lib/secrets-at-rest/index.ts';
 import { initIndexerVersion } from './lib/indexer-version.ts';
+import { sizeLimitsFromEnv } from './lib/size-limits.ts';
 import { getInstanceId } from './lib/instance-id.ts';
 import { lookupPlatformIconModuleIR } from './lib/platform-icon-modules.ts';
 import { matrixServerNameFromEnv } from './utils/matrix-server-name.ts';
@@ -96,10 +97,14 @@ enableIndexPassHandoff(process.env.INDEX_PASS_HANDOFF === 'true');
 // `shadow_index` job. The jobs run only on shadow-index workers
 // (`--shadowIndexCount` on the worker manager).
 enableShadowIndex(process.env.SHADOW_INDEX === 'true');
-// Whether `shadow_index` jobs also build the Node indexer's definition
-// entries, and compare them with those a prerender tab builds, off unless the
-// environment sets `SHADOW_DEFINITIONS=true`.
+// Whether `shadow_index` jobs run the Node indexer: build its definition
+// entries, compare them with those a prerender tab builds, and compare the rows
+// it computes with the committed ones. Off unless the environment sets
+// `SHADOW_DEFINITIONS=true`.
 const SHADOW_DEFINITIONS = process.env.SHADOW_DEFINITIONS === 'true';
+// Where the environment's host loads its icon modules from, which is how a
+// row's `deps` name them.
+const ICONS_URL = process.env.ICONS_URL;
 
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {
@@ -188,6 +193,13 @@ log.info(
       : ''
   }`,
 );
+let runsNodeIndexer = SHADOW_DEFINITIONS && shadowIndexOnly;
+if (runsNodeIndexer && !ICONS_URL) {
+  log.error(
+    `The ICONS_URL environment variable is not set. The Node indexer needs the host's icons URL to compute a row's deps`,
+  );
+  process.exit(-1);
+}
 initIndexerVersion();
 
 let prerenderer = createRemotePrerenderer(prerendererUrl);
@@ -349,18 +361,24 @@ let autoMigrate = migrateDB || undefined;
     meteredCharges: meteredChargesFor(dbAdapter),
     oauthProviderCleanup: () => deleteExpiredOAuthProviderRows(dbAdapter),
     aiBatchSettlement: aiBatchSettlementFor(dbAdapter),
-    createNodeDefinitions:
-      SHADOW_DEFINITIONS && shadowIndexOnly
-        ? ({ getAuthedFetch }) =>
-            new NodeDefinitions({
-              dbAdapter,
-              virtualNetwork,
-              matrixServerName: matrixServerNameFromEnv(),
-              getAuthedFetch,
-              indexerVersion: indexerVersion(),
-              lookupIconModuleIR: lookupPlatformIconModuleIR,
-            })
+    nodeVisitSettings:
+      runsNodeIndexer && ICONS_URL
+        ? {
+            iconsURL: ICONS_URL.replace(/\/$/, ''),
+            fileSizeLimitBytes: sizeLimitsFromEnv().file,
+          }
         : undefined,
+    createNodeDefinitions: runsNodeIndexer
+      ? ({ getAuthedFetch }) =>
+          new NodeDefinitions({
+            dbAdapter,
+            virtualNetwork,
+            matrixServerName: matrixServerNameFromEnv(),
+            getAuthedFetch,
+            indexerVersion: indexerVersion(),
+            lookupIconModuleIR: lookupPlatformIconModuleIR,
+          })
+      : undefined,
   });
 
   // An index pass in another process invalidates a module while this one may

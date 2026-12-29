@@ -35,6 +35,7 @@ NODE_NO_WARNINGS=1 \
   REALM_SERVER_MATRIX_USERNAME=realm_server \
   MATRIX_SERVER_NAME=boxel.ai \
   LOW_CREDIT_THRESHOLD=2000 \
+  ICONS_URL='https://boxel-icons.boxel.ai' \
   OPENROUTER_REALM_URL='https://app.boxel.ai/openrouter/' \
   exec node worker-manager.ts \
   --allPriorityCount="${WORKER_ALL_PRIORITY_COUNT:-1}" \

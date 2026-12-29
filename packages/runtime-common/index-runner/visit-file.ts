@@ -35,6 +35,7 @@ import {
 } from './written-file-rereads.ts';
 import type { TextFileRef } from '../stream.ts';
 import type { DefinitionLookup } from '../definition-lookup.ts';
+import type { LinkedCardReader } from './linked-card-reader.ts';
 import type {
   IndexVisitBatch,
   IndexVisitOutput,
@@ -47,7 +48,11 @@ interface ReadFileForIndexingOptions {
   ignoreMap: Map<string, Ignore>;
   realmPaths: RealmPaths;
   reader: Reader;
-  batch: Batch;
+  // Only for what the realm recorded about the file.
+  batch: Pick<
+    Batch,
+    'ensureFileCreatedAt' | 'getContentMeta' | 'recordedCreatedAt'
+  >;
   jobInfo: JobInfo;
   // Present in an incremental pass: a read that finds no file is then retried
   // through the pass's re-read budget, for as long as the realm's record says
@@ -593,7 +598,7 @@ export async function renderFileForIndexing({
     fileExtract: indexResponse.fileExtract,
     fileRender: fileRenderResult,
     pageUnusableError,
-    diagnostics,
+    diagnostics: { ...diagnostics, visitStartedAt: fileRead.startedAt },
   };
 }
 
@@ -609,6 +614,7 @@ export async function produceIndexVisit({
   claimedAt,
   reader,
   definitions,
+  links,
   jobInfo,
   priority,
   logWarn,
@@ -620,6 +626,7 @@ export async function produceIndexVisit({
   claimedAt: number;
   reader: Reader;
   definitions: DefinitionLookup;
+  links?: LinkedCardReader;
   jobInfo: JobInfo;
   priority: number;
   logWarn(message: string): void;
@@ -646,6 +653,7 @@ export async function produceIndexVisit({
       return file.stream;
     },
     definitions,
+    ...(links ? { links } : {}),
     jobInfo,
     priority,
   });
