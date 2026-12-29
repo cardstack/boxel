@@ -34,6 +34,7 @@ import {
   insertRealm,
   setCursor,
   setupTestDatabase,
+  staleListingsAt,
   staleReadsAt,
   type TestRealm,
 } from './helpers.ts';
@@ -170,6 +171,34 @@ module('sweeper: walking a realm', (hooks) => {
       walk.changes.get('settled.json')?.fingerprint,
       computeContentHash(Buffer.from('{"v":2}')),
     );
+  });
+
+  test('a directory listing that fails with ESTALE is read again, and one that fails every time fails the walk', async (assert) => {
+    await write('Cards/a.json', '{"v":2}');
+    let cards = join(realmDir, 'Cards');
+    let recorded = new Map([['Cards/a.json', recordedAs('{"v":1}')]]);
+    let restore = staleListingsAt(cards, 1);
+    let walk;
+    try {
+      walk = await walkRealm({ directory: realmDir, store, recorded });
+    } finally {
+      restore();
+    }
+    assert.strictEqual(
+      walk.changes.get('Cards/a.json')?.entry?.mode,
+      BLOB_MODE,
+      'the file is read, not taken as deleted',
+    );
+
+    restore = staleListingsAt(cards, STALE_READ_ATTEMPTS);
+    try {
+      await assert.rejects(
+        walkRealm({ directory: realmDir, store, recorded }),
+        /Unknown system error/,
+      );
+    } finally {
+      restore();
+    }
   });
 
   test('a file above the whole-hash limit is fingerprinted from bounded reads, and read whole only when it differs', async (assert) => {

@@ -358,6 +358,9 @@ interface CapturedChange {
   size?: number;
   // Whether that is what the event says its write left.
   matched: boolean;
+  // Whether another write replaced the file during every attempt to read it
+  // (`readRealmPath`), so `entry` says nothing about what the path holds.
+  replaced?: boolean;
   // Wall-clock milliseconds.
   capturedAt: number;
 }
@@ -1109,20 +1112,23 @@ export class Recorder implements ManagedRecorder {
     });
     if (read.status === 'replaced') {
       // Another write renamed a newer file over the path during every
-      // attempt, so this write is superseded, and the newer one is captured
-      // from its own event.
+      // attempt, so this write is superseded. The newer write is captured
+      // from its own event, or read again if no event comes
+      // (`#recordUnattributed`).
       log.warn(
         `${path} of ${this.#options.realm.url} was replaced during each of ${STALE_READ_ATTEMPTS} reads; recording its write as superseded`,
       );
-    }
-    if (read.status !== 'read') {
       return {
         path,
         status,
         entry: null,
-        matched: read.status === 'missing' && status === 'D',
+        matched: false,
+        replaced: true,
         capturedAt,
       };
+    }
+    if (read.status === 'missing') {
+      return { path, status, entry: null, matched: status === 'D', capturedAt };
     }
     let bytes = read.value;
     let fingerprint = computeContentHash(bytes);
@@ -1944,7 +1950,15 @@ export class Recorder implements ManagedRecorder {
     let changes = new Map<string, FileEntry | null>();
     let upserts: PathState[] = [];
     let deletes: string[] = [];
-    for (let { change } of finals) {
+    for (let final of finals) {
+      let change = final.change.replaced
+        ? await this.#readReplaced(final.change)
+        : final.change;
+      if (!change) {
+        // Still replaced on every read: left as recorded, for the path's
+        // next event or the next sweep.
+        continue;
+      }
       changes.set(change.path, change.entry);
       if (change.entry) {
         upserts.push({
@@ -2010,6 +2024,32 @@ export class Recorder implements ManagedRecorder {
     log.info(
       `recorded ${commit} for ${realm.url}: unattributed changes to ${net.length} path(s), superseding writes in ${[...new Set([...named.values()].flat())].join(', ')}`,
     );
+  }
+
+  // What the disk holds at a path whose capture another write replaced
+  // during every read, read again now; undefined when it is replaced again.
+  async #readReplaced(
+    change: CapturedChange,
+  ): Promise<CapturedChange | undefined> {
+    let read = await readRealmFile(this.#options.realm.directory, change.path);
+    if (read.status === 'replaced') {
+      log.warn(
+        `${change.path} of ${this.#options.realm.url} was replaced during each of ${STALE_READ_ATTEMPTS} reads again; leaving it as recorded`,
+      );
+      return undefined;
+    }
+    if (read.status === 'missing') {
+      return { ...change, entry: null, replaced: false };
+    }
+    let bytes = read.value;
+    let { id } = await this.#store.writeBlob(bytes);
+    return {
+      ...change,
+      entry: { mode: BLOB_MODE, id },
+      fingerprint: computeContentHash(bytes),
+      size: bytes.byteLength,
+      replaced: false,
+    };
   }
 
   // When the realm's recording has been turned back on and its gap not yet

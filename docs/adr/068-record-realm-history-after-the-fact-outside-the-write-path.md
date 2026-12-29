@@ -98,6 +98,10 @@ When opening, reading or checking a path fails with `ESTALE`, because another
 client renamed a newer file over it, the recorder MUST open the path and read
 it again rather than stall the realm. When every attempt fails that way, it
 MUST record the path as superseded, since a newer write replaced it (§4).
+When no newer event for the path comes within the maximum group age, it MUST
+read the path again and record those bytes as `Unattributed changes`, as for
+any other mismatch, and MUST leave the path as recorded if that read fails
+the same way, never record it as absent.
 It MUST check the captured bytes against the event's `content-hash.ts`
 fingerprint. When they don't match and a newer event for the path exists, it
 MUST record the path as superseded, never under the earlier write's author.

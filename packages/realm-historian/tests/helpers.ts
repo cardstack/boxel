@@ -3,6 +3,7 @@
 
 import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import { constants as osConstants } from 'node:os';
 import { dirname } from 'node:path';
 import { PgAdapter } from '@cardstack/postgres';
 import {
@@ -274,17 +275,18 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Replaces `open` from `node:fs/promises` for every module, until the
+// Replaces a function of `node:fs/promises` for every module, until the
 // returned function restores what it replaced. Restore in the reverse order
 // of replacing.
-function replaceOpen(
-  replacement: (original: typeof fsPromises.open) => typeof fsPromises.open,
+function replaceFileSystem<K extends 'open' | 'readdir'>(
+  name: K,
+  replacement: (original: (typeof fsPromises)[K]) => (typeof fsPromises)[K],
 ): () => void {
-  let original = fsPromises.open;
-  fsPromises.open = replacement(original);
+  let original = fsPromises[name];
+  fsPromises[name] = replacement(original);
   syncBuiltinESMExports();
   return () => {
-    fsPromises.open = original;
+    fsPromises[name] = original;
     syncBuiltinESMExports();
   };
 }
@@ -292,6 +294,19 @@ function replaceOpen(
 function fileSystemError(code: string, syscall: string, path: string): Error {
   return Object.assign(new Error(`${code}: ${syscall} '${path}'`), {
     code,
+    syscall,
+    path,
+  });
+}
+
+// `ESTALE` as Node raises it: libuv has no name for it, so it has no
+// `ESTALE` code, only its number (116 on Linux).
+function staleError(syscall: string, path: string): Error {
+  let errno = -osConstants.errno.ESTALE;
+  let code = `Unknown system error ${errno}`;
+  return Object.assign(new Error(`${code}: ${code}, ${syscall} '${path}'`), {
+    code,
+    errno,
     syscall,
     path,
   });
@@ -307,7 +322,8 @@ export function staleReadsAt(
   beforeEach?: () => Promise<void>,
 ): () => void {
   let left = times;
-  return replaceOpen(
+  return replaceFileSystem(
+    'open',
     (original) =>
       (async (...args: Parameters<typeof original>) => {
         let handle = await original(...args);
@@ -317,7 +333,7 @@ export function staleReadsAt(
             if (left > 0) {
               left--;
               await beforeEach?.();
-              throw fileSystemError('ESTALE', 'read', path);
+              throw staleError('read', path);
             }
             return await (read as (...a: unknown[]) => unknown)(...readArgs);
           }) as typeof handle.read;
@@ -327,15 +343,43 @@ export function staleReadsAt(
   );
 }
 
+// Makes the next `times` listings of the directory at `path` fail with
+// `ESTALE`.
+export function staleListingsAt(path: string, times: number): () => void {
+  let left = times;
+  return replaceFileSystem(
+    'readdir',
+    (original) =>
+      (async (...args: Parameters<typeof original>) => {
+        if (args[0] === path && left > 0) {
+          left--;
+          throw staleError('scandir', path);
+        }
+        return await (original as (...a: unknown[]) => unknown)(...args);
+      }) as typeof original,
+  );
+}
+
 // Makes `path` open as missing, as an NFS client that has cached it as
 // missing does (`lookupcache=all`), until its parent directory is opened,
-// which makes the client revalidate the directory.
-export function cachedAsMissing(path: string): () => void {
+// which makes the client revalidate the directory. The first
+// `staleParentOpens` opens of the parent fail with `ESTALE` and revalidate
+// nothing.
+export function cachedAsMissing(
+  path: string,
+  { staleParentOpens = 0 }: { staleParentOpens?: number } = {},
+): () => void {
   let cached = true;
-  return replaceOpen(
+  let staleLeft = staleParentOpens;
+  return replaceFileSystem(
+    'open',
     (original) =>
       (async (...args: Parameters<typeof original>) => {
         if (args[0] === dirname(path)) {
+          if (staleLeft > 0) {
+            staleLeft--;
+            throw staleError('open', dirname(path));
+          }
           cached = false;
         } else if (args[0] === path && cached) {
           throw fileSystemError('ENOENT', 'open', path);

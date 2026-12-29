@@ -604,40 +604,112 @@ module('recorder', (hooks) => {
     });
   }
 
-  test('a recreated path the file system has cached as missing is recorded with its content, under its author', async (assert) => {
+  for (let staleParentOpens of [0, 1]) {
+    test(`a recreated path the file system has cached as missing is recorded with its content, under its author, after ${staleParentOpens} stale open(s) of its directory`, async (assert) => {
+      let target = recorder();
+      await recordInitial(target);
+      await rm(join(realmDir, PATH));
+      let deletion = await event({
+        author: BOB,
+        changes: [{ path: PATH, status: 'D' }],
+        occurredAt: at(0),
+      });
+      let recreation = await event({
+        author: ALICE,
+        channel: 'host',
+        changes: [await put(PATH, '{"v":"restored"}', 'A')],
+        occurredAt: at(300),
+      });
+      // The client still trusts the "no such file" it cached when the
+      // deletion was captured.
+      let restore = cachedAsMissing(join(realmDir, PATH), { staleParentOpens });
+      try {
+        await feed(target, [deletion, recreation], T0 + 300 + quietPeriodMs);
+      } finally {
+        restore();
+      }
+
+      let revisions = await history();
+      assert.strictEqual(revisions.length, 3);
+      let [, deletionRevision, recreationRevision] = revisions;
+      assert.strictEqual(
+        subjectOf(deletionRevision),
+        'Delete Author/jane.json',
+      );
+      assert.strictEqual(subjectOf(recreationRevision), 'Add Author/jane.json');
+      assert.strictEqual((await authorOf(recreationRevision.id)).name, ALICE);
+      assert.strictEqual(recreationRevision.trailers.superseded, undefined);
+      assert.strictEqual(
+        await show(recreationRevision.id, PATH),
+        '{"v":"restored"}',
+      );
+    });
+  }
+
+  test('an edit replaced during every read with no newer event records the bytes on disk as unattributed once the maximum age passes', async (assert) => {
     let target = recorder();
     await recordInitial(target);
-    await rm(join(realmDir, PATH));
-    let deletion = await event({
-      author: BOB,
-      changes: [{ path: PATH, status: 'D' }],
+    let edit = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"alice"}')],
       occurredAt: at(0),
     });
-    let recreation = await event({
-      author: ALICE,
-      channel: 'host',
-      changes: [await put(PATH, '{"v":"restored"}', 'A')],
-      occurredAt: at(300),
-    });
-    // The client still trusts the "no such file" it cached when the
-    // deletion was captured.
-    let restore = cachedAsMissing(join(realmDir, PATH));
+    let restore = staleReadsAt(join(realmDir, PATH), STALE_READ_ATTEMPTS);
     try {
-      await feed(target, [deletion, recreation], T0 + 300 + quietPeriodMs);
+      await feed(target, [edit], T0 + quietPeriodMs);
+    } finally {
+      restore();
+    }
+    await feed(target, [], T0 + maxAgeMs);
+
+    assert.deepEqual(fatals, [], 'the realm does not stall');
+    let revisions = await history();
+    assert.strictEqual(revisions.length, 3);
+    let [, userRevision, unattributed] = revisions;
+    assert.strictEqual(
+      subjectOf(userRevision),
+      'Update Author/jane.json (content not kept)',
+    );
+    assert.strictEqual(subjectOf(unattributed), 'Unattributed changes');
+    assert.strictEqual(
+      await show(unattributed.id, PATH),
+      '{"v":"alice"}',
+      'the file on disk is recorded, not deleted',
+    );
+  });
+
+  test('an edit replaced during every read, and again when its group settles, is left as recorded rather than deleted', async (assert) => {
+    let target = recorder();
+    let initial = await recordInitial(target);
+    let edit = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"alice"}')],
+      occurredAt: at(0),
+    });
+    let restore = staleReadsAt(join(realmDir, PATH), 2 * STALE_READ_ATTEMPTS);
+    try {
+      await feed(target, [edit], T0 + quietPeriodMs);
+      await feed(target, [], T0 + maxAgeMs);
     } finally {
       restore();
     }
 
+    assert.deepEqual(fatals, [], 'the realm does not stall');
     let revisions = await history();
-    assert.strictEqual(revisions.length, 3);
-    let [, deletionRevision, recreationRevision] = revisions;
-    assert.strictEqual(subjectOf(deletionRevision), 'Delete Author/jane.json');
-    assert.strictEqual(subjectOf(recreationRevision), 'Add Author/jane.json');
-    assert.strictEqual((await authorOf(recreationRevision.id)).name, ALICE);
-    assert.strictEqual(recreationRevision.trailers.superseded, undefined);
+    assert.strictEqual(revisions.length, 2, 'no unattributed revision');
+    let [initialRevision, userRevision] = revisions;
     assert.strictEqual(
-      await show(recreationRevision.id, PATH),
-      '{"v":"restored"}',
+      subjectOf(userRevision),
+      'Update Author/jane.json (content not kept)',
+    );
+    assert.strictEqual(
+      await treeOf(userRevision.id),
+      await treeOf(initialRevision.id),
+      'the path keeps what was recorded',
+    );
+    assert.strictEqual(
+      (await pathState())[PATH].hash,
+      initial.changes[0].contentHash,
     );
   });
 

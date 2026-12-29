@@ -34,6 +34,7 @@
 
 import { constants } from 'node:fs';
 import { open, readdir, type FileHandle } from 'node:fs/promises';
+import { constants as osConstants } from 'node:os';
 import { join } from 'node:path';
 import {
   CONTENT_HASH_WHOLE_LIMIT_BYTES,
@@ -195,9 +196,7 @@ export async function walkRealm({
     let relative = directories.pop()!;
     let entries;
     try {
-      entries = await readdir(join(directory, relative), {
-        withFileTypes: true,
-      });
+      entries = await readDirectory(join(directory, relative));
     } catch (error: any) {
       // A directory removed during the walk takes its files with it. The
       // realm directory itself has to be there.
@@ -343,6 +342,22 @@ export async function sweepPath({
   };
 }
 
+// A directory's entries. A listing that fails with `ESTALE`, because another
+// client replaced the directory while it was read, is read again, up to
+// `STALE_READ_ATTEMPTS` in all. Skipping it would read its files as deleted,
+// so a listing that fails every time fails the walk.
+async function readDirectory(path: string) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await readdir(path, { withFileTypes: true });
+    } catch (error) {
+      if (!isStale(error) || attempt >= STALE_READ_ATTEMPTS) {
+        throw error;
+      }
+    }
+  }
+}
+
 // Whether a walk looks at a path: one history can hold, and not a partial
 // write's staging file.
 export function isSweptPath(path: string): boolean {
@@ -411,6 +426,13 @@ export interface RealmPathReadOptions {
 // How many times a read that fails with `ESTALE` is tried in all.
 export const STALE_READ_ATTEMPTS = 5;
 
+// Whether an error is `ESTALE`. libuv has no name for it, so Node reports it
+// by number, as `Unknown system error -116`.
+export function isStale(error: unknown): boolean {
+  let { code, errno } = (error ?? {}) as { code?: unknown; errno?: unknown };
+  return code === 'ESTALE' || errno === -osConstants.errno.ESTALE;
+}
+
 // Opens the regular file at a realm path and runs `read` on it, given the
 // size the file's stat said, then closes it. Two NFS client caches can make
 // a read wrong, and this corrects for both (ADR 068 §1.5):
@@ -443,8 +465,8 @@ export async function readRealmPath<T>(
         if (revalidated) {
           return { status: 'missing' };
         }
-        revalidated = true;
         await revalidateDirectories(directory, path);
+        revalidated = true;
         continue;
       }
       try {
@@ -455,8 +477,8 @@ export async function readRealmPath<T>(
       } finally {
         await opened.handle.close();
       }
-    } catch (error: any) {
-      if (error?.code !== 'ESTALE') {
+    } catch (error) {
+      if (!isStale(error)) {
         throw error;
       }
       if (++staleReads >= STALE_READ_ATTEMPTS) {
