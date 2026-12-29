@@ -1933,12 +1933,143 @@
         "type": "table"
       },
       {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "What it costs the Node indexer to extract a file's facts, from `shadow_index.node_visit.fileExtractMs`, by file extension: the median, the 95th percentile, the longest, and the file that took longest. Only files that aren't cards count, whatever their verdict, each at its latest check in the range. A slow extractor shows here first. A file that brings its worker down leaves no check, and so no row. The longest extract comes first.\n\nRead with `node-index-diagnosis`, \"The dashboard's shadow panels\".",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": false
+            },
+            "mappings": [],
+            "noValue": "No data"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "extension"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 130
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "files"
+              },
+              "properties": [
+                {
+                  "id": "custom.width",
+                  "value": 90
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "extract_p50"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 120
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "extract_p95"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 120
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "extract_max"
+              },
+              "properties": [
+                {
+                  "id": "unit",
+                  "value": "ms"
+                },
+                {
+                  "id": "custom.width",
+                  "value": 120
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 108
+        },
+        "id": 42,
+        "options": {
+          "cellHeight": "sm",
+          "footer": {
+            "show": false,
+            "reducer": [
+              "sum"
+            ],
+            "fields": "",
+            "countRows": false
+          },
+          "showHeader": true,
+          "sortBy": []
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "WITH checks AS MATERIALIZED (\n  SELECT DISTINCT ON (realm_url, url) realm_url, url, node_visit\n    FROM shadow_index\n   WHERE checked_at BETWEEN $__unixEpochFrom()::bigint * 1000 AND $__unixEpochTo()::bigint * 1000\n     AND ('__all' IN ($realm) OR realm_url IN ($realm))\n   ORDER BY realm_url, url, checked_at DESC\n)\nSELECT COALESCE(lower(substring(c.url FROM '\\.([^./]+)$')), '(none)') AS extension,\n       count(*) AS files,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY (c.node_visit->>'fileExtractMs')::float8) AS extract_p50,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY (c.node_visit->>'fileExtractMs')::float8) AS extract_p95,\n       max((c.node_visit->>'fileExtractMs')::float8) AS extract_max,\n       (array_agg(c.url ORDER BY (c.node_visit->>'fileExtractMs')::float8 DESC))[1] AS slowest\n  FROM checks c\n WHERE c.node_visit->>'fileExtractMs' IS NOT NULL\n   AND NOT EXISTS (\n     SELECT 1 FROM boxel_index bi\n      WHERE bi.url = c.url AND bi.realm_url = c.realm_url AND bi.type = 'instance'\n   )\n GROUP BY 1\n ORDER BY extract_max DESC\n LIMIT 200;",
+            "refId": "A"
+          }
+        ],
+        "title": "Node file extract by file type",
+        "type": "table"
+      },
+      {
         "collapsed": false,
         "gridPos": {
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 108
+          "y": 116
         },
         "id": 22,
         "panels": [],
@@ -2076,7 +2207,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 109
+          "y": 117
         },
         "id": 23,
         "options": {
@@ -2152,7 +2283,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 109
+          "y": 117
         },
         "id": 24,
         "options": {
@@ -2244,7 +2375,7 @@
           "h": 8,
           "w": 24,
           "x": 0,
-          "y": 117
+          "y": 125
         },
         "id": 25,
         "options": {
@@ -2331,7 +2462,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 125
+          "y": 133
         },
         "id": 26,
         "options": {
@@ -2426,7 +2557,7 @@
           "h": 8,
           "w": 15,
           "x": 0,
-          "y": 134
+          "y": 142
         },
         "id": 27,
         "options": {
@@ -2538,7 +2669,7 @@
           "h": 8,
           "w": 9,
           "x": 15,
-          "y": 134
+          "y": 142
         },
         "id": 28,
         "options": {
@@ -2662,7 +2793,7 @@
           "h": 8,
           "w": 24,
           "x": 0,
-          "y": 142
+          "y": 150
         },
         "id": 41,
         "options": {
@@ -2701,7 +2832,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 150
+          "y": 158
         },
         "id": 29,
         "panels": [],
@@ -2746,7 +2877,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 151
+          "y": 159
         },
         "id": 30,
         "options": {
@@ -2822,7 +2953,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 151
+          "y": 159
         },
         "id": 31,
         "options": {
@@ -2898,7 +3029,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 159
+          "y": 167
         },
         "id": 32,
         "options": {
@@ -2974,7 +3105,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 168
+          "y": 176
         },
         "id": 33,
         "options": {
@@ -3018,7 +3149,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 177
+          "y": 185
         },
         "id": 34,
         "panels": [],
@@ -3060,7 +3191,7 @@
           "h": 8,
           "w": 16,
           "x": 0,
-          "y": 178
+          "y": 186
         },
         "id": 35,
         "options": {
@@ -3158,7 +3289,7 @@
           "h": 8,
           "w": 8,
           "x": 16,
-          "y": 178
+          "y": 186
         },
         "id": 36,
         "options": {
@@ -3254,7 +3385,7 @@
           "h": 7,
           "w": 24,
           "x": 0,
-          "y": 186
+          "y": 194
         },
         "id": 37,
         "options": {
@@ -3327,7 +3458,7 @@
           "h": 8,
           "w": 10,
           "x": 0,
-          "y": 193
+          "y": 201
         },
         "id": 38,
         "options": {
@@ -3436,7 +3567,7 @@
           "h": 8,
           "w": 14,
           "x": 10,
-          "y": 193
+          "y": 201
         },
         "id": 39,
         "options": {
