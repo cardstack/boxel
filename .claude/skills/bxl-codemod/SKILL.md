@@ -117,7 +117,7 @@ A field whose code already handles the empty value, with `??`, a condition or an
 - `this.friend?.price ?? new Money()` for a compound field;
 - `return [];` or `return new Money();` in place of a bare `return;`, which gives `undefined` too.
 
-The two sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail.
+The two sections cover empty inputs only. Read ["Where a translation can still differ"](../bxl-engine/references/translator-reasons.md#where-a-translation-can-still-differ) before converting a realm: it lists the other known differences, including values that make the formula fail, and code that reads a computed again right after a write, which no comparison of index rows shows.
 
 A guard also changes what the field gives today for an empty value, so pick the value its readers should see, and list the guarded fields in the pull request. Then do the dry run again.
 
@@ -225,4 +225,4 @@ A test about something else, such as serialization or links, converts even when 
 
 The assertions stay as they are. If one fails after the conversion, the formula gives a different value: fix the formula, not the assertion.
 
-One failure is not a different value. A formula keeps its result until the current microtask ends, even when the test writes a field it reads, so a test that reads a computed, writes and reads again without an `await` sees the old value. Add `await Promise.resolve()` between the write and the second read.
+The exception is a test that reads a computed, writes a field it depends on and reads it again without an `await`. The formula isn't wrong: it keeps its result until the current microtask ends, so the second read gives the old value where the JavaScript gave the new one. Add `await Promise.resolve()` between the write and the second read. When the test is about that same-turn read, keep its JavaScript.

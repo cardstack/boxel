@@ -453,7 +453,10 @@ module('Integration | getRelationshipMembershipState', function (hooks) {
       class Person extends CardDef {
         @field firstName = contains(StringField);
         @field maybePet = linksTo(Pet, {
-          computeVia: bxl(jq`null`),
+          // @js-compute-fixture: it returns undefined, and a formula can only give null
+          computeVia: function (this: Person) {
+            return undefined;
+          },
         });
       }
       tagTestModuleExports(`${testRealmURL}test-cards`, { Person, Pet });

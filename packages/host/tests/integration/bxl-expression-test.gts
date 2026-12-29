@@ -620,6 +620,9 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       @field panel = contains(PanelField, {
         computeVia: expression(jq`{ label: "memoized" }`, { as: PanelField }),
       });
+      @field doubled = contains(NumberField, {
+        computeVia: bxl(jq`.subtotal * 2`),
+      });
       @field freshPanel = contains(PanelField, {
         computeVia: expression(jq`{ label: "fresh" }`, {
           as: PanelField,
@@ -642,6 +645,20 @@ module('Integration | bxl expressions on real cards', function (hooks) {
       first,
       second,
       'synchronous re-reads within a microtask return the cached value',
+    );
+
+    assert.strictEqual(quote.doubled, 2);
+    quote.subtotal = 5;
+    assert.strictEqual(
+      quote.doubled,
+      2,
+      'a write does not clear the cached value within the microtask',
+    );
+    await Promise.resolve();
+    assert.strictEqual(
+      quote.doubled,
+      10,
+      'the write is seen once the microtask ends',
     );
 
     await new Promise((resolve) => setTimeout(resolve, 0));
