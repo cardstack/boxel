@@ -168,6 +168,18 @@ interface FileDiff {
   status?: ChangedFile['status'];
 }
 
+// A result card load of one tool's result file (see `resultCardLoad`).
+interface ResultCardLoad {
+  messageTool: MessageTool;
+  url: string;
+  // the live card id it took a store reference to, if any
+  referencedId?: string;
+  // its store reference, if it took one, has been dropped
+  released: boolean;
+  promise: Promise<{ card: CardDef; isRealmCard: boolean } | undefined>;
+  result?: { card: CardDef; isRealmCard: boolean };
+}
+
 // The run card's fields the row reads: its state and where it is.
 interface RunState {
   status?: string;
@@ -643,58 +655,130 @@ export default class RoomMessageTool extends Component<Signature> {
       isRealmCard: boolean;
     };
     let state = new TrackedObject(initialState);
-    let referencedId: string | undefined;
+    let { messageTool } = this.args;
+    let load = this.resultCardLoadFor(
+      messageTool,
+      messageTool.toolResultFileDef?.url,
+    );
+    // A code change resets the store and loads every referenced card again
+    // as a new instance, so a live card is read from the store each time,
+    // falling back to the instance the load returned.
+    let { store } = this;
+    let shown = {
+      get card(): CardDef | undefined {
+        let id = load?.referencedId;
+        let current = id ? store.peek(id) : undefined;
+        return isCardInstance(current) ? (current as CardDef) : state.card;
+      },
+      get isRealmCard() {
+        return state.isRealmCard;
+      },
+    };
+    if (!load) {
+      return shown;
+    }
     let isTornDown = false;
-    let isLoading = false;
     on.cleanup(() => {
       isTornDown = true;
-      if (isLoading && isTesting()) {
-        // Every re-run of this resource starts the result card's load over,
-        // so a run torn down mid-load delays the card. Logged so a test that
-        // times out waiting for the card shows whether loads kept restarting.
-        console.log(
-          `[tool-result-card] discarded an in-flight result card load for tool call ${this.args.messageTool.toolRequest.id}`,
-        );
-      }
-      if (referencedId) {
-        this.store.dropReference(referencedId);
+      // Released here, after render, rather than when a newer load replaces
+      // it during the resource's run: dropping a store reference writes the
+      // store's tracked save state, which the same render may already have
+      // read.
+      if (this.resultCardLoad !== load) {
+        this.releaseResultCard(load);
       }
     });
-    if (this.args.messageTool.toolResultFileDef) {
-      isLoading = true;
-      let loadStartedAt = performance.now();
-      this.args.messageTool.getCommandResultCard().then(
-        (result) => {
-          isLoading = false;
-          if (!result && isTesting()) {
-            console.log(
-              `[tool-result-card] result card load for tool call ${this.args.messageTool.toolRequest.id} produced no card`,
-            );
-          }
-          if (isTornDown || !result) {
-            return;
-          }
-          let { card, isRealmCard } = result;
-          if (card.id) {
-            referencedId = card.id;
-            this.store.addReference(card.id);
-          }
-          state.isRealmCard = isRealmCard;
-          state.card = card;
-        },
-        (error) => {
-          isLoading = false;
-          // A load that throws leaves the result card hidden, so say so rather
-          // than leave a timed-out test with no trace of the failure.
+    if (load.result) {
+      state.isRealmCard = load.result.isRealmCard;
+      state.card = load.result.card;
+    } else {
+      load.promise.then((result) => {
+        if (!isTornDown && result) {
+          state.isRealmCard = result.isRealmCard;
+          state.card = result.card;
+        }
+      });
+    }
+    return shown;
+  });
+
+  // The result card's load, kept across re-runs of `toolResultCard`. The
+  // resource re-runs whenever anything upstream of `@messageTool` changes,
+  // which in a busy room is nearly every room event, while the tool and its
+  // result file stay the same. Starting the load over on each re-run would
+  // deserialize the result again every time, so only a new tool or a new
+  // result file starts a new load. The load holds the store reference to a
+  // live result card until it is replaced or this component is torn down.
+  private resultCardLoad: ResultCardLoad | undefined;
+
+  private resultCardLoadFor(
+    messageTool: MessageTool,
+    url: string | undefined,
+  ): ResultCardLoad | undefined {
+    let current = this.resultCardLoad;
+    if (current?.messageTool === messageTool && current.url === url) {
+      return current;
+    }
+    // The replaced load is released by the cleanup of the runs that used it.
+    this.resultCardLoad = undefined;
+    if (!url) {
+      return undefined;
+    }
+    let loadStartedAt = performance.now();
+    let load: ResultCardLoad = {
+      messageTool,
+      url,
+      released: false,
+      promise: messageTool
+        .getCommandResultCard()
+        .catch((error) => {
+          // A load that throws leaves the result card hidden, so say so
+          // rather than leave a timed-out test with no trace of the failure.
           console.warn(
-            `[tool-result-card] result card load for tool call ${this.args.messageTool.toolRequest.id} failed after ${Math.round(performance.now() - loadStartedAt)}ms:`,
+            `[tool-result-card] result card load for tool call ${messageTool.toolRequest.id} failed after ${Math.round(performance.now() - loadStartedAt)}ms:`,
             error,
           );
-        },
-      );
+          return undefined;
+        })
+        .then((result) => {
+          if (!result) {
+            if (isTesting()) {
+              console.log(
+                `[tool-result-card] result card load for tool call ${messageTool.toolRequest.id} produced no card`,
+              );
+            }
+            // Forgotten, so the next run of the resource tries again: a
+            // download can fail on a poor connection.
+            if (this.resultCardLoad === load) {
+              this.resultCardLoad = undefined;
+            }
+            return undefined;
+          }
+          // A newer load, or this component's teardown, replaced this one.
+          if (load.released || this.resultCardLoad !== load) {
+            return undefined;
+          }
+          if (result.card.id) {
+            load.referencedId = result.card.id;
+            this.store.addReference(result.card.id);
+          }
+          load.result = result;
+          return result;
+        }),
+    };
+    this.resultCardLoad = load;
+    return load;
+  }
+
+  private releaseResultCard(load: ResultCardLoad | undefined) {
+    if (!load || load.released) {
+      return;
     }
-    return state;
-  });
+    load.released = true;
+    if (load.referencedId) {
+      this.store.dropReference(load.referencedId);
+    }
+  }
 
   private get isDisplayingCode() {
     return this.args.roomResource.isDisplayingCode(
@@ -2840,6 +2924,8 @@ export default class RoomMessageTool extends Component<Signature> {
 
   willDestroy() {
     super.willDestroy();
+    this.releaseResultCard(this.resultCardLoad);
+    this.resultCardLoad = undefined;
     clearTimeout(this.pauseTimer);
     let id = this.toolCallId;
     if (id && this.toolService.liveRunToolIds.has(id)) {
