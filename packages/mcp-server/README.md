@@ -3,6 +3,10 @@
 Boxel's MCP server. MCP clients such as claude.ai, ChatGPT and Claude Desktop
 call its tools on a user's behalf.
 
+[INSTALL.md](INSTALL.md) is the page for people adding Boxel to their AI
+app: the connector's production URL and each app's steps, with the skills
+plugin.
+
 `createMcpHandler(options)` (`src/handler.ts`) returns a function that answers
 one MCP request over Streamable HTTP: it takes a web-standard `Request` and
 returns a `Response`. It is stateless, with plain JSON responses, no session
