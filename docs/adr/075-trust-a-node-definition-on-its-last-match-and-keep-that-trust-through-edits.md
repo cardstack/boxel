@@ -40,9 +40,11 @@ build read (the module and every module its definitions reach, by content
 hash), a platform hash of the base realm modules it read, which change only
 with a deploy, and a definition hash of everything parity compares in Node's
 definition, its `types` included. The definition hash MUST also cover each
-part parity compares and the code a difference in it is recorded with, so that
-comparing one more part, or renaming a code, ends the trust of every `match`
-recorded before until it is checked again. A change to how a part is compared,
+part of a definition and of its fields that parity compares, with the code a
+difference in that part is recorded with (`DEFINITION_CODES`, `FIELD_CODES`
+and `TYPES_CODE`), so that comparing one more part, or renaming one of those
+codes, ends the trust of every `match` recorded before until it is checked
+again. A change to how a part is compared,
 such as comparing a list as a set, SHOULD change what the hash covers too.
 Each definition in a Node entry MUST carry the same three hashes. A verdict
 MUST NOT depend on a `modules` row still existing.

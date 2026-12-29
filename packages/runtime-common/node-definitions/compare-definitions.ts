@@ -29,8 +29,11 @@ export type DefinitionDifferenceCode =
   | (typeof DEFINITION_CODES)[keyof typeof DEFINITION_CODES]
   | (typeof FIELD_CODES)[keyof typeof FIELD_CODES]
   // An entry of `types` that differs, is missing or is extra. Operation
-  // permission policies decide which rules apply to a card from its type's
-  // `types`, so this one can grant or refuse access.
+  // permission policies read a type's `types` from the definition cache to
+  // decide which rules apply to a create, a search, a stored source or file
+  // read, the paths a grant opens, and whether a write makes a policy card,
+  // so this one can grant or refuse access. A stored card's chain is the one
+  // on its index row, which row parity compares.
   | typeof TYPES_CODE
   // A field only the tab's definition has, or only the Node builder's.
   | 'missing-field'

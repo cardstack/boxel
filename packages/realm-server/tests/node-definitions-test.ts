@@ -30,6 +30,7 @@ import { NodeDefinitions } from '@cardstack/runtime-common/node-definitions/node
 import { definitionTrust } from '@cardstack/runtime-common/node-definitions/definition-trust';
 import {
   DEFINITION_CODES,
+  FIELD_CODES,
   definitionHash,
 } from '@cardstack/runtime-common/node-definitions/definition-hashes';
 import {
@@ -2108,17 +2109,22 @@ module(basename(import.meta.filename), function (hooks) {
       'a field whose definition is missing',
     );
 
-    // As a release that compares one more part of a definition.
-    let codes = DEFINITION_CODES as Record<string, string>;
-    codes.icon = 'icon';
-    try {
-      assert.notStrictEqual(
-        definitionHash(definition, types),
-        hash,
-        'comparing one more part gives the same definition a new hash',
-      );
-    } finally {
-      delete codes.icon;
+    // As a release that compares one more part of a definition, or of each
+    // field's definition.
+    for (let [codes, part] of [
+      [DEFINITION_CODES, 'of a definition'],
+      [FIELD_CODES, "of a field's definition"],
+    ] as [Record<string, string>, string][]) {
+      codes.icon = 'icon';
+      try {
+        assert.notStrictEqual(
+          definitionHash(definition, types),
+          hash,
+          `comparing one more part ${part} gives the same definition a new hash`,
+        );
+      } finally {
+        delete codes.icon;
+      }
     }
   });
 });

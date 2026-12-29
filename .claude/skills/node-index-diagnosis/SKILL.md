@@ -299,6 +299,18 @@ SELECT d.module_url, d.name, m.indexer_version,
  ORDER BY state, d.module_url, d.name;
 ```
 
+Matches the running version hasn't confirmed. Neither query above lists a `match` whose module has no Node entry from the running version yet. After a release that changes what parity covers, that is every definition no shadow job has reached, and each is untrusted until it is checked:
+
+```sql
+SELECT d.module_url, d.name, d.indexer_version,
+       to_timestamp(d.checked_at / 1000) AS checked_at
+  FROM shadow_definitions d
+ WHERE d.realm_url = '<realmURL>' AND d.verdict = 'match'
+   AND d.indexer_version <> '<indexer_version>'
+   AND NOT d.confirmed_versions ? '<indexer_version>'
+ ORDER BY d.module_url, d.name;
+```
+
 A definition stays due until a shadow job reaches its module, which happens when an index pass indexes the module. How long that takes is shadow lag ("How far behind is the shadow?").
 
 ### What verdicts do a realm's definitions get?
@@ -340,7 +352,7 @@ A `path` is in the definition, with each field's own definition under the field'
 | `node-error`, `browser-error`                                                                       | The other side built the definition, and this one answered with an error                  |
 | `types`                                                                                             | An entry of the adoption chain, the type and each type it descends from, in order         |
 
-A `types` difference matters for permissions. Operation-permission policies decide which rules apply to a card from its type's chain (`card-operations/gate.ts`, `policy.ts`, `explain.ts`, and `#adoptedTypes` in `realm.ts`), so with Node's chain a rule could grant or refuse access that the tab's chain wouldn't. A type missing from the middle shifts every entry after it, so its path and all the later ones are listed; in another order, the swapped entries are. A rejected definition's chain is compared as well, so a rejected verdict can list `types` among its differences, though not among its reasons. The definition hash covers each part compared and the code it is recorded with, so a release that compares a new part, or renames a code, gives every definition a new hash. No verdict is then current, and each definition is untrusted (`builder-changed`, or `new-builder` for one edited since its check) until the shadow checks it again, which it does when a shadow job next reaches its module, after an index pass over it.
+A `types` difference matters for permissions. Operation-permission policies decide which rules apply from a type's chain, and these decisions read it from the definition cache: a create (`card-operations/gate.ts`), a search (`policy-query.ts`), reading a card's stored source or a file, the paths a grant opens (`granted-paths.ts`), `explain.ts`, and whether a write makes a policy or automation card (`#adoptedTypes` in `realm.ts`). With Node's chain, a rule could grant or refuse any of those where the tab's chain wouldn't. A stored card is different: the gate takes its chain from `types` on its index row (`cardAdoptionChain` in `gate.ts`), which row parity compares (the `shadow_index` table), not definition parity. A type missing from the middle shifts every entry after it, so its path and all the later ones are listed; in another order, the swapped entries are. A rejected definition's chain is compared as well, so a rejected verdict can list `types` among its differences, though not among its reasons. The definition hash covers each part compared and the code it is recorded with, so a release that compares a new part, or renames a code, gives every definition a new hash. No verdict is then current, and each definition is untrusted (`builder-changed`, or `new-builder` for one edited since its check) until the shadow checks it again, which it does when a shadow job next reaches its module, after an index pass over it.
 
 Before a mismatch is recorded, both entries are built again, the Node one both before and after the tab's. If the definition reaches another realm (the base realm aside), a mismatch or a match counts only once a tab has built it after dropping the modules it holds, since an edit in another realm drops neither side's entry and two old entries can agree. If the two Node builds differ, an edit landed in between and the module is counted unchecked. So a `mismatch` doesn't come from entries of different ages, though an edit in another realm after the check can outdate it. A `node-error` already on record is recorded again without another tab build. To see the two values, read both entries: `indexing-diagnostics`, Mode T, "One module's entries side by side", with `definitions` added to its columns; it also says how to read a Node entry's error.
 
