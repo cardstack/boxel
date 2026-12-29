@@ -529,7 +529,9 @@ boxel realm-server codemod apply --realm-server <url> --realm <realmURL> [<realm
 boxel realm-server codemod apply --realm-server <url> --next 10
 ```
 
-`--next` takes that many of the realms that are ready: they have something to convert, their owners have had the report for the notice period, and nothing below refuses them. `--at-once <count>` has more than one realm under way, which speeds up a batch that mostly waits for indexing; conversions themselves never overlap. `--waive-notice` leaves out the notice period for the batch's realms, where there is no one to notify; the commit's entry then says `noticeWaived`. It doesn't cover another realm that one of them needs a helper in: unless that realm is in the batch or has the same owner, its owner must have had notice, and until then the field waits. `--include-reverted`, with `--realm`, converts again the files their owners put back.
+`--next` takes that many of the realms that are ready: they have something to convert, their owners have had the report for the notice period, and nothing below refuses them. `--at-once <count>` has more than one realm under way, which speeds up a batch that mostly waits for indexing; conversions themselves never overlap. `--waive-notice` leaves out the notice period for the batch's realms, where there is no one to notify; the commit's entry then says `noticeWaived`, unless the owner had had the notice anyway. It doesn't cover another realm that one of them needs a helper in: unless that realm is in the batch or has the same owner, its owner must have had notice, and until then the field waits. `--include-reverted`, with `--realm`, converts again the files their owners put back.
+
+Fields whose value changes when an input is unset are converted like any other, since that difference is accepted (ADR 069). The realm's result names them in `valuesChange`, and so does its report before the batch.
 
 The notice period is 14 days, or `CODEMOD_NOTICE_PERIOD_DAYS` on the realm server when the batch is started.
 
@@ -597,7 +599,7 @@ boxel realm revert <previous_revision> --realm <realmURL>
 
 It restores every file to that revision, so it also undoes what was written since. When the preview lists files the commit didn't change, revert the commit's files one at a time by adding each path after the revision. It needs write access to the realm, so the owner runs it, or someone they gave access to.
 
-The next dry run or conversion finds the files that are back as they were and lists them in `reverted`. A commit with `for_realm` added helpers for that realm's fields. Undo the realm that uses them first, or its fields import what is gone.
+A file its owner puts back is listed in `reverted`, within a minute or by the next dry run or conversion, and stays there whatever is written to it afterwards. Only the exact content from before a commit counts: a file whose owner put the JavaScript back by hand, with other changes in the same save, is converted again. A commit with `for_realm` added helpers for that realm's fields. Undo the realm that uses them first, or its fields import what is gone.
 
 ## The `boxel:node-index` log channel
 
