@@ -203,6 +203,7 @@ export default class CardsGridLayout extends Component<Signature> {
                   @value={{@activeViewId}}
                   @onValueChange={{@onChangeView}}
                   @display='icon'
+                  @appearance='plain'
                   @label='View as'
                 />
               </div>

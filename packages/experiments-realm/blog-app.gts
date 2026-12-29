@@ -227,6 +227,7 @@ class BlogAppTemplate extends Component<typeof BlogApp> {
             @value={{this.selectedView}}
             @onValueChange={{this.onChangeView}}
             @display='icon'
+            @appearance='plain'
             @label='View as'
           />
         </div>

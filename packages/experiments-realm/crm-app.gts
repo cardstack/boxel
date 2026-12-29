@@ -618,6 +618,7 @@ class CrmAppTemplate extends Component<typeof CrmApp> {
                   @value={{this.selectedView}}
                   @onValueChange={{this.onChangeView}}
                   @display='icon'
+                  @appearance='plain'
                   @label='View as'
                 />
               </div>

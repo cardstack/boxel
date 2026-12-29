@@ -108,6 +108,7 @@ export default class SearchResultHeader extends Component<Signature> {
             @value={{@activeViewId}}
             @onValueChange={{@onChangeView}}
             @display='icon'
+            @appearance='plain'
             @label='View as'
           />
         {{/unless}}
