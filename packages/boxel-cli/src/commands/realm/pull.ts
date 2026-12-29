@@ -100,6 +100,7 @@ class RealmPuller extends RealmSyncBase {
 
     const localEdits = await this.findLocalEdits(
       remoteFiles.keys(),
+      filesToDelete,
       localFiles,
       previousManifest,
     );
@@ -142,6 +143,7 @@ class RealmPuller extends RealmSyncBase {
       }
     }
     const skipped = new Set(policy === 'prefer-local' ? localEdits : []);
+    for (const file of skipped) filesToDelete.delete(file);
 
     if (filesToDelete.size > 0 && !this.options.dryRun) {
       const deleteChanges: CheckpointChange[] = Array.from(filesToDelete).map(
@@ -254,26 +256,30 @@ class RealmPuller extends RealmSyncBase {
     console.log('Pull completed');
   }
 
-  // The realm files a download would write over a local file that differs
-  // from what the last sync recorded: its bytes changed since, it can't be
-  // read, or the last sync never saw it. Only a file the local listing
-  // includes can be unseen: push and sync record no file the listing
-  // ignores, so a missing entry for one says nothing about edits. A
+  // The local files this pull would overwrite or delete that differ from
+  // what the last sync recorded: their bytes changed since, they can't be
+  // read, or the last sync never saw them. Only a file the realm has and the
+  // local listing includes can be unseen: push and sync record no file the
+  // listing ignores, so a missing entry for one says nothing about edits,
+  // and removing local files the realm never had is what --delete is for. A
   // directory with no manifest for this realm has no record to compare
   // against, so nothing in it counts as an edit.
   private async findLocalEdits(
     remotePaths: Iterable<string>,
+    deletions: Set<string>,
     localFiles: Map<string, string>,
     manifest: SyncManifest | null,
   ): Promise<string[]> {
     if (manifest?.realmUrl !== this.normalizedRealmUrl) return [];
     const edits = await Promise.all(
-      Array.from(remotePaths).map(async (relativePath) => {
+      [...remotePaths, ...deletions].map(async (relativePath) => {
         const localPath = path.join(this.options.localDir, relativePath);
         if (!(await pathExists(localPath))) return null;
         const recorded = manifest.files[relativePath];
         if (recorded === undefined) {
-          return localFiles.has(relativePath) ? relativePath : null;
+          return localFiles.has(relativePath) && !deletions.has(relativePath)
+            ? relativePath
+            : null;
         }
         let hash: string;
         try {
@@ -346,7 +352,7 @@ function describeLocalEdits(edits: string[]): string {
     lines.push(`  … and ${edits.length - limit} more`);
   }
   return [
-    `${edits.length} local file(s) changed since the last sync and would be overwritten:`,
+    `${edits.length} local file(s) changed since the last sync and would be overwritten or deleted:`,
     ...lines,
     'Reconcile them with `boxel realm sync` (or push them, if the realm has not changed them),',
     'or rerun with --prefer-local to keep them and pull the rest,',

@@ -20,6 +20,7 @@ async function runPull(
     preferLocal?: boolean;
     preferRemote?: boolean;
     dryRun?: boolean;
+    delete?: boolean;
   } = {},
 ): Promise<{ error?: string; stdout: string }> {
   let error: string | undefined;
@@ -152,6 +153,45 @@ describe('realm pull → local edits since the last sync', () => {
 
     expect(result.error).toBeUndefined();
     expect(readLocal('edited.gts')).toBe('realm v2\n');
+  });
+});
+
+describe('realm pull --delete → local edits to files the realm deleted', () => {
+  beforeEach(async () => {
+    realm = new FakeRealm(ROOT, {
+      'edited.gts': 'realm v1\n',
+      'untouched.gts': 'realm v1\n',
+    });
+    expect((await runPull()).error).toBeUndefined();
+    realm.remove('edited.gts');
+    realm.remove('untouched.gts');
+    writeLocal('edited.gts', 'local edit\n');
+    writeLocal('local-only.gts', 'never pushed\n');
+  });
+
+  it('refuses to delete a file that changed since the last sync', async () => {
+    const result = await runPull({ delete: true });
+
+    expect(result.error).toContain('  edited.gts');
+    expect(result.error).not.toContain('untouched.gts');
+    expect(result.error).not.toContain('local-only.gts');
+    expect(readLocal('edited.gts')).toBe('local edit\n');
+  });
+
+  it('--prefer-local keeps it and deletes the unchanged files', async () => {
+    const result = await runPull({ delete: true, preferLocal: true });
+
+    expect(result.error).toBeUndefined();
+    expect(readLocal('edited.gts')).toBe('local edit\n');
+    expect(fs.existsSync(path.join(localDir, 'untouched.gts'))).toBe(false);
+    expect(fs.existsSync(path.join(localDir, 'local-only.gts'))).toBe(false);
+  });
+
+  it('--prefer-remote deletes it', async () => {
+    const result = await runPull({ delete: true, preferRemote: true });
+
+    expect(result.error).toBeUndefined();
+    expect(fs.existsSync(path.join(localDir, 'edited.gts'))).toBe(false);
   });
 });
 
