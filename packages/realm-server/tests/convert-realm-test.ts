@@ -21,6 +21,26 @@ async function convert(files: Files, options: Partial<RealmToConvert> = {}) {
   return await convertRealm({ ...realmsOf(files), ...options });
 }
 
+// The same, for a report that depends on the base realm's own definitions.
+async function convertWithBase(files: Files) {
+  let { lookupModule } = realmsOf(files);
+  return await convert(files, {
+    async lookupModule(identifier) {
+      if (!identifier.startsWith('@cardstack/base/')) {
+        return await lookupModule(identifier);
+      }
+      let found = await repoModule(trimExecutableExtension(identifier));
+      return found === 'missing'
+        ? found
+        : {
+            moduleURL: found.ir.moduleURL,
+            realm: '@cardstack/base/',
+            source: found.source,
+          };
+    },
+  });
+}
+
 function realmsOf(files: Files): RealmToConvert {
   return {
     realm: REALM,
@@ -817,6 +837,119 @@ export class Card extends CardDef {
     assert.false(/total|year|guarded/.test(nulls), nulls);
   });
 
+  test('lists the converted fields that go from an empty value to null when an input is empty', async function (assert) {
+    let { report } = await convertWithBase({
+      [`${REALM}person.gts`]: `import { CardDef, contains, containsMany, field, linksTo, linksToMany } from '@cardstack/base/card-api';
+import BooleanField from '@cardstack/base/boolean';
+import StringField from '@cardstack/base/string';
+import { bxl, jq } from '@cardstack/bxl';
+import { Gone } from '@cardstack/catalog/gone';
+import { Money } from './money';
+import { Pet } from './pet';
+
+export class Person extends CardDef {
+  @field friend = linksTo(() => Person);
+  @field pets = linksToMany(Pet);
+  @field tags = containsMany(StringField);
+  @field note = contains(StringField);
+  @field price = contains(Money);
+  @field active = contains(BooleanField);
+  @field formulaPets = linksToMany(Pet, { computeVia: bxl(jq\`.friend.pets\`) });
+
+  @field friendPets = linksToMany(Pet, { computeVia() { return this.friend?.pets; } });
+  @field friendTags = containsMany(StringField, { computeVia() { return this.friend?.tags; } });
+  @field friendPrice = contains(Money, { computeVia() { return this.friend?.price; } });
+  @field returnsFirst = linksToMany(Pet, {
+    computeVia() { if (!this.friend) return; return this.friend.pets; },
+  });
+  @field words = containsMany(StringField, { computeVia() { return this.note?.split(' '); } });
+
+  @field friendActive = contains(BooleanField, { computeVia() { return this.friend?.active; } });
+  @field petNames = containsMany(StringField, {
+    computeVia() { return this.formulaPets?.map((pet) => pet.id); },
+  });
+
+  @field activeOrNot = contains(BooleanField, { computeVia() { return this.friend?.active ?? false; } });
+  @field sameActive = contains(BooleanField, { computeVia() { return this.active; } });
+  @field activePets = linksToMany(Pet, { computeVia() { return this.active && this.pets; } });
+  @field unreadType = contains(Gone, { computeVia() { return this.friend?.price; } });
+  @field petsOrNone = linksToMany(Pet, { computeVia() { return this.friend?.pets ?? []; } });
+  @field priceOrNew = contains(Money, { computeVia() { return this.friend?.price ?? new Money(); } });
+  @field returnsNone = linksToMany(Pet, {
+    computeVia() { if (!this.friend) return []; return this.friend.pets; },
+  });
+  @field newPrice = contains(Money, {
+    computeVia() { if (!this.friend) return; return new Money({ amount: 1 }); },
+  });
+  @field samePets = linksToMany(Pet, { computeVia() { return this.pets; } });
+  @field samePrice = contains(Money, { computeVia() { return this.price; } });
+  @field friendNote = contains(StringField, { computeVia() { return this.friend?.note; } });
+  @field friendOfFriend = linksTo(() => Person, { computeVia() { return this.friend?.friend; } });
+}
+`,
+      [`${REALM}pet.gts`]: `import { CardDef } from '@cardstack/base/card-api';
+export class Pet extends CardDef {}
+`,
+      [`${REALM}money.gts`]: `import { FieldDef, contains, field } from '@cardstack/base/card-api';
+import NumberField from '@cardstack/base/number';
+export class Money extends FieldDef {
+  @field amount = contains(NumberField);
+}
+`,
+    });
+    let person = report.definitions.find((d) => d.definition === 'Person')!;
+    assert.deepEqual(
+      person.fields.filter(({ outcome }) => outcome !== 'converted'),
+      [],
+      'every field converts',
+    );
+    assert.deepEqual(
+      person.fields
+        .filter(({ differsWhenEmpty }) => differsWhenEmpty.length > 0)
+        .map(({ field, differsWhenEmpty }) => [field, differsWhenEmpty]),
+      [
+        ['friendPets', [{ kind: 'list' }]],
+        ['friendTags', [{ kind: 'list' }]],
+        ['friendPrice', [{ kind: 'compound' }]],
+        ['returnsFirst', [{ kind: 'list' }]],
+        ['words', [{ kind: 'list' }]],
+        ['friendActive', [{ kind: 'boolean' }]],
+        ['petNames', [{ kind: 'list' }]],
+      ],
+    );
+    assert.deepEqual(
+      report.unreadImports,
+      [
+        {
+          module: `${REALM}person.gts`,
+          specifier: '@cardstack/catalog/gone',
+          why: 'missing',
+        },
+      ],
+      'the type that hides whether a field is compound is reported',
+    );
+    let section = sectionsOf(realmReportMarkdown(report)).get(
+      'Fields that become null when an input is empty',
+    )!;
+    let [, booleans, compounds, lists] = section.split('### ');
+    let listed = (part: string) =>
+      [...part.matchAll(/^- `Person\.(\w+)` in `person\.gts`$/gm)].map(
+        ([, field]) => field,
+      );
+    assert.true(lists.includes('this.friend?.pets ?? []'), lists);
+    assert.deepEqual(listed(lists).sort(), [
+      'friendPets',
+      'friendTags',
+      'petNames',
+      'returnsFirst',
+      'words',
+    ]);
+    assert.true(compounds.includes('?? new Money()'), compounds);
+    assert.deepEqual(listed(compounds), ['friendPrice']);
+    assert.true(booleans.includes('?? false'), booleans);
+    assert.deepEqual(listed(booleans), ['friendActive']);
+  });
+
   test('comments a field whose class the class expression around it hides', async function (assert) {
     let { files, report } = await convert({
       [`${REALM}card.gts`]: `${IMPORTS}class Money extends FieldDef {}
@@ -900,6 +1033,7 @@ export const Local = class Money extends CardDef {
       [`${REALM}plant.gts`]: `${IMPORTS}import { now, money } from '@cardstack/catalog/shared';
 import { linksTo } from '@cardstack/base/card-api';
 import { Gone } from './gone';
+import { Outside } from 'https://cdn.example/outside';
 
 export class Seed extends FieldDef {
   @field made = contains(StringField, { computeVia() { return Date.now(); } });
@@ -919,6 +1053,12 @@ export class Packet extends CardDef {
 }
 export class Label extends CardDef {
   @field plant = linksTo(Plant);
+}
+export class Leaf extends Outside {
+  @field age = contains(StringField, { computeVia() { return Date.now(); } });
+}
+export class Tag extends CardDef {
+  @field leaf = linksTo(Leaf);
 }
 export class Shelf extends CardDef {
   @field packet = linksTo(Packet);
@@ -947,23 +1087,7 @@ export class Price extends CardDef {
 export const money = (n: string) => n ?? '0';
 `,
     };
-    let { lookupModule } = realmsOf(files);
-
-    let { report } = await convert(files, {
-      async lookupModule(identifier) {
-        if (!identifier.startsWith('@cardstack/base/')) {
-          return await lookupModule(identifier);
-        }
-        let found = await repoModule(trimExecutableExtension(identifier));
-        return found === 'missing'
-          ? found
-          : {
-              moduleURL: found.ir.moduleURL,
-              realm: '@cardstack/base/',
-              source: found.source,
-            };
-      },
-    });
+    let { report } = await convertWithBase(files);
 
     let own = { module: `${REALM}plant.gts`, realm: REALM };
     assert.deepEqual(
@@ -977,7 +1101,8 @@ export const money = (n: string) => n ?? '0';
         ['Fern', [own]],
         ['Moss', [own]],
         ['Packet', [own]],
-        ['Label', [own]],
+        ['Leaf', [own]],
+        ['Tag', [own]],
         ['Shop', [own]],
         ['Till', [own]],
         ['Lost', [{ module: `${REALM}gone`, realm: REALM }]],

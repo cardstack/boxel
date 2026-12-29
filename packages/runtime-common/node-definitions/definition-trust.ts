@@ -14,7 +14,10 @@ import type { ModuleEntry } from './node-definitions.ts';
 // the shadow checks the new source, and stops being trusted if that check
 // finds a difference. So an author doesn't wait for the browser to index
 // again after each edit, at the cost that a Node builder bug reaches readers
-// until the check. ADR 075 records the rule.
+// until the check. The exception is an edit that changes `types`, the
+// adoption chain: operation-permission policies decide which rules apply from
+// it, so it isn't trusted until the shadow has checked the new chain. ADR 075
+// records the rule.
 //
 // `due` says that the sources changed since the verdict, and the shadow
 // hasn't checked them yet.
@@ -43,7 +46,12 @@ export type UntrustedReason =
   // This `indexer_version` built it only from sources other than those
   // checked, so nothing shows that it builds the checked sources the same way:
   // an edit since a deploy could hide a builder change.
-  | 'new-builder';
+  | 'new-builder'
+  // The sources changed since the verdict, and with them `types`, the
+  // adoption chain that decides which permission rules apply. This holds
+  // until the shadow checks the new chain, or an edit puts back the one that
+  // was checked.
+  | 'chain-changed';
 
 // A definition's latest verdict, as `shadow_definitions` has it.
 export interface StoredVerdict {
@@ -58,6 +66,8 @@ export interface StoredVerdict {
   sourceHash: string | null;
   definitionHash: string | null;
   platformHash: string | null;
+  // The `types` that were checked, in order.
+  types: string[] | null;
   builderChangedVersion: string | null;
   // When the first Node entry found to have other sources than the last match
   // was built. Null when none was.
@@ -72,7 +82,7 @@ export async function readVerdicts(
   let rows = (await query(dbAdapter, [
     `SELECT name, verdict, reasons, indexer_version, confirmed_versions,
             node_built_at, source_hash, definition_hash, platform_hash,
-            builder_changed_version, sources_changed_at
+            types, builder_changed_version, sources_changed_at
      FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
     'AND module_url =',
@@ -87,6 +97,7 @@ export async function readVerdicts(
     source_hash: string | null;
     definition_hash: string | null;
     platform_hash: string | null;
+    types: string[] | null;
     builder_changed_version: string | null;
     sources_changed_at: string | null;
   }[];
@@ -103,6 +114,7 @@ export async function readVerdicts(
         sourceHash: row.source_hash,
         definitionHash: row.definition_hash,
         platformHash: row.platform_hash,
+        types: row.types,
         builderChangedVersion: row.builder_changed_version,
         sourcesChangedAt:
           row.sources_changed_at === null
@@ -207,7 +219,7 @@ export function trustOf(
   if (verdict.verdict !== 'match') {
     return { trusted: false, reason: verdict.verdict };
   }
-  if (!verdict.sourceHash || !verdict.definitionHash) {
+  if (!verdict.sourceHash || !verdict.definitionHash || !verdict.types) {
     return { trusted: false, reason: 'never-checked' };
   }
   if (isRejected(current)) {
@@ -223,6 +235,9 @@ export function trustOf(
       trusted: true,
       due: verdict.platformHash !== current.platformHash,
     };
+  }
+  if (JSON.stringify(verdict.types) !== JSON.stringify(current.types)) {
+    return { trusted: false, reason: 'chain-changed' };
   }
   return isKnownVersion(verdict, indexerVersion)
     ? { trusted: true, due: true }

@@ -8,6 +8,7 @@ import {
 } from '../definition-resolver/definition-markers.ts';
 import {
   cardDefRef,
+  ClassGraph,
   inBaseRealm,
   realmModule,
   type ClassNode,
@@ -26,7 +27,12 @@ import {
   commentModule,
   type ModuleReason,
 } from './comment-module.ts';
-import { convertModules, type ModuleConversion } from './convert-module.ts';
+import {
+  convertModules,
+  type ConvertedField,
+  type ModuleConversion,
+} from './convert-module.ts';
+import { emptiedField } from './emptied-field.ts';
 import type { ReasonCode } from './reason-messages.ts';
 import {
   byKey,
@@ -125,6 +131,9 @@ export async function convertRealm({
   let conversions: ModuleConversion[];
   let needs = new Map<string, Set<string>>();
   let rewritten = new Set<string>();
+  let mayBeUndefined: (Pick<ConvertedField, 'definition' | 'field'> &
+    Required<Pick<ConvertedField, 'undefinedWhen'>> & { module: string })[] =
+    [];
   do {
     let sources = [...own.values()].map(({ current }) => current);
     conversions = await convertModules(
@@ -154,11 +163,25 @@ export async function convertRealm({
           new Set([...(needs.get(moduleURL) ?? []), ...added, ...earlier]),
         );
       }
-      for (let { definition, field, constants, differences } of converted) {
+      for (let {
+        definition,
+        field,
+        constants,
+        differences,
+        undefinedWhen,
+      } of converted) {
         let report = definitions.field(moduleURL, definition, field);
         report.outcome = 'converted';
         report.inlined = sortBy(constants, ['module', 'name']);
         report.differsWhenEmpty = differences;
+        if (undefinedWhen) {
+          mayBeUndefined.push({
+            module: moduleURL,
+            definition,
+            field,
+            undefinedWhen,
+          });
+        }
       }
     }
   } while (conversions.some(({ converted }) => converted.length > 0));
@@ -247,10 +270,36 @@ export async function convertRealm({
   }
 
   let files = modules.files();
+  // From here on, the modules read aren't in `files`: they only say what type a
+  // field has.
+  let graph = new ClassGraph({
+    lookupModule: (identifier) => modules.source(identifier),
+    lookupIconModuleIR: async () => 'missing',
+  });
+  for (let { module, definition, field, undefinedWhen } of mayBeUndefined) {
+    let { ir } = modules.at(module).current;
+    let cls = ir.classes.find(({ local }) => local === definition)!;
+    let fieldIR = cls.fields.find(({ name }) => name === field)!;
+    let kind = await emptiedField(
+      graph,
+      { ir, cls },
+      fieldIR,
+      undefinedWhen,
+      async (specifier, from) => {
+        await modules.imported(specifier, from.moduleURL);
+      },
+    );
+    if (kind) {
+      let report = definitions.field(module, definition, field);
+      report.differsWhenEmpty = sortBy(
+        [...report.differsWhenEmpty, { kind }],
+        ['kind', 'module'],
+      );
+    }
+  }
   let reports = [...own].flatMap(([url, { current }]) =>
     definitions.inOrderOf(current.ir, url, (module) => own.has(module)),
   );
-  // After `files`, which leaves out what only this reads.
   let stopsWorking = await definitionsThatStop(
     realm,
     [...own.values()],
@@ -627,7 +676,7 @@ class ModuleReader {
     return file.module;
   }
 
-  // What the translator gets for an import.
+  // The module an import names. One that can't be read goes in the report.
   async imported(
     specifier: string,
     from: string,

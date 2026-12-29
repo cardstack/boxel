@@ -141,7 +141,9 @@ export async function checkDefinitionParity(
   return checked;
 
   // The modules in the order they are checked: those with a trusted
-  // definition whose sources changed first, as readers use those on trust.
+  // definition whose sources changed first, as readers use those on trust,
+  // and those whose edit changed a definition's chain, whose cards wait for
+  // this check to use Node's definition again.
   // Finding that out records any definition a new builder changed, which is
   // then no longer trusted, as `definitionTrust` does.
   async function dueFirst(urls: string[]): Promise<string[]> {
@@ -156,7 +158,9 @@ export async function checkDefinitionParity(
         let trust = node
           ? [...(await definitionTrust(dbAdapter, node, indexerVersion))]
           : [];
-        let isDue = trust.some(([, answer]) => answer.trusted && answer.due);
+        let isDue = trust.some(([, answer]) =>
+          answer.trusted ? answer.due : answer.reason === 'chain-changed',
+        );
         (isDue ? due : others).push(moduleURL);
       } catch (error) {
         log.warn(`could not read the verdicts of ${moduleURL}`, error);
@@ -273,13 +277,15 @@ function identityOf(
   };
 }
 
-// The hashes each definition of a Node entry has, which its verdict records.
+// The hashes each definition of a Node entry has, and the chain beside it,
+// which its verdict records.
 // A verdict on an export only the tab's entry has records the module's
 // sources, which every definition of the entry shares.
 function hashesOf(node: ModuleEntry): {
   sourceHash: string | null;
   platformHash: string | null;
   definitionHashes: Map<string, string | null>;
+  types: Map<string, string[]>;
 } {
   let definitions = nodeDefinitionsOf(node);
   let [first] = definitions.values();
@@ -292,6 +298,7 @@ function hashesOf(node: ModuleEntry): {
         definitionHash ?? null,
       ]),
     ),
+    types: new Map([...definitions].map(([name, { types }]) => [name, types])),
   };
 }
 
@@ -318,7 +325,12 @@ async function recordVerdicts(
   dbAdapter: DBAdapter,
   { realmURL, moduleURL, indexerVersion, nodeBuiltAt }: EntryIdentity,
   checks: DefinitionCheck[],
-  { sourceHash, platformHash, definitionHashes }: ReturnType<typeof hashesOf>,
+  {
+    sourceHash,
+    platformHash,
+    definitionHashes,
+    types,
+  }: ReturnType<typeof hashesOf>,
   jobId: number | null,
 ): Promise<void> {
   let rows = checks.map((check) => ({
@@ -326,6 +338,7 @@ async function recordVerdicts(
     source_hash: sourceHash,
     platform_hash: platformHash,
     definition_hash: definitionHashes.get(check.name) ?? null,
+    types: types.get(check.name) ?? null,
   }));
   await query(dbAdapter, [
     `WITH checked AS (
@@ -333,7 +346,7 @@ async function recordVerdicts(
     param(JSON.stringify(rows)),
     `::jsonb) AS c(name text, verdict text, reasons jsonb, differences jsonb,
                     translation jsonb, source_hash text, definition_hash text,
-                    platform_hash text)
+                    platform_hash text, types jsonb)
      ), gone AS (
        DELETE FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
@@ -348,7 +361,7 @@ async function recordVerdicts(
      INSERT INTO shadow_definitions
        (realm_url, module_url, name, verdict, reasons, differences,
         translation, indexer_version, node_built_at, job_id, checked_at,
-        source_hash, definition_hash, platform_hash)
+        source_hash, definition_hash, platform_hash, types)
      SELECT`,
     param(realmURL),
     ',',
@@ -361,7 +374,7 @@ async function recordVerdicts(
     param(jobId),
     '::integer,',
     param(Date.now()),
-    `::bigint, source_hash, definition_hash, platform_hash
+    `::bigint, source_hash, definition_hash, platform_hash, types
      FROM checked ORDER BY name
      ON CONFLICT (realm_url, module_url, name) DO UPDATE SET
        verdict = EXCLUDED.verdict,
@@ -375,6 +388,7 @@ async function recordVerdicts(
        source_hash = EXCLUDED.source_hash,
        definition_hash = EXCLUDED.definition_hash,
        platform_hash = EXCLUDED.platform_hash,
+       types = EXCLUDED.types,
        builder_changed_version = NULL,
        sources_changed_at = CASE
          WHEN EXCLUDED.verdict = 'match' THEN NULL
