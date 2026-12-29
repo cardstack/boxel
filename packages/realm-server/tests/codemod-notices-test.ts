@@ -542,7 +542,20 @@ module(basename(import.meta.filename), function (hooks) {
     await reportAndRelease();
     await realm.write('plant.gts', ONLY_AGE);
     await markApplied([
-      { at: 1, revision: 'older', previousRevision: 'oldest' },
+      {
+        at: 1,
+        revision: 'older',
+        previousRevision: 'oldest',
+        files: [{ path: 'plant.gts', from: 'before', to: 'after' }],
+        fields: [
+          {
+            module: 'plant.gts',
+            definition: 'Plant',
+            field: 'label',
+            differsWhenEmpty: [],
+          },
+        ],
+      },
       {
         ...CONVERSION,
         files: [{ path: 'plant.gts', from: 'before', to: 'after' }],
@@ -567,15 +580,16 @@ module(basename(import.meta.filename), function (hooks) {
     let report = await reportFor(OWNER);
 
     let {
-      fields: [{ differsWhenEmpty, ...converted }],
+      fields: [older, { differsWhenEmpty, ...converted }],
       ...conversion
     } = report.conversion!;
     assert.deepEqual(conversion, {
       at: '2027-01-15T00:00:00.000Z',
       revision: 'after',
-      revertTo: 'before',
+      revertTo: 'oldest',
       files: ['plant.gts'],
     });
+    assert.strictEqual(older.field, 'label', 'every conversion counts');
     assert.deepEqual(converted, {
       module: `${garden}plant.gts`,
       definition: 'Plant',
@@ -616,6 +630,14 @@ module(basename(import.meta.filename), function (hooks) {
             to: 'converted',
           },
         ],
+        fields: [
+          {
+            module: 'plant.gts',
+            definition: 'Plant',
+            field: 'title',
+            differsWhenEmpty: [],
+          },
+        ],
       },
     ]);
     await dryRun();
@@ -623,6 +645,38 @@ module(basename(import.meta.filename), function (hooks) {
     let report = await reportFor(OWNER);
 
     assert.deepEqual(report.reverted, ['plant.gts']);
+    assert.deepEqual(
+      report.conversion,
+      {
+        at: '2027-01-15T00:00:00.000Z',
+        revision: 'after',
+        revertTo: null,
+        files: [],
+        fields: [],
+      },
+      'nothing of the conversion is left to undo',
+    );
+
+    let putBack = {
+      ...CONVERSION,
+      files: [{ path: 'plant.gts', from: 'before', to: 'after' }],
+    };
+    await markApplied([
+      putBack,
+      {
+        at: CONVERSION.at,
+        revision: 'later',
+        previousRevision: 'between',
+        files: [{ path: 'label.gts', from: 'before', to: 'after' }],
+      },
+    ]);
+    let { conversion } = await reportFor(OWNER);
+    assert.strictEqual(
+      conversion!.revertTo,
+      'between',
+      'undoing goes back no further than the first conversion that stands',
+    );
+    assert.deepEqual(conversion!.files, ['label.gts']);
     assert.deepEqual(
       report.definitions.flatMap(({ converts }) => converts),
       [],

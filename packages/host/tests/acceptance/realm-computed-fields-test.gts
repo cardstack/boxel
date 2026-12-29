@@ -2,17 +2,18 @@ import { click, find, findAll, waitFor, waitUntil } from '@ember/test-helpers';
 
 import { module, test } from 'qunit';
 
-import { now, testRealmInfo } from '@cardstack/runtime-common';
+import { now } from '@cardstack/runtime-common';
 import type { CodemodReport } from '@cardstack/runtime-common/codemod-notices';
-import { APP_BOXEL_REALM_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 
 import {
   realmConfigCardJSON,
   setupAcceptanceTestRealm,
   setupLocalIndexing,
+  setupRealmCacheTeardown,
   SYSTEM_CARD_FIXTURE_CONTENTS,
   testRealmURL,
   visitOperatorMode,
+  withCachedRealmSetup,
 } from '../helpers';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import {
@@ -93,25 +94,29 @@ const CONVERSION: NonNullable<CodemodReport['conversion']> = {
 
 module('Acceptance | realm config | Computed fields', function (hooks) {
   let answer: { status: number; report?: CodemodReport };
+  let realSetInterval = window.setInterval;
 
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
+  setupRealmCacheTeardown(hooks);
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: ME,
     activeRealms: [testRealmURL],
   });
 
   hooks.beforeEach(async function () {
-    await setupAcceptanceTestRealm({
-      mockMatrixUtils,
-      permissions: { [ME]: ['read', 'write', 'realm-owner'] },
-      contents: {
-        ...SYSTEM_CARD_FIXTURE_CONTENTS,
-        'realm.json': realmConfigCardJSON({ name: 'Research Notes' }),
-        'plant.gts': 'export const plant = 1;',
-        'rates.gts': 'export const RATE = 1;',
-      },
-    });
+    await withCachedRealmSetup(async () =>
+      setupAcceptanceTestRealm({
+        mockMatrixUtils,
+        permissions: { [ME]: ['read', 'write', 'realm-owner'] },
+        contents: {
+          ...SYSTEM_CARD_FIXTURE_CONTENTS,
+          'realm.json': realmConfigCardJSON({ name: 'Research Notes' }),
+          'plant.gts': 'export const plant = 1;',
+          'rates.gts': 'export const RATE = 1;',
+        },
+      }),
+    );
     registerRealmServerRoute({
       path: ROUTE,
       handler: async (_req, url) =>
@@ -134,6 +139,7 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
 
   hooks.afterEach(function () {
     unregisterRealmServerRoute(ROUTE);
+    window.setInterval = realSetInterval;
   });
 
   async function visitConfig(
@@ -147,18 +153,17 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     await waitFor(`[data-test-realm-config-${format}]`);
   }
 
-  function sendIndexEvent() {
-    mockMatrixUtils.simulateRemoteMessage(
-      mockMatrixUtils.getRoomIdForRealmAndUser(testRealmURL, ME),
-      testRealmInfo.realmUserId!,
-      {
-        eventName: 'index',
-        indexType: 'incremental',
-        invalidations: [],
-        realmURL: testRealmURL,
-      },
-      { type: APP_BOXEL_REALM_EVENT_TYPE },
-    );
+  // Runs the page's one-minute intervals, the section's among them, on demand.
+  function captureMinutes(): { passMinute: () => void } {
+    let ticks: (() => void)[] = [];
+    window.setInterval = ((tick: () => void, ms?: number) => {
+      if (ms === 60_000) {
+        ticks.push(tick);
+        return 0;
+      }
+      return realSetInterval.call(window, tick, ms);
+    }) as typeof window.setInterval;
+    return { passMinute: () => ticks.forEach((tick) => tick()) };
   }
 
   function placesIn(part: string) {
@@ -271,6 +276,9 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
       .dom('[data-test-codemod-note=reads-clock] [data-test-codemod-reference]')
       .hasAttribute('href', REFERENCE);
     assert
+      .dom('[data-test-codemod-note=reads-clock] [data-test-codemod-reference]')
+      .containsText('Read about reads-clock');
+    assert
       .dom('[data-test-codemod-place="broken.gts"]')
       .containsText('Syntax error on line 3');
     assert
@@ -291,14 +299,78 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     assert.dom('[data-test-card-url-bar-input]').hasValue(RATES);
   });
 
-  test('a report with no date yet says so', async function (assert) {
+  for (let [work, definition] of [
+    ['a field to rewrite', plant({ converts: [converts('title')] })],
+    ['only a place to comment on', plant({ left: [left('age')] })],
+  ] as const) {
+    test(`with no date yet and ${work}, the section says so`, async function (assert) {
+      await visitConfig(reportOf({ definitions: [definition] }));
+
+      assert
+        .dom('[data-test-codemod-summary]')
+        .containsText('hasn’t set a date for this workspace');
+    });
+  }
+
+  test('a field is counted once, whatever the number of reasons and differences', async function (assert) {
+    let waiting = {
+      needsPerson: false,
+      because: { module: null },
+    };
     await visitConfig(
-      reportOf({ definitions: [plant({ converts: [converts('title')] })] }),
+      reportOf({
+        convertsAfter: new Date(now() + 5 * DAY).toISOString(),
+        definitions: [
+          plant({
+            converts: [
+              {
+                ...converts('total'),
+                differsWhenEmpty: [
+                  { kind: 'number', message: 'One.', because: null },
+                  { kind: 'comparison', message: 'Two.', because: null },
+                ],
+              },
+            ],
+            left: [
+              left('soil', { ...waiting, code: 'helper-call' }),
+              left('soil', { ...waiting, code: 'module-not-writable' }),
+            ],
+          }),
+        ],
+      }),
+    );
+
+    assert
+      .dom('[data-test-codemod-verdict=warning]')
+      .containsText('1 field can show a different value');
+    assert
+      .dom('[data-test-codemod-waiting]')
+      .containsText('1 place waiting on code elsewhere');
+  });
+
+  test('when every field waits on code elsewhere, the section promises no comment', async function (assert) {
+    await visitConfig(
+      reportOf({
+        convertsAfter: new Date(now() + 5 * DAY).toISOString(),
+        definitions: [
+          plant({
+            left: [
+              left('soil', {
+                code: 'module-not-writable',
+                because: { module: null },
+                needsPerson: false,
+              }),
+            ],
+          }),
+        ],
+      }),
     );
 
     assert
       .dom('[data-test-codemod-summary]')
-      .containsText('hasn’t set a date for this workspace');
+      .containsText('until code elsewhere changes')
+      .doesNotContainText('comment');
+    assert.dom('[data-test-codemod-verdict=success]').exists();
   });
 
   test('after the conversion, the section says what changed, what is left and how to undo', async function (assert) {
@@ -312,7 +384,7 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
 
     assert
       .dom('[data-test-codemod-summary]')
-      .containsText('Boxel rewrote 1 field');
+      .containsText('Boxel has rewritten 1 field');
     assert
       .dom('[data-test-codemod-verdict=warning]')
       .containsText('1 place in the code needs a change from you');
@@ -342,6 +414,64 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     assert.dom('[data-test-codemod-undo]').containsText('no revision');
   });
 
+  test('after the conversion, a formula that can differ is information, not work', async function (assert) {
+    await visitConfig(
+      reportOf({
+        conversion: {
+          ...CONVERSION,
+          fields: [
+            {
+              ...CONVERSION.fields[0],
+              differsWhenEmpty: [
+                { kind: 'text', message: 'Guard it.', because: null },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+
+    assert
+      .dom('[data-test-codemod-verdict=success]')
+      .containsText('Nothing left for you to do');
+    assert.dom('[data-test-codemod-differences]').doesNotExist();
+    assert.deepEqual(placesIn('[data-test-codemod-rewritten-differences]'), [
+      'Plant.title',
+    ]);
+  });
+
+  test('once every file was put back, the section says the rewrite was undone', async function (assert) {
+    await visitConfig(
+      reportOf({
+        conversion: { ...CONVERSION, revertTo: null, files: [], fields: [] },
+        reverted: ['plant.gts'],
+      }),
+    );
+
+    assert
+      .dom('[data-test-codemod-summary]')
+      .containsText('undid the rewrite')
+      .doesNotContainText('has rewritten');
+    assert.dom('[data-test-codemod-verdict=success]').exists();
+    assert.dom('[data-test-codemod-rewritten]').doesNotExist();
+    assert.dom('[data-test-codemod-undo]').doesNotExist();
+    assert.deepEqual(placesIn('[data-test-codemod-reverted]'), ['plant.gts']);
+  });
+
+  test('an open section shows a conversion that lands', async function (assert) {
+    let { passMinute } = captureMinutes();
+    await visitConfig(
+      reportOf({ definitions: [plant({ converts: [converts('title')] })] }),
+    );
+    assert.dom('[data-test-codemod-rewritten]').doesNotExist();
+
+    answer = { status: 200, report: reportOf({ conversion: CONVERSION }) };
+    passMinute();
+
+    await waitFor('[data-test-codemod-rewritten]');
+    assert.dom('[data-test-codemod-to-rewrite]').doesNotExist();
+  });
+
   test('a long list shows its first rows until its reader asks for all', async function (assert) {
     await visitConfig(
       reportOf({
@@ -362,9 +492,10 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     let report = reportOf({
       definitions: [plant({ converts: [converts('title')] })],
     });
+    let { passMinute } = captureMinutes();
     await visitConfig(report);
     answer = { status: 500 };
-    sendIndexEvent();
+    passMinute();
     await waitFor('[data-test-codemod-error]');
     assert.dom('[data-test-codemod-to-rewrite]').exists();
 

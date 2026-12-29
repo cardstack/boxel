@@ -6,6 +6,7 @@
 import { md5 } from 'super-fast-md5';
 
 import {
+  FORMULA_DIFFERENCE_MESSAGES,
   differenceText,
   isCommented,
   reasonText,
@@ -111,7 +112,9 @@ export interface CodemodLeftover {
 // something out.
 export interface CodemodDifference {
   kind: FieldReport['differsWhenEmpty'][number]['kind'];
-  // What the formula gives, and what to write for it to give something else.
+  // What the formula gives, and what to write for it to give something else: in
+  // JavaScript for a field the codemod will convert, and in the formula for one
+  // it converted.
   message: string;
   // Where the code that differs is, when it isn't in the field's module.
   because: CodemodCause | null;
@@ -130,17 +133,22 @@ export interface CodemodDefinition {
   left: CodemodLeftover[];
 }
 
+// Everything the codemod changed in the realm, over all its commits there, less
+// the files somebody put back.
 export interface CodemodConversion {
-  // ISO 8601.
+  // When the newest commit was made, ISO 8601, and the revision that holds it.
   at: string | null;
   revision: string | null;
-  // The revision `boxel realm revert` takes to undo the conversion. It restores
-  // the whole realm, so it undoes later edits too.
+  // The revision `boxel realm revert` takes to undo the whole conversion: the
+  // one before the first commit that still has a file in `files`. It restores
+  // the whole realm, so it undoes later edits too. Null until the realm's
+  // history has recorded that commit, and once every file was put back.
   revertTo: string | null;
-  // The files it changed, by path. Some only gained a comment.
+  // The files it changed, by path. Some only gained a comment. When somebody
+  // put every one back, this is empty and `reverted` isn't.
   files: string[];
-  // The fields it rewrote as formulas. The report no longer lists them in
-  // `converts`, since they are formulas now.
+  // The fields it rewrote as formulas, as they were then: a later edit to a
+  // formula isn't seen here. The report no longer lists them in `converts`.
   fields: {
     module: string;
     definition: string;
@@ -159,7 +167,7 @@ export interface CodemodReport {
   // waive the period. Null when the period hasn't started, when the codemod
   // has nothing to change, and once the realm was converted.
   convertsAfter: string | null;
-  // The newest conversion of the realm. Null before the first.
+  // Null before the first conversion of the realm.
   conversion: CodemodConversion | null;
   // The files somebody put back after the codemod converted them, by path. The
   // codemod leaves them alone from then on.
@@ -234,10 +242,11 @@ export function codemodReport(
     module === undefined ? null : { module: canSee(module) ? module : null };
   let differences = (
     found: FieldReport['differsWhenEmpty'],
+    textOf: (kind: CodemodDifference['kind']) => string,
   ): CodemodDifference[] =>
     found.map(({ kind, module }) => ({
       kind,
-      message: differenceText(kind),
+      message: textOf(kind),
       because: causeIn(module),
     }));
   let isOwn = ownModulesOf(report);
@@ -255,7 +264,22 @@ export function codemodReport(
       needsPerson: isCommented(reason, isOwn),
     };
   };
-  let newest = conversionsOf(applied).at(-1);
+  let conversions = conversionsOf(applied);
+  let newest = conversions.at(-1);
+  let putBack = new Set(reverted);
+  let firstStanding = conversions.find(
+    ({ files }) => !files || files.some(({ path }) => !putBack.has(path)),
+  );
+  // A field converted again, after somebody put its file back, counts once.
+  let fields = new Map(
+    conversions
+      .flatMap(({ fields }) => fields ?? [])
+      .filter(({ module }) => !putBack.has(module))
+      .map((field) => [
+        JSON.stringify([field.module, field.definition, field.field]),
+        field,
+      ]),
+  );
   return {
     releasedAt: new Date(reportReleasedAt).toISOString(),
     reportedAt: new Date(dryRunAt).toISOString(),
@@ -267,14 +291,23 @@ export function codemodReport(
       ? {
           at: newest.at ? new Date(newest.at).toISOString() : null,
           revision: newest.revision ?? null,
-          revertTo: newest.previousRevision ?? null,
-          files: (newest.files ?? []).map(({ path }) => path),
-          fields: (newest.fields ?? []).map(
+          revertTo: firstStanding?.previousRevision ?? null,
+          files: [
+            ...new Set(
+              conversions.flatMap(({ files }) =>
+                (files ?? []).map(({ path }) => path),
+              ),
+            ),
+          ].filter((path) => !putBack.has(path)),
+          fields: [...fields.values()].map(
             ({ module, definition, field, differsWhenEmpty }) => ({
               module: `${report.realm}${module}`,
               definition,
               field,
-              differsWhenEmpty: differences(differsWhenEmpty),
+              differsWhenEmpty: differences(
+                differsWhenEmpty,
+                (kind) => FORMULA_DIFFERENCE_MESSAGES[kind],
+              ),
             }),
           ),
         }
@@ -289,7 +322,7 @@ export function codemodReport(
           .map(({ field, inlined, differsWhenEmpty = [] }) => ({
             field,
             inlined: inlined.filter(({ module }) => canSee(module)),
-            differsWhenEmpty: differences(differsWhenEmpty),
+            differsWhenEmpty: differences(differsWhenEmpty, differenceText),
           })),
         left: [
           ...reasons.map((reason) => leftover(reason, null)),

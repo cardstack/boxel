@@ -162,6 +162,17 @@ const DIFFERENCE_MESSAGES: Record<DifferenceKind, string> = {
   text: "Write `this.note ?? ''`.",
 };
 
+// The same, for a field that is a formula already.
+export const FORMULA_DIFFERENCE_MESSAGES: Record<DifferenceKind, string> = {
+  date: 'The formula gives 1970 for an empty date. To give nothing instead, test for the date first, as in `if .due == null then null else … end`.',
+  number:
+    'The formula counts an empty number as 0, and joins an empty text as "null". For another value, give the empty one a fallback, as in `(.first // "")`.',
+  comparison:
+    'The formula compares an empty value as 0. To give nothing instead, test for the value first, as in `if .price == null then null else … end`.',
+  sort: 'The formula sorts an item with an empty key as 0. To put the item somewhere else, give the key a fallback, as in `($a.rank // 1000)`.',
+  text: 'The formula writes "null" for an empty value. To write nothing, give the value a fallback, as in `(.note // "")`.',
+};
+
 function isWaiting(code: ReportedCode): code is WaitingCode {
   return Object.hasOwn(WAITING_MESSAGES, code);
 }

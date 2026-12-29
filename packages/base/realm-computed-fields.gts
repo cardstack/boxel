@@ -2,9 +2,10 @@ import type { CardContext } from './card-api';
 import { RealmConfigSection } from './components/realm-config-section';
 import { now } from './helpers/clock';
 import { isLiveRender } from './render-context';
-import { rri, subscribeToRealm } from '@cardstack/runtime-common';
+import { rri } from '@cardstack/runtime-common';
 import type {
   CodemodCause,
+  CodemodConversion,
   CodemodReport,
 } from '@cardstack/runtime-common/codemod-notices';
 import { Alert } from '@cardstack/pretui/components/alert';
@@ -15,6 +16,7 @@ import { FormatDate } from '@cardstack/pretui/components/format-date';
 import { Item } from '@cardstack/pretui/components/item';
 import { List } from '@cardstack/pretui/components/list';
 import { Code, Link, Paragraph } from '@cardstack/pretui/components/typography';
+import { not } from '@cardstack/pretui/helpers';
 import FunctionSquareIcon from '@cardstack/boxel-icons/function-square';
 import ReadCodemodReportTool from '@cardstack/boxel-host/tools/read-codemod-report';
 import SwitchSubmodeTool from '@cardstack/boxel-host/tools/switch-submode';
@@ -23,7 +25,7 @@ import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import GlimmerComponent from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
-import { restartableTask, task, timeout } from 'ember-concurrency';
+import { restartableTask, task } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 
 // The realm config's Computed fields section: what Boxel's codemod will do, or
@@ -34,10 +36,19 @@ import { modifier } from 'ember-modifier';
 // How many rows a list shows before its reader asks for the rest.
 const FIRST_ROWS = 10;
 
+// How often an open section reads the report again. Nothing announces a new
+// one: the conversion's commit sends no realm event.
+const REREAD_MS = 60_000;
+
 const HIDDEN_MODULE = 'a file in a workspace you can’t read';
+
+// The id of the note about files Boxel can’t read, which has no reason code.
+const UNREAD = 'unread';
 
 // One row of a list: a place in the code, with the file to open for it.
 interface Place {
+  // The same for two rows about one place.
+  id: string;
   title: string;
   detail: string;
   // Null when the file can't be opened.
@@ -104,6 +115,7 @@ class ReportView {
     cause: CodemodCause | null,
   ): Place {
     return {
+      id: `${module}#${title}`,
       title,
       detail: cause
         ? `${this.name(module)}, because of ${this.causeName(cause)}`
@@ -143,10 +155,11 @@ class ReportView {
     for (let unread of this.report.unread) {
       let name = this.name(unread.module);
       toChange.add(
-        'unread',
+        UNREAD,
         'Boxel can’t read the files below, so Boxel rewrites nothing in the files.',
         null,
         {
+          id: unread.module,
           title: name,
           detail:
             unread.why === 'parse-error'
@@ -177,27 +190,36 @@ class ReportView {
   }
 
   get waitingCount(): number {
-    return placesIn(this.waiting);
+    return distinctPlacesIn(this.waiting);
   }
 
   @cached
   get stops(): Place[] {
     return this.report.stopsWorking.map(({ module, definition, because }) => ({
+      id: `${module}#${definition}`,
       title: definition,
       detail: `Change ${because.map((cause) => this.causeName(cause)).join(', ')}`,
       file: this.file(because.find((cause) => cause.module)?.module ?? module),
     }));
   }
 
-  // The fields that will be formulas, or that the last conversion made
-  // formulas, whose values can differ.
+  // Of the fields Boxel will rewrite.
   @cached
   get differences(): Note[] {
+    return this.differencesOf(this.toRewrite);
+  }
+
+  // Of the fields Boxel rewrote. The report doesn't see a later edit to a
+  // formula, so nothing the owner does clears these, and the verdict leaves
+  // them out.
+  @cached
+  get rewrittenDifferences(): Note[] {
+    return this.differencesOf(this.rewritten);
+  }
+
+  private differencesOf(fields: CodemodConversion['fields']): Note[] {
     let notes = new Notes();
-    for (let { module, definition, field, differsWhenEmpty } of [
-      ...this.toRewrite,
-      ...(this.report.conversion?.fields ?? []),
-    ]) {
+    for (let { module, definition, field, differsWhenEmpty } of fields) {
       for (let { kind, message, because } of differsWhenEmpty) {
         notes.add(
           kind,
@@ -211,7 +233,7 @@ class ReportView {
   }
 
   get differencesCount(): number {
-    return placesIn(this.differences);
+    return distinctPlacesIn(this.differences);
   }
 
   @cached
@@ -232,6 +254,7 @@ class ReportView {
         (constant) => `${constant.name} from ${this.name(constant.module)}`,
       );
       return {
+        id: `${module}#${definition}.${field}`,
         title: `${definition}.${field}`,
         detail: copies.length
           ? `${this.name(module)}. The formula holds a copy of ${copies.join(', ')}. After you change the original, change the formula too.`
@@ -241,16 +264,41 @@ class ReportView {
     });
   }
 
+  private get rewritten() {
+    return this.report.conversion?.fields ?? [];
+  }
+
   @cached
   get rewrittenPlaces(): Place[] {
-    return (this.report.conversion?.fields ?? []).map(
-      ({ module, definition, field }) =>
-        this.place(`${definition}.${field}`, module, null),
+    return this.rewritten.map(({ module, definition, field }) =>
+      this.place(`${definition}.${field}`, module, null),
     );
   }
 
   get isConverted(): boolean {
     return this.report.conversion !== null;
+  }
+
+  // Whether somebody put back every file the conversion changed.
+  get isUndone(): boolean {
+    return (
+      this.report.conversion?.files.length === 0 &&
+      this.report.reverted.length > 0
+    );
+  }
+
+  get isInPlace(): boolean {
+    return this.isConverted && !this.isUndone;
+  }
+
+  // How many places the conversion leaves a comment on.
+  private get commentCount(): number {
+    return placesIn(this.toChange.filter(({ id }) => id !== UNREAD));
+  }
+
+  // Whether the conversion has anything to do before code elsewhere changes.
+  get hasSomethingToWrite(): boolean {
+    return this.toRewriteCount + this.commentCount > 0;
   }
 
   // Whether the soonest day of the conversion is still to come.
@@ -266,11 +314,11 @@ class ReportView {
       : 'add a comment to each place in this workspace that needs a change';
   }
 
-  // What the conversion did, after "Boxel".
+  // What the conversion did, after "Boxel has".
   get rewrittenLabel(): string {
     let { files, fields } = this.report.conversion!;
     return fields.length
-      ? `rewrote ${count(fields.length, 'field')} in this workspace`
+      ? `rewritten ${count(fields.length, 'field')} in this workspace`
       : `added comments to ${count(files.length, 'file')} in this workspace`;
   }
 
@@ -286,7 +334,7 @@ class ReportView {
   }
 
   get waitingHeading(): string {
-    return `${count(this.waitingCount, 'field')} waiting on code elsewhere`;
+    return `${count(this.waitingCount, 'place')} waiting on code elsewhere`;
   }
 
   // What the reader has to do, the most pressing thing first.
@@ -319,6 +367,7 @@ class ReportView {
 
   get reverted(): Place[] {
     return this.report.reverted.map((path) => ({
+      id: path,
       title: path,
       detail: '',
       file: this.file(`${this.realm}${path}`),
@@ -339,6 +388,11 @@ class ReportView {
 
 function placesIn(notes: Note[]): number {
   return notes.reduce((sum, { places }) => sum + places.length, 0);
+}
+
+function distinctPlacesIn(notes: Note[]): number {
+  return new Set(notes.flatMap(({ places }) => places.map(({ id }) => id)))
+    .size;
 }
 
 // A code span in the codemod's messages, which are Markdown: a run of
@@ -451,7 +505,12 @@ class Places extends GlimmerComponent<PlacesSignature> {
 }
 
 interface NoteListSignature {
-  Args: { notes: Note[]; onOpen: (url: string) => void };
+  Args: {
+    notes: Note[];
+    // What the places of every note are, to name each note's list by.
+    label: string;
+    onOpen: (url: string) => void;
+  };
   Element: HTMLDivElement;
 }
 
@@ -466,12 +525,12 @@ const NoteList: TemplateOnlyComponent<NoteListSignature> = <template>
               @href={{note.link}}
               @external={{true}}
               data-test-codemod-reference
-            >Read the reference</Link>
+            >Read about {{note.id}}</Link>
           {{/if}}
         </Paragraph>
         <Places
           @places={{note.places}}
-          @label={{note.message}}
+          @label='{{@label}}: {{note.id}}'
           @onOpen={{@onOpen}}
         />
       </div>
@@ -533,46 +592,45 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
       return;
     }
     this.load.perform(realm);
-    // The conversion is a commit, so an index event follows it.
-    return subscribeToRealm(realm, (event) => {
-      if (event.eventName === 'index') {
-        this.load.perform(realm, { settle: true });
-      }
-    });
+    let interval = window.setInterval(
+      () => this.load.perform(realm),
+      REREAD_MS,
+    );
+    return () => window.clearInterval(interval);
   });
 
-  private load = restartableTask(
-    async (realm: string, { settle = false }: { settle?: boolean } = {}) => {
-      let toolContext = this.args.context?.toolContext;
-      if (!toolContext) {
-        return;
-      }
-      if (settle) {
-        // Several index events can come in quick succession.
-        await timeout(250);
-      }
-      try {
-        let { json } = await new ReadCodemodReportTool(toolContext).execute({
-          json: { realm },
-        });
-        let { status, report } = json as {
-          status: number;
-          report: CodemodReport | null;
-        };
-        if (report) {
+  private load = restartableTask(async (realm: string) => {
+    let toolContext = this.args.context?.toolContext;
+    if (!toolContext) {
+      return;
+    }
+    try {
+      let { json } = await new ReadCodemodReportTool(toolContext).execute({
+        json: { realm },
+      });
+      let { status, report } = json as {
+        status: number;
+        report: CodemodReport | null;
+      };
+      if (report) {
+        // The same report again keeps its rows, and the focus in them.
+        if (
+          JSON.stringify(report) !== JSON.stringify(this.view?.report) ||
+          realm !== this.view?.realm
+        ) {
           this.view = new ReportView(report, realm);
-          this.loadFailed = false;
-        } else if (status === 401 || status === 403 || status === 404) {
-          this.view = undefined;
-          this.loadFailed = false;
-        } else {
-          this.loadFailed = true;
         }
-      } catch {
+        this.loadFailed = false;
+      } else if (status === 401 || status === 403 || status === 404) {
+        this.view = undefined;
+        this.loadFailed = false;
+      } else {
         this.loadFailed = true;
       }
-    },
-  );
+    } catch {
+      this.loadFailed = true;
+    }
+  });
 
   private retryLoad = () => {
     if (this.args.realm) {
@@ -650,16 +708,23 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
             <Paragraph @size='md' data-test-codemod-summary>
               Boxel is rewriting computed fields written in JavaScript as
               formulas to index cards faster.
-              {{#if summary.report.conversion}}
+              {{#if summary.isUndone}}
+                A realm administrator undid the rewrite of this workspace.
+              {{else if summary.report.conversion}}
                 {{#if summary.report.conversion.at}}
-                  On
+                  As of
                   <FormatDate
                     @date={{summary.report.conversion.at}}
                     @dateStyle='long'
                   />
                 {{/if}}
-                Boxel
+                Boxel has
                 {{summary.rewrittenLabel}}.
+              {{else if (not summary.hasSomethingToWrite)}}
+                {{#if summary.waitingCount}}
+                  Boxel can’t rewrite any fields in this workspace until code
+                  elsewhere changes.
+                {{/if}}
               {{else if summary.isDatePending}}
                 On or after
                 <FormatDate
@@ -671,7 +736,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
               {{else if summary.report.convertsAfter}}
                 Boxel will soon
                 {{summary.rewriteLabel}}.
-              {{else if summary.toRewriteCount}}
+              {{else}}
                 Boxel hasn’t set a date for this workspace. Once Boxel sets a
                 date, the date shows here.
               {{/if}}
@@ -690,7 +755,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                   Boxel can’t rewrite the code below. Change the code as each
                   note says, or paste the note into a chat with the AI
                   assistant.
-                  {{#if summary.isConverted}}
+                  {{#if summary.isInPlace}}
                     A comment starting with
                     <Code>@boxel-codemod</Code>
                     marks each place.
@@ -698,6 +763,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                 </Paragraph>
                 <NoteList
                   @notes={{summary.toChange}}
+                  @label='Places to change'
                   @onOpen={{this.openFile}}
                 />
               </div>
@@ -728,6 +794,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                 </Paragraph>
                 <NoteList
                   @notes={{summary.differences}}
+                  @label='Fields that can show a different value'
                   @onOpen={{this.openFile}}
                 />
               </div>
@@ -743,6 +810,22 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                   @label={{summary.rewrittenHeading}}
                   @onOpen={{this.openFile}}
                 />
+                {{#if summary.rewrittenDifferences.length}}
+                  <div class='part' data-test-codemod-rewritten-differences>
+                    <h3 class='part-title'>Formulas that differ from the
+                      JavaScript</h3>
+                    <Paragraph @size='md' @tone='muted'>
+                      Each formula below differed from the JavaScript when Boxel
+                      wrote the formula, and only for a card that leaves a value
+                      empty. If the difference matters, edit the formula.
+                    </Paragraph>
+                    <NoteList
+                      @notes={{summary.rewrittenDifferences}}
+                      @label='Formulas that differ from the JavaScript'
+                      @onOpen={{this.openFile}}
+                    />
+                  </div>
+                {{/if}}
               </Disclosure>
             {{/if}}
             {{#if summary.toRewriteCount}}
@@ -769,6 +852,7 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                   </Paragraph>
                   <NoteList
                     @notes={{summary.waiting}}
+                    @label='Places waiting on code elsewhere'
                     @onOpen={{this.openFile}}
                   />
                 </div>
@@ -793,14 +877,14 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
               </Disclosure>
             {{/if}}
 
-            {{#if summary.isConverted}}
+            {{#if summary.isInPlace}}
               <div class='part' data-test-codemod-undo>
                 <h3 class='part-title'>Undo the rewrite</h3>
                 {{#if summary.undoCommand}}
                   <Paragraph @size='md' @tone='muted'>
                     Run the command below with the Boxel CLI to put the whole
-                    workspace back to the last revision before the rewrite. The
-                    command also undoes every later edit.
+                    workspace back to the last revision before the first
+                    rewrite. The command also undoes every later edit.
                   </Paragraph>
                   <CodeBlock
                     @code={{summary.undoCommand}}
