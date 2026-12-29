@@ -22,7 +22,9 @@ description: >-
   people who administer a realm and seeing which notices are out, the batches
   that apply it (the `codemod-apply` and `codemod-batch-advance` jobs and the
   `codemod_batches` table), shadow lag (from a pass's commit
-  to the shadow's verdict), the `boxel:node-index` log channel, and the shadow
+  to the shadow's verdict), the `boxel:node-index` log channel, the realm
+  server's Node definition thread pool (its `definition*` fields on the
+  `realm:health` line), and the shadow
   panels of the "Indexing speedup" Grafana dashboard. Answers: is the shadow on
   in this environment and is anything running it; why no shadow rows appear
   for a realm or a card; why shadow jobs pile up; how far behind the shadow
@@ -35,7 +37,8 @@ description: >-
   stands with the codemod, why the codemod left a definition unconverted, how
   to start a dry run, how to start, pause, resume or cancel a batch, why a batch
   paused or left a realm alone, and how to undo one realm's conversion; where a
-  slow Node row spent its time (`shadow_index.node_visit`); how to reproduce and
+  slow Node row spent its time (`shadow_index.node_visit`); whether the realm
+  server's definition pool is saturated; how to reproduce and
   read a row-parity failure in an indexing test ("both indexers give the same
   rows for the fixture"), and what may go in its known-gaps list. For staging and
   production it layers on `aws-access` (AWS session, read-only database over
@@ -793,6 +796,41 @@ boxel realm revert <previous_revision> --realm <realmURL>
 It restores every file to that revision, so it also undoes what was written since. When the preview lists files the commit didn't change, revert the commit's files one at a time by adding each path after the revision. It needs write access to the realm, so the owner runs it, or someone they gave access to.
 
 A file its owner puts back is listed in `reverted`, within a minute or by the next dry run or conversion, and stays there whatever is written to it afterwards. Only the exact content from before a commit counts: a file whose owner put the JavaScript back by hand, with other changes in the same save, is converted again. A commit with `for_realm` added helpers for that realm's fields. Undo the realm that uses them first, or its fields import what is gone.
+
+## Is the realm server's definition pool saturated?
+
+When the realm server builds a Node definition, it parses each module into its IR, and resolves the module's definitions, on a pool of worker threads rather than its main thread (ADR 074), so one large module can't stall every request. A resolve parses too: formulas, and the JavaScript the translator reads. The pool is apart from the module compile pool, two threads by default (`NODE_DEFINITION_POOL_DEFAULT_THREADS` in `packages/realm-server/lib/node-definition-pool.ts`), each with a 2048 MB heap, a 120 s limit per job counted from when its thread has loaded its code (a thread that hasn't loaded within 60 s is stopped), and an exit after 120 s idle. Workers, the shadow job's among them, parse and resolve in-process and never use it. **Until the realm server reads Node definitions, nothing uses the pool**: its threads never start and its fields read 0.
+
+The realm server's `realm:health` line, every 5 s on `service="realm-server"`, reports the pool:
+
+| Field                      | Meaning                                                                                                                                                                |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `definitionThreads=b/t`    | Threads busy / started at the sample. `t` is at most the pool size                                                                                                     |
+| `definitionQueued`         | Jobs (a parse or a resolve) waiting for a thread at the sample                                                                                                         |
+| `definitionQueuedMax`      | The most that waited at once since the last line                                                                                                                       |
+| `definitionWaitMsMax`      | The longest any job that got a thread since the last line had waited for it                                                                                            |
+| `definitionThreadFailures` | Jobs failed since the last line because their thread died, ran out of heap or ran past the limit. One lost thread counts its resolve and every parse running beside it |
+
+A resolve that needs a module parsed parses it on its own thread, beside the resolve waiting for it, so that parse never queues and never shows as a busy thread of its own. That holds even when another build's parse of the same module is already queued: the resolve parses it again rather than wait for a thread it may be holding.
+
+**The pool is saturated** when lines in a row show every thread busy (`definitionThreads=2/2`), `definitionQueued` above 0 and `definitionWaitMsMax` climbing: builds arrive faster than the threads clear them, and each waits longer for a thread than the one before. A single line with a queue is a burst, such as the first requests after a deploy finding the cache empty. A resolve holds its thread while the main thread reads the modules it reaches from their realms, so before blaming the pool, read the same lines' `eventLoopLagMs` and `db*` fields: busy threads with high `dbWaiting` or lag are waiting on reads, and more threads wouldn't help. The pool's size is a constant; each added thread can take another 2 GB.
+
+```bash
+packages/observability/scripts/tail-logs.sh --env staging --service realm-server \
+  --filter 'definitionThreads=' --since 1h --no-follow
+```
+
+The longest wait per replica over time, in Grafana Explore:
+
+```logql
+max by (instance) (max_over_time({service="realm-server", env="$env"}
+  |= "definitionWaitMsMax=" | regexp `definitionWaitMsMax=(?P<waitMs>\d+)`
+  | unwrap waitMs [5m]))
+```
+
+Each job a thread failed logs a warning on the `node-definitions` channel naming the module: `definition thread failed: parsing <url> took longer than 120 s, so its definition thread was stopped`, `… ran out of its definition thread's 2048 MB heap limit`, `the definition thread exited with code <n>`, or `the definition thread did not start within 60 s`. The job fails as a module that couldn't be read does, and the next job starts a new thread. A parse that fails is tried once more; when that fails too, the module's later reads fail at once with the same error for 10 minutes (`FAILED_PARSE_MS` in `packages/runtime-common/node-definitions/node-definitions.ts`), or until its content changes, so one such module costs at most two attempts in that time. Memory follows a module's syntax, not its size, so some files within the realm's 5 MB limit don't parse within 2048 MB. A thread that reaches its limit can, now and then, take the whole process down with V8's `FATAL ERROR: Reached heap limit` instead of failing only its job, so a realm server that restarted right after such a warning likely died of it. The limit holds even when the process starts with `--max-old-space-size`: the pool clears that flag before its first thread starts.
+
+A module that nests syntax more than 1000 levels deep gets the parse error `the module nests more than 1000 levels deep`; a `computeVia` body that nests more than 200 levels is rejected as `too-large`, and a BXL literal whose brackets nest more than 200 deep as `bxl-syntax` (`packages/runtime-common/syntax-nesting.ts`). The limits keep a definition the same whether a thread or the main thread built it, since a thread has four times the main thread's stack; nothing in the base realm or the catalog comes within a tenth of them.
 
 ## The `boxel:node-index` log channel
 

@@ -99,6 +99,9 @@ export const INDEXER_VERSION_INPUTS: readonly string[] = [
   'packages/runtime-common/executable-extensions.ts',
   'packages/runtime-common/realm-prefixes.ts',
   'packages/runtime-common/realm-identifiers.ts',
+  // The nesting limits, which the parser, the translator and the formula
+  // analysis share.
+  'packages/runtime-common/syntax-nesting.ts',
   // The definition resolver, and what it imports beyond the parser's.
   'packages/runtime-common/definition-resolver',
   'packages/runtime-common/intern-field-definitions.ts',
