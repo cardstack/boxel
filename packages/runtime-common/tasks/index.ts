@@ -9,6 +9,7 @@ import type {
   DefinitionLookup,
   VirtualNetwork,
   RealmFileRewrite,
+  RealmRewriteOptions,
 } from '../index.ts';
 import type { RewriteRealmFilesAnswer } from '../worker-request.ts';
 import type { JobInfo, IndexingProgressEvent } from '../worker.ts';
@@ -72,7 +73,7 @@ export type CreatePrerenderAuth = (
 export type RewriteRealmFiles = (
   realmURL: string,
   files: RealmFileRewrite[],
-  opts?: { correlationId?: string },
+  opts?: RealmRewriteOptions,
 ) => Promise<RewriteRealmFilesAnswer>;
 
 export interface TaskArgs {

@@ -1,15 +1,18 @@
 import '../instrument.ts';
 import '../setup-logger.ts'; // This should be first
 import { logger } from '@cardstack/runtime-common';
-import { enqueueCodemodBatchAdvance } from '@cardstack/runtime-common/jobs/codemod-batch';
+import {
+  COMMITS_WITHOUT_REVISION,
+  enqueueCodemodBatchAdvance,
+} from '@cardstack/runtime-common/jobs/codemod-batch';
 import { PgAdapter, PgQueuePublisher } from '@cardstack/postgres';
 import * as Sentry from '@sentry/node';
 
 const log = logger('codemod-batch-advance');
 
-// Enqueues an advance of the open codemod batch, when there is one (see
-// `codemodBatchAdvance`).
-export async function enqueueCodemodBatchAdvanceIfOpen({
+// Enqueues an advance when a codemod batch is open, or a commit's revision is
+// still to be recorded (see `codemodBatchAdvance`).
+export async function enqueueCodemodBatchAdvanceIfNeeded({
   migrateDB,
 }: {
   migrateDB?: boolean;
@@ -18,10 +21,11 @@ export async function enqueueCodemodBatchAdvanceIfOpen({
   let queue = new PgQueuePublisher(dbAdapter);
 
   try {
-    let open = await dbAdapter.execute(
-      'SELECT 1 FROM codemod_batches WHERE finished_at IS NULL LIMIT 1',
+    let [{ needed }] = await dbAdapter.execute(
+      `SELECT EXISTS (SELECT 1 FROM codemod_batches WHERE finished_at IS NULL)
+           OR EXISTS (${COMMITS_WITHOUT_REVISION}) AS needed`,
     );
-    if (open.length === 0) {
+    if (!needed) {
       return;
     }
     await enqueueCodemodBatchAdvance(queue);

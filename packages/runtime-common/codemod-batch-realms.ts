@@ -1,14 +1,19 @@
-import type { DBAdapter } from '../db.ts';
-import { param, query, type Expression } from '../expression.ts';
-import type { CodemodSkipReason } from '../tasks/codemod-dry-run.ts';
-import type { RealmReport } from './realm-report.ts';
+import type { RealmReport } from './codemod/realm-report.ts';
+import type { DBAdapter } from './db.ts';
+import { param, query, type Expression } from './expression.ts';
+import type { CodemodSkipReason } from './tasks/codemod-dry-run.ts';
 
 // Which realms the codemod may write to. A report names each realm by its
 // identifier, which is its URL for every realm but the repo-backed ones, and
 // those are never written to.
-//
-// `noticePeriodMs` is how long a realm's owner must have had its report first,
-// or null when an operator waived that.
+
+// How long a realm's owner must have had its report first.
+export interface Notice {
+  periodMs: number;
+  // Whether an operator waived it, for the realms they convert. It holds for
+  // any other realm those need a helper in.
+  waived: boolean;
+}
 
 // Why a batch leaves a realm as it is.
 export type CodemodRefusal =
@@ -35,12 +40,12 @@ const IS_RECORDED = `COALESCE(h.enabled AND h.head IS NOT NULL, false)`;
 const IS_WRITABLE = `r.kind = 'source' AND m.archived_at IS NULL
   AND ${IS_RECORDED} AND c.report IS NOT NULL`;
 
-function noticeGiven(noticePeriodMs: number | null): Expression {
-  return noticePeriodMs === null
+function noticeGiven({ periodMs, waived }: Notice): Expression {
+  return waived
     ? ['true']
     : [
         'COALESCE(c.notice_released_at <=',
-        param(Date.now() - noticePeriodMs),
+        param(Date.now() - periodMs),
         '::bigint, false)',
       ];
 }
@@ -48,12 +53,12 @@ function noticeGiven(noticePeriodMs: number | null): Expression {
 export async function codemodRefusal(
   dbAdapter: DBAdapter,
   realmURL: string,
-  noticePeriodMs: number | null,
+  notice: Notice,
 ): Promise<CodemodRefusal | undefined> {
   let [realm] = (await query(dbAdapter, [
     `SELECT r.kind, m.archived_at IS NOT NULL AS archived,
             ${IS_RECORDED} AS recorded, c.report IS NOT NULL AS has_report,`,
-    ...noticeGiven(noticePeriodMs),
+    ...noticeGiven(notice),
     `AS noticed FROM ${REALMS} WHERE r.url =`,
     param(realmURL),
   ])) as {
@@ -84,11 +89,12 @@ export async function codemodRefusal(
 // The other realms that may be given the helpers this one's fields call. Each
 // is one the codemod may write to and has nothing of its own left to convert
 // there, and whose owner has put back nothing it wrote. An owner of both realms
-// has read of the helpers in this one's report.
+// has read of the helpers in this one's report. Any other owner must have had
+// notice, unless theirs is one of the `waivedFor`.
 export async function realmsOpenToHelpers(
   dbAdapter: DBAdapter,
   realmURL: string,
-  noticePeriodMs: number | null,
+  { periodMs, waivedFor }: { periodMs: number; waivedFor: string[] },
 ): Promise<Set<string>> {
   let rows = (await query(dbAdapter, [
     `SELECT r.url FROM ${REALMS}
@@ -98,8 +104,10 @@ export async function realmsOpenToHelpers(
     `AND (r.owner_username =
             (SELECT owner_username FROM realm_registry WHERE url =`,
     param(realmURL),
-    ') OR',
-    ...noticeGiven(noticePeriodMs),
+    `) OR r.url IN (SELECT jsonb_array_elements_text(`,
+    param(JSON.stringify(waivedFor)),
+    '::jsonb)) OR',
+    ...noticeGiven({ periodMs, waived: false }),
     ')',
   ])) as { url: string }[];
   return new Set(rows.map(({ url }) => url));
@@ -111,7 +119,7 @@ export async function realmsOpenToHelpers(
 export async function nextRealmsToConvert(
   dbAdapter: DBAdapter,
   count: number,
-  noticePeriodMs: number | null,
+  notice: Notice,
 ): Promise<string[]> {
   let rows = (await query(dbAdapter, [
     `SELECT r.url, ${HAS_CHANGES} AS has_changes,
@@ -119,7 +127,7 @@ export async function nextRealmsToConvert(
        FROM ${REALMS}
       WHERE ${IS_WRITABLE}
         AND (${HAS_CHANGES} OR c.report->'convertFirst' <> '[]') AND`,
-    ...noticeGiven(noticePeriodMs),
+    ...noticeGiven(notice),
     'ORDER BY c.notice_released_at NULLS LAST, r.url',
   ])) as {
     url: string;
@@ -129,7 +137,10 @@ export async function nextRealmsToConvert(
   let ready: string[] = [];
   for (let { url, has_changes, convert_first } of rows) {
     if (!has_changes) {
-      let open = await realmsOpenToHelpers(dbAdapter, url, noticePeriodMs);
+      let open = await realmsOpenToHelpers(dbAdapter, url, {
+        periodMs: notice.periodMs,
+        waivedFor: [],
+      });
       if (!convert_first.some(({ realm }) => open.has(realm))) {
         continue;
       }

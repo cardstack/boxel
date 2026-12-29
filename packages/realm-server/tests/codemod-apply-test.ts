@@ -431,8 +431,48 @@ module(basename(import.meta.filename), function (hooks) {
 
   // Writes a file as its owner, without waiting for it to be indexed: the one
   // worker can be busy with the conversion the edit is made during.
+  async function edit(url: string, path: string, content: string) {
+    await realms.get(url)!.write(path, content, { waitForIndex: false });
+  }
+
   async function editGarden(path: string, content: string) {
-    await realms.get(GARDEN)!.write(path, content, { waitForIndex: false });
+    await edit(GARDEN, path, content);
+  }
+
+  // Waits until a realm's commit and the jobs it caused are done, with the
+  // batch still waiting for the commit's revision.
+  async function indexed(url: string) {
+    await waitUntil(async () => (await row(url)).applied.length > 0, WAIT);
+    await jobsDone('codemod-apply');
+    await jobsDone('incremental-index');
+    await jobsDone('prerender_html');
+  }
+
+  // Has the worker die once the next rewrite of `realmURL` has landed: the
+  // rewrite's answer comes only when `release` is called, after the queue has
+  // given up on the job.
+  async function dieAfterRewriting(
+    realmURL: string,
+    body: Record<string, unknown>,
+  ): Promise<{ release: () => void }> {
+    let landed = new Deferred<void>();
+    let released = new Deferred<void>();
+    rewrite = async (...args) => {
+      let answer = await sendRewrite(...args);
+      if (args[0] === realmURL) {
+        landed.fulfill();
+        await released.promise;
+      }
+      return answer;
+    };
+    await startBatch(body);
+    await landed.promise;
+    await cancelRunningJobsInLaneFamily(
+      dbAdapter,
+      CODEMOD_APPLY_CONCURRENCY_GROUP,
+    );
+    rewrite = sendRewrite;
+    return { release: () => released.fulfill() };
   }
 
   // Replaces the next rewrites with ones that call `before` first.
@@ -750,36 +790,320 @@ module(basename(import.meta.filename), function (hooks) {
     assert.ok(applied[0].revision);
   });
 
-  test('a commit whose job died before recording it is recorded by the next one', async function (assert) {
-    let landed = new Deferred<void>();
-    let release = new Deferred<void>();
-    rewrite = async (...args) => {
-      let answer = await sendRewrite(...args);
-      landed.fulfill();
-      await release.promise;
-      throw new Error(`the worker died after ${answer.kind}`);
-    };
-    await startBatch({ realmURLs: [GARDEN] });
-    await landed.promise;
-    await cancelRunningJobsInLaneFamily(
-      dbAdapter,
-      CODEMOD_APPLY_CONCURRENCY_GROUP,
-    );
+  test('a commit whose job died is recorded once, and stays undone when its owner undoes it', async function (assert) {
+    let { release } = await dieAfterRewriting(GARDEN, { realmURLs: [GARDEN] });
     let died = await settled();
     assert.true(died.finished, 'no realm is left to resume with');
     assert.strictEqual(died.paused_reason, 'failed');
-    assert.deepEqual((await row(GARDEN)).applied, []);
-    release.fulfill();
-    rewrite = sendRewrite;
-
-    let batch = await runBatch({ realmURLs: [GARDEN] });
-
-    assert.strictEqual(batch.results[0].outcome, 'nothing-to-convert');
     let { applied, applying } = await row(GARDEN);
     assert.strictEqual(applying, null);
     assert.strictEqual(applied.length, 1);
     assert.strictEqual(applied[0].files.length, 3);
     assert.ok(applied[0].revision, 'with its revision');
+
+    await revertTo(GARDEN, applied[0].previousRevision!);
+    let count = await events(GARDEN);
+    release();
+    let batch = await runBatch({ realmURLs: [GARDEN] });
+
+    assert.strictEqual(batch.results[0].outcome, 'nothing-to-convert');
+    assert.strictEqual(await events(GARDEN), count, 'nothing was written');
+    assert.deepEqual(
+      (await row(GARDEN)).applied.map(({ id }) => id),
+      [applied[0].id],
+      'the late answer is not recorded again',
+    );
+  });
+
+  test("a commit its owner undid before it was recorded isn't taken for one that never landed", async function (assert) {
+    let { release } = await dieAfterRewriting(GARDEN, { realmURLs: [GARDEN] });
+    await recorded(GARDEN);
+    let { revisions } = await invoke(GARDEN, 'readHistory', {});
+    await revertTo(GARDEN, revisions[1].id);
+    await settled();
+    release();
+
+    assert.strictEqual((await row(GARDEN)).applied.length, 1);
+    let batch = await runBatch({ realmURLs: [GARDEN] });
+    assert.strictEqual(batch.results[0].outcome, 'nothing-to-convert');
+    assert.strictEqual(await onDisk(GARDEN, 'pot.gts'), POT);
+  });
+
+  test('a helper committed to another realm by a job that died is recorded there', async function (assert) {
+    let { release } = await dieAfterRewriting(SHARED, { realmURLs: [ORCHARD] });
+    let died = await settled();
+    release();
+
+    assert.strictEqual(died.results[0].outcome, 'failed');
+    let { applied, applying } = await row(SHARED);
+    assert.strictEqual(applying, null);
+    assert.deepEqual(
+      applied.map(({ forRealm }) => forRealm),
+      [ORCHARD],
+    );
+    assert.ok(applied[0].revision);
+    let batch = await runBatch({ realmURLs: [ORCHARD] });
+    assert.strictEqual(batch.results[0].outcome, 'converted');
+    assert.strictEqual((await row(SHARED)).applied.length, 1);
+  });
+
+  test('a canceled batch keeps a realm its job had written to when that job runs again', async function (assert) {
+    let { release } = await dieAfterRewriting(GARDEN, {
+      realmURLs: [GARDEN, ORCHARD],
+    });
+    // Written to the row, since the route would queue an advance.
+    await query(dbAdapter, [
+      `UPDATE codemod_batches SET paused_reason = 'canceled', waiting = '[]'`,
+    ]);
+    // The worker takes another job once it has given up on this one.
+    await enqueueCodemodDryRuns(publisher, [SHARED]);
+    await jobsDone('codemod-dry-run');
+    // The queue gives a job whose worker died to another worker.
+    await query(dbAdapter, [
+      `UPDATE jobs SET status = 'unfulfilled', finished_at = NULL, result = NULL
+        WHERE job_type = 'codemod-apply'`,
+    ]);
+    for (let action of ['pause', 'resume']) {
+      let refused = await operator('patch', '/_codemod/batches/open', {
+        action,
+      });
+      assert.strictEqual(refused.status, 409, `can't ${action} it`);
+    }
+    let batch = await settled();
+    release();
+
+    assert.true(batch.finished);
+    assert.deepEqual(batch.results, [
+      { realmURL: GARDEN, outcome: 'converted' },
+    ]);
+    assert.strictEqual((await row(GARDEN)).applied.length, 1);
+    assert.deepEqual((await row(ORCHARD)).applied, []);
+  });
+
+  test('an edit to a constant during the commit reaches the formula it goes in, in this realm or another', async function (assert) {
+    let constants = (value: string) =>
+      `export const PREFIX = '${value}';\nexport const TABLE = { entry: '${value}' };\n`;
+    let tag = (
+      from: string,
+    ) => `${IMPORTS}import { PREFIX, TABLE } from '${from}';
+
+export class Tag extends CardDef {
+  @field text = contains(StringField, { computeVia() { return PREFIX; } });
+  @field entry = contains(StringField, { computeVia() { return TABLE.entry; } });
+}
+`;
+    await edit(GARDEN, 'prefix.ts', constants('old'));
+    await edit(GARDEN, 'tag.gts', tag('./prefix'));
+    await edit(SHARED, 'prefix.ts', constants('old'));
+    await edit(ORCHARD, 'tag.gts', tag(`${SHARED}prefix`));
+    beforeRewrites(async (realmURL, attempt) => {
+      if (realmURL === GARDEN && attempt === 1) {
+        await edit(GARDEN, 'prefix.ts', constants('new'));
+      }
+    });
+    let garden = await runBatch({ realmURLs: [GARDEN] });
+    // The orchard's helper goes in the shared realm first, which is when the
+    // constant there changes.
+    beforeRewrites(async (realmURL, attempt) => {
+      if (realmURL === SHARED && attempt === 1) {
+        await edit(SHARED, 'prefix.ts', constants('new'));
+      }
+    });
+    let orchard = await runBatch({ realmURLs: [ORCHARD] });
+
+    for (let [url, batch] of [
+      [GARDEN, garden],
+      [ORCHARD, orchard],
+    ] as const) {
+      assert.deepEqual(batch.results, [
+        { realmURL: url, outcome: 'converted' },
+      ]);
+      let source = await onDisk(url, 'tag.gts');
+      assert.false(source.includes('return '), source);
+      assert.true(source.includes('new'), source);
+      assert.false(source.includes('old'), source);
+    }
+  });
+
+  test('a file that relies on one that keeps changing is left, and the rest are converted', async function (assert) {
+    let tag = `${IMPORTS}import { PREFIX } from './prefix';
+
+export class Tag extends CardDef {
+  @field text = contains(StringField, { computeVia() { return PREFIX; } });
+}
+`;
+    await editGarden('prefix.ts', `export const PREFIX = 'first';\n`);
+    await editGarden('tag.gts', tag);
+    beforeRewrites(async (_realmURL, attempt) => {
+      await editGarden('prefix.ts', `export const PREFIX = 'v${attempt}';\n`);
+    });
+
+    let batch = await runBatch({ realmURLs: [GARDEN] });
+
+    assert.deepEqual(batch.results, [
+      {
+        realmURL: GARDEN,
+        outcome: 'converted',
+        leftOut: { [GARDEN]: ['prefix.ts'] },
+      },
+    ]);
+    assert.strictEqual(await onDisk(GARDEN, 'tag.gts'), tag);
+    let [applied] = (await row(GARDEN)).applied;
+    assert.deepEqual(applied.files.map(({ path }) => path).sort(), [
+      'plant.gts',
+      'pot.gts',
+      'text.ts',
+    ]);
+  });
+
+  test('a file its owner puts back during the conversion is left as they put it', async function (assert) {
+    await runBatch({ realmURLs: [GARDEN] });
+    let converted = await onDisk(GARDEN, 'pot.gts');
+    await editGarden(
+      'pot.gts',
+      converted.replace(
+        /}\n$/,
+        `  @field again = contains(StringField, { computeVia() { return this.copy; } });\n}\n`,
+      ),
+    );
+    beforeRewrites(async (_realmURL, attempt) => {
+      if (attempt === 1) {
+        await editGarden('pot.gts', POT);
+      }
+    });
+
+    await runBatch({ realmURLs: [GARDEN] });
+
+    assert.strictEqual(await onDisk(GARDEN, 'pot.gts'), POT);
+    assert.deepEqual((await row(GARDEN)).reverted, ['pot.gts']);
+  });
+
+  test('a commit that wrote only some of its files wrote the ones the others need, and is finished', async function (assert) {
+    let sent: string[] = [];
+    beforeRewrites(async (_realmURL, attempt) => {
+      if (attempt === 2) {
+        await editGarden(
+          'plant.gts',
+          `// edited\n${FILES[GARDEN]['plant.gts']}`,
+        );
+      }
+    });
+    let send = rewrite;
+    rewrite = async (realmURL, files, opts) => {
+      if (sent.length > 0) {
+        return await send(realmURL, files, opts);
+      }
+      sent = files.map(({ path }) => path);
+      let helper = files.filter(({ path }) => path === 'text.ts');
+      await send(realmURL, helper, opts);
+      throw new Error('the disk is full');
+    };
+
+    let batch = await runBatch({ realmURLs: [GARDEN] });
+
+    assert.true(
+      sent.indexOf('text.ts') < sent.indexOf('plant.gts'),
+      sent.join(', '),
+    );
+    assert.strictEqual(batch.results[0].outcome, 'converted');
+    let { applied } = await row(GARDEN);
+    assert.deepEqual(
+      applied.map(({ files }) => files.map(({ path }) => path).sort()),
+      [['text.ts'], ['plant.gts', 'pot.gts']],
+    );
+    let plant = await onDisk(GARDEN, 'plant.gts');
+    assert.true(plant.startsWith('// edited\n'), plant);
+    assert.false(plant.includes('return label(this.name)'), plant);
+  });
+
+  test('a batch pauses when a card no longer renders after the commit, and keeps that reason when paused', async function (assert) {
+    await historian!.stop();
+    await startBatch({ realmURLs: [GARDEN, ORCHARD] });
+    await indexed(GARDEN);
+    let failure = JSON.stringify({ message: 'it threw', status: 500 });
+    await query(dbAdapter, [
+      `INSERT INTO prerendered_html
+         (url, file_alias, realm_url, type, generation, error_doc)
+       SELECT url, file_alias, realm_url, type, generation,`,
+      param(failure),
+      `::jsonb FROM boxel_index WHERE type = 'instance' AND url =`,
+      param(`${GARDEN}fern.json`),
+      `ON CONFLICT (url, realm_url, type) DO UPDATE SET
+         generation = EXCLUDED.generation, error_doc = EXCLUDED.error_doc`,
+    ]);
+    startHistorian();
+
+    let batch = await settled();
+
+    assert.strictEqual(batch.paused_reason, 'new-error-rows');
+    assert.deepEqual(batch.results[0].newErrors, [`${GARDEN}fern.json`]);
+    assert.deepEqual(batch.waiting, [ORCHARD]);
+    await changeBatch('pause');
+    assert.strictEqual((await lastBatch()).paused_reason, 'new-error-rows');
+  });
+
+  test('a batch pauses when a job an index pass left work to fails', async function (assert) {
+    await historian!.stop();
+    await startBatch({ realmURLs: [GARDEN] });
+    await indexed(GARDEN);
+    let [{ id }] = await query(dbAdapter, [
+      `INSERT INTO jobs (job_type, args, status, result, finished_at)
+       VALUES ('incremental-index', '{}', 'rejected', '{}', now()) RETURNING id`,
+    ]);
+    await query(dbAdapter, [
+      'UPDATE jobs SET result = result ||',
+      param(JSON.stringify({ phaseTimings: { followUpJobId: id } })),
+      `::jsonb WHERE id =
+         (SELECT (in_flight->0->'commits'->0->'passes'->>0)::int
+            FROM codemod_batches)`,
+    ]);
+    startHistorian();
+
+    assert.strictEqual((await settled()).paused_reason, 'index-failed');
+  });
+
+  test('a revision recorded after the batch gave up on it is found later', async function (assert) {
+    await historian!.stop();
+    await startBatch({ realmURLs: [GARDEN] });
+    await indexed(GARDEN);
+    await query(dbAdapter, [
+      `UPDATE codemod_batches
+          SET in_flight = jsonb_set(in_flight, '{0,commits,0,at}', '0')`,
+    ]);
+    assert.strictEqual((await settled()).paused_reason, 'revision-missing');
+    assert.strictEqual((await row(GARDEN)).applied[0].revision, null);
+
+    startHistorian();
+    await recorded(GARDEN);
+    await enqueueCodemodBatchAdvance(publisher);
+    await jobsDone('codemod-batch-advance');
+
+    let [applied] = (await row(GARDEN)).applied;
+    assert.ok(applied.revision);
+    assert.ok(applied.previousRevision);
+  });
+
+  test("the waiver covers the batch's realms, and not another owner's that one of them needs a helper in", async function (assert) {
+    await query(dbAdapter, [
+      `UPDATE realm_registry SET owner_username = 'someone-else' WHERE url =`,
+      param(SHARED),
+    ]);
+    let count = await events(SHARED);
+
+    let batch = await runBatch({ realmURLs: [ORCHARD] });
+
+    assert.strictEqual(batch.results[0].outcome, 'nothing-to-convert');
+    assert.strictEqual(await events(SHARED), count);
+
+    batch = await runBatch({ realmURLs: [ORCHARD, SHARED] });
+    assert.deepEqual(
+      batch.results.map(({ realmURL, outcome }) => [realmURL, outcome]),
+      [
+        [SHARED, 'nothing-to-convert'],
+        [ORCHARD, 'converted'],
+      ],
+    );
+    assert.true((await row(SHARED)).applied[0].noticeWaived);
   });
 
   test('only an operator token for the codemod starts or changes a batch, of realms that exist', async function (assert) {

@@ -128,6 +128,35 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(await onDisk('b.txt'), 'b, by hand\n');
   });
 
+  test('a rewrite writes nothing when a file it relies on changed, unless it had landed already', async function (assert) {
+    let files = [rewrite('a.txt', 'a, by hand\n', 'a, rewritten\n')];
+    let reliesOn = [
+      { path: 'b.txt', contentHash: computeContentHash('b, by hand\n') },
+      { path: 'docs/c.txt', contentHash: computeContentHash('c, before\n') },
+    ];
+    assert.deepEqual(await recording.realm.rewriteFiles(files, { reliesOn }), {
+      written: [],
+      alreadyApplied: [],
+      conflicts: [
+        {
+          path: 'docs/c.txt',
+          contentHash: computeContentHash('c, by hand\n'),
+        },
+      ],
+    });
+    assert.strictEqual(await onDisk('a.txt'), 'a, by hand\n');
+
+    let [b] = reliesOn;
+    let landed = await recording.realm.rewriteFiles(files, { reliesOn: [b] });
+    assert.deepEqual(landed.conflicts, []);
+    assert.strictEqual(await onDisk('a.txt'), 'a, rewritten\n');
+    await recording.write('b.txt', 'b, edited since\n');
+    assert.deepEqual(
+      await recording.realm.rewriteFiles(files, { reliesOn: [b] }),
+      { written: [], alreadyApplied: ['a.txt'], conflicts: [] },
+    );
+  });
+
   test('a rewrite that fails partway is recorded as partial, and sending it again writes the rest', async function (assert) {
     await snapshot();
     let before = (await recordedRevisions()).length;

@@ -8,7 +8,7 @@ import { ensureTrailingSlash, param, query } from '@cardstack/runtime-common';
 import {
   helperRealmsFirst,
   nextRealmsToConvert,
-} from '@cardstack/runtime-common/codemod/batch-realms';
+} from '@cardstack/runtime-common/codemod-batch-realms';
 import { enqueueCodemodBatchAdvance } from '@cardstack/runtime-common/jobs/codemod-batch';
 import { enqueueCodemodDryRuns } from '@cardstack/runtime-common/jobs/codemod-dry-run';
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
@@ -96,8 +96,8 @@ export interface StartCodemodBatchInput {
   realms: string[] | { next: number };
   // How many realms to have under way at once.
   atOnce: number;
-  // Converts realms whose owners haven't had their reports for the notice
-  // period, for where there is no one to notify.
+  // Converts these realms even when their owners haven't had their reports for
+  // the notice period, for where there is no one to notify.
   waiveNotice: boolean;
   // Converts again the files whose owners put them back.
   includeReverted: boolean;
@@ -125,7 +125,7 @@ export const startCodemodBatch: ServerProcedure<
     { requester },
     { dbAdapter, queue },
   ) => {
-    let noticePeriod = waiveNotice ? null : noticePeriodMs();
+    let notice = { periodMs: noticePeriodMs(), waived: waiveNotice };
     let realmURLs: string[];
     if (Array.isArray(realms)) {
       let named = [...new Set(realms.map(ensureTrailingSlash))];
@@ -148,24 +148,23 @@ export const startCodemodBatch: ServerProcedure<
       }
       realmURLs = await helperRealmsFirst(dbAdapter, named);
     } else {
-      realmURLs = await nextRealmsToConvert(
-        dbAdapter,
-        realms.next,
-        noticePeriod,
-      );
+      realmURLs = await nextRealmsToConvert(dbAdapter, realms.next, notice);
       if (realmURLs.length === 0) {
         return { batchId: null, realmURLs: [] };
       }
     }
     let [batch] = (await query(dbAdapter, [
       `INSERT INTO codemod_batches
-         (waiting, at_once, notice_period_ms, include_reverted) VALUES (`,
+         (waiting, at_once, notice_period_ms, notice_waived, include_reverted)
+       VALUES (`,
       param(JSON.stringify(realmURLs)),
       '::jsonb,',
       param(atOnce),
       ',',
-      param(noticePeriod),
+      param(notice.periodMs),
       '::bigint,',
+      param(notice.waived),
+      ',',
       param(includeReverted),
       ') ON CONFLICT DO NOTHING RETURNING id',
     ])) as { id: number }[];
@@ -202,7 +201,8 @@ export interface CodemodBatchChanged {
 }
 
 // Pauses, resumes or cancels the open batch. A realm that is being converted
-// is finished either way.
+// is finished either way. A canceled batch can't be paused or resumed, and one
+// that paused itself keeps its reason.
 export const changeCodemodBatch: ServerProcedure<
   CodemodBatchAction,
   CodemodBatchChanged,
@@ -211,21 +211,29 @@ export const changeCodemodBatch: ServerProcedure<
 > = defineProcedure(
   changeCodemodBatchDescriptor,
   async (action, { requester }, { dbAdapter, queue }) => {
-    let reason = { pause: 'operator', resume: null, cancel: 'canceled' }[
-      action
-    ];
+    let change = {
+      pause: `paused_reason = COALESCE(paused_reason, 'operator')`,
+      resume: 'paused_reason = NULL',
+      cancel: `paused_reason = 'canceled', waiting = '[]'::jsonb`,
+    }[action];
     let [batch] = (await query(dbAdapter, [
-      'UPDATE codemod_batches SET paused_reason =',
-      param(reason),
-      ...(action === 'cancel' ? [`, waiting = '[]'::jsonb`] : []),
-      'WHERE finished_at IS NULL RETURNING id, in_flight, waiting',
+      `UPDATE codemod_batches SET ${change} WHERE finished_at IS NULL`,
+      ...(action === 'cancel'
+        ? []
+        : [`AND paused_reason IS DISTINCT FROM 'canceled'`]),
+      'RETURNING id, in_flight, waiting',
     ])) as {
       id: number;
       in_flight: { realmURL: string }[];
       waiting: string[];
     }[];
     if (!batch) {
-      return notFound(requester, 'no batch is open');
+      let open = await query(dbAdapter, [
+        'SELECT 1 FROM codemod_batches WHERE finished_at IS NULL',
+      ]);
+      return open.length > 0
+        ? conflict(requester, 'the open batch is canceled')
+        : notFound(requester, 'no batch is open');
     }
     // A resumed batch starts its next realm, and a canceled one with nothing
     // under way is finished.

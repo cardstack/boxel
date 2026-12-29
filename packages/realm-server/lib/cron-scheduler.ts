@@ -73,7 +73,7 @@ import {
   FULL_REINDEX_ADVANCE_CRON_TZ,
   createFullReindexAdvanceCronJob,
 } from './full-reindex-advance-config.ts';
-import { enqueueCodemodBatchAdvanceIfOpen } from '../scripts/codemod-batch-advance.ts';
+import { enqueueCodemodBatchAdvanceIfNeeded } from '../scripts/codemod-batch-advance.ts';
 import {
   CODEMOD_BATCH_ADVANCE_CRON_SCHEDULE,
   CODEMOD_BATCH_ADVANCE_CRON_TZ,
@@ -425,7 +425,7 @@ function startFullReindexAdvanceCron(): CronJob {
 function startCodemodBatchAdvanceCron(): CronJob {
   let job = createCodemodBatchAdvanceCronJob(async () => {
     try {
-      await enqueueCodemodBatchAdvanceIfOpen();
+      await enqueueCodemodBatchAdvanceIfNeeded();
     } catch (error) {
       Sentry.captureException(error);
       log.error('codemod-batch-advance cron failed to enqueue job', error);

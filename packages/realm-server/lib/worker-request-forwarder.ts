@@ -1,4 +1,8 @@
-import { logger, type RealmFileRewrite } from '@cardstack/runtime-common';
+import {
+  logger,
+  type RealmFileRewrite,
+  type RealmRewriteOptions,
+} from '@cardstack/runtime-common';
 import {
   BROADCAST_REALM_EVENT,
   postWorkerRequest,
@@ -247,13 +251,13 @@ export async function requestRealmRewrite({
   realmURL,
   files,
   correlationId,
+  reliesOn,
   urlMappings,
   secret,
   fetch = globalThis.fetch,
-}: {
+}: RealmRewriteOptions & {
   realmURL: string;
   files: RealmFileRewrite[];
-  correlationId?: string;
   urlMappings: [URL | string, URL][];
   secret: string;
   fetch?: typeof globalThis.fetch;
@@ -270,6 +274,7 @@ export async function requestRealmRewrite({
       realmURL: target.realmURL,
       files,
       ...(correlationId ? { correlationId } : {}),
+      ...(reliesOn ? { reliesOn } : {}),
     } satisfies RewriteRealmFilesPayload,
     fetch,
   });

@@ -1,11 +1,13 @@
 import type * as JSONTypes from 'json-typescript';
+import { uniqBy } from 'lodash-es';
 import { v4 as uuidv4 } from 'uuid';
 
 import {
   codemodRefusal,
   realmsOpenToHelpers,
   type CodemodRefusal,
-} from '../codemod/batch-realms.ts';
+  type Notice,
+} from '../codemod-batch-realms.ts';
 import type { RealmReport } from '../codemod/realm-report.ts';
 import { computeContentHash } from '../content-hash.ts';
 import {
@@ -15,17 +17,25 @@ import {
   param,
   query,
   SupportedMimeType,
+  type PgPrimitive,
   type DBAdapter,
   type Querier,
 } from '../index.ts';
+import { effectiveHasError, prerenderedJoin } from '../index-query-engine.ts';
 import { codemodVersion } from '../indexer-version.ts';
 import {
+  COMMITS_WITHOUT_REVISION,
   enqueueCodemodApply,
   enqueueCodemodBatchAdvance,
   type CodemodApplyArgs,
 } from '../jobs/codemod-batch.ts';
+import { indexJobsLeftBy } from '../jobs/indexing.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
-import { heartbeatJob, throwIfJobReleased } from '../queue.ts';
+import {
+  heartbeatJob,
+  JobReleasedError,
+  throwIfJobReleased,
+} from '../queue.ts';
 import type { RewriteRealmFilesAnswer } from '../worker-request.ts';
 import {
   codemodHistory,
@@ -34,6 +44,7 @@ import {
   storeDryRun,
   type AppliedCodemod,
   type CodemodRealm,
+  type FileRead,
   type FileToWrite,
 } from './codemod-dry-run.ts';
 import { stillInFlight } from './full-reindex.ts';
@@ -79,7 +90,8 @@ interface WatchedCommit {
 interface Ended {
   outcome: CodemodOutcome;
   refusal?: CodemodRefusal;
-  // Files left for a later run, by realm, because they kept changing.
+  // Files that kept changing, by realm. They were left for a later run, with
+  // the files that rely on them.
   leftOut?: Record<string, string[]>;
   message?: string;
 }
@@ -107,23 +119,23 @@ interface BatchRow {
   in_flight: InFlight[];
   results: CodemodBatchResult[];
   at_once: number;
-  // Null when the operator waived it. Postgres gives a bigint as text.
-  notice_period_ms: string | null;
+  // Postgres gives a bigint as text.
+  notice_period_ms: string;
+  notice_waived: boolean;
   include_reverted: boolean;
 }
 
 const SELECT_BATCH = `SELECT id, finished_at IS NOT NULL AS finished,
   paused_reason, waiting, in_flight, results, at_once, notice_period_ms,
-  include_reverted FROM codemod_batches`;
+  notice_waived, include_reverted FROM codemod_batches`;
 
 // How many times a realm is converted before the codemod gives up on it,
 // because its files change while it runs.
 const MAX_ATTEMPTS = 3;
 
 // How long to wait before each new try at sending a commit that got no answer.
-// One that failed partway leaves files that import what files it didn't reach
-// would add, and sending it again writes the rest, so it is worth waiting out a
-// realm server's restart.
+// One that failed partway is finished by sending it again, so it is worth
+// waiting out a realm server's restart.
 const RESEND_DELAYS_MS = [1_000, 5_000, 15_000, 30_000, 60_000, 120_000];
 
 // How long a batch waits for realm-historian to record a commit.
@@ -152,9 +164,11 @@ const codemodApply: Task<CodemodApplyArgs, JSONTypes.Object> = (taskArgs) =>
     reportStatus(jobInfo, 'start');
     let startedAt = Date.now();
     let jobId = jobInfo?.jobId ?? 0;
-    let batch = await claimRealm(dbAdapter, batchId, jobId);
     let ended: Ended | undefined;
     try {
+      // This can be a second run, of a job whose first one died.
+      await settleCommitsOf(jobId, { batchId, jobId }, taskArgs);
+      let batch = await claimRealm(dbAdapter, batchId, jobId);
       if (batch) {
         ended = await new Conversion(realmURL, batch, jobId, taskArgs, () => {
           throwIfJobReleased(jobInfo?.reservationId);
@@ -162,10 +176,13 @@ const codemodApply: Task<CodemodApplyArgs, JSONTypes.Object> = (taskArgs) =>
         }).run();
       }
     } catch (error) {
-      ended = {
-        outcome: 'failed',
-        message: (error as Error)?.message ?? String(error),
-      };
+      // How a released job ended is the queue's to say. It may be running again.
+      if (!(error instanceof JobReleasedError)) {
+        ended = {
+          outcome: 'failed',
+          message: (error as Error)?.message ?? String(error),
+        };
+      }
       throw error;
     } finally {
       if (ended) {
@@ -255,6 +272,10 @@ async function updateInFlight(
   jobId: number,
   { ended, commit }: { ended?: Ended; commit?: WatchedCommit },
 ): Promise<void> {
+  let withCommit = (commits: WatchedCommit[]) =>
+    commit && !commits.some(({ id }) => id === commit.id)
+      ? [...commits, commit]
+      : commits;
   await dbAdapter.withTransaction(async (txQuery) => {
     let batch = await lockBatch(txQuery, batchId);
     if (batch) {
@@ -265,7 +286,7 @@ async function updateInFlight(
             ? {
                 ...realm,
                 ...(ended ? { ended } : {}),
-                commits: [...realm.commits, ...(commit ? [commit] : [])],
+                commits: withCommit(realm.commits),
               }
             : realm,
         ),
@@ -280,15 +301,176 @@ interface Applying {
   erroredBefore: string[];
 }
 
+// The batch's entry in `in_flight` that watches a commit.
+interface Watcher {
+  batchId: number;
+  jobId: number;
+}
+
+// Settles every commit a job left unrecorded, in the realm it converts or in one
+// it gave a helper.
+async function settleCommitsOf(
+  jobId: number,
+  watcher: Watcher,
+  taskArgs: TaskArgs,
+): Promise<void> {
+  let rows = (await query(taskArgs.dbAdapter, [
+    `SELECT realm_url FROM realm_codemods
+      WHERE (applying->'entry'->>'jobId')::int =`,
+    param(jobId),
+  ])) as { realm_url: string }[];
+  for (let { realm_url } of rows) {
+    await settleCommit(realm_url, watcher, taskArgs);
+  }
+}
+
+// Finds out what became of a commit that was never recorded, because its job
+// died or no try at sending it got an answer, and records the part of it that
+// landed. Answers whether any did.
+//
+// The change journal says what landed, whatever became of the files since. A
+// realm server that died as it wrote can have left files the journal doesn't
+// have, and those still hold what the commit wrote.
+async function settleCommit(
+  realmURL: string,
+  watcher: Watcher,
+  taskArgs: TaskArgs,
+): Promise<boolean> {
+  let { dbAdapter } = taskArgs;
+  let [row] = (await query(dbAdapter, [
+    'SELECT applying FROM realm_codemods WHERE realm_url =',
+    param(realmURL),
+  ])) as { applying: Applying | null }[];
+  if (!row?.applying) {
+    return false;
+  }
+  let { entry, erroredBefore } = row.applying;
+  let journaled = (await query(dbAdapter, [
+    `SELECT DISTINCT change->>'path' AS path
+       FROM realm_change_events e, jsonb_array_elements(e.changes) AS change
+      WHERE e.realm_id = (SELECT id FROM realm_registry WHERE url =`,
+    param(realmURL),
+    ') AND e.correlation_id =',
+    param(entry.id),
+  ])) as { path: string }[];
+  let landed = new Set(journaled.map(({ path }) => path));
+  let others = entry.files.filter(({ path }) => !landed.has(path));
+  if (others.length > 0) {
+    let realm = await openCodemodRealm(realmURL, taskArgs, () => {});
+    if (realm && typeof realm !== 'string') {
+      for (let { path, to } of others) {
+        if ((await realm.hashOf(path)) === to) {
+          landed.add(path);
+        }
+      }
+    } else if (landed.size === 0) {
+      // Archived since, say. The realm's next conversion looks again.
+      return false;
+    }
+  }
+  if (landed.size === 0) {
+    await query(dbAdapter, [
+      `UPDATE realm_codemods SET applying = NULL
+        WHERE applying->'entry'->>'id' =`,
+      param(entry.id),
+      'AND realm_url =',
+      param(realmURL),
+    ]);
+    return false;
+  }
+  await recordCommit(realmURL, watcher, dbAdapter, {
+    entry: {
+      ...entry,
+      files: entry.files.filter(({ path }) => landed.has(path)),
+      fields: entry.fields.filter(({ module }) => landed.has(module)),
+    },
+    erroredBefore,
+  });
+  return true;
+}
+
+// Records a commit that landed. A job the queue released can still get here,
+// after another has recorded the same commit or begun one of its own, so a
+// commit is recorded once, and only its own note is cleared.
+async function recordCommit(
+  realmURL: string,
+  { batchId, jobId }: Watcher,
+  dbAdapter: DBAdapter,
+  { entry, erroredBefore }: Applying,
+): Promise<void> {
+  let passes = (await query(dbAdapter, [
+    `SELECT id FROM jobs
+      WHERE job_type = 'incremental-index'
+        AND initiated_by @> '["boxel-system"]'::jsonb
+        AND args->>'realmURL' =`,
+    param(realmURL),
+    `AND (status = 'unfulfilled' OR created_at >= to_timestamp(`,
+    param(entry.at),
+    '::bigint / 1000.0))',
+  ])) as { id: number }[];
+  await updateInFlight(dbAdapter, batchId, jobId, {
+    commit: {
+      realmURL,
+      id: entry.id,
+      at: entry.at,
+      passes: passes.map(({ id }) => Number(id)),
+      erroredBefore,
+    },
+  });
+  await query(dbAdapter, [
+    `UPDATE realm_codemods SET
+       applying = CASE WHEN applying->'entry'->>'id' =`,
+    param(entry.id),
+    'THEN NULL ELSE applying END, applied = CASE WHEN applied @>',
+    param(JSON.stringify([{ id: entry.id }])),
+    '::jsonb THEN applied ELSE applied ||',
+    param(JSON.stringify([entry])),
+    '::jsonb END WHERE realm_url =',
+    param(realmURL),
+  ]);
+}
+
+type FileInRealm = Pick<FileRead, 'realmURL' | 'path'>;
+
+// Files, by the URL of their realm.
+class FilesByRealm {
+  #paths = new Map<string, Set<string>>();
+
+  add({ realmURL, path }: FileInRealm) {
+    let paths = this.#paths.get(realmURL) ?? new Set();
+    this.#paths.set(realmURL, paths.add(path));
+  }
+
+  has({ realmURL, path }: FileInRealm): boolean {
+    return this.#paths.get(realmURL)?.has(path) ?? false;
+  }
+
+  in(realmURL: string): string[] {
+    return [...(this.#paths.get(realmURL) ?? [])];
+  }
+
+  get realms(): string[] {
+    return [...this.#paths.keys()];
+  }
+
+  toJSON(): Record<string, string[]> {
+    return Object.fromEntries(
+      this.realms.map((realmURL) => [realmURL, this.in(realmURL)]),
+    );
+  }
+}
+
 // The conversion of one realm.
 class Conversion {
   #realmURL: string;
   #batch: BatchRow;
-  #jobId: number;
+  #watcher: Watcher;
   #taskArgs: TaskArgs;
   // Called as the conversion goes on. It throws to end it.
   #onProgress: () => void;
-  #noticePeriodMs: number | null;
+  #notice: Notice;
+  // Whether it has made a commit, in an earlier run of the job too.
+  #hasCommitted: boolean;
 
   constructor(
     realmURL: string,
@@ -299,20 +481,21 @@ class Conversion {
   ) {
     this.#realmURL = realmURL;
     this.#batch = batch;
-    this.#jobId = jobId;
+    this.#watcher = { batchId: batch.id, jobId };
     this.#taskArgs = taskArgs;
     this.#onProgress = onProgress;
-    this.#noticePeriodMs =
-      batch.notice_period_ms === null ? null : Number(batch.notice_period_ms);
+    this.#notice = {
+      periodMs: Number(batch.notice_period_ms),
+      waived: batch.notice_waived,
+    };
+    this.#hasCommitted = batch.in_flight.some(
+      (realm) => realm.jobId === jobId && realm.commits.length > 0,
+    );
   }
 
   async run(): Promise<Ended> {
     let { dbAdapter } = this.#taskArgs;
-    let refusal = await codemodRefusal(
-      dbAdapter,
-      this.#realmURL,
-      this.#noticePeriodMs,
-    );
+    let refusal = await codemodRefusal(dbAdapter, this.#realmURL, this.#notice);
     if (refusal) {
       return { outcome: 'refused', refusal };
     }
@@ -320,7 +503,9 @@ class Conversion {
     if (typeof realm === 'string') {
       return { outcome: 'refused', refusal: realm };
     }
-    await this.#settleApplying(this.#realmURL);
+    // The advance settles a commit once its job ends, unless the realm couldn't
+    // be read then.
+    await settleCommit(this.#realmURL, this.#watcher, this.#taskArgs);
     let ended = await this.#convert(realm);
     await this.#storeReport();
     return ended;
@@ -334,83 +519,126 @@ class Conversion {
   }
 
   async #convert(realm: CodemodRealm): Promise<Ended> {
-    let { dbAdapter } = this.#taskArgs;
-    let { applied, reverted } = await codemodHistory(dbAdapter, this.#realmURL);
-    let leftAlone = this.#batch.include_reverted
-      ? []
-      : await realm.revertedFiles(applied, reverted);
-    // The files that changed as they were about to be written, by realm.
-    let conflicts: Record<string, string[]> = {};
+    // The files that changed after they were read, ahead of a commit.
+    let conflicts = new FilesByRealm();
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      // The last attempt does without those files. A field whose helper would
-      // go in one of them then stays JavaScript, since the codemod only reads a
-      // file it isn't given to convert.
-      let leftOut = attempt === MAX_ATTEMPTS ? conflicts : {};
+      let isLast = attempt === MAX_ATTEMPTS;
       let ended = (outcome: CodemodOutcome): Ended => ({
         outcome,
-        ...(Object.keys(leftOut).length > 0 ? { leftOut } : {}),
+        ...(isLast ? { leftOut: conflicts.toJSON() } : {}),
       });
-      let open = await realmsOpenToHelpers(
-        dbAdapter,
-        this.#realmURL,
-        this.#noticePeriodMs,
+      let { files, report } = await this.#read(
+        realm,
+        isLast ? conflicts : new FilesByRealm(),
       );
-      let { files, report } = await realm.convert({
-        leave: new Set([...leftAlone, ...(leftOut[this.#realmURL] ?? [])]),
-        canWriteRealm: (other) => open.has(other) && !leftOut[other],
-      });
       if (files.length === 0) {
-        return ended('nothing-to-convert');
+        return ended(this.#hasCommitted ? 'converted' : 'nothing-to-convert');
       }
       // This realm's files import the helpers that go in the others.
       let targets = new Set(files.map(({ realmURL }) => realmURL));
       targets.delete(this.#realmURL);
       targets.add(this.#realmURL);
-      let hasConflict = false;
+      let written: FileToWrite[] = [];
+      let changed: FileInRealm[] = [];
       for (let target of targets) {
-        let changed = await this.#commit(
+        let toWrite = files.filter(({ realmURL }) => realmURL === target);
+        changed = await this.#commit(
+          realm,
           target,
-          files.filter(({ realmURL }) => realmURL === target),
+          toWrite,
           target === this.#realmURL ? convertedFields(realm, report) : [],
+          written,
         );
         if (changed.length > 0) {
-          conflicts[target] = [
-            ...new Set([...(conflicts[target] ?? []), ...changed]),
-          ];
-          hasConflict = true;
           break;
         }
+        written.push(...toWrite);
       }
-      if (!hasConflict) {
+      if (changed.length === 0) {
         return ended('converted');
       }
+      changed.forEach((file) => conflicts.add(file));
     }
-    return { outcome: 'conflicts', leftOut: conflicts };
+    return { outcome: 'conflicts', leftOut: conflicts.toJSON() };
   }
 
-  // Writes files of one realm as one commit, and records it. When any of them
-  // has changed since it was read, or is one its owner put back, it writes
-  // nothing and answers those.
+  // Runs the codemod over the realm's files as they are now, without changing
+  // those its owner put back, the `unsettled` ones, or any that relies on an
+  // unsettled one. A field whose helper would go in one of them stays
+  // JavaScript, since the codemod only reads a file it isn't given to convert.
+  async #read(realm: CodemodRealm, unsettled: FilesByRealm) {
+    let { dbAdapter } = this.#taskArgs;
+    let { applied, reverted } = await codemodHistory(dbAdapter, this.#realmURL);
+    let leave = new Set([
+      ...(this.#batch.include_reverted
+        ? []
+        : await realm.revertedFiles(applied, reverted)),
+      ...unsettled.in(this.#realmURL),
+    ]);
+    let open = await realmsOpenToHelpers(dbAdapter, this.#realmURL, {
+      periodMs: this.#notice.periodMs,
+      waivedFor: this.#waivedFor,
+    });
+    unsettled.realms.forEach((realmURL) => open.delete(realmURL));
+    for (;;) {
+      let conversion = await realm.convert({
+        leave,
+        canWriteRealm: (other) => open.has(other),
+      });
+      let relying = conversion.files.filter(({ reliesOn }) =>
+        reliesOn.some((file) => unsettled.has(file)),
+      );
+      if (relying.length === 0) {
+        return conversion;
+      }
+      for (let { realmURL, path } of relying) {
+        if (realmURL === this.#realmURL) {
+          leave.add(path);
+        } else {
+          open.delete(realmURL);
+        }
+      }
+    }
+  }
+
+  // The realms whose notice period the operator waived: the ones they convert,
+  // and not another that one of those needs a helper in.
+  get #waivedFor(): string[] {
+    let { waiting, in_flight, results } = this.#batch;
+    return this.#notice.waived
+      ? [
+          ...waiting,
+          ...[...in_flight, ...results].map(({ realmURL }) => realmURL),
+        ]
+      : [];
+  }
+
+  // Writes files of one realm as one commit, and records it. When any of them,
+  // or a file they rely on, has changed since it was read, or one is a file its
+  // owner put back, it writes nothing and answers those. `written` holds the
+  // files this conversion has written to other realms.
   async #commit(
+    realm: CodemodRealm,
     realmURL: string,
     files: FileToWrite[],
     fields: AppliedCodemod['fields'],
-  ): Promise<string[]> {
+    written: FileToWrite[],
+  ): Promise<FileInRealm[]> {
     if (files.length === 0) {
       return [];
     }
     let { dbAdapter } = this.#taskArgs;
-    await this.#settleApplying(realmURL);
+    await settleCommit(realmURL, this.#watcher, this.#taskArgs);
     if (realmURL !== this.#realmURL) {
       let reverted = await this.#revertedIn(realmURL);
       if (reverted.length > 0) {
-        return reverted;
+        return reverted.map((path) => ({ realmURL, path }));
       }
     }
     let entry: AppliedCodemod = {
       id: uuidv4(),
       at: Date.now(),
-      jobId: this.#jobId || null,
+      jobId: this.#watcher.jobId || null,
       translatorVersion: codemodVersion(),
       revision: null,
       previousRevision: null,
@@ -421,31 +649,72 @@ class Conversion {
       })),
       fields,
       ...(realmURL === this.#realmURL ? {} : { forRealm: this.#realmURL }),
-      ...(this.#noticePeriodMs === null ? { noticeWaived: true } : {}),
+      ...(this.#waivedFor.includes(realmURL) ? { noticeWaived: true } : {}),
     };
     let applying: Applying = {
       entry,
       erroredBefore: await erroredFiles(dbAdapter, realmURL),
     };
+    let reliedOn = filesReliedOn(files);
+    // The realm server checks the files of the realm it writes to under the
+    // commit's locks. Those of other realms are checked just before.
+    let elsewhere = await this.#changedSince(
+      realm,
+      reliedOn.filter((file) => file.realmURL !== realmURL),
+      written,
+    );
+    if (elsewhere.length > 0) {
+      return elsewhere;
+    }
+    this.#onProgress();
     await query(dbAdapter, [
       'UPDATE realm_codemods SET applying =',
       param(JSON.stringify(applying)),
       '::jsonb WHERE realm_url =',
       param(realmURL),
     ]);
-    let answer = await this.#send(realmURL, files, entry.id);
-    if (answer.kind === 'refused') {
-      await this.#settleApplying(realmURL);
-      throw new Error(
-        `the realm server refused to rewrite ${realmURL} (${answer.code}): ${answer.message}`,
-      );
+    let answer = await this.#send(
+      realmURL,
+      files,
+      reliedOn.filter((file) => file.realmURL === realmURL),
+      entry.id,
+    );
+    if (answer.kind === 'refused' || answer.conflicts.length > 0) {
+      // An earlier try at sending it can have written some of the files.
+      this.#hasCommitted =
+        (await settleCommit(realmURL, this.#watcher, this.#taskArgs)) ||
+        this.#hasCommitted;
+      if (answer.kind === 'refused') {
+        throw new Error(
+          `the realm server refused to rewrite ${realmURL} (${answer.code}): ${answer.message}`,
+        );
+      }
+      return answer.conflicts.map(({ path }) => ({ realmURL, path }));
     }
-    if (answer.conflicts.length > 0) {
-      await this.#settleApplying(realmURL);
-      return answer.conflicts.map(({ path }) => path);
-    }
-    await this.#recordCommit(realmURL, applying);
+    await recordCommit(realmURL, this.#watcher, dbAdapter, applying);
+    this.#hasCommitted = true;
     return [];
+  }
+
+  // Those of the files that no longer hold what they were read with, or what
+  // this conversion has written to them since.
+  async #changedSince(
+    realm: CodemodRealm,
+    files: FileRead[],
+    written: FileToWrite[],
+  ): Promise<FileInRealm[]> {
+    let changed = await Promise.all(
+      files.map(async ({ realmURL, path, contentHash }) => {
+        let rewritten = written.find(
+          (file) => file.realmURL === realmURL && file.path === path,
+        );
+        let expected = rewritten
+          ? computeContentHash(rewritten.content)
+          : contentHash;
+        return (await realm.hashOf(path, realmURL)) !== expected;
+      }),
+    );
+    return files.filter((_file, index) => changed[index]);
   }
 
   // The files another realm's owner has put back, since its last dry run too.
@@ -466,6 +735,7 @@ class Conversion {
   async #send(
     realmURL: string,
     files: FileToWrite[],
+    reliedOn: FileRead[],
     correlationId: string,
   ): Promise<RewriteRealmFilesAnswer> {
     let { rewriteRealmFiles, log } = this.#taskArgs;
@@ -477,10 +747,17 @@ class Conversion {
       content,
       baseContentHash,
     }));
+    let reliesOn = reliedOn.map(({ path, contentHash }) => ({
+      path,
+      contentHash,
+    }));
     for (let delay of [...RESEND_DELAYS_MS, undefined]) {
       this.#onProgress();
       try {
-        return await rewriteRealmFiles(realmURL, rewrites, { correlationId });
+        return await rewriteRealmFiles(realmURL, rewrites, {
+          correlationId,
+          reliesOn,
+        });
       } catch (error) {
         if (delay === undefined) {
           throw error;
@@ -492,92 +769,6 @@ class Conversion {
       }
     }
     throw new Error('unreachable');
-  }
-
-  // Finds out what became of a commit whose answer never came, because its job
-  // died or every try at it failed, and records the part of it that landed.
-  // Conversions never overlap, so one that is there isn't being made.
-  async #settleApplying(realmURL: string): Promise<void> {
-    let { dbAdapter } = this.#taskArgs;
-    let [row] = (await query(dbAdapter, [
-      'SELECT applying FROM realm_codemods WHERE realm_url =',
-      param(realmURL),
-    ])) as { applying: Applying | null }[];
-    if (!row?.applying) {
-      return;
-    }
-    let { entry, erroredBefore } = row.applying;
-    let realm = await this.#open(realmURL);
-    if (typeof realm === 'string') {
-      return;
-    }
-    let { hashOf } = realm;
-    let now = new Map(
-      await Promise.all(
-        entry.files.map(
-          async ({ path }) => [path, await hashOf(path)] as const,
-        ),
-      ),
-    );
-    let landed = entry.files.filter(({ path, to }) => now.get(path) === to);
-    if (landed.length === 0) {
-      await query(dbAdapter, [
-        'UPDATE realm_codemods SET applying = NULL WHERE realm_url =',
-        param(realmURL),
-      ]);
-      return;
-    }
-    let paths = new Set(landed.map(({ path }) => path));
-    await this.#recordCommit(realmURL, {
-      entry: {
-        ...entry,
-        files: landed,
-        fields: entry.fields.filter(({ module }) => paths.has(module)),
-      },
-      erroredBefore,
-    });
-    let unwritten = entry.files.filter(
-      ({ path, from }) => now.get(path) === from,
-    );
-    if (unwritten.length > 0) {
-      throw new Error(
-        `an earlier commit to ${realmURL} wrote only some of its files, and the ones it wrote can rely on the others: ${unwritten
-          .map(({ path }) => path)
-          .join(', ')} were not written`,
-      );
-    }
-  }
-
-  async #recordCommit(
-    realmURL: string,
-    { entry, erroredBefore }: Applying,
-  ): Promise<void> {
-    let { dbAdapter } = this.#taskArgs;
-    let passes = (await query(dbAdapter, [
-      `SELECT id FROM jobs
-        WHERE job_type = 'incremental-index'
-          AND initiated_by @> '["boxel-system"]'::jsonb
-          AND args->>'realmURL' =`,
-      param(realmURL),
-      `AND (status = 'unfulfilled' OR created_at >= to_timestamp(`,
-      param(entry.at),
-      '::bigint / 1000.0))',
-    ])) as { id: number }[];
-    await updateInFlight(dbAdapter, this.#batch.id, this.#jobId, {
-      commit: {
-        realmURL,
-        id: entry.id,
-        at: entry.at,
-        passes: passes.map(({ id }) => Number(id)),
-        erroredBefore,
-      },
-    });
-    await query(dbAdapter, [
-      'UPDATE realm_codemods SET applying = NULL, applied = applied ||',
-      param(JSON.stringify([entry])),
-      '::jsonb WHERE realm_url =',
-      param(realmURL),
-    ]);
   }
 
   // Replaces the realm's report with what is left in it now.
@@ -601,10 +792,20 @@ class Conversion {
         ...outcome,
         readAt,
         translatorVersion: codemodVersion(),
-        jobId: this.#jobId || null,
+        jobId: this.#watcher.jobId || null,
       });
     }
   }
+}
+
+// The files that `files` rely on and that aren't among them.
+function filesReliedOn(files: FileToWrite[]): FileRead[] {
+  let own = new FilesByRealm();
+  files.forEach((file) => own.add(file));
+  return uniqBy(
+    files.flatMap(({ reliesOn }) => reliesOn),
+    ({ realmURL, path }) => JSON.stringify([realmURL, path]),
+  ).filter((file) => !own.has(file));
 }
 
 function convertedFields(
@@ -623,40 +824,51 @@ function convertedFields(
   );
 }
 
+// The realm's files that don't index, and those that no longer render.
 async function erroredFiles(
   dbAdapter: DBAdapter,
   realmURL: string,
 ): Promise<string[]> {
   let rows = (await query(dbAdapter, [
-    `SELECT DISTINCT url FROM boxel_index
-      WHERE has_error AND is_deleted IS NOT TRUE AND realm_url =`,
+    `SELECT DISTINCT i.url FROM boxel_index i ${prerenderedJoin()}
+      WHERE ${effectiveHasError()} AND i.is_deleted IS NOT TRUE
+        AND i.realm_url =`,
     param(realmURL),
-    'ORDER BY url',
+    'ORDER BY i.url',
   ])) as { url: string }[];
   return rows.map(({ url }) => url);
 }
 
-// Moves the open batch forward: records what became of the realms it started,
-// once what they caused has landed, pauses it when something went wrong, and
-// otherwise starts the next realms.
+// Moves the open batch forward: settles the commits of conversions that died,
+// records what became of the realms it started, once what they caused has
+// landed, pauses it when something went wrong, and otherwise starts the next
+// realms. It also finds the revisions of commits that have none yet, whether or
+// not a batch is open.
 const codemodBatchAdvance: Task<JSONTypes.Object, JSONTypes.Object> = (
   taskArgs,
 ) =>
   async function ({ jobInfo }) {
     let { dbAdapter, queuePublisher, log, reportStatus } = taskArgs;
     reportStatus(jobInfo, 'start');
-    let [open] = (await query(dbAdapter, [
-      `${SELECT_BATCH} WHERE finished_at IS NULL`,
-    ])) as unknown as BatchRow[];
+    let openBatch = async () =>
+      (
+        (await query(dbAdapter, [
+          `${SELECT_BATCH} WHERE finished_at IS NULL`,
+        ])) as unknown as BatchRow[]
+      )[0] as BatchRow | undefined;
+    // What asks the realm server is done ahead of the transaction.
+    let open = await openBatch();
+    let endings = await settleEnded(open, taskArgs);
+    await recordRevisions(taskArgs);
     if (!open) {
       reportStatus(jobInfo, 'finish');
       return { batchId: null };
     }
-    // Read outside the transaction, since it asks the realm server.
-    let commits = open.in_flight.flatMap(({ commits }) => commits);
+    let commits =
+      (await openBatch())?.in_flight.flatMap(({ commits }) => commits) ?? [];
     let landed = new Map<string, Landed | undefined>();
     for (let commit of commits) {
-      landed.set(commit.id, await landingOf(commit, taskArgs));
+      landed.set(commit.id, await landingOf(commit, dbAdapter));
     }
     let progress = await dbAdapter.withTransaction(async (txQuery) => {
       let batch = await lockBatch(txQuery, open.id);
@@ -665,7 +877,7 @@ const codemodBatchAdvance: Task<JSONTypes.Object, JSONTypes.Object> = (
       }
       let inFlight: InFlight[] = [];
       for (let realm of batch.in_flight) {
-        let ended = realm.ended ?? (await endedByQueue(txQuery, realm.jobId));
+        let ended = endings.get(realm.jobId);
         if (!ended || realm.commits.some(({ id }) => !landed.get(id))) {
           inFlight.push(realm);
           continue;
@@ -715,12 +927,38 @@ const codemodBatchAdvance: Task<JSONTypes.Object, JSONTypes.Object> = (
     return progress ?? { batchId: null };
   };
 
+// How each of the batch's jobs that have ended did, by job. A commit one of them
+// left unrecorded is recorded first. When that fails the job is left out, for
+// the next advance to try again.
+async function settleEnded(
+  batch: BatchRow | undefined,
+  taskArgs: TaskArgs,
+): Promise<Map<number, Ended>> {
+  let { dbAdapter, log } = taskArgs;
+  let endings = new Map<number, Ended>();
+  for (let { realmURL, jobId, ended } of batch?.in_flight ?? []) {
+    let ending = ended ?? (await endedByQueue(dbAdapter, jobId));
+    if (!ending) {
+      continue;
+    }
+    try {
+      await settleCommitsOf(jobId, { batchId: batch!.id, jobId }, taskArgs);
+      endings.set(jobId, ending);
+    } catch (error) {
+      log.warn(
+        `can't tell yet what became of the codemod's commit for ${realmURL}: ${(error as Error)?.message}`,
+      );
+    }
+  }
+  return endings;
+}
+
 // How a realm's job ended when the job itself never got to say.
 async function endedByQueue(
-  txQuery: Querier,
+  dbAdapter: DBAdapter,
   jobId: number,
 ): Promise<Ended | undefined> {
-  let [job] = (await txQuery([
+  let [job] = (await query(dbAdapter, [
     'SELECT status, result FROM jobs WHERE id =',
     param(jobId),
   ])) as { status: string; result: { message?: string } | null }[];
@@ -741,65 +979,93 @@ interface Landed {
 // rendered, or its revision is still to come.
 async function landingOf(
   { realmURL, id, at, passes, erroredBefore }: WatchedCommit,
-  taskArgs: TaskArgs,
+  dbAdapter: DBAdapter,
 ): Promise<Landed | undefined> {
-  let { dbAdapter, log } = taskArgs;
+  let jobs = await finishedIndexJobs(dbAdapter, passes);
   let querier: Querier = (expression) => query(dbAdapter, expression);
-  if ((await stillInFlight(querier, passes, [])).length > 0) {
+  if (!jobs || (await stillInFlight(querier, jobs.ids, [])).length > 0) {
     return undefined;
   }
-  let isRecorded = false;
-  try {
-    isRecorded = await recordRevision(realmURL, id, taskArgs);
-  } catch (error) {
-    log.warn(
-      `can't read the history of ${realmURL} for the codemod's revision: ${(error as Error)?.message}`,
-    );
-  }
+  let { applied } = await codemodHistory(dbAdapter, realmURL);
+  let isRecorded = Boolean(applied.find((entry) => entry.id === id)?.revision);
   if (!isRecorded && Date.now() - at < REVISION_WAIT_MS) {
     return undefined;
   }
-  let [{ failed }] = (await query(dbAdapter, [
-    `SELECT count(*)::int AS failed FROM jobs
-      WHERE status = 'rejected' AND id = ANY(`,
-    param(`{${passes.join(',')}}`),
-    '::integer[])',
-  ])) as { failed: number }[];
   let before = new Set(erroredBefore);
   let newErrors = (await erroredFiles(dbAdapter, realmURL)).filter(
     (url) => !before.has(url),
   );
-  let problem: CodemodPauseReason | undefined =
-    failed > 0
-      ? 'index-failed'
-      : newErrors.length > 0
-        ? 'new-error-rows'
-        : isRecorded
-          ? undefined
-          : 'revision-missing';
+  let problem: CodemodPauseReason | undefined = jobs.failed
+    ? 'index-failed'
+    : newErrors.length > 0
+      ? 'new-error-rows'
+      : isRecorded
+        ? undefined
+        : 'revision-missing';
   return { newErrors, ...(problem ? { problem } : {}) };
 }
 
-// Finds the revision realm-historian recorded a commit as, and stores it with
-// the one before it on the commit's `applied` entry. Answers whether the entry
-// has it.
+// The index jobs `passes` led to, themselves included, and whether one failed.
+// Undefined while any is still to finish.
+async function finishedIndexJobs(
+  dbAdapter: DBAdapter,
+  passes: number[],
+): Promise<{ ids: number[]; failed: boolean } | undefined> {
+  let ids = new Set(passes);
+  let failed = false;
+  let next = passes;
+  while (next.length > 0) {
+    let rows = (await query(dbAdapter, [
+      'SELECT status, result FROM jobs WHERE id = ANY(',
+      param(`{${next.join(',')}}`),
+      '::integer[])',
+    ])) as { status: string; result: PgPrimitive }[];
+    if (rows.some(({ status }) => status === 'unfulfilled')) {
+      return undefined;
+    }
+    failed ||= rows.some(({ status }) => status === 'rejected');
+    next = [
+      ...new Set(rows.flatMap(({ result }) => indexJobsLeftBy(result))),
+    ].filter((id) => !ids.has(id));
+    next.forEach((id) => ids.add(id));
+  }
+  return { ids: [...ids], failed };
+}
+
+// Finds the revision of each commit that has none yet. One realm-historian
+// hasn't recorded, or whose realm can't be asked, waits for the next advance.
+async function recordRevisions(taskArgs: TaskArgs): Promise<void> {
+  let { dbAdapter, log } = taskArgs;
+  let commits = (await query(dbAdapter, [COMMITS_WITHOUT_REVISION])) as {
+    realm_url: string;
+    id: string;
+  }[];
+  for (let { realm_url: realmURL, id } of commits) {
+    try {
+      await recordRevision(realmURL, id, taskArgs);
+    } catch (error) {
+      log.warn(
+        `can't read the history of ${realmURL} for the codemod's revision: ${(error as Error)?.message}`,
+      );
+    }
+  }
+}
+
+// Stores the revision realm-historian recorded a commit as, and the one before
+// it, on the commit's `applied` entry, once there is one.
 async function recordRevision(
   realmURL: string,
   id: string,
   taskArgs: TaskArgs,
-): Promise<boolean> {
+): Promise<void> {
   let { dbAdapter, getAuthedFetch, matrixServerName } = taskArgs;
-  let { applied } = await codemodHistory(dbAdapter, realmURL);
-  if (applied.find((entry) => entry.id === id)?.revision) {
-    return true;
-  }
   let owner = await fetchRealmOwnerUserId(
     dbAdapter,
     realmURL,
     matrixServerName,
   );
   if (!owner) {
-    return false;
+    return;
   }
   let fetch = await getAuthedFetch({
     realmURL,
@@ -835,7 +1101,7 @@ async function recordRevision(
   // one revision, and undoing it undoes them all.
   let revisions = answer?.revisions ?? [];
   if (revisions.length === 0) {
-    return false;
+    return;
   }
   let found = {
     revision: revisions[0].id,
@@ -852,7 +1118,6 @@ async function recordRevision(
       WHERE realm_url =`,
     param(realmURL),
   ]);
-  return true;
 }
 
 // Whether index passes are waiting for a worker for longer than they should.

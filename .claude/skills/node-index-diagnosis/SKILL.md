@@ -415,7 +415,7 @@ One row per realm that has had a dry run. Deleting the realm deletes it.
 | `dry_run_at`         | When it began to read the realm, epoch ms. An older reading never replaces a newer one                                                                                                                             |
 | `applied`            | One entry per commit the codemod made to the realm (see "Applying the codemod"). A dry run never changes it                                                                                                        |
 | `reverted`           | Paths of the files whose owner put back what the codemod had converted. They are read but never changed again, unless a batch is started with `--include-reverted`                                                 |
-| `applying`           | A commit that is being made; null otherwise. One left by a job that died is settled by the realm's next conversion                                                                                                 |
+| `applying`           | A commit that is being made; null otherwise. One left by a job that died is settled by the next advance, which records what landed                                                                                 |
 | `notice_released_at` | When the realm's owner could first see the report, epoch ms. Null until it is released to them                                                                                                                     |
 
 ### What state is a realm in?
@@ -485,11 +485,11 @@ boxel realm-server codemod apply --realm-server <url> --realm <realmURL> [<realm
 boxel realm-server codemod apply --realm-server <url> --next 10
 ```
 
-`--next` takes that many of the realms that are ready: they have something to convert, their owners have had the report for the notice period, and nothing below refuses them. `--at-once <count>` has more than one realm under way, which speeds up a batch that mostly waits for indexing; conversions themselves never overlap. `--waive-notice` leaves out the notice period, for realms with no one to notify; the commit's entry then says `noticeWaived`. `--include-reverted`, with `--realm`, converts again the files their owners put back.
+`--next` takes that many of the realms that are ready: they have something to convert, their owners have had the report for the notice period, and nothing below refuses them. `--at-once <count>` has more than one realm under way, which speeds up a batch that mostly waits for indexing; conversions themselves never overlap. `--waive-notice` leaves out the notice period for the batch's realms, where there is no one to notify; the commit's entry then says `noticeWaived`. It doesn't cover another realm that one of them needs a helper in: unless that realm is in the batch or has the same owner, its owner must have had notice, and until then the field waits. `--include-reverted`, with `--realm`, converts again the files their owners put back.
 
 The notice period is 14 days, or `CODEMOD_NOTICE_PERIOD_DAYS` on the realm server when the batch is started.
 
-A stored dry run says which realms to convert, and never what to write. The `codemod-apply` job runs the codemod again over the files as they are, so an edit made since the dry run is kept. If a file changes between that reading and the commit, nothing is written and the realm is read again. After three tries, a file that keeps changing is left out (`leftOut` in the realm's result), with every field that needs a helper in it. A field that needs a helper in another realm gets it committed there first, when that realm may be written to and has nothing of its own left to convert; its entry there has `forRealm`.
+A stored dry run says which realms to convert, and never what to write. The `codemod-apply` job runs the codemod again over the files as they are, so an edit made since the dry run is kept. If a file it changes, or one those rely on, such as a module with a constant a formula now holds, changes between that reading and the commit, nothing is written and the realm is read again. On the third try, a file that keeps changing is left out (`leftOut` in the realm's result), with every file that relies on it and every field that needs a helper in it. The realm server checks the files of the realm it writes to as it makes the commit. Those in other realms are checked just before, so an edit there in that moment can be missed. A field that needs a helper in another realm gets it committed there first, when that realm may be written to and has nothing of its own left to convert; its entry there has `forRealm`.
 
 ### Follow, pause and resume a batch
 
@@ -505,30 +505,30 @@ boxel realm-server codemod resume --realm-server <url>
 boxel realm-server codemod cancel --realm-server <url>
 ```
 
-A realm that is being converted when a batch is paused or canceled is finished: a commit is never cut short. A paused batch keeps its waiting realms, and a canceled one drops them.
+A realm that is being converted when a batch is paused or canceled is finished: a commit is never cut short. A paused batch keeps its waiting realms, and a canceled one drops them and can't be paused or resumed. Pausing a batch that paused itself keeps its reason.
 
-`codemod-apply` converts a realm and `codemod-batch-advance` starts the next, both on the ordinary workers. An advance runs when a conversion ends and every minute. A realm stays in `in_flight` until the index passes its commit queued, and their renders, have ended and its revision is recorded. No realm is started while an index pass has waited more than 120 seconds for a worker (`CODEMOD_MAX_INDEX_QUEUE_WAIT_SEC` on the worker).
+`codemod-apply` converts a realm and `codemod-batch-advance` starts the next, both on the ordinary workers. An advance runs when a conversion ends and every minute. A realm stays in `in_flight` until the index passes its commit queued, the jobs those left work to, and their renders have ended and its revision is recorded. No realm is started while an index pass has waited more than 120 seconds for a worker (`CODEMOD_MAX_INDEX_QUEUE_WAIT_SEC` on the worker).
 
-| `paused_reason`    | What happened, and what to do                                                                                                                                                                                                                                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `operator`         | Someone paused it                                                                                                                                                                                                                                                                            |
-| `canceled`         | Someone canceled it. It finishes once the realms under way have                                                                                                                                                                                                                              |
-| `failed`           | A conversion failed: `message` in the realm's result. A commit may have landed; the realm's next conversion finds out and records it                                                                                                                                                         |
-| `index-failed`     | An index pass of a commit was rejected. Read `jobs.result`, and `indexing-diagnostics`                                                                                                                                                                                                       |
-| `new-error-rows`   | The URLs in `newErrors` had no error row before the commit and have one now. A module that doesn't load shows here through its cards, so one without cards doesn't show. The owner may have caused it with an edit at the same time: compare the module with the commit's entry in `applied` |
-| `revision-missing` | A commit didn't show in the realm's history within ten minutes. Check that realm-historian is recording before you resume: until it is, the owner can't undo                                                                                                                                 |
+| `paused_reason`    | What happened, and what to do                                                                                                                                                                                                                                                                                                                         |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `operator`         | Someone paused it                                                                                                                                                                                                                                                                                                                                     |
+| `canceled`         | Someone canceled it. It finishes once the realms under way have                                                                                                                                                                                                                                                                                       |
+| `failed`           | A conversion failed: `message` in the realm's result. When its commit landed all the same, `applied` has it                                                                                                                                                                                                                                           |
+| `index-failed`     | An index pass of a commit, or a job it left work to, was rejected. Read `jobs.result`, and `indexing-diagnostics`                                                                                                                                                                                                                                     |
+| `new-error-rows`   | The URLs in `newErrors` indexed and rendered before the commit and don't now (`boxel_index.error_doc`, `prerendered_html.error_doc`). A module that doesn't load shows here through its cards, so one without cards doesn't show. The owner may have caused it with an edit at the same time: compare the module with the commit's entry in `applied` |
+| `revision-missing` | A commit didn't show in the realm's history within ten minutes. Check that realm-historian is recording before you resume: until it is, the owner can't undo. The revision goes on the entry once it is recorded, for up to a week                                                                                                                    |
 
 The realms after it wait until you resume or cancel. Fix or undo the realm first, then resume. When no realm is left, the batch finishes and keeps its `paused_reason`, so read the last batch's reason even when it has a `finished_at`.
 
 The realm's `outcome` in `results`:
 
-| Outcome              | Meaning                                                                                               |
-| -------------------- | ----------------------------------------------------------------------------------------------------- |
-| `converted`          | A commit was made. `leftOut` names files that kept changing                                           |
-| `nothing-to-convert` | Nothing was written                                                                                   |
-| `refused`            | Left alone, for the `refusal` below. The batch goes on                                                |
-| `conflicts`          | Files kept changing while the realm was converted, a helper realm's included. Convert it another time |
-| `failed`             | See above                                                                                             |
+| Outcome              | Meaning                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------ |
+| `converted`          | A commit was made, to this realm or one it needs a helper in. `leftOut` names files that kept changing |
+| `nothing-to-convert` | Nothing was written                                                                                    |
+| `refused`            | Left alone, for the `refusal` below. The batch goes on                                                 |
+| `conflicts`          | Files kept changing while the realm was converted, a helper realm's included. Convert it another time  |
+| `failed`             | See above                                                                                              |
 
 Refusals: `repo-backed` and `archived` (as for a dry run), `no-local-owner`, `published` (a published copy has no history), `no-dry-run`, `in-notice-period`, `no-history` (the realm's revisions aren't recorded, so its owner couldn't undo the commit) and `no-such-realm`.
 

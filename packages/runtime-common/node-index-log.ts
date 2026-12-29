@@ -13,7 +13,7 @@
 import { logger } from './log.ts';
 import type { DefinitionCheck } from './node-definitions/compare-definitions.ts';
 import type { Translation } from './definition-resolver/types.ts';
-import type { CodemodRefusal } from './codemod/batch-realms.ts';
+import type { CodemodRefusal } from './codemod-batch-realms.ts';
 import type { RealmReport } from './codemod/realm-report.ts';
 import type { CodemodOutcome } from './tasks/codemod-apply.ts';
 import type {

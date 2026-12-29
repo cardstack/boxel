@@ -1,5 +1,6 @@
 import type * as JSONTypes from 'json-typescript';
 
+import type { ConvertedFile } from '../codemod/convert-realm.ts';
 import type { RealmReport } from '../codemod/realm-report.ts';
 import { computeContentHash } from '../content-hash.ts';
 import {
@@ -212,8 +213,9 @@ export interface CodemodRealm {
     leave: Set<string>;
     canWriteRealm?: (realmURL: string) => boolean;
   }): Promise<{ files: FileToWrite[]; report: RealmReport }>;
-  // The content hash of one of the realm's modules, or undefined when it's gone.
-  hashOf(path: string): Promise<string | undefined>;
+  // The content hash of a module as it is now, or undefined when it's gone. It
+  // is one of this realm's unless another's URL is given.
+  hashOf(path: string, inRealm?: string): Promise<string | undefined>;
   // `known`, and the files that are back at the content a commit converted them
   // from.
   revertedFiles(applied: AppliedCodemod[], known: string[]): Promise<string[]>;
@@ -221,11 +223,21 @@ export interface CodemodRealm {
   locate(module: string, realm: string): { realmURL: string; path: string };
 }
 
+// A file as it was read.
+export interface FileRead {
+  realmURL: string;
+  path: string;
+  contentHash: string;
+}
+
 export interface FileToWrite {
   realmURL: string;
   path: string;
   content: string;
   baseContentHash: string;
+  // The other files it was converted from, of any realm but the repo-backed
+  // ones, whose files change only in a deploy.
+  reliesOn: FileRead[];
 }
 
 // Undefined when the realm doesn't exist, or why the codemod doesn't run over
@@ -327,8 +339,8 @@ export async function openCodemodRealm(
       path: new RealmPaths(new URL(holder)).local(virtualNetwork.toURL(module)),
     };
   };
-  let hashOf = async (path: string) => {
-    let url = paths.fileURL(path).href;
+  let hashOf = async (path: string, inRealm = realmURL) => {
+    let url = new RealmPaths(new URL(inRealm)).fileURL(path).href;
     let found = await read(virtualNetwork.unresolveURL(url));
     // An import finds a module without its extension, so a file that is gone
     // can have another found in its place.
@@ -384,16 +396,58 @@ export async function openCodemodRealm(
       let hashes = new Map(
         report.files.map(({ module, contentHash }) => [module, contentHash]),
       );
+      let edited = new Set(
+        (
+          (await query(dbAdapter, [
+            `SELECT url FROM realm_registry
+              WHERE kind <> 'bootstrap' AND url IN
+                (SELECT jsonb_array_elements_text(`,
+            param(JSON.stringify([...realmURLs.values()])),
+            '::jsonb))',
+          ])) as { url: string }[]
+        ).map(({ url }) => url),
+      );
       return {
         report,
-        files: files.map(({ moduleURL, realm, source }) => ({
-          ...locate(moduleURL, realm),
-          content: source,
-          baseContentHash: hashes.get(moduleURL)!,
-        })),
+        files: neededFirst(files, report).map(
+          ({ moduleURL, realm, source, reliesOn }) => ({
+            ...locate(moduleURL, realm),
+            content: source,
+            baseContentHash: hashes.get(moduleURL)!,
+            reliesOn: reliesOn
+              .filter(({ realm }) => edited.has(realmURLs.get(realm)!))
+              .map(({ moduleURL, realm, contentHash }) => ({
+                ...locate(moduleURL, realm),
+                contentHash,
+              })),
+          }),
+        ),
       };
     },
   };
+}
+
+// The files, each after the ones it needs, so that when only the first of them
+// are written those still load. Files that need each other keep their order.
+function neededFirst(
+  files: ConvertedFile[],
+  report: RealmReport,
+): ConvertedFile[] {
+  let needs = new Map(report.files.map(({ module, needs }) => [module, needs]));
+  let byURL = new Map(files.map((file) => [file.moduleURL, file]));
+  let ordered = new Set<ConvertedFile>();
+  let visiting = new Set<string>();
+  let visit = (url: string) => {
+    let file = byURL.get(url);
+    if (!file || visiting.has(url)) {
+      return;
+    }
+    visiting.add(url);
+    needs.get(url)?.forEach(visit);
+    ordered.add(file);
+  };
+  files.forEach(({ moduleURL }) => visit(moduleURL));
+  return [...ordered];
 }
 
 // Runs at most `max` of the functions it is given at once, in the order given.

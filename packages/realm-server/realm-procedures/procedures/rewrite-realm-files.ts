@@ -9,6 +9,7 @@
 import {
   isCardError,
   type RealmFileRewrite,
+  type RealmRewriteOptions,
   type RealmRewriteResult,
 } from '@cardstack/runtime-common';
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
@@ -28,10 +29,8 @@ export const rewriteRealmFilesDescriptor: ServerDescriptor<'worker'> = {
   posture: { callers: 'worker', refuseArchived: true },
 };
 
-export interface RewriteRealmFilesInput {
+export interface RewriteRealmFilesInput extends RealmRewriteOptions {
   files: RealmFileRewrite[];
-  // Put on the rewrite's revision (see `Realm.rewriteFiles`).
-  correlationId?: string;
 }
 
 export const rewriteRealmFiles: ServerProcedure<
@@ -42,7 +41,7 @@ export const rewriteRealmFiles: ServerProcedure<
 > = defineProcedure(rewriteRealmFilesDescriptor, rewriteRealmFilesRun);
 
 async function rewriteRealmFilesRun(
-  { files, correlationId }: RewriteRealmFilesInput,
+  { files, ...opts }: RewriteRealmFilesInput,
   { requester, subject }: ServerClearance<WorkerRequester>,
   { reconciler }: Host,
 ): Promise<RealmRewriteResult | Refusal> {
@@ -57,7 +56,7 @@ async function rewriteRealmFilesRun(
     );
   }
   try {
-    return await realm.rewriteFiles(files, { correlationId });
+    return await realm.rewriteFiles(files, opts);
   } catch (e: unknown) {
     if (isCardError(e) && e.status < 500) {
       return unprocessable(requester, e.message);

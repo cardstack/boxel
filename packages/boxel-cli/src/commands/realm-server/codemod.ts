@@ -238,7 +238,7 @@ export function registerCodemodCommand(realmServer: Command): void {
     )
     .option(
       '--waive-notice',
-      "Convert realms whose owners haven't had their reports for the notice period",
+      "Convert these realms even if their owners haven't had their reports for the notice period",
     )
     .option(
       '--include-reverted',

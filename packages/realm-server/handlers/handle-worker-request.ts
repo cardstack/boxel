@@ -127,7 +127,7 @@ async function answerRewrite(
   payload: unknown,
   server: RealmServerDeps,
 ): Promise<void> {
-  let { realmURL, files, correlationId } = (payload ?? {}) as Record<
+  let { realmURL, files, correlationId, reliesOn } = (payload ?? {}) as Record<
     string,
     unknown
   >;
@@ -143,7 +143,7 @@ async function answerRewrite(
       {
         requester: WORKER,
         target,
-        input: async () => rewriteIn(files, correlationId),
+        input: async () => rewriteIn(files, correlationId, reliesOn),
         transport: 'http',
       },
       noLimits,
@@ -163,6 +163,7 @@ async function answerRewrite(
 function rewriteIn(
   files: unknown,
   correlationId: unknown,
+  reliesOn: unknown,
 ): RewriteRealmFilesInput | Refusal {
   let wellFormed =
     Array.isArray(files) &&
@@ -173,12 +174,20 @@ function rewriteIn(
         typeof file.content === 'string' &&
         typeof file.baseContentHash === 'string',
     ) &&
-    (correlationId === undefined || typeof correlationId === 'string');
+    (correlationId === undefined || typeof correlationId === 'string') &&
+    (reliesOn === undefined ||
+      (Array.isArray(reliesOn) &&
+        reliesOn.every(
+          (file) =>
+            typeof file?.path === 'string' &&
+            file.path !== '' &&
+            typeof file.contentHash === 'string',
+        )));
   return wellFormed
-    ? ({ files, correlationId } as RewriteRealmFilesInput)
+    ? ({ files, correlationId, reliesOn } as RewriteRealmFilesInput)
     : invalidInput(
         WORKER,
-        `${REWRITE_REALM_FILES} payload must list "files", each with a "path", its "content" and its "baseContentHash", and any "correlationId" must be a string`,
+        `${REWRITE_REALM_FILES} payload must list "files", each with a "path", its "content" and its "baseContentHash", any "correlationId" must be a string, and any "reliesOn" must list files, each with a "path" and its "contentHash"`,
       );
 }
 
