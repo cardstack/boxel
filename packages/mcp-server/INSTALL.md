@@ -38,7 +38,7 @@ Pick your app:
 the custom connector form with Boxel's name and URL filled in:
 
 ```text
-https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Boxel&connectorUrl=https://app.boxel.ai/mcp
+https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Boxel&connectorUrl=https%3A%2F%2Fapp.boxel.ai%2Fmcp
 ```
 
 Select **Add**, then **Connect**, and sign in to Boxel in the window that
@@ -76,8 +76,8 @@ add `cardstack/boxel` in
 available.
 
 The connector and the plugin are saved to your Claude account, so Claude
-Desktop has them too, and Claude Code loads the plugin the next time you sign
-in there.
+Desktop has them too, and Claude Code loads both the next time you sign in
+there.
 
 ## Claude Desktop
 
@@ -89,8 +89,8 @@ Boxel up on claude.ai, it's already there. Otherwise, follow the
 ## ChatGPT
 
 ChatGPT adds custom connectors on the web, not in the mobile app. OpenAI
-offers them on Business, Enterprise and Edu plans, and as a beta, developer
-mode, on Plus and Pro.
+documents them for Business, Enterprise and Edu plans. On Plus and Pro, look
+for the option in step 1.
 
 **Add the connector.**
 
@@ -123,14 +123,17 @@ On a personal plan, ChatGPT reads the skills through the connector's
 
 ## Claude Code
 
-**Add the connector.** In a terminal:
+**Add the connector.** If you added Boxel on claude.ai, Claude Code already
+has it when you're signed in with that account: skip this step, or Boxel's
+tools show up twice. Otherwise, in a terminal:
 
 ```sh
-claude mcp add --transport http boxel https://app.boxel.ai/mcp
+claude mcp add --scope user --transport http boxel https://app.boxel.ai/mcp
 ```
 
-Then start Claude Code, run `/mcp`, choose **boxel**, and sign in to Boxel in
-the browser that opens.
+`--scope user` makes Boxel available in every project, not only the folder
+you ran it in. Then start Claude Code, run `/mcp`, choose **boxel**, and sign
+in to Boxel in the browser that opens.
 
 **Install the skills.** If you added `boxel-skills` on claude.ai, Claude Code
 already has it as a synced plugin when you're signed in with that account:
@@ -152,12 +155,17 @@ brings `boxel-skills` with it.
 
 ```sh
 codex mcp add boxel --url https://app.boxel.ai/mcp
-codex mcp login boxel --scopes boxel:read,boxel:write
 ```
 
-The login opens your browser to sign in to Boxel. Name the scopes as shown:
-Boxel refuses a sign-in that asks for none. For read-only access, use
-`--scopes boxel:read`.
+It opens your browser to sign in to Boxel, asking to read and write. If no
+browser opens, or you want read-only access, sign in yourself and name what
+to ask for:
+
+```sh
+codex mcp login boxel --scopes boxel:read
+```
+
+Use `--scopes boxel:read,boxel:write` to read and write.
 
 The ChatGPT desktop app and the Codex IDE extension share this setup.
 
@@ -181,4 +189,6 @@ whether you can write there. To check the skills, ask it to make a small
 card, such as a recipe card with a title and ingredients, in one of your
 workspaces.
 
-To disconnect, remove Boxel from your app's connector settings.
+To disconnect, remove Boxel from your app's connector settings. Then, in
+Boxel, open your account menu, choose **Connected apps**, and remove the app,
+so its sign-in stops working too.
