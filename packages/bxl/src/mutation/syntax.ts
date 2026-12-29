@@ -9,6 +9,7 @@ import type {
   FilterAst,
   IndexAst,
 } from '../jqtools/parser/AST.ts';
+import { Parser } from '../jqtools/parser/Parser.ts';
 import type {
   BxlMutationField,
   BxlMutationPath,
@@ -411,7 +412,14 @@ function insertExplicitBulkDots(source: string): string {
   return output;
 }
 
-function solidifiedBulkLocation(source: string): string {
+/**
+ * Split a location at its first `[*` outside a string: the path before it,
+ * the predicate inside it (empty for `[*]`), and the text after its `]`. A
+ * location has at most one `[*`.
+ */
+function splitBulkLocation(
+  source: string,
+): { base: string; predicate: string; suffix: string } | undefined {
   let quote: '"' | "'" | null = null;
   let escaped = false;
   let open = -1;
@@ -429,7 +437,7 @@ function solidifiedBulkLocation(source: string): string {
       break;
     }
   }
-  if (open < 0) return source;
+  if (open < 0) return undefined;
   quote = null;
   escaped = false;
   let depth = 1;
@@ -449,11 +457,200 @@ function solidifiedBulkLocation(source: string): string {
       break;
     }
   }
-  if (close < 0) return source;
-  const base = source.slice(0, open).trim();
-  const predicate = source.slice(open + 2, close).trim();
-  const suffix = source.slice(close + 1).trim();
-  return `${base}[]|select(${predicate})${suffix ? `|${suffix}` : ''}`;
+  if (close < 0) return undefined;
+  return {
+    base: source.slice(0, open).trim(),
+    predicate: source.slice(open + 2, close).trim(),
+    suffix: source.slice(close + 1).trim(),
+  };
+}
+
+/**
+ * Close the groups a location prefix leaves open, as the text before `[*` in
+ * `(.lineItems[* .taxable].discount)` does, so the prefix parses alone.
+ */
+function closeOpenGroups(source: string): string {
+  const closers: string[] = [];
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (const character of source) {
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === quote) quote = null;
+    } else if (character === '"' || character === "'") quote = character;
+    else if (character === '(') closers.push(')');
+    else if (character === '[') closers.push(']');
+    else if (character === '{') closers.push('}');
+    else if (character === ')' || character === ']' || character === '}') {
+      closers.pop();
+    }
+  }
+  return source + closers.reverse().join('');
+}
+
+function solidifiedBulkLocation(source: string): string {
+  const bulk = splitBulkLocation(source);
+  if (!bulk) return source;
+  const { base, predicate, suffix } = bulk;
+  return `${base}[]${predicate ? `|select(${predicate})` : ''}${
+    !suffix
+      ? ''
+      : suffix.startsWith('|')
+        ? suffix
+        : // `|[0]` would be an array, not an index.
+          `|${suffix.startsWith('[') ? '.' : ''}${suffix}`
+  }`;
+}
+
+type LocationStep = {
+  node: ExpressionAst;
+  /** Rebuild this step on top of the steps before it. */
+  on(before: ExpressionAst | undefined): ExpressionAst;
+};
+
+/**
+ * A location as the steps of its path, in order: each index, iterator and
+ * slice, and each other expression a `|` runs it through.
+ */
+function locationSteps(node: ExpressionAst): LocationStep[] {
+  switch (node.type) {
+    case 'identity':
+      return [];
+    case 'binary':
+      if (node.operator === '|') {
+        return [...locationSteps(node.left), ...locationSteps(node.right)];
+      }
+      break;
+    case 'index':
+    case 'iterator':
+    case 'slice':
+      return [
+        ...locationSteps(node.expr),
+        {
+          node,
+          on: (before) =>
+            before?.type === 'binary'
+              ? {
+                  type: 'binary',
+                  operator: '|',
+                  left: before,
+                  right: { ...node, expr: { type: 'identity' } },
+                }
+              : { ...node, expr: before ?? { type: 'identity' } },
+        },
+      ];
+  }
+  return [
+    {
+      node,
+      on: (before) =>
+        before
+          ? { type: 'binary', operator: '|', left: before, right: node }
+          : node,
+    },
+  ];
+}
+
+function buildLocationSteps(steps: LocationStep[]): ExpressionAst | undefined {
+  return steps.reduce<ExpressionAst | undefined>(
+    (before, step) => step.on(before),
+    undefined,
+  );
+}
+
+const PATH_STEP_TYPES: ReadonlySet<string> = new Set([
+  'index',
+  'iterator',
+  'slice',
+]);
+
+/** `E as $x | N`: the one binding form the printer writes back. */
+function simpleBinding(
+  node: ExpressionAst,
+): { expr: ExpressionAst; name: string; next: ExpressionAst } | undefined {
+  if (node.type !== 'varDeclaration' || node.destructuring.length !== 1) {
+    return undefined;
+  }
+  const target = node.destructuring[0]!;
+  return target.type === 'var'
+    ? { expr: node.expr, name: target.name, next: node.next }
+    : undefined;
+}
+
+/**
+ * How many iterators a location's path steps through, counting those inside
+ * a binding's body but not in the value it binds.
+ */
+function pathIteratorCount(node: ExpressionAst): number {
+  return locationSteps(node).reduce((count, step) => {
+    const binding = simpleBinding(step.node);
+    if (binding) return count + pathIteratorCount(binding.next);
+    return count + (step.node.type === 'iterator' ? 1 : 0);
+  }, 0);
+}
+
+/**
+ * Print a bulk location with its `[*` marker, which the stored program needs
+ * to read back as bulk: the lowered `x[] | select(p)` would read back as a
+ * location that must match exactly one place. `iteratorsBefore` is how many
+ * iterators the path ahead of the author's `[*` lowered to, so an iterator
+ * the author wrote stays one.
+ */
+function printBulkLocation(
+  node: ExpressionAst,
+  iteratorsBefore: number,
+): string {
+  const steps = locationSteps(node);
+  let seen = 0;
+  let at = -1;
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index]!;
+    const binding = simpleBinding(step.node);
+    if (binding) {
+      // A binding scopes over the rest of the path, so the steps after it
+      // move into its body.
+      const before = buildLocationSteps(steps.slice(0, index));
+      const body = buildLocationSteps([
+        { node: binding.next, on: () => binding.next },
+        ...steps.slice(index + 1),
+      ])!;
+      return `${before ? `${printMutationAst(before)}|` : ''}${postfixBase(binding.expr)} as ${binding.name}|${printBulkLocation(body, iteratorsBefore - seen)}`;
+    }
+    if (step.node.type === 'iterator' && seen++ === iteratorsBefore) {
+      at = index;
+      break;
+    }
+  }
+  if (at < 0) {
+    throw new Error('Cannot find the bulk [* …] step in the location.');
+  }
+  const select = steps[at + 1]?.node;
+  const predicate =
+    select?.type === 'filter' && select.name === 'select/1'
+      ? printMutationAst(select.args[0]!)
+      : undefined;
+  // `[*` attaches to the last term of the path before it.
+  const base = buildLocationSteps(steps.slice(0, at));
+  const printedBase = !base
+    ? '.'
+    : base.type === 'binary' && base.operator === '|'
+      ? `${printMutationAst(base.left)}|${postfixBase(base.right)}`
+      : postfixBase(base);
+  // Reading `[*` back puts a `.` ahead of a predicate that does not start
+  // with one, which would turn `(.a) or (.b)` into `.(.a) or (.b)`.
+  const marker =
+    predicate === undefined
+      ? '[*]'
+      : `[* ${predicate.startsWith('.') ? predicate : `.|${predicate}`}]`;
+  const rest = steps.slice(at + (predicate === undefined ? 1 : 2));
+  const after = buildLocationSteps(rest);
+  const suffix = !after
+    ? ''
+    : PATH_STEP_TYPES.has(rest[0]!.node.type)
+      ? printMutationAst(after)
+      : `|${printMutationAst(after)}`;
+  return `${printedBase}${marker}${suffix}`;
 }
 
 const SYNTHETIC_FIELD_ROOT = '__bxlMutationRoot';
@@ -580,6 +777,11 @@ function normalizeLocationAst(node: ExpressionAst): ExpressionAst {
       right: normalizeLocationAst(node.right),
     };
   }
+  // A readable predicate that reads a root field binds `. as $root` around
+  // the whole location.
+  if (node.type === 'varDeclaration') {
+    return { ...node, next: normalizeLocationAst(node.next) };
+  }
   return node;
 }
 
@@ -620,6 +822,82 @@ function quoted(value: string): string {
   return JSON.stringify(value);
 }
 
+const BARE_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+// The printed form is stored and parsed again as solidified source, so it must
+// read back to the same tree. These describe how the parser groups a node
+// next to an operator.
+
+// Nodes whose syntax runs to the end of the enclosing expression (`x as $v |
+// body`, `try body`), so anything printed after them is read into them.
+function isOpenEnded(node: ExpressionAst): boolean {
+  return (
+    node.type === 'varDeclaration' ||
+    node.type === 'label' ||
+    node.type === 'def' ||
+    (node.type === 'try' && !node.short)
+  );
+}
+
+function bindingPrecedence(node: ExpressionAst): number {
+  if (node.type === 'binary') return Parser.getPrecedence(node.operator);
+  return isOpenEnded(node) ? 0 : Infinity;
+}
+
+// Whether `child` needs parentheses as the `side` operand of `operator`. The
+// parser left-associates operators of equal precedence unless the right one
+// was parenthesized, so a right operand of equal precedence keeps its group.
+function groupsAsOperand(
+  child: ExpressionAst,
+  operator: string,
+  side: 'left' | 'right',
+): boolean {
+  if (child.type === 'binary' && child.parenthesized) return true;
+  const own = Parser.getPrecedence(operator);
+  const precedence = bindingPrecedence(child);
+  return side === 'left' ? precedence < own : precedence <= own;
+}
+
+// Nodes a postfix (`.key`, `[i]`, `[]`, `[a:b]`, `?`) can follow directly.
+function isPostfixBase(node: ExpressionAst): boolean {
+  return (
+    node.type === 'identity' ||
+    node.type === 'str' ||
+    node.type === 'filter' ||
+    node.type === 'array' ||
+    node.type === 'object' ||
+    node.type === 'var' ||
+    node.type === 'index' ||
+    node.type === 'iterator' ||
+    node.type === 'slice' ||
+    (node.type === 'try' && node.short)
+  );
+}
+
+// Whether an expression, printed bare, has a top-level `,` or an open-ended
+// tail — either of which an object value or a call argument would split on or
+// swallow its neighbours into.
+function hasBareCommaOrTail(node: ExpressionAst): boolean {
+  if (isOpenEnded(node)) return true;
+  if (node.type !== 'binary') return false;
+  if (node.operator === ',') return true;
+  return (
+    (!groupsAsOperand(node.left, node.operator, 'left') &&
+      hasBareCommaOrTail(node.left)) ||
+    (!groupsAsOperand(node.right, node.operator, 'right') &&
+      hasBareCommaOrTail(node.right))
+  );
+}
+
+function grouped(node: ExpressionAst, group: boolean): string {
+  const printed = printMutationAst(node);
+  return group ? `(${printed})` : printed;
+}
+
+function postfixBase(node: ExpressionAst): string {
+  return grouped(node, !isPostfixBase(node));
+}
+
 export function printMutationAst(node: ExpressionAst): string {
   switch (node.type) {
     case 'identity':
@@ -636,24 +914,47 @@ export function printMutationAst(node: ExpressionAst): string {
         );
       }
       return quoted(node.value);
-    case 'unary':
-      return `${node.operator}${printMutationAst(node.expr)}`;
-    case 'binary':
-      return `${printMutationAst(node.left)}${node.operator}${printMutationAst(node.right)}`;
-    case 'index': {
-      const base = printMutationAst(node.expr);
-      if (typeof node.index === 'string') {
-        const suffix = /^[A-Za-z_][A-Za-z0-9_]*$/.test(node.index)
-          ? `.${node.index}`
-          : `[${quoted(node.index)}]`;
-        return node.expr.type === 'identity' ? suffix : `${base}${suffix}`;
+    case 'unary': {
+      const operand = node.expr;
+      const bare =
+        isPostfixBase(operand) ||
+        operand.type === 'num' ||
+        operand.type === 'bool' ||
+        operand.type === 'null';
+      return `${node.operator}${grouped(operand, !bare)}`;
+    }
+    case 'binary': {
+      const left = grouped(
+        node.left,
+        groupsAsOperand(node.left, node.operator, 'left'),
+      );
+      const right = grouped(
+        node.right,
+        groupsAsOperand(node.right, node.operator, 'right'),
+      );
+      if (node.operator === 'and' || node.operator === 'or') {
+        return `${left} ${node.operator} ${right}`;
       }
-      return `${base}[${printMutationAst(node.index)}]`;
+      // `a--1` would not read back as `a - -1`, nor `a?//b` as `a? // b`.
+      const before = left.endsWith('?') && node.operator === '//' ? ' ' : '';
+      const after = right.startsWith('-') ? ' ' : '';
+      return `${left}${before}${node.operator}${after}${right}`;
+    }
+    case 'index': {
+      const onIdentity = node.expr.type === 'identity';
+      const base = onIdentity ? '' : postfixBase(node.expr);
+      if (typeof node.index === 'string') {
+        if (BARE_KEY.test(node.index)) {
+          return `${base}.${node.index}`;
+        }
+        return `${onIdentity ? '.' : base}[${quoted(node.index)}]`;
+      }
+      return `${onIdentity ? '.' : base}[${printMutationAst(node.index)}]`;
     }
     case 'iterator':
-      return `${printMutationAst(node.expr)}[]`;
+      return `${postfixBase(node.expr)}[]`;
     case 'slice':
-      return `${printMutationAst(node.expr)}[${node.from ? printMutationAst(node.from) : ''}:${node.to ? printMutationAst(node.to) : ''}]`;
+      return `${postfixBase(node.expr)}[${node.from ? printMutationAst(node.from) : ''}:${node.to ? printMutationAst(node.to) : ''}]`;
     case 'filter':
       return `${node.name.split('/')[0]}(${node.args.map(printMutationAst).join(';')})`;
     case 'array':
@@ -661,19 +962,38 @@ export function printMutationAst(node: ExpressionAst): string {
     case 'object':
       return `{${node.entries
         .map((entry) => {
-          const key =
-            typeof entry.key === 'string'
-              ? entry.key
-              : printMutationAst(entry.key);
-          return entry.value === undefined
-            ? key
-            : `${/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? key : quoted(key)}:${printMutationAst(entry.value)}`;
+          if (entry.value === undefined) {
+            return entry.key;
+          }
+          let key: string;
+          if (typeof entry.key === 'string') {
+            key = BARE_KEY.test(entry.key) ? entry.key : quoted(entry.key);
+          } else if (entry.key.type === 'str' && !entry.key.interpolated) {
+            key = quoted(entry.key.value);
+          } else {
+            key = `(${printMutationAst(entry.key)})`;
+          }
+          // An object value is read up to the next `,`.
+          return `${key}:${grouped(entry.value, hasBareCommaOrTail(entry.value))}`;
         })
         .join(',')}}`;
     case 'if':
-      return `if ${printMutationAst(node.cond)} then ${printMutationAst(node.then)}${node.else ? ` else ${printMutationAst(node.else)}` : ''} end`;
+      return `if ${printMutationAst(node.cond)} then ${printMutationAst(node.then)}${(
+        node.elifs ?? []
+      )
+        .map(
+          (elif) =>
+            ` elif ${printMutationAst(elif.cond)} then ${printMutationAst(elif.then)}`,
+        )
+        .join(
+          '',
+        )}${node.else ? ` else ${printMutationAst(node.else)}` : ''} end`;
     case 'try':
-      return `try ${printMutationAst(node.body)}${node.catch ? ` catch ${printMutationAst(node.catch)}` : ''}`;
+      if (node.short && !node.catch) {
+        return `${postfixBase(node.body)}?`;
+      }
+      // A nested catch-less `try` would take this one's `catch`.
+      return `try ${grouped(node.body, node.body.type === 'try' && !node.body.short)}${node.catch ? ` catch ${printMutationAst(node.catch)}` : ''}`;
     case 'var':
       return node.name;
     case 'varDeclaration':
@@ -685,10 +1005,20 @@ export function printMutationAst(node: ExpressionAst): string {
           'Complex bindings are not supported in mutation canonicalization.',
         );
       }
-      return `${printMutationAst(node.expr)}as${node.destructuring[0].name}|${printMutationAst(node.next)}`;
+      return `${postfixBase(node.expr)} as ${node.destructuring[0].name}|${printMutationAst(node.next)}`;
     default:
       throw new Error(`Unsupported mutation expression node ${node.type}.`);
   }
+}
+
+/**
+ * Print a mutation argument where a call's argument list will be split on `;`
+ * and, for a single argument, on `,`.
+ */
+function printCallArgument(node: ExpressionAst): string {
+  // The argument splitter does not see inside `if … end`, so a comma in a
+  // branch would split the call.
+  return grouped(node, node.type === 'if' || hasBareCommaOrTail(node));
 }
 
 function parseExpression(
@@ -781,12 +1111,33 @@ function argument(
   location: boolean,
 ): { argument: ParsedMutationArgument; warnings: ReadableSyntaxWarning[] } {
   const parsed = parseExpression(source, options, statement, location);
+  const bulk = location ? splitBulkLocation(source) : undefined;
+  let canonical = parsed.canonical;
+  if (bulk) {
+    const iteratorsBefore = bulk.base
+      ? pathIteratorCount(
+          parseExpression(closeOpenGroups(bulk.base), options, statement, true)
+            .ast,
+        )
+      : 0;
+    try {
+      canonical = printBulkLocation(parsed.ast, iteratorsBefore);
+    } catch (error) {
+      throw new BxlMutationError(
+        'parse',
+        'location-syntax',
+        statement,
+        `Cannot parse mutation location: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+  }
   return {
     argument: {
       source: source.trim(),
       ast: parsed.ast,
-      canonical: parsed.canonical,
-      bulk: location && source.includes('[*'),
+      canonical,
+      bulk: bulk !== undefined,
       explicitIndex: location && /\[\s*-?\d+\s*\]/.test(source),
       readPaths: collectMutationReadPaths(parsed.ast),
     },
@@ -1040,16 +1391,22 @@ export function parseBxlMutationProgram(
       const location = argument(left, options, statementNumber, true);
       const value = argument(right, options, statementNumber, false);
       warnings.push(...location.warnings, ...value.warnings);
-      const canonicalOperator = assignment.operator === '=' ? '=' : '|=';
+      // A compound operator is kept as written: its value is read against the
+      // whole document, which `.n |= . - value` would change to the value at
+      // the location. `.n-=-1` would not split back at `-=`.
       let canonicalValue = value.argument.canonical;
-      if (assignment.operator !== '=' && assignment.operator !== '|=') {
-        canonicalValue = `.${assignment.operator.slice(0, -1)}${canonicalValue}`;
+      if (
+        assignment.operator !== '=' &&
+        assignment.operator !== '|=' &&
+        canonicalValue.startsWith('-')
+      ) {
+        canonicalValue = ` ${canonicalValue}`;
       }
       statements.push({
         kind: 'assignment',
         statement: statementNumber,
         source: statementSource,
-        canonical: `${location.argument.canonical}${canonicalOperator}${canonicalValue}`,
+        canonical: `${location.argument.canonical}${assignment.operator}${canonicalValue}`,
         operator: assignment.operator,
         location: location.argument,
         value: value.argument,
@@ -1123,7 +1480,13 @@ export function parseBxlMutationProgram(
       source: statementSource,
       name,
       args: args.map((entry) => entry.argument),
-      canonical: `${name}(${args.map((entry) => entry.argument.canonical).join(';')})`,
+      canonical: `${name}(${args
+        .map((entry) =>
+          entry.argument.bulk
+            ? entry.argument.canonical
+            : printCallArgument(entry.argument.ast),
+        )
+        .join(';')})`,
     });
   }
 

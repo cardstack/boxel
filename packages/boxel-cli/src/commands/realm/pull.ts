@@ -14,15 +14,24 @@ import {
   type SyncManifest,
   computeFileHash,
   loadManifest,
+  pathExists,
   saveManifest,
 } from '../../lib/sync-manifest.ts';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
+/**
+ * What a pull does with a local file it would overwrite that changed since
+ * the last sync: refuse the whole pull (the default), keep the local file and
+ * pull the rest, or overwrite it.
+ */
+type LocalEditPolicy = 'refuse' | 'prefer-local' | 'prefer-remote';
+
 interface PullOptions extends SyncOptions {
   deleteLocal?: boolean;
   /** Mirror the realm's `skills/` into `.claude/skills/`. On by default. */
   claudeSkills?: boolean;
+  localEditPolicy?: LocalEditPolicy;
 }
 
 class RealmPuller extends RealmSyncBase {
@@ -89,6 +98,53 @@ class RealmPuller extends RealmSyncBase {
 
     const checkpointManager = new CheckpointManager(this.options.localDir);
 
+    const localEdits = await this.findLocalEdits(
+      remoteFiles.keys(),
+      filesToDelete,
+      localFiles,
+      previousManifest,
+    );
+    const policy = this.pullOptions.localEditPolicy ?? 'refuse';
+    if (localEdits.length > 0) {
+      if (policy === 'refuse') {
+        if (this.options.dryRun) {
+          console.log(`[DRY RUN] ${describeLocalEdits(localEdits)}`);
+          return;
+        }
+        throw new Error(describeLocalEdits(localEdits));
+      }
+      if (policy === 'prefer-local') {
+        console.log(
+          `\nKeeping ${localEdits.length} local file(s) that changed since the last sync:`,
+        );
+      } else {
+        console.log(
+          `\nOverwriting ${localEdits.length} local file(s) that changed since the last sync:`,
+        );
+      }
+      for (const file of localEdits) console.log(`  ${file}`);
+      // Commit the local files to .boxel-history before any download writes,
+      // under either policy, so the state before the pull can be restored.
+      // When the history already matches them, nothing new is committed and
+      // its latest checkpoint holds them.
+      if (!this.options.dryRun) {
+        const preCheckpoint =
+          (await checkpointManager.createCheckpoint(
+            'local',
+            localEdits.map((file) => ({ file, status: 'modified' as const })),
+            `Pre-pull checkpoint: ${localEdits.length} local file(s) not pushed`,
+          )) ?? (await checkpointManager.getCheckpoints(1))[0];
+        if (preCheckpoint) {
+          console.log(
+            `Checkpoint created before pull: ${preCheckpoint.shortHash} ` +
+              `(restore with: git -C ${path.join(this.options.localDir, '.boxel-history')} show ${preCheckpoint.shortHash}:<path>)`,
+          );
+        }
+      }
+    }
+    const skipped = new Set(policy === 'prefer-local' ? localEdits : []);
+    for (const file of skipped) filesToDelete.delete(file);
+
     if (filesToDelete.size > 0 && !this.options.dryRun) {
       const deleteChanges: CheckpointChange[] = Array.from(filesToDelete).map(
         (f) => ({
@@ -109,19 +165,21 @@ class RealmPuller extends RealmSyncBase {
     }
 
     const downloadResults = await Promise.all(
-      Array.from(remoteFiles.keys()).map((relativePath) =>
-        this.remoteLimit(async () => {
-          try {
-            const localPath = path.join(this.options.localDir, relativePath);
-            await this.downloadFile(relativePath, localPath);
-            return relativePath;
-          } catch (error) {
-            this.hasError = true;
-            console.error(`Error downloading ${relativePath}:`, error);
-            return null;
-          }
-        }),
-      ),
+      Array.from(remoteFiles.keys())
+        .filter((relativePath) => !skipped.has(relativePath))
+        .map((relativePath) =>
+          this.remoteLimit(async () => {
+            try {
+              const localPath = path.join(this.options.localDir, relativePath);
+              await this.downloadFile(relativePath, localPath);
+              return relativePath;
+            } catch (error) {
+              this.hasError = true;
+              console.error(`Error downloading ${relativePath}:`, error);
+              return null;
+            }
+          }),
+        ),
     );
     this.downloadedFiles = downloadResults.filter(
       (f): f is string => f !== null,
@@ -198,6 +256,43 @@ class RealmPuller extends RealmSyncBase {
     console.log('Pull completed');
   }
 
+  // The local files this pull would overwrite or delete that differ from
+  // what the last sync recorded: their bytes changed since, they can't be
+  // read, or the last sync never saw them. Only a file the realm has and the
+  // local listing includes can be unseen: push and sync record no file the
+  // listing ignores, so a missing entry for one says nothing about edits,
+  // and removing local files the realm never had is what --delete is for. A
+  // directory with no manifest for this realm has no record to compare
+  // against, so nothing in it counts as an edit.
+  private async findLocalEdits(
+    remotePaths: Iterable<string>,
+    deletions: Set<string>,
+    localFiles: Map<string, string>,
+    manifest: SyncManifest | null,
+  ): Promise<string[]> {
+    if (manifest?.realmUrl !== this.normalizedRealmUrl) return [];
+    const edits = await Promise.all(
+      [...remotePaths, ...deletions].map(async (relativePath) => {
+        const localPath = path.join(this.options.localDir, relativePath);
+        if (!(await pathExists(localPath))) return null;
+        const recorded = manifest.files[relativePath];
+        if (recorded === undefined) {
+          return localFiles.has(relativePath) && !deletions.has(relativePath)
+            ? relativePath
+            : null;
+        }
+        let hash: string;
+        try {
+          hash = await computeFileHash(localPath);
+        } catch {
+          return relativePath;
+        }
+        return hash !== recorded ? relativePath : null;
+      }),
+    );
+    return edits.filter((f): f is string => f !== null);
+  }
+
   // Record what the realm held, so a later push can tell a file changed on
   // the realm since this pull from one changed only locally. The previous
   // manifest's entry carries over for a local file this pull didn't download:
@@ -247,9 +342,31 @@ class RealmPuller extends RealmSyncBase {
   }
 }
 
+function describeLocalEdits(edits: string[]): string {
+  const limit = 20;
+  const lines = edits
+    .sort()
+    .slice(0, limit)
+    .map((f) => `  ${f}`);
+  if (edits.length > limit) {
+    lines.push(`  … and ${edits.length - limit} more`);
+  }
+  return [
+    `${edits.length} local file(s) changed since the last sync and would be overwritten or deleted:`,
+    ...lines,
+    'Reconcile them with `boxel realm sync` (or push them, if the realm has not changed them),',
+    'or rerun with --prefer-local to keep them and pull the rest,',
+    'or --prefer-remote to overwrite them (a .boxel-history checkpoint keeps their current content).',
+  ].join('\n');
+}
+
 export interface PullCommandOptions {
   delete?: boolean;
   dryRun?: boolean;
+  /** Keep local files that changed since the last sync; pull the rest. */
+  preferLocal?: boolean;
+  /** Overwrite local files that changed since the last sync. */
+  preferRemote?: boolean;
   /**
    * Mirror the realm's `skills/` directory into the surrounding checkout's
    * `.claude/skills/` so realm-authored skills are available to Claude Code.
@@ -285,6 +402,14 @@ export function registerPullCommand(realm: Command): void {
     .option('--delete', 'Delete local files that do not exist in the realm')
     .option('--dry-run', 'Show what would be done without making changes')
     .option(
+      '--prefer-local',
+      'Keep local files that changed since the last sync and pull the rest',
+    )
+    .option(
+      '--prefer-remote',
+      'Overwrite local files that changed since the last sync (checkpointed in .boxel-history first)',
+    )
+    .option(
       '--no-claude-skills',
       "Skip mirroring the realm's skills/ directory into the checkout's .claude/skills/ (env: BOXEL_DISABLE_CLAUDE_SKILLS_SYNC=1)",
     )
@@ -299,6 +424,8 @@ export function registerPullCommand(realm: Command): void {
         options: {
           delete?: boolean;
           dryRun?: boolean;
+          preferLocal?: boolean;
+          preferRemote?: boolean;
           claudeSkills?: boolean;
           realmSecretSeed?: boolean;
         },
@@ -309,6 +436,8 @@ export function registerPullCommand(realm: Command): void {
         const result = await pull(realmUrl, localDir, {
           delete: options.delete,
           dryRun: options.dryRun,
+          preferLocal: options.preferLocal,
+          preferRemote: options.preferRemote,
           claudeSkills: options.claudeSkills,
           realmSecretSeed,
         });
@@ -333,6 +462,12 @@ export async function pull(
     return { files: [], error: resolvedRealm.error };
   }
   realmUrl = resolvedRealm.url;
+  if (options.preferLocal && options.preferRemote) {
+    return {
+      files: [],
+      error: 'Only one of --prefer-local and --prefer-remote can be specified.',
+    };
+  }
   const resolution = resolveRealmAuthenticator({
     realmUrl,
     realmSecretSeed: options.realmSecretSeed,
@@ -352,6 +487,11 @@ export async function pull(
         deleteLocal: options.delete,
         dryRun: options.dryRun,
         claudeSkills: options.claudeSkills,
+        localEditPolicy: options.preferLocal
+          ? 'prefer-local'
+          : options.preferRemote
+            ? 'prefer-remote'
+            : 'refuse',
       },
       authenticator,
     );

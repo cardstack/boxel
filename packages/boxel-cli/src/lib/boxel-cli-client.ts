@@ -109,6 +109,16 @@ export interface CreateRealmResult {
 export interface PullOptions {
   /** Delete local files that don't exist in the realm (default: false). */
   delete?: boolean;
+  /** Report what the pull would do without writing anything. */
+  dryRun?: boolean;
+  /**
+   * Keep local files that changed since the last sync and pull the rest.
+   * Without this or `preferRemote`, a pull refuses when any local file it
+   * would overwrite changed since the last sync.
+   */
+  preferLocal?: boolean;
+  /** Overwrite local files that changed since the last sync. */
+  preferRemote?: boolean;
   /**
    * Mirror the realm's `skills/` directory into the surrounding checkout's
    * `.claude/skills/` so realm-authored skills are available to Claude Code
@@ -689,6 +699,9 @@ export class BoxelCLIClient {
   ): Promise<PullResult> {
     return realmPull(realmUrl, localDir, {
       delete: options?.delete,
+      dryRun: options?.dryRun,
+      preferLocal: options?.preferLocal,
+      preferRemote: options?.preferRemote,
       claudeSkills: options?.claudeSkills,
       profileManager: this.pm,
     });
