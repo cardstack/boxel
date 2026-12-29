@@ -32,7 +32,6 @@ import {
   identifyCard,
   isResolvedCodeRef,
   matchInstanceAgainstFilter,
-  recordTemplateSearchResults,
   makeInstanceComparator,
   logger as runtimeLogger,
   canonicalQuerySignature,
@@ -1184,11 +1183,6 @@ export class SearchResource<
     //  glimmer understands the delta and will only rerender the components
     //  tied to the instances that are added (or removed) from the array
     this._instances.splice(0, this._instances.length, ...newInstances);
-    // A dep on a result doesn't say that a search found it, so the render
-    // records the results as well, as the search entries resource does.
-    recordTemplateSearchResults(
-      newInstances.flatMap((instance) => (instance?.id ? [instance.id] : [])),
-    );
     if (this.#doWhileRefreshing) {
       this.#doWhileRefreshing();
     }

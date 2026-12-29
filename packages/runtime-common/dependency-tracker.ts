@@ -1,8 +1,5 @@
 import { executableExtensions } from './index.ts';
-import {
-  isAbsoluteIdentifier,
-  type RealmResourceIdentifier,
-} from './realm-identifiers.ts';
+import { isAbsoluteIdentifier } from './realm-identifiers.ts';
 
 export type RuntimeDependencyNodeKind = 'module' | 'instance' | 'file';
 export type RuntimeDependencyContextMode = 'query' | 'non-query';
@@ -672,55 +669,4 @@ export function runtimeDependencyContextWithSource(
     ...context,
     source,
   };
-}
-
-// The cards a search in a card's template returned while an HTML visit
-// rendered the card, in every format. The render records no dep for a result
-// it shows from its prerendered HTML, so this record is the only trace of
-// it. The visit stores the record in the `templateSearchResults` list of the
-// `diagnostics` of the card's `prerendered_html` row. Ids are as the search
-// returned them.
-export interface TemplateSearchResults {
-  ids: RealmResourceIdentifier[];
-  // Whether results past `MAX_TEMPLATE_SEARCH_RESULTS` were left out.
-  truncated: boolean;
-}
-
-// An HTML visit keeps at most this many results for one card, so a card that
-// lists many keeps a small row.
-export const MAX_TEMPLATE_SEARCH_RESULTS = 500;
-
-// The page global an HTML visit keeps its `TemplateSearchResults` on, for
-// the prerender server to read after the card's format renders. Absent
-// outside a render.
-export const TEMPLATE_SEARCH_RESULTS_GLOBAL = '__boxelTemplateSearchResults';
-
-// Starts an empty record for the card a render is about to build.
-export function startTemplateSearchResults(): void {
-  let record: TemplateSearchResults = { ids: [], truncated: false };
-  (globalThis as Record<string, unknown>)[TEMPLATE_SEARCH_RESULTS_GLOBAL] =
-    record;
-}
-
-// Adds the ids a search returned to the record of the card being rendered.
-// Does nothing outside a render.
-export function recordTemplateSearchResults(
-  ids: RealmResourceIdentifier[],
-): void {
-  let record = (globalThis as Record<string, unknown>)[
-    TEMPLATE_SEARCH_RESULTS_GLOBAL
-  ] as TemplateSearchResults | undefined;
-  if (!record || !Array.isArray(record.ids)) {
-    return;
-  }
-  for (let id of ids) {
-    if (record.ids.includes(id)) {
-      continue;
-    }
-    if (record.ids.length >= MAX_TEMPLATE_SEARCH_RESULTS) {
-      record.truncated = true;
-      return;
-    }
-    record.ids.push(id);
-  }
 }
