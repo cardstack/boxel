@@ -257,7 +257,7 @@ describe('realm pull (integration)', () => {
     expect(checkpoints.length).toBe(1);
   });
 
-  it('overwrites a locally-modified file with the remote version', async () => {
+  it('overwrites a local file in a directory that has never synced', async () => {
     let localDir = makeLocalDir();
     let helloPath = path.join(localDir, 'hello.gts');
     fs.writeFileSync(helloPath, 'export const hello = "local-edit";\n');
