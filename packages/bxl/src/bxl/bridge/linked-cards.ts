@@ -51,6 +51,7 @@ import {
   READS_UNDEFINED,
   UndefinedReads,
 } from '../../jqtools/evaluate/undefinedReads.ts';
+import { RegexSizeError } from '../../jqtools/evaluate/utils/regex.ts';
 import { bxlAstProgramFromNativeParsed } from '../ast/index.ts';
 import type { BuiltinLibraryName } from '../registry/index.ts';
 import { DEFAULT_BUILTIN_LIBRARIES } from '../registry/index.ts';
@@ -233,6 +234,12 @@ export interface LinkedEvaluationPassOptions {
 
 export type LinkedNullReason = 'computed-cycle' | 'evaluation-error';
 
+/**
+ * The limit an evaluation went over: a runtime limit, or `regexSize` for a
+ * pattern too large to compile.
+ */
+export type EvaluationLimit = RuntimeLimitError['limit'] | 'regexSize';
+
 export interface LinkedFieldEvaluation {
   /**
    * The field's value as JSON. A linked card in the output is written as
@@ -250,6 +257,8 @@ export interface LinkedFieldEvaluation {
   reason?: LinkedNullReason;
   /** The error message, when `reason` is `evaluation-error`. */
   error?: string;
+  /** The limit the formula went over, when that is why it failed. */
+  limit?: EvaluationLimit;
   /**
    * Set when a value JavaScript saw as `undefined`, and BXL reads as `null`,
    * reached the field's value, through its own formula, when that is a
@@ -332,6 +341,7 @@ interface Evaluated {
   value: unknown;
   reason?: LinkedNullReason;
   error?: string;
+  limit?: EvaluationLimit;
   undefinedRead?: boolean;
   tainted?: boolean;
   cardsRead: Set<string>;
@@ -391,15 +401,15 @@ interface Frame {
   tainted: boolean;
 }
 
-// A runtime limit that says nothing about the formula, such as an aborted
-// signal or the clock running out, rejects the evaluation instead of
-// becoming a `null` that the memo would keep. The evaluator wraps what it
+// The limit an error says was exceeded, if any. The evaluator wraps what it
 // catches, so the original is looked for down the `cause` chain.
-function runtimeAbort(error: unknown): RuntimeLimitError | undefined {
+function limitError(
+  error: unknown,
+): RuntimeLimitError | RegexSizeError | undefined {
   for (let current = error; current; ) {
     if (
-      current instanceof RuntimeLimitError &&
-      (current.limit === 'signal' || current.limit === 'maxMillis')
+      current instanceof RuntimeLimitError ||
+      current instanceof RegexSizeError
     ) {
       return current;
     }
@@ -507,6 +517,7 @@ class Pass implements LinkedEvaluationPass {
                 ...(evaluated.error !== undefined
                   ? { error: evaluated.error }
                   : {}),
+                ...(evaluated.limit ? { limit: evaluated.limit } : {}),
                 cardsRead,
               };
             }
@@ -990,14 +1001,21 @@ class Pass implements LinkedEvaluationPass {
         cardsRead: frame.cardsRead,
       };
     } catch (error) {
-      let abort = runtimeAbort(error);
-      if (abort) {
-        throw abort;
+      let exceeded = limitError(error);
+      let limit: EvaluationLimit | undefined =
+        exceeded instanceof RuntimeLimitError
+          ? exceeded.limit
+          : exceeded && 'regexSize';
+      // These say nothing about the formula, so they reject the evaluation
+      // instead of becoming a `null` that the memo would keep.
+      if (limit === 'signal' || limit === 'maxMillis') {
+        throw exceeded;
       }
       evaluated = {
         value: null,
         reason: 'evaluation-error',
         error: error instanceof Error ? error.message : String(error),
+        ...(limit ? { limit } : {}),
         cardsRead: frame.cardsRead,
       };
     } finally {

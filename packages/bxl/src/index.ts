@@ -303,6 +303,7 @@ export {
   LinkedCompound,
 } from './bxl/bridge/linked-cards.ts';
 export type {
+  EvaluationLimit,
   LinkedCard,
   LinkedCardMeta,
   LinkedCardRead,
