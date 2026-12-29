@@ -2984,7 +2984,7 @@
             "editorMode": "code",
             "format": "table",
             "rawQuery": true,
-            "rawSql": "SELECT diff->>'code' AS code,\n       regexp_replace(diff->>'path', '^fields\\.[^.\\[]+', 'fields.*') AS path,\n       count(DISTINCT (d.realm_url, d.module_url, d.name)) AS definitions,\n       count(DISTINCT d.realm_url) AS realms\n  FROM shadow_definitions d, jsonb_array_elements(d.differences) AS diff\n WHERE d.verdict = 'mismatch'\n   AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY definitions DESC\n LIMIT 50;",
+            "rawSql": "SELECT diff->>'code' AS code,\n       regexp_replace(regexp_replace(diff->>'path', '^fields\\.[^.\\[]+', 'fields.*'), '\\[\\d+\\]', '[*]', 'g') AS path,\n       count(DISTINCT (d.realm_url, d.module_url, d.name)) AS definitions,\n       count(DISTINCT d.realm_url) AS realms\n  FROM shadow_definitions d, jsonb_array_elements(d.differences) AS diff\n WHERE d.verdict = 'mismatch'\n   AND ('__all' IN ($realm) OR d.realm_url IN ($realm))\n GROUP BY 1, 2\n ORDER BY definitions DESC\n LIMIT 50;",
             "refId": "A"
           }
         ],
