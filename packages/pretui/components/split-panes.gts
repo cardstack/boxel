@@ -92,7 +92,6 @@ class SplitPane extends Component<SplitPaneSignature> {
       @layer PretComponent {
         .pretui-split-pane {
           flex-basis: 0;
-          flex-shrink: 1;
           overflow: hidden;
         }
       }
@@ -336,7 +335,6 @@ class SplitHandle extends Component<SplitHandleSignature> {
             --pretui-split-panes-handle-active-color,
             var(--primary-ink)
           );
-          /* Longer without the line, which otherwise marks the divider. */
           --_pretui-split-handle-grip-length: 2rem;
           position: relative;
           /* Above the panes' sticky content, or that would cover the hit
@@ -400,6 +398,7 @@ class SplitHandle extends Component<SplitHandleSignature> {
           block-size: 1px;
         }
         .pretui-split-handle[data-borderless='true'] {
+          /* Longer without the line, which otherwise marks the divider. */
           --_pretui-split-handle-grip-length: 6.25rem;
         }
         /* The grip stays where nothing else would show the divider: beside a

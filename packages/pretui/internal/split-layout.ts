@@ -14,8 +14,9 @@ export interface PaneConstraints {
 const PRECISION = 10;
 const TOLERANCE = 1e-6;
 
+// Only an exact 0 counts as closed, so what rounding leaves over becomes 0.
 function round(size: number): number {
-  return parseFloat(size.toFixed(PRECISION));
+  return same(size, 0) ? 0 : parseFloat(size.toFixed(PRECISION));
 }
 
 function same(a: number, b: number): boolean {

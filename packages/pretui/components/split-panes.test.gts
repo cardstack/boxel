@@ -939,4 +939,29 @@ module('Pretui | components/split-panes', function (hooks) {
     );
     assert.deepEqual(rounded(), [20, 26.67, 26.67, 26.67]);
   });
+
+  test('rounding never leaves a pane open with no visible size', async function (assert) {
+    await render(
+      <template>
+        <SplitPanes as |Panel Handle|>
+          <Panel>a</Panel>
+          <Handle />
+          <Panel>b</Panel>
+          <Handle />
+          <Panel>c</Panel>
+          <Handle />
+          <Panel>d</Panel>
+          <Handle />
+          <Panel>e</Panel>
+          <Handle />
+          <Panel>f</Panel>
+        </SplitPanes>
+      </template>,
+    );
+    await press('End');
+    assert.deepEqual(
+      panes().map((pane) => pane.inert),
+      [false, true, true, true, true, true],
+    );
+  });
 });
