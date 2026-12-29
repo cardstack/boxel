@@ -374,10 +374,12 @@ export class Ticket extends CardDef {
 **Allowed**
 
 ```ts
+import type { CaptureSpec } from '@cardstack/base/card-api';
+
 const WIDTH = 600;
 
 export class Invoice extends CardDef {
-  static captures = {
+  static captures: Record<string, CaptureSpec> = {
     preview: {
       format: 'isolated',
       width: WIDTH,
@@ -595,7 +597,7 @@ export class Order extends CardDef {
 
 `computeVia` is a BXL formula. A JavaScript function is rejected, and so is the name of a function or of a formula kept in a constant.
 
-Lint reports every JavaScript function. The realm server first tries to translate the function to BXL, and can still index the definition in Node when that works. Don't rely on it: many functions don't translate, and a small edit can turn one that does into one that doesn't.
+From stage 2 on, lint reports every JavaScript function. The realm server first tries to translate the function to BXL, and can still index the definition in Node when that works. Don't rely on it: many functions don't translate, and a small edit can turn one that does into one that doesn't.
 
 **Allowed**
 
