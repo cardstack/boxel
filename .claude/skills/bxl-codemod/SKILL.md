@@ -195,7 +195,7 @@ Choose the first of these that fits:
 Some fields need a particular rewrite:
 
 - **`reads-getter`:** the code reads a getter, a method or a plain property. A formula sees only fields, so it would get `null`. Make the getter a computed field, or write what it gives into the field. When each subclass overrides the getter with its own name, read `this.constructor.displayName`, which a formula can read.
-- **`this[realmInfo]` or `this[realmURL]`:** no formula can read them. When the value is only a fallback for display, give `null` in the field and fall back in the template. The indexed value then has no fallback either, so search and lists show the card without it. Say so in the pull request.
+- **`this[realmInfo]` or `this[realmURL]`:** no formula can read them. When the value is only a fallback for display, fall back in the component instead, and check every other place that reads the field for the fallback, such as a component it passes its model to. The indexed value loses the fallback, so give it another one: a `cardTitle` override that only added the realm's name can go, and the card inherits "Untitled" and its type's name. Say so in the pull request.
 - **`Number.isNaN(value)` after a null check:** a formula has no `NaN`. Write `!Number.isFinite(value)`, which gives the same answer for every number JSON can hold.
 - **A query kept in a constant, or built by a call:** write it out in the field's options. `on` can go when it names the field's own type.
 
