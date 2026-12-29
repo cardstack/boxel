@@ -149,6 +149,15 @@ function isWaiting(code: ReportedCode): code is WaitingCode {
   return Object.hasOwn(WAITING_MESSAGES, code);
 }
 
+// What a reason says to a person who can change the realm, and the authoring
+// reference's entry on it when it has one.
+export function reasonText(code: ReportedCode): {
+  text: string;
+  link?: string;
+} {
+  return isWaiting(code) ? { text: WAITING_MESSAGES[code] } : messageFor(code);
+}
+
 // Whether the codemod leaves a comment for a reason. `isOwn` says which modules
 // were to be converted.
 export function isCommented(
@@ -193,9 +202,7 @@ export function realmReportMarkdown(report: RealmReport): string {
   }
   let byReason = (places: Map<ReportedCode, string[]>) =>
     [...places].sort(byKey).flatMap(([reason, lines]) => {
-      let { text, link } = isWaiting(reason)
-        ? { text: WAITING_MESSAGES[reason], link: undefined }
-        : messageFor(reason);
+      let { text, link } = reasonText(reason);
       return [
         `### ${reason}`,
         link ? `${text} [Read more](${link})` : text,

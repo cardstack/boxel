@@ -17,8 +17,9 @@ description: >-
   latest parity verdict: `match`, `mismatch` or `rejected`, with reason codes,
   differing paths and its translation status), the BXL codemod's dry run (the
   `codemod-dry-run` job and its `realm_codemods` table: each realm's state,
-  report and the history of what was applied), shadow lag (from a pass's commit
-  to the shadow's verdict), the `boxel:node-index` log channel, and the shadow
+  report and the history of what was applied), releasing its report to the
+  people who administer a realm and seeing which notices are out, shadow
+  lag (from a pass's commit to the shadow's verdict), the `boxel:node-index` log channel, and the shadow
   panels of the "Indexing speedup" Grafana dashboard. Answers: is the shadow on
   in this environment and is anything running it; why no shadow rows appear
   for a realm or a card; why shadow jobs pile up; how far behind the shadow
@@ -377,7 +378,7 @@ Work through, in order: `SHADOW_DEFINITIONS=true` on the shadow-index worker; wh
 
 ## The codemod's dry run
 
-The BXL codemod rewrites a realm's JavaScript `computeVia` bodies as BXL formulas and comments what it can't convert. The `codemod-dry-run` job runs it over one realm without writing to the realm, and stores the outcome in `realm_codemods`. Nothing starts one but an operator.
+The BXL codemod rewrites a realm's JavaScript `computeVia` bodies as BXL formulas and comments what it can't convert. The `codemod-dry-run` job runs it over one realm without writing to the realm, and stores the outcome in `realm_codemods`. Nothing starts one but an operator, and nobody else sees the report until an operator releases it.
 
 ### Start a dry run
 
@@ -411,6 +412,8 @@ One row per realm that has had a dry run. Deleting the realm deletes it.
 | `job_id`             | The job that ran it                                                                                                                                                                                                |
 | `dry_run_at`         | When it ran, epoch ms                                                                                                                                                                                              |
 | `applied`            | What was applied to the realm. A dry run never changes it                                                                                                                                                          |
+| `notice_released_at` | When an operator released the realm's notice, epoch ms. Null until then. A dry run never changes it                                                                                                                |
+| `notice_dismissals`  | The Matrix id of each person who dismissed the notice, with the reason it had                                                                                                                                      |
 
 ### What state is a realm in?
 
@@ -443,6 +446,40 @@ SELECT d->>'module' AS module, d->>'definition' AS definition, f->>'field' AS fi
 ```
 
 Only a report from before the codemod is applied lists these fields: once they are formulas, a dry run has nothing to convert and doesn't check them. A report whose fields have no `differsWhenEmpty` was stored before the codemod checked, so no rows from it says nothing. Run the dry run again for that realm. "Where a translation can still differ" in the `bxl-engine` skill's `references/translator-reasons.md` has the other cases.
+
+### Release a realm's notice
+
+Releasing a notice shows the realm's report to the people who administer it, which is everyone whose own permission row grants `write`, and tells them there is one. It also records when, in `notice_released_at`, which the notice period before the realm is converted counts from. **It can't be taken back**, so read the report first, and run the dry run again if the realm or the codemod has changed since.
+
+```bash
+boxel realm-server codemod release-notices --realm-server <url> --realm <realmURL>
+boxel realm-server codemod release-notices --realm-server <url> --all
+```
+
+The command uses the same operator token as a dry run and calls `POST /_codemod/notice-releases`. It answers with how many notices it released and how many were out already. Those keep the time they were first released.
+
+`--all` releases each realm whose state is `reported` or `partly-converted` now. A realm that reaches one of those later needs another release. Published copies and bootstrap realms are never released, and naming a realm with nothing to release answers 409.
+
+A later dry run replaces the report that people see, and leaves the release and the dismissals as they are.
+
+### Which notices are out?
+
+```sql
+SELECT c.realm_url, c.state, to_timestamp(c.notice_released_at / 1000) AS released_at,
+       c.notice_dismissals
+  FROM realm_codemods c WHERE c.notice_released_at IS NOT NULL
+ ORDER BY c.notice_released_at DESC;
+```
+
+A released realm's administrators each see one notice, with one of these reasons:
+
+| Reason                     | When                                                                                          |
+| -------------------------- | --------------------------------------------------------------------------------------------- |
+| `about-to-be-converted`    | Nothing has been applied, and the codemod would change files                                  |
+| `report-waiting`           | Nothing has been applied, the codemod would change no file, and a person has something to fix |
+| `converted-with-work-left` | The codemod was applied, and a person has something to fix                                    |
+
+There is no notice when none of these holds, when the realm is archived, or for a person whose entry in `notice_dismissals` is the notice's current reason. A person who dismissed one reason still gets a notice for another. `GET /_codemod-notices` lists the caller's notices, and `GET /_codemod-report?realm=<realmURL>` answers the report. Someone who doesn't administer the realm gets the same 403 whether or not it has a report. An administrator gets a 404 until the notice is released, and when the last dry run skipped the realm.
 
 ### Why wasn't a definition converted?
 
