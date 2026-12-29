@@ -10,6 +10,7 @@ import ExternalLinkIcon from '@cardstack/boxel-icons/external-link';
 import PaletteIcon from '@cardstack/boxel-icons/palette';
 import Moon from '@cardstack/boxel-icons/moon';
 import Sun from '@cardstack/boxel-icons/sun';
+import EllipsisVerticalIcon from '@cardstack/boxel-icons/ellipsis-vertical';
 import MenuIcon from '@cardstack/boxel-icons/menu';
 import VersionIcon from '@cardstack/boxel-icons/book-text';
 
@@ -17,7 +18,6 @@ import {
   BoxelDropdown,
   Button,
   BoxelContainer,
-  ContextButton,
   FieldContainer,
   BoxelInput,
   Menu as BoxelMenu,
@@ -37,6 +37,7 @@ import {
   themeScope,
   themeScopedCss,
 } from '@cardstack/boxel-ui/helpers';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Switch } from '@cardstack/pretui/components/switch';
 
 import {
@@ -757,8 +758,9 @@ export class NavBar extends GlimmerComponent<{
   private navList: HTMLElement | null = null;
   private navToggle: HTMLElement | null = null;
 
-  // space kept free for the "more" trigger before items are dropped
-  private moreButtonReserve = 40;
+  // the "more" trigger's width, in rem because it scales with the root font
+  // size; kept free, with its gap, before items are dropped
+  private moreButtonWidthRem = 1.96;
 
   private compactMaxWidth = 400;
 
@@ -867,7 +869,10 @@ export class NavBar extends GlimmerComponent<{
       this.visibleCount = null;
       return;
     }
-    available -= this.moreButtonReserve;
+    let rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    available -=
+      this.moreButtonWidthRem * rem +
+      (parseFloat(containerStyle.columnGap) || 0);
     let used = 0;
     let count = 0;
     for (let width of widths) {
@@ -897,11 +902,14 @@ export class NavBar extends GlimmerComponent<{
         {{#if this.isCompact}}
           <BoxelDropdown>
             <:trigger as |bindings|>
-              <ContextButton
+              <IconButton
                 class='nav-menu-button'
-                @variant='ghost'
                 @label='Sections menu'
                 @icon={{MenuIcon}}
+                @appearance='plain'
+                @size='l'
+                @iconWidth='1.25rem'
+                @iconHeight='1.25rem'
                 {{bindings}}
                 data-test-theme-nav-menu
               />
@@ -938,11 +946,13 @@ export class NavBar extends GlimmerComponent<{
             <div class='nav-more-button-container'>
               <BoxelDropdown>
                 <:trigger as |bindings|>
-                  <ContextButton
-                    class='nav-more-button'
-                    @variant='ghost'
+                  <IconButton
                     @label='More sections'
-                    @icon='context-menu-vertical'
+                    @icon={{EllipsisVerticalIcon}}
+                    @appearance='plain'
+                    @size='l'
+                    @iconWidth='1.25rem'
+                    @iconHeight='1.25rem'
                     {{bindings}}
                     data-test-theme-nav-more
                   />
@@ -978,6 +988,7 @@ export class NavBar extends GlimmerComponent<{
           position: sticky;
           top: 0;
           height: var(--dsr-nav-height);
+          flex-shrink: 0;
           width: 100%;
           border-bottom: 1px solid var(--border);
           z-index: 10;
@@ -1041,25 +1052,6 @@ export class NavBar extends GlimmerComponent<{
         .nav-menu-button {
           align-self: center;
           flex-shrink: 0;
-        }
-        .nav-more-button,
-        .nav-menu-button {
-          color: var(--muted-foreground);
-        }
-        .nav-more-button :deep(svg),
-        .nav-menu-button :deep(svg) {
-          stroke-width: 1px;
-        }
-        .nav-more-button:hover,
-        .nav-more-button:focus-visible,
-        .nav-menu-button:hover,
-        .nav-menu-button:focus-visible {
-          color: var(--foreground);
-          background: color-mix(in oklch, var(--foreground) 10%, transparent);
-        }
-        .nav-more-button:focus-visible,
-        .nav-menu-button:focus-visible {
-          outline: 2px solid var(--ring, var(--boxel-highlight));
         }
         /* portaled next to the app root, so it needs its own viewport cap */
         .nav-dropdown-menu {

@@ -3,6 +3,7 @@ import type { Definition, FieldDefinition } from '../definitions.ts';
 import { internFieldDefinitions } from '../intern-field-definitions.ts';
 import type { FieldIR, JsonLike, ModuleIR, Ref } from '../module-ir/types.ts';
 import type { Query } from '../query.ts';
+import { rri } from '../realm-identifiers.ts';
 import { isSerializerName, type SerializerName } from '../serializers/names.ts';
 import type { ModuleSource } from '../translator/helpers.ts';
 import {
@@ -11,6 +12,7 @@ import {
   canonical,
   cardDefRef,
   ClassGraph,
+  type ClassNode,
   exportedRefOf,
   familyOf,
   lineageRefs,
@@ -24,12 +26,14 @@ import { FormulaResolver, HelperTable } from './formulas.ts';
 import {
   codeOf,
   fieldTypeReasons,
+  hasDefinitionMembers,
   isDefinition,
   isUnread,
   lineageReasons,
   ReasonList,
 } from './reasons.ts';
 import type {
+  RejectReason,
   ResolvedDefinition,
   ResolvedFieldDefinition,
   ResolvedIcon,
@@ -107,6 +111,57 @@ function resolutionErrorOf(error: unknown) {
     return error.error;
   }
   throw error;
+}
+
+// What Node needs of a class to index a card with a value of it.
+export interface DefinitionNeeds {
+  // Why Node rejects the class, inherited reasons included. The modules are the
+  // ones to change.
+  rejectedFor: Pick<RejectReason, 'module'>[];
+  // The types of its fields that Node reads too, a base realm's included.
+  types: {
+    node: ClassNode;
+    // Whether Node reads everything the type needs, as it does for a contained
+    // value and for a card that a formula or a searchable route leads to. For
+    // any other link it reads only the type's own definition, once a card
+    // holds the link.
+    whole: boolean;
+  }[];
+}
+
+// Answers for the classes of `modules`, and for those `needsOf` leads to.
+export class DefinitionInspector {
+  #resolver: DefinitionResolver;
+
+  constructor(
+    modules: ModuleSource[],
+    lookupModule: ResolverContext['lookupModule'],
+  ) {
+    let context: ResolverContext = {
+      lookupModule,
+      // Neither an icon nor a lowered operation rejects a definition.
+      lookupIconModuleIR: async () => 'missing',
+      lowerOperations: async () => ({ operations: {} }),
+    };
+    this.#resolver = new DefinitionResolver(
+      new ClassGraph(context, ...modules),
+      context,
+    );
+  }
+
+  // Undefined when the class isn't a card or field definition. One that can't
+  // be built is rejected for the module that is missing or doesn't parse, when
+  // its own members say it is a definition: what it extends may be unknown.
+  async needsOf(node: ClassNode): Promise<DefinitionNeeds | undefined> {
+    try {
+      return await this.#resolver.needsOf(node);
+    } catch (error) {
+      let { module } = resolutionErrorOf(error);
+      return hasDefinitionMembers(node, 'other')
+        ? { rejectedFor: [{ module: rri(module) }], types: [] }
+        : undefined;
+    }
+  }
 }
 
 // Everything a definition holds but its operations and its formulas.
@@ -211,6 +266,52 @@ class DefinitionResolver {
           ? { status: 'translated', fields: translated }
           : { status: 'authored' },
     };
+  }
+
+  async needsOf(node: ClassNode): Promise<DefinitionNeeds | undefined> {
+    let lineage = await this.#graph.lineage(node);
+    if (!isDefinition(lineage)) {
+      return undefined;
+    }
+    let shape = await this.#shapeOf(
+      lineage,
+      exportedRefOf(node) ?? {
+        module: moduleOf(node.ir),
+        name: node.cls.local,
+      },
+    );
+    let reasons = new ReasonList();
+    await this.#addReasons(shape, reasons);
+    await this.#operationsOf(shape, reasons);
+    let formulas = Object.values(
+      (await this.#computedFieldsOf(shape)).fieldDefs,
+    ).flatMap(({ computed }) => computed ?? []);
+    let reads = formulas.flatMap((formula) => formula.reads);
+    let types: DefinitionNeeds['types'] = [];
+    for (let [name, { field, type }] of shape.fields) {
+      let isLink = field.call === 'linksTo' || field.call === 'linksToMany';
+      if (
+        type?.target.kind !== 'class' ||
+        field.options.query !== undefined ||
+        (!isLink && type.lineage?.classes.some(({ cls }) => cls.primitive))
+      ) {
+        continue;
+      }
+      types.push({
+        node: type.target,
+        whole:
+          !isLink ||
+          field.options.searchable !== undefined ||
+          reads.some((path) => path === name || path.startsWith(`${name}.`)),
+      });
+    }
+    for (let { as } of formulas) {
+      let target = as && (await this.#targetOf(as));
+      if (target?.kind === 'class') {
+        types.push({ node: target, whole: true });
+      }
+    }
+    return { rejectedFor: reasons.list, types };
   }
 
   // The definition's fields with their formulas, the helpers those reach, and

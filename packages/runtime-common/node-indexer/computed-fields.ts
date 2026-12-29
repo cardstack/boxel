@@ -15,6 +15,7 @@ import {
 } from '@cardstack/bxl';
 
 import type { CodeRef } from '../code-ref.ts';
+import type { DefinitionKind } from '../definitions.ts';
 import type {
   ComputedField,
   ResolvedDefinition,
@@ -126,6 +127,11 @@ export interface ComputedFieldsPassOptions
   // A URL in the prefix form of the realm it is in, when that realm has one,
   // which is how a card there spells its own id. Defaults to the URL as it is.
   unresolveURL?(url: string): string;
+  // Whether a type is a card's or a file's. Unlike `lookupDefinition`, it can
+  // answer for one the indexer can't compute, since a card that only stores a
+  // link takes nothing else from the link's type. Defaults to what
+  // `lookupDefinition` gives.
+  kindOf?(codeRef: CodeRef): Promise<DefinitionKind>;
   // Told of the time the pass spends evaluating formulas.
   clock?: VisitClock;
 }
@@ -968,9 +974,11 @@ export class ComputedFieldsPass {
     let key = internalKeyOf(fieldOrCard);
     let isFile = this.#isFile.get(key);
     if (!isFile) {
-      isFile = this.#options
-        .lookupDefinition(fieldOrCard)
-        .then(({ type }) => type === 'file-def');
+      let { kindOf, lookupDefinition } = this.#options;
+      let kind = kindOf
+        ? kindOf(fieldOrCard)
+        : lookupDefinition(fieldOrCard).then(({ type }) => type);
+      isFile = kind.then((type) => type === 'file-def');
       this.#isFile.set(key, isFile);
       isFile.catch(() => this.#isFile.delete(key));
     }

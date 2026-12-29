@@ -1,5 +1,6 @@
 import type * as JSONTypes from 'json-typescript';
 
+import { mayBeConverted } from '../codemod-notices.ts';
 import type { RealmReport } from '../codemod/realm-report.ts';
 import {
   fetchRealmOwnerUserId,
@@ -279,6 +280,10 @@ function stateOf(
 // deleted meanwhile, which leaves nothing to store it on. The lock on the
 // realm's registry row waits for a deletion in progress, which would otherwise
 // fail the insert's foreign key.
+//
+// A run that finds nothing to convert ends the realm's notice period, so that
+// code written later isn't converted on the strength of a notice about other
+// code. A converted realm keeps the time of its notice: it gets no second one.
 async function store(
   dbAdapter: DBAdapter,
   realmURL: string,
@@ -321,7 +326,13 @@ async function store(
        report = EXCLUDED.report,
        translator_version = EXCLUDED.translator_version,
        job_id = EXCLUDED.job_id,
-       dry_run_at = EXCLUDED.dry_run_at
+       dry_run_at = EXCLUDED.dry_run_at,
+       notice_released_at = CASE WHEN`,
+    param(report !== null && !mayBeConverted(report)),
+    `::boolean AND NOT EXISTS (
+         SELECT FROM jsonb_array_elements(realm_codemods.applied) AS entry
+          WHERE entry->>'forRealm' IS NULL)
+         THEN NULL ELSE realm_codemods.notice_released_at END
      RETURNING realm_url`,
   ]);
   return stored.length > 0 ? state : undefined;

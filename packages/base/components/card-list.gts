@@ -329,6 +329,7 @@ export default class CardList extends Component<Signature> {
               (this.isSettled results)
               @page
             }}
+            data-test-card-list
           >
             {{#each (this.visibleEntries results) key='id' as |entry|}}
               {{! The click is delegated from the card cell inside, which is the
