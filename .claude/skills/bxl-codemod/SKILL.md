@@ -199,6 +199,10 @@ The core converts only classes at a module's top level. So the script builds one
 
 A field that reads a variable of its test is left, as `free-variable`, unless its module declares the variable too. A class that extends one its module doesn't have still converts, with a `non-literal-extends` comment for step 5 to take out.
 
+A test file often gets its base classes from `loader.import` instead of an import, so write those into the module as imports too. In a file where `bxl` already names something else, such as the export of `@cardstack/base/operations`, import the tag as `bxl as formula` and write the formulas with that name.
+
+**A card written as source text** is a module of its own. Take the text between the backticks, undo its escapes (`` \` ``, `\$` and `\\`), convert it with `convertModules` (`runtime-common/codemod/convert-module.ts`), and escape the result again. In the file a formula then reads ``bxl(jq\`.firstName\`)``, and its import goes inside the text, not at the top of the test file. Look for assertions that compare that text or count its lines, because the import adds one. Look too for a card made by editing that text, such as `countrySource.replace('return this.name', 'return missing(this.name)')`: once the function is a formula, the edit finds nothing and changes nothing, without an error.
+
 **A field that gives a date needs a `Date`.** The value of a `DateField` is a `Date` at local midnight, and `new Date(year, month, day)` is left as `reads-zone-or-locale`. By hand, add days to the field it starts from: ``bxl(jq`js_date(js_get_time(.birthdate) + 7 * 24 * 60 * 60 * 1000)`)``. When clocks go back between the two dates it gives the day before, so use it for a fixture's fixed dates and not in a realm's cards. `DATE` gives a serial number, which the field doesn't read as a date, `EDATE` gives `null` for a `Date`, and `js_date_utc` gives midnight UTC, which is the day before in the Americas.
 
 **Keep the JavaScript when the test is about it.** The browser runs JavaScript computed fields until stage 3, so a test of how they run still needs one. These do:
@@ -220,3 +224,5 @@ grep -rn '@js-compute-fixture' packages/*/tests
 A test about something else, such as serialization or links, converts even when its name says "computed". List the marked tests in the pull request.
 
 The assertions stay as they are. If one fails after the conversion, the formula gives a different value: fix the formula, not the assertion.
+
+One failure is not a different value. A formula keeps its result until the current microtask ends, even when the test writes a field it reads, so a test that reads a computed, writes and reads again without an `await` sees the old value. Add `await Promise.resolve()` between the write and the second read.
