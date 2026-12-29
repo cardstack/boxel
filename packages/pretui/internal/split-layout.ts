@@ -9,16 +9,17 @@ export interface PaneConstraints {
   maxSize?: number;
 }
 
-// Sizes come from dividing pixels, so they're compared and stored to this
-// many decimal places.
+// Sizes come from dividing pixels, so they're stored to this many decimal
+// places, and compared loosely enough to ignore what rounding leaves over.
 const PRECISION = 10;
+const TOLERANCE = 1e-6;
 
 function round(size: number): number {
   return parseFloat(size.toFixed(PRECISION));
 }
 
 function same(a: number, b: number): boolean {
-  return a.toFixed(PRECISION) === b.toFixed(PRECISION);
+  return Math.abs(a - b) < TOLERANCE;
 }
 
 function total(layout: number[]): number {
@@ -34,8 +35,8 @@ function fit(
   size: number,
   { collapsible, minSize = 0, maxSize = 100 }: PaneConstraints,
 ): number {
-  if (size < minSize && !same(size, minSize)) {
-    size = collapsible ? 0 : minSize;
+  if (size < minSize) {
+    size = collapsible && !same(size, minSize) ? 0 : minSize;
   }
   return round(Math.min(maxSize, size));
 }
@@ -43,16 +44,21 @@ function fit(
 /** Where the panes start: each at its default size, with what's left shared
  * equally by the panes that set none, then fitted to their constraints. */
 export function defaultLayout(panes: PaneConstraints[]): number[] {
-  let layout = fittedDefaults(panes);
-  if (same(total(layout), 100)) {
-    return layout;
-  }
-  // The others can't always fill the room a closed pane leaves, and a layout
-  // that doesn't add up to 100 refuses every move, so then none starts closed.
-  let open = fittedDefaults(
-    panes.map((pane) => ({ ...pane, collapsible: false })),
-  );
-  return same(total(open), 100) ? open : layout;
+  let fitted = fittedDefaults(panes);
+  let layouts = [
+    // Only a pane whose default is 0 may start closed, when the rest fit.
+    fittedDefaults(
+      panes.map((pane) => ({
+        ...pane,
+        collapsible: pane.collapsible && pane.defaultSize === 0,
+      })),
+    ),
+    fitted,
+    // The others can't always fill the room a closed pane leaves.
+    fittedDefaults(panes.map((pane) => ({ ...pane, collapsible: false }))),
+  ];
+  // A layout that doesn't add up to 100 refuses every move.
+  return layouts.find((layout) => same(total(layout), 100)) ?? fitted;
 }
 
 function fittedDefaults(panes: PaneConstraints[]): number[] {
@@ -70,11 +76,6 @@ function fittedDefaults(panes: PaneConstraints[]): number[] {
   let spare = total(wanted) - total(layout);
   for (let i = 0; i < layout.length && !same(spare, 0); i++) {
     let size = fit(layout[i]! + spare, panes[i]!);
-    // Rounding can leave a sliver, which mustn't close a pane that's at its
-    // minimum.
-    if (size === 0 && Math.abs(spare) < 1e-6) {
-      continue;
-    }
     spare -= size - layout[i]!;
     layout[i] = size;
   }
@@ -82,28 +83,24 @@ function fittedDefaults(panes: PaneConstraints[]): number[] {
 }
 
 /**
- * Moves the divider after pane `index` by `delta` percent, from where it was
- * in `start`. The pane it moves away from grows, and the panes it moves
- * toward give up the room, nearest first, each down to its own limit.
- *
- * `current` is the layout on screen, which differs from `start` partway
- * through a gesture. It's returned when the move can't be made.
+ * Moves the divider after pane `index` by `delta` percent. The pane it moves
+ * away from grows, and the panes it moves toward give up the room, nearest
+ * first, each down to its own limit.
+ * Returns `layout` itself when the move can't be made.
  */
 export function moveDivider({
-  current,
   delta,
   index,
+  layout,
   panes,
-  start = current,
 }: {
-  current: number[];
   delta: number;
   index: number;
+  layout: number[];
   panes: PaneConstraints[];
-  start?: number[];
 }): number[] {
   if (same(delta, 0)) {
-    return start;
+    return layout;
   }
   let forward = delta > 0;
   let growing = forward ? index : index + 1;
@@ -111,34 +108,33 @@ export function moveDivider({
   // Panes shrink from the divider outward in the direction of travel, and any
   // growth the nearest pane can't take goes outward on the other side.
   let ahead = forward ? 1 : -1;
-  // Rounded as sizes are, or a sliver left over would close a pane that's at
-  // its minimum.
+  // Rounded as sizes are.
   let distance = round(Math.abs(delta));
 
   let growthRoom = 0;
   for (let i = growing; i >= 0 && i < panes.length; i -= ahead) {
-    growthRoom += fit(100, panes[i]!) - start[i]!;
+    growthRoom += fit(100, panes[i]!) - layout[i]!;
   }
   distance = Math.min(distance, Math.abs(growthRoom));
 
   // A closed pane opens at its minimum, however short the move.
-  if (start[growing] === 0) {
+  if (layout[growing] === 0) {
     distance = Math.max(distance, panes[growing]!.minSize ?? 0);
   }
 
-  let next = [...start];
+  let next = [...layout];
   let freed = 0;
   for (
     let i = shrinking;
     i >= 0 && i < panes.length && freed < distance && !same(freed, distance);
     i += ahead
   ) {
-    let size = fit(start[i]! - (distance - freed), panes[i]!);
-    freed += start[i]! - size;
+    let size = fit(layout[i]! - (distance - freed), panes[i]!);
+    freed += layout[i]! - size;
     next[i] = size;
   }
-  if (sameLayout(current, next)) {
-    return current;
+  if (sameLayout(layout, next)) {
+    return layout;
   }
 
   // A pane that closed freed more than the move asked for.
@@ -152,7 +148,7 @@ export function moveDivider({
     next[i] = size;
   }
 
-  return same(total(next), 100) ? next : current;
+  return same(total(next), 100) ? next : layout;
 }
 
 // A move is refused when it would close or open a pane and the others can't
@@ -174,25 +170,25 @@ function stops(
     passed += collapsible ? layout[i]! : layout[i]! - minSize;
     distances.push(passed);
   }
-  passed = 0;
   let growing = toward === 'start' ? index + 1 : index;
+  // A closed pane beyond the first takes no room until there's enough for its
+  // minimum, so the panes past it count both with it and without it.
+  let taken = [0];
   for (let i = growing; i >= 0 && i < panes.length; i -= sign) {
     let { minSize = 0, maxSize = 100 } = panes[i]!;
-    distances.push(passed + minSize - layout[i]!);
-    passed += maxSize - layout[i]!;
-    distances.push(passed);
+    let full = taken.map((room) => room + maxSize - layout[i]!);
+    distances.push(
+      ...taken.map((room) => room + minSize - layout[i]!),
+      ...full,
+    );
+    taken = i !== growing && layout[i] === 0 ? [...taken, ...full] : full;
   }
   return distances
     .filter((distance) => distance > 0)
     .sort((a, b) => a - b)
     .map((distance) => ({
       distance,
-      layout: moveDivider({
-        current: layout,
-        delta: sign * distance,
-        index,
-        panes,
-      }),
+      layout: moveDivider({ delta: sign * distance, index, layout, panes }),
     }))
     .filter((stop) => !sameLayout(stop.layout, layout));
 }
@@ -217,22 +213,41 @@ export function moveDividerToLimit(
   return furthest;
 }
 
-/** Moves the divider after pane `index` one step. When the full step is
- * refused, it goes as far as it can within the step, or else to the nearest
- * place past it. */
+/** Moves the divider after pane `index` by `delta`, or as far as it can within
+ * that when the full move is refused. */
+export function dragDivider(
+  layout: number[],
+  panes: PaneConstraints[],
+  index: number,
+  delta: number,
+): number[] {
+  let next = moveDivider({ delta, index, layout, panes });
+  if (!sameLayout(next, layout)) {
+    return next;
+  }
+  return (
+    stops(layout, panes, index, delta < 0 ? 'start' : 'end')
+      .filter(({ distance }) => distance <= Math.abs(delta))
+      .at(-1)?.layout ?? layout
+  );
+}
+
+/** Moves the divider after pane `index` one step, as a drag does, or else to
+ * the nearest place past the step. */
 export function stepDivider(
   layout: number[],
   panes: PaneConstraints[],
   index: number,
   delta: number,
 ): number[] {
-  let next = moveDivider({ current: layout, delta, index, panes });
+  let next = dragDivider(layout, panes, index, delta);
   if (!sameLayout(next, layout)) {
     return next;
   }
-  let reachable = stops(layout, panes, index, delta < 0 ? 'start' : 'end');
-  let within = reachable.filter(({ distance }) => distance <= Math.abs(delta));
-  return (within.at(-1) ?? reachable[0])?.layout ?? layout;
+  return (
+    stops(layout, panes, index, delta < 0 ? 'start' : 'end')[0]?.layout ??
+    layout
+  );
 }
 
 /**

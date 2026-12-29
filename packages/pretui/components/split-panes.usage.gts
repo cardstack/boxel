@@ -14,6 +14,7 @@ class SplitPanesUsage extends Component {
   orientationOptions = ['horizontal', 'vertical'];
   @tracked orientation = 'horizontal';
   @tracked reverseCollapse = false;
+  @tracked bordered = true;
   @tracked p1Default = 25;
   @tracked p1Min: number | undefined = undefined;
   @tracked p1Max: number | undefined = undefined;
@@ -21,6 +22,7 @@ class SplitPanesUsage extends Component {
   @tracked p3Hidden = false;
   setOrientation = (v: string) => (this.orientation = v);
   setReverseCollapse = (v: boolean) => (this.reverseCollapse = v);
+  setBordered = (v: boolean) => (this.bordered = v);
   setP1Default = (v: number | null) => (this.p1Default = v ?? 25);
   setP1Min = (v: number | null) => (this.p1Min = v ?? undefined);
   setP1Max = (v: number | null) => (this.p1Max = v ?? undefined);
@@ -35,6 +37,7 @@ class SplitPanesUsage extends Component {
   get usage() {
     let bits = [`@orientation='${this.orientation}'`];
     if (this.reverseCollapse) bits.push('@reverseCollapse={{true}}');
+    if (!this.bordered) bits.push('@bordered={{false}}');
     return `<SplitPanes ${bits.join(' ')} as |Panel Handle|>\n  <Panel @defaultSize={{${this.p1Default}}}>…</Panel>\n  <Handle />\n  <Panel @defaultSize={{${this.p2Default}}}>…</Panel>\n</SplitPanes>`;
   }
   <template>
@@ -48,6 +51,7 @@ class SplitPanesUsage extends Component {
           <SplitPanes
             @orientation={{this.orientationVal}}
             @reverseCollapse={{this.reverseCollapse}}
+            @bordered={{this.bordered}}
             as |Panel Handle|
           >
             <Panel
@@ -92,6 +96,13 @@ class SplitPanesUsage extends Component {
           @value={{this.reverseCollapse}}
           @description='With two panes, a double-click or Enter on the handle closes the first one; this closes the last one instead.'
           @onInput={{this.setReverseCollapse}}
+        />
+        <Args.Bool
+          @name='bordered'
+          @defaultValue={{true}}
+          @value={{this.bordered}}
+          @description='Draws a line and a grip on each handle. When false, there is no line, and the grip shows only on hover, focus or drag.'
+          @onInput={{this.setBordered}}
         />
         <Args.Action
           @name='onLayoutChange'

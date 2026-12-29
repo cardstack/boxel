@@ -8,6 +8,7 @@ import type { WithBoundArgs } from '@glint/template';
 import { modifier } from 'ember-modifier';
 import {
   defaultLayout,
+  dragDivider,
   moveDivider,
   moveDividerToLimit,
   openPane,
@@ -302,6 +303,7 @@ class SplitHandle extends Component<SplitHandleSignature> {
       aria-label='Resize panes'
       data-dragging={{if this.dragging 'true'}}
       data-closed={{this.closedSides}}
+      data-borderless={{unless @group.bordered 'true'}}
       {{this.interact}}
       data-test-pretui-split-handle
       ...attributes
@@ -317,7 +319,11 @@ class SplitHandle extends Component<SplitHandleSignature> {
       @layer PretComponent {
         /* A hairline between the panes, with a grip on it. */
         .pretui-split-handle {
-          --_pretui-split-handle-reach: 0.3125rem;
+          /* Short toward the pane before the handle, whose scrollbar is at
+             that edge. With the strip they make a 24px target
+             between open panes. */
+          --_pretui-split-handle-reach-before: 0.3125rem;
+          --_pretui-split-handle-reach-after: 0.6875rem;
           --_pretui-split-handle-line: var(
             --pretui-split-panes-line-color,
             var(--border)
@@ -330,8 +336,12 @@ class SplitHandle extends Component<SplitHandleSignature> {
             --pretui-split-panes-handle-active-color,
             var(--primary-ink)
           );
+          /* Longer without the line, which otherwise marks the divider. */
+          --_pretui-split-handle-grip-length: 2rem;
           position: relative;
-          z-index: 1;
+          /* Above the panes' sticky content, or that would cover the hit
+             area, and below their dropdowns. */
+          z-index: calc(var(--pretui-z-sticky-header, 11) + 1);
           flex-shrink: 0;
           display: grid;
           place-items: center;
@@ -355,10 +365,12 @@ class SplitHandle extends Component<SplitHandleSignature> {
           inset: 0;
         }
         .pretui-split-handle[data-orientation='vertical']::before {
-          inset-inline: calc(-1 * var(--_pretui-split-handle-reach));
+          inset-inline: calc(-1 * var(--_pretui-split-handle-reach-before))
+            calc(-1 * var(--_pretui-split-handle-reach-after));
         }
         .pretui-split-handle[data-orientation='horizontal']::before {
-          inset-block: calc(-1 * var(--_pretui-split-handle-reach));
+          inset-block: calc(-1 * var(--_pretui-split-handle-reach-before))
+            calc(-1 * var(--_pretui-split-handle-reach-after));
         }
         .pretui-split-handle[data-orientation='vertical'][data-closed~='before']::before {
           inset-inline-start: 0;
@@ -383,6 +395,14 @@ class SplitHandle extends Component<SplitHandleSignature> {
           inset-block: calc(50% - 1px) auto;
           block-size: 1px;
         }
+        .pretui-split-handle[data-borderless='true'] {
+          --_pretui-split-handle-grip: transparent;
+          --_pretui-split-handle-grip-length: 6.25rem;
+        }
+        .pretui-split-handle[data-borderless='true']::after {
+          content: none;
+        }
+        /* In a short group the grip leaves room for its focus ring. */
         .pretui-split-handle-grip {
           position: relative;
           z-index: 1;
@@ -391,16 +411,30 @@ class SplitHandle extends Component<SplitHandleSignature> {
         }
         [data-orientation='vertical'] > .pretui-split-handle-grip {
           inline-size: 0.25rem;
-          block-size: min(2rem, 100%);
+          block-size: min(
+            var(--_pretui-split-handle-grip-length),
+            100% - 0.5rem
+          );
         }
         [data-orientation='horizontal'] > .pretui-split-handle-grip {
-          inline-size: min(2rem, 100%);
+          inline-size: min(
+            var(--_pretui-split-handle-grip-length),
+            100% - 0.5rem
+          );
           block-size: 0.25rem;
         }
         .pretui-split-handle:focus-visible {
+          outline: none;
+        }
+        .pretui-split-handle:focus-visible > .pretui-split-handle-grip {
           outline: 2px solid var(--ring);
-          outline-offset: -2px;
-          border-radius: var(--boxel-border-radius-2xs);
+          outline-offset: 2px;
+        }
+        /* Beside a closed pane the handle can be at the group's edge, which
+           would cut off a ring wider than the strip. */
+        .pretui-split-handle[data-closed]:focus-visible
+          > .pretui-split-handle-grip {
+          outline-offset: 0;
         }
         .pretui-split-handle:focus-visible,
         .pretui-split-handle[data-dragging='true'] {
@@ -416,7 +450,8 @@ class SplitHandle extends Component<SplitHandleSignature> {
         }
         @media (pointer: coarse) {
           .pretui-split-handle {
-            --_pretui-split-handle-reach: 0.9375rem;
+            --_pretui-split-handle-reach-before: 0.9375rem;
+            --_pretui-split-handle-reach-after: 0.9375rem;
           }
         }
         /* Forced colors replace backgrounds, which are all that draw these. */
@@ -424,6 +459,9 @@ class SplitHandle extends Component<SplitHandleSignature> {
           .pretui-split-handle::after,
           .pretui-split-handle-grip {
             background-color: CanvasText;
+          }
+          .pretui-split-handle:focus-visible > .pretui-split-handle-grip {
+            outline-color: Highlight;
           }
         }
       }
@@ -438,6 +476,10 @@ export interface SplitPanesSignature {
     /** With two panes, a double-click or Enter on the handle closes the LAST
      * pane instead of the first */
     reverseCollapse?: boolean;
+    /** Draws a line and a grip on each handle (default true). `false` leaves
+     * out the line, and shows the grip only on hover, focus or drag, for
+     * panes that already look separate. */
+    bordered?: boolean;
     /** Receives every pane's size, percent, whenever the layout changes */
     onLayoutChange?: (layout: number[]) => void;
   };
@@ -469,6 +511,9 @@ export class SplitPanes extends Component<SplitPanesSignature> {
 
   get orientation(): 'horizontal' | 'vertical' {
     return this.args.orientation ?? 'horizontal';
+  }
+  get bordered(): boolean {
+    return this.args.bordered ?? true;
   }
   private get constraints(): PaneConstraints[] {
     return this.panes.map((pane) => pane.constraints);
@@ -536,10 +581,7 @@ export class SplitPanes extends Component<SplitPanesSignature> {
     return {
       to: (delta) => {
         if (this.panes === panes) {
-          let { constraints, layout: current } = this;
-          this.setLayout(
-            moveDivider({ current, delta, index, panes: constraints, start }),
-          );
+          this.setLayout(dragDivider(start, this.constraints, index, delta));
         }
       },
       end: () => {
@@ -550,8 +592,8 @@ export class SplitPanes extends Component<SplitPanesSignature> {
     };
   }
   private movedBy(index: number, delta: number): number[] {
-    let { constraints: panes, layout: current } = this;
-    return moveDivider({ current, delta, index, panes });
+    let { constraints: panes, layout } = this;
+    return moveDivider({ delta, index, layout, panes });
   }
   moveHandle(index: number, delta: number) {
     let forward = delta > 0;

@@ -169,6 +169,26 @@ module('Pretui | components/split-panes', function (hooks) {
     assert.deepEqual(sizes(), [35, 65]);
   });
 
+  test('@bordered={{false}} marks its own handles borderless, not those of a nested split', async function (assert) {
+    await render(
+      <template>
+        <SplitPanes @bordered={{false}} as |Panel Handle|>
+          <Panel>a</Panel>
+          <Handle data-test-outer />
+          <Panel>
+            <SplitPanes as |InnerPanel InnerHandle|>
+              <InnerPanel>b</InnerPanel>
+              <InnerHandle data-test-inner />
+              <InnerPanel>c</InnerPanel>
+            </SplitPanes>
+          </Panel>
+        </SplitPanes>
+      </template>,
+    );
+    assert.dom('[data-test-outer]').hasAttribute('data-borderless', 'true');
+    assert.dom('[data-test-inner]').doesNotHaveAttribute('data-borderless');
+  });
+
   test('in a right-to-left context the arrow keys follow the screen', async function (assert) {
     await render(
       <template>
@@ -251,6 +271,33 @@ module('Pretui | components/split-panes', function (hooks) {
     assert.deepEqual(sizes(), [30, 10, 60]);
     await press('End', {}, first);
     assert.deepEqual(sizes(), [80, 10, 10]);
+  });
+
+  test('the limits count the panes past a closed one', async function (assert) {
+    await render(
+      <template>
+        <SplitPanes as |Panel Handle|>
+          <Panel
+            @defaultSize={{45}}
+            @minSize={{15}}
+            @maxSize={{60}}
+            @collapsible={{false}}
+          >a</Panel>
+          <Handle />
+          <Panel @defaultSize={{35}} @minSize={{20}} @maxSize={{40}}>b</Panel>
+          <Handle />
+          <Panel @defaultSize={{0}} @minSize={{30}}>c</Panel>
+          <Handle />
+          <Panel @defaultSize={{20}} @maxSize={{40}}>d</Panel>
+        </SplitPanes>
+      </template>,
+    );
+    let min = position()[1]!;
+    await press('Home');
+    assert.strictEqual(sizes()[0], min);
+    await press('ArrowLeft');
+    assert.strictEqual(sizes()[0], min, 'nothing goes further');
+    assert.strictEqual(min, 20);
   });
 
   test('an arrow key reaches a limit that a full step would overshoot', async function (assert) {
@@ -419,6 +466,23 @@ module('Pretui | components/split-panes', function (hooks) {
     assert.deepEqual(sizes(), [15, 85]);
     await press('ArrowRight');
     assert.deepEqual(sizes(), [20, 80]);
+  });
+
+  test('only a pane whose default is 0 starts closed when the panes fit', async function (assert) {
+    await render(
+      <template>
+        <SplitPanes as |Panel Handle|>
+          <Panel @minSize={{40}} @collapsible={{false}}>a</Panel>
+          <Handle />
+          <Panel @minSize={{30}}>b</Panel>
+          <Handle />
+          <Panel>c</Panel>
+          <Handle />
+          <Panel @defaultSize={{0}} @minSize={{10}}>d</Panel>
+        </SplitPanes>
+      </template>,
+    );
+    assert.deepEqual(rounded(), [40, 30, 30, 0]);
   });
 
   test("a double-click leaves a pane that can't close as it is", async function (assert) {
@@ -764,6 +828,24 @@ module('Pretui | components/split-panes', function (hooks) {
     await pointer('pointerdown', 0, second);
     await pointer('pointermove', pxFor(10), second);
     assert.deepEqual(rounded(), [40, 40, 20], 'the release frees the other');
+  });
+
+  test('one fast move takes a drag as far as the panes allow', async function (assert) {
+    await render(
+      <template>
+        <SplitPanes as |Panel Handle|>
+          <Panel @defaultSize={{35}} @maxSize={{40}}>a</Panel>
+          <Handle />
+          <Panel @defaultSize={{65}} @minSize={{62}}>b</Panel>
+        </SplitPanes>
+      </template>,
+    );
+    await pointer('pointerdown');
+    await pointer('pointermove', pxFor(30));
+    assert.deepEqual(rounded(), [38, 62]);
+    await pointer('pointermove', pxFor(-10));
+    assert.deepEqual(rounded(), [25, 75], 'and it still follows the pointer');
+    await pointer('pointerup');
   });
 
   test('a second pointer leaves a drag alone, and a missed release ends it', async function (assert) {

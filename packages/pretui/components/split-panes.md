@@ -7,6 +7,7 @@ Two or more resizable panes with a draggable divider between them. Use it for a 
 ```
 @orientation? 'horizontal' | 'vertical'   (default 'horizontal')
 @reverseCollapse?
+@bordered?   (default true)
 @onLayoutChange?(layout: number[])
 <:default as |Panel, Handle|>
 ```
@@ -15,6 +16,7 @@ Two or more resizable panes with a draggable divider between them. Use it for a 
 
 - **A pane closes below its minimum.** A collapsible pane made smaller than `@minSize` closes to nothing, and opens again at that minimum. `@collapsible={{false}}` stops it at the minimum instead. A closed pane is `inert`, so Tab skips what's inside it.
 - **A double-click or Enter on a handle closes the first or last pane beside it**, and reopens it at the size it had, or as near that as the other open panes leave room for. A run of arrow presses that closes a pane counts as one move, so the pane reopens at the size it had before the run. With two panes that's the first one, or the last with `@reverseCollapse`. A handle between two middle panes closes nothing, and neither does one beside a pane that can't close.
+- **`@bordered={{false}}` hides the dividers at rest.** Each handle keeps its size and hit area, but has no line, and its grip, which is longer, shows only on hover, keyboard focus or drag. In forced colors the grip always shows, since the panes' backgrounds may no longer separate them. Use it when the panes already look separate, such as cards on a darker surface. To fill the strip between them, set a background on the `Handle` with a class.
 - **`@onLayoutChange` reports every pane's size** as an array of percentages, once when the panes are laid out and again on every change. Nothing here stores it: to keep a split across reloads, save it and pass the sizes back as `@defaultSize`.
 
 Adding or removing a pane lays every pane out at its default size again.
@@ -40,14 +42,14 @@ It follows the WAI-ARIA window splitter pattern: each handle is a `role='separat
 
 ## Theming
 
-- `--pretui-split-panes-handle-size` (0.5rem): the strip each handle takes between two panes.
+- `--pretui-split-panes-handle-size` (0.5rem): the strip each handle takes between two panes. Below 0.5rem, the focus ring is cut off beside a closed end pane.
 - `--pretui-split-panes-line-color` (`--border`): the line between the panes.
 - `--pretui-split-panes-handle-color` (`--muted-foreground`): the grip on that line.
 - `--pretui-split-panes-handle-active-color` (`--primary-ink`): the line and the grip while the handle is pointed at, dragged or focused by keyboard.
 
-The hit area reaches 0.3125rem past the strip on each side, over the panes, and 0.9375rem on a touch screen.
+The hit area reaches past the strip, over the panes: 0.3125rem over the one before it, which may have a scrollbar at that edge, and 0.6875rem over the one after it, or 0.9375rem over each on a touch screen. It doesn't reach over a closed pane. It sits above sticky content in the panes (`--pretui-z-sticky-header`) and below dropdowns.
 
-The focus ring is `--ring`. The panes inherit their type from the surrounding page.
+The focus ring is `--ring`, drawn around the grip. The panes inherit their type from the surrounding page.
 
 The group fills its host, so **the wrapping context must have a height**: a SplitPanes in an auto-height container collapses to nothing, which is the first thing to check when it renders blank.
 
