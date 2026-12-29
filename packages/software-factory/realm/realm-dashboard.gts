@@ -7,10 +7,8 @@ import {
   Component,
   type CardOrFieldTypeIcon,
   field,
-  contains,
   linksTo,
   linksToMany,
-  StringField,
   realmInfo,
 } from '@cardstack/base/card-api';
 import { CardsGrid } from '@cardstack/base/cards-grid';
@@ -86,10 +84,10 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
 
   panelId = `${guidFor(this)}-panel`;
 
-  // A formula can't read the realm's name, so a dashboard without a name of its
-  // own has no `cardTitle`.
-  get title() {
-    return this.args.model.cardTitle ?? this.args.model[realmInfo]?.name;
+  // A formula can't read the realm's name, so `cardTitle` can't fall back to it.
+  get title(): string | undefined {
+    let name = this.args.model.cardInfo?.name;
+    return name?.trim() ? name : this.args.model[realmInfo]?.name;
   }
 
   setActiveTab = (tabId: string): void => {
@@ -129,6 +127,7 @@ class RealmDashboardIsolated extends Component<typeof RealmDashboard> {
       >
         {{#if (eq this.activeTabId 'overview')}}
           <Overview
+            @title={{this.title}}
             @model={{@model}}
             @fields={{@fields}}
             @context={{@context}}
@@ -242,11 +241,6 @@ export class RealmDashboard extends CardDef {
   static displayName = 'Overview';
   static prefersWideFormat = true;
 
-  @field cardTitle = contains(StringField, {
-    computeVia: bxl(
-      jq`if js_truthy(js_trim(.cardInfo.name)) then .cardInfo.name else null end`,
-    ),
-  });
   @field cardsGrid = linksTo(() => CardsGrid);
   @field board = linksTo(() => IssueTracker);
 
