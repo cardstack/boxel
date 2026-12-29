@@ -331,18 +331,20 @@ async function releasedCodemods(
   })[]
 > {
   let rows = (await query(dbAdapter, [
-    `SELECT c.realm_url, c.report, c.applied, c.dry_run_at,
+    `SELECT c.realm_url, c.report, c.applied, c.reverted, c.dry_run_at,
             c.report_released_at, c.notice_released_at, c.notice_dismissals
        FROM (SELECT * FROM realm_codemods
               WHERE report_released_at IS NOT NULL AND report IS NOT NULL) c`,
     ...where,
   ])) as unknown as (CodemodRow & {
+    reverted: string[];
     notice_dismissals: Record<string, string>;
   })[];
   return rows.map((row) => ({
     realm: row.realm_url,
     report: row.report,
     applied: row.applied,
+    reverted: row.reverted,
     dryRunAt: Number(row.dry_run_at),
     reportReleasedAt: Number(row.report_released_at),
     noticeReleasedAt:

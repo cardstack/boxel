@@ -11,8 +11,6 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
-import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
-
 import { baseRealm, getMenuItems } from '@cardstack/runtime-common';
 import type { Loader } from '@cardstack/runtime-common/loader';
 
@@ -33,7 +31,10 @@ import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { renderComponent } from '../../helpers/render-component';
 import { setupRenderingTest } from '../../helpers/setup';
 
-import type { GetMenuItemParams } from '@cardstack/base/card-api';
+import type {
+  GetMenuItemParams,
+  MenuItemOptions,
+} from '@cardstack/base/card-api';
 
 let loader: Loader;
 let setCardInOperatorModeState: (leftCards: string[]) => void;

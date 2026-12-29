@@ -3654,17 +3654,32 @@ export interface RealmFileRewrite {
   baseContentHash: string;
 }
 
-// What a platform rewrite did with each file it was given. Every file is in
-// exactly one of the lists.
+// A file a platform rewrite was computed from and doesn't change, with the hash
+// of the content it held then.
+export interface RealmFileReliedOn {
+  path: LocalPath;
+  contentHash: string;
+}
+
+export interface RealmRewriteOptions {
+  // Put on the rewrite's revision.
+  correlationId?: string;
+  // Any of these that has changed is a conflict, as a file to rewrite is.
+  reliesOn?: RealmFileReliedOn[];
+}
+
+// What a platform rewrite did with the files it was given. The files of one
+// rewrite can rely on each other, so when any of them conflicts none is
+// stored, and `written` is empty.
 export interface RealmRewriteResult {
   // Stored by this rewrite.
   written: { path: LocalPath; contentHash: string }[];
   // Already held the content the rewrite would have stored, as every file
   // does when a rewrite that landed is sent again.
   alreadyApplied: LocalPath[];
-  // Left as they are, because the file no longer holds the content the
-  // rewrite was computed from. `contentHash` is what it holds now, or null
-  // when it is gone.
+  // The files that no longer hold the content the rewrite was computed from,
+  // those it only relies on included.
+  // `contentHash` is what the file holds now, or null when it is gone.
   conflicts: { path: LocalPath; contentHash: string | null }[];
 }
 
@@ -8156,10 +8171,14 @@ export class Realm {
   // records it as a revision of its own.
   //
   // Each file is compared, under the write locks, with the content the caller
-  // computed its rewrite from. A file that has changed since is left alone and
-  // named in the result, and the rest are committed. The bytes are stored as
-  // given: no card is serialized again, so a card document has to arrive in
-  // the 2-space form a realm stores (ADR 035 §1.1).
+  // computed its rewrite from. When one has changed since, nothing is written
+  // and the result names it: a rewritten file can import what another file of
+  // the rewrite adds. The bytes are stored as given: no card is serialized
+  // again, so a card document has to arrive in the 2-space form a realm stores
+  // (ADR 035 §1.1).
+  //
+  // `correlationId` goes on the rewrite's revision, so the caller can find it
+  // in the realm's history once realm-historian has recorded it.
   //
   // It returns once the files are durable and their index pass is queued. The
   // pass runs at the system tier in `boxel-system`'s own lanes, so it never
@@ -8187,21 +8206,25 @@ export class Realm {
   // both, for the one procedure that calls it (`rewriteRealmFiles`). A rewrite
   // that can't be made as asked is refused with a `CardError` before anything
   // is written.
-  async rewriteFiles(files: RealmFileRewrite[]): Promise<RealmRewriteResult> {
-    this.#assertRewritable(files);
+  async rewriteFiles(
+    files: RealmFileRewrite[],
+    { correlationId, reliesOn = [] }: RealmRewriteOptions = {},
+  ): Promise<RealmRewriteResult> {
+    this.#assertRewritable(files, reliesOn);
+    let contentAt = async (path: LocalPath) =>
+      (await readFileAsText(path, (p) => this.#adapter.openFile(p)))?.content;
+    let hashOf = (content: string | undefined) =>
+      content === undefined ? null : computeContentHash(content);
     let result = await this.#withFileWriteLocksAfterDrain(
-      files.map(({ path }) => path),
+      [...files, ...reliesOn].map(({ path }) => path),
       () => false,
       async (releaseLocks) => {
         let writes = new Map<LocalPath, string>();
         let alreadyApplied: LocalPath[] = [];
         let conflicts: RealmRewriteResult['conflicts'] = [];
         for (let { path, content, baseContentHash } of files) {
-          let stored = (
-            await readFileAsText(path, (p) => this.#adapter.openFile(p))
-          )?.content;
-          let contentHash =
-            stored === undefined ? null : computeContentHash(stored);
+          let stored = await contentAt(path);
+          let contentHash = hashOf(stored);
           if (stored === content) {
             alreadyApplied.push(path);
           } else if (contentHash !== baseContentHash) {
@@ -8210,13 +8233,26 @@ export class Realm {
             writes.set(path, content);
           }
         }
-        if (writes.size === 0) {
+        // One that landed whole already isn't undone by a later change to what
+        // it was computed from.
+        if (writes.size > 0) {
+          for (let { path, contentHash: readAs } of reliesOn) {
+            let contentHash = hashOf(await contentAt(path));
+            if (contentHash !== readAs) {
+              conflicts.push({ path, contentHash });
+            }
+          }
+        }
+        if (writes.size === 0 || conflicts.length > 0) {
           return { written: [], alreadyApplied, conflicts };
         }
         let results = await this._batchWriteUnlocked(writes, {
           initiatingUser: SYSTEM_AUTHOR,
           requestActor: null,
-          history: { channel: 'system' },
+          history: {
+            channel: 'system',
+            ...(correlationId ? { correlationId } : {}),
+          },
           indexPriority: systemInitiatedIndexPriority(this.url),
           broadcastRealmEvents: false,
           waitForIndex: false,
@@ -8272,7 +8308,10 @@ export class Realm {
   // Refuses a rewrite no attempt could make, before it takes a lock: checked
   // file by file as the commit writes, a file over the size limit would leave
   // the files ahead of it written.
-  #assertRewritable(files: RealmFileRewrite[]): void {
+  #assertRewritable(
+    files: RealmFileRewrite[],
+    reliesOn: RealmFileReliedOn[],
+  ): void {
     let refuse = (detail: string): never => {
       throw new CardError(detail, {
         status: 422,
@@ -8280,7 +8319,7 @@ export class Realm {
       });
     };
     let seen = new Set<LocalPath>();
-    for (let { path, content } of files) {
+    for (let { path } of [...files, ...reliesOn]) {
       if (seen.has(path)) {
         refuse(`${path} is named more than once`);
       }
@@ -8289,6 +8328,8 @@ export class Realm {
       if (!this.paths.inRealm(url) || this.paths.local(url) !== path) {
         refuse(`${path} is not a path in ${this.url}`);
       }
+    }
+    for (let { path, content } of files) {
       let reserved = reservedWriteDestination(path);
       if (reserved) {
         refuse(reserved);

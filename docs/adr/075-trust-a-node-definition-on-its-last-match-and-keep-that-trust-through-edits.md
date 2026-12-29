@@ -12,9 +12,9 @@ The Node builder resolves a module's definitions from source, and the shadow
 compares each with the one a prerender tab builds and records a verdict in
 `shadow_definitions`. Readers may use Node's definition in place of the
 browser's only where it is trusted. This ADR says when it is: a definition is
-trusted on its last `match`, keeps that trust while the shadow checks an edit,
-and loses it when the check finds a difference or when the builder, not the
-card, changed. Verdicts are recorded by what was checked, so they outlive a
+trusted on its last `match`, keeps that trust while the shadow checks an edit
+unless the edit changes its adoption chain, and loses it when the check finds
+a difference or when the builder, not the card, changed. Verdicts are recorded by what was checked, so they outlive a
 cache clear, a restart and a deploy that leave definitions as they were.
 
 ## 1. Decision
@@ -39,9 +39,15 @@ A verdict MUST record three hashes: a source hash of the realm modules the Node
 build read (the module and every module its definitions reach, by content
 hash), a platform hash of the base realm modules it read, which change only
 with a deploy, and a definition hash of everything parity compares in Node's
-definition, its `types` included. Each definition in a Node entry MUST carry
-the same three hashes. A verdict MUST NOT
-depend on a `modules` row still existing.
+definition, its `types` included. The definition hash MUST also cover each
+part of a definition and of its fields that parity compares, with the code a
+difference in that part is recorded with (`DEFINITION_CODES`, `FIELD_CODES`
+and `TYPES_CODE`), so that comparing one more part, or renaming one of those
+codes, ends the trust of every `match` recorded before until it is checked
+again. A change to how a part is compared,
+such as comparing a list as a set, SHOULD change what the hash covers too.
+Each definition in a Node entry MUST carry the same three hashes. A verdict
+MUST NOT depend on a `modules` row still existing.
 
 ### 1.4. An edit keeps the trust until it is checked
 
@@ -51,7 +57,15 @@ build the checked sources the same way. When a version is found to build them
 the same way, the verdict MUST record it beside the version that was checked.
 When only the platform hash changed, the definition MUST stay trusted and be
 due a check, since the tab may now build it differently. The shadow SHOULD
-check modules with definitions due a check before others. A check that finds a difference MUST end the trust.
+check modules with definitions due a check before others. A check that finds a
+difference MUST end the trust.
+
+An edit that changes `types`, the adoption chain recorded beside a definition,
+MUST end the trust until the shadow checks the new chain. Operation-permission
+policies decide which rules apply from that chain, so a chain no tab has
+confirmed MUST NOT decide access. The verdict MUST record the chain it checked,
+and an edit that puts that chain back brings the trust back. The shadow SHOULD
+check these modules before others too, since their cards wait for the check.
 
 ### 1.5. A builder change ends the trust until a check
 
@@ -93,12 +107,22 @@ and a full reindex clear it. Verdicts tied to its rows would stop applying each
 time, although no definition changed, and every deploy would send every
 definition back to a prerender tab.
 
+An edit that changes a definition's chain is the exception to keeping the
+trust through an edit. A Node builder bug there could grant access a rule
+wouldn't otherwise give, and a grant can't be taken back once made, while
+waiting only sends that type's cards back to the browser's definition until
+the check. Edits that change the chain are rare, so authors keep fast edits
+nearly always.
+
 ## 3. Considered options
 
 - **Keep the trust through an edit, end it on a builder change (chosen).**
   Fast edits, and a deploy can't silently change many definitions.
 - **Wait for the check after every edit.** Safest, but each edit re-indexes the
   definition's cards in the browser while its author waits.
+- **Keep the trust through an edit that changes the chain.** Edits stay fast
+  for every definition, but an unconfirmed chain decides access until the
+  check.
 - **Tie a verdict to the `modules` entry it checked.** Every cache clear and
   deploy would undo every verdict, though nothing changed.
 - **Hash each definition's own sources rather than the module's.** The resolver

@@ -9,6 +9,7 @@ import type {
   DefinitionLookup,
   VirtualNetwork,
   RealmFileRewrite,
+  RealmRewriteOptions,
 } from '../index.ts';
 import type { RewriteRealmFilesAnswer } from '../worker-request.ts';
 import type { JobInfo, IndexingProgressEvent } from '../worker.ts';
@@ -39,6 +40,7 @@ export * from './scoped-css-gc.ts';
 export * from './prerender-html.ts';
 export * from './prerender-html-reconcile.ts';
 export * from './shadow-index.ts';
+export * from './codemod-apply.ts';
 export * from './codemod-dry-run.ts';
 export * from './run-command.ts';
 export * from './run-automation.ts';
@@ -72,6 +74,7 @@ export type CreatePrerenderAuth = (
 export type RewriteRealmFiles = (
   realmURL: string,
   files: RealmFileRewrite[],
+  opts?: RealmRewriteOptions,
 ) => Promise<RewriteRealmFilesAnswer>;
 
 export interface TaskArgs {

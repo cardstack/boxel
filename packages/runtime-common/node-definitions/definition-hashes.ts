@@ -32,9 +32,15 @@ export const FIELD_CODES = {
   searchable: 'searchable',
 } as const satisfies Record<keyof FieldDefinition, string>;
 
-// A hash of what parity covers in a definition, and of `types`, the adoption
-// chain recorded beside it. Two definitions have the same hash when they agree
-// on all of it, whatever the order of their keys.
+// The code a difference in `types`, the adoption chain recorded beside a
+// definition, is recorded with. Its entries are compared in order.
+export const TYPES_CODE = 'types';
+
+// A hash of what parity covers in a definition, and of `types`. Two
+// definitions have the same hash when they agree on all of it, whatever the
+// order of their keys. It covers the codes too, so that comparing one more
+// part gives every definition a new hash, and a `match` recorded before that
+// part was compared is checked again.
 export function definitionHash(
   definition: Definition,
   types: string[],
@@ -49,6 +55,11 @@ export function definitionHash(
       ...pick(definition, Object.keys(DEFINITION_CODES)),
       fields,
       types,
+      compared: {
+        definition: DEFINITION_CODES,
+        field: FIELD_CODES,
+        types: TYPES_CODE,
+      },
     }),
   );
 }

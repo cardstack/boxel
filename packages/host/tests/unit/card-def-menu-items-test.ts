@@ -1,8 +1,6 @@
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
-import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
-
 import {
   meta,
   realmURL,
@@ -12,7 +10,11 @@ import {
 
 import { setupRenderingTest } from '../helpers/setup';
 
-import type { CardDef, GetMenuItemParams } from '@cardstack/base/card-api';
+import type {
+  CardDef,
+  GetMenuItemParams,
+  MenuItemOptions,
+} from '@cardstack/base/card-api';
 
 let getDefaultCardMenuItems: (
   card: CardDef,

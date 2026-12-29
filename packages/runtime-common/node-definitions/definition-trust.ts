@@ -14,13 +14,23 @@ import type { ModuleEntry } from './node-definitions.ts';
 // the shadow checks the new source, and stops being trusted if that check
 // finds a difference. So an author doesn't wait for the browser to index
 // again after each edit, at the cost that a Node builder bug reaches readers
-// until the check. ADR 075 records the rule.
+// until the check. The exception is an edit that changes `types`, the
+// adoption chain: operation-permission policies decide which rules apply from
+// it, so it isn't trusted until the shadow has checked the new chain. ADR 075
+// records the rule.
 //
 // `due` says that the sources changed since the verdict, and the shadow
 // hasn't checked them yet.
 export type DefinitionTrust =
   | { trusted: true; due: boolean }
-  | { trusted: false; reason: UntrustedReason };
+  | {
+      trusted: false;
+      reason: UntrustedReason;
+      // When the sources first changed since the last match, for a definition
+      // that was trusted through the change. What was made from Node's
+      // definition since then hasn't been checked.
+      sourcesChangedAt?: number;
+    };
 
 export type UntrustedReason =
   // No verdict, or one recorded before verdicts had hashes.
@@ -36,7 +46,12 @@ export type UntrustedReason =
   // This `indexer_version` built it only from sources other than those
   // checked, so nothing shows that it builds the checked sources the same way:
   // an edit since a deploy could hide a builder change.
-  | 'new-builder';
+  | 'new-builder'
+  // The sources changed since the verdict, and with them `types`, the
+  // adoption chain that decides which permission rules apply. This holds
+  // until the shadow checks the new chain, or an edit puts back the one that
+  // was checked.
+  | 'chain-changed';
 
 // A definition's latest verdict, as `shadow_definitions` has it.
 export interface StoredVerdict {
@@ -51,7 +66,12 @@ export interface StoredVerdict {
   sourceHash: string | null;
   definitionHash: string | null;
   platformHash: string | null;
+  // The `types` that were checked, in order.
+  types: string[] | null;
   builderChangedVersion: string | null;
+  // When the first Node entry found to have other sources than the last match
+  // was built. Null when none was.
+  sourcesChangedAt: number | null;
 }
 
 // The latest verdict on each definition of a module, by export.
@@ -62,7 +82,7 @@ export async function readVerdicts(
   let rows = (await query(dbAdapter, [
     `SELECT name, verdict, reasons, indexer_version, confirmed_versions,
             node_built_at, source_hash, definition_hash, platform_hash,
-            builder_changed_version
+            types, builder_changed_version, sources_changed_at
      FROM shadow_definitions WHERE realm_url =`,
     param(realmURL),
     'AND module_url =',
@@ -77,7 +97,9 @@ export async function readVerdicts(
     source_hash: string | null;
     definition_hash: string | null;
     platform_hash: string | null;
+    types: string[] | null;
     builder_changed_version: string | null;
+    sources_changed_at: string | null;
   }[];
   return new Map(
     rows.map((row) => [
@@ -92,7 +114,12 @@ export async function readVerdicts(
         sourceHash: row.source_hash,
         definitionHash: row.definition_hash,
         platformHash: row.platform_hash,
+        types: row.types,
         builderChangedVersion: row.builder_changed_version,
+        sourcesChangedAt:
+          row.sources_changed_at === null
+            ? null
+            : Number(row.sources_changed_at),
       },
     ]),
   );
@@ -105,7 +132,11 @@ export async function readVerdicts(
 // differently from the sources that were checked is marked, so that a later
 // edit doesn't bring the trust back before the shadow checks it. A version
 // that builds them the same way is added to the verdict's confirmed versions,
-// so that a later edit keeps the trust under it, as under the others.
+// so that a later edit keeps the trust under it, as under the others. The time
+// of a trusted definition's first change is recorded too, since a check that
+// then finds a difference replaces what the verdict says of the match. It is
+// cleared when the definition is again the one that was checked, as after an
+// edit is undone, since no check follows to clear it.
 export async function definitionTrust(
   dbAdapter: DBAdapter,
   node: ModuleEntry,
@@ -122,7 +153,7 @@ export async function definitionTrust(
       answer.reason === 'builder-changed' &&
       verdict.builderChangedVersion !== indexerVersion
     ) {
-      await recordVersion(dbAdapter, node, verdict, [
+      await recordOnVerdict(dbAdapter, node, verdict, [
         'builder_changed_version =',
         param(indexerVersion),
       ]);
@@ -132,13 +163,40 @@ export async function definitionTrust(
       verdict.definitionHash === definition.definitionHash &&
       !isKnownVersion(verdict, indexerVersion)
     ) {
-      await recordVersion(dbAdapter, node, verdict, [
+      await recordOnVerdict(dbAdapter, node, verdict, [
         'confirmed_versions = confirmed_versions || jsonb_build_array(',
         param(indexerVersion),
         '::text)',
       ]);
     }
-    trust.set(name, answer);
+    if (
+      verdict &&
+      answer.trusted &&
+      answer.due &&
+      verdict.sourcesChangedAt === null &&
+      node.entry.createdAt !== undefined
+    ) {
+      await recordOnVerdict(dbAdapter, node, verdict, [
+        'sources_changed_at = coalesce(sources_changed_at,',
+        param(node.entry.createdAt),
+        '::bigint)',
+      ]);
+    } else if (
+      verdict &&
+      answer.trusted &&
+      !answer.due &&
+      verdict.sourcesChangedAt !== null
+    ) {
+      await recordOnVerdict(dbAdapter, node, verdict, [
+        'sources_changed_at = NULL',
+      ]);
+    }
+    trust.set(
+      name,
+      !answer.trusted && verdict && verdict.sourcesChangedAt !== null
+        ? { ...answer, sourcesChangedAt: verdict.sourcesChangedAt }
+        : answer,
+    );
   }
   return trust;
 }
@@ -161,7 +219,7 @@ export function trustOf(
   if (verdict.verdict !== 'match') {
     return { trusted: false, reason: verdict.verdict };
   }
-  if (!verdict.sourceHash || !verdict.definitionHash) {
+  if (!verdict.sourceHash || !verdict.definitionHash || !verdict.types) {
     return { trusted: false, reason: 'never-checked' };
   }
   if (isRejected(current)) {
@@ -177,6 +235,9 @@ export function trustOf(
       trusted: true,
       due: verdict.platformHash !== current.platformHash,
     };
+  }
+  if (JSON.stringify(verdict.types) !== JSON.stringify(current.types)) {
+    return { trusted: false, reason: 'chain-changed' };
   }
   return isKnownVersion(verdict, indexerVersion)
     ? { trusted: true, due: true }
@@ -268,9 +329,9 @@ function outcomeOf(from: StoredVerdict | ModuleDefinitionResult): string {
   return codes ? `rejected ${[...new Set(codes)].sort().join(' ')}` : '';
 }
 
-// Records what a version was found to build from the sources a verdict was
-// checked against, unless the verdict has changed meanwhile.
-async function recordVersion(
+// Records on a verdict what was found since it was checked, unless the verdict
+// has changed meanwhile.
+async function recordOnVerdict(
   dbAdapter: DBAdapter,
   { realmURL, moduleURL }: ModuleEntry,
   { name, sourceHash, definitionHash, indexerVersion }: StoredVerdict,

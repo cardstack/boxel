@@ -9,13 +9,16 @@
 // formulas failed (`row-verdict`), and one per definition it checks
 // (`definition-verdict`).
 // Each codemod dry run that stores its outcome emits one too
-// (`codemod-dry-run`).
+// (`codemod-dry-run`), and each realm a codemod batch converts or leaves
+// (`codemod-apply`).
 // The `node-index-diagnosis` skill reads this channel.
 import { logger } from './log.ts';
 import type { IndexResultVerdict } from './index-runner/compare-index-results.ts';
 import type { DefinitionCheck } from './node-definitions/compare-definitions.ts';
 import type { Translation } from './definition-resolver/types.ts';
+import type { CodemodRefusal } from './codemod-batch-realms.ts';
 import type { RealmReport } from './codemod/realm-report.ts';
+import type { CodemodOutcome } from './tasks/codemod-apply.ts';
 import type {
   CodemodSkipReason,
   CodemodState,
@@ -137,11 +140,26 @@ export interface CodemodDryRunEvent {
   dryRunMs: number;
 }
 
+export interface CodemodApplyEvent {
+  event: 'codemod-apply';
+  realmURL: string;
+  jobId: number;
+  batchId: number;
+  outcome: CodemodOutcome;
+  // Present only for a realm that was refused.
+  refusal?: CodemodRefusal;
+  // Files that kept changing while the realm was converted.
+  filesLeftOut: number;
+  translatorVersion: string;
+  applyMs: number;
+}
+
 export type NodeIndexEvent =
   | ShadowJobEvent
   | RowVerdictEvent
   | DefinitionVerdictEvent
-  | CodemodDryRunEvent;
+  | CodemodDryRunEvent
+  | CodemodApplyEvent;
 
 // Created lazily, as in capture-perf.ts: a module-scope `logger()` can race
 // the circular import that installs the log-definitions factory.

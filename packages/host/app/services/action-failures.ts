@@ -4,11 +4,25 @@ import Service, { service } from '@ember/service';
 import { ToastStore } from '@cardstack/pretui/components/toaster';
 import { didCancel } from 'ember-concurrency';
 
-import type { MenuItem } from '@cardstack/boxel-ui/helpers';
-import { toMenuItems, type MenuItemOptions } from '@cardstack/boxel-ui/helpers';
+import type {
+  MenuItem,
+  MenuItemOptions as BoxelUIMenuItemOptions,
+} from '@cardstack/boxel-ui/helpers';
+import { toMenuItems } from '@cardstack/boxel-ui/helpers';
 
 import type ClientTelemetryService from './client-telemetry';
 import type SessionService from './session';
+import type { MenuItemOptions } from '@cardstack/base/card-api';
+
+// Fails the typecheck unless base's MenuItemOptions and boxel-ui's have the same
+// fields. boxel-ui's MenuItem keeps only the fields it knows, so the menu would
+// drop a field that only base has. Required makes a missing optional field an
+// error.
+type Assignable<From extends To, To> = From;
+export type MenuItemOptionsMatch = [
+  Assignable<Required<MenuItemOptions>, Required<BoxelUIMenuItemOptions>>,
+  Assignable<Required<BoxelUIMenuItemOptions>, Required<MenuItemOptions>>,
+];
 
 // The HTTP status of a failure, from the error or from what caused it.
 function statusOf(error: unknown): number | undefined {
