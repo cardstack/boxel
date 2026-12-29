@@ -342,7 +342,7 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
 
     assert
       .dom('[data-test-codemod-verdict=warning]')
-      .containsText('1 field can show a different value');
+      .containsText('1 field changes for empty values');
     assert
       .dom('[data-test-codemod-waiting]')
       .containsText('1 place waiting on code elsewhere');
@@ -414,7 +414,7 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     assert.dom('[data-test-codemod-undo]').containsText('no revision');
   });
 
-  test('after the conversion, a formula that can differ is information, not work', async function (assert) {
+  test('after the conversion, a formula that can differ shows as information, not work', async function (assert) {
     await visitConfig(
       reportOf({
         conversion: {
@@ -432,9 +432,13 @@ module('Acceptance | realm config | Computed fields', function (hooks) {
     );
 
     assert
-      .dom('[data-test-codemod-verdict=success]')
-      .containsText('Nothing left for you to do');
+      .dom('[data-test-codemod-verdict=info]')
+      .containsText('Nothing left for you to do')
+      .containsText('1 rewritten field can give a different value');
     assert.dom('[data-test-codemod-differences]').doesNotExist();
+    assert
+      .dom('[data-test-codemod-rewritten-differences]')
+      .isVisible('it shows with every list closed');
     assert.deepEqual(placesIn('[data-test-codemod-rewritten-differences]'), [
       'Plant.title',
     ]);

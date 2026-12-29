@@ -210,8 +210,8 @@ class ReportView {
   }
 
   // Of the fields Boxel rewrote. The report doesn't see a later edit to a
-  // formula, so nothing the owner does clears these, and the verdict leaves
-  // them out.
+  // formula, so nothing the owner does clears these, and the verdict names
+  // them without counting them as work.
   @cached
   get rewrittenDifferences(): Note[] {
     return this.differencesOf(this.rewritten);
@@ -338,7 +338,7 @@ class ReportView {
   }
 
   // What the reader has to do, the most pressing thing first.
-  get verdict(): { tone: 'warning' | 'success'; title: string } {
+  get verdict(): { tone: 'warning' | 'info' | 'success'; title: string } {
     if (this.toChangeCount) {
       return {
         tone: 'warning',
@@ -354,7 +354,14 @@ class ReportView {
     if (this.differencesCount) {
       return {
         tone: 'warning',
-        title: `${count(this.differencesCount, 'field')} can show a different value`,
+        title: `${count(this.differencesCount, 'field')} ${this.differencesCount === 1 ? 'changes' : 'change'} for empty values`,
+      };
+    }
+    let changed = distinctPlacesIn(this.rewrittenDifferences);
+    if (changed) {
+      return {
+        tone: 'info',
+        title: `Nothing left for you to do. ${count(changed, 'rewritten field')} can give a different value when a card leaves a value empty.`,
       };
     }
     return {
@@ -787,14 +794,17 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
 
             {{#if summary.differences.length}}
               <div class='part' data-test-codemod-differences>
-                <h3 class='part-title'>Fields that can show a different value</h3>
+                <h3 class='part-title'>Fields that change for empty values</h3>
                 <Paragraph @size='md' @tone='muted'>
-                  The formula and the JavaScript differ only when a card leaves
-                  a value empty.
+                  Boxel rewrites the fields below as written now. For a card
+                  that leaves a value empty, the formula gives a different value
+                  than the JavaScript, and a template, a search or another field
+                  that uses the value can stop working. To keep today’s value,
+                  change the JavaScript as each note says before the rewrite.
                 </Paragraph>
                 <NoteList
                   @notes={{summary.differences}}
-                  @label='Fields that can show a different value'
+                  @label='Fields that change for empty values'
                   @onOpen={{this.openFile}}
                 />
               </div>
@@ -810,23 +820,22 @@ export default class RealmComputedFields extends GlimmerComponent<RealmComputedF
                   @label={{summary.rewrittenHeading}}
                   @onOpen={{this.openFile}}
                 />
-                {{#if summary.rewrittenDifferences.length}}
-                  <div class='part' data-test-codemod-rewritten-differences>
-                    <h3 class='part-title'>Formulas that differ from the
-                      JavaScript</h3>
-                    <Paragraph @size='md' @tone='muted'>
-                      Each formula below differed from the JavaScript when Boxel
-                      wrote the formula, and only for a card that leaves a value
-                      empty. If the difference matters, edit the formula.
-                    </Paragraph>
-                    <NoteList
-                      @notes={{summary.rewrittenDifferences}}
-                      @label='Formulas that differ from the JavaScript'
-                      @onOpen={{this.openFile}}
-                    />
-                  </div>
-                {{/if}}
               </Disclosure>
+            {{/if}}
+            {{#if summary.rewrittenDifferences.length}}
+              <div class='part' data-test-codemod-rewritten-differences>
+                <h3 class='part-title'>Formulas that differ from the JavaScript</h3>
+                <Paragraph @size='md' @tone='muted'>
+                  Each formula below differed from the JavaScript when Boxel
+                  wrote the formula, and only for a card that leaves a value
+                  empty. If the difference matters, edit the formula.
+                </Paragraph>
+                <NoteList
+                  @notes={{summary.rewrittenDifferences}}
+                  @label='Formulas that differ from the JavaScript'
+                  @onOpen={{this.openFile}}
+                />
+              </div>
             {{/if}}
             {{#if summary.toRewriteCount}}
               <Disclosure
