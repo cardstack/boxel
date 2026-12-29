@@ -584,7 +584,7 @@ module(basename(import.meta.filename), function (hooks) {
       assertInvalidToken(assert, signed, '_sign-capture-urls');
     });
 
-    test('a token that may write changes the realm’s policy: the module a policy card is built from, the card, and the pointer (ADR 021 §1.6)', async function (assert) {
+    test('a token that may write changes the realm’s policy: a policy module, the card, and the pointer (ADR 021 §1.6)', async function (assert) {
       let { token } = await oauthToken(OWNER);
       let original =
         await started!.realm.operationCore.readFileAsText('realm.json');
@@ -600,64 +600,39 @@ module(basename(import.meta.filename), function (hooks) {
         }
       `;
       try {
-        // The module goes first, on its own: a card in a batch can't adopt
-        // from a module the same batch writes, as its definition isn't built.
-        let moduleWrite = await writeSource(
-          token,
-          '/open-policy.gts',
-          policyModule,
-        );
-        assert.true(
-          succeeded(moduleWrite),
-          `${moduleWrite.status} ${moduleWrite.text}`,
-        );
-        let atomic = await request()
-          .post('/_atomic')
-          .set('Accept', SupportedMimeType.JSONAPI)
-          .set('Authorization', `Bearer ${token}`)
-          .send(
+        // Each goes as a source write, as boxel-cli sends files. The card is
+        // built from the base CardDef, so its write waits on no definition
+        // the module's write has yet to build.
+        let writes: [string, string][] = [
+          ['/open-policy.gts', policyModule],
+          [
+            '/policy.json',
             JSON.stringify({
-              'atomic:operations': [
-                {
-                  op: 'add',
-                  href: './policy.json',
-                  data: {
-                    type: 'card',
-                    attributes: {},
-                    meta: {
-                      adoptsFrom: {
-                        module: `${REALM_URL}open-policy`,
-                        name: 'OpenPolicy',
-                      },
-                    },
+              data: {
+                type: 'card',
+                attributes: {},
+                meta: {
+                  adoptsFrom: {
+                    module: 'https://cardstack.com/base/card-api',
+                    name: 'CardDef',
                   },
                 },
-                {
-                  op: original === undefined ? 'add' : 'update',
-                  href: './realm.json',
-                  data: JSON.parse(
-                    realmConfigCardJSON({
-                      name: 'Test Workspace',
-                      policy: POLICY_CARD_URL,
-                    }),
-                  ).data,
-                },
-              ],
+              },
             }),
+          ],
+        ];
+        for (let [path, content] of writes) {
+          let response = await writeSource(token, path, content);
+          assert.true(
+            succeeded(response),
+            `${path}: ${response.status} ${response.text}`,
           );
-        assert.true(succeeded(atomic), `${atomic.status} ${atomic.text}`);
-        assert.strictEqual(
-          JSON.parse(
-            (await started!.realm.operationCore.readFileAsText('realm.json'))!,
-          ).data.attributes.policy,
-          POLICY_CARD_URL,
-          'realm.json names the policy card',
-        );
+        }
         assert.true(
           (
             await started!.realm.operationCore.readFileAsText('open-policy.gts')
           )?.includes('anyone may read'),
-          'the module the policy card is built from holds the write',
+          'the policy module holds the write',
         );
 
         let removal = await request()
@@ -669,6 +644,25 @@ module(basename(import.meta.filename), function (hooks) {
           await started!.realm.operationCore.readFileAsText('policy.json'),
           undefined,
           'the policy card is removed',
+        );
+
+        // The pointer goes last: a card that is no RealmPolicy can't be loaded
+        // as the realm's policy, so no request follows it.
+        let pointed = await writeSource(
+          token,
+          '/realm.json',
+          realmConfigCardJSON({
+            name: 'Test Workspace',
+            policy: POLICY_CARD_URL,
+          }),
+        );
+        assert.true(succeeded(pointed), `${pointed.status} ${pointed.text}`);
+        assert.strictEqual(
+          JSON.parse(
+            (await started!.realm.operationCore.readFileAsText('realm.json'))!,
+          ).data.attributes.policy,
+          POLICY_CARD_URL,
+          'realm.json names the policy card',
         );
       } finally {
         await started!.realm.write(
