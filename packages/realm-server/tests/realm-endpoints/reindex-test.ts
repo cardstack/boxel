@@ -14,6 +14,7 @@ import {
   testRealmHref,
   waitUntil,
 } from '../helpers/index.ts';
+import { testRowParity } from '../helpers/row-parity.ts';
 import type { PgAdapter as TestPgAdapter } from '@cardstack/postgres';
 
 const PERSON_CARD_SOURCE = `
@@ -138,6 +139,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         },
         onRealmSetup,
       });
+
+      testRowParity(() => ({ realm: testRealm, dbAdapter }));
 
       let { getMessagesSince } = setupMatrixRoom(hooks, () => ({
         testRealm,

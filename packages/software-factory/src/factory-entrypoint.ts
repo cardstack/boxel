@@ -1209,8 +1209,10 @@ async function defaultPullTargetRealm(
   realmUrl: string,
   workspaceDir: string,
 ): Promise<void> {
+  // A workspace reused from an interrupted run can hold edits the agent
+  // never synced. Keep them, as the prefer-local sync that follows would.
   let result = await withStdoutRedirected(() =>
-    client.pull(realmUrl, workspaceDir),
+    client.pull(realmUrl, workspaceDir, { preferLocal: true }),
   );
   if (result.error) {
     throw new Error(

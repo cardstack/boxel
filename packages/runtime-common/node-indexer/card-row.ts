@@ -279,6 +279,12 @@ function serializeFields(
         break;
     }
   }
+  if (
+    lineageOf(stored.definition).some((ref) => internalKeyOf(ref) === routeKey)
+  ) {
+    compactRoute(attributes);
+    relationships.instance ??= { links: { self: null } };
+  }
   return {
     attributes,
     relationships,
@@ -287,6 +293,31 @@ function serializeFields(
       ...(Object.keys(fields).length > 0 ? { fields } : {}),
     },
   };
+}
+
+const routeKey = '@cardstack/base/realm-config/RoutingRuleField';
+
+// Leaves out of a host route what it doesn't use, as `RoutingRuleField` does in
+// its `[serialize]` (`packages/base/realm-config.gts`). That is the one override
+// of `[serialize]` in the base realm, and a realm's own definition can't have
+// one. A change to either needs the same change to the other.
+function compactRoute(attributes: SerializedFields['attributes']) {
+  for (let [key, value] of Object.entries(attributes)) {
+    let { module, name } = (value ?? {}) as {
+      module?: unknown;
+      name?: unknown;
+    };
+    let isUnused =
+      value == null ||
+      (key === 'type' && typeof value === 'object' && !module && !name) ||
+      (key === 'routes' && Array.isArray(value) && value.length === 0) ||
+      ((key === 'match' || key === 'where') &&
+        typeof value === 'object' &&
+        Object.keys(value).length === 0);
+    if (isUnused) {
+      delete attributes[key];
+    }
+  }
 }
 
 function serialize(

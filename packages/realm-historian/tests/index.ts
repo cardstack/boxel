@@ -18,6 +18,7 @@ import './reader-test.ts';
 import './process-test.ts';
 import './scan-test.ts';
 import './enable-test.ts';
+import './reset-sha1-history-test.ts';
 import './deletion-test.ts';
 import './reconciler-test.ts';
 import './liveness-test.ts';
